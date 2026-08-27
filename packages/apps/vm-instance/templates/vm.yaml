@@ -179,9 +179,15 @@ spec:
 
       volumes:{{ if not (or .Values.disks .Values.cloudInit .Values.sshKeys .Values.netplanDhcp) }} []{{ end }}
       {{- range .Values.disks }}
+      {{- if and .hotpluggable (not (has (default "" .bus) (list "scsi" "virtio"))) }}
+      {{-   fail (printf "Disk %s: hotpluggable requires bus to be 'scsi' or 'virtio', got %q" .name (default "" .bus)) }}
+      {{- end }}
       - name: {{ printf "disk-%s" .name | quote }}
         dataVolume:
           name: {{ printf "vm-disk-%s" .name | quote }}
+          {{- if .hotpluggable }}
+          hotpluggable: true
+          {{- end }}
       {{- end }}
       {{- if or .Values.cloudInit .Values.sshKeys .Values.netplanDhcp }}
       - name: cloudinitdisk
