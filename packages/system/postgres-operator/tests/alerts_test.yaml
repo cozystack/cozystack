@@ -21,3 +21,30 @@ tests:
               severity: critical
               namespace: "{{ $labels.namespace }}"
               job: "{{ $labels.job }}"
+
+  # One instance down while another serves is not an offline cluster.
+  # Grouping keeps the source Kubernetes cluster: without it, a healthy
+  # instance of a same-named database in another Kubernetes cluster writing
+  # to the same store masks this one being down.
+  - it: groups CNPGClusterOffline by CNPG cluster and source cluster, not by pod
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[?(@.alert=="CNPGClusterOffline")].expr
+          value: sum by (cluster, namespace, job, cnpg_cluster) (label_replace(cnpg_collector_up, "cnpg_cluster", "$1", "pod", "(.+)-[0-9]+")) == 0
+      - equal:
+          path: spec.groups[0].rules[?(@.alert=="CNPGClusterOffline")].labels.cnpg_cluster
+          value: "{{ $labels.cnpg_cluster }}"
+      - notExists:
+          path: spec.groups[0].rules[?(@.alert=="CNPGClusterOffline")].labels.pod
+
+  - it: ships CNPGInstanceDown as a per-pod warning
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[?(@.alert=="CNPGInstanceDown")].expr
+          value: label_replace(cnpg_collector_up, "cnpg_cluster", "$1", "pod", "(.+)-[0-9]+") == 0
+      - equal:
+          path: spec.groups[0].rules[?(@.alert=="CNPGInstanceDown")].labels.severity
+          value: warning
+      - equal:
+          path: spec.groups[0].rules[?(@.alert=="CNPGInstanceDown")].labels.pod
+          value: "{{ $labels.pod }}"
