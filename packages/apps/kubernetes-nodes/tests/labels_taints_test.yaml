@@ -651,7 +651,7 @@ tests:
     asserts:
       - equal:
           path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
-          value: node-restriction.kubernetes.io/rack=r1,workload=db
+          value: node-restriction.kubernetes.io/rack=r1,node.cluster.x-k8s.io/node-group=md0,workload=db
       - equal:
           path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/taints"]
           value: dedicated=db:NoSchedule,example.com/maintenance:NoExecute
@@ -672,18 +672,160 @@ tests:
     asserts:
       - equal:
           path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
-          value: workload=db
+          value: node.cluster.x-k8s.io/node-group=md0,workload=db
       - equal:
           path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/taints"]
           value: dedicated=db:NoSchedule
 
-  - it: renders no autoscaler label or taint annotation for a pool without them
+  - it: announces only the node-group label and no taint for a pool without labels or taints
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: node.cluster.x-k8s.io/node-group=md0
+      - notExists:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/taints"]
+
+  - it: announces the instance-type label of a pool sized by its instancetype
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      instanceType: u1.medium
+      resources: null
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: node.cluster.x-k8s.io/node-group=md0,node.kubernetes.io/instance-type=u1.medium
+
+  - it: announces no chart instance-type label for a pool sized by resources beside the default instanceType
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      instanceType: u1.medium
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: node.cluster.x-k8s.io/node-group=md0
+
+  - it: announces the pool's own instance-type label on a pool sized by resources
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      instanceType: u1.medium
+      labels:
+        node.kubernetes.io/instance-type: big
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: node.cluster.x-k8s.io/node-group=md0,node.kubernetes.io/instance-type=big
+
+  - it: announces no chart instance-type label for an instancetype name too long for a label value
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      instanceType: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.large
+      resources: null
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: node.cluster.x-k8s.io/node-group=md0
+
+  - it: announces the role labels next to the pool's own labels
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      roles: [ingress-nginx, storage]
+      labels:
+        workload: db
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: node-role.kubernetes.io/ingress-nginx=,node-role.kubernetes.io/storage=,node.cluster.x-k8s.io/node-group=md0,workload=db
+
+  - it: announces the role labels of a pool without labels of its own
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      roles: [ingress-nginx]
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: node-role.kubernetes.io/ingress-nginx=,node.cluster.x-k8s.io/node-group=md0
+
+  # The device plugin serves NVIDIA GPUs as nvidia.com/gpu; another device
+  # would be announced as a resource the pool cannot offer.
+  - it: announces no GPU for a pool whose devices are not NVIDIA
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      gpus:
+        - name: amd.com/MI210
+    asserts:
+      - notExists:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-type"]
+      - notExists:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-count"]
+
+  - it: counts only the NVIDIA devices of a mixed pool
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      gpus:
+        - name: nvidia.com/AD102GL_L40S
+        - name: amd.com/MI210
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-count"]
+          value: "1"
+
+  - it: announces a GPU pool's gpu label and GPU count
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    set:
+      labels:
+        workload: ml
+      gpus:
+        - name: nvidia.com/AD102GL_L40S
+        - name: nvidia.com/AD102GL_L40S
+    asserts:
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          value: gpu=on,node.cluster.x-k8s.io/node-group=md0,workload=ml
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-type"]
+          value: nvidia.com/gpu
+      - equal:
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-count"]
+          value: "2"
+
+  - it: announces no GPU capacity for a pool without GPUs
     template: templates/nodegroup.yaml
     documentSelector:
       path: kind
       value: MachineDeployment
     asserts:
       - notExists:
-          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/labels"]
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-type"]
       - notExists:
-          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/taints"]
+          path: metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-count"]
