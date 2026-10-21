@@ -1,0 +1,147 @@
+suite: proxmox workers on a Proxmox tenant network
+# A pool that names a tenant network takes bridge, VLAN, MTU and IP pool from
+# the network's entry in the platform's zone table, never from tenant input.
+# `_proxmoxNetworks` is what the proxmox-network package renders for
+# tenant-test: network "workers" on VLAN 201 of zone "default" (vmbr70). Another
+# tenant's "workers" on VLAN 202 is in that tenant's ConfigMap only.
+templates:
+  - templates/nodegroup.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ""
+  resources:
+    cpu: "2"
+    memory: 4Gi
+  substrate: proxmox
+  proxmox:
+    templateTags: [capmox-template, cozystack, talos, talos-v1.13.12]
+    network:
+      name: workers
+    dnsServers: ["8.8.8.8"]
+  # What the proxmox-network package puts in the namespace's
+  # proxmox-network-values ConfigMap: only this namespace's networks.
+  _proxmoxNetworks:
+    workers: {zone: default, bridge: vmbr70, vlan: 201, mtu: 1500, gateway: 198.18.1.1, prefix: 24, pool: pxnet-workers}
+    nopool: {zone: default, bridge: vmbr70, vlan: 203, mtu: 1500, gateway: 198.18.3.1, prefix: 24, pool: pxnet-nopool}
+kubernetesProvider:
+  scheme:
+    "ipam.cluster.x-k8s.io/v1alpha2/InClusterIPPool":
+      gvr:
+        group: "ipam.cluster.x-k8s.io"
+        version: "v1alpha2"
+        resource: "inclusterippools"
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr:
+        group: "cluster.x-k8s.io"
+        version: "v1beta1"
+        resource: "machinesets"
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/ProxmoxMachineTemplate":
+      gvr:
+        group: "infrastructure.cluster.x-k8s.io"
+        version: "v1alpha1"
+        resource: "proxmoxmachinetemplates"
+      namespaced: true
+  objects:
+    # helm-unittest registers a LIST kind only for a GVK with at least one
+    # object, and the pool render LISTs MachineSets and ProxmoxMachineTemplates
+    # in its namespace. These live elsewhere so those LISTs stay empty.
+    - apiVersion: cluster.x-k8s.io/v1beta1
+      kind: MachineSet
+      metadata: {name: scheme-registration-only, namespace: scheme-registration-only}
+      spec: {template: {spec: {infrastructureRef: {kind: ProxmoxMachineTemplate, name: none}}}}
+    - apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      kind: ProxmoxMachineTemplate
+      metadata: {name: scheme-registration-only, namespace: scheme-registration-only}
+    - apiVersion: ipam.cluster.x-k8s.io/v1alpha2
+      kind: InClusterIPPool
+      metadata: {name: pxnet-workers, namespace: tenant-test}
+      spec: {addresses: ["198.18.1.10-198.18.1.250"], gateway: 198.18.1.1, prefix: "24"}
+    - apiVersion: ipam.cluster.x-k8s.io/v1alpha2
+      kind: InClusterIPPool
+      metadata: {name: pxnet-workers, namespace: tenant-other}
+      spec: {addresses: ["198.18.2.10-198.18.2.250"], gateway: 198.18.2.1, prefix: "24"}
+tests:
+  - it: puts net0 on the network's bridge and VLAN with the network's pool
+    documentSelector:
+      path: kind
+      value: ProxmoxMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.network.default
+          value:
+            bridge: vmbr70
+            model: virtio
+            vlan: 201
+            mtu: 1500
+            ipv4PoolRef:
+              apiGroup: ipam.cluster.x-k8s.io
+              kind: InClusterIPPool
+              name: pxnet-workers
+
+  - it: lets the pool override the network's MTU
+    set:
+      proxmox.network.mtu: 1400
+    documentSelector:
+      path: kind
+      value: ProxmoxMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.network.default.mtu
+          value: 1400
+
+  - it: refuses a raw bridge or VLAN next to a network name
+    set:
+      proxmox.network.bridge: vmbr0
+    asserts:
+      - failedTemplate:
+          errorMessage: "proxmox.network: set either name or bridge/vlan, not both; a Proxmox tenant network's bridge and VLAN come from the platform"
+
+  - it: refuses a raw VLAN next to a network name
+    set:
+      proxmox.network.vlan: 202
+    asserts:
+      - failedTemplate:
+          errorMessage: "proxmox.network: set either name or bridge/vlan, not both; a Proxmox tenant network's bridge and VLAN come from the platform"
+
+  - it: never resolves a network the namespace's ConfigMap does not carry
+    set:
+      proxmox.network.name: storage
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.network: no Proxmox tenant network "storage" for namespace tenant-test'
+
+  - it: waits for the network's pool before it renders a machine template
+    set:
+      proxmox.network.name: nopool
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the IP pool tenant-test/pxnet-nopool of Proxmox tenant network "nopool" is not rendered yet'
+
+  - it: keeps the raw bridge/vlan path for pools without a network
+    set:
+      proxmox.network:
+        name: ""
+        bridge: vmbr0
+        vlan: 42
+    documentSelector:
+      path: kind
+      value: ProxmoxMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.network.default
+          value:
+            bridge: vmbr0
+            model: virtio
+            vlan: 42
+      - notExists:
+          path: spec.template.spec.network.default.ipv4PoolRef
