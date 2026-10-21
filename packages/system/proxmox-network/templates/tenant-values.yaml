@@ -1,0 +1,43 @@
+{{- /* One ConfigMap per namespace that owns a network. The kubernetes and
+      kubernetes-nodes releases of that namespace read it through an optional
+      valuesFrom entry (cozystack-api and the ApplicationDefinition reconciler
+      add it), so the zone table reaches their render as values: an operator
+      who changes a VLAN, a gateway or the zone of a network changes this
+      ConfigMap, and that upgrades the releases, instead of leaving the old
+      triple in a ProxmoxMachineTemplate that admission then refuses.
+
+      A tenant can write _proxmoxNetworks into its own values, which win over
+      valuesFrom. Whatever it writes still has to pass proxmox-network-zone-
+      binding, which judges the rendered machine against the zone, not against
+      these values. */}}
+{{- $byNamespace := dict }}
+{{- range $zone := .Values.zones }}
+{{- range $n := $zone.networks }}
+{{- $entry := dict
+      "zone" $zone.name
+      "bridge" $zone.bridge
+      "vlan" (int64 $n.vlan)
+      "mtu" (int64 (default (default 0 $zone.mtu) $n.mtu))
+      "gateway" (toString $n.gateway)
+      "prefix" (int64 $n.prefix)
+      "pool" (printf "pxnet-%s" $n.name) }}
+{{- $ns := get $byNamespace $n.namespace | default dict }}
+{{- $_ := set $ns $n.name $entry }}
+{{- $_ := set $byNamespace $n.namespace $ns }}
+{{- end }}
+{{- end }}
+{{- range $namespace := keys $byNamespace | sortAlpha }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: proxmox-network-values
+  namespace: {{ $namespace }}
+  labels:
+    app.kubernetes.io/managed-by: proxmox-network
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    _proxmoxNetworks:
+      {{- get $byNamespace $namespace | toYaml | nindent 6 }}
+{{- end }}
