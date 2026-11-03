@@ -31,6 +31,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/cozystack/cozystack/internal/gpu/model"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/apis/apps/validation"
 )
@@ -65,6 +66,13 @@ func parseDeclaredQuotas(raw []byte) (map[string]resource.Quantity, error) {
 	if declared, ok := values[resourceQuotasField]; ok {
 		if err := json.Unmarshal(declared, &quotas); err != nil {
 			return nil, fmt.Errorf("decode tenant values: %w", err)
+		}
+	}
+	// GPU class budgets are reservations the GPU admission decides; they are
+	// not carved out of an ordinary pool.
+	for key := range quotas {
+		if model.IsGPUQuotaKey(corev1.ResourceName(key)) {
+			delete(quotas, key)
 		}
 	}
 	// A negative amount would add to the budget its owner has left.

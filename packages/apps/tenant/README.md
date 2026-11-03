@@ -118,6 +118,16 @@ The `resourceQuotas` parameter allows you to limit resources available to the te
 - `secrets` - Maximum number of Secrets
 - `persistentvolumeclaims` - Maximum number of PVCs
 
+**GPU budgets** (checked when a VM, a worker pool or a Tenant is written, never rendered into the namespace ResourceQuota; a new or changed budget must be a whole number, at most 1000000):
+- `<class>.gpuclass.cozystack.io/devices` - GPUs of one GPUClass, each vGPU counting as one
+- `gpuclass.cozystack.io/devices` - GPUs of every class together
+
+A class budget is a guaranteed reservation inside the tenant's total, and a class without a budget of its own shares what the total has left. A write that sets a first total below the tenant's own class budgets, or adds or raises one of them so that they exceed the total after the write, is refused; any other write is not refused for that excess, including one that lowers an existing total below them.
+
+A `VMInstance` reserves the `count` of each class entry and a `KubernetesNodes` pool reserves `count` times `maxReplicas`, stopped VMs included. A tenant with only GPU budgets gets no ResourceQuota and no default LimitRange.
+
+A raw-name GPU entry that sets `count` is refused when its `gpus` list is written, on a VM and on a worker pool alike. The chart renders one GPU per raw-name entry and never read that `count`, so drop it, or repeat the entry once per GPU. A stored application keeps working until its `gpus` list is edited.
+
 **Example:**
 ```yaml
 resourceQuotas:
