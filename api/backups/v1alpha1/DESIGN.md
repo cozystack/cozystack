@@ -127,6 +127,10 @@ type PlanSpec struct {
 
     // When backups should run.
     Schedule PlanSchedule `json:"schedule"`
+
+    // What happens to a due run while a run of this Plan is unfinished:
+    // Allow (the default) or Forbid, as for a CronJob.
+    ConcurrencyPolicy PlanConcurrencyPolicy `json:"concurrencyPolicy,omitempty"`
 }
 ```
 
@@ -156,15 +160,24 @@ type PlanSchedule struct {
 
 Core Plan controller:
 
-1. **Read schedule** from `spec.schedule` and compute the next fire time.
-2. When due:
+1. **Read schedule** from `spec.schedule` and the record in `status.schedule`, which the controller keeps as `CronJob` keeps `status.lastScheduleTime`: `lastScheduleTime` is the latest tick decided, `lastStartedTime` the latest tick whose run exists, `pendingRunTime` a tick started whose run is still to be created, `lastSkip` the latest series of runs skipped one after another, and `pendingReports` the series whose Warning event is not confirmed yet. A `Plan` without the record, new or from before it existed, starts it at the beginning of the current starting window; a schedule edit moves `lastScheduleTime` up to there as well, so ticks of the new schedule before the current starting window are never due, a tick of it still inside the window may start late, as with a `CronJob`, and a held tick the new schedule no longer yields is dropped without a report.
+2. **Decide every tick** after `lastScheduleTime` up to now, in order. A tick is started, superseded or skipped; a started tick whose run could not be created by its deadline is skipped after all:
 
-   * Create a `BackupJob` in the same namespace:
+   * A tick under whose run name a `BackupJob` exists, whoever created it, is started, and supersedes earlier held ticks and a pending run.
+   * The tick of `pendingRunTime` is started once its run exists, and skipped if it has none at its starting deadline.
+   * A tick with no run that reached its starting deadline, 300 seconds after it, is skipped. A run held behind a `BackupJob` that never finished is skipped this way, and so is one no pass reached in time. Before recording a skip the controller lists the `BackupJob`s from the API server, so a run its cache has not seen is not reported as skipped. The skip names the `BackupJob` that held it only if that `BackupJob` was created before the tick's deadline.
+   * Of the ticks still inside their starting window, the newest starts unless a run holds them, and the older ones are superseded by it, as with a `CronJob`. Under `concurrencyPolicy: Forbid` a run holds them when it is a `BackupJob` the `Plan` controls that has not reached `Succeeded` or `Failed` and was created less than 24 hours ago, or the run of `pendingRunTime`; before starting a run under `Forbid` the controller lists the `BackupJob`s from the API server, so a run its cache has not seen yet still holds the tick. Under `Allow`, the default, only the run of `pendingRunTime` holds them, so a run that cannot be created is reported as skipped rather than replaced by the next one. A `BackupJob` 24 hours old or older no longer holds the `Plan`, so a run its driver never ends costs at most a day of backups. A held tick starts late if the controller observes nothing holding it before its deadline.
+
+   Skips in a row behind the same `BackupJob`, with no run started in between, are one series: `lastSkip.count` counts them, and the series is reported by one Warning `RunSkipped` event about the `Plan`, named after the `Plan` and the series' first tick.
+3. **Write the decisions** in one status update, which fails if the `Plan` changed since it was read, so a stale read or a second instance during a leader handover decides nothing; with something to act on it is made even when it changes nothing, so such a read acts on nothing either. With nothing to act on, the conditions go in the same update; otherwise they are set after step 4 from its outcome and written with its acknowledgement. `RunHeld` is True with reason `PreviousRunActive`, naming the run that holds the due tick, while a tick is held, unless the pass failed to create the run of `pendingRunTime`, which `Ready` reports instead; True with reason `RunSkipped`, under `Forbid`, while the `BackupJob` the latest series was held behind still holds the `Plan` and no run started since; removed otherwise. `Ready` is False while `RunHeld` is True, and with reason `NoScheduledRun` when the schedule parses but has no tick to come. Both are recomputed on every pass.
+4. **Then act**, each step safe to repeat after a failure:
+
+   * Create the run of `pendingRunTime`, as a `BackupJob` in the same namespace with a controller `ownerReference` to the `Plan`; only `BackupJob`s the `Plan` controls hold its schedule:
 
      * `spec.planRef.name = plan.Name`
      * `spec.applicationRef = plan.spec.applicationRef` (normalized with default apiGroup if not specified)
      * `spec.backupClassName = plan.spec.backupClassName`
-   * Set `ownerReferences` so the `BackupJob` is owned by the `Plan`.
+   * Create the event of every pending report, an existing one counting as created, then move `pendingRunTime` to `lastStartedTime` and clear `pendingReports` in a second status update. A run or an event that cannot be created stays pending and is retried within 30 seconds rather than under the controller's error backoff, which would outgrow the starting deadline; in a pass that fails to create the pending run, `Ready` is False with reason `RunNotCreated` and `RunHeld` is removed. At most 10 reports are kept, the oldest dropped first.
 
 **Note:** The `BackupJob` controller resolves the `BackupClass` to determine the appropriate strategy and parameters, based on the `ApplicationRef`. The strategy template is processed with a context containing the `Application` object and `Parameters` from the `BackupClass`.
 

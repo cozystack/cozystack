@@ -74,6 +74,19 @@ spec:
                   The BackupClass will be resolved to determine the appropriate strategy and storage
                   based on the ApplicationRef.
                 type: string
+              concurrencyPolicy:
+                default: Allow
+                description: |-
+                  ConcurrencyPolicy says what happens to a due run while a BackupJob
+                  this Plan created has not finished. Allow starts it anyway. Forbid
+                  holds it, starts it late if no run of the Plan is unfinished by its
+                  starting deadline, 300 seconds after the tick, and skips it otherwise;
+                  a BackupJob 24 hours old or older no longer holds the Plan. Defaults
+                  to Allow.
+                enum:
+                - Allow
+                - Forbid
+                type: string
               schedule:
                 description: Schedule specifies when backup copies are created.
                 properties:
@@ -152,6 +165,109 @@ spec:
                   - type
                   type: object
                 type: array
+              schedule:
+                description: Schedule records which scheduled runs the controller
+                  has decided.
+                properties:
+                  cron:
+                    description: Cron is the schedule LastScheduleTime refers to.
+                    type: string
+                  lastScheduleTime:
+                    description: |-
+                      LastScheduleTime is the latest decided tick: every tick of Cron up to
+                      it has been decided.
+                    format: date-time
+                    type: string
+                  lastSkip:
+                    description: |-
+                      LastSkip describes the latest series of runs skipped one after
+                      another, with no run started in between.
+                    properties:
+                      backupJob:
+                        description: |-
+                          BackupJob is the unfinished BackupJob the first run of the series
+                          was held behind, unset when none was unfinished and the controller did
+                          not start the run by its starting deadline.
+                        properties:
+                          name:
+                            description: Name is the BackupJob's name.
+                            type: string
+                          uid:
+                            description: UID tells the BackupJob from one re-created
+                              under the same name.
+                            type: string
+                        required:
+                        - name
+                        - uid
+                        type: object
+                      count:
+                        description: Count is the number of runs skipped in the series.
+                        format: int32
+                        type: integer
+                      firstTime:
+                        description: FirstTime is the tick of the first skipped run
+                          of the series.
+                        format: date-time
+                        type: string
+                      lastTime:
+                        description: LastTime is the tick of the latest skipped run
+                          of the series.
+                        format: date-time
+                        type: string
+                    required:
+                    - count
+                    - firstTime
+                    - lastTime
+                    type: object
+                  lastStartedTime:
+                    description: |-
+                      LastStartedTime is the tick of the latest run that exists, whoever
+                      created it.
+                    format: date-time
+                    type: string
+                  pendingReports:
+                    description: |-
+                      PendingReports lists the series of skipped runs whose Warning event
+                      has not been confirmed yet.
+                    items:
+                      description: PlanSkipReport is a series of skipped runs to report
+                        as a Warning event.
+                      properties:
+                        backupJob:
+                          description: BackupJob is the BackupJob the run was held
+                            behind, if any.
+                          properties:
+                            name:
+                              description: Name is the BackupJob's name.
+                              type: string
+                            uid:
+                              description: UID tells the BackupJob from one re-created
+                                under the same name.
+                              type: string
+                          required:
+                          - name
+                          - uid
+                          type: object
+                        time:
+                          description: Time is the tick of the first skipped run of
+                            the series.
+                          format: date-time
+                          type: string
+                      required:
+                      - time
+                      type: object
+                    type: array
+                  pendingRunTime:
+                    description: |-
+                      PendingRunTime is the tick of a run the Plan decided to start and has
+                      not seen created yet. A run still pending at its starting deadline is
+                      skipped.
+                    format: date-time
+                    type: string
+                required:
+                - cron
+                - lastScheduleTime
+                type: object
             type: object
         type: object
     selectableFields:
