@@ -154,6 +154,7 @@ stack() {
   rm -rf "$sandbox"
   printf '%s\n' "$out" | grep -qx 'code=true'
   printf '%s\n' "$out" | grep -qx 'talos=true'
+  printf '%s\n' "$out" | grep -qx 'kairos-worker=true'
   printf '%s\n' "$out" | grep -qx 'backport_batch=true'
   printf '%s\n' "$out" | grep -qxF "matrix=$full"
   [ -n "$every" ]
