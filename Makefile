@@ -13,6 +13,7 @@ build: build-deps
 	make -C packages/apps/mariadb image
 	make -C packages/apps/clickhouse image
 	make -C packages/apps/kubernetes image
+	make -C packages/system/kubernetes-worker-classes image
 	make -C packages/apps/vpn image
 	make -C packages/system/cozystack-api image
 	make -C packages/system/cozystack-controller image
@@ -166,7 +167,7 @@ values-injection-check:
 # ./internal/... runs in test-controllers; ./test/... runs in a target of its
 # own.
 go-unit-tests:
-	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(wildcard cmd/*))
+	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(wildcard cmd/*)) ./api/workers/v1alpha1
 
 # The nested Go modules (image sources and the published API types) are
 # outside ./... of the root module, so no other target reaches their tests.
