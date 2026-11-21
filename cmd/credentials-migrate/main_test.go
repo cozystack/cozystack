@@ -456,3 +456,301 @@ func TestSeedLeavesOutAReleaseWithARefusedFlag(t *testing.T) {
 		t.Fatal("a release the converted chart refuses must not be converted in part")
 	}
 }
+
+func TestSeedLeavesOutAReleaseWithAReservedUser(t *testing.T) {
+	ctx := context.Background()
+	m := newMigrator(t, release(`{"users":{"web":{},"backup":{}}}`, "0.1.0", true), sourceSecret(map[string]string{"web": "hunter2", "backup": "platform"}))
+	m.o.reservedUsers = stringFlags{"backup", "default"}
+	if err := m.seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st, err := m.loadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why, left := st.Skipped["tenant-foo/postgres-orders"]; !left || !strings.Contains(why, "reserves") {
+		t.Fatalf("state = %+v, want the release left out for the reserved name", st)
+	}
+	for _, name := range []string{"postgres-orders.web.account", "postgres-orders.backup.account"} {
+		if _, ok := m.secret(t, name); ok {
+			t.Fatalf("%s: a release the converted chart refuses must not be converted in part", name)
+		}
+	}
+}
+
+// With a values path, the hook gives the release the controller's valuesFrom
+// entries ahead of the switch, so the converted chart's first render already
+// carries every stored value; other entries keep their place.
+func TestSeedAddsTheAccountValuesFrom(t *testing.T) {
+	ctx := context.Background()
+	hr := release(`{"users":{"web":{},"Api.1":{}}}`, "0.1.0", true)
+	hr.Spec.ValuesFrom = []helmv2.ValuesReference{
+		{Kind: "Secret", Name: "cozystack-values"},
+		account.ValuesFrom("postgres-orders.gone.account", "_accounts", "gone"),
+	}
+	m := newMigrator(t, hr, sourceSecret(map[string]string{"web": "hunter2", "Api.1": "secret"}))
+	m.o.valuesPath = "_accounts"
+	if err := m.seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cur := &helmv2.HelmRelease{}
+	if err := m.c.Get(ctx, client.ObjectKeyFromObject(hr), cur); err != nil {
+		t.Fatal(err)
+	}
+	want := []helmv2.ValuesReference{
+		{Kind: "Secret", Name: "cozystack-values"},
+		account.ValuesFrom("postgres-orders.api-1.account", "_accounts", "Api.1"),
+		account.ValuesFrom("postgres-orders.web.account", "_accounts", "web"),
+	}
+	if len(cur.Spec.ValuesFrom) != len(want) {
+		t.Fatalf("valuesFrom = %+v", cur.Spec.ValuesFrom)
+	}
+	for i := range want {
+		if cur.Spec.ValuesFrom[i] != want[i] {
+			t.Fatalf("valuesFrom[%d] = %+v, want %+v", i, cur.Spec.ValuesFrom[i], want[i])
+		}
+	}
+	if !strings.HasPrefix(want[2].TargetPath, "_accounts.u") || !want[2].Optional {
+		t.Fatalf("entry = %+v", want[2])
+	}
+
+	// Without a values path the release's valuesFrom is left as it is.
+	hr2 := release(`{"users":{"web":{}}}`, "0.1.0", true)
+	m = newMigrator(t, hr2, sourceSecret(map[string]string{"web": "hunter2"}))
+	if err := m.seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.c.Get(ctx, client.ObjectKeyFromObject(hr2), cur); err != nil {
+		t.Fatal(err)
+	}
+	if len(cur.Spec.ValuesFrom) != 0 {
+		t.Fatalf("valuesFrom = %+v, want none", cur.Spec.ValuesFrom)
+	}
+}
+
+func rotationFixture(t *testing.T, suspended bool, annotations map[string]string) (*migrator, *helmv2.HelmRelease) {
+	t.Helper()
+	hr := release(`{"users":{"web":{}}}`, "0.2.0", true)
+	hr.Spec.Suspend = suspended
+	hr.Annotations = annotations
+	m := newMigrator(t, hr, sourceSecret(map[string]string{"backup": "tenant-readable"}))
+	m.o.platformKeys = stringFlags{"backup"}
+	m.o.rotateKeys = stringFlags{"backup"}
+	return m, hr
+}
+
+func TestRotatePlatformKeysOnceAndForcesAnUpgrade(t *testing.T) {
+	ctx := context.Background()
+	m, hr := rotationFixture(t, false, nil)
+	if err := m.rotatePlatformKeys(ctx, hr); err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := m.secret(t, "postgres-orders-credentials")
+	first := string(sec.Data["backup"])
+	if first == "tenant-readable" || len(first) != 32 || sec.Annotations[RotatedAnnotation] == "" {
+		t.Fatalf("source = %v %v", sec.Annotations, len(first))
+	}
+	cur := &helmv2.HelmRelease{}
+	if err := m.c.Get(ctx, client.ObjectKeyFromObject(hr), cur); err != nil {
+		t.Fatal(err)
+	}
+	if cur.Spec.Suspend || cur.Annotations[SuspendedByAnnotation] != "" {
+		t.Fatalf("the suspension the rotation set must be lifted: %+v", cur.Annotations)
+	}
+	if at := cur.Annotations["reconcile.fluxcd.io/forceAt"]; at == "" || at != cur.Annotations["reconcile.fluxcd.io/requestedAt"] {
+		t.Fatalf("want a forced upgrade, annotations = %v", cur.Annotations)
+	}
+
+	// A rerun does not rotate twice.
+	if err := m.rotatePlatformKeys(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	sec, _ = m.secret(t, "postgres-orders-credentials")
+	if string(sec.Data["backup"]) != first {
+		t.Fatal("a rerun must not rotate again")
+	}
+}
+
+// A run stopped between the suspension and the Secret write is finished by
+// the next one, which also lifts the suspension it left.
+func TestRotatePlatformKeysRecoversAnInterruptedRun(t *testing.T) {
+	ctx := context.Background()
+	m, hr := rotationFixture(t, true, map[string]string{SuspendedByAnnotation: "64"})
+	if err := m.rotatePlatformKeys(ctx, hr); err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := m.secret(t, "postgres-orders-credentials")
+	if string(sec.Data["backup"]) == "tenant-readable" {
+		t.Fatal("the rotation must complete")
+	}
+	cur := &helmv2.HelmRelease{}
+	if err := m.c.Get(ctx, client.ObjectKeyFromObject(hr), cur); err != nil {
+		t.Fatal(err)
+	}
+	if cur.Spec.Suspend {
+		t.Fatal("the suspension an earlier run set must be lifted")
+	}
+}
+
+// A release someone else suspended stays suspended and is left out with no
+// force request, which helm-controller would spend while it is suspended; the
+// rerun after the resume forces the upgrade, once.
+func TestRotatePlatformKeysKeepsAForeignSuspension(t *testing.T) {
+	ctx := context.Background()
+	m, hr := rotationFixture(t, true, nil)
+	if err := m.rotatePlatformKeys(ctx, hr); err == nil || !strings.Contains(err.Error(), "suspended by someone else") {
+		t.Fatalf("err = %v", err)
+	}
+	cur := &helmv2.HelmRelease{}
+	if err := m.c.Get(ctx, client.ObjectKeyFromObject(hr), cur); err != nil {
+		t.Fatal(err)
+	}
+	if !cur.Spec.Suspend || cur.Annotations["reconcile.fluxcd.io/forceAt"] != "" || cur.Annotations["reconcile.fluxcd.io/requestedAt"] != "" {
+		t.Fatalf("suspend = %v, annotations = %v", cur.Spec.Suspend, cur.Annotations)
+	}
+	sec, _ := m.secret(t, "postgres-orders-credentials")
+	rotated := string(sec.Data["backup"])
+	if rotated == "tenant-readable" || sec.Annotations[ForcedAnnotation] != "" {
+		t.Fatalf("source = %v", sec.Annotations)
+	}
+
+	// Resumed: the rerun forces the upgrade without rotating again.
+	patch := client.MergeFrom(cur.DeepCopy())
+	cur.Spec.Suspend = false
+	if err := m.c.Patch(ctx, cur, patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.rotatePlatformKeys(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.c.Get(ctx, client.ObjectKeyFromObject(hr), cur); err != nil {
+		t.Fatal(err)
+	}
+	forceAt := cur.Annotations["reconcile.fluxcd.io/forceAt"]
+	if forceAt == "" || forceAt != cur.Annotations["reconcile.fluxcd.io/requestedAt"] {
+		t.Fatalf("want a forced upgrade, annotations = %v", cur.Annotations)
+	}
+	sec, _ = m.secret(t, "postgres-orders-credentials")
+	if string(sec.Data["backup"]) != rotated || sec.Annotations[ForcedAnnotation] != sec.Annotations[RotatedAnnotation] {
+		t.Fatalf("source = %v", sec.Annotations)
+	}
+
+	// Forced once: a further rerun leaves the request alone.
+	m.now = func() time.Time { return time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC) }
+	if err := m.rotatePlatformKeys(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.c.Get(ctx, client.ObjectKeyFromObject(hr), cur); err != nil {
+		t.Fatal(err)
+	}
+	if cur.Annotations["reconcile.fluxcd.io/forceAt"] != forceAt {
+		t.Fatal("a rerun after the forced upgrade must not force again")
+	}
+}
+
+// rotationFinishFixture is a seeded release on the converted chart whose
+// values still carry a password and whose source holds a platform key due
+// for rotation; patches of the release go through onPatch first.
+func rotationFinishFixture(t *testing.T, onPatch func(c client.WithWatch, hr *helmv2.HelmRelease, data []byte) error) *migrator {
+	t.Helper()
+	funcs := &interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		if hr, ok := obj.(*helmv2.HelmRelease); ok && onPatch != nil {
+			data, err := patch.Data(obj)
+			if err != nil {
+				return err
+			}
+			if err := onPatch(c, hr, data); err != nil {
+				return err
+			}
+		}
+		return c.Patch(ctx, obj, patch, opts...)
+	}}
+	hr := release(`{"users":{"web":{"password":"leftover"}}}`, "0.1.0", true)
+	m := newMigratorWith(t, funcs, hr, sourceSecret(map[string]string{"web": "hunter2", "backup": "tenant-readable"}))
+	m.o.platformKeys = stringFlags{"backup"}
+	m.o.rotateKeys = stringFlags{"backup"}
+	if err := m.seed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m.switchChart(t, "0.2.0", true)
+	return m
+}
+
+// Stripping the passwords from the values starts a render that reads the
+// source with lookup, so the release is suspended before the values change;
+// otherwise that render could write the retired backup password back after
+// the rotation, and nothing would retry.
+func TestFinishSuspendsBeforeTheValuesChange(t *testing.T) {
+	ctx := context.Background()
+	valuesPatched, unsuspended := false, false
+	m := rotationFinishFixture(t, func(c client.WithWatch, hr *helmv2.HelmRelease, data []byte) error {
+		if !strings.Contains(string(data), `"values"`) {
+			return nil
+		}
+		valuesPatched = true
+		cur := &helmv2.HelmRelease{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(hr), cur); err != nil {
+			return err
+		}
+		if !cur.Spec.Suspend {
+			unsuspended = true
+		}
+		return nil
+	})
+	if err := m.finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !valuesPatched {
+		t.Fatal("the leftover password must be stripped from the values")
+	}
+	if unsuspended {
+		t.Fatal("the values changed while the release was not suspended for the rotation")
+	}
+	cur := &helmv2.HelmRelease{}
+	if err := m.c.Get(ctx, types.NamespacedName{Namespace: "tenant-foo", Name: "postgres-orders"}, cur); err != nil {
+		t.Fatal(err)
+	}
+	if cur.Spec.Suspend || cur.Annotations[SuspendedByAnnotation] != "" || cur.Annotations["reconcile.fluxcd.io/forceAt"] == "" {
+		t.Fatalf("suspend = %v, annotations = %v", cur.Spec.Suspend, cur.Annotations)
+	}
+	sec, _ := m.secret(t, "postgres-orders-credentials")
+	if string(sec.Data["backup"]) == "tenant-readable" {
+		t.Fatal("the backup password must be rotated")
+	}
+}
+
+// A suspension that does not persist leaves the release out before its
+// values change or its platform password is rotated.
+func TestFinishLeavesOutAReleaseThatDoesNotStaySuspended(t *testing.T) {
+	ctx := context.Background()
+	m := rotationFinishFixture(t, func(_ client.WithWatch, hr *helmv2.HelmRelease, _ []byte) error {
+		hr.Spec.Suspend = false
+		return nil
+	})
+	err := m.finish(ctx)
+	if err == nil || !strings.Contains(err.Error(), "did not stay suspended") {
+		t.Fatalf("err = %v", err)
+	}
+	sec, _ := m.secret(t, "postgres-orders-credentials")
+	if string(sec.Data["backup"]) != "tenant-readable" || sec.Annotations[RotatedAnnotation] != "" {
+		t.Fatalf("source = %v", sec.Annotations)
+	}
+	cur := &helmv2.HelmRelease{}
+	if err := m.c.Get(ctx, types.NamespacedName{Namespace: "tenant-foo", Name: "postgres-orders"}, cur); err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := json.Unmarshal(cur.Spec.Values.Raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := values["users"].(map[string]any)["web"].(map[string]any)["password"]; !has {
+		t.Fatal("the values must not change before the suspension holds")
+	}
+}
+
+func TestRunRefusesARotateKeyThatIsNotAPlatformKey(t *testing.T) {
+	err := run([]string{"finish", "--migration=65", "--kind=ClickHouse", "--format=sha256", "--rotate-key=backup"})
+	if err == nil || !strings.Contains(err.Error(), "not a --platform-key") {
+		t.Fatalf("err = %v", err)
+	}
+}
