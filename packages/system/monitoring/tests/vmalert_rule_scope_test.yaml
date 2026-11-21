@@ -8,6 +8,7 @@ suite: VMAlert selects VMRules only from namespaces its own metrics come from
 # namespace.cozystack.io/monitoring label mirrors how vmagent.yaml scopes
 # scrapes. Root keeps selectAllByDefault, because the infrastructure namespaces
 # carry no such label and a selector would silence the platform's own alerts.
+# It skips the rules an application renders for its tenant's VMAlert.
 
 set:
   _namespace:
@@ -28,8 +29,16 @@ tests:
       - equal:
           path: spec.selectAllByDefault
           value: true
-      - notExists:
+      - equal:
           path: spec.ruleNamespaceSelector
+          value: {}
+      - equal:
+          path: spec.ruleSelector.matchExpressions
+          value:
+            - key: monitoring.cozystack.io/scope
+              operator: NotIn
+              values:
+                - tenant
 
   - it: keeps the cluster-wide selection for the platform monitoring package
     release:
@@ -52,3 +61,5 @@ tests:
       - equal:
           path: spec.ruleNamespaceSelector.matchLabels["namespace.cozystack.io/monitoring"]
           value: tenant-foo
+      - notExists:
+          path: spec.ruleSelector

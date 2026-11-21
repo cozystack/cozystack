@@ -30,10 +30,19 @@ spec:
     Platform monitoring is the cluster-wide view: it must keep seeing the
     infrastructure VMRules, which live outside any tenant namespace
     (cozy-monitoring, cozy-kubevirt-cdi, cozy-linstor, ...). Those namespaces
-    carry no namespace.cozystack.io/monitoring label, so any selector would
-    cut them off.
+    carry no namespace.cozystack.io/monitoring label, so it selects rules in
+    every namespace. It skips the rules an application renders for its
+    tenant's VMAlert, labelled monitoring.cozystack.io/scope=tenant, because
+    the operators' cluster-wide rules already cover the same metrics here.
   */}}
   selectAllByDefault: true
+  ruleNamespaceSelector: {}
+  ruleSelector:
+    matchExpressions:
+      - key: monitoring.cozystack.io/scope
+        operator: NotIn
+        values:
+          - tenant
   {{- else }}
   {{- /*
     A tenant VMAlert evaluates rules against its own vmselect, which only holds
