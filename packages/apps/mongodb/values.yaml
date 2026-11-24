@@ -187,7 +187,7 @@ backup:
 ##
 
 ## @typedef {struct} Bootstrap - Bootstrap configuration for restoring a database cluster from a backup.
-## @field {bool} enabled - Whether to restore from a backup.
+## @field {bool} enabled - Restore the backup named in `backupName` into this application. First create or update the application with `backup.enabled=true` and `bootstrap.enabled=false`, wait until the database and its backup agents are ready, then set `bootstrap.enabled=true`. Enabling backups and bootstrap in the same change is not supported.
 ## @field {string} [recoveryTime] - Timestamp for point-in-time recovery; empty means latest.
 ## @pattern ^[0-9TZtz:.+ -]*$
 ## @field {string} backupName - Name of backup to restore from.
