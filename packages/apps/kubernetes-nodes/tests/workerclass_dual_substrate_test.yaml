@@ -1,0 +1,101 @@
+suite: both substrate sources in one class
+templates: [templates/nodegroup.yaml]
+release: {name: kubernetes-nodes-myk8s-md0, namespace: tenant-test}
+set:
+  cluster: myk8s
+  _cluster: {cluster-domain: cozy.local}
+  version: v1.35
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ''
+  resources: {cpu: '4', memory: 8Gi}
+  substrate: proxmox
+  workerClassName: both
+  proxmox: {full: false, network: {bridge: vmbr0}, dnsServers: ['192.0.2.53']}
+kubernetesProvider:
+  scheme:
+    cluster.x-k8s.io/v1beta1/MachineSet:
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    infrastructure.cluster.x-k8s.io/v1alpha1/ProxmoxMachineTemplate:
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: proxmoxmachinetemplates}
+      namespaced: true
+    infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate:
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    cozystack.io/v1alpha1/WorkerClass:
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+  objects:
+    - apiVersion: cluster.x-k8s.io/v1beta1
+      kind: MachineSet
+      metadata: {name: ignored, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      kind: ProxmoxMachineTemplate
+      metadata: {name: ignored, namespace: tenant-test}
+    - apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      kind: KubevirtMachineTemplate
+      metadata: {name: ignored, namespace: tenant-test}
+    - apiVersion: cozystack.io/v1alpha1
+      kind: WorkerClass
+      metadata: {name: both}
+      spec:
+        bootstrap: talos
+        talos:
+          version: v1.13.12
+          schematicID: test123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        substrates:
+          proxmox: {templateTags: [talos-v1.13.12]}
+          kubevirt: {osImage: {factory: {version: v1.13.6, imageFactoryURL: https://import.example.com}}}
+    - apiVersion: cozystack.io/v1alpha1
+      kind: WorkerClass
+      metadata: {name: proxmox-only}
+      spec:
+        bootstrap: talos
+        talos:
+          version: v1.13.12
+          schematicID: test123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        substrates:
+          proxmox: {templateTags: [talos-v1.13.12]}
+    - apiVersion: cozystack.io/v1alpha1
+      kind: WorkerClass
+      metadata: {name: stale-template}
+      spec:
+        bootstrap: talos
+        talos:
+          version: v1.13.12
+          schematicID: test123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        substrates:
+          proxmox: {templateTags: [talos-v1.13.6]}
+tests:
+  - it: renders the proxmox source without taking the kubevirt source
+    documentSelector: {path: kind, value: ProxmoxMachineTemplate}
+    asserts:
+      - isKind: {of: ProxmoxMachineTemplate}
+
+  - it: still renders a class with only a Proxmox source
+    set: {workerClassName: proxmox-only}
+    documentSelector: {path: kind, value: ProxmoxMachineTemplate}
+    asserts:
+      - isKind: {of: ProxmoxMachineTemplate}
+
+  - it: keeps the KubeVirt source on a KubeVirt pool of the same class
+    set: {substrate: kubevirt}
+    documentSelector: {path: kind, value: KubevirtMachineTemplate}
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: https://import.example.com/image/test123/v1.13.6/openstack-amd64.raw.xz
+
+  - it: points a template that carries another Talos at the class, not at pool fields
+    set: {workerClassName: stale-template}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "stale-template" spec.substrates.proxmox.templateTags selects a template tagged "talos-v1.13.6", but its spec.talos.version is "v1.13.12"'

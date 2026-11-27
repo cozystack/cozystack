@@ -2,6 +2,7 @@
 # Sourced by the chainsaw kubernetes-latest/previous Tests after cd to repo root.
 . hack/e2e-chainsaw/_lib/remediation-guard.sh
 . hack/e2e-chainsaw/_lib/talos-image-cache.sh
+. hack/e2e-chainsaw/_lib/kube-context.sh
 
 # The QEMU sandbox, which no CI lane boots, exercises replicated DRBD storage.
 # The container lane cannot represent three DRBD nodes on one shared kernel, so
@@ -18,22 +19,46 @@ cozy_e2e_storage_class() {
   esac
 }
 
-# talos_spec_block: emit the tenant KubernetesNodes CR `spec.talos` block with the Talos
-# OS image cache (imageFactoryURL) when the in-sandbox cache is up. Prints nothing
-# when it falls back to the public default, so the chart default applies.
-# Indented for insertion directly under `spec:` in the heredoc below.
+# talos_image_cache_class: print the WorkerClass that points worker DataVolume
+# imports at the in-sandbox Talos OS image cache at $1, with every other Talos
+# setting the chart default, so the pool renders what the platform class would
+# apart from the factory it imports from.
+talos_image_cache_class() {
+  local defaults=packages/apps/kubernetes-nodes/files/worker-defaults.json
+  printf 'apiVersion: cozystack.io/v1alpha1\nkind: WorkerClass\nmetadata:\n  name: e2e-talos-image-cache\nspec:\n  bootstrap: talos\n  talos:\n'
+  printf '    version: %s\n' "$(jq --raw-output '.talos.version' "$defaults")"
+  printf '    schematicID: %s\n' "$(jq --raw-output '.talos.schematicID' "$defaults")"
+  printf '    imageFactoryURL: %s\n' "$1"
+  printf '    installerRepository: %s\n' "$(jq --raw-output '.talos.installerRepository' "$defaults")"
+}
+
+# talos_class_block: when the in-sandbox Talos OS image cache is up, publish the
+# WorkerClass that imports from it and emit the tenant KubernetesNodes CR line
+# selecting it. Prints nothing when it falls back to the public default, so the
+# pool gets the platform class. A pool carries no Talos settings of its own.
 #
-# No trailing newline, unlike the single-key helper this replaced: the caller reads
-# it through `$(...)`, which strips one anyway, and `${talos_block}` sits on a line
-# of its own in the heredoc, which supplies the break before the next `spec` key.
-# An empty result therefore leaves a blank line, which is valid YAML.
-talos_spec_block() {
+# Indented for insertion directly under `spec:`; no trailing newline, since the
+# caller reads it through `$(...)` and `${talos_block}` sits on its own line.
+talos_class_block() {
   local url
   url=$(resolve_talos_image_factory_url)
   [ -n "$url" ] || return 0
-  printf '  talos:\n'
-  printf '    imageFactoryURL: %s\n' "$url"
+  local context
+  context=$(cozy_kube_context "${COZY_E2E_CONTEXT:-}") || return 1
+  talos_image_cache_class "$url" | kubectl --context "$context" apply --filename - >&2 || return 1
+  # Admission refuses a pool on a class the controller has not protected yet.
+  kubectl --context "$context" wait workerclass/e2e-talos-image-cache --for=create --timeout=2m >&2 || return 1
+  kubectl --context "$context" wait workerclass/e2e-talos-image-cache --for='jsonpath={.metadata.finalizers[?(@=="cozystack.io/workerclass-in-use")]}=cozystack.io/workerclass-in-use' --timeout=2m >&2 || return 1
+  printf '  workerClassName: e2e-talos-image-cache\n'
   return 0
+}
+
+# tenant_apply: applies a tenant CR from stdin on the context the pool's
+# WorkerClass was published to, so the cluster and its pool land together, or
+# on the ambient context when the pool takes the platform class and no class
+# was published.
+tenant_apply() {
+  kubectl ${1:+--context "$1"} apply --filename -
 }
 
 # kubectl_wait_retry: wraps `kubectl wait` with retries against transient
@@ -5769,14 +5794,18 @@ YAML
   fi
 
   # Point worker DataVolume imports at the in-sandbox Talos OS image cache when it
-  # is up, falling back to the public factory otherwise. Worker image pulls use
-  # the chart's public-registry default. Emitted right under spec: of the
-  # KubernetesNodes pool below as `talos: { imageFactoryURL: ... }`, or nothing
-  # when the default applies. The Kubernetes CR takes no worker image field.
-  local talos_block
-  talos_block=$(talos_spec_block)
+  # is up, through a WorkerClass, falling back to the platform class otherwise.
+  # Emitted right under spec: of the KubernetesNodes pool below as
+  # `workerClassName: ...`, or nothing when the platform class applies. The
+  # Kubernetes CR takes no worker image field.
+  local talos_block talos_context=""
+  talos_block=$(talos_class_block) || return 1
+  # The cluster and its pool go where the pool's WorkerClass went.
+  if [ -n "$talos_block" ]; then
+    talos_context=$(cozy_kube_context "${COZY_E2E_CONTEXT:-}") || return 1
+  fi
 
-  kubectl apply -f - <<EOF
+  tenant_apply "$talos_context" <<EOF
 apiVersion: apps.cozystack.io/v1alpha1
 kind: Kubernetes
 metadata:
@@ -5861,7 +5890,7 @@ EOF
   # roles: [ingress-nginx] so the ingress-nginx addon has a node to schedule on.
   local _worker_pool_requested_at
   _worker_pool_requested_at=$(date +%s)
-  kubectl apply -f - <<EOF
+  tenant_apply "$talos_context" <<EOF
 apiVersion: apps.cozystack.io/v1alpha1
 kind: KubernetesNodes
 metadata:

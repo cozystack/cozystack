@@ -387,16 +387,11 @@ VALUES
     rm -rf "$TMP"
 }
 
-@test "sysctl types are rejected by both the schema and the render-time guard" {
+@test "sysctl types a pool without a class stores are rejected at render" {
     TMP=$(mktemp -d)
     for value in '11255' 'false' 'null' '["1"]' '{"evil":"$(id)"}'; do
         input="talos.sysctls={\"kernel.panic\":$value}"
         if render_sysctl_pool "$TMP/r.yaml" --set-json "$input"; then
-            echo "FAIL: schema accepted a non-string sysctl: $value"
-            false
-        fi
-        grep -q 'values don.t meet the specifications' "$TMP/r.yaml.err"
-        if render_sysctl_pool "$TMP/r.yaml" --skip-schema-validation --set-json "$input"; then
             echo "FAIL: template accepted a non-string sysctl: $value"
             false
         fi
@@ -405,11 +400,6 @@ VALUES
     for value in '"$(id)"' 'false' '0' '[]' '["1"]'; do
         input="talos.sysctls=$value"
         if render_sysctl_pool "$TMP/r.yaml" --set-json "$input"; then
-            echo "FAIL: schema accepted a non-map sysctls: $value"
-            false
-        fi
-        grep -q 'values don.t meet the specifications' "$TMP/r.yaml.err"
-        if render_sysctl_pool "$TMP/r.yaml" --skip-schema-validation --set-json "$input"; then
             echo "FAIL: template accepted a non-map sysctls: $value"
             false
         fi

@@ -139,3 +139,7 @@ spec:
           kubectl delete kubernetesnodes.apps.cozystack.io -n "${COZY_PROXMOX_NS:-tenant-e2eproxmox}" --all --ignore-not-found
           kubectl delete kubernetes.apps.cozystack.io -n "${COZY_PROXMOX_NS:-tenant-e2eproxmox}" --all --ignore-not-found
           kubectl delete tenant.apps.cozystack.io e2eproxmox -n tenant-root --ignore-not-found
+          cd ../../..
+          . hack/e2e-chainsaw/_lib/kube-context.sh
+          context=$(cozy_kube_context "${COZY_PROXMOX_CONTEXT:-}")
+          kubectl --context "$context" delete workerclass e2e-proxmox-worker --ignore-not-found --wait=true --timeout=2m

@@ -8,16 +8,14 @@
 #
 # Nonempty objects with declared properties merge recursively. Arrays, dictionaries
 # (additionalProperties), free-form objects and objects whose schema marks
-# x-kubernetes-map-type: atomic are replaced as a whole, so a pool that sets its
-# own registryMirrors never receives platform entries. Explicit {}, [], false, 0,
+# x-kubernetes-map-type: atomic are replaced as a whole. Explicit {}, [], false, 0,
 # "" and permitted null values win. An empty object disables installation defaults
 # for that object.
 # An object whose children are alternatives that each stand complete carries the
 # atomic marker, or a default for one child is merged into an application that
-# chose another. In the platform packages that is the worker image of a node pool,
-# a vm-disk source and the custom OIDC configuration of a Kubernetes cluster and
-# of a monitoring stack. docs/agents/overview.md says when the marker fits and when
-# it does not.
+# chose another. In the platform packages that is a vm-disk source and the custom
+# OIDC configuration of a Kubernetes cluster and of a monitoring stack.
+# docs/agents/overview.md says when the marker fits and when it does not.
 # Existing normalization of required, non-nullable null fields still applies.
 # A null set here for a field that also has a developer default is stored as null
 # by kubectl and Terraform, but the dashboard form shows the developer default and

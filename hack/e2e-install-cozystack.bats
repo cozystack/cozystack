@@ -41,7 +41,7 @@
   # 12-minute node-join deadline and fail (or merely make) the kubernetes-* tests
   # (see cozystack/cozystack#3231). This Deployment fetches the image ONCE with a
   # hard curl retry loop and serves it locally; tenant CRs then point
-  # spec.talos.imageFactoryURL at its Service. Deployed here (before the long
+  # a WorkerClass imageFactoryURL at its Service. Deployed here (before the long
   # install) so the seed download overlaps the install churn — readiness is gated
   # at point-of-use in hack/e2e-chainsaw/_lib/talos-image-cache.sh, called from
   # run-kubernetes.sh, which falls back to the public factory if the mirror never

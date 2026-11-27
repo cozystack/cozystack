@@ -1,0 +1,221 @@
+suite: worker OS configuration from a WorkerClass
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: u1.medium
+  storageClass: replicated
+
+kubernetesProvider:
+  scheme:
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterInstancetype":
+      gvr: {group: instancetype.kubevirt.io, version: v1beta1, resource: virtualmachineclusterinstancetypes}
+      namespaced: false
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "storage.k8s.io/v1/StorageClass":
+      gvr: {group: storage.k8s.io, version: v1, resource: storageclasses}
+      namespaced: false
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: ignored-kmt, namespace: tenant-test}
+    - kind: VirtualMachineClusterInstancetype
+      apiVersion: instancetype.kubevirt.io/v1beta1
+      metadata: {name: u1.medium}
+    - kind: StorageClass
+      apiVersion: storage.k8s.io/v1
+      metadata: {name: replicated}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: talos-1a2b3c4d}
+      spec:
+        bootstrap: talos
+        talos:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: legacy-0a1b2c3d}
+      spec:
+        bootstrap: talos
+        talos:
+          version: v1.13.12
+          schematicID: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
+          imageFactoryURL: https://factory.talos.dev
+          installerRepository: factory.talos.dev/installer
+
+tests:
+  - it: renders the class's image source and names the class on the MachineDeployment
+    set:
+      workerClassName: talos-1a2b3c4d
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: https://factory.example.com/image/class123/v1.13.12/openstack-amd64.raw.xz
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
+      - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/class"]
+          value: talos-1a2b3c4d
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/renderer"]
+          value: class-aware
+        documentSelector: {path: kind, value: MachineDeployment}
+
+  - it: marks a pool without a class as rendered by this chart and names no class
+    asserts:
+      - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/renderer"]
+          value: class-aware
+        documentSelector: {path: kind, value: MachineDeployment}
+      - notExists:
+          path: metadata.annotations["workerclasses.cozystack.io/class"]
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: https://factory.talos.dev/image/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515/v1.13.12/openstack-amd64.raw.xz
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
+
+  - it: renders the OS settings a pool without a class stores
+    set:
+      talos:
+        version: v1.13.6
+        imageFactoryURL: https://mirror.example.com
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: https://mirror.example.com/image/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515/v1.13.6/openstack-amd64.raw.xz
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
+
+  - it: refuses each OS key on a pool with a class, an empty one included
+    set:
+      workerClassName: talos-1a2b3c4d
+      kernelModules: []
+      osImage: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool: kernelModules, osImage is set by the WorkerClass "talos-1a2b3c4d" and cannot be set on a pool'
+
+  - it: refuses Talos settings on a pool with a class
+    set:
+      workerClassName: talos-1a2b3c4d
+      talos:
+        version: v1.13.6
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool: talos is set by the WorkerClass'
+
+  - it: refuses a class that does not exist
+    set:
+      workerClassName: missing
+    asserts:
+      - failedTemplate:
+          errorPattern: 'workerClassName "missing": no WorkerClass of that name exists'
+
+  - it: refuses the move onto a class when the live pool would get other templates
+    set:
+      workerClassName: talos-1a2b3c4d
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations: {workerclasses.cozystack.io/renderer: class-aware}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {name: kubernetes-myk8s-md0-legacy}}
+                infrastructureRef: {name: kubernetes-myk8s-md0-legacy}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'moving the pool onto WorkerClass "talos-1a2b3c4d" changes its bootstrap or infrastructure template'
+
+  - it: does not hold a pool an earlier chart rendered to the template check
+    set:
+      workerClassName: talos-1a2b3c4d
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {name: kubernetes-myk8s-md0-legacy}}
+                infrastructureRef: {name: kubernetes-myk8s-md0-legacy}
+    asserts:
+      - hasDocuments:
+          count: 4
+
+  # kubernetes-myk8s-md0-e04cfe and -d81a0c are the template names the pool
+  # renders without a class on the chart defaults; the snapshot test pins the
+  # same render. A class carrying exactly those settings must keep them.
+  - it: renders the templates of a pool without a class from a class with its settings
+    set:
+      workerClassName: legacy-0a1b2c3d
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e04cfe}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-d81a0c}
+        documentSelector: {path: kind, value: MachineDeployment}
+
+  - it: moves a pool onto a class that keeps its templates
+    set:
+      workerClassName: legacy-0a1b2c3d
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations: {workerclasses.cozystack.io/renderer: class-aware}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {name: kubernetes-myk8s-md0-e04cfe}}
+                infrastructureRef: {name: kubernetes-myk8s-md0-d81a0c}
+    asserts:
+      - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/class"]
+          value: legacy-0a1b2c3d
+        documentSelector: {path: kind, value: MachineDeployment}
+
+  - it: refuses a family alias, which only admission resolves to a class
+    set:
+      workerClassName: talos
+    asserts:
+      - failedTemplate:
+          errorPattern: 'workerClassName "talos" is a family alias that only admission resolves; a HelmRelease written directly must name a WorkerClass'

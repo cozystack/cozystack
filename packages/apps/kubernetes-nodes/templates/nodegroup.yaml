@@ -18,11 +18,12 @@
   the point it is resolved, below. Both call sites read one table, from
   files/worker-defaults.json.
 */}}
+{{- include "kubernetes-nodes.workerContext" . }}
 {{- include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
       "root" .
       "talosVersion" .Values.talos.version
       "kubernetesVersion" .Values.version
-      "remedy" "Bump 'version' or set talos.version explicitly.") }}
+      "remedy" (ternary (printf "Bump 'version' or select a WorkerClass whose spec.talos.version supports it; WorkerClass %q is immutable." (toString .Values.workerClassName)) "Bump 'version' or set talos.version explicitly." (ne (toString (.Values.workerClassName | default "")) ""))) }}
 {{- $clusterName := include "kubernetes-nodes.clusterName" . }}
 {{- $groupName := include "kubernetes-nodes.groupName" . }}
 {{- include "kubernetes-nodes.assertNoForeignPool" . }}
@@ -95,6 +96,9 @@
          that names no version is the operator's call and passes. */}}
 {{-   range $.Values.proxmox.templateTags }}
 {{-     if and (regexMatch "^talos-v[0-9]+\\.[0-9]+\\.[0-9]+" .) (ne . (printf "talos-%s" $.Values.talos.version)) }}
+{{-       if ne (toString ($.Values.workerClassName | default "")) "" }}
+{{-         fail (printf "WorkerClass %q spec.substrates.proxmox.templateTags selects a template tagged %q, but its spec.talos.version is %q: the workers would boot the template's Talos and not the one their machineconfig names. Select a WorkerClass whose template tags and Talos release agree; build its template with hack/proxmox-talos-template.sh." (toString $.Values.workerClassName) . $.Values.talos.version) }}
+{{-       end }}
 {{-       fail (printf "proxmox.templateTags selects a template tagged %q, but talos.version is %q: the workers would boot the template's Talos and not the one their machineconfig names. Build a template for %s with hack/proxmox-talos-template.sh and list its tags, or set talos.version to the release the template carries." . $.Values.talos.version $.Values.talos.version) }}
 {{-     end }}
 {{-   end }}
@@ -266,8 +270,9 @@ spec:
       {{- end }}
       runStrategy: Always
       dataVolumeTemplates:
-      {{- /* This pool selects its worker OS image source via .Values.osImage (the
-             WorkerImage union in values.yaml); every field defaults to the pool's
+      {{- /* This pool's worker OS image source is the effective .Values.osImage:
+             the WorkerClass's substrates.kubevirt.osImage, or the WorkerImage a
+             pool without a class stores. Every field defaults to the effective
              talos.*:
                * osImage omitted / osImage.factory — import the raw image over HTTP from
                  the Talos Image Factory (or a mirror): one download per worker.
@@ -310,7 +315,7 @@ spec:
               "root" $
               "talosVersion" $reqVersion
               "kubernetesVersion" $.Values.version
-              "remedy" (printf "nodeGroup %s reaches this Talos release through its osImage override, not through talos.version. Bump 'version', change the osImage version, or drop the override so the pool follows talos.version." .groupName)) }}
+              "remedy" (ternary (printf "nodeGroup %s reaches this Talos release through spec.substrates.kubevirt.osImage of WorkerClass %q, not through its spec.talos.version. Bump 'version' or select a WorkerClass whose image release supports it." .groupName (toString $.Values.workerClassName)) (printf "nodeGroup %s reaches this Talos release through its osImage override, not through talos.version. Bump 'version', change the osImage version, or drop the override so the pool follows talos.version." .groupName) (ne (toString ($.Values.workerClassName | default "")) ""))) }}
       {{- end }}
       {{- $httpURL := printf "%s/image/%s/%s/openstack-amd64.raw.xz" ($reqFactoryURL | trimSuffix "/") $reqSchematicID $reqVersion }}
       {{- $goldenName := printf "talos-worker-%s-%s" $reqSchematicID $reqVersion }}
@@ -410,7 +415,7 @@ spec:
       {{-   $goldenDV := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" "cozy-public" $goldenName }}
       {{-   if and (not $goldenDV) (not (lookup "v1" "PersistentVolumeClaim" "cozy-public" $goldenName)) }}
       {{-     if not $poolCloned }}
-      {{-       fail (printf "nodeGroup %q: osImage.builtin requested golden image %q not found in cozy-public, neither as a DataVolume nor as a PVC — enable the cozystack.kubernetes-worker-image catalog via bundles.enabledPackages with a matching (schematicID, version) entry, or switch this pool to osImage.factory." .groupName $goldenName) }}
+      {{-       fail (printf "nodeGroup %q: osImage.builtin requested golden image %q not found in cozy-public, neither as a DataVolume nor as a PVC — enable the cozystack.kubernetes-worker-image catalog via bundles.enabledPackages with a matching (schematicID, version) entry, or select an image source that imports over HTTP: %s." .groupName $goldenName (ternary (printf "a WorkerClass with substrates.kubevirt.osImage.factory instead of WorkerClass %q" (toString $.Values.workerClassName)) "osImage.factory on this pool" (ne (toString ($.Values.workerClassName | default "")) ""))) }}
       {{-     end }}
       {{-   else }}
       {{- /* Fail only on a golden whose import is failing, not on "not yet
@@ -491,7 +496,7 @@ spec:
       {{-       if $resolvedFromDefault }}
       {{-         $defaultNote = printf " An empty storageClass was resolved to %q, the class CDI binds a disk that names none on." $defaultSC }}
       {{-       end }}
-      {{-       fail (printf "nodeGroup %q: storageClass %q differs from golden image %q storageClass %q — across StorageClasses CDI either falls back to a host-assisted copy over the pod network (different CSI drivers or volume modes) or leaves a clone into the other class to the CSI driver.%s Neither side can be moved in place: this golden's class is fixed for its lifetime, because a DataVolume spec cannot be patched, and the pool's storageClass is immutable on an existing pool. So add a NEW kubernetes-worker-image catalog entry with a different (schematicID, version) on storageClass %q (kubernetesWorkerImage.images in the cozystack-platform Package values) and point this pool's osImage.builtin at it; or, once no pool clones this golden, delete it and let the catalog recreate it on that class. Switching this pool to osImage.factory also resolves it." .groupName $workerSC $goldenName $goldenSC $defaultNote $workerSC) }}
+      {{-       fail (printf "nodeGroup %q: storageClass %q differs from golden image %q storageClass %q — across StorageClasses CDI either falls back to a host-assisted copy over the pod network (different CSI drivers or volume modes) or leaves a clone into the other class to the CSI driver.%s Neither side can be moved in place: this golden's class is fixed for its lifetime, because a DataVolume spec cannot be patched, and the pool's storageClass is immutable on an existing pool. So add a NEW kubernetes-worker-image catalog entry with a different (schematicID, version) on storageClass %q (kubernetesWorkerImage.images in the cozystack-platform Package values)%s Or, once no pool clones this golden, delete it and let the catalog recreate it on that class." .groupName $workerSC $goldenName $goldenSC $defaultNote $workerSC (ternary ". Select a WorkerClass with substrates.kubevirt.osImage.builtin pointing to that entry, or with substrates.kubevirt.osImage.factory." " and point this pool's osImage.builtin at it. Switching this pool to osImage.factory also resolves it." (ne (toString ($.Values.workerClassName | default "")) ""))) }}
       {{-     end }}
       {{-     $goldenStorage := dig "spec" "storage" "resources" "requests" "storage" "" $goldenDV }}
       {{- /* Same authority argument as the class one line up: a golden whose spec
@@ -1041,6 +1046,21 @@ spec:
 {{- $kubevirtmachinetemplateHash := $kubevirtmachinetemplate | sha256sum | trunc 6 }}
 {{- $kubevirtmachinetemplateName := printf "%s-%s-%s" $clusterName $groupName $kubevirtmachinetemplateHash }}
 {{- $kubevirtmachinetemplateNames = append $kubevirtmachinetemplateNames $kubevirtmachinetemplateName }}
+{{- /* The first render with a class of a pool this chart rendered without one
+       is the platform migration moving it, which must keep its workers: the
+       class carries exactly the settings the pool rendered, so the template
+       names stay. A pool whose live MachineDeployment lacks the renderer
+       marker was rendered by an earlier chart and is not held to this. */}}
+{{- $workerClass := get .Values "workerClassName" | default "" | toString }}
+{{- if ne $workerClass "" }}
+{{- $livePool := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" $.Release.Namespace (printf "%s-%s" $clusterName $groupName) }}
+{{- $liveAnnotations := dig "metadata" "annotations" dict ($livePool | default dict) }}
+{{- if and (hasKey $liveAnnotations "workerclasses.cozystack.io/renderer") (not (hasKey $liveAnnotations "workerclasses.cozystack.io/class")) }}
+{{- if or (ne (dig "spec" "template" "spec" "bootstrap" "configRef" "name" "" $livePool) $talosConfigTemplateName) (ne (dig "spec" "template" "spec" "infrastructureRef" "name" "" $livePool) $kubevirtmachinetemplateName) }}
+{{- fail (printf "moving the pool onto WorkerClass %q changes its bootstrap or infrastructure template, which would replace its workers; the class must carry exactly the settings the pool renders" $workerClass) }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: {{ $machineTemplateKind }}
 metadata:
@@ -1058,6 +1078,10 @@ metadata:
   annotations:
     cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size: "{{ $group.minReplicas }}"
     cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size: "{{ $group.maxReplicas }}"
+    workerclasses.cozystack.io/renderer: class-aware
+    {{- with $workerClass }}
+    workerclasses.cozystack.io/class: {{ . | quote }}
+    {{- end }}
     cluster.x-k8s.io/autoscaling-options-maxnodeprovisiontime: {{ include "kubernetes.positiveDuration" (dict "field" "maxNodeProvisionTime" "value" $.Values.maxNodeProvisionTime) | quote }}
     {{- if $effectiveMemory }}
     {{-   $sysBytes := include "cozy-lib.resources.toFloat" $systemReservedMemory | float64 }}

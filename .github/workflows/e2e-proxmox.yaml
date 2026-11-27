@@ -157,6 +157,9 @@ jobs:
           kubectl --kubeconfig "$kc" delete kubernetesnodes.apps.cozystack.io -n "$COZY_PROXMOX_NS" --all --ignore-not-found || rc=1
           kubectl --kubeconfig "$kc" delete kubernetes.apps.cozystack.io -n "$COZY_PROXMOX_NS" --all --ignore-not-found || rc=1
           kubectl --kubeconfig "$kc" delete tenant.apps.cozystack.io e2eproxmox -n tenant-root --ignore-not-found || rc=1
+          . hack/e2e-chainsaw/_lib/kube-context.sh
+          context=$(cozy_kube_context "${COZY_PROXMOX_CONTEXT:-}" "$kc")
+          kubectl --kubeconfig "$kc" --context "$context" delete workerclass e2e-proxmox-worker --ignore-not-found --wait=true --timeout=2m || rc=1
           exit "$rc"
 
       - name: Remove staged credentials

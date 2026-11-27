@@ -87,9 +87,9 @@ tests:
             value: "/"
 
   # With the driver container off nothing mounts this ConfigMap. Module
-  # parameters belong to the worker pool's kernelModules in the KubernetesNodes
-  # app (packages/apps/kubernetes-nodes), and an inert second place to set them
-  # would only mislead.
+  # parameters belong to the kernelModules of the worker pool's WorkerClass,
+  # which the KubernetesNodes app (packages/apps/kubernetes-nodes) renders, and
+  # an inert second place to set them would only mislead.
   - it: does not render the driver-container kernel module ConfigMap
     set:
       addons:
