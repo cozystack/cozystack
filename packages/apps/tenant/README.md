@@ -135,6 +135,10 @@ GPU budgets, the total included, count class entries only: no budget counts raw-
 
 A worker pool with class entries must keep `minReplicas` at or below `maxReplicas` when it is written: a new pool starts at `minReplicas` workers, and the pool counts `maxReplicas` times the count. A `minReplicas` that is not a whole number is refused on such a pool too, since the chart cannot render it. Pools without class entries are not affected. A rolling update of a worker pool runs one extra worker at once, because the pool's `maxSurge` is 1, and what the pool counts does not include that worker.
 
+Every authenticated user can read GPUClass objects, including their status: the free capacity of each class, the largest amount free on one node, and the name of the license Secret. Do not put anything confidential into a GPUClass.
+
+Turning gpu-operator off, or switching to the container variant, stops the GPU webhooks and deletes every copy of the GPU license Secret in tenant namespaces. A running VM that uses a GPU class keeps its GPUs until it restarts; after a restart it starts without them. A running VM of a licensed vGPU class can no longer live-migrate, for example off a node being drained: the new launcher pod of the migration mounts the license copy, which is gone. Applications that name a GPU class no longer render until GPUs for VMs are enabled again.
+
 **Example:**
 ```yaml
 resourceQuotas:
