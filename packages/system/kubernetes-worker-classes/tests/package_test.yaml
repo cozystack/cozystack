@@ -78,8 +78,8 @@ tests:
           content:
             apiGroups: [helm.toolkit.fluxcd.io]
             resources: [helmreleases]
-            verbs: [get, list, watch]
-  - it: pins the cluster role to platform class creation, class finalizer writes, pool, provenance and cozystack-values reads and its own webhook removal
+            verbs: [get, list, watch, patch]
+  - it: pins the cluster role to platform and legacy class creation, pool migration, class finalizer writes, pool, provenance and cozystack-values reads and its own webhook removal
     template: templates/rbac.yaml
     documentSelector:
       path: kind
@@ -93,7 +93,13 @@ tests:
               verbs: [get, list, watch, create, update, patch]
             - apiGroups: [helm.toolkit.fluxcd.io]
               resources: [helmreleases]
+              verbs: [get, list, watch, patch]
+            - apiGroups: [cluster.x-k8s.io]
+              resources: [machinedeployments]
               verbs: [get, list, watch]
+            - apiGroups: ["", events.k8s.io]
+              resources: [events]
+              verbs: [create, patch]
             - apiGroups: [admissionregistration.k8s.io]
               resources: [mutatingwebhookconfigurations, validatingwebhookconfigurations]
               resourceNames: [cozy-system-kubernetes-worker-classes]

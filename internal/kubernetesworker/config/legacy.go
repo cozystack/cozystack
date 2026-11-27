@@ -11,6 +11,11 @@ import (
 	"github.com/cozystack/cozystack/internal/kubernetesworker/classname"
 )
 
+// DefaultsAnnotation on a MachineDeployment the class-aware kubernetes-nodes
+// chart rendered carries the sha256 of the worker defaults its chart revision
+// renders a pool without a class from.
+const DefaultsAnnotation = "workerclasses.cozystack.io/defaults"
+
 // LegacyClass is the class that renders a pool without a class exactly as
 // its stored OS settings do, and the OS keys moving the pool onto it removes.
 // It returns a nil spec for a pool that already has a class.
