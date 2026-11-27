@@ -128,6 +128,16 @@ A `VMInstance` reserves the `count` of each class entry and a `KubernetesNodes` 
 
 A raw-name GPU entry that sets `count` is refused when its `gpus` list is written, on a VM and on a worker pool alike. The chart renders one GPU per raw-name entry and never read that `count`, so drop it, or repeat the entry once per GPU. A stored application keeps working until its `gpus` list is edited.
 
+A GPU budget bounds the reservations of its tenant's whole subtree. A sub-tenant's class budget counts against each ancestor's budget for that class and each ancestor's total, and a sub-tenant's total counts against each ancestor's total. Each write is checked on its own, so two writes at the same moment can both be admitted and together exceed a budget; ordering them waits on the shared quota lock of cozystack/cozystack#5397.
+
+Class budgets cover class entries only: not raw-name GPU entries, which name a device-plugin resource directly, and not a KubeVirt VirtualMachine that a tenant administrator writes directly. Cap those with a native quota on the resource name, for example `nvidia.com/AD102GL_L40S: 2`, which is rendered as a `requests.` quota that Kubernetes charges against every pod requesting the resource.
+
+A worker pool with class entries must keep `minReplicas` at or below `maxReplicas` when it is written: a new pool starts at `minReplicas` workers, and the reservation is `maxReplicas` times the count. Pools without class entries are not affected. A rolling update of a worker pool runs one extra worker at once, because the pool's `maxSurge` is 1, and the reservation does not include that worker.
+
+Every authenticated user can read GPUClass objects, including their status: the free capacity of each class, the largest amount free on one node, and the name of the license Secret. Do not put anything confidential into a GPUClass.
+
+Turning gpu-operator off, or switching to the container variant, stops the GPU webhooks and deletes every copy of the GPU license Secret in tenant namespaces. A running VM that uses a GPU class keeps its GPUs until it restarts; after a restart it starts without them. Applications that name a GPU class no longer render until GPUs for VMs are enabled again.
+
 **Example:**
 ```yaml
 resourceQuotas:
