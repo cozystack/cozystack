@@ -209,6 +209,11 @@ func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Applicat
 		}
 		return field.ErrorList{field.Invalid(path, "", "invalid GPU reservation")}, nil
 	}
+	if r.kindName == kubernetesNodesKind && len(demand) > 0 {
+		if errs := workerReplicaBounds(specRaw(app)); len(errs) > 0 {
+			return errs, nil
+		}
+	}
 	previous, oldErr := gpuDemand(r.kindName, oldValues)
 	if len(demand) == 0 && len(previous) == 0 && oldErr == nil {
 		return nil, nil
@@ -216,4 +221,32 @@ func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Applicat
 	write := gpuQuotaWrite{kind: r.kindName, key: client.ObjectKey{Namespace: app.Namespace, Name: r.releaseConfig.Prefix + app.Name}, namespace: app.Namespace, raw: specRaw(app), oldRaw: oldValues}
 	write.saved = snapshot
 	return r.checkGPUWrite(ctx, write, field.NewPath("spec", "gpus"))
+}
+
+// workerReplicaBounds refuses minReplicas above maxReplicas on a pool with
+// class entries: CAPI starts a new pool at its min-size annotation without
+// comparing it with the max, so the pool would run more class GPUs than its
+// budget is charged for.
+func workerReplicaBounds(raw []byte) field.ErrorList {
+	values := map[string]json.RawMessage{}
+	if len(raw) == 0 || json.Unmarshal(raw, &values) != nil {
+		return nil
+	}
+	bound := func(key string, fallback int64) *big.Int {
+		data, present := values[key]
+		if !present {
+			return big.NewInt(fallback)
+		}
+		value, err := gpuInteger(data)
+		if err != nil {
+			return nil
+		}
+		return value
+	}
+	// The kubernetes-nodes chart defaults minReplicas to 0 and maxReplicas to 10.
+	lowest, highest := bound("minReplicas", 0), bound("maxReplicas", 10)
+	if lowest == nil || highest == nil || lowest.Cmp(highest) <= 0 {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(field.NewPath("spec", "minReplicas"), lowest.String(), fmt.Sprintf("must not exceed maxReplicas (%s) on a pool with GPU class entries", highest.String()))}
 }
