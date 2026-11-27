@@ -36,7 +36,7 @@ func TestTypedClientWritesOnlyTheListedNulls(t *testing.T) {
 			}
 			got := nullPaths("", decoded)
 			sort.Strings(got)
-			if !reflect.DeepEqual(got, want) {
+			if len(got) != len(want) || (len(got) > 0 && !reflect.DeepEqual(got, want)) {
 				t.Fatalf("null paths %v, want %v", got, want)
 			}
 		})

@@ -107,9 +107,9 @@ STUB
   work="$(mktemp -d)"
   stub="$(mktemp -d)"
   printf 'an earlier run\n' > "$work/$KUBECONFIG_NAME"
-  printf '#!/bin/sh\ncat >/dev/null\n' > "$stub/kubectl"
+  printf '#!/bin/sh\ncase "$*" in *"--filename -") cat >/dev/null ;; esac\nexit 0\n' > "$stub/kubectl"
   chmod +x "$stub/kubectl"
-  PATH="$stub:$PATH" RUNNER_TEMP="$work" COZY_PROXMOX_WORKDIR= COZY_PVE_SSH=x COZY_PROXMOX_STORAGE=s "$RUNNER" apply-tenant
+  PATH="$stub:$PATH" RUNNER_TEMP="$work" COZY_PROXMOX_WORKDIR= COZY_PVE_SSH=x COZY_PROXMOX_STORAGE=s COZY_PROXMOX_CONTEXT=test "$RUNNER" apply-tenant
   left=no
   [ ! -e "$work/$KUBECONFIG_NAME" ] || left=yes
   rm -rf "$work" "$stub"
@@ -135,4 +135,48 @@ STUB
   rm -rf "$work" "$stub"
   [ "$left" = no ] || { echo "FAIL: the suite's finally left the tenant kubeconfig in place" >&2; exit 1; }
   case "$out" in *"tenant nodes and pods"*) echo "$out" >&2; exit 1 ;; esac
+}
+
+@test "the Proxmox pool takes its template from a WorkerClass rather than OS fields" {
+  out="$(COZY_PVE_SSH=x COZY_PROXMOX_STORAGE=s "$RUNNER" render-tenant)"
+  name="$(printf '%s\n' "$out" | yq 'select(.kind == "KubernetesNodes") | .spec.workerClassName')"
+  [ "$name" = "e2e-proxmox-worker" ]
+  tags="$(printf '%s\n' "$out" | yq 'select(.kind == "KubernetesNodes") | .spec.proxmox.templateTags')"
+  [ "$tags" = null ]
+  [ "$(yq '.metadata.name' "$(dirname "$FIXTURE")/workerclass.yaml")" = "$name" ]
+  [ "$(yq '.spec.substrates.proxmox.templateTags | length' "$(dirname "$FIXTURE")/workerclass.yaml")" -gt 0 ]
+}
+
+@test "the Proxmox runner protects its class before creating the pool" {
+  work="$(mktemp -d)"
+  cat > "$work/kubectl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PROXMOX_CALLS"
+case "$*" in *"--filename -") cat >/dev/null ;; esac
+STUB
+  chmod +x "$work/kubectl"
+  PATH="$work:$PATH" PROXMOX_CALLS="$work/calls" COZY_PROXMOX_CONTEXT=test COZY_PROXMOX_WORKDIR="$work" COZY_PVE_SSH=x COZY_PROXMOX_STORAGE=s "$RUNNER" apply-tenant
+  [ "$(wc -l < "$work/calls" | tr -d ' ')" = 4 ]
+  if grep -v '^--context test ' "$work/calls"; then
+    echo 'a Proxmox management call omitted its explicit context' >&2
+    false
+  fi
+  sed -n '1p' "$work/calls" | grep -q 'workerclass.yaml'
+  sed -n '2p' "$work/calls" | grep -q -- '--for=create'
+  sed -n '3p' "$work/calls" | grep -q 'finalizers.*cozystack.io/workerclass-in-use'
+  sed -n '4p' "$work/calls" | grep -q -- 'apply --filename -'
+  rm -rf "$work"
+}
+
+@test "the suite cleanup resolves its context helper from the suite directory" {
+  work="$(mktemp -d)"
+  cat > "$work/kubectl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PROXMOX_CALLS"
+STUB
+  chmod +x "$work/kubectl"
+  finally="$(yq --unwrapScalar '.spec.steps[] | select(.name == "replacement-converges-unattended") | .finally[0].script.content' "$SUITE")"
+  (cd "$(dirname "$FIXTURE")" && PATH="$work:$PATH" PROXMOX_CALLS="$work/calls" COZY_PROXMOX_CONTEXT=test COZY_PROXMOX_WORKDIR="$work" COZY_KEEP_TENANT=false bash -c "$finally")
+  grep -q '^--context test delete workerclass e2e-proxmox-worker ' "$work/calls"
+  rm -rf "$work"
 }
