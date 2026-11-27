@@ -15,10 +15,11 @@
   Talos -> Kubernetes support matrix, against the pool default. The pool can also
   reach a different Talos release through osImage.builtin.version /
   osImage.factory.version, and that override is checked against the same matrix at
-  the point it is resolved, below. Both call sites share one table, in
-  templates/_helpers.tpl.
+  the point it is resolved, below. Both call sites read one table, from
+  files/worker-defaults.json.
 */}}
 {{- include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
+      "root" .
       "talosVersion" .Values.talos.version
       "kubernetesVersion" .Values.version
       "remedy" "Bump 'version' or set talos.version explicitly.") }}
@@ -306,6 +307,7 @@ spec:
              then the one already checked above. */}}
       {{- if ne ($reqVersion | toString) ($.Values.talos.version | toString) }}
       {{-   include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
+              "root" $
               "talosVersion" $reqVersion
               "kubernetesVersion" $.Values.version
               "remedy" (printf "nodeGroup %s reaches this Talos release through its osImage override, not through talos.version. Bump 'version', change the osImage version, or drop the override so the pool follows talos.version." .groupName)) }}

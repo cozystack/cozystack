@@ -291,8 +291,8 @@ versions and both reach a worker. `talos.version` is the pool default, and
 AND for the in-guest installer the reconcile Job writes. Checking only the first
 leaves an asymmetry a reader would not expect: a known-bad pairing set through
 `talos.version` is rejected, while the same pairing reached through an
-`image.*.version` override renders clean. The matrix literal lives here, once, so
-the two call sites cannot drift apart.
+`image.*.version` override renders clean. Both call sites read the matrix from
+files/worker-defaults.json, the copy of the table admission checks pools against.
 
 A Talos minor the matrix does not list passes. That is deliberate and unchanged:
 the matrix is a hand-maintained table, and failing closed on it would block every
@@ -300,13 +300,11 @@ operator who moves to a newer Talos before this file is updated. What the guard
 promises is that a pairing it KNOWS to be bad is refused, not that every pairing
 is known.
 
-Arguments: talosVersion, kubernetesVersion, remedy (what the operator should
-change, appended to the message).
+Arguments: root (the chart context), talosVersion, kubernetesVersion, remedy
+(what the operator should change, appended to the message).
 */}}
 {{- define "kubernetes-nodes.assertTalosSupportsKubernetes" -}}
-{{- $talosK8sSupportMatrix := dict
-      "v1.13" (list "v1.31" "v1.32" "v1.33" "v1.34" "v1.35" "v1.36")
--}}
+{{- $talosK8sSupportMatrix := (.root.Files.Get "files/worker-defaults.json" | fromJson).talosKubernetesSupport | default dict -}}
 {{- $talosMinor := regexFind "^v[0-9]+\\.[0-9]+" (.talosVersion | toString) -}}
 {{- with index $talosK8sSupportMatrix $talosMinor -}}
 {{-   if not (has ($.kubernetesVersion | toString) .) -}}
