@@ -5,6 +5,7 @@ module github.com/cozystack/cozystack
 go 1.27.2
 
 require (
+	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/NVIDIA/go-nvml v0.13.0-1
 	github.com/cert-manager/cert-manager v1.21.2
 	github.com/cozystack/cozystack-scheduler/pkg/apis v0.1.1
@@ -48,7 +49,6 @@ require (
 
 require (
 	cel.dev/expr v0.25.3 // indirect
-	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/NYTimes/gziphandler v1.1.1 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect

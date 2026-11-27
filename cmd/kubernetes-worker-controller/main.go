@@ -181,6 +181,9 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	aliases := map[string]string{string(workers.BootstrapTalos): platformClass}
+	if err = (&controller.Migrator{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder("cozystack.io/kubernetes-worker-controller"), Platform: platformClass, PlatformSpec: platformSpec}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	mgr.GetWebhookServer().Register("/mutate-worker-pool", &ca.Webhook{Handler: &workeradmission.Mutator{Defaults: o.defaultClasses, Aliases: aliases}})
 	mgr.GetWebhookServer().Register("/validate-worker-pool", &ca.Webhook{Handler: &workeradmission.Validator{Reader: mgr.GetAPIReader(), Generated: map[string]*workers.WorkerClassSpec{platformClass: platformSpec}}})
 	if err = mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

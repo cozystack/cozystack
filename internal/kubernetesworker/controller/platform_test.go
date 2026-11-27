@@ -131,3 +131,44 @@ func TestAnEmptySysctlProfileGetsANewClassAtTheNextStart(t *testing.T) {
 		t.Fatalf("the profiles share a name: %s", first)
 	}
 }
+
+func TestOmittedAndEmptyOptionalMapsReuseThePlatformClass(t *testing.T) {
+	name, spec, err := config.PlatformClass(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := spec.DeepCopy()
+	stored.Talos.RegistryMirrors, stored.Talos.Sysctls = nil, nil
+	_, c := newReconciler(t, &cozyv1alpha1.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{Finalizer}}, Spec: *stored})
+	if err = EnsureClass(context.Background(), c, name, spec); err != nil {
+		t.Fatalf("omitted optional maps caused a startup conflict: %v", err)
+	}
+	m := &Migrator{Client: c, Reader: c, Platform: name, PlatformSpec: spec}
+	legacy, wanted, _, err := config.LegacyClass(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.classFor(context.Background(), legacy, wanted)
+	if err != nil || got != name {
+		t.Fatalf("omitted optional maps caused a migration conflict: %q, %v", got, err)
+	}
+}
+
+func TestOmittedAndEmptyModuleParametersReuseALegacyClass(t *testing.T) {
+	pool := map[string]any{"kernelModules": []any{map[string]any{"name": "nvme_tcp"}}}
+	name, spec, _, err := config.LegacyClass(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := spec.DeepCopy()
+	(*stored.KernelModules)[0].Parameters = []string{}
+	_, c := newReconciler(t, &cozyv1alpha1.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{Finalizer}}, Spec: *stored})
+	if err = EnsureClass(context.Background(), c, name, spec); err != nil {
+		t.Fatalf("empty parameters caused a startup conflict: %v", err)
+	}
+	m := &Migrator{Client: c, Reader: c}
+	got, err := m.classFor(context.Background(), name, spec)
+	if err != nil || got != name {
+		t.Fatalf("empty parameters caused a migration conflict: %q, %v", got, err)
+	}
+}
