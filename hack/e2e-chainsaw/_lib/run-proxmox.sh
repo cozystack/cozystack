@@ -33,6 +33,7 @@ STORAGE="${COZY_PROXMOX_STORAGE:?COZY_PROXMOX_STORAGE is required, the PVE stora
 WORKDIR="${COZY_PROXMOX_WORKDIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}"
 TENANT_KUBECONFIG="$WORKDIR/proxmox-e2e-tenant.kubeconfig"
 FIXTURE="$(cd "$(dirname "$0")/.." && pwd)/kubernetes-proxmox/tenant.yaml"
+. "$(dirname "$0")/kube-context.sh"
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 die() { printf '[%s] FAILED: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; exit 1; }
@@ -90,7 +91,11 @@ apply_tenant() {
   # run on this runner is removed: from here on the path holds this run's file
   # or nothing, and dump_diagnostics cannot pick up another tenant.
   rm -f "$TENANT_KUBECONFIG"
-  render_tenant | kubectl apply -f -
+  context=$(cozy_kube_context "${COZY_PROXMOX_CONTEXT:-}") || return 1
+  kubectl --context "$context" apply --filename "$(dirname "$FIXTURE")/workerclass.yaml"
+  kubectl --context "$context" wait workerclass/e2e-proxmox-worker --for=create --timeout=2m
+  kubectl --context "$context" wait workerclass/e2e-proxmox-worker --for='jsonpath={.metadata.finalizers[?(@=="cozystack.io/workerclass-in-use")]}=cozystack.io/workerclass-in-use' --timeout=2m
+  render_tenant | kubectl --context "$context" apply --filename -
 }
 
 # The tenant kubeconfig exists only after Kamaji has issued it. Fetching it is
