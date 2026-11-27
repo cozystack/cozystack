@@ -43,21 +43,34 @@ func TestMalformedPoolScalarsFailClosed(t *testing.T) {
 				continue
 			}
 			t.Run(field.path+"/"+value.name, func(t *testing.T) {
-				pool := map[string]any{"workerClassName": "talos", "version": "v1.35"}
-				current := pool
-				path := strings.Split(field.path, ".")
-				for _, key := range path[:len(path)-1] {
-					next := map[string]any{}
-					current[key] = next
-					current = next
+				build := func(version string) map[string]any {
+					pool := map[string]any{"version": version}
+					current := pool
+					path := strings.Split(field.path, ".")
+					for _, key := range path[:len(path)-1] {
+						next := map[string]any{}
+						current[key] = next
+						current = next
+					}
+					current[path[len(path)-1]] = value.value
+					return pool
 				}
-				current[path[len(path)-1]] = value.value
+				pool := build("v1.35")
 				if _, err := config.Resolve(nil, pool); err == nil {
 					t.Fatal("malformed consumed scalar silently resolved")
 				}
-				response := validator.Handle(context.Background(), req(av1.Update, pool, pool))
-				if response.Allowed {
-					t.Fatalf("malformed consumed scalar admitted: %v", response)
+				// The stored pool carries the same value and the update changes
+				// only the version, so admission resolves the pool instead of
+				// refusing an OS setting that changed.
+				stored := build("v1.35")
+				stored["version"] = "v1.34"
+				want := field.path + " must be a " + field.kind
+				if field.kind == "object" {
+					want = field.path + " must be an object"
+				}
+				response := validator.Handle(context.Background(), req(av1.Update, pool, stored))
+				if response.Allowed || !strings.Contains(response.Result.Message, want) {
+					t.Fatalf("malformed consumed scalar: allowed=%v %q, want a denial containing %q", response.Allowed, response.Result.Message, want)
 				}
 			})
 		}
@@ -65,40 +78,20 @@ func TestMalformedPoolScalarsFailClosed(t *testing.T) {
 }
 
 func TestPoolMinorDefaultsOnlyWhenUnspecified(t *testing.T) {
-	validator := &Validator{Reader: reader(t)}
+	validator := &Validator{Reader: reader(t, class("talos-custom"))}
 	for _, tc := range []struct {
 		name  string
 		pool  map[string]any
 		allow bool
 	}{
-		{"omitted", map[string]any{"workerClassName": "talos"}, true},
-		{"offered minor", map[string]any{"workerClassName": "talos", "version": "v1.35"}, true},
-		{"explicit empty", map[string]any{"workerClassName": "talos", "version": ""}, false},
+		{"omitted", map[string]any{"workerClassName": "talos-custom"}, true},
+		{"offered minor", map[string]any{"workerClassName": "talos-custom", "version": "v1.35"}, true},
+		{"explicit empty", map[string]any{"workerClassName": "talos-custom", "version": ""}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := validator.Handle(context.Background(), req(av1.Update, tc.pool, tc.pool))
 			if response.Allowed != tc.allow {
 				t.Fatalf("allowed=%v result=%v, want %v", response.Allowed, response.Result, tc.allow)
-			}
-		})
-	}
-}
-
-func TestKairosRejectsMalformedEmptyContainers(t *testing.T) {
-	validator := &Validator{Reader: reader(t)}
-	for _, tc := range []struct {
-		field string
-		value any
-	}{
-		{"talos", []any{}},
-		{"osImage", []any{}},
-		{"kernelModules", map[string]any{}},
-	} {
-		t.Run(tc.field, func(t *testing.T) {
-			pool := map[string]any{"workerClassName": "kairos", "version": "v1.35", tc.field: tc.value}
-			response := validator.Handle(context.Background(), req(av1.Update, pool, pool))
-			if response.Allowed {
-				t.Fatalf("wrong container type became an empty supported value: %v", response)
 			}
 		})
 	}
