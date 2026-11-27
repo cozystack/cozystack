@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	workers "github.com/cozystack/cozystack/api/workers/v1alpha1"
 	"os"
 	"reflect"
@@ -9,61 +10,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// The policy defaults move with releases while legacyPools stay frozen, so a
-// pool without a class must keep a stored value even when it equals one.
-func TestStoredDefaultsYieldOnlyToAClass(t *testing.T) {
-	defaults := policyDefaults{LegacyPools: []map[string]any{
-		{"talos": map[string]any{"version": "v1.13.6"}},
-		{"talos": map[string]any{"version": "v1.13.12"}},
-	}}
-	for _, version := range []string{"v1.13.6", "v1.13.12"} {
-		if defaults.storedDefault(nil, version, "talos", "version") {
-			t.Fatalf("a pool without a class lost its stored talos.version %s", version)
-		}
-		if !defaults.storedDefault(&workers.WorkerClassSpec{}, version, "talos", "version") {
-			t.Fatalf("a classed pool kept the stored talos.version %s over its class", version)
-		}
-	}
-	if defaults.storedDefault(&workers.WorkerClassSpec{}, "v1.13.7", "talos", "version") {
-		t.Fatal("an explicit talos.version was taken for the stored default")
-	}
-}
-
-// Every Talos release the old schema defaulted to is stored on some pool, so
-// a classed pool on either follows its class.
-func TestEachLegacyTalosVersionYieldsToTheClass(t *testing.T) {
-	classVersion := "v1.13.9"
-	class := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{Version: &classVersion}}
-	for _, version := range []string{"v1.13.6", "v1.13.12"} {
-		got, err := Resolve(class, map[string]any{ClassField: "talos", "version": "v1.35", "talos": map[string]any{"version": version}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.TalosVersion != "v1.13.9" {
-			t.Fatalf("stored talos.version %s resolved to %s, want the class's v1.13.9", version, got.TalosVersion)
-		}
-	}
-}
-
-func TestTalosSourceVersionOverridesUnusedFallback(t *testing.T) {
-	for _, source := range []string{"factory", "builtin"} {
-		t.Run(source, func(t *testing.T) {
-			got, err := Resolve(&workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos}, map[string]any{
-				ClassField: "talos",
-				"version":  "v1.35",
-				"talos":    map[string]any{"version": ""},
-				"osImage":  map[string]any{source: map[string]any{"version": "v1.13.6"}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.TalosVersion != "v1.13.6" || got.Source != source {
-				t.Fatalf("resolution=%+v, want version v1.13.6 and source %s", got, source)
-			}
-		})
-	}
-}
 
 func TestResolutionCorpus(t *testing.T) {
 	raw, err := os.ReadFile("testdata/resolution.json")
@@ -137,53 +83,210 @@ func TestResolutionCorpus(t *testing.T) {
 	}
 }
 
-func TestEquivalentFactorySelections(t *testing.T) {
-	a, err := Resolve(nil, map[string]any{})
-	if err != nil {
-		t.Fatal(err)
+// A WorkerClass is the whole OS profile of its pools: a pool with a class
+// carries no OS key, and an empty value is refused like any other, since the
+// key's presence is the choice.
+func TestAPoolWithAClassCarriesNoOSKey(t *testing.T) {
+	class := fullClass()
+	for _, tc := range []struct {
+		name string
+		pool map[string]any
+		key  string
+	}{
+		{"talos", map[string]any{"talos": map[string]any{"version": "v1.13.6"}}, "talos"},
+		{"an empty talos", map[string]any{"talos": map[string]any{}}, "talos"},
+		{"a null talos", map[string]any{"talos": nil}, "talos"},
+		{"kernelModules", map[string]any{"kernelModules": []any{map[string]any{"name": "dm_crypt"}}}, "kernelModules"},
+		{"empty kernelModules", map[string]any{"kernelModules": []any{}}, "kernelModules"},
+		{"osImage", map[string]any{"osImage": map[string]any{"factory": map[string]any{}}}, "osImage"},
+		{"an empty osImage", map[string]any{"osImage": map[string]any{}}, "osImage"},
+		{"proxmox.templateTags", map[string]any{"substrate": "proxmox", "proxmox": map[string]any{"templateTags": []any{"talos-v1.13.12"}}}, "proxmox.templateTags"},
+		{"empty proxmox.templateTags", map[string]any{"proxmox": map[string]any{"templateTags": []any{}}}, "proxmox.templateTags"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.pool[ClassField] = "custom"
+			_, err := Resolve(class, tc.pool)
+			var own PoolError
+			if !errors.As(err, &own) || !strings.Contains(err.Error(), tc.key+" is set by the WorkerClass") {
+				t.Fatalf("err = %v, want a PoolError naming %s", err, tc.key)
+			}
+		})
 	}
-	class := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Substrates: &workers.Substrates{KubeVirt: &workers.KubeVirtSource{OSImage: &workers.TalosImageSource{Factory: &workers.FactorySource{}}}}}
-	b, err := Resolve(class, map[string]any{"workerClassName": "custom"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !Equivalent(a, b) {
-		t.Fatal("equivalent factory syntax changes effective settings")
+	// Proxmox settings other than the template stay the pool's.
+	if _, err := Resolve(proxmoxClass(), map[string]any{ClassField: "custom", "substrate": "proxmox", "proxmox": map[string]any{"storage": "local-lvm"}}); err != nil {
+		t.Fatalf("a pool's own proxmox.storage was refused: %v", err)
 	}
 }
 
+// Every Talos setting comes from the class, and a setting the class omits is
+// empty rather than the chart's policy default, so a chart upgrade cannot
+// change what a classed pool renders.
+func TestAClassIsTheWholeTalosConfiguration(t *testing.T) {
+	class := fullClass()
+	got, err := Resolve(class, map[string]any{ClassField: "custom", "version": "v1.35"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"version":             "v1.13.9",
+		"schematicID":         "class123",
+		"imageFactoryURL":     "https://factory.example.com",
+		"imageFactoryCA":      "",
+		"installerRepository": "registry.example.com/installer",
+		"registryMirrors":     map[string]any{},
+		"sysctls":             map[string]any{},
+	}
+	if !reflect.DeepEqual(got.Talos, want) {
+		t.Fatalf("talos = %#v, want %#v", got.Talos, want)
+	}
+	if got.TalosVersion != "v1.13.9" || got.SchematicID != "class123" || got.FactoryURL != "https://factory.example.com" || got.Source != "factory" {
+		t.Fatalf("resolution = %+v", got)
+	}
+	class.Talos.Sysctls = map[string]string{"user.max_user_namespaces": "11255"}
+	class.Talos.RegistryMirrors = map[string]workers.RegistryMirror{"docker.io": {Endpoints: &[]string{"https://mirror.example.com"}}}
+	got, err = Resolve(class, map[string]any{ClassField: "custom", "version": "v1.35"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Talos["sysctls"], map[string]any{"user.max_user_namespaces": "11255"}) {
+		t.Fatalf("sysctls = %#v", got.Talos["sysctls"])
+	}
+	if !reflect.DeepEqual(got.Talos["registryMirrors"], map[string]any{"docker.io": map[string]any{"endpoints": []any{"https://mirror.example.com"}}}) {
+		t.Fatalf("registryMirrors = %#v", got.Talos["registryMirrors"])
+	}
+}
+
+// A class without kernel modules keeps the automatic NVIDIA rule for a pool
+// with an NVIDIA GPU, so pools that differ only in their GPUs share a class;
+// a class's own list, empty included, replaces the rule.
+func TestTheNVIDIARuleAppliesOnlyWhenTheClassSetsNoModules(t *testing.T) {
+	pool := map[string]any{ClassField: "custom", "version": "v1.35", "gpus": []any{map[string]any{"name": "nvidia.com/GA102GL_A10"}}}
+	got, err := Resolve(fullClass(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := moduleNames(got); !reflect.DeepEqual(names, []string{"nvidia", "nvidia_uvm", "nvidia_drm", "nvidia_modeset"}) {
+		t.Fatalf("modules = %v", names)
+	}
+	none := fullClass()
+	none.KernelModules = &[]workers.KernelModule{}
+	if got, err = Resolve(none, pool); err != nil || len(got.KernelModules) != 0 {
+		t.Fatalf("an empty class list: modules = %v, err = %v", got, err)
+	}
+	own := fullClass()
+	own.KernelModules = &[]workers.KernelModule{{Name: "dm_crypt"}}
+	if got, err = Resolve(own, pool); err != nil || !reflect.DeepEqual(moduleNames(got), []string{"dm_crypt"}) {
+		t.Fatalf("a class list: modules = %v, err = %v", got, err)
+	}
+}
+
+// Proxmox workers boot the template the class names.
+func TestAProxmoxPoolTakesTheClassTemplate(t *testing.T) {
+	got, err := Resolve(proxmoxClass(), map[string]any{ClassField: "custom", "version": "v1.35", "substrate": "proxmox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != "proxmox" || !reflect.DeepEqual(got.TemplateTags, []string{"talos-v1.13.9"}) {
+		t.Fatalf("resolution = %+v", got)
+	}
+	if _, err = Resolve(fullClass(), map[string]any{ClassField: "custom", "substrate": "proxmox"}); err == nil || !strings.Contains(err.Error(), "needs a WorkerClass with substrates.proxmox.templateTags") {
+		t.Fatalf("a class without a template: err = %v", err)
+	}
+}
+
+// A class is checked like the settings it replaces, and a refusal names the
+// class, not the pool.
+func TestAnInvalidClassIsRefusedAsTheClass(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*workers.WorkerClassSpec)
+		pool map[string]any
+		want string
+	}{
+		{"a schematic", func(c *workers.WorkerClassSpec) { c.Talos.SchematicID = "Bad_ID" }, nil, `talos.schematicID "Bad_ID" is invalid`},
+		{"a factory URL", func(c *workers.WorkerClassSpec) { c.Talos.ImageFactoryURL = "ftp://factory.example.com" }, nil, "must be an HTTP(S) URL"},
+		{"a module name", func(c *workers.WorkerClassSpec) { c.KernelModules = &[]workers.KernelModule{{Name: "bad name"}} }, nil, `invalid kernelModules name "bad name"`},
+		{"a Proxmox template for another Talos release", func(c *workers.WorkerClassSpec) {
+			c.Substrates = &workers.Substrates{Proxmox: &workers.ProxmoxSource{TemplateTags: []string{"talos-v1.13.6"}}}
+		}, map[string]any{"substrate": "proxmox"}, `selects a template tagged "talos-v1.13.6", but talos.version is "v1.13.9"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			class := fullClass()
+			tc.edit(class)
+			pool := map[string]any{ClassField: "custom", "version": "v1.35"}
+			for k, v := range tc.pool {
+				pool[k] = v
+			}
+			_, err := Resolve(class, pool)
+			var own PoolError
+			if err == nil || errors.As(err, &own) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want a class error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func fullClass() *workers.WorkerClassSpec {
+	return &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: workers.TalosSettings{
+		Version:             "v1.13.9",
+		SchematicID:         "class123",
+		ImageFactoryURL:     "https://factory.example.com",
+		InstallerRepository: "registry.example.com/installer",
+	}}
+}
+
+func proxmoxClass() *workers.WorkerClassSpec {
+	class := fullClass()
+	class.Substrates = &workers.Substrates{Proxmox: &workers.ProxmoxSource{TemplateTags: []string{"talos-v1.13.9"}}}
+	return class
+}
+
+func moduleNames(r *Resolved) []string {
+	names := []string{}
+	for _, m := range r.KernelModules {
+		names = append(names, m.Name)
+	}
+	return names
+}
+
 func TestResolveRefusesWhatTheChartCannotRender(t *testing.T) {
-	kairos := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapKairos}
-	talos := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos}
-	oldTalos := "v1.13.6"
-	unsupported := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{Version: &oldTalos}}
+	unsupported := fullClass()
+	unsupported.Talos.Version = "v1.13.6"
+	classed := map[string]any{"workerClassName": "custom"}
+	with := func(base map[string]any, k string, v any) map[string]any {
+		out := map[string]any{k: v}
+		for key, val := range base {
+			out[key] = val
+		}
+		return out
+	}
 	for _, tc := range []struct {
 		name  string
 		class *workers.WorkerClassSpec
 		pool  map[string]any
 		want  string
 	}{
-		{"Kairos on Proxmox", kairos, map[string]any{"workerClassName": "custom", "substrate": "proxmox"}, "bootstrap kairos requires substrate kubevirt"},
-		{"a Talos release that does not support the pool's Kubernetes", unsupported, map[string]any{"workerClassName": "custom", "version": "v1.30"}, "talos.version v1.13.6 does not support Kubernetes v1.30"},
-		{"a version without the v prefix", talos, map[string]any{"workerClassName": "custom", "version": "1.35"}, `version "1.35" must be a Kubernetes minor`},
-		{"a patch version", talos, map[string]any{"workerClassName": "custom", "version": "v1.35.0"}, `version "v1.35.0" must be a Kubernetes minor`},
-		{"an unknown bootstrap", &workers.WorkerClassSpec{Bootstrap: "flatcar"}, map[string]any{"workerClassName": "custom"}, `unsupported bootstrap "flatcar"`},
-		{"an unknown substrate", talos, map[string]any{"workerClassName": "custom", "substrate": "vsphere"}, `unsupported substrate "vsphere"`},
-		{"a null kernelModules", talos, map[string]any{"workerClassName": "custom", "kernelModules": nil}, "kernelModules: got null, want array"},
-		{"an osImage on Proxmox", talos, map[string]any{"workerClassName": "custom", "substrate": "proxmox", "osImage": map[string]any{"factory": map[string]any{"version": "v1.12.6"}}, "proxmox": map[string]any{"templateTags": []any{"template"}}}, "osImage is not a Proxmox source"},
-		{"Proxmox without template tags", talos, map[string]any{"workerClassName": "custom", "substrate": "proxmox", "proxmox": map[string]any{"templateTags": []any{}}}, "proxmox.templateTags must not be empty"},
-		{"a null osImage.builtin", talos, map[string]any{"workerClassName": "custom", "osImage": map[string]any{"builtin": nil}}, "osImage.builtin: got null, want object"},
-		{"a null osImage.factory", talos, map[string]any{"workerClassName": "custom", "osImage": map[string]any{"factory": nil}}, "osImage.factory: got null, want object"},
-		{"a null osImage.factory.version", talos, map[string]any{"workerClassName": "custom", "osImage": map[string]any{"factory": map[string]any{"version": nil}}}, "osImage.factory.version: got null, want string"},
-		{"a null osImage.factory.schematicID", talos, map[string]any{"workerClassName": "custom", "osImage": map[string]any{"factory": map[string]any{"schematicID": nil}}}, "osImage.factory.schematicID: got null, want string"},
-		{"a null osImage.factory.imageFactoryURL", talos, map[string]any{"workerClassName": "custom", "osImage": map[string]any{"factory": map[string]any{"imageFactoryURL": nil}}}, "osImage.factory.imageFactoryURL: got null, want string"},
-		{"a null osImage.builtin.version", talos, map[string]any{"workerClassName": "custom", "osImage": map[string]any{"builtin": map[string]any{"version": nil}}}, "osImage.builtin.version: got null, want string"},
-		{"a null osImage.builtin.schematicID", talos, map[string]any{"workerClassName": "custom", "osImage": map[string]any{"builtin": map[string]any{"schematicID": nil}}}, "osImage.builtin.schematicID: got null, want string"},
-		{"a null talos.version", talos, map[string]any{"workerClassName": "custom", "talos": map[string]any{"version": nil}}, "talos.version: got null, want string"},
-		{"a null talos.schematicID", talos, map[string]any{"workerClassName": "custom", "talos": map[string]any{"schematicID": nil}}, "talos.schematicID: got null, want string"},
-		{"a null talos.imageFactoryURL", talos, map[string]any{"workerClassName": "custom", "talos": map[string]any{"imageFactoryURL": nil}}, "talos.imageFactoryURL: got null, want string"},
-		{"a null talos.installerRepository", talos, map[string]any{"workerClassName": "custom", "talos": map[string]any{"installerRepository": nil}}, "talos.installerRepository: got null, want string"},
-		{"Proxmox template tags that are not a list", talos, map[string]any{"workerClassName": "custom", "substrate": "proxmox", "proxmox": map[string]any{"templateTags": "template"}}, "proxmox.templateTags: must be a string list"},
+		{"a Talos release that does not support the pool's Kubernetes", unsupported, with(classed, "version", "v1.30"), "talos.version v1.13.6 does not support Kubernetes v1.30"},
+		{"a version without the v prefix", fullClass(), with(classed, "version", "1.35"), `version "1.35" must be a Kubernetes minor`},
+		{"a patch version", fullClass(), with(classed, "version", "v1.35.0"), `version "v1.35.0" must be a Kubernetes minor`},
+		{"an unknown bootstrap", &workers.WorkerClassSpec{Bootstrap: "flatcar"}, classed, `unsupported bootstrap "flatcar"`},
+		{"an unknown substrate", fullClass(), with(classed, "substrate", "vsphere"), `unsupported substrate "vsphere"`},
+		{"a Proxmox pool whose class has no template", fullClass(), with(classed, "substrate", "proxmox"), "substrate proxmox needs a WorkerClass with substrates.proxmox.templateTags"},
+		{"a null kernelModules", nil, map[string]any{"kernelModules": nil}, "kernelModules: got null, want array"},
+		{"an osImage on Proxmox", nil, map[string]any{"substrate": "proxmox", "osImage": map[string]any{"factory": map[string]any{"version": "v1.12.6"}}, "proxmox": map[string]any{"templateTags": []any{"template"}}}, "osImage is not a Proxmox source"},
+		{"Proxmox without template tags", nil, map[string]any{"substrate": "proxmox", "proxmox": map[string]any{"templateTags": []any{}}}, "proxmox.templateTags must not be empty"},
+		{"a null osImage.builtin", nil, map[string]any{"osImage": map[string]any{"builtin": nil}}, "osImage.builtin: got null, want object"},
+		{"a null osImage.factory", nil, map[string]any{"osImage": map[string]any{"factory": nil}}, "osImage.factory: got null, want object"},
+		{"a null osImage.factory.version", nil, map[string]any{"osImage": map[string]any{"factory": map[string]any{"version": nil}}}, "osImage.factory.version: got null, want string"},
+		{"a null osImage.factory.schematicID", nil, map[string]any{"osImage": map[string]any{"factory": map[string]any{"schematicID": nil}}}, "osImage.factory.schematicID: got null, want string"},
+		{"a null osImage.factory.imageFactoryURL", nil, map[string]any{"osImage": map[string]any{"factory": map[string]any{"imageFactoryURL": nil}}}, "osImage.factory.imageFactoryURL: got null, want string"},
+		{"a null osImage.builtin.version", nil, map[string]any{"osImage": map[string]any{"builtin": map[string]any{"version": nil}}}, "osImage.builtin.version: got null, want string"},
+		{"a null osImage.builtin.schematicID", nil, map[string]any{"osImage": map[string]any{"builtin": map[string]any{"schematicID": nil}}}, "osImage.builtin.schematicID: got null, want string"},
+		{"a null talos.version", nil, map[string]any{"talos": map[string]any{"version": nil}}, "talos.version: got null, want string"},
+		{"a null talos.schematicID", nil, map[string]any{"talos": map[string]any{"schematicID": nil}}, "talos.schematicID: got null, want string"},
+		{"a null talos.imageFactoryURL", nil, map[string]any{"talos": map[string]any{"imageFactoryURL": nil}}, "talos.imageFactoryURL: got null, want string"},
+		{"a null talos.installerRepository", nil, map[string]any{"talos": map[string]any{"installerRepository": nil}}, "talos.installerRepository: got null, want string"},
+		{"Proxmox template tags that are not a list", nil, map[string]any{"substrate": "proxmox", "proxmox": map[string]any{"templateTags": "template"}}, "proxmox.templateTags: must be a string list"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Resolve(tc.class, tc.pool)
@@ -195,7 +298,8 @@ func TestResolveRefusesWhatTheChartCannotRender(t *testing.T) {
 }
 
 // Every path the typed Go client writes as null (listed by that module's own
-// test) resolves exactly as if it were absent, with and without a class.
+// test) resolves exactly as if it were absent on a pool without a class. A
+// pool with a class may carry none of these keys, null or not.
 func TestTypedClientNullsResolveAsUnset(t *testing.T) {
 	raw, err := os.ReadFile("../../../api/apps/v1alpha1/kubernetesnodes/testdata/null-paths.json")
 	if err != nil {
@@ -205,35 +309,26 @@ func TestTypedClientNullsResolveAsUnset(t *testing.T) {
 	if err = json.Unmarshal(raw, &paths); err != nil {
 		t.Fatal(err)
 	}
-	talosClass := &workers.WorkerClassSpec{}
-	if err = json.Unmarshal([]byte(`{"bootstrap":"talos","talos":{"registryMirrors":{"ghcr.io":{"endpoints":["https://baseline.example.com"]}}}}`), talosClass); err != nil {
-		t.Fatal(err)
-	}
-	for _, class := range []*workers.WorkerClassSpec{nil, talosClass, {Bootstrap: workers.BootstrapKairos}} {
-		for _, p := range paths {
-			pool := map[string]any{}
-			if class != nil {
-				pool["workerClassName"] = "custom"
-			}
-			want, err := Resolve(class, pool)
-			if err != nil {
-				t.Fatalf("%s without the null: %v", p, err)
-			}
-			node := pool
-			parts := strings.Split(p, ".")
-			for _, part := range parts[:len(parts)-1] {
-				next := map[string]any{}
-				node[part] = next
-				node = next
-			}
-			node[parts[len(parts)-1]] = nil
-			got, err := Resolve(class, pool)
-			if err != nil {
-				t.Fatalf("%s: %v", p, err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("%s resolved %+v, want %+v", p, got, want)
-			}
+	for _, p := range paths {
+		want, err := Resolve(nil, map[string]any{})
+		if err != nil {
+			t.Fatalf("%s without the null: %v", p, err)
+		}
+		pool := map[string]any{}
+		node := pool
+		parts := strings.Split(p, ".")
+		for _, part := range parts[:len(parts)-1] {
+			next := map[string]any{}
+			node[part] = next
+			node = next
+		}
+		node[parts[len(parts)-1]] = nil
+		got, err := Resolve(nil, pool)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s resolved %+v, want %+v", p, got, want)
 		}
 	}
 }
@@ -250,69 +345,32 @@ func TestStoredNullImageFactoryCAIsTheEmptyDefault(t *testing.T) {
 	}
 }
 
-// A pool stored with osImage: null before WorkerClass rendered, since Helm
-// dropped the null against the chart default; it still resolves as if unset.
-func TestANullOsImageResolvesAsUnset(t *testing.T) {
-	fixed := &workers.WorkerClassSpec{}
-	if err := json.Unmarshal([]byte(`{"bootstrap":"talos","substrates":{"kubevirt":{"osImage":{"builtin":{"version":"v1.13.6","schematicID":"fixed123"}}}}}`), fixed); err != nil {
-		t.Fatal(err)
-	}
+// A pool stored with osImage: null or proxmox.templateTags: null before
+// WorkerClass rendered, since Helm dropped the null against the chart
+// default; it still resolves as if unset.
+func TestStoredNullOSImageAndTemplateTagsResolveAsUnset(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		class *workers.WorkerClassSpec
-		pool  map[string]any
+		name string
+		pool map[string]any
+		key  string
+		null any
 	}{
-		{"legacy", nil, map[string]any{}},
-		{"fixed builtin class", fixed, map[string]any{"workerClassName": "custom"}},
-		{"kairos", &workers.WorkerClassSpec{Bootstrap: workers.BootstrapKairos}, map[string]any{"workerClassName": "custom"}},
-		{"proxmox", &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos}, map[string]any{"workerClassName": "custom", "substrate": "proxmox", "proxmox": map[string]any{"templateTags": []any{"talos-worker"}}}},
+		{"osImage on kubevirt", map[string]any{}, "osImage", nil},
+		{"osImage on proxmox", map[string]any{"substrate": "proxmox", "proxmox": map[string]any{"templateTags": []any{"talos-worker"}}}, "osImage", nil},
+		{"templateTags on kubevirt", map[string]any{}, "proxmox", map[string]any{"templateTags": nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want, err := Resolve(tc.class, tc.pool)
+			want, err := Resolve(nil, tc.pool)
 			if err != nil {
 				t.Fatal(err)
 			}
-			tc.pool["osImage"] = nil
-			got, err := Resolve(tc.class, tc.pool)
+			tc.pool[tc.key] = tc.null
+			got, err := Resolve(nil, tc.pool)
 			if err != nil {
-				t.Fatalf("with osImage: null: %v", err)
+				t.Fatalf("with a stored null: %v", err)
 			}
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("with osImage: null resolved %+v, want %+v", got, want)
-			}
-		})
-	}
-}
-
-// proxmox.templateTags: null is the same case as osImage: null: optional with
-// an empty chart default before WorkerClass, so a stored null rendered.
-func TestANullTemplateTagsResolveAsUnset(t *testing.T) {
-	fixed := &workers.WorkerClassSpec{}
-	if err := json.Unmarshal([]byte(`{"bootstrap":"talos","talos":{"version":"v1.13.6","schematicID":"fixed123"},"substrates":{"proxmox":{"templateTags":["talos-worker"]}}}`), fixed); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name  string
-		class *workers.WorkerClassSpec
-		pool  map[string]any
-	}{
-		{"legacy kubevirt", nil, map[string]any{}},
-		{"talos class kubevirt", &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos}, map[string]any{"workerClassName": "custom"}},
-		{"kairos", &workers.WorkerClassSpec{Bootstrap: workers.BootstrapKairos}, map[string]any{"workerClassName": "custom"}},
-		{"proxmox class with fixed tags", fixed, map[string]any{"workerClassName": "custom", "substrate": "proxmox", "version": "v1.35"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			want, err := Resolve(tc.class, tc.pool)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tc.pool["proxmox"] = map[string]any{"templateTags": nil}
-			got, err := Resolve(tc.class, tc.pool)
-			if err != nil {
-				t.Fatalf("with templateTags: null: %v", err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("with templateTags: null resolved %+v, want %+v", got, want)
+				t.Fatalf("with a stored null resolved %+v, want %+v", got, want)
 			}
 		})
 	}

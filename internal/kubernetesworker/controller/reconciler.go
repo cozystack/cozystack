@@ -24,7 +24,9 @@ import (
 	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/workers/v1alpha1"
-	"github.com/cozystack/cozystack/internal/kubernetesworker/config"
 )
 
 const Finalizer = "cozystack.io/workerclass-in-use"
@@ -42,15 +43,26 @@ type Reconciler struct {
 	client.Client
 	// Reader bypasses informer lag when deciding whether a class can disappear.
 	Reader client.Reader
+	// Platform is the class the mutator hands out for the Talos alias. It is
+	// recreated when deleted, and Fatal is called when it is found with
+	// another spec, so the alias never leads to a class nobody generated.
+	Platform     string
+	PlatformSpec *cozyv1alpha1.WorkerClassSpec
+	Fatal        func(error)
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if config.Builtin(req.Name) {
-		return ctrl.Result{}, nil
-	}
 	ngc := &cozyv1alpha1.WorkerClass{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, ngc); err != nil {
+		if apierrors.IsNotFound(err) && req.Name == r.Platform && r.Platform != "" {
+			return ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, &cozyv1alpha1.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: r.Platform}, Spec: *r.PlatformSpec}))
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if req.Name == r.Platform && r.Platform != "" && !equality.Semantic.DeepEqual(ngc.Spec, *r.PlatformSpec) {
+		err := foreignClass(r.Platform)
+		r.Fatal(err)
+		return ctrl.Result{}, err
 	}
 	if ngc.DeletionTimestamp.IsZero() {
 		if controllerutil.AddFinalizer(ngc, Finalizer) {
@@ -125,7 +137,7 @@ var poolEvents = handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o cl
 		return nil
 	}
 	name, err := className(hr)
-	if err == nil && name != "" && !config.Builtin(name) {
+	if err == nil && name != "" {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name}}}
 	}
 	return nil

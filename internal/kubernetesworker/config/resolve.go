@@ -1,12 +1,9 @@
 package config
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -50,41 +47,50 @@ type policyDefaults struct {
 	KubernetesVersion      string              `json:"kubernetesVersion"`
 	Talos                  map[string]any      `json:"talos"`
 	TalosKubernetesSupport map[string][]string `json:"talosKubernetesSupport"`
-	// LegacyPools holds each set of defaults the pre-WorkerClass schema wrote
-	// into a pool; they are frozen, unlike the policy defaults above. The
-	// current schema stores none, so a set is added only when a release still
-	// on the old schema changes its defaults.
-	LegacyPools []map[string]any `json:"legacyPools"`
 }
 
-// storedDefault reports whether a classed pool's value is only a legacy
-// default the API stored, which means "not set" there and lets the class
-// value through. A pool without a class keeps its stored values.
-func (d policyDefaults) storedDefault(class *workers.WorkerClassSpec, value any, path ...string) bool {
-	if class == nil {
-		return false
-	}
-	for _, legacy := range d.LegacyPools {
-		if stored, ok := lookup(legacy, path); ok && reflect.DeepEqual(value, stored) {
-			return true
+// OSFields are the pool keys that only a pool without a class may carry: on a
+// pool with a class its WorkerClass is the whole OS profile.
+var OSFields = []string{"talos", "kernelModules", "osImage", "proxmox.templateTags"}
+
+// LegacyClassPrefix starts the name of every class the platform migration
+// generates for pools that stored their own OS settings.
+const LegacyClassPrefix = "legacy-"
+
+// Alias reports a family name a pool may request in place of a class; the
+// mutating webhook replaces it with the platform's current class.
+func Alias(name string) bool { return name == string(workers.BootstrapTalos) }
+
+// OSSettings lists the OS keys present in pool, in OSFields order. Presence is
+// the test, not content: an empty value is a choice too.
+func OSSettings(pool map[string]any) []string {
+	var present []string
+	for _, field := range OSFields {
+		object, key, nested := strings.Cut(field, ".")
+		if !nested {
+			if _, ok := pool[field]; ok {
+				present = append(present, field)
+			}
+			continue
+		}
+		if _, ok := asMap(pool[object])[key]; ok {
+			present = append(present, field)
 		}
 	}
-	return false
+	return present
 }
 
-func lookup(m map[string]any, path []string) (any, bool) {
-	var v any = m
-	for _, key := range path {
-		next, ok := asMap(v)[key]
-		if !ok {
-			return nil, false
-		}
-		v = next
+// DefaultSubstrate is the substrate of a pool that stores none, the
+// kubernetes-nodes chart's default.
+const DefaultSubstrate = "kubevirt"
+
+// Substrate is the substrate a pool runs on.
+func Substrate(pool map[string]any) string {
+	if v, ok := pool["substrate"].(string); ok && v != "" {
+		return v
 	}
-	return v, true
+	return DefaultSubstrate
 }
-
-func Builtin(name string) bool { return name == "talos" || name == "kairos" }
 
 func ClassName(pool map[string]any) (string, error) {
 	v, ok := pool[ClassField]
@@ -102,6 +108,9 @@ func ClassName(pool map[string]any) (string, error) {
 	return name, nil
 }
 
+// Resolve returns the effective worker OS configuration. A pool with a class
+// takes all of it from the class; a pool without one, which predates
+// WorkerClass, keeps the values it stores over the chart's policy defaults.
 func Resolve(class *workers.WorkerClassSpec, pool map[string]any) (*Resolved, error) {
 	if err := validatePoolScalarTypes(pool); err != nil {
 		return nil, err
@@ -112,9 +121,6 @@ func Resolve(class *workers.WorkerClassSpec, pool map[string]any) (*Resolved, er
 		return nil, err
 	}
 	out := &Resolved{Bootstrap: workers.BootstrapTalos, Talos: defaults.Talos, OSImage: map[string]any{}, KernelModules: []workers.KernelModule{}}
-	if class != nil {
-		out.Bootstrap = class.Bootstrap
-	}
 	version, ok := pool["version"].(string)
 	if !ok {
 		version = defaults.KubernetesVersion
@@ -123,73 +129,57 @@ func Resolve(class *workers.WorkerClassSpec, pool map[string]any) (*Resolved, er
 		return nil, fmt.Errorf("version %q must be a Kubernetes minor", version)
 	}
 	out.KubernetesVersion = version
-	keys, err := stringList(pool["sshKeys"])
-	if err != nil {
-		return nil, fmt.Errorf("sshKeys: %w", err)
-	}
-	for _, key := range keys {
-		// The key lands in cloud-config, where a line break starts a new directive.
-		if key == "" || strings.ContainsAny(key, "\r\n") {
-			return nil, fmt.Errorf("sshKeys: a key must be a single non-empty line")
+	if class != nil {
+		if class.Bootstrap != workers.BootstrapTalos {
+			return nil, fmt.Errorf("unsupported bootstrap %q", class.Bootstrap)
+		}
+		if present := OSSettings(pool); len(present) > 0 {
+			return nil, PoolError{fmt.Errorf("pool: %s is set by the WorkerClass and cannot be set on a pool; choose a class with the settings you need", strings.Join(present, ", "))}
 		}
 	}
-	if out.Bootstrap == workers.BootstrapKairos {
-		return kairos(class, pool, out, keys)
-	}
-	if out.Bootstrap != workers.BootstrapTalos {
-		return nil, fmt.Errorf("unsupported bootstrap %q", out.Bootstrap)
-	}
-	if len(keys) > 0 {
-		return nil, fmt.Errorf("sshKeys: Talos has no SSH server")
-	}
-	if class != nil && class.Talos != nil {
-		data, err := json.Marshal(class.Talos)
-		if err != nil {
-			return nil, err
-		}
-		var baseline map[string]any
-		if err = json.Unmarshal(data, &baseline); err != nil {
-			return nil, err
-		}
-		maps.Copy(out.Talos, baseline)
-	}
-	for key, value := range asMap(pool["talos"]) {
-		// A null member is not set: the typed Go client sends
-		// registryMirrors as null, and Helm drops it against the chart
-		// default instead of applying it.
-		if value == nil {
-			continue
-		}
-		if !defaults.storedDefault(class, value, "talos", key) {
-			out.Talos[key] = value
+	if class != nil {
+		out.Talos = classTalos(class.Talos)
+	} else {
+		for key, value := range asMap(pool["talos"]) {
+			// A null member is not set: the typed Go client sends
+			// registryMirrors as null, and Helm drops it against the chart
+			// default instead of applying it.
+			if value != nil {
+				out.Talos[key] = value
+			}
 		}
 	}
-	if err = resolveModules(class, pool, out); err != nil {
+	if err := resolveModules(class, pool, out); err != nil {
 		return nil, err
 	}
-	substrate := "kubevirt"
-	if v, ok := pool["substrate"].(string); ok && v != "" {
-		substrate = v
-	}
+	substrate := Substrate(pool)
 	if substrate == "proxmox" {
 		return proxmox(class, pool, out, defaults)
 	}
 	if substrate != "kubevirt" {
 		return nil, fmt.Errorf("unsupported substrate %q", substrate)
 	}
-	if class != nil && class.Substrates != nil && class.Substrates.KubeVirt != nil && class.Substrates.KubeVirt.OSImage != nil {
-		data, err := json.Marshal(class.Substrates.KubeVirt.OSImage)
+	var image any
+	if class != nil {
+		if class.Substrates != nil && class.Substrates.KubeVirt != nil {
+			image = class.Substrates.KubeVirt.OSImage
+		}
+	} else if v := pool["osImage"]; v != nil {
+		// A null osImage is not set: a pool stored with one before WorkerClass
+		// rendered, since Helm drops it against the chart default.
+		image = v
+	}
+	if image != nil {
+		data, err := json.Marshal(image)
 		if err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(data, &out.OSImage); err != nil {
 			return nil, err
 		}
-	}
-	// A null osImage is not set: a pool stored with one before WorkerClass
-	// rendered, since Helm drops it against the chart default.
-	if v, present := pool["osImage"]; present && v != nil && !defaults.storedDefault(class, v, "osImage") {
-		out.OSImage, _ = v.(map[string]any)
+		if out.OSImage == nil {
+			out.OSImage = map[string]any{}
+		}
 	}
 	_, builtin := out.OSImage["builtin"]
 	_, factory := out.OSImage["factory"]
@@ -207,62 +197,63 @@ func Resolve(class *workers.WorkerClassSpec, pool map[string]any) (*Resolved, er
 	out.TalosVersion = fallback(selection["version"], out.Talos["version"])
 	out.SchematicID = fallback(selection["schematicID"], out.Talos["schematicID"])
 	out.FactoryURL = fallback(selection["imageFactoryURL"], out.Talos["imageFactoryURL"])
-	if err = validateTalos(out, defaults, origin(class, pool, defaults, "osImage."+out.Source, selection)); err != nil {
+	if err := validateTalos(out, defaults, origin(class, "osImage."+out.Source, selection)); err != nil {
 		return nil, err
-	}
-	if class != nil && class.Substrates != nil && class.Substrates.KubeVirt != nil && class.Substrates.KubeVirt.OSImage != nil {
-		if fixed := class.Substrates.KubeVirt.OSImage.Builtin; fixed != nil && (out.Source != "builtin" || out.TalosVersion != fixed.Version || out.SchematicID != fixed.SchematicID) {
-			return nil, fmt.Errorf("osImage conflicts with the fixed builtin image/version/schematic contract")
-		}
 	}
 	return out, nil
 }
 
-func kairos(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved, keys []string) (*Resolved, error) {
-	for _, name := range []string{"talos", "kernelModules", "osImage"} {
-		if nonempty(pool[name]) && (name != "talos" || !allEmpty(pool[name])) {
-			return nil, fmt.Errorf("%s is Talos-specific and unsupported on Kairos", name)
-		}
+// classTalos is the class's Talos configuration as the chart reads it. An
+// optional setting the class omits is empty, never a chart default.
+func classTalos(t workers.TalosSettings) map[string]any {
+	talos := map[string]any{
+		"version":             t.Version,
+		"schematicID":         t.SchematicID,
+		"imageFactoryURL":     t.ImageFactoryURL,
+		"imageFactoryCA":      t.ImageFactoryCA,
+		"installerRepository": t.InstallerRepository,
+		"registryMirrors":     map[string]any{},
+		"sysctls":             map[string]any{},
 	}
-	if nonempty(pool["gpus"]) {
-		return nil, fmt.Errorf("gpus: Kairos workers have no NVIDIA driver path; use a Talos class for a GPU pool")
+	for name, mirror := range t.RegistryMirrors {
+		data, _ := json.Marshal(mirror)
+		var value map[string]any
+		_ = json.Unmarshal(data, &value)
+		talos["registryMirrors"].(map[string]any)[name] = value
 	}
-	if substrate, ok := pool["substrate"].(string); ok && substrate != "" && substrate != "kubevirt" {
-		return nil, fmt.Errorf("bootstrap kairos requires substrate kubevirt")
+	for name, value := range t.Sysctls {
+		talos["sysctls"].(map[string]any)[name] = value
 	}
-	if len(keys) > 1 {
-		return nil, fmt.Errorf("sshKeys: the Kairos bootstrap provider authorizes a single key")
-	}
-	if class != nil && class.Image != nil {
-		if !strings.HasPrefix(class.Image.KubernetesVersion, out.KubernetesVersion+".") {
-			return nil, fmt.Errorf("image Kubernetes minor differs from the pool's version %s", out.KubernetesVersion)
-		}
-		out.KubernetesVersion = class.Image.KubernetesVersion
-	}
-	out.Source = "kairos"
-	out.Talos = nil
-	return out, nil
+	return talos
 }
 
 func resolveModules(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved) error {
 	if class != nil && class.KernelModules != nil {
 		out.KernelModules = slices.Clone(*class.KernelModules)
+		return validateModules(out.KernelModules)
 	}
-	if raw, present := pool["kernelModules"]; present {
+	if raw, present := pool["kernelModules"]; class == nil && present {
+		// The chart reads name and parameters by their exact key, while JSON
+		// decoding matches either case-insensitively.
+		items, _ := raw.([]any)
+		for i, item := range items {
+			for key := range asMap(item) {
+				for _, field := range []string{"name", "parameters"} {
+					if key != field && strings.EqualFold(key, field) {
+						return fmt.Errorf("kernelModules[%d].%s: the chart reads %s", i, key, field)
+					}
+				}
+			}
+		}
 		data, err := json.Marshal(raw)
 		if err != nil {
 			return err
 		}
-		// A fresh slice: decoding into the class's copy would keep its fields in
-		// elements the pool list does not set.
 		var modules []workers.KernelModule
 		if err = json.Unmarshal(data, &modules); err != nil {
 			return fmt.Errorf("kernelModules: %w", err)
 		}
 		out.KernelModules = modules
-		return validateModules(out.KernelModules)
-	}
-	if class != nil && class.KernelModules != nil {
 		return validateModules(out.KernelModules)
 	}
 	gpus, _ := pool["gpus"].([]any)
@@ -285,24 +276,24 @@ func proxmox(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved,
 	out.Source = "proxmox"
 	out.TalosVersion, _ = out.Talos["version"].(string)
 	out.SchematicID, _ = out.Talos["schematicID"].(string)
-	if nonempty(pool["osImage"]) {
-		return nil, fmt.Errorf("osImage is not a Proxmox source")
-	}
-	var fixed *workers.ProxmoxSource
-	if class != nil && class.Substrates != nil {
-		fixed = class.Substrates.Proxmox
-		if fixed != nil {
-			out.TemplateTags = slices.Clone(fixed.TemplateTags)
+	if class != nil {
+		if class.Substrates == nil || class.Substrates.Proxmox == nil {
+			return nil, fmt.Errorf("substrate proxmox needs a WorkerClass with substrates.proxmox.templateTags")
 		}
-	}
-	// A null is not set: a pool stored with one before WorkerClass rendered,
-	// since Helm drops it against the chart default.
-	if raw, present := asMap(pool["proxmox"])["templateTags"]; present && raw != nil && !defaults.storedDefault(class, raw, "proxmox", "templateTags") {
-		tags, err := stringList(raw)
-		if err != nil {
-			return nil, fmt.Errorf("proxmox.templateTags: %w", err)
+		out.TemplateTags = slices.Clone(class.Substrates.Proxmox.TemplateTags)
+	} else {
+		if nonempty(pool["osImage"]) {
+			return nil, fmt.Errorf("osImage is not a Proxmox source")
 		}
-		out.TemplateTags = tags
+		// A null is not set: a pool stored with one before WorkerClass rendered,
+		// since Helm drops it against the chart default.
+		if raw := asMap(pool["proxmox"])["templateTags"]; raw != nil {
+			tags, err := stringList(raw)
+			if err != nil {
+				return nil, fmt.Errorf("proxmox.templateTags: %w", err)
+			}
+			out.TemplateTags = tags
+		}
 	}
 	if len(out.TemplateTags) == 0 {
 		return nil, fmt.Errorf("proxmox.templateTags must not be empty")
@@ -314,14 +305,7 @@ func proxmox(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved,
 			return nil, fmt.Errorf("proxmox.templateTags selects a template tagged %q, but talos.version is %q", tag, out.TalosVersion)
 		}
 	}
-	if fixed != nil {
-		want := slices.Sorted(slices.Values(fixed.TemplateTags))
-		got := slices.Sorted(slices.Values(out.TemplateTags))
-		if !reflect.DeepEqual(got, want) || class.Talos == nil || class.Talos.Version == nil || class.Talos.SchematicID == nil || out.TalosVersion != *class.Talos.Version || out.SchematicID != *class.Talos.SchematicID {
-			return nil, fmt.Errorf("proxmox.templateTags or talos version/schematic conflicts with fixed template contract")
-		}
-	}
-	if err := validateTalos(out, defaults, origin(class, pool, defaults, "", nil)); err != nil {
+	if err := validateTalos(out, defaults, origin(class, "", nil)); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -331,65 +315,44 @@ func proxmox(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved,
 // pool rather than the class the value overrides.
 type PoolError struct{ error }
 
-// originFunc names where value came from: the path of the field that holds
-// it, and whether that field is the pool's own setting on a pool with a class.
-type originFunc func(key, value string) (path string, pool bool)
+// originFunc names the field a refused value came from.
+type originFunc func(key string) string
 
-// origin reports the selected image member when it supplies value, since it
-// wins over talos.<key>; a class's member is named under its substrate. A pool
-// without a class has nothing to override, so no value is attributed to it as
-// an override.
-func origin(class *workers.WorkerClassSpec, pool map[string]any, defaults policyDefaults, selectionPath string, selection map[string]any) originFunc {
+// origin names the selected image member when it supplies the value, since it
+// wins over talos.<key>.
+func origin(class *workers.WorkerClassSpec, selectionPath string, selection map[string]any) originFunc {
 	source := strings.TrimPrefix(selectionPath, "osImage.")
-	return func(key, value string) (string, bool) {
+	return func(key string) string {
 		if own, _ := selection[key].(string); own != "" && selectionPath != "" {
-			if class == nil {
-				return selectionPath + "." + key, false
+			if class != nil {
+				return "substrates.kubevirt.osImage." + source + "." + key
 			}
-			if raw := asMap(asMap(pool["osImage"])[source]); own == value && raw[key] == own {
-				return selectionPath + "." + key, true
-			}
-			return "substrates.kubevirt.osImage." + source + "." + key, false
+			return selectionPath + "." + key
 		}
-		if class != nil {
-			raw, present := asMap(pool["talos"])[key]
-			if own, ok := raw.(string); present && ok && own == value && !defaults.storedDefault(class, raw, "talos", key) {
-				return "talos." + key, true
-			}
-		}
-		return "talos." + key, false
+		return "talos." + key
 	}
 }
 
-// refuse names the field the refused value came from, and wraps the refusal as
-// a PoolError when the pool set that value over a class.
-func refuse(from originFunc, key, value, format string, args ...any) error {
-	path, pool := from(key, value)
-	msg := fmt.Sprintf(format, append([]any{path}, args...)...)
-	if pool {
-		return PoolError{fmt.Errorf("pool: %s", msg)}
-	}
-	return errors.New(msg)
+// refuse names the field the refused value came from.
+func refuse(from originFunc, key, format string, args ...any) error {
+	return fmt.Errorf(format, append([]any{from(key)}, args...)...)
 }
 
 func validateTalos(out *Resolved, defaults policyDefaults, from originFunc) error {
 	if !fullVersion.MatchString(out.TalosVersion) {
-		if _, pool := from("version", out.TalosVersion); pool {
-			return refuse(from, "version", out.TalosVersion, "%s %q must be a full Talos release", out.TalosVersion)
-		}
-		return refuse(from, "version", out.TalosVersion, "%s %q must be a full release", out.TalosVersion)
+		return refuse(from, "version", "%s %q must be a full release", out.TalosVersion)
 	}
 	if !schematic.MatchString(out.SchematicID) {
-		return refuse(from, "schematicID", out.SchematicID, "%s %q is invalid", out.SchematicID)
+		return refuse(from, "schematicID", "%s %q is invalid", out.SchematicID)
 	}
 	minor := talosMinor.FindString(out.TalosVersion)
 	if supported, known := defaults.TalosKubernetesSupport[minor]; known && !slices.Contains(supported, out.KubernetesVersion) {
-		return refuse(from, "version", out.TalosVersion, "%s %s does not support Kubernetes %s", out.TalosVersion, out.KubernetesVersion)
+		return refuse(from, "version", "%s %s does not support Kubernetes %s", out.TalosVersion, out.KubernetesVersion)
 	}
 	if out.Source == "factory" {
 		u, err := url.Parse(out.FactoryURL)
 		if err != nil || u.Hostname() == "" || !factoryURL.MatchString(out.FactoryURL) {
-			return refuse(from, "imageFactoryURL", out.FactoryURL, "%s %q must be an HTTP(S) URL", out.FactoryURL)
+			return refuse(from, "imageFactoryURL", "%s %q must be an HTTP(S) URL", out.FactoryURL)
 		}
 	}
 	return nil
@@ -484,16 +447,6 @@ func asMap(v any) map[string]any {
 	return m
 }
 
-// allEmpty reports a map whose every member is empty.
-func allEmpty(v any) bool {
-	for _, member := range asMap(v) {
-		if nonempty(member) {
-			return false
-		}
-	}
-	return true
-}
-
 func nonempty(v any) bool {
 	switch value := v.(type) {
 	case nil:
@@ -535,31 +488,4 @@ func validateModules(modules []workers.KernelModule) error {
 		}
 	}
 	return nil
-}
-
-// Equivalent compares resolved consumers, not the syntactic source selector.
-// An absent factory selector and an explicit empty factory render identically.
-func Equivalent(a, b *Resolved) bool {
-	left, right := *a, *b
-	for _, resolved := range []*Resolved{&left, &right} {
-		resolved.Talos = maps.Clone(resolved.Talos)
-		resolved.TemplateTags = slices.Sorted(slices.Values(resolved.TemplateTags))
-		if resolved.Source == "builtin" || resolved.Source == "proxmox" {
-			delete(resolved.Talos, "imageFactoryURL")
-			delete(resolved.Talos, "imageFactoryCA")
-			resolved.FactoryURL = ""
-		}
-		if resolved.Source == "factory" || resolved.Source == "builtin" {
-			resolved.Talos["version"] = resolved.TalosVersion
-			resolved.Talos["schematicID"] = resolved.SchematicID
-			if resolved.Source == "factory" {
-				resolved.Talos["imageFactoryURL"] = resolved.FactoryURL
-			}
-		}
-	}
-	left.OSImage = nil
-	right.OSImage = nil
-	l, le := json.Marshal(left)
-	r, re := json.Marshal(right)
-	return le == nil && re == nil && bytes.Equal(l, r)
 }

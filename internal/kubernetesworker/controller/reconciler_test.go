@@ -74,7 +74,7 @@ func newReconcilerWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Obj
 func class(name string, finalizers ...string) *cozyv1alpha1.WorkerClass {
 	return &cozyv1alpha1.WorkerClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: finalizers},
-		Spec:       cozyv1alpha1.WorkerClassSpec{Bootstrap: cozyv1alpha1.BootstrapKairos},
+		Spec:       cozyv1alpha1.WorkerClassSpec{Bootstrap: cozyv1alpha1.BootstrapTalos},
 	}
 }
 
@@ -121,16 +121,6 @@ func TestAddsTheFinalizerToAHosterClass(t *testing.T) {
 	reconcileClass(t, r, "acme-kairos")
 	if got := finalizers(t, c, "acme-kairos"); len(got) != 1 || got[0] != Finalizer {
 		t.Fatalf("finalizers = %v, want [%s]", got, Finalizer)
-	}
-}
-
-func TestLeavesTheBuiltInClassesWithoutAFinalizer(t *testing.T) {
-	for _, name := range []string{"talos", "kairos"} {
-		r, c := newReconciler(t, class(name), pool("tenant-a", "kubernetes-nodes-k-md0", name))
-		reconcileClass(t, r, name)
-		if got := finalizers(t, c, name); len(got) != 0 {
-			t.Errorf("%s: finalizers = %v, want none", name, got)
-		}
 	}
 }
 

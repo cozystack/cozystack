@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 
 	workers "github.com/cozystack/cozystack/api/workers/v1alpha1"
 	"github.com/cozystack/cozystack/internal/kubernetesworker/config"
 	"github.com/cozystack/cozystack/internal/kubernetesworker/controller"
 	av1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -19,17 +21,24 @@ import (
 	ca "sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
-// Pool fields the bootstrap config and machine templates read directly. Their
-// rendered content names those objects, so changing one in the adopting update
-// would rename them in the same write; Resolve does not see them.
-var templateInputs = []string{
-	"diskSize", "gpus", "instanceType", "kubelet", "logSerialConsole", "osImage",
-	"podCpuLimit", "podCpuRequest", "proxmox", "resources", "roles", "storageClass",
-	"cluster", "network", "routeTable",
+// Mutator assigns a class on CREATE and replaces a family alias with the
+// class the platform currently publishes for that family, so a pool always
+// stores a class whose spec is its whole, fixed OS profile.
+type Mutator struct {
+	// Defaults maps a pool's substrate to the class a pool created without
+	// one receives, or to an alias of it.
+	Defaults map[string]string
+	// Aliases maps a family name a pool may request to the platform's class.
+	Aliases map[string]string
 }
-
-type Mutator struct{ DefaultWorkerClass string }
-type Validator struct{ Reader client.Reader }
+type Validator struct {
+	Reader client.Reader
+	// Generated holds the classes this controller creates, by name, with the
+	// spec each must have: the mutator hands the names out from start, before
+	// a class may exist, and a class found under one with another spec is not
+	// the class the name was generated for.
+	Generated map[string]*workers.WorkerClassSpec
+}
 
 func matches(req ca.Request) bool {
 	resource := config.PoolResource()
@@ -80,21 +89,33 @@ func (m *Mutator) Handle(_ context.Context, req ca.Request) ca.Response {
 	if err != nil {
 		return ca.Errored(http.StatusBadRequest, err)
 	}
-	if name != "" {
-		return ca.Allowed("")
-	}
-	if req.Operation == av1.Create {
-		name = m.DefaultWorkerClass
-	} else {
-		name, err = config.ClassName(old)
-		if err != nil {
+	requested := name
+	if name == "" && req.Operation == av1.Update {
+		if name, err = config.ClassName(old); err != nil {
 			return ca.Errored(http.StatusBadRequest, fmt.Errorf("stored pool: %w", err))
 		}
+	} else if name == "" {
+		substrate := config.Substrate(pool)
+		var set bool
+		if name, set = m.Defaults[substrate]; !set {
+			return ca.Denied(fmt.Sprintf("no default WorkerClass for substrate %q: name a WorkerClass in workerClassName, or publish a WorkerClass with substrates.%s and set defaultWorkerClass.%s in the cozystack.kubernetes-worker-classes Package to it", substrate, substrate, substrate))
+		}
 	}
+	// An alias names the platform's current class of the family, on UPDATE
+	// as on CREATE: it is how a pool asks to move to that class.
+	if class, alias := m.Aliases[name]; alias {
+		name = class
+	}
+	kept := false
 	if name == "" {
+		kept = keepStoredOSSettings(pool, old)
+	}
+	if name == requested && !kept {
 		return ca.Allowed("")
 	}
-	pool[config.ClassField] = name
+	if name != requested {
+		pool[config.ClassField] = name
+	}
 	patched, err := json.Marshal(obj)
 	if err != nil {
 		return ca.Errored(http.StatusInternalServerError, err)
@@ -102,14 +123,49 @@ func (m *Mutator) Handle(_ context.Context, req ca.Request) ca.Response {
 	return ca.PatchResponseFromRaw(req.Object.Raw, patched)
 }
 
-const switchesFamily = "workerClassName cannot switch a running pool's bootstrap family; create a new pool"
+// keepStoredOSSettings copies the OS settings a pool without a class stores
+// into an update that leaves them out, so a client built for the schema
+// without them can still update the pool, which renders them until the
+// platform migration moves them into a class.
+func keepStoredOSSettings(pool, old map[string]any) bool {
+	kept := false
+	for _, field := range config.OSFields {
+		object, key, nested := strings.Cut(field, ".")
+		if !nested {
+			stored, present := old[object]
+			if _, sent := pool[object]; present && !sent {
+				pool[object], kept = stored, true
+			}
+			continue
+		}
+		stored, present := asObject(old[object])[key]
+		if !present {
+			continue
+		}
+		member := asObject(pool[object])
+		if _, sent := member[key]; sent {
+			continue
+		}
+		if member == nil {
+			if pool[object] != nil {
+				continue
+			}
+			member = map[string]any{}
+			pool[object] = member
+		}
+		member[key], kept = stored, true
+	}
+	return kept
+}
+
+func asObject(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
 
 func (v *Validator) class(ctx context.Context, name string) (*workers.WorkerClass, error) {
 	if name == "" {
 		return nil, nil
-	}
-	if config.Builtin(name) {
-		return &workers.WorkerClass{Spec: workers.WorkerClassSpec{Bootstrap: workers.Bootstrap(name)}}, nil
 	}
 	wc := &workers.WorkerClass{}
 	if err := v.Reader.Get(ctx, types.NamespacedName{Name: name}, wc); err != nil {
@@ -141,68 +197,77 @@ func (v *Validator) Handle(ctx context.Context, req ca.Request) ca.Response {
 	if name == "" && (req.Operation == av1.Create || oldName != "") {
 		return ca.Denied("workerClassName must be assigned on CREATE and preserved on classified UPDATE")
 	}
+	if name == "" {
+		// A pool without a class predates WorkerClass and renders the OS
+		// settings it stores, or the chart defaults, until the migration moves
+		// it onto a class. It may carry them, never change them: a new OS
+		// choice is made by choosing a class once the pool has one.
+		for _, field := range config.OSFields {
+			if !reflect.DeepEqual(lookup(old, field), lookup(pool, field)) {
+				return ca.Denied(fmt.Sprintf("%s cannot change on a pool without a WorkerClass; the platform migration moves the pool onto a class unless it refuses, and its HelmRelease migration annotation then says why; a pool rendered by a parent HelmRelease gets no class", field))
+			}
+		}
+		if _, err := config.Resolve(nil, pool); err != nil {
+			return ca.Denied(fmt.Sprintf("%s: %v", subject(name), err))
+		}
+		return ca.Allowed("")
+	}
+	if oldName == "" && req.Operation == av1.Update {
+		return ca.Denied("a pool without a WorkerClass is moved onto one by the platform migration, which keeps its workers; it cannot choose a class itself")
+	}
+	if strings.HasPrefix(name, config.LegacyClassPrefix) && (req.Operation == av1.Create || name != oldName) {
+		return ca.Denied(fmt.Sprintf("WorkerClass %q holds the settings of pools moved by the platform migration; choose another class", name))
+	}
+	if config.Alias(name) {
+		return ca.Denied(fmt.Sprintf("%q is a family alias that admission replaces with a class; no platform class is published for it", name))
+	}
 	class, err := v.class(ctx, name)
+	expected, generated := v.Generated[name]
+	if apierrors.IsNotFound(err) && generated {
+		return ca.Denied(fmt.Sprintf("WorkerClass %q is not yet protected against deletion; retry in a few seconds", name))
+	}
 	if apierrors.IsNotFound(err) {
 		return ca.Denied(fmt.Sprintf("WorkerClass %q does not exist", name))
 	}
 	if err != nil {
 		return ca.Errored(http.StatusInternalServerError, fmt.Errorf("reading WorkerClass %q: %w", name, err))
 	}
-	if class != nil && !class.DeletionTimestamp.IsZero() && (req.Operation == av1.Create || name != oldName) {
+	if generated && !equality.Semantic.DeepEqual(class.Spec, *expected) {
+		return ca.Denied(fmt.Sprintf("WorkerClass %q is not the class the platform generated under that name; delete or rename it", name))
+	}
+	if generated && !class.DeletionTimestamp.IsZero() && (req.Operation == av1.Create || name != oldName) {
+		return ca.Denied(fmt.Sprintf("WorkerClass %q, the platform class, is deleting while pools still use it; change kubernetesWorkerClasses.platform.talos or defaultWorkerClass to get a new class for new pools", name))
+	}
+	if !class.DeletionTimestamp.IsZero() && (req.Operation == av1.Create || name != oldName) {
 		return ca.Denied(fmt.Sprintf("WorkerClass %q is deleting; choose another class", name))
 	}
-	// The controller adds the finalizer to a hoster class only after the class
+	// The controller adds the finalizer to a class only after the class
 	// exists; a pool admitted before that could outlive a class deleted in
 	// between.
-	if class != nil && !config.Builtin(name) && !controllerutil.ContainsFinalizer(class, controller.Finalizer) && (req.Operation == av1.Create || name != oldName) {
+	if !controllerutil.ContainsFinalizer(class, controller.Finalizer) && (req.Operation == av1.Create || name != oldName) {
 		return ca.Denied(fmt.Sprintf("WorkerClass %q is not yet protected against deletion; retry in a few seconds", name))
 	}
-	var spec *workers.WorkerClassSpec
-	if class != nil {
-		spec = &class.Spec
-	}
-	resolved, err := config.Resolve(spec, pool)
-	var own config.PoolError
-	if errors.As(err, &own) {
-		return ca.Denied(fmt.Sprintf("%v; it overrides %s", err, subject(name)))
-	}
-	if err != nil {
-		return ca.Denied(fmt.Sprintf("%s: %v", subject(name), err))
-	}
-	if req.Operation != av1.Update || oldName == name {
-		return ca.Allowed("")
-	}
-	if oldName != "" {
-		// Only the family matters when leaving a class: the pool's values were
-		// admitted under it, and a class it no longer satisfies must not hold it.
-		previous, err := v.class(ctx, oldName)
-		if apierrors.IsNotFound(err) {
-			return ca.Denied(fmt.Sprintf("previous WorkerClass %q no longer exists, so its bootstrap family cannot be checked; recreate it or create a new pool", oldName))
+	if _, err := config.Resolve(&class.Spec, pool); err != nil {
+		var own config.PoolError
+		if errors.As(err, &own) {
+			return ca.Denied(err.Error())
 		}
-		if err != nil {
-			return ca.Errored(http.StatusInternalServerError, fmt.Errorf("reading previous WorkerClass %q: %w", oldName, err))
-		}
-		if previous.Spec.Bootstrap != resolved.Bootstrap {
-			return ca.Denied(switchesFamily)
-		}
-		return ca.Allowed("")
-	}
-	legacy, err := config.Resolve(nil, old)
-	if err != nil {
-		return ca.Denied(fmt.Sprintf("%s: %v", subject(oldName), err))
-	}
-	if legacy.Bootstrap != resolved.Bootstrap {
-		return ca.Denied(switchesFamily)
-	}
-	if !config.Equivalent(legacy, resolved) {
-		return ca.Denied(fmt.Sprintf("adopting WorkerClass %q changes legacy configuration; preserve the effective Talos settings, or move the pool to the class's Talos settings without a class first", name))
-	}
-	for _, field := range templateInputs {
-		if !reflect.DeepEqual(old[field], pool[field]) {
-			return ca.Denied(fmt.Sprintf("adopting WorkerClass %q also changes %s; adopt the class in an update that changes nothing else", name, field))
-		}
+		return ca.Denied(fmt.Sprintf("%s: %v; choose a class that fits the pool, or send workerClassName: talos with the update to move it onto the current platform class", subject(name), err))
 	}
 	return ca.Allowed("")
+}
+
+// lookup returns a top-level field, or a member for "object.member", and
+// whether it is present; presence matters as much as the value.
+func lookup(pool map[string]any, field string) any {
+	object, key, nested := strings.Cut(field, ".")
+	if !nested {
+		value, present := pool[object]
+		return [2]any{value, present}
+	}
+	member, _ := pool[object].(map[string]any)
+	value, present := member[key]
+	return [2]any{value, present}
 }
 
 func subject(class string) string {

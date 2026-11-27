@@ -9,10 +9,10 @@ import (
 
 func TestPresenceSurvivesJSON(t *testing.T) {
 	for _, raw := range []string{
-		`{"bootstrap":"talos"}`,
-		`{"bootstrap":"talos","kernelModules":[]}`,
-		`{"bootstrap":"talos","talos":{"version":"","registryMirrors":{}}}`,
-		`{"bootstrap":"talos","talos":{"registryMirrors":{"ghcr.io":{"endpoints":[],"skipFallback":false,"overridePath":false}}}}`,
+		`{"bootstrap":"talos","talos":{"version":"v1.13.9","schematicID":"s","imageFactoryURL":"https://f.example.com","installerRepository":"r.example.com/installer"}}`,
+		`{"bootstrap":"talos","kernelModules":[],"talos":{"version":"v1.13.9","schematicID":"s","imageFactoryURL":"https://f.example.com","installerRepository":"r.example.com/installer"}}`,
+		`{"bootstrap":"talos","talos":{"version":"v1.13.9","schematicID":"s","imageFactoryURL":"https://f.example.com","installerRepository":"r.example.com/installer","sysctls":{"user.max_user_namespaces":"11255"}}}`,
+		`{"bootstrap":"talos","talos":{"version":"v1.13.9","schematicID":"s","imageFactoryURL":"https://f.example.com","installerRepository":"r.example.com/installer","registryMirrors":{"ghcr.io":{"endpoints":[],"skipFallback":false,"overridePath":false}}}}`,
 	} {
 		var spec WorkerClassSpec
 		if err := json.Unmarshal([]byte(raw), &spec); err != nil {

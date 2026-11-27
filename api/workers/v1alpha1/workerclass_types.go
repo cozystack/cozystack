@@ -19,46 +19,36 @@ package v1alpha1
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 // Bootstrap is the family that joins the worker to its tenant control plane.
-// +kubebuilder:validation:Enum=talos;kairos
+// +kubebuilder:validation:Enum=talos
 type Bootstrap string
 
-const (
-	BootstrapTalos  Bootstrap = "talos"
-	BootstrapKairos Bootstrap = "kairos"
-)
+const BootstrapTalos Bootstrap = "talos"
 
-// WorkerImage identifies a public Kairos container disk and the exact release
-// its kubelet and kubeadm carry.
-type WorkerImage struct {
-	// +required
-	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+$`
-	KubernetesVersion string `json:"kubernetesVersion"`
-	// Reference carries no scheme or pull credential.
-	// +required
-	// +kubebuilder:validation:MaxLength=512
-	// +kubebuilder:validation:Pattern=`^((?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*(?::[0-9]+)?|[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?@sha256:[0-9a-f]+$`
-	// +kubebuilder:validation:XValidation:rule="self.matches('@sha256:[0-9a-f]{64}$')",message="reference must be pinned by sha256 digest"
-	Reference string `json:"reference"`
-}
-
-// TalosSettings are a baseline, not schema defaults on a pool. Pointers keep
-// an omitted setting distinct from an explicitly empty one.
+// TalosSettings are the complete Talos configuration of a class's workers. A
+// pool sets none of them, and no chart default fills one in, so a pool renders
+// only what its class declares and a chart upgrade cannot change it.
+//
+// Admission checks the values a pool's image actually uses, not every field:
+// a class generated for a pool may keep a value its image source supersedes.
 type TalosSettings struct {
+	// +required
+	Version string `json:"version"`
+	// +required
+	SchematicID string `json:"schematicID"`
+	// +required
+	ImageFactoryURL string `json:"imageFactoryURL"`
+	// An empty CA trusts only the system roots.
 	// +optional
-	Version *string `json:"version,omitempty"`
-	// +optional
-	SchematicID *string `json:"schematicID,omitempty"`
-	// +optional
-	ImageFactoryURL *string `json:"imageFactoryURL,omitempty"`
-	// +optional
-	ImageFactoryCA *string `json:"imageFactoryCA,omitempty"`
-	// +optional
-	InstallerRepository *string `json:"installerRepository,omitempty"`
-	// RegistryMirrors is replaced as a unit by a pool's non-empty map; an
-	// empty pool map leaves it in place.
+	ImageFactoryCA string `json:"imageFactoryCA,omitempty"`
+	// +required
+	InstallerRepository string `json:"installerRepository"`
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
-	RegistryMirrors *map[string]RegistryMirror `json:"registryMirrors,omitempty"`
+	RegistryMirrors map[string]RegistryMirror `json:"registryMirrors,omitempty"`
+	// Kernel parameters written into the worker's machine configuration.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=128
+	Sysctls map[string]string `json:"sysctls,omitempty"`
 }
 
 type RegistryMirror struct {
@@ -100,7 +90,7 @@ type BuiltinSource struct {
 	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-z.]+)?$`
 	Version string `json:"version"`
 	// +required
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]+$`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	SchematicID string `json:"schematicID"`
 }
 
@@ -133,33 +123,32 @@ type Substrates struct {
 	Proxmox *ProxmoxSource `json:"proxmox,omitempty"`
 }
 
-// WorkerClassSpec is immutable: publish another class to change its baseline.
+// WorkerClassSpec is immutable: publish another class to change it.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; create a new WorkerClass"
-// +kubebuilder:validation:XValidation:rule="self.bootstrap == 'kairos' || !has(self.image)",message="image is allowed only with bootstrap kairos"
-// +kubebuilder:validation:XValidation:rule="self.bootstrap == 'talos' || (!has(self.talos) && !has(self.kernelModules) && !has(self.substrates))",message="talos, kernelModules and substrates require bootstrap talos"
-// +kubebuilder:validation:XValidation:rule="!has(self.substrates) || !has(self.substrates.proxmox) || (has(self.talos) && has(self.talos.version) && has(self.talos.schematicID))",message="a fixed Proxmox template requires declared talos.version and talos.schematicID"
 type WorkerClassSpec struct {
 	// +required
 	Bootstrap Bootstrap `json:"bootstrap"`
-	// +optional
-	Image *WorkerImage `json:"image,omitempty"`
-	// +optional
-	Talos *TalosSettings `json:"talos,omitempty"`
-	// Nil inherits the automatic NVIDIA module rule; an empty list disables it.
+	// +required
+	Talos TalosSettings `json:"talos"`
+	// Nil applies the automatic NVIDIA module rule to a pool with an NVIDIA
+	// GPU; an empty list loads no module.
 	// +optional
 	KernelModules *[]KernelModule `json:"kernelModules,omitempty"`
 	// +optional
 	Substrates *Substrates `json:"substrates,omitempty"`
 }
 
-// WorkerClass supplies a worker bootstrap and image baseline. Only the
-// managed-Kubernetes package installs this kind and its controller.
+// WorkerClass is the complete OS profile of the worker pools that name it.
+// Only the managed-Kubernetes package installs this kind and its controller.
+// The name talos is a family alias a pool may request; admission replaces it
+// with the platform's current class. The name kairos is reserved for a later
+// family. No class takes either name.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
-// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['talos', 'kairos']) || (self.spec.bootstrap == self.metadata.name && !has(self.spec.image) && !has(self.spec.talos) && !has(self.spec.kernelModules) && !has(self.spec.substrates))",message="built-in classes carry only bootstrap equal to their name"
+// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['talos', 'kairos'])",message="talos is a family alias and kairos is reserved; neither is a class name"
 // +kubebuilder:printcolumn:name="Bootstrap",type="string",JSONPath=".spec.bootstrap"
-// +kubebuilder:printcolumn:name="Kubernetes",type="string",JSONPath=".spec.image.kubernetesVersion"
+// +kubebuilder:printcolumn:name="Talos",type="string",JSONPath=".spec.talos.version"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 type WorkerClass struct {
 	metav1.TypeMeta   `json:",inline"`

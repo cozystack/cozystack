@@ -17,12 +17,13 @@ limitations under the License.
 package schema_test
 
 import (
-	"bytes"
 	"context"
-	"io"
+	"encoding/json"
+	"fmt"
 	"os"
-	"strings"
 	"testing"
+
+	"github.com/cozystack/cozystack/internal/kubernetesworker/config"
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -31,16 +32,12 @@ import (
 	schemacel "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	apiservervalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"sigs.k8s.io/yaml"
 )
 
 const (
 	crdPath = "../../../packages/system/kubernetes-worker-classes-crds/definitions/cozystack.io_workerclasses.yaml"
-	// The built-in classes the platform ships. Running them through the CRD
-	// proves the platform does not ship objects its own rules refuse.
-	builtinPath = "../../../packages/system/kubernetes-worker-classes/templates/workerclasses.yaml"
 )
 
 func readCRD(t *testing.T) *apiextensionsv1.CustomResourceDefinition {
@@ -63,7 +60,7 @@ type admission struct {
 }
 
 // rootAdmission compiles the whole-object schema, not only spec: the rule
-// that reserves the built-in names reads metadata.name, which CEL sees only
+// that reserves the family alias names reads metadata.name, which CEL sees only
 // from the resource root.
 func rootAdmission(t *testing.T) *admission {
 	t.Helper()
@@ -121,18 +118,34 @@ func class(name string, spec map[string]any) map[string]any {
 	}
 }
 
-func image(ver, ref string) map[string]any {
-	img := map[string]any{}
-	if ver != "" {
-		img["kubernetesVersion"] = ver
+func talos(extra map[string]any) map[string]any {
+	settings := map[string]any{
+		"version":             "v1.13.9",
+		"schematicID":         "class123",
+		"imageFactoryURL":     "https://factory.example.com",
+		"installerRepository": "registry.example.com/installer",
 	}
-	if ref != "" {
-		img["reference"] = ref
+	for k, v := range extra {
+		if v == nil {
+			delete(settings, k)
+			continue
+		}
+		settings[k] = v
 	}
-	return img
+	return settings
 }
 
-const ref = "registry.example.com/workers/kairos-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+func spec(extra map[string]any) map[string]any {
+	out := map[string]any{"bootstrap": "talos", "talos": talos(nil)}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+func modules(parameters ...any) map[string]any {
+	return spec(map[string]any{"kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": parameters}}})
+}
 
 func TestCreate(t *testing.T) {
 	a := rootAdmission(t)
@@ -141,53 +154,36 @@ func TestCreate(t *testing.T) {
 		obj    map[string]any
 		reject bool
 	}{
-		{"talos built-in, canonical", class("talos", map[string]any{"bootstrap": "talos"}), false},
-		{"kairos built-in, canonical", class("kairos", map[string]any{"bootstrap": "kairos"}), false},
-		{"talos name with kairos bootstrap", class("talos", map[string]any{"bootstrap": "kairos"}), true},
-		{"kairos name with talos bootstrap", class("kairos", map[string]any{"bootstrap": "talos"}), true},
-		{"kairos name with an image", class("kairos", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", ref)}), true},
-		{"hoster talos class", class("talos-custom", map[string]any{"bootstrap": "talos"}), false},
-		{"hoster kairos class without image", class("kairos-default", map[string]any{"bootstrap": "kairos"}), false},
-		{"hoster kairos class with image", class("kairos-example-v1.35.6-r1", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", ref)}), false},
-		{"image on a talos class", class("talos-img", map[string]any{"bootstrap": "talos", "image": image("v1.35.6", ref)}), true},
-		{"image without kubernetesVersion", class("k", map[string]any{"bootstrap": "kairos", "image": image("", ref)}), true},
-		{"image without reference", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", "")}), true},
-		{"minor-only kubernetesVersion", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35", ref)}), true},
-		{"reference with a scheme", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", "docker://"+ref)}), true},
-		{"tag-only reference", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", "registry.example.com/workers/kairos-worker:v1")}), true},
-		{"reference with a tag and a digest", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", "registry.example.com/workers/kairos-worker:v1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")}), false},
-		{"reference with a short digest", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", "registry.example.com/workers/kairos-worker@sha256:0123456789abcdef")}), true},
-		{"reference with a digest before a tag", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", ref+":v1")}), true},
-		{"reference with userinfo", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", "user@"+ref)}), true},
-		{"reference with query syntax", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "kairos-worker", "kairos?query", 1))}), true},
-		{"reference with fragment syntax", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "kairos-worker", "kairos#fragment", 1))}), true},
-		{"reference with shell syntax", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "kairos-worker", "kairos$(id)", 1))}), true},
-		{"reference with uppercase repository", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "workers", "Workers", 1))}), true},
-		{"reference with empty path component", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "workers/", "workers//", 1))}), true},
-		{"reference with path traversal", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "workers/", "workers/../", 1))}), true},
-		{"reference with repeated registry hyphen", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "registry.example.com", "my--registry.example.com", 1))}), false},
-		{"reference with namespace underscore", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "registry.example.com/workers", "library_name", 1))}), false},
-		{"reference with maximum tag length", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "kairos-worker", "kairos-worker:"+strings.Repeat("a", 128), 1))}), false},
-		{"reference with excessive tag length", class("k", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", strings.Replace(ref, "kairos-worker", "kairos-worker:"+strings.Repeat("a", 129), 1))}), true},
-		{"Talos baseline", class("talos-baseline", map[string]any{"bootstrap": "talos", "talos": map[string]any{"version": "v1.13.6", "registryMirrors": map[string]any{"ghcr.io": map[string]any{"endpoints": []any{"https://mirror.example.com"}}}}, "kernelModules": []any{map[string]any{"name": "nvme_tcp"}}}), false},
-		{"Talos empty modules", class("talos-empty", map[string]any{"bootstrap": "talos", "kernelModules": []any{}}), false},
-		{"module parameter key=value", class("talos-mod", map[string]any{"bootstrap": "talos", "kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": []any{"io_timeout=30"}}}}), false},
-		{"module parameter with a shell expansion", class("talos-mod", map[string]any{"bootstrap": "talos", "kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": []any{"x=$(id)"}}}}), true},
-		{"module parameter with a space", class("talos-mod", map[string]any{"bootstrap": "talos", "kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": []any{"a b"}}}}), true},
-		{"module parameter with a quote", class("talos-mod", map[string]any{"bootstrap": "talos", "kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": []any{"a='b'"}}}}), true},
-		{"module parameter with a backslash", class("talos-mod", map[string]any{"bootstrap": "talos", "kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": []any{`a\\b`}}}}), true},
-		{"module parameter empty", class("talos-mod", map[string]any{"bootstrap": "talos", "kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": []any{""}}}}), true},
-		{"Talos settings on Kairos", class("kairos-settings", map[string]any{"bootstrap": "kairos", "talos": map[string]any{"version": "v1.13.6"}}), true},
-		{"Talos modules on Kairos", class("kairos-modules", map[string]any{"bootstrap": "kairos", "kernelModules": []any{}}), true},
-		{"Talos substrates on Kairos", class("kairos-substrate", map[string]any{"bootstrap": "kairos", "substrates": map[string]any{"kubevirt": map[string]any{"osImage": map[string]any{"factory": map[string]any{}}}}}), true},
-		{"builtin has a fixed identity", class("fixed-golden", map[string]any{"bootstrap": "talos", "substrates": map[string]any{"kubevirt": map[string]any{"osImage": map[string]any{"builtin": map[string]any{"version": "v1.13.6", "schematicID": "abc123"}}}}}), false},
-		{"builtin missing compatibility", class("fixed-golden", map[string]any{"bootstrap": "talos", "substrates": map[string]any{"kubevirt": map[string]any{"osImage": map[string]any{"builtin": map[string]any{}}}}}), true},
-		{"two image source branches", class("two-sources", map[string]any{"bootstrap": "talos", "substrates": map[string]any{"kubevirt": map[string]any{"osImage": map[string]any{"builtin": map[string]any{"version": "v1.13.6", "schematicID": "abc123"}, "factory": map[string]any{}}}}}), true},
-		{"proxmox needs declared compatibility", class("proxmox-fixed", map[string]any{"bootstrap": "talos", "substrates": map[string]any{"proxmox": map[string]any{"templateTags": []any{"template"}}}}), true},
-		{"built-in cannot carry baseline settings", class("talos", map[string]any{"bootstrap": "talos", "talos": map[string]any{"version": "v1.13.6"}}), true},
-		{"unknown bootstrap", class("k", map[string]any{"bootstrap": "ubuntu"}), true},
-		{"no bootstrap", class("k", map[string]any{}), true},
-		{"no spec", map[string]any{"apiVersion": "cozystack.io/v1alpha1", "kind": "WorkerClass", "metadata": map[string]any{"name": "k"}}, true},
+		{"a complete Talos class", class("talos-custom", spec(nil)), false},
+		{"the talos alias as a name", class("talos", spec(nil)), true},
+		{"the reserved kairos name", class("kairos", spec(nil)), true},
+		{"no Talos settings", class("c", map[string]any{"bootstrap": "talos"}), true},
+		{"no Talos version", class("c", spec(map[string]any{"talos": talos(map[string]any{"version": nil})})), true},
+		{"no schematic", class("c", spec(map[string]any{"talos": talos(map[string]any{"schematicID": nil})})), true},
+		{"no factory URL", class("c", spec(map[string]any{"talos": talos(map[string]any{"imageFactoryURL": nil})})), true},
+		{"an empty factory URL, checked by admission where a pool uses it", class("c", spec(map[string]any{"talos": talos(map[string]any{"imageFactoryURL": ""})})), false},
+		{"no installer repository", class("c", spec(map[string]any{"talos": talos(map[string]any{"installerRepository": nil})})), true},
+		{"a Talos minor, checked by admission where a pool uses it", class("c", spec(map[string]any{"talos": talos(map[string]any{"version": "v1.13"})})), false},
+		{"optional settings", class("c", spec(map[string]any{"talos": talos(map[string]any{
+			"imageFactoryCA":  "-----BEGIN CERTIFICATE-----",
+			"registryMirrors": map[string]any{"ghcr.io": map[string]any{"endpoints": []any{"https://mirror.example.com"}}},
+			"sysctls":         map[string]any{"user.max_user_namespaces": "11255"},
+		})})), false},
+		{"Kairos", class("c", map[string]any{"bootstrap": "kairos", "talos": talos(nil)}), true},
+		{"an unknown bootstrap", class("c", map[string]any{"bootstrap": "ubuntu", "talos": talos(nil)}), true},
+		{"no bootstrap", class("c", map[string]any{"talos": talos(nil)}), true},
+		{"no spec", map[string]any{"apiVersion": "cozystack.io/v1alpha1", "kind": "WorkerClass", "metadata": map[string]any{"name": "c"}}, true},
+		{"empty modules", class("c", spec(map[string]any{"kernelModules": []any{}})), false},
+		{"module parameter key=value", class("c", modules("io_timeout=30")), false},
+		{"module parameter with a shell expansion", class("c", modules("x=$(id)")), true},
+		{"module parameter with a space", class("c", modules("a b")), true},
+		{"module parameter with a quote", class("c", modules("a='b'")), true},
+		{"module parameter with a backslash", class("c", modules(`a\\b`)), true},
+		{"module parameter empty", class("c", modules("")), true},
+		{"a builtin image with a fixed identity", class("c", spec(map[string]any{"substrates": map[string]any{"kubevirt": map[string]any{"osImage": map[string]any{"builtin": map[string]any{"version": "v1.13.6", "schematicID": "abc123"}}}}})), false},
+		{"a builtin image without its identity", class("c", spec(map[string]any{"substrates": map[string]any{"kubevirt": map[string]any{"osImage": map[string]any{"builtin": map[string]any{}}}}})), true},
+		{"two image sources", class("c", spec(map[string]any{"substrates": map[string]any{"kubevirt": map[string]any{"osImage": map[string]any{"builtin": map[string]any{"version": "v1.13.6", "schematicID": "abc123"}, "factory": map[string]any{}}}}})), true},
+		{"a Proxmox template", class("c", spec(map[string]any{"substrates": map[string]any{"proxmox": map[string]any{"templateTags": []any{"talos-v1.13.9"}}}})), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -206,12 +202,10 @@ func TestSpecIsImmutable(t *testing.T) {
 		old, new map[string]any
 		reject   bool
 	}{
-		{"built-in talos unchanged", class("talos", map[string]any{"bootstrap": "talos"}), class("talos", map[string]any{"bootstrap": "talos"}), false},
-		{"built-in talos to kairos", class("talos", map[string]any{"bootstrap": "talos"}), class("talos", map[string]any{"bootstrap": "kairos"}), true},
-		{"hoster class bootstrap", class("c", map[string]any{"bootstrap": "talos"}), class("c", map[string]any{"bootstrap": "kairos"}), true},
-		{"hoster class version", class("c", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", ref)}), class("c", map[string]any{"bootstrap": "kairos", "image": image("v1.35.7", ref)}), true},
-		{"hoster class reference", class("c", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", ref)}), class("c", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", "registry.example.com/other@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")}), true},
-		{"hoster class adds image", class("c", map[string]any{"bootstrap": "kairos"}), class("c", map[string]any{"bootstrap": "kairos", "image": image("v1.35.6", ref)}), true},
+		{"unchanged", class("c", spec(nil)), class("c", spec(nil)), false},
+		{"another Talos release", class("c", spec(nil)), class("c", spec(map[string]any{"talos": talos(map[string]any{"version": "v1.13.10"})})), true},
+		{"added sysctls", class("c", spec(nil)), class("c", spec(map[string]any{"talos": talos(map[string]any{"sysctls": map[string]any{"a": "1"}})})), true},
+		{"added modules", class("c", spec(nil)), class("c", spec(map[string]any{"kernelModules": []any{}})), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -220,38 +214,6 @@ func TestSpecIsImmutable(t *testing.T) {
 				t.Errorf("rejected=%v, want %v; errors: %v", got, tt.reject, errs)
 			}
 		})
-	}
-}
-
-func TestBuiltinClassesPassAdmission(t *testing.T) {
-	a := rootAdmission(t)
-	raw, err := os.ReadFile(builtinPath)
-	if err != nil {
-		t.Fatalf("read built-in classes: %v", err)
-	}
-	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
-	seen := map[string]bool{}
-	for {
-		var obj map[string]any
-		if err := dec.Decode(&obj); err != nil {
-			if err == io.EOF {
-				break
-			}
-			t.Fatalf("decode: %v", err)
-		}
-		if obj == nil {
-			continue
-		}
-		name, _ := obj["metadata"].(map[string]any)["name"].(string)
-		seen[name] = true
-		if errs := a.errors(obj, nil); len(errs) > 0 {
-			t.Errorf("built-in class %q is refused by the CRD: %v", name, errs)
-		}
-	}
-	for _, want := range []string{"talos", "kairos"} {
-		if !seen[want] {
-			t.Errorf("built-in class %q is not shipped", want)
-		}
 	}
 }
 
@@ -273,5 +235,120 @@ func TestCRDPassesInstallTimeValidation(t *testing.T) {
 func TestKeptCRD(t *testing.T) {
 	if got := readCRD(t).Annotations["helm.sh/resource-policy"]; got != "keep" {
 		t.Fatalf("resource-policy=%q, want keep", got)
+	}
+}
+
+// Every class the platform migration generates must pass the CRD, or the pool
+// it is for stays without a class: whatever the resolver accepts from a pool
+// without a class, the CRD accepts in a class.
+func TestTheCRDAcceptsEveryLegacyClass(t *testing.T) {
+	a := rootAdmission(t)
+	for name, pool := range legacyPools(t) {
+		t.Run(name, func(t *testing.T) {
+			className, spec, _, err := config.LegacyClass(pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var obj map[string]any
+			if err = json.Unmarshal(raw, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if errs := a.errors(class(className, obj), nil); len(errs) > 0 {
+				t.Fatalf("refused: %v", errs)
+			}
+		})
+	}
+}
+
+func legacyPools(t *testing.T) map[string]map[string]any {
+	t.Helper()
+	const dir = "../config/testdata/"
+	pools := map[string]map[string]any{}
+	raw, err := os.ReadFile(dir + "legacy-pools.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &pools); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err = os.ReadFile(dir + "resolution.json"); err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name  string         `json:"name"`
+		Class any            `json:"class"`
+		Pool  map[string]any `json:"pool"`
+		Error string         `json:"error"`
+	}
+	if err = json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		if tc.Class == nil && tc.Error == "" {
+			pools["corpus: "+tc.Name] = tc.Pool
+		}
+	}
+	return pools
+}
+
+// A pool stored before WorkerClass could hold more mirrors, endpoints or
+// sysctls than a class may; the migration refuses such a pool instead of
+// creating a class the API server rejects, and keeps the CRD's limit itself.
+func TestALegacyPoolPastTheCRDLimitsIsRefusedAndOneAtThemIsAccepted(t *testing.T) {
+	a := rootAdmission(t)
+	entries := func(n int, value func(int) any) map[string]any {
+		out := map[string]any{}
+		for i := range n {
+			out[fmt.Sprintf("r%d.example.com", i)] = value(i)
+		}
+		return out
+	}
+	urls := func(n int) []any {
+		out := make([]any, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("https://m%d.example.com", i)
+		}
+		return out
+	}
+	mirror := func(int) any { return map[string]any{"endpoints": []any{"https://mirror.example.com"}} }
+	sysctl := func(int) any { return "1" }
+	for _, limit := range []struct {
+		name     string
+		at, past map[string]any
+	}{
+		{"registryMirrors", map[string]any{"registryMirrors": entries(64, mirror)}, map[string]any{"registryMirrors": entries(65, mirror)}},
+		{"endpoints", map[string]any{"registryMirrors": map[string]any{"docker.io": map[string]any{"endpoints": urls(32)}}}, map[string]any{"registryMirrors": map[string]any{"docker.io": map[string]any{"endpoints": urls(33)}}}},
+		{"sysctls", map[string]any{"sysctls": entries(128, sysctl)}, map[string]any{"sysctls": entries(129, sysctl)}},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			className, spec, _, err := config.LegacyClass(map[string]any{"talos": limit.at})
+			if err != nil {
+				t.Fatalf("at the limit: %v", err)
+			}
+			raw, _ := json.Marshal(spec)
+			var obj map[string]any
+			if err = json.Unmarshal(raw, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if errs := a.errors(class(className, obj), nil); len(errs) > 0 {
+				t.Fatalf("the CRD refuses a class at the limit: %v", errs)
+			}
+			if _, _, _, err = config.LegacyClass(map[string]any{"talos": limit.past}); err == nil {
+				t.Fatal("the migration accepts a pool past the limit")
+			}
+		})
+	}
+}
+
+// The chart before WorkerClass rendered registry mirrors verbatim; a key a
+// class cannot carry would change the pool's templates on the move.
+func TestALegacyPoolWithAMirrorKeyAClassCannotCarryIsRefused(t *testing.T) {
+	pool := map[string]any{"talos": map[string]any{"registryMirrors": map[string]any{"docker.io": map[string]any{"endpoints": []any{"https://mirror.example.com"}, "tls": map[string]any{"insecureSkipVerify": true}}}}}
+	if _, _, _, err := config.LegacyClass(pool); err == nil {
+		t.Fatal("the migration accepts a mirror key the class drops")
 	}
 }

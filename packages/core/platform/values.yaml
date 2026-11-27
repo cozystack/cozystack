@@ -64,13 +64,6 @@
 #   postgreses:
 #     storageClass: replicated
 #     size: 20Gi
-#   kubernetesnodeses:
-#     talos:
-#       imageFactoryURL: https://factory.example.com
-#       installerRepository: registry.example.com/installer
-#       registryMirrors:
-#         ghcr.io:
-#           endpoints: [https://registry.example.com]
 applicationDefaults: {}
 
 sourceRef:
