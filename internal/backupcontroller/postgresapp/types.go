@@ -71,11 +71,12 @@ type PostgresSpec struct {
 }
 
 type Bootstrap struct {
-	Enabled       bool   `json:"enabled,omitempty"`
-	OldName       string `json:"oldName,omitempty"`
-	ServerName    string `json:"serverName,omitempty"`
-	NewServerName string `json:"newServerName,omitempty"`
-	RecoveryTime  string `json:"recoveryTime,omitempty"`
+	Enabled         bool   `json:"enabled,omitempty"`
+	OldName         string `json:"oldName,omitempty"`
+	ServerName      string `json:"serverName,omitempty"`
+	NewServerName   string `json:"newServerName,omitempty"`
+	RecoveryTime    string `json:"recoveryTime,omitempty"`
+	SourceImageName string `json:"sourceImageName,omitempty"`
 }
 
 type Backup struct {
