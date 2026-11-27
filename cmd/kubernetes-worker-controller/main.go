@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	packages "github.com/cozystack/cozystack/api/v1alpha1"
 	workers "github.com/cozystack/cozystack/api/workers/v1alpha1"
 	workeradmission "github.com/cozystack/cozystack/internal/kubernetesworker/admission"
+	"github.com/cozystack/cozystack/internal/kubernetesworker/config"
 	"github.com/cozystack/cozystack/internal/kubernetesworker/controller"
 	"github.com/cozystack/cozystack/internal/kubernetesworker/lifecycle"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -33,7 +35,7 @@ import (
 
 type options struct {
 	kubeconfig       string
-	defaultClass     string
+	defaultClasses   defaultClasses
 	certDir          string
 	bind             string
 	port             int
@@ -42,17 +44,23 @@ type options struct {
 	namespace        string
 	removeMutating   string
 	removeValidating string
+	platformTalos    string
 }
 
 func defaultOptions() options {
-	return options{defaultClass: "talos", certDir: "/etc/worker-webhook/certs", bind: "0.0.0.0", port: 9443, probes: ":8081", namespace: "cozy-system"}
+	return options{certDir: "/etc/worker-webhook/certs", bind: "0.0.0.0", port: 9443, probes: ":8081", namespace: "cozy-system"}
 }
 func (o options) validate() error {
 	if (o.removeMutating == "") != (o.removeValidating == "") {
 		return fmt.Errorf("both admission configuration names are required for cleanup")
 	}
-	if len(validation.IsDNS1123Subdomain(o.defaultClass)) > 0 {
-		return fmt.Errorf("default-worker-class must name a WorkerClass")
+	for substrate, class := range o.defaultClasses {
+		if len(validation.IsDNS1123Label(substrate)) > 0 {
+			return fmt.Errorf("default-worker-classes: %q is not a substrate name", substrate)
+		}
+		if len(validation.IsDNS1123Subdomain(class)) > 0 {
+			return fmt.Errorf("default-worker-classes: the default for substrate %q must name a WorkerClass", substrate)
+		}
 	}
 	if o.certDir == "" {
 		return fmt.Errorf("cert-dir must not be empty")
@@ -62,6 +70,25 @@ func (o options) validate() error {
 	}
 	return nil
 }
+
+// defaultClasses is the flag value of the default class per substrate.
+type defaultClasses map[string]string
+
+func (d *defaultClasses) String() string {
+	data, _ := json.Marshal(*d)
+	return string(data)
+}
+
+// Set replaces the defaults: a substrate the flag leaves out has none.
+func (d *defaultClasses) Set(value string) error {
+	parsed := defaultClasses{}
+	if err := json.Unmarshal([]byte(value), &parsed); err != nil {
+		return fmt.Errorf("expected a JSON object of substrate to WorkerClass: %w", err)
+	}
+	*d = parsed
+	return nil
+}
+
 func workerScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{workers.AddToScheme, helmv2.AddToScheme, ar.AddToScheme, corev1.AddToScheme, packages.AddToScheme, sourcev1.AddToScheme, watcherv1.AddToScheme} {
@@ -82,7 +109,8 @@ func run(ctx context.Context, args []string) error {
 	o := defaultOptions()
 	flags := flag.NewFlagSet("kubernetes-worker-controller", flag.ContinueOnError)
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "Kubeconfig; empty uses the standard in-cluster client configuration.")
-	flags.StringVar(&o.defaultClass, "default-worker-class", o.defaultClass, "WorkerClass assigned to new pools without a class.")
+	flags.Var(&o.defaultClasses, "default-worker-classes", "JSON object mapping a pool substrate to the WorkerClass a new pool on it without a class receives; the chart passes its defaultWorkerClass, and without the flag no substrate has a default.")
+	flags.StringVar(&o.platformTalos, "platform-talos-file", "", "File holding a JSON object of Talos settings for the platform class, over the shipped defaults; none means the defaults alone.")
 	flags.StringVar(&o.certDir, "cert-dir", o.certDir, "Directory containing tls.crt and tls.key.")
 	flags.StringVar(&o.bind, "webhook-bind-address", o.bind, "Webhook listener address.")
 	flags.IntVar(&o.port, "webhook-port", o.port, "Webhook HTTPS port.")
@@ -97,9 +125,16 @@ func run(ctx context.Context, args []string) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
+	platform, err := readPlatformTalos(o.platformTalos)
+	if err != nil {
+		return err
+	}
+	platformClass, platformSpec, err := config.PlatformClass(platform)
+	if err != nil {
+		return err
+	}
 	ctrl.SetLogger(zap.New())
 	var cfg *rest.Config
-	var err error
 	if o.kubeconfig != "" {
 		cfg, err = clientcmd.BuildConfigFromFlags("", o.kubeconfig)
 	} else {
@@ -121,17 +156,33 @@ func run(ctx context.Context, args []string) error {
 		defer cancel()
 		return lifecycle.Unregister(cleanupCtx, c, o.removeMutating, o.removeValidating)
 	}
+	// Every replica serves the mutator, which hands out the platform class
+	// name, so none may serve before that class exists with this spec.
+	direct, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	if err = controller.EnsureClass(ctx, direct, platformClass, platformSpec); err != nil {
+		return err
+	}
 	shutdown := 10 * time.Second
 	server := webhook.NewServer(webhook.Options{Host: o.bind, Port: o.port, CertDir: o.certDir, TLSOpts: []func(*tls.Config){func(c *tls.Config) { c.MinVersion = tls.VersionTLS12; c.NextProtos = []string{"http/1.1"} }}})
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, WebhookServer: server, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: o.probes, LeaderElection: o.leader, LeaderElectionNamespace: o.namespace, LeaderElectionID: "kubernetes-worker-classes.cozystack.io", GracefulShutdownTimeout: &shutdown})
 	if err != nil {
 		return err
 	}
-	if err = (&controller.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+	// Only the leader reconciles classes, so the leader holds the platform
+	// class while running; every replica checked it before serving.
+	fatal := func(err error) {
+		ctrl.Log.Error(err, "the platform WorkerClass was replaced")
+		os.Exit(1)
+	}
+	if err = (&controller.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Platform: platformClass, PlatformSpec: platformSpec, Fatal: fatal}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	mgr.GetWebhookServer().Register("/mutate-worker-pool", &ca.Webhook{Handler: &workeradmission.Mutator{DefaultWorkerClass: o.defaultClass}})
-	mgr.GetWebhookServer().Register("/validate-worker-pool", &ca.Webhook{Handler: &workeradmission.Validator{Reader: mgr.GetAPIReader()}})
+	aliases := map[string]string{string(workers.BootstrapTalos): platformClass}
+	mgr.GetWebhookServer().Register("/mutate-worker-pool", &ca.Webhook{Handler: &workeradmission.Mutator{Defaults: o.defaultClasses, Aliases: aliases}})
+	mgr.GetWebhookServer().Register("/validate-worker-pool", &ca.Webhook{Handler: &workeradmission.Validator{Reader: mgr.GetAPIReader(), Generated: map[string]*workers.WorkerClassSpec{platformClass: platformSpec}}})
 	if err = mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return err
 	}
@@ -139,4 +190,22 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	return mgr.Start(ctx)
+}
+
+// readPlatformTalos reads the platform Talos settings from a file: the chart
+// mounts them, because a command-line argument is capped at 128 KiB and a CA
+// bundle can exceed that.
+func readPlatformTalos(path string) (map[string]any, error) {
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("platform-talos-file: %w", err)
+	}
+	var platform map[string]any
+	if err = json.Unmarshal(raw, &platform); err != nil {
+		return nil, fmt.Errorf("platform-talos-file %s: %w", path, err)
+	}
+	return platform, nil
 }

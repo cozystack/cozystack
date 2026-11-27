@@ -13,11 +13,12 @@ tests:
   - it: gives the process the configured creation default
     template: templates/deployment.yaml
     set:
-      defaultWorkerClass: custom-talos
+      defaultWorkerClass:
+        kubevirt: custom-talos
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --default-worker-class=custom-talos
+          content: '--default-worker-classes={"kubevirt":"custom-talos"}'
       - equal:
           path: spec.strategy.rollingUpdate.maxUnavailable
           value: 0
@@ -78,7 +79,7 @@ tests:
             apiGroups: [helm.toolkit.fluxcd.io]
             resources: [helmreleases]
             verbs: [get, list, watch]
-  - it: pins the cluster role to class finalizer writes, pool, provenance and cozystack-values reads and its own webhook removal
+  - it: pins the cluster role to platform class creation, class finalizer writes, pool, provenance and cozystack-values reads and its own webhook removal
     template: templates/rbac.yaml
     documentSelector:
       path: kind
@@ -89,7 +90,7 @@ tests:
           value:
             - apiGroups: [cozystack.io]
               resources: [workerclasses]
-              verbs: [get, list, watch, update, patch]
+              verbs: [get, list, watch, create, update, patch]
             - apiGroups: [helm.toolkit.fluxcd.io]
               resources: [helmreleases]
               verbs: [get, list, watch]

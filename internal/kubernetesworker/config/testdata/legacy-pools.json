@@ -1,0 +1,84 @@
+{
+  "nothing stored": {},
+  "NVIDIA GPUs": {
+    "gpus": [
+      {
+        "name": "nvidia.com/GA102GL_A10"
+      }
+    ]
+  },
+  "no modules": {
+    "gpus": [
+      {
+        "name": "nvidia.com/GA102GL_A10"
+      }
+    ],
+    "kernelModules": []
+  },
+  "own modules": {
+    "kernelModules": [
+      {
+        "name": "nvme_tcp",
+        "parameters": [
+          "io_timeout=30"
+        ]
+      }
+    ]
+  },
+  "sysctls": {
+    "talos": {
+      "sysctls": {
+        "user.max_user_namespaces": "11255"
+      }
+    }
+  },
+  "mirrors and a CA": {
+    "talos": {
+      "imageFactoryCA": "-----BEGIN CERTIFICATE-----",
+      "registryMirrors": {
+        "ghcr.io": {
+          "endpoints": [
+            "https://mirror.example.com"
+          ],
+          "skipFallback": true
+        }
+      }
+    }
+  },
+  "golden image": {
+    "osImage": {
+      "builtin": {
+        "version": "v1.13.6",
+        "schematicID": "golden-1"
+      }
+    }
+  },
+  "golden image from the Talos settings": {
+    "osImage": {
+      "builtin": {}
+    }
+  },
+  "factory selection": {
+    "osImage": {
+      "factory": {
+        "version": "v1.13.6"
+      }
+    }
+  },
+  "stored nulls": {
+    "osImage": null,
+    "talos": {
+      "imageFactoryCA": null,
+      "registryMirrors": null
+    }
+  },
+  "Proxmox": {
+    "substrate": "proxmox",
+    "proxmox": {
+      "templateTags": [
+        "talos-v1.13.12"
+      ],
+      "storage": "local"
+    }
+  }
+}

@@ -1,6 +1,17 @@
-{{- $class := printf "%v" .Values.defaultWorkerClass }}
+{{- $defaults := dict }}
+{{- range $substrate, $value := .Values.defaultWorkerClass }}
+{{- if not (eq (printf "%v" $value) "") }}
+{{- $_ := set $defaults $substrate $value }}
+{{- end }}
+{{- end }}
+{{- range $substrate, $value := $defaults }}
+{{- if or (gt (len $substrate) 63) (not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` $substrate)) }}
+{{- fail (printf "defaultWorkerClass.%s: %q is not a substrate name: the controller refuses to start otherwise, and its fail-closed webhooks then block every pool write" $substrate $substrate) }}
+{{- end }}
+{{- $class := printf "%v" $value }}
 {{- if or (gt (len $class) 253) (not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` $class)) }}
-{{- fail (printf "defaultWorkerClass %q must name a WorkerClass: the controller refuses to start otherwise, and its fail-closed webhooks then block every pool write" $class) }}
+{{- fail (printf "defaultWorkerClass.%s %q must name a WorkerClass: the controller refuses to start otherwise, and its fail-closed webhooks then block every pool write" $substrate $class) }}
+{{- end }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -19,6 +30,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: {{ .Release.Name }}
+      annotations:
+        checksum/platform-talos: {{ include "workerclasses.platformTalos" . | sha256sum }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       affinity:
@@ -40,7 +53,8 @@ spec:
         - name: manager
           image: {{ include "workerclasses.image" . | quote }}
           args:
-            - --default-worker-class={{ .Values.defaultWorkerClass }}
+            - {{ printf "--default-worker-classes=%s" (toJson $defaults) | quote }}
+            - --platform-talos-file=/etc/worker-platform/talos.json
             - --cert-dir=/etc/worker-webhook/certs
             - --leader-elect=true
             - --leader-election-namespace=$(POD_NAMESPACE)
@@ -73,7 +87,13 @@ spec:
             - name: certificates
               mountPath: /etc/worker-webhook/certs
               readOnly: true
+            - name: platform-talos
+              mountPath: /etc/worker-platform
+              readOnly: true
       volumes:
         - name: certificates
           secret:
             secretName: {{ .Release.Name }}-cert
+        - name: platform-talos
+          configMap:
+            name: {{ .Release.Name }}-platform-talos
