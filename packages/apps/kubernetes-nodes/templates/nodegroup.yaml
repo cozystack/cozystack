@@ -1079,6 +1079,7 @@ metadata:
     cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size: "{{ $group.minReplicas }}"
     cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size: "{{ $group.maxReplicas }}"
     workerclasses.cozystack.io/renderer: class-aware
+    workerclasses.cozystack.io/defaults: {{ $.Files.Get "files/worker-defaults.json" | sha256sum | quote }}
     {{- with $workerClass }}
     workerclasses.cozystack.io/class: {{ . | quote }}
     {{- end }}

@@ -26,21 +26,9 @@ func (r valuesReader) Get(ctx context.Context, key client.ObjectKey, obj client.
 }
 
 func (r *Reconciler) effectiveClass(ctx context.Context, hr *helmv2.HelmRelease) (string, error) {
-	inline := map[string]any{}
-	if hr.Spec.Values != nil {
-		if err := json.Unmarshal(hr.Spec.Values.Raw, &inline); err != nil {
-			return "", errors.New("invalid HelmRelease values: want an object")
-		}
-	}
-	// Parser errors can contain referenced data, including sibling assignment keys.
-	values, err := chartutil.ChartValuesFromReferences(ctx, logr.Discard(), valuesReader{reader: r.Reader}, hr.Namespace, inline, hr.Spec.ValuesFrom...)
+	values, err := r.effectiveValues(ctx, hr)
 	if err != nil {
-		// The API reason, not the message: a status message can quote the object.
-		reason := apierrors.ReasonForError(err)
-		if reason == metav1.StatusReasonUnknown {
-			reason = "not an API status"
-		}
-		return "", fmt.Errorf("cannot resolve workerClassName values references (%s); check namespace grants and referenced values", reason)
+		return "", err
 	}
 	value, present := values["workerClassName"]
 	if !present {
@@ -51,4 +39,24 @@ func (r *Reconciler) effectiveClass(ctx context.Context, hr *helmv2.HelmRelease)
 		return "", errors.New("workerClassName must be a string")
 	}
 	return name, nil
+}
+
+func (r *Reconciler) effectiveValues(ctx context.Context, hr *helmv2.HelmRelease) (map[string]any, error) {
+	inline := map[string]any{}
+	if hr.Spec.Values != nil {
+		if err := json.Unmarshal(hr.Spec.Values.Raw, &inline); err != nil {
+			return nil, errors.New("invalid HelmRelease values: want an object")
+		}
+	}
+	// Parser errors can contain referenced data, including sibling assignment keys.
+	values, err := chartutil.ChartValuesFromReferences(ctx, logr.Discard(), valuesReader{reader: r.Reader}, hr.Namespace, inline, hr.Spec.ValuesFrom...)
+	if err != nil {
+		// The API reason, not the message: a status message can quote the object.
+		reason := apierrors.ReasonForError(err)
+		if reason == metav1.StatusReasonUnknown {
+			reason = "not an API status"
+		}
+		return nil, fmt.Errorf("cannot resolve workerClassName values references (%s); check namespace grants and referenced values", reason)
+	}
+	return values, nil
 }

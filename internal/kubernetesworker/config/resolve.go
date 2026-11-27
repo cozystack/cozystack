@@ -1,7 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -488,4 +490,21 @@ func validateModules(modules []workers.KernelModule) error {
 		}
 	}
 	return nil
+}
+
+// DefaultsDigest is the sha256 of the worker defaults this package embeds,
+// which the kubernetes-nodes chart writes from its byte copy of the file.
+func DefaultsDigest() string {
+	sum := sha256.Sum256(defaultsJSON)
+	return hex.EncodeToString(sum[:])
+}
+
+// DefaultKubernetesVersion is the Kubernetes minor a pool that stores none
+// resolves to, the kubernetes-nodes chart's default.
+func DefaultKubernetesVersion() string {
+	var defaults policyDefaults
+	if err := json.Unmarshal(defaultsJSON, &defaults); err != nil {
+		panic(err)
+	}
+	return defaults.KubernetesVersion
 }
