@@ -34,11 +34,13 @@ PUBLISH_FLOATING  ?= 0
 # never race on the cache manifest (the 409 collisions PR #2711 fixed for tags).
 WRITE_CACHE ?= 0
 
-# Environment and command line both override these, and an empty value from the
-# environment counts as unset. LOAD=1 loads into the local docker store, so PUSH
-# follows it to 0 unless PUSH is set too.
-LOAD := $(or $(strip $(LOAD)),0)
-PUSH := $(or $(strip $(PUSH)),$(if $(filter 1,$(LOAD)),0,1))
+# Environment and command line both override these, and an empty value from
+# either counts as unset. A variable set on the make command line skips a plain
+# assignment, so without `override` an empty PUSH= or LOAD= would reach buildx
+# as an empty flag. LOAD=1 loads into the local docker store, so PUSH follows it
+# to 0 unless PUSH is set too.
+override LOAD := $(or $(strip $(LOAD)),0)
+override PUSH := $(or $(strip $(PUSH)),$(if $(filter 1,$(LOAD)),0,1))
 
 # OCI_EXPORT_DIR: when set, build every image to a per-image OCI archive
 # (<dir>/<name>.oci.tar) instead of pushing or loading it. Fork PRs use this:
@@ -49,11 +51,12 @@ PUSH := $(or $(strip $(PUSH)),$(if $(filter 1,$(LOAD)),0,1))
 # regardless of output type, so the values.yaml/.tag refs baked during this
 # build match exactly what the privileged run pushes. Setting it forces
 # PUSH/LOAD off so buildx emits only the archive — a `--push` alongside the OCI
-# --output would attempt an anonymous push and die with `denied` (#3257).
+# --output would attempt an anonymous push and die with `denied` (#3257). The
+# `override` keeps that true for a PUSH=1 or LOAD=1 on the make command line.
 OCI_EXPORT_DIR ?=
 ifneq ($(strip $(OCI_EXPORT_DIR)),)
-    PUSH := 0
-    LOAD := 0
+    override PUSH := 0
+    override LOAD := 0
 endif
 
 BUILDER ?=
