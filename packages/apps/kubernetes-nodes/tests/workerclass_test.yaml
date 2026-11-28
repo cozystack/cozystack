@@ -53,7 +53,7 @@ kubernetesProvider:
       metadata: {name: replicated}
     - kind: WorkerClass
       apiVersion: cozystack.io/v1alpha1
-      metadata: {name: talos-1a2b3c4d}
+      metadata: {name: talos-f28912e00d968478aac30bf1d55683d01c42b5d5}
       spec:
         bootstrap: talos
         talos:
@@ -63,7 +63,7 @@ kubernetesProvider:
           installerRepository: registry.example.com/installer
     - kind: WorkerClass
       apiVersion: cozystack.io/v1alpha1
-      metadata: {name: legacy-0a1b2c3d}
+      metadata: {name: legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5}
       spec:
         bootstrap: talos
         talos:
@@ -73,9 +73,24 @@ kubernetesProvider:
           installerRepository: factory.talos.dev/installer
 
 tests:
-  - it: renders the class's image source and names the class on the MachineDeployment
+  - it: keeps rendering a pool whose assigned class is deleting
     set:
-      workerClassName: talos-1a2b3c4d
+      workerClassName: deleting-worker
+    kubernetesProvider:
+      objects:
+        - kind: WorkerClass
+          apiVersion: cozystack.io/v1alpha1
+          metadata:
+            name: deleting-worker
+            deletionTimestamp: "2026-01-01T00:00:00Z"
+            finalizers: [cozystack.io/workerclass-in-use]
+          spec:
+            bootstrap: talos
+            talos:
+              version: v1.13.12
+              schematicID: class123
+              imageFactoryURL: https://factory.example.com
+              installerRepository: registry.example.com/installer
     asserts:
       - equal:
           path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
@@ -83,7 +98,20 @@ tests:
         documentSelector: {path: kind, value: KubevirtMachineTemplate}
       - equal:
           path: metadata.annotations["workerclasses.cozystack.io/class"]
-          value: talos-1a2b3c4d
+          value: deleting-worker
+        documentSelector: {path: kind, value: MachineDeployment}
+
+  - it: renders the class's image source and names the class on the MachineDeployment
+    set:
+      workerClassName: talos-f28912e00d968478aac30bf1d55683d01c42b5d5
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: https://factory.example.com/image/class123/v1.13.12/openstack-amd64.raw.xz
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
+      - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/class"]
+          value: talos-f28912e00d968478aac30bf1d55683d01c42b5d5
         documentSelector: {path: kind, value: MachineDeployment}
       - equal:
           path: metadata.annotations["workerclasses.cozystack.io/renderer"]
@@ -117,16 +145,16 @@ tests:
 
   - it: refuses each OS key on a pool with a class, an empty one included
     set:
-      workerClassName: talos-1a2b3c4d
+      workerClassName: talos-f28912e00d968478aac30bf1d55683d01c42b5d5
       kernelModules: []
       osImage: {}
     asserts:
       - failedTemplate:
-          errorPattern: 'pool: kernelModules, osImage is set by the WorkerClass "talos-1a2b3c4d" and cannot be set on a pool'
+          errorPattern: 'pool: kernelModules, osImage is set by the WorkerClass "talos-f28912e00d968478aac30bf1d55683d01c42b5d5" and cannot be set on a pool'
 
   - it: refuses Talos settings on a pool with a class
     set:
-      workerClassName: talos-1a2b3c4d
+      workerClassName: talos-f28912e00d968478aac30bf1d55683d01c42b5d5
       talos:
         version: v1.13.6
     asserts:
@@ -142,7 +170,7 @@ tests:
 
   - it: refuses the move onto a class when the live pool would get other templates
     set:
-      workerClassName: talos-1a2b3c4d
+      workerClassName: talos-f28912e00d968478aac30bf1d55683d01c42b5d5
     kubernetesProvider:
       objects:
         - kind: MachineDeployment
@@ -158,11 +186,11 @@ tests:
                 infrastructureRef: {name: kubernetes-myk8s-md0-legacy}
     asserts:
       - failedTemplate:
-          errorPattern: 'moving the pool onto WorkerClass "talos-1a2b3c4d" changes its bootstrap or infrastructure template'
+          errorPattern: 'moving the pool onto WorkerClass "talos-f28912e00d968478aac30bf1d55683d01c42b5d5" changes its bootstrap or infrastructure template'
 
   - it: does not hold a pool an earlier chart rendered to the template check
     set:
-      workerClassName: talos-1a2b3c4d
+      workerClassName: talos-f28912e00d968478aac30bf1d55683d01c42b5d5
     kubernetesProvider:
       objects:
         - kind: MachineDeployment
@@ -184,7 +212,7 @@ tests:
   # same render. A class carrying exactly those settings must keep them.
   - it: renders the templates of a pool without a class from a class with its settings
     set:
-      workerClassName: legacy-0a1b2c3d
+      workerClassName: legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5
     asserts:
       - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e04cfe}
         documentSelector: {path: kind, value: MachineDeployment}
@@ -193,7 +221,7 @@ tests:
 
   - it: moves a pool onto a class that keeps its templates
     set:
-      workerClassName: legacy-0a1b2c3d
+      workerClassName: legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5
     kubernetesProvider:
       objects:
         - kind: MachineDeployment
@@ -210,7 +238,7 @@ tests:
     asserts:
       - equal:
           path: metadata.annotations["workerclasses.cozystack.io/class"]
-          value: legacy-0a1b2c3d
+          value: legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5
         documentSelector: {path: kind, value: MachineDeployment}
 
   - it: refuses a family alias, which only admission resolves to a class

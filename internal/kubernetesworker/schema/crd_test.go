@@ -154,7 +154,10 @@ func TestCreate(t *testing.T) {
 		obj    map[string]any
 		reject bool
 	}{
-		{"a complete Talos class", class("talos-custom", spec(nil)), false},
+		{"a complete Talos class", class("hoster-talos", spec(nil)), false},
+		{"a malformed reserved Talos name", class("talos-custom", spec(nil)), true},
+		{"a short generated hash", class("legacy-12345678", spec(nil)), true},
+		{"a generated name", class("talos-0123456789abcdef0123456789abcdef01234567", spec(nil)), false},
 		{"the talos alias as a name", class("talos", spec(nil)), true},
 		{"the reserved kairos name", class("kairos", spec(nil)), true},
 		{"no Talos settings", class("c", map[string]any{"bootstrap": "talos"}), true},

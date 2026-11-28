@@ -380,8 +380,8 @@ func TestAPoolTheResolverRefusesIsLeftAndOthersMove(t *testing.T) {
 	if err := mg.c.Get(context.Background(), client.ObjectKeyFromObject(healthy), healthy); err != nil {
 		t.Fatal(err)
 	}
-	if name, err := className(healthy); err != nil || name == "" {
-		t.Fatalf("the healthy pool after a refusal: class %q, err %v", name, err)
+	if name := inlineClass(healthy); name == "" {
+		t.Fatal("the healthy pool was not moved after the other pool was refused")
 	}
 }
 

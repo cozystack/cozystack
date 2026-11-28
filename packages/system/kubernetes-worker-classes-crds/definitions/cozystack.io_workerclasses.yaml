@@ -208,6 +208,10 @@ spec:
         - message: talos is a family alias and kairos is reserved; neither is a class
             name
           rule: '!(self.metadata.name in [''talos'', ''kairos''])'
+        - message: talos-, legacy- and kairos- are reserved for generated names with
+            a forty-character content hash
+          rule: '!self.metadata.name.startsWith(''talos-'') && !self.metadata.name.startsWith(''legacy-'')
+            && !self.metadata.name.startsWith(''kairos-'') || self.metadata.name.matches(''^(talos-|legacy-|kairos-v[0-9]+-[0-9]+-)[0-9a-f]{40}$'')'
     served: true
     storage: true
     subresources: {}

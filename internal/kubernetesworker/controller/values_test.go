@@ -8,8 +8,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
+
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"strings"
 	"testing"
@@ -20,27 +19,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
-
-func TestReferencedValuesRetainPoolClass(t *testing.T) {
-	for _, artifact := range []string{"cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes", "cozystack-computeplane-application-kubevirt-kubernetes-nodes"} {
-		for _, kind := range []string{"Secret", "ConfigMap"} {
-			t.Run(artifact+kind, func(t *testing.T) {
-				hr := pool("tenant-a", "pool", "")
-				hr.Spec.ChartRef = &helmv2.CrossNamespaceSourceReference{Kind: "ExternalArtifact", Namespace: "cozy-system", Name: artifact}
-				hr.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: kind, Name: "pool-values"}}
-				var obj client.Object = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pool-values", Namespace: hr.Namespace}, Data: map[string][]byte{"values.yaml": []byte("workerClassName: acme")}}
-				if kind == "ConfigMap" {
-					obj = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "pool-values", Namespace: hr.Namespace}, Data: map[string]string{"values.yaml": "workerClassName: acme"}}
-				}
-				r, c := newReconciler(t, terminating(class("acme", Finalizer)), hr, obj)
-				reconcileClass(t, r, "acme")
-				if len(finalizers(t, c, "acme")) != 1 {
-					t.Fatal("referenced class released")
-				}
-			})
-		}
-	}
-}
 
 func TestEffectiveClassFluxSemantics(t *testing.T) {
 	cases := []struct {
@@ -95,7 +73,7 @@ func TestEffectiveClassFluxSemantics(t *testing.T) {
 	}
 }
 
-func TestUnreadableValuesKeepFinalizerWithoutLeakingPayload(t *testing.T) {
+func TestUnreadableValuesAreRefusedWithoutLeakingPayload(t *testing.T) {
 	for _, failure := range []string{"forbidden", "read", "key", "parse", "kind", "type"} {
 		t.Run(failure, func(t *testing.T) {
 			const marker = "PRIVATE_PAYLOAD_MARKER"
@@ -114,7 +92,7 @@ func TestUnreadableValuesKeepFinalizerWithoutLeakingPayload(t *testing.T) {
 			case "type":
 				data["values.yaml"] = []byte("workerClassName: [" + marker + "]")
 			}
-			r, c := newReconcilerWith(t, interceptor.Funcs{
+			r, _ := newReconcilerWith(t, interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					if _, ok := obj.(*corev1.Secret); ok {
 						if failure == "read" {
@@ -135,12 +113,9 @@ func TestUnreadableValuesKeepFinalizerWithoutLeakingPayload(t *testing.T) {
 			}, terminating(class("custom", Finalizer)), hr, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "values", Namespace: hr.Namespace}, Data: data})
 			var logs strings.Builder
 			ctx := log.IntoContext(context.Background(), funcr.New(func(prefix, args string) { fmt.Fprintln(&logs, prefix, args) }, funcr.Options{}))
-			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "custom"}})
+			_, err := r.effectiveClass(ctx, hr)
 			if err == nil || strings.Contains(err.Error()+logs.String(), marker) {
 				t.Fatalf("unsafe resolution failure: %v logs=%s", err, logs.String())
-			}
-			if len(finalizers(t, c, "custom")) != 1 {
-				t.Fatal("unreadable values released class")
 			}
 			if failure == "forbidden" && !strings.Contains(err.Error(), string(metav1.StatusReasonForbidden)) {
 				t.Fatalf("a read failure lost its API reason: %v", err)
@@ -163,25 +138,6 @@ func TestOptionalMissingObjectSnapshot(t *testing.T) {
 	hr.Spec.ValuesFrom[1].Optional = false
 	if _, err := r.effectiveClass(context.Background(), hr); err == nil {
 		t.Fatal("required missing object accepted after optional absence")
-	}
-}
-
-func TestChangedReferencedValuesReleaseLastClass(t *testing.T) {
-	hr := pool("tenant-a", "pool", "")
-	hr.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "Secret", Name: "values"}}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "values", Namespace: hr.Namespace}, Data: map[string][]byte{"values.yaml": []byte("workerClassName: custom")}}
-	r, c := newReconciler(t, terminating(class("custom", Finalizer)), hr, secret)
-	reconcileClass(t, r, "custom")
-	if len(finalizers(t, c, "custom")) != 1 {
-		t.Fatal("class not retained")
-	}
-	secret.Data["values.yaml"] = []byte("workerClassName: talos")
-	if err := c.Update(context.Background(), secret); err != nil {
-		t.Fatal(err)
-	}
-	reconcileClass(t, r, "custom")
-	if err := c.Get(context.Background(), client.ObjectKey{Name: "custom"}, class("custom")); !apierrors.IsNotFound(err) {
-		t.Fatalf("last reference did not release class: %v", err)
 	}
 }
 

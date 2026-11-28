@@ -19,10 +19,7 @@ func TestWorkerReadKindsRegistered(t *testing.T) {
 	for _, gvk := range []schema.GroupVersionKind{
 		{Version: "v1", Kind: "Secret"},
 		{Version: "v1", Kind: "ConfigMap"},
-		{Group: "cozystack.io", Version: "v1alpha1", Kind: "Package"},
-		{Group: "cozystack.io", Version: "v1alpha1", Kind: "PackageSource"},
 		{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "ExternalArtifact"},
-		{Group: "source.extensions.fluxcd.io", Version: "v1beta1", Kind: "ArtifactGenerator"},
 	} {
 		if _, err := scheme.New(gvk); err != nil {
 			t.Error(err)

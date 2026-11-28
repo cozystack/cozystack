@@ -150,17 +150,10 @@ jobs:
             cat "$RUNNER_TEMP/kubeconfig-check.err"
             exit 1
           fi
-          # A failed delete must not stop the ones after it: stopping there leaves
-          # behind exactly the VMs this step exists to remove. The step still
-          # fails at the end.
-          rc=0
-          kubectl --kubeconfig "$kc" delete kubernetesnodes.apps.cozystack.io -n "$COZY_PROXMOX_NS" --all --ignore-not-found || rc=1
-          kubectl --kubeconfig "$kc" delete kubernetes.apps.cozystack.io -n "$COZY_PROXMOX_NS" --all --ignore-not-found || rc=1
-          kubectl --kubeconfig "$kc" delete tenant.apps.cozystack.io e2eproxmox -n tenant-root --ignore-not-found || rc=1
           . hack/e2e-chainsaw/_lib/kube-context.sh
+          . hack/e2e-chainsaw/_lib/proxmox-cleanup.sh
           context=$(cozy_kube_context "${COZY_PROXMOX_CONTEXT:-}" "$kc")
-          kubectl --kubeconfig "$kc" --context "$context" delete workerclass e2e-proxmox-worker --ignore-not-found --wait=true --timeout=2m || rc=1
-          exit "$rc"
+          cozy_cleanup_proxmox_suite "$context" "$COZY_PROXMOX_NS" "$kc"
 
       - name: Remove staged credentials
         if: always()
