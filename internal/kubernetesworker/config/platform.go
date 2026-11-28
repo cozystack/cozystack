@@ -32,13 +32,13 @@ func PlatformClass(platform map[string]any) (string, *workers.WorkerClassSpec, e
 	if err != nil {
 		return "", nil, err
 	}
-	spec := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos}
+	spec := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{}}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&spec.Talos); err != nil {
+	if err = decoder.Decode(spec.Talos); err != nil {
 		return "", nil, fmt.Errorf("platform Talos settings: %w", err)
 	}
-	if err = withinCRDLimits(spec.Talos); err != nil {
+	if err = withinCRDLimits(*spec.Talos); err != nil {
 		return "", nil, fmt.Errorf("platform Talos settings: %w", err)
 	}
 	if _, err = Resolve(spec, map[string]any{ClassField: "platform"}); err != nil {

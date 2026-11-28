@@ -801,9 +801,10 @@ jobs:
       - name: Capture Kairos worker patch fragment
         run: |
           mkdir -p _out/fragments
-          # Every minor's disk and base .tag is committed, so this normally
-          # captures edits only; intent-to-add still keeps a .tag the build
-          # created in the diff.
+          # Every minor's disk and base .tag is committed (the Kairos tag tests
+          # in internal/kubernetesworker/config refuse a missing one in checks,
+          # which finalize waits on), so this normally captures edits only;
+          # intent-to-add still keeps a .tag the build created in the diff.
           git add --intent-to-add packages/apps/kubernetes-nodes/images/
           git diff --binary HEAD > _out/fragments/kairos-worker.patch
           echo "Kairos worker fragment:"; git --no-pager diff --stat HEAD

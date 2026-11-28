@@ -573,6 +573,34 @@ string this admits parses to a positive duration.
 {{- end -}}
 {{- end -}}
 
+{{- /* The exact Kubernetes release of this pool's Machines: a Kairos class's
+       image carries one, otherwise files/versions.yaml pins the patch for the
+       pool's version. Input: a dict with `root` and `class`. */ -}}
+{{- define "kubernetes-nodes.kubernetesVersion" -}}
+{{- if eq .class.bootstrap "kairos" -}}
+{{- .class.image.kubernetesVersion -}}
+{{- else -}}
+{{- include "kubernetes.versionMap" .root | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+  Switching a running pool between Talos and Kairos would roll every worker
+  onto the other OS, so the live MachineDeployment's bootstrap template kind
+  has to match the one this render asks for. A pool still on the kubeadm
+  bootstrap can move only onto Talos. Inert offline, like the guards above.
+*/ -}}
+{{- define "kubernetes-nodes.assertOsMatches" -}}
+{{- $clusterName := include "kubernetes-nodes.clusterName" .root -}}
+{{- $groupName := include "kubernetes-nodes.groupName" .root -}}
+{{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .root.Release.Namespace (printf "%s-%s" $clusterName $groupName) -}}
+{{- $liveKind := dig "spec" "template" "spec" "bootstrap" "configRef" "kind" "" ($md | default dict) -}}
+{{- if and $liveKind (ne (eq $liveKind "KairosConfigTemplate") (eq .class.bootstrap "kairos")) -}}
+{{- $selector := ternary "the pool, which has no WorkerClass," (printf "WorkerClass %q" .class.name) (eq .class.name "") -}}
+{{- fail (printf "kubernetes-nodes: pool %q already runs workers bootstrapped by a %s, and %s selects %s workers. Switching would roll every worker onto the other OS. Create a new pool on the other OS and scale this one down instead." $groupName $liveKind $selector .class.bootstrap) -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 This pool's node group — the SINGLE assembly of the dict that feeds every
 consumer in this chart:

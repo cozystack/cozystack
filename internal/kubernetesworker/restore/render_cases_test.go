@@ -40,7 +40,7 @@ func TestRestoreRenderCasesMatchPrepare(t *testing.T) {
 			{"no-ca", ""}, {"ca", "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----"},
 		} {
 			label := source.name + "-url-" + ca.name
-			spec := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: workers.TalosSettings{
+			spec := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{
 				Version: "v1.13.12", SchematicID: "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
 				ImageFactoryURL: source.url, ImageFactoryCA: ca.pem, InstallerRepository: "factory.talos.dev/installer",
 			}, Substrates: &workers.Substrates{Proxmox: &workers.ProxmoxSource{TemplateTags: []string{"talos-v1.13.12"}}}}

@@ -1,0 +1,500 @@
+suite: Kairos worker pool
+templates:
+  - templates/nodegroup.yaml
+  - templates/kairos-reconcile-job.yaml
+  - templates/talos-reconcile-job.yaml
+  - templates/image-factory-ca.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ""
+  resources:
+    cpu: "2"
+    memory: 4Gi
+  diskSize: 30Gi
+  storageClass: replicated
+  workerClassName: acme-kairos
+kubernetesProvider:
+  scheme:
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: ignored-kmt, namespace: tenant-test}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: acme-kairos}
+      spec:
+        bootstrap: kairos
+        image:
+          kubernetesVersion: v1.35.2
+          reference: registry.example.com/kairos/worker:v1.35.2@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos-without-image}
+      spec:
+        bootstrap: kairos
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos-v1-34}
+      spec:
+        bootstrap: kairos
+        image:
+          kubernetesVersion: v1.34.3
+          reference: registry.example.com/kairos/worker@sha256:3333333333333333333333333333333333333333333333333333333333333333
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: hoster-talos}
+      spec:
+        bootstrap: talos
+        talos:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+tests:
+  # The CDI importer refuses a reference with both a tag and a digest.
+  - it: imports the system disk from the class's image by its digest alone
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry.url
+          value: docker://registry.example.com/kairos/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.storage.resources.requests.storage
+          value: 30Gi
+
+  - it: labels the system disk for the WorkloadMonitor and keeps it out of cluster backups
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].metadata.labels
+          value:
+            cluster.x-k8s.io/deployment-name: kubernetes-myk8s-md0
+            cluster.x-k8s.io/role: worker
+      - notExists:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].metadata.labels["cluster.x-k8s.io/cluster-name"]
+  - it: boots the Kairos worker with EFI firmware
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.domain.firmware
+          value:
+            bootloader:
+              efi:
+                secureBoot: false
+
+  - it: points the MachineDeployment at a KairosConfigTemplate
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.spec.bootstrap.configRef.kind
+          value: KairosConfigTemplate
+      - equal:
+          path: spec.template.spec.bootstrap.configRef.apiVersion
+          value: bootstrap.cluster.x-k8s.io/v1beta2
+      # The same name the reconcile Job applies, below; the hash covers the
+      # template the Job renders.
+      - equal:
+          path: spec.template.spec.bootstrap.configRef.name
+          value: kubernetes-myk8s-md0-kairos-da0217
+      - equal:
+          path: spec.template.spec.version
+          value: v1.35.2
+
+  - it: has the reconcile Job apply the template the MachineDeployment names
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name == "KCT_NAME")].value
+          value: kubernetes-myk8s-md0-kairos-da0217
+
+  - it: renders no Talos reconcile Job for a Kairos pool
+    template: templates/talos-reconcile-job.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the KairosConfigTemplate the way the joined worker needs it
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "distribution: kubeadm"
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'kubernetesVersion: "v1\.35\.2"'
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'serverAddress: "https://kubernetes-myk8s\.tenant-test\.svc:6443"'
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "path: /etc/hosts"
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: '__COZY_RUNTIME_SVC_IP__ kubernetes-myk8s\.tenant-test\.svc kubernetes-myk8s\.tenant-test\.svc\.cluster\.local'
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "Domains=svc.cozy.local cozy.local svc.cluster.local cluster.local"
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "DNS=__COZY_RUNTIME_COREDNS_IP__"
+
+  - it: carries the kubelet reservations in a kubeadm kubelet patch
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "path: /etc/kubernetes/kairos-patches/kubeletconfiguration1\\+merge.yaml"
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "systemReserved:\\n +cpu: \"100m\"\\n +memory: \"256Mi\"\\n +kubeReserved:\\n +cpu: \"100m\"\\n +memory: \"256Mi\"\\n +evictionHard:\\n +memory.available: \"7%\"\\n +nodefs.available: \"10%\""
+
+  - it: refuses a Kairos pool on the proxmox substrate
+    template: templates/talos-reconcile-job.yaml
+    set:
+      substrate: proxmox
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "acme-kairos" selects Kairos workers, which are supported on the kubevirt substrate only'
+
+  - it: refuses osImage on a Kairos pool
+    template: templates/talos-reconcile-job.yaml
+    set:
+      osImage:
+        factory: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool: osImage is set by the WorkerClass "acme-kairos" and cannot be set on a pool'
+
+  - it: refuses a builtin osImage on a Kairos pool
+    template: templates/talos-reconcile-job.yaml
+    set:
+      osImage:
+        builtin:
+          version: v1.13.6
+          schematicID: fixed123
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool: osImage is set by the WorkerClass "acme-kairos" and cannot be set on a pool'
+
+  - it: gives the worker user a password no login can match
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'userPassword: "\*"'
+      - notMatchRegex:
+          path: data["spec.yaml"]
+          pattern: "userPasswordSecretRef"
+
+  - it: carries a hostile SSH key as data, never as part of the reconcile script
+    template: templates/kairos-reconcile-job.yaml
+    set:
+      sshKeys:
+        - 'ssh-ed25519 AAAA a$HOME b`id` c\d "q"'
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'sshPublicKey: "ssh-ed25519 AAAA a\$HOME b`id` c\\\\d \\"q\\""'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: ssh-ed25519
+        documentSelector:
+          path: kind
+          value: Job
+
+  - it: renders no SSH key line when none is set
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - notMatchRegex:
+          path: data["spec.yaml"]
+          pattern: sshPublicKey
+
+  # Provider v0.2.1 takes a single key in sshPublicKey.
+  - it: refuses more than one SSH key rather than dropping any
+    template: templates/talos-reconcile-job.yaml
+    set:
+      sshKeys:
+        - ssh-ed25519 AAAA one
+        - ssh-ed25519 AAAA two
+    asserts:
+      - failedTemplate:
+          errorPattern: 'sshKeys has 2 keys, and a pool on the Kairos WorkerClass "acme-kairos" takes one'
+
+  - it: refuses nonempty SSH keys on Talos instead of accepting a no-op
+    template: templates/talos-reconcile-job.yaml
+    set:
+      workerClassName: hoster-talos
+      sshKeys:
+        - ssh-ed25519 AAAA one
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "hoster-talos": sshKeys is unsupported because Talos has no SSH server'
+
+  - it: refuses kernelModules on a Kairos pool
+    template: templates/talos-reconcile-job.yaml
+    set:
+      kernelModules:
+        - name: nvidia
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool: kernelModules is set by the WorkerClass "acme-kairos" and cannot be set on a pool'
+
+  # No NVIDIA driver path for Kairos workers is documented yet, so a GPU pool
+  # is refused rather than booted without a driver.
+  - it: refuses GPUs on a Kairos pool
+    template: templates/talos-reconcile-job.yaml
+    set:
+      gpus:
+        - name: nvidia.com/GA102GL_A10
+    asserts:
+      - failedTemplate:
+          errorPattern: 'gpus: Kairos workers have no NVIDIA driver path'
+
+  - it: accepts an empty gpus list
+    template: templates/nodegroup.yaml
+    set:
+      gpus: []
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.spec.bootstrap.configRef.kind
+          value: KairosConfigTemplate
+
+  - it: names the kubeadm patches directory the reservations patch is written to
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'patches:\s+directory: /etc/kubernetes/kairos-patches'
+
+  - it: searches only the cluster.local domains when the management cluster uses cluster.local
+    template: templates/kairos-reconcile-job.yaml
+    set:
+      _cluster:
+        cluster-domain: cluster.local
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "Domains=svc.cluster.local cluster.local\n"
+
+  - it: refuses a pool value that carries the reserved runtime marker
+    template: templates/kairos-reconcile-job.yaml
+    set:
+      sshKeys:
+        - "ssh-ed25519 AAAA __COZY_RUNTIME_SVC_IP__"
+    asserts:
+      - failedTemplate:
+          errorPattern: contains __COZY_RUNTIME_, which the Kairos reconcile Job reserves
+
+  - it: renders the release and namespace into the template, leaving only the runtime addresses to fill in
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'serverAddress: "https://kubernetes-myk8s.tenant-test.svc:6443"'
+      - notMatchRegex:
+          path: data["spec.yaml"]
+          pattern: '\$\{?(RELEASE|NS|SVC_IP|COREDNS_IP)'
+
+  - it: substitutes only the runtime addresses into the template the ConfigMap carries
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'sed -e "s/__COZY_RUNTIME_SVC_IP__/\$\{SVC_IP\}/g" -e "s/__COZY_RUNTIME_COREDNS_IP__/\$\{COREDNS_IP\}/g" /kct/spec.yaml'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "kind: KairosConfigTemplate"
+      - matchRegex:
+          path: spec.template.spec.volumes[0].configMap.name
+          pattern: ^kubernetes-myk8s-md0-kairos-[0-9a-f]{6}$
+
+  - it: lets the reconcile Job probe the VPC and advertise the apiserver VIP only for a pool inside a VPC
+    template: templates/kairos-reconcile-job.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        name: myvpc
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods"]
+            resourceNames: ["kubernetes-myk8s-md0-vip-probe"]
+            verbs: ["get", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["controlplane.cluster.x-k8s.io"]
+            resources: ["kamajicontrolplanes"]
+            resourceNames: ["kubernetes-myk8s"]
+            verbs: ["get", "patch"]
+
+  - it: grants the reconcile Job no pods and no KamajiControlPlane patch outside a VPC
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods"]
+            verbs: ["create"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["controlplane.cluster.x-k8s.io"]
+            resources: ["kamajicontrolplanes"]
+            resourceNames: ["kubernetes-myk8s"]
+            verbs: ["get"]
+
+  - it: refuses talos on a Kairos pool, an empty one included
+    template: templates/talos-reconcile-job.yaml
+    set:
+      talos: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool: talos is set by the WorkerClass "acme-kairos" and cannot be set on a pool'
+
+  - it: refuses SSH keys on a pool without a class
+    template: templates/talos-reconcile-job.yaml
+    set:
+      workerClassName: ""
+      sshKeys:
+        - ssh-ed25519 AAAA one
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool without a WorkerClass: sshKeys is unsupported because Talos has no SSH server'
+
+  - it: refuses a multi-line SSH key
+    template: templates/talos-reconcile-job.yaml
+    set:
+      sshKeys:
+        - "ssh-ed25519 AAAA\nrm -rf /"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'sshKeys: a key must be a single non-empty line'
+
+  # The chart ships no Kairos disk of its own: a class without an image has
+  # nothing to boot.
+  - it: refuses a Kairos class without an image
+    template: templates/talos-reconcile-job.yaml
+    set:
+      workerClassName: kairos-without-image
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "kairos-without-image" has bootstrap kairos and no image'
+
+  - it: refuses a pool whose version is not the minor of the class's image
+    template: templates/talos-reconcile-job.yaml
+    set:
+      workerClassName: kairos-v1-34
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "kairos-v1-34" carries Kubernetes v1.34.3, which is not a release of the pool''s version v1.35'
+
+  # Choosing a class of the pool's minor cannot help below the minimum, so
+  # that refusal comes first.
+  - it: refuses a pool below the minimum Kairos Kubernetes minor on a class above it
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: "v1.34"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool version v1.34: Kairos workers need Kubernetes v1.35 or later; raise the pool''s version'
+
+  - it: refuses an image below the minimum Kairos Kubernetes minor
+    template: templates/talos-reconcile-job.yaml
+    set:
+      workerClassName: kairos-v1-34
+      version: "v1.34"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool version v1.34: Kairos workers need Kubernetes v1.35 or later; raise the pool''s version'
+
+  - it: names the kairos alias as a class the platform does not publish
+    template: templates/talos-reconcile-job.yaml
+    set:
+      workerClassName: kairos
+    asserts:
+      - failedTemplate:
+          errorPattern: 'workerClassName "kairos": the platform publishes no class for the "kairos" alias; name a WorkerClass with bootstrap kairos'
+
+  - it: renders no image factory CA for a Kairos pool
+    template: templates/image-factory-ca.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
