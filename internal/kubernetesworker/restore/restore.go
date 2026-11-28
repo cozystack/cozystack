@@ -29,6 +29,9 @@ func Prepare(class *workers.WorkerClassSpec, values map[string]any) (map[string]
 	if name == "" {
 		return nil, fmt.Errorf("pool is already legacy")
 	}
+	if class.Bootstrap == workers.BootstrapKairos {
+		return nil, fmt.Errorf("WorkerClass %q is Kairos, and the chart without WorkerClass renders Talos workers only", name)
+	}
 	resolved, err := config.Resolve(class, values)
 	if err != nil {
 		return nil, err

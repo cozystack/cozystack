@@ -13,7 +13,7 @@ import (
 
 func platformTalos() workers.WorkerClassSpec {
 	mirrors := []string{"https://registry.example.com"}
-	return workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: workers.TalosSettings{
+	return workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{
 		Version:             "v1.13.12",
 		SchematicID:         "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
 		ImageFactoryURL:     "https://factory.example.com",

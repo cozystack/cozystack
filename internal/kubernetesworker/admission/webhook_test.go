@@ -43,7 +43,7 @@ func reader(t *testing.T, objects ...client.Object) client.WithWatch {
 func class(name string) *workers.WorkerClass {
 	return &workers.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{controller.Finalizer}}, Spec: workers.WorkerClassSpec{
 		Bootstrap: workers.BootstrapTalos,
-		Talos:     workers.TalosSettings{Version: "v1.13.9", SchematicID: "class123", ImageFactoryURL: "https://factory.example.com", InstallerRepository: "registry.example.com/installer"},
+		Talos:     &workers.TalosSettings{Version: "v1.13.9", SchematicID: "class123", ImageFactoryURL: "https://factory.example.com", InstallerRepository: "registry.example.com/installer"},
 	}}
 }
 
@@ -248,6 +248,7 @@ func TestValidation(t *testing.T) {
 		{"a pool without a class drops kernelModules", av1.Update, map[string]any{"version": "v1.35", "talos": map[string]any{"version": "v1.13.6"}}, legacy, "kernelModules cannot change"},
 		{"a pool without a class adds osImage", av1.Update, with(legacy, "osImage", map[string]any{}), legacy, "osImage cannot change"},
 		{"a pool without a class adds templateTags", av1.Update, with(legacy, "proxmox", map[string]any{"templateTags": []any{"talos"}}), legacy, "proxmox.templateTags cannot change"},
+		{"Talos refuses SSH keys", av1.Create, map[string]any{"workerClassName": "custom", "sshKeys": []any{"key"}}, nil, "Talos has no SSH server"},
 		{"a pool without a class keeps other proxmox settings mutable", av1.Update, with(legacy, "proxmox", map[string]any{"cores": 4}), legacy, ""},
 		{"a pool without a class chooses a class", av1.Update, map[string]any{"workerClassName": "custom", "version": "v1.35"}, legacy, "platform migration"},
 	} {
@@ -532,5 +533,95 @@ func TestAPoolRefusalCarriesNoClassRemedy(t *testing.T) {
 	resp := (&Validator{Reader: reader(t, class("custom"))}).Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "custom", "kernelModules": []any{}}, nil))
 	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "is set by the WorkerClass") || strings.Contains(resp.Result.Message, "choose a class that fits the pool") {
 		t.Fatalf("pool refusal: allowed=%v %v", resp.Allowed, resp.Result)
+	}
+}
+
+func kairosClass(name, release string) *workers.WorkerClass {
+	return &workers.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{controller.Finalizer}}, Spec: workers.WorkerClassSpec{
+		Bootstrap: workers.BootstrapKairos,
+		Image:     &workers.WorkerImage{KubernetesVersion: release, Reference: "registry.example.com/kairos/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+	}}
+}
+
+func TestKairosValidation(t *testing.T) {
+	v := &Validator{Reader: reader(t, kairosClass("acme-kairos", "v1.35.2"), kairosClass("acme-kairos-next", "v1.35.3"), kairosClass("acme-kairos-old", "v1.34.3"), class("custom"))}
+	m := &Mutator{Defaults: map[string]string{"kubevirt": "talos"}, Aliases: map[string]string{"talos": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}}
+	kairos := func(extra map[string]any) map[string]any {
+		pool := map[string]any{"workerClassName": "acme-kairos", "version": "v1.35"}
+		for k, val := range extra {
+			pool[k] = val
+		}
+		return pool
+	}
+	for _, tc := range []struct {
+		name      string
+		op        av1.Operation
+		pool, old map[string]any
+		message   string
+	}{
+		{"create on a Kairos class", av1.Create, kairos(nil), nil, ""},
+		{"create with one SSH key", av1.Create, kairos(map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA one"}}), nil, ""},
+		{"create with two SSH keys", av1.Create, kairos(map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA one", "ssh-ed25519 AAAA two"}}), nil, "authorizes a single key"},
+		{"create with a GPU", av1.Create, kairos(map[string]any{"gpus": []any{map[string]any{"name": "nvidia.com/GA102GL_A10"}}}), nil, "no NVIDIA driver path"},
+		{"create on Proxmox", av1.Create, kairos(map[string]any{"substrate": "proxmox"}), nil, "requires substrate kubevirt"},
+		{"create with another minor", av1.Create, kairos(map[string]any{"workerClassName": "acme-kairos-old"}), nil, "is not a release of the pool's version v1.35"},
+		{"create below the Kairos minimum on a class above it", av1.Create, kairos(map[string]any{"version": "v1.34"}), nil, "Kairos workers need Kubernetes v1.35 or later; raise the pool's version"},
+		{"create below the Kairos minimum", av1.Create, map[string]any{"workerClassName": "acme-kairos-old", "version": "v1.34"}, nil, "Kairos workers need Kubernetes v1.35 or later; raise the pool's version"},
+		{"create with Talos settings", av1.Create, kairos(map[string]any{"talos": map[string]any{}}), nil, "is set by the WorkerClass and cannot be set on a pool"},
+		{"create naming the kairos alias", av1.Create, kairos(map[string]any{"workerClassName": "kairos"}), nil, "name a WorkerClass with bootstrap kairos"},
+		{"move between Kairos classes", av1.Update, kairos(map[string]any{"workerClassName": "acme-kairos-next"}), kairos(nil), ""},
+		{"move from Kairos to Talos", av1.Update, kairos(map[string]any{"workerClassName": "custom"}), kairos(nil), `WorkerClass "custom" is talos and the pool runs kairos workers of WorkerClass "acme-kairos"`},
+		{"move from Talos to Kairos", av1.Update, kairos(nil), map[string]any{"workerClassName": "custom", "version": "v1.35"}, `WorkerClass "acme-kairos" is kairos and the pool runs talos workers of WorkerClass "custom"`},
+		{"move off a gone class is left to the chart", av1.Update, kairos(nil), map[string]any{"workerClassName": "gone", "version": "v1.35"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := req(tc.op, tc.pool, tc.old)
+			if tc.op == av1.Create {
+				if mutated := m.Handle(context.Background(), r); !mutated.Allowed || len(mutated.Patches) != 0 {
+					t.Fatalf("the mutator changed a Kairos request: %v %v", mutated.Result, mutated.Patches)
+				}
+			}
+			resp := v.Handle(context.Background(), r)
+			if resp.Allowed != (tc.message == "") {
+				t.Fatalf("allowed=%v result=%v", resp.Allowed, resp.Result)
+			}
+			if tc.message != "" && (resp.Result == nil || !strings.Contains(resp.Result.Message, tc.message)) {
+				t.Fatalf("message=%v want %q", resp.Result, tc.message)
+			}
+			// Only a class whose image is of another minor is fixed by choosing
+			// another Kairos class; no Kairos refusal suggests the Talos alias.
+			if tc.message != "" {
+				classRemedy := strings.Contains(resp.Result.Message, "choose a Kairos WorkerClass whose image matches")
+				if classRemedy != (tc.name == "create with another minor") || strings.Contains(resp.Result.Message, "workerClassName: talos") {
+					t.Fatalf("remedy in %q", resp.Result.Message)
+				}
+			}
+		})
+	}
+}
+
+func TestAFailedReadOfTheStoredClassFailsClosed(t *testing.T) {
+	r := interceptor.NewClient(reader(t, kairosClass("acme-kairos", "v1.35.2")), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if key.Name == "stored" {
+			return apierrors.NewForbidden(schema.GroupResource{Group: "cozystack.io", Resource: "workerclasses"}, key.Name, fmt.Errorf("read denied"))
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	resp := (&Validator{Reader: r}).Handle(context.Background(), req(av1.Update, map[string]any{"workerClassName": "acme-kairos", "version": "v1.35"}, map[string]any{"workerClassName": "stored", "version": "v1.35"}))
+	if resp.Allowed || resp.Result == nil || resp.Result.Code != http.StatusInternalServerError {
+		t.Fatalf("a failed read of the stored class was admitted: %v", resp)
+	}
+}
+
+func TestKairosMinorUpgradeRefusalNamesAKairosClass(t *testing.T) {
+	v := &Validator{Reader: reader(t, kairosClass("hoster-kairos", "v1.35.2"))}
+	response := v.Handle(context.Background(), req(av1.Update,
+		map[string]any{"workerClassName": "hoster-kairos", "version": "v1.36"},
+		map[string]any{"workerClassName": "hoster-kairos", "version": "v1.35"}))
+	if response.Allowed || response.Result == nil {
+		t.Fatalf("incompatible minor was allowed: %v", response)
+	}
+	if !strings.Contains(response.Result.Message, "is not a release of the pool's version v1.36") || !strings.Contains(response.Result.Message, "choose a Kairos WorkerClass") || strings.Contains(response.Result.Message, "workerClassName: talos") {
+		t.Fatalf("refusal suggests a forbidden family switch: %s", response.Result.Message)
 	}
 }

@@ -227,7 +227,7 @@ func TestAnInvalidClassIsRefusedAsTheClass(t *testing.T) {
 }
 
 func fullClass() *workers.WorkerClassSpec {
-	return &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: workers.TalosSettings{
+	return &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{
 		Version:             "v1.13.9",
 		SchematicID:         "class123",
 		ImageFactoryURL:     "https://factory.example.com",
@@ -403,5 +403,23 @@ func TestChartPoolResourceEqualsTheEmbeddedDescriptor(t *testing.T) {
 	}
 	if string(raw) != string(resourceJSON) {
 		t.Fatalf("packages/system/kubernetes-worker-classes/files/pool-resource.json differs from resource.json; run make -C packages/apps/kubernetes-nodes generate")
+	}
+}
+
+// Talos runs no SSH server, on a pool with a class or without one; a key is
+// a single line in either family.
+func TestSSHKeysAreRefusedOnTalos(t *testing.T) {
+	for _, class := range []*workers.WorkerClassSpec{nil, fullClass()} {
+		_, err := Resolve(class, map[string]any{ClassField: "custom", "sshKeys": []any{"ssh-ed25519 AAAA"}})
+		var pool PoolError
+		if err == nil || !strings.Contains(err.Error(), "Talos has no SSH server") || !errors.As(err, &pool) {
+			t.Fatalf("class %v: err = %v", class != nil, err)
+		}
+	}
+	if _, err := Resolve(nil, map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA\nssh-ed25519 BBBB"}}); err == nil || !strings.Contains(err.Error(), "a key must be a single non-empty line") {
+		t.Fatalf("a multi-line key: err = %v", err)
+	}
+	if _, err := Resolve(nil, map[string]any{"sshKeys": "ssh-ed25519 AAAA"}); err == nil || !strings.HasPrefix(err.Error(), "sshKeys: ") {
+		t.Fatalf("keys that are not a list: err = %v", err)
 	}
 }

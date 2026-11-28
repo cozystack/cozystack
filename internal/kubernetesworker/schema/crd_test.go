@@ -143,6 +143,20 @@ func spec(extra map[string]any) map[string]any {
 	return out
 }
 
+const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+func kairos(extra map[string]any) map[string]any {
+	out := map[string]any{"bootstrap": "kairos", "image": map[string]any{"kubernetesVersion": "v1.35.2", "reference": "registry.example.com/kairos/worker@" + digest}}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+func image(version, reference string) map[string]any {
+	return kairos(map[string]any{"image": map[string]any{"kubernetesVersion": version, "reference": reference}})
+}
+
 func modules(parameters ...any) map[string]any {
 	return spec(map[string]any{"kernelModules": []any{map[string]any{"name": "nvme_tcp", "parameters": parameters}}})
 }
@@ -172,7 +186,21 @@ func TestCreate(t *testing.T) {
 			"registryMirrors": map[string]any{"ghcr.io": map[string]any{"endpoints": []any{"https://mirror.example.com"}}},
 			"sysctls":         map[string]any{"user.max_user_namespaces": "11255"},
 		})})), false},
-		{"Kairos", class("c", map[string]any{"bootstrap": "kairos", "talos": talos(nil)}), true},
+		{"a Talos class with an image", class("c", spec(map[string]any{"image": kairos(nil)["image"]})), true},
+		{"a Kairos class", class("hoster-kairos", kairos(nil)), false},
+		{"a Kairos class with a tag beside the digest", class("c", image("v1.35.2", "registry.example.com:5000/kairos/worker:v1.35.2@"+digest)), false},
+		{"a Kairos class without an image", class("c", map[string]any{"bootstrap": "kairos"}), true},
+		{"a Kairos class with Talos settings", class("c", kairos(map[string]any{"talos": talos(nil)})), true},
+		{"a Kairos class with kernel modules", class("c", kairos(map[string]any{"kernelModules": []any{}})), true},
+		{"a Kairos class with substrates", class("c", kairos(map[string]any{"substrates": map[string]any{}})), true},
+		{"a Kairos image pinned by tag only", class("c", image("v1.35.2", "registry.example.com/kairos/worker:v1.35.2")), true},
+		{"a Kairos image with a short digest", class("c", image("v1.35.2", "registry.example.com/kairos/worker@sha256:1111")), true},
+		{"a Kairos image with a scheme", class("c", image("v1.35.2", "docker://registry.example.com/kairos/worker@"+digest)), true},
+		{"a Kairos image with a Kubernetes minor", class("c", image("v1.35", "registry.example.com/kairos/worker@"+digest)), true},
+		{"a Kairos image with a pre-release", class("c", image("v1.35.2-rc.1", "registry.example.com/kairos/worker@"+digest)), true},
+		{"a Kairos class named like a generated one", class("kairos-v1-35-0123456789abcdef0123456789abcdef01234567", kairos(nil)), false},
+		{"a malformed reserved Kairos name", class("kairos-custom", kairos(nil)), true},
+		{"the kairos alias as a Kairos class name", class("kairos", kairos(nil)), true},
 		{"an unknown bootstrap", class("c", map[string]any{"bootstrap": "ubuntu", "talos": talos(nil)}), true},
 		{"no bootstrap", class("c", map[string]any{"talos": talos(nil)}), true},
 		{"no spec", map[string]any{"apiVersion": "cozystack.io/v1alpha1", "kind": "WorkerClass", "metadata": map[string]any{"name": "c"}}, true},
@@ -209,6 +237,8 @@ func TestSpecIsImmutable(t *testing.T) {
 		{"another Talos release", class("c", spec(nil)), class("c", spec(map[string]any{"talos": talos(map[string]any{"version": "v1.13.10"})})), true},
 		{"added sysctls", class("c", spec(nil)), class("c", spec(map[string]any{"talos": talos(map[string]any{"sysctls": map[string]any{"a": "1"}})})), true},
 		{"added modules", class("c", spec(nil)), class("c", spec(map[string]any{"kernelModules": []any{}})), true},
+		{"an unchanged Kairos class", class("c", kairos(nil)), class("c", kairos(nil)), false},
+		{"another Kairos image", class("c", kairos(nil)), class("c", image("v1.35.3", "registry.example.com/kairos/worker@"+digest)), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

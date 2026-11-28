@@ -74,6 +74,11 @@ func (in *ConfigSpec) DeepCopyInto(out *ConfigSpec) {
 		**out = **in
 	}
 	out.Kubelet = in.Kubelet
+	if in.SshKeys != nil {
+		in, out := &in.SshKeys, &out.SshKeys
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Proxmox.DeepCopyInto(&out.Proxmox)
 }
 
