@@ -380,8 +380,8 @@ func TestAPoolTheResolverRefusesIsLeftAndOthersMove(t *testing.T) {
 	if err := mg.c.Get(context.Background(), client.ObjectKeyFromObject(healthy), healthy); err != nil {
 		t.Fatal(err)
 	}
-	if name, err := className(healthy); err != nil || name == "" {
-		t.Fatalf("the healthy pool after a refusal: class %q, err %v", name, err)
+	if name := inlineClass(healthy); name == "" {
+		t.Fatal("the healthy pool was not moved after the other pool was refused")
 	}
 }
 
@@ -609,6 +609,28 @@ func TestARestoreAfterPlanningConflictsAndTheMigrationThenSkips(t *testing.T) {
 	}
 	if _, moved := mg.values(t)[config.ClassField]; moved {
 		t.Fatal("restored pool was classed after retry")
+	}
+}
+
+func TestAnExplicitFactoryAndAnAbsentSourceDoNotCollide(t *testing.T) {
+	mg := newMigration(t, interceptor.Funcs{})
+	first, firstSpec, _, err := config.LegacyClass(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secondSpec, _, err := config.LegacyClass(map[string]any{"osImage": map[string]any{"factory": map[string]any{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mg.m.Platform = ""
+	if _, err = mg.m.classFor(context.Background(), first, firstSpec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = mg.m.classFor(context.Background(), second, secondSpec); err != nil {
+		t.Fatalf("factory presence caused a false collision: %v", err)
+	}
+	if first == second {
+		t.Fatalf("different explicit specs share a name: %s", first)
 	}
 }
 

@@ -154,7 +154,10 @@ func TestCreate(t *testing.T) {
 		obj    map[string]any
 		reject bool
 	}{
-		{"a complete Talos class", class("talos-custom", spec(nil)), false},
+		{"a complete Talos class", class("hoster-talos", spec(nil)), false},
+		{"a malformed reserved Talos name", class("talos-custom", spec(nil)), true},
+		{"a short generated hash", class("legacy-12345678", spec(nil)), true},
+		{"a generated name", class("talos-0123456789abcdef0123456789abcdef01234567", spec(nil)), false},
 		{"the talos alias as a name", class("talos", spec(nil)), true},
 		{"the reserved kairos name", class("kairos", spec(nil)), true},
 		{"no Talos settings", class("c", map[string]any{"bootstrap": "talos"}), true},
@@ -350,5 +353,29 @@ func TestALegacyPoolWithAMirrorKeyAClassCannotCarryIsRefused(t *testing.T) {
 	pool := map[string]any{"talos": map[string]any{"registryMirrors": map[string]any{"docker.io": map[string]any{"endpoints": []any{"https://mirror.example.com"}, "tls": map[string]any{"insecureSkipVerify": true}}}}}
 	if _, _, _, err := config.LegacyClass(pool); err == nil {
 		t.Fatal("the migration accepts a mirror key the class drops")
+	}
+}
+
+// The API server writes a schema default into a stored class, the controller
+// then hashes a spec it did not generate, and every generated name stops
+// matching its content.
+func TestTheWorkerClassSpecDeclaresNoDefaults(t *testing.T) {
+	var walk func(path string, schema apiextensionsv1.JSONSchemaProps)
+	walk = func(path string, schema apiextensionsv1.JSONSchemaProps) {
+		if schema.Default != nil {
+			t.Errorf("%s declares a default", path)
+		}
+		for name, child := range schema.Properties {
+			walk(path+"."+name, child)
+		}
+		if schema.Items != nil && schema.Items.Schema != nil {
+			walk(path+"[]", *schema.Items.Schema)
+		}
+		if schema.AdditionalProperties != nil && schema.AdditionalProperties.Schema != nil {
+			walk(path+"{}", *schema.AdditionalProperties.Schema)
+		}
+	}
+	for _, version := range readCRD(t).Spec.Versions {
+		walk("spec", version.Schema.OpenAPIV3Schema.Properties["spec"])
 	}
 }

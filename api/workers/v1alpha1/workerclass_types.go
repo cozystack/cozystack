@@ -124,6 +124,9 @@ type Substrates struct {
 }
 
 // WorkerClassSpec is immutable: publish another class to change it.
+// Generated class names hash the canonical JSON of this type, so a new field
+// must be omitempty and the schema must declare no default, or every
+// generated class gets another name.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; create a new WorkerClass"
 type WorkerClassSpec struct {
 	// +required
@@ -147,6 +150,7 @@ type WorkerClassSpec struct {
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
 // +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['talos', 'kairos'])",message="talos is a family alias and kairos is reserved; neither is a class name"
+// +kubebuilder:validation:XValidation:rule="!self.metadata.name.startsWith('talos-') && !self.metadata.name.startsWith('legacy-') && !self.metadata.name.startsWith('kairos-') || self.metadata.name.matches('^(talos-|legacy-|kairos-v[0-9]+-[0-9]+-)[0-9a-f]{40}$')",message="talos-, legacy- and kairos- are reserved for generated names with a forty-character content hash"
 // +kubebuilder:printcolumn:name="Bootstrap",type="string",JSONPath=".spec.bootstrap"
 // +kubebuilder:printcolumn:name="Talos",type="string",JSONPath=".spec.talos.version"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"

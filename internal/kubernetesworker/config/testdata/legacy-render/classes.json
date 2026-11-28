@@ -1,6 +1,6 @@
 {
   "builtin default modules": {
-    "name": "legacy-fd8aa48d",
+    "name": "legacy-fd8aa48dbb16f7e079975c6413da5793b75fbb80",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -25,7 +25,7 @@
     ]
   },
   "builtin module opt-out": {
-    "name": "legacy-f2fb16b0",
+    "name": "legacy-f2fb16b03d8a80ca108475ad401291b7edf2e2fd",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -52,7 +52,7 @@
     ]
   },
   "factory automatic GPU modules": {
-    "name": "legacy-1a38ca38",
+    "name": "legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -65,7 +65,7 @@
     "remove": null
   },
   "factory defaults": {
-    "name": "legacy-1a38ca38",
+    "name": "legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -78,7 +78,7 @@
     "remove": null
   },
   "factory explicit module parameters": {
-    "name": "legacy-21720664",
+    "name": "legacy-21720664c51dd9e45e5a8925035a02c3c52a77a5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -101,7 +101,7 @@
     ]
   },
   "factory in a VPC": {
-    "name": "legacy-1a38ca38",
+    "name": "legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -114,7 +114,7 @@
     "remove": null
   },
   "factory in a VPC with a route table": {
-    "name": "legacy-1a38ca38",
+    "name": "legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -127,7 +127,7 @@
     "remove": null
   },
   "factory module opt-out on GPU": {
-    "name": "legacy-bcf2b97e",
+    "name": "legacy-bcf2b97e15f8ba8c712d43b8d0d7b1cd7f86d953",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -143,7 +143,7 @@
     ]
   },
   "factory selected image overrides": {
-    "name": "legacy-df88119a",
+    "name": "legacy-df88119adb8c8b818a18f9a8784b5a4284a28dc5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -169,7 +169,7 @@
     ]
   },
   "factory stored v1.13.12 defaults": {
-    "name": "legacy-1a38ca38",
+    "name": "legacy-1a38ca38ad0dadf6321e8d8231496ee7d990b0b5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -185,7 +185,7 @@
     ]
   },
   "factory stored v1.13.6 defaults": {
-    "name": "legacy-86385caf",
+    "name": "legacy-86385caf4cd987ae2db00d03e7fbd04ee36fb8ba",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -229,7 +229,7 @@
     ]
   },
   "proxmox absent modules": {
-    "name": "legacy-54ef5bea",
+    "name": "legacy-54ef5bea4d98a02920b5feaff70d4727fe46461c",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -251,7 +251,7 @@
     ]
   },
   "proxmox empty modules with registry mirrors": {
-    "name": "legacy-b801524e",
+    "name": "legacy-b801524ef15536406c3e45c1860b1a81d0afca03",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -283,7 +283,7 @@
     ]
   },
   "proxmox explicit modules": {
-    "name": "legacy-cf115b8d",
+    "name": "legacy-cf115b8d1d3f5f1acdbec50c5b867d0d32654e55",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -311,7 +311,7 @@
     ]
   },
   "proxmox stored v1.13.12 defaults": {
-    "name": "legacy-7cb2862b",
+    "name": "legacy-7cb2862bd165db1fb693a571eba37b88ef4343ed",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -335,7 +335,7 @@
     ]
   },
   "proxmox stored v1.13.6 defaults": {
-    "name": "legacy-796c25e1",
+    "name": "legacy-796c25e1c1eb8e5af720f0a429bd625b73a356b5",
     "spec": {
       "bootstrap": "talos",
       "talos": {
@@ -631,7 +631,7 @@
     ]
   },
   "separate mirror import trust installer reachability": {
-    "name": "legacy-f13de939",
+    "name": "legacy-f13de939f289a65fa5ec10eddb4a4b0c05269c3f",
     "spec": {
       "bootstrap": "talos",
       "talos": {

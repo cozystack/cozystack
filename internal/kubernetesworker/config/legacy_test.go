@@ -54,7 +54,7 @@ func TestALegacyClassResolvesLikeThePool(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.HasPrefix(className, LegacyClassPrefix) || len(className) != len(LegacyClassPrefix)+8 {
+			if !strings.HasPrefix(className, LegacyClassPrefix) || len(className) != len(LegacyClassPrefix)+40 {
 				t.Fatalf("class name %q", className)
 			}
 			moved := map[string]any{ClassField: className}

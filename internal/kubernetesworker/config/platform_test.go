@@ -28,7 +28,7 @@ func TestThePlatformClassIsTheShippedDefaultsUnderThePlatformSettings(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if airgap == name || !strings.HasPrefix(airgap, "talos-") || len(airgap) != len("talos-")+8 {
+	if airgap == name || !strings.HasPrefix(airgap, "talos-") || len(airgap) != len("talos-")+40 {
 		t.Fatalf("names %q and %q", name, airgap)
 	}
 	if spec.Talos.Version != "v1.13.12" || spec.Talos.ImageFactoryURL != "https://factory.example.com" || len(spec.Talos.RegistryMirrors) != 1 {

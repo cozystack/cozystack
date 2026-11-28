@@ -65,15 +65,15 @@ func TestMalformedPoolScalarsFailClosed(t *testing.T) {
 }
 
 func TestPoolMinorDefaultsOnlyWhenUnspecified(t *testing.T) {
-	validator := &Validator{Reader: reader(t, class("talos-custom"))}
+	validator := &Validator{Reader: reader(t, class("hoster-talos"))}
 	for _, tc := range []struct {
 		name  string
 		pool  map[string]any
 		allow bool
 	}{
-		{"omitted", map[string]any{"workerClassName": "talos-custom"}, true},
-		{"offered minor", map[string]any{"workerClassName": "talos-custom", "version": "v1.35"}, true},
-		{"explicit empty", map[string]any{"workerClassName": "talos-custom", "version": ""}, false},
+		{"omitted", map[string]any{"workerClassName": "hoster-talos"}, true},
+		{"offered minor", map[string]any{"workerClassName": "hoster-talos", "version": "v1.35"}, true},
+		{"explicit empty", map[string]any{"workerClassName": "hoster-talos", "version": ""}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := validator.Handle(context.Background(), req(av1.Update, tc.pool, tc.pool))

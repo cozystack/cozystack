@@ -186,9 +186,6 @@ func (m *Migrator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 		return ctrl.Result{}, err
 	}
 	m.Recorder.Eventf(hr, nil, corev1.EventTypeNormal, "Migrated", "ClassifyPool", "moved onto WorkerClass %s, which carries the OS settings the pool rendered", name)
-	// Until the pool referenced it, nothing held the class: one deleted
-	// between the checks above and the patch is created again, under the same
-	// content-hashed name.
 	if err = m.Reader.Get(ctx, types.NamespacedName{Name: name}, &cozyv1alpha1.WorkerClass{}); apierrors.IsNotFound(err) {
 		err = m.Create(ctx, &cozyv1alpha1.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: *spec})
 		if apierrors.IsAlreadyExists(err) {

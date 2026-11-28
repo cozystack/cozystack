@@ -107,7 +107,7 @@ STUB
   work="$(mktemp -d)"
   stub="$(mktemp -d)"
   printf 'an earlier run\n' > "$work/$KUBECONFIG_NAME"
-  printf '#!/bin/sh\ncase "$*" in *"--filename -") cat >/dev/null ;; esac\nexit 0\n' > "$stub/kubectl"
+  printf '#!/bin/sh\ncase "$*" in *"get workerclass"*) printf suite-class-uid ;; *"--filename -") cat >/dev/null ;; esac\nexit 0\n' > "$stub/kubectl"
   chmod +x "$stub/kubectl"
   PATH="$stub:$PATH" RUNNER_TEMP="$work" COZY_PROXMOX_WORKDIR= COZY_PVE_SSH=x COZY_PROXMOX_STORAGE=s COZY_PROXMOX_CONTEXT=test "$RUNNER" apply-tenant
   left=no
@@ -152,19 +152,20 @@ STUB
   cat > "$work/kubectl" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >> "$PROXMOX_CALLS"
-case "$*" in *"--filename -") cat >/dev/null ;; esac
+case "$*" in *"get workerclass"*) printf suite-class-uid ;; *"--filename -") cat >/dev/null ;; esac
 STUB
   chmod +x "$work/kubectl"
   PATH="$work:$PATH" PROXMOX_CALLS="$work/calls" COZY_PROXMOX_CONTEXT=test COZY_PROXMOX_WORKDIR="$work" COZY_PVE_SSH=x COZY_PROXMOX_STORAGE=s "$RUNNER" apply-tenant
-  [ "$(wc -l < "$work/calls" | tr -d ' ')" = 4 ]
+  [ "$(wc -l < "$work/calls" | tr -d ' ')" = 5 ]
   if grep -v '^--context test ' "$work/calls"; then
     echo 'a Proxmox management call omitted its explicit context' >&2
     false
   fi
-  sed -n '1p' "$work/calls" | grep -q 'workerclass.yaml'
-  sed -n '2p' "$work/calls" | grep -q -- '--for=create'
-  sed -n '3p' "$work/calls" | grep -q 'finalizers.*cozystack.io/workerclass-in-use'
-  sed -n '4p' "$work/calls" | grep -q -- 'apply --filename -'
+  sed -n '1p' "$work/calls" | grep -q 'create --filename .*workerclass.yaml'
+  sed -n '2p' "$work/calls" | grep -q 'get workerclass.*metadata.uid'
+  sed -n '3p' "$work/calls" | grep -q -- '--for=create'
+  sed -n '4p' "$work/calls" | grep -q 'finalizers.*cozystack.io/workerclass-in-use'
+  sed -n '5p' "$work/calls" | grep -q -- 'apply --filename -'
   rm -rf "$work"
 }
 
@@ -175,6 +176,8 @@ STUB
 printf '%s\n' "$*" >> "$PROXMOX_CALLS"
 STUB
   chmod +x "$work/kubectl"
+  printf 'suite-class-uid\n' > "$work/proxmox-e2e-workerclass.uid"
+  printf 'suite-class-uid\n' > "$work/proxmox-e2e-writes-complete.uid"
   finally="$(yq --unwrapScalar '.spec.steps[] | select(.name == "replacement-converges-unattended") | .finally[0].script.content' "$SUITE")"
   (cd "$(dirname "$FIXTURE")" && PATH="$work:$PATH" PROXMOX_CALLS="$work/calls" COZY_PROXMOX_CONTEXT=test COZY_PROXMOX_WORKDIR="$work" COZY_KEEP_TENANT=false bash -c "$finally")
   grep -q '^--context test delete workerclass e2e-proxmox-worker ' "$work/calls"

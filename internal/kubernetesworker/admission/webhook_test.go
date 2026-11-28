@@ -62,24 +62,24 @@ func patched(t *testing.T, resp ca.Response) string {
 }
 
 func TestMutatorStoresAConcreteClass(t *testing.T) {
-	m := &Mutator{Defaults: map[string]string{"kubevirt": "talos"}, Aliases: map[string]string{"talos": "talos-1a2b3c4d"}}
+	m := &Mutator{Defaults: map[string]string{"kubevirt": "talos"}, Aliases: map[string]string{"talos": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}}
 	for _, tc := range []struct {
 		name      string
 		op        av1.Operation
 		pool, old map[string]any
 		want      string
 	}{
-		{"create without a class takes the platform class", av1.Create, map[string]any{}, nil, "talos-1a2b3c4d"},
-		{"create with an empty class takes the platform class", av1.Create, map[string]any{"workerClassName": ""}, nil, "talos-1a2b3c4d"},
-		{"create naming the alias takes the platform class", av1.Create, map[string]any{"workerClassName": "talos"}, nil, "talos-1a2b3c4d"},
+		{"create without a class takes the platform class", av1.Create, map[string]any{}, nil, "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"},
+		{"create with an empty class takes the platform class", av1.Create, map[string]any{"workerClassName": ""}, nil, "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"},
+		{"create naming the alias takes the platform class", av1.Create, map[string]any{"workerClassName": "talos"}, nil, "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"},
 		{"create naming a class keeps it", av1.Create, map[string]any{"workerClassName": "custom"}, nil, ""},
 		{"update omitting the class keeps the stored one", av1.Update, map[string]any{}, map[string]any{"workerClassName": "custom"}, "custom"},
 		{"update emptying the class keeps the stored one", av1.Update, map[string]any{"workerClassName": ""}, map[string]any{"workerClassName": "custom"}, "custom"},
-		{"update naming the alias moves to the platform class", av1.Update, map[string]any{"workerClassName": "talos"}, map[string]any{"workerClassName": "custom"}, "talos-1a2b3c4d"},
-		{"update naming the alias leaves a migration class", av1.Update, map[string]any{"workerClassName": "talos"}, map[string]any{"workerClassName": "legacy-0a1b2c3d"}, "talos-1a2b3c4d"},
+		{"update naming the alias moves to the platform class", av1.Update, map[string]any{"workerClassName": "talos"}, map[string]any{"workerClassName": "custom"}, "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"},
+		{"update naming the alias leaves a migration class", av1.Update, map[string]any{"workerClassName": "talos"}, map[string]any{"workerClassName": "legacy-71937a93be3b81b60ff6658bbf1fe66af40c833d"}, "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"},
 		{"update naming another class is left to validation", av1.Update, map[string]any{"workerClassName": "other"}, map[string]any{"workerClassName": "custom"}, ""},
 		{"a pool without a class stays without one", av1.Update, map[string]any{}, map[string]any{}, ""},
-		{"an alias on a pool without a class is resolved and left to validation", av1.Update, map[string]any{"workerClassName": "talos"}, map[string]any{}, "talos-1a2b3c4d"},
+		{"an alias on a pool without a class is resolved and left to validation", av1.Update, map[string]any{"workerClassName": "talos"}, map[string]any{}, "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := patched(t, m.Handle(context.Background(), req(tc.op, tc.pool, tc.old))); got != tc.want {
@@ -103,7 +103,7 @@ func TestAPoolWithoutAClassKeepsItsStoredOSSettings(t *testing.T) {
 		{"sent values stay as sent", map[string]any{"talos": map[string]any{"version": "v1.13.9"}, "kernelModules": []any{}, "osImage": map[string]any{}, "proxmox": map[string]any{"templateTags": []any{}}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := &Mutator{Defaults: map[string]string{"kubevirt": "talos"}, Aliases: map[string]string{"talos": "talos-1a2b3c4d"}}
+			m := &Mutator{Defaults: map[string]string{"kubevirt": "talos"}, Aliases: map[string]string{"talos": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}}
 			resp := m.Handle(context.Background(), req(av1.Update, tc.pool, stored))
 			if !resp.Allowed {
 				t.Fatalf("denied: %v", resp.Result)
@@ -213,7 +213,7 @@ func TestValidation(t *testing.T) {
 	deleting.DeletionTimestamp = &now
 	unprotected := class("unprotected")
 	unprotected.Finalizers = nil
-	v := &Validator{Reader: reader(t, class("custom"), class("other"), class("legacy-0a1b2c3d"), deleting, unprotected)}
+	v := &Validator{Reader: reader(t, class("custom"), class("other"), class("legacy-71937a93be3b81b60ff6658bbf1fe66af40c833d"), deleting, unprotected)}
 	legacy := map[string]any{"version": "v1.35", "talos": map[string]any{"version": "v1.13.6"}, "kernelModules": []any{}}
 	with := func(base map[string]any, k string, val any) map[string]any {
 		out := map[string]any{}
@@ -240,9 +240,9 @@ func TestValidation(t *testing.T) {
 		{"move onto a deleting class", av1.Update, map[string]any{"workerClassName": "deleting"}, map[string]any{"workerClassName": "custom"}, "is deleting"},
 		{"move between classes", av1.Update, map[string]any{"workerClassName": "other"}, map[string]any{"workerClassName": "custom"}, ""},
 		{"remove the class", av1.Update, map[string]any{}, map[string]any{"workerClassName": "custom"}, "preserved"},
-		{"create on a migration class", av1.Create, map[string]any{"workerClassName": "legacy-0a1b2c3d"}, nil, "platform migration"},
-		{"move onto a migration class", av1.Update, map[string]any{"workerClassName": "legacy-0a1b2c3d"}, map[string]any{"workerClassName": "custom"}, "platform migration"},
-		{"stay on a migration class", av1.Update, map[string]any{"workerClassName": "legacy-0a1b2c3d", "maxReplicas": 3}, map[string]any{"workerClassName": "legacy-0a1b2c3d"}, ""},
+		{"create on a migration class", av1.Create, map[string]any{"workerClassName": "legacy-71937a93be3b81b60ff6658bbf1fe66af40c833d"}, nil, "platform migration"},
+		{"move onto a migration class", av1.Update, map[string]any{"workerClassName": "legacy-71937a93be3b81b60ff6658bbf1fe66af40c833d"}, map[string]any{"workerClassName": "custom"}, "platform migration"},
+		{"stay on a migration class", av1.Update, map[string]any{"workerClassName": "legacy-71937a93be3b81b60ff6658bbf1fe66af40c833d", "maxReplicas": 3}, map[string]any{"workerClassName": "legacy-71937a93be3b81b60ff6658bbf1fe66af40c833d"}, ""},
 		{"a pool without a class keeps its OS settings", av1.Update, with(legacy, "maxReplicas", 3), legacy, ""},
 		{"a pool without a class changes talos", av1.Update, with(legacy, "talos", map[string]any{"version": "v1.13.9"}), legacy, "talos cannot change on a pool without a WorkerClass"},
 		{"a pool without a class drops kernelModules", av1.Update, map[string]any{"version": "v1.35", "talos": map[string]any{"version": "v1.13.6"}}, legacy, "kernelModules cannot change"},
@@ -296,8 +296,8 @@ func TestAPoolWithAClassCarriesNoOSKey(t *testing.T) {
 // The mutator names the platform class from start, while the controller may
 // still be creating it.
 func TestAPlatformClassNotCreatedYetIsRetried(t *testing.T) {
-	v := &Validator{Reader: reader(t), Generated: map[string]*workers.WorkerClassSpec{"talos-1a2b3c4d": &class("talos-1a2b3c4d").Spec}}
-	resp := v.Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "talos-1a2b3c4d"}, nil))
+	v := &Validator{Reader: reader(t), Generated: map[string]*workers.WorkerClassSpec{"talos-71937a93be3b81b60ff6658bbf1fe66af40c833d": &class("talos-71937a93be3b81b60ff6658bbf1fe66af40c833d").Spec}}
+	resp := v.Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}, nil))
 	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "not yet protected against deletion; retry") {
 		t.Fatalf("allowed=%v result=%v", resp.Allowed, resp.Result)
 	}
@@ -306,10 +306,10 @@ func TestAPlatformClassNotCreatedYetIsRetried(t *testing.T) {
 // The controller notices a replaced platform class asynchronously; admission
 // must not hand pools a foreign class under the generated name meanwhile.
 func TestAForeignClassUnderAGeneratedNameIsRefused(t *testing.T) {
-	foreign := class("talos-1a2b3c4d")
+	foreign := class("talos-71937a93be3b81b60ff6658bbf1fe66af40c833d")
 	foreign.Spec.Talos.Version = "v1.13.6"
-	v := &Validator{Reader: reader(t, foreign), Generated: map[string]*workers.WorkerClassSpec{"talos-1a2b3c4d": &class("talos-1a2b3c4d").Spec}}
-	resp := v.Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "talos-1a2b3c4d"}, nil))
+	v := &Validator{Reader: reader(t, foreign), Generated: map[string]*workers.WorkerClassSpec{"talos-71937a93be3b81b60ff6658bbf1fe66af40c833d": &class("talos-71937a93be3b81b60ff6658bbf1fe66af40c833d").Spec}}
+	resp := v.Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}, nil))
 	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "is not the class the platform generated") {
 		t.Fatalf("allowed=%v result=%v", resp.Allowed, resp.Result)
 	}
@@ -319,19 +319,19 @@ func TestAForeignClassUnderAGeneratedNameIsRefused(t *testing.T) {
 // the denial says how the operator gets a new one; the pools on it move off
 // to the class that replaces it.
 func TestADeletingPlatformClassNamesTheRemedy(t *testing.T) {
-	deleting := class("talos-1a2b3c4d")
+	deleting := class("talos-71937a93be3b81b60ff6658bbf1fe66af40c833d")
 	now := metav1.Now()
 	deleting.DeletionTimestamp = &now
-	v := &Validator{Reader: reader(t, deleting, class("talos-5e6f7a8b")), Generated: map[string]*workers.WorkerClassSpec{"talos-1a2b3c4d": &class("talos-1a2b3c4d").Spec}}
-	resp := v.Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "talos-1a2b3c4d"}, nil))
-	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "change kubernetesWorkerClasses.platform.talos or defaultWorkerClass") {
+	v := &Validator{Reader: reader(t, deleting, class("hoster-new")), Generated: map[string]*workers.WorkerClassSpec{"talos-71937a93be3b81b60ff6658bbf1fe66af40c833d": &class("talos-71937a93be3b81b60ff6658bbf1fe66af40c833d").Spec}}
+	resp := v.Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}, nil))
+	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "change platform.talos or defaultWorkerClass in the cozystack.kubernetes-worker-classes Package") {
 		t.Fatalf("allowed=%v result=%v", resp.Allowed, resp.Result)
 	}
-	resp = v.Handle(context.Background(), req(av1.Update, map[string]any{"workerClassName": "talos-5e6f7a8b"}, map[string]any{"workerClassName": "talos-1a2b3c4d"}))
+	resp = v.Handle(context.Background(), req(av1.Update, map[string]any{"workerClassName": "hoster-new"}, map[string]any{"workerClassName": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}))
 	if !resp.Allowed {
 		t.Fatalf("moving off the deleting class: %v", resp.Result)
 	}
-	resp = v.Handle(context.Background(), req(av1.Update, map[string]any{"workerClassName": "talos-1a2b3c4d", "maxReplicas": 3}, map[string]any{"workerClassName": "talos-1a2b3c4d"}))
+	resp = v.Handle(context.Background(), req(av1.Update, map[string]any{"workerClassName": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d", "maxReplicas": 3}, map[string]any{"workerClassName": "talos-71937a93be3b81b60ff6658bbf1fe66af40c833d"}))
 	if !resp.Allowed {
 		t.Fatalf("a pool staying on the deleting class: %v", resp.Result)
 	}
@@ -410,6 +410,84 @@ func TestMalformedRequestsFailClosed(t *testing.T) {
 	}
 }
 
+// Mutating and validating admission can land on different controller versions
+// during rollout. The old validator knows only its old generated class, but
+// verifies the identity of a new generated name from its live content too.
+func TestANewMutatorAndAnOldValidatorAgreeOnGeneratedClassIdentity(t *testing.T) {
+	oldName, oldSpec, err := config.PlatformClass(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newName, newSpec, err := config.PlatformClass(map[string]any{"installerRepository": "registry.example.com/new-installer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Mutator{Defaults: map[string]string{"kubevirt": "talos"}, Aliases: map[string]string{"talos": newName}}
+	name := patched(t, m.Handle(context.Background(), req(av1.Create, map[string]any{}, nil)))
+	for _, foreign := range []bool{false, true} {
+		live := &workers.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: newName, Finalizers: []string{controller.Finalizer}}, Spec: *newSpec.DeepCopy()}
+		if foreign {
+			live.Spec.Talos.InstallerRepository = "registry.example.com/foreign"
+		}
+		v := &Validator{Reader: reader(t, live), Generated: map[string]*workers.WorkerClassSpec{oldName: oldSpec}}
+		resp := v.Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": name}, nil))
+		if resp.Allowed == foreign {
+			t.Fatalf("foreign=%v: allowed=%v, result=%v", foreign, resp.Allowed, resp.Result)
+		}
+		if foreign && (resp.Result == nil || !strings.Contains(resp.Result.Message, "does not match the content hash")) {
+			t.Fatalf("foreign identity not named: %v", resp.Result)
+		}
+	}
+}
+
+// Only a pool taking a class is checked against its content hash; one that
+// stays on it keeps scaling during a rollback to a controller that decodes the
+// class differently.
+func TestAPoolStayingOnAGeneratedClassIsNotCheckedAgain(t *testing.T) {
+	name, spec, err := config.PlatformClass(map[string]any{"installerRepository": "registry.example.com/new-installer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted := &workers.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{controller.Finalizer}}, Spec: *spec.DeepCopy()}
+	drifted.Spec.Talos.InstallerRepository = "registry.example.com/as-decoded"
+	v := &Validator{Reader: reader(t, drifted, class("hoster-other"))}
+	staying := v.Handle(context.Background(), req(av1.Update, map[string]any{"workerClassName": name, "maxReplicas": 3}, map[string]any{"workerClassName": name}))
+	if !staying.Allowed {
+		t.Fatalf("a pool staying on its class was refused: %v", staying.Result)
+	}
+	for _, r := range []ca.Request{
+		req(av1.Create, map[string]any{"workerClassName": name}, nil),
+		req(av1.Update, map[string]any{"workerClassName": name}, map[string]any{"workerClassName": "hoster-other"}),
+	} {
+		if resp := v.Handle(context.Background(), r); resp.Allowed || !strings.Contains(resp.Result.Message, "does not match the content hash") {
+			t.Fatalf("%s onto the class: allowed=%v %v", r.Operation, resp.Allowed, resp.Result)
+		}
+	}
+}
+
+func TestAPoolStayingOnItsPlatformClassIsNotComparedAgain(t *testing.T) {
+	name, spec, err := config.PlatformClass(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := &workers.WorkerClass{ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{controller.Finalizer}}, Spec: *spec.DeepCopy()}
+	expected := spec.DeepCopy()
+	expected.Talos.InstallerRepository = "registry.example.com/expected-by-this-version"
+	v := &Validator{Reader: reader(t, live, class("hoster-other")), Generated: map[string]*workers.WorkerClassSpec{name: expected}}
+	staying := v.Handle(context.Background(), req(av1.Update, map[string]any{"workerClassName": name, "maxReplicas": 3}, map[string]any{"workerClassName": name}))
+	if !staying.Allowed {
+		t.Fatalf("a pool staying on its class was refused: %v", staying.Result)
+	}
+	for _, r := range []ca.Request{
+		req(av1.Create, map[string]any{"workerClassName": name}, nil),
+		req(av1.Update, map[string]any{"workerClassName": name}, map[string]any{"workerClassName": "hoster-other"}),
+	} {
+		if resp := v.Handle(context.Background(), r); resp.Allowed || !strings.Contains(resp.Result.Message, "is not the class the platform generated") {
+			t.Fatalf("%s onto the class: allowed=%v %v", r.Operation, resp.Allowed, resp.Result)
+		}
+	}
+}
+
 // A tenant whose class does not support a new Kubernetes minor raises the
 // pool in one update: the new version with the alias, which admission turns
 // into the current platform class.
@@ -436,6 +514,15 @@ func TestOneUpdateMovesAPoolToANewMinorAndThePlatformClass(t *testing.T) {
 	update["workerClassName"] = moved
 	if resp := (&Validator{Reader: reader(t, old, platform)}).Handle(context.Background(), req(av1.Update, update, stored)); !resp.Allowed {
 		t.Fatalf("the moved pool was refused: %v", resp.Result)
+	}
+}
+
+// A name under a generated prefix without a valid content hash is refused for
+// its form, before any lookup; no class can carry it, since the CRD refuses it.
+func TestAMalformedGeneratedNameIsRefusedForItsForm(t *testing.T) {
+	resp := (&Validator{Reader: reader(t)}).Handle(context.Background(), req(av1.Create, map[string]any{"workerClassName": "talos-notahash"}, nil))
+	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "reserved generated-name prefix but has no valid content hash") {
+		t.Fatalf("malformed generated name: allowed=%v %v", resp.Allowed, resp.Result)
 	}
 }
 
