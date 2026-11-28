@@ -6,10 +6,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"os"
-	"time"
-
-	packages "github.com/cozystack/cozystack/api/v1alpha1"
 	workers "github.com/cozystack/cozystack/api/workers/v1alpha1"
 	workeradmission "github.com/cozystack/cozystack/internal/kubernetesworker/admission"
 	"github.com/cozystack/cozystack/internal/kubernetesworker/config"
@@ -17,13 +13,13 @@ import (
 	"github.com/cozystack/cozystack/internal/kubernetesworker/lifecycle"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
-	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 	ar "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"os"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -31,6 +27,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	ca "sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+	"time"
 )
 
 type options struct {
@@ -91,7 +88,7 @@ func (d *defaultClasses) Set(value string) error {
 
 func workerScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{workers.AddToScheme, helmv2.AddToScheme, ar.AddToScheme, corev1.AddToScheme, packages.AddToScheme, sourcev1.AddToScheme, watcherv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{workers.AddToScheme, helmv2.AddToScheme, ar.AddToScheme, corev1.AddToScheme, sourcev1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return nil, err
 		}

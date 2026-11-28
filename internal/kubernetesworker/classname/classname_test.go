@@ -2,7 +2,12 @@ package classname
 
 import (
 	"encoding/json"
+	"os"
+	"regexp"
+	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	workers "github.com/cozystack/cozystack/api/workers/v1alpha1"
 )
@@ -144,6 +149,61 @@ func TestOnlyTypedOmissionsShareAName(t *testing.T) {
 		y, _ := Hash(b)
 		if x != y {
 			t.Fatalf("equivalent typed omissions changed the name: %s != %s", x, y)
+		}
+		if err := Verify("talos-"+x, b); err != nil {
+			t.Fatalf("equivalent representation failed identity check: %v", err)
+		}
+	}
+}
+
+func TestGeneratedNamesReserveTheirNamespaces(t *testing.T) {
+	spec := platformTalos()
+	hash, _ := Hash(spec)
+	for _, name := range []string{"talos-" + hash, "legacy-" + hash, "kairos-v1-35-" + hash} {
+		if errs := validation.IsDNS1123Label(name); len(errs) != 0 || len(name) > 63 {
+			t.Fatalf("name %q is not a DNS label: %v", name, errs)
+		}
+		got, reserved, err := GeneratedHash(name)
+		if err != nil || !reserved || got != hash {
+			t.Fatalf("name %q: %q, %v, %v", name, got, reserved, err)
+		}
+	}
+	for _, name := range []string{"talos-custom", "talos-1a2b3c4d", "legacy-", "legacy-not-a-hash", "kairos-v1.35-" + hash, "kairos-v1-35-" + strings.ToUpper(hash)} {
+		if _, reserved, err := GeneratedHash(name); !reserved || err == nil {
+			t.Fatalf("invalid generated name %q accepted", name)
+		}
+	}
+	if _, reserved, err := GeneratedHash("hoster-talos"); reserved || err != nil {
+		t.Fatalf("hoster namespace reserved: %v %v", reserved, err)
+	}
+	if err := Verify("talos-"+hash, spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.Talos.InstallerRepository = "registry.example.com/other"
+	if err := Verify("talos-"+hash, spec); err == nil {
+		t.Fatal("a foreign class under a generated name was accepted")
+	}
+}
+
+// The CRD reserves the generated prefixes with its own copy of the name
+// pattern; both must accept the same names.
+func TestTheCRDReservesExactlyTheGeneratedNames(t *testing.T) {
+	raw, err := os.ReadFile("../../../api/workers/v1alpha1/workerclass_types.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`self\.metadata\.name\.matches\('([^']+)'\)`).FindSubmatch(raw)
+	if found == nil {
+		t.Fatal("the CRD rule names no pattern")
+	}
+	crd := regexp.MustCompile(string(found[1]))
+	hash := "0123456789abcdef0123456789abcdef01234567"
+	for _, name := range []string{
+		"talos-" + hash, "legacy-" + hash, "kairos-v1-35-" + hash, "kairos-v1-" + hash, "talos-" + hash[:39],
+		"talos-" + hash + "0", "talos-" + strings.ToUpper(hash), "custom-" + hash, "kairos-v1-35-x" + hash,
+	} {
+		if got, want := crd.MatchString(name), generatedName.MatchString(name); got != want {
+			t.Errorf("%s: the CRD matches %v, the controller %v", name, got, want)
 		}
 	}
 }
