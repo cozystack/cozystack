@@ -559,6 +559,59 @@ func TestAChangedReferenceIsRetriedWithoutPatchingThePool(t *testing.T) {
 	}
 }
 
+func TestRestoredPoolsStayWithoutAClassUntilTheHoldIsRemoved(t *testing.T) {
+	hr := legacyRelease(legacyValues(), nil, map[string]string{config.RollbackHoldAnnotation: config.RestoredForRollback})
+	mg := newMigration(t, interceptor.Funcs{}, hr, machineDeployment(true))
+	if _, err := mg.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved := mg.values(t)[config.ClassField]; moved {
+		t.Fatal("a pool restored for rollback was classed again")
+	}
+	current := &helmv2.HelmRelease{}
+	if err := mg.c.Get(context.Background(), client.ObjectKeyFromObject(hr), current); err != nil {
+		t.Fatal(err)
+	}
+	delete(current.Annotations, config.RollbackHoldAnnotation)
+	if err := mg.c.Update(context.Background(), current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mg.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved := mg.values(t)[config.ClassField]; !moved {
+		t.Fatal("removing the hold did not resume migration")
+	}
+}
+
+func TestARestoreAfterPlanningConflictsAndTheMigrationThenSkips(t *testing.T) {
+	restored := false
+	funcs := interceptor.Funcs{Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		if hr, ok := obj.(*helmv2.HelmRelease); ok && !restored {
+			restored = true
+			current := &helmv2.HelmRelease{}
+			if err := cl.Get(ctx, client.ObjectKeyFromObject(hr), current); err != nil {
+				return err
+			}
+			current.Annotations = map[string]string{config.RollbackHoldAnnotation: config.RestoredForRollback}
+			if err := cl.Update(ctx, current); err != nil {
+				return err
+			}
+		}
+		return cl.Patch(ctx, obj, patch, opts...)
+	}}
+	mg := newMigration(t, funcs, legacyRelease(legacyValues(), nil, nil), machineDeployment(true))
+	if _, err := mg.run(t); !apierrors.IsConflict(err) {
+		t.Fatalf("err %v, want a conflict with restore", err)
+	}
+	if _, err := mg.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved := mg.values(t)[config.ClassField]; moved {
+		t.Fatal("restored pool was classed after retry")
+	}
+}
+
 // A new chart artifact revision does not change the HelmRelease generation,
 // so a pool can be Ready with its generation observed while its
 // MachineDeployment still comes from the previous revision.

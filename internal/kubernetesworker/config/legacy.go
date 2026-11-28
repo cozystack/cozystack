@@ -11,10 +11,24 @@ import (
 	"github.com/cozystack/cozystack/internal/kubernetesworker/classname"
 )
 
-// DefaultsAnnotation on a MachineDeployment the class-aware kubernetes-nodes
-// chart rendered carries the sha256 of the worker defaults its chart revision
-// renders a pool without a class from.
-const DefaultsAnnotation = "workerclasses.cozystack.io/defaults"
+// RollbackHoldAnnotation prevents the classifier from moving a restored pool
+// onto a class again before the operator finishes the rollback.
+const RollbackHoldAnnotation = "workerclasses.cozystack.io/migration-hold"
+
+// RestoredForRollback is the hold set by workerclass-restore. The operator
+// removes it explicitly on a cancelled rollback or a later upgrade.
+const RestoredForRollback = "restored-for-rollback"
+
+// RendererAnnotation marks a MachineDeployment the class-aware
+// kubernetes-nodes chart rendered, and ClassAnnotation names the class it was
+// rendered with.
+const (
+	RendererAnnotation = "workerclasses.cozystack.io/renderer"
+	ClassAnnotation    = "workerclasses.cozystack.io/class"
+	// DefaultsAnnotation on that MachineDeployment carries the sha256 of the
+	// worker defaults its chart revision renders a pool without a class from.
+	DefaultsAnnotation = "workerclasses.cozystack.io/defaults"
+)
 
 // LegacyClass is the class that renders a pool without a class exactly as
 // its stored OS settings do, and the OS keys moving the pool onto it removes.
