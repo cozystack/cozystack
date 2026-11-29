@@ -26,4 +26,4 @@ spec:
     resourcesPreset: "micro"
     size: "1Gi"
   resources: {}
-  resourcesPreset: "nano"
+  resourcesPreset: "micro"
