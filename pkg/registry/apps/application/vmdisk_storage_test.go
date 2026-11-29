@@ -53,7 +53,7 @@ func newVMDiskREST(t *testing.T) *REST {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
-	return NewREST(c, c, &res)
+	return NewREST(c, c, c, &res)
 }
 
 func vmDisk(t *testing.T, values map[string]any) *appsv1alpha1.Application {
@@ -137,7 +137,7 @@ func TestVMDiskStorageIsCheckedAgainOnAConflictRetry(t *testing.T) {
 			return c.Update(ctx, obj, opts...)
 		},
 	})
-	r := NewREST(c, c, &res)
+	r := NewREST(c, c, c, &res)
 	ctx := request.WithNamespace(context.Background(), "tenant-acme")
 	if _, err := r.Create(ctx, vmDisk(t, map[string]any{"storage": "10Gi"}), nil, &metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)

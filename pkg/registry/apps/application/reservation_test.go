@@ -116,7 +116,7 @@ func newGateFixtureWith(t *testing.T, funcs interceptor.Funcs, objects ...client
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 	served := interceptor.NewClient(c, funcs)
 	gate := NewReservation([]config.Resource{res}, testEnvironment())
-	vms := NewREST(served, served, &res)
+	vms := NewREST(served, served, served, &res)
 	vms.SetReservation(gate)
 	return gateFixture{client: c, gate: gate, vms: vms}
 }
