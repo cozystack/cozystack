@@ -1,10 +1,11 @@
 {{- /*
-  The VictoriaMetrics operator puts its finalizer on the objects this chart
-  creates and is the only thing that ever removes it. The operator ships as a
-  separate release that is gated on the same addon flag, so disabling the addon
-  removes both at once and Flux does not order deletions: when the operator goes
-  first, every one of these objects stays Terminating and the uninstall never
-  finishes.
+  The VictoriaMetrics operator puts its finalizer on the VMAgent and is the only
+  thing that ever removes it. The operator ships as a separate release that is
+  gated on the same addon flag, so disabling the addon removes both at once and
+  Flux does not order deletions: when the operator goes first, the VMAgent stays
+  Terminating and the uninstall never finishes. The other kinds are handled the
+  same way in case an operator version finalizes them too; for those the patch
+  is a no-op.
 
   So delete them before Helm does, give a live operator a bounded chance to
   finalize them itself, and only then clear the finalizers by hand. The VMAgent's
@@ -72,7 +73,7 @@ metadata:
     helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
 spec:
   # Bounds every kubectl call as well: --request-timeout would make kubectl
-  # skip the in-cluster credentials.
+  # skip the in-cluster credentials (hack/check-hook-request-timeout.bats).
   # Well inside the HelmRelease's 10m uninstall budget, and above the 60s
   # wait plus one call per object on either side of it.
   activeDeadlineSeconds: 180

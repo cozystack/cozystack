@@ -32,6 +32,8 @@
 # retain compatibility with cozytest, which has no Bats run/setup helpers.
 # Inline cleanup preserves Bats' TAP handler on failed assertions.
 
+load test_helper
+
 MA_CHART=packages/system/monitoring-agents
 MA_RELEASE=monitoring-agents
 MA_NAMESPACE=cozy-monitoring
