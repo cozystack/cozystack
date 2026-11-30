@@ -20,12 +20,24 @@
 {{-   fail "Either instanceType or resources (cpu, sockets, memory) must be specified" }}
 {{- end }}
 {{- $networks := .Values.networks | default .Values.subnets }}
-{{- /* On the cozyplane networking variant a VM joins its VPC through a pod
-       annotation: no multus, no secondary interfaces, and exactly one VPC per
-       pod — so more than one network cannot be honored and must not render. */ -}}
+{{- /* On the cozyplane networking variant the first network is the VM's
+       primary interface, joined through pod annotations; every further one is
+       a secondary interface that multus delegates to cozyplane through the
+       VPC's NetworkAttachmentDefinition. cozyplane binds each secondary
+       interface to the PortClaim of its VPC, so a VM joins a VPC at most once. */ -}}
 {{- $cozyplaneSDN := .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
+{{- $secondaryNetworks := list }}
 {{- if and $cozyplaneSDN (gt (len ($networks | default list)) 1) }}
-{{- fail (printf "the cozyplane networking variant joins a VM to exactly one VPC, got %d networks" (len $networks)) }}
+{{-   $secondaryNetworks = rest $networks }}
+{{- end }}
+{{- if $cozyplaneSDN }}
+{{-   $seen := dict }}
+{{-   range $networks }}
+{{-     if hasKey $seen .name }}
+{{-       fail (printf "networks lists VirtualPrivateCloud %q twice: on the cozyplane networking variant a VM joins a VPC through one interface" .name) }}
+{{-     end }}
+{{-     $_ := set $seen .name true }}
+{{-   end }}
 {{- end }}
 {{- $routeTable := .Values.routeTable | default "" }}
 {{- if $routeTable }}
@@ -76,6 +88,13 @@ spec:
                resolves; <owner-ns>/<vpc> is only for foreign VPCs. */}}
         sdn.cozystack.io/vpc: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
         sdn.cozystack.io/port-claim: {{ include "virtual-machine.fullname" . }}
+        {{- if $secondaryNetworks }}
+        {{- $claims := list }}
+        {{- range $secondaryNetworks }}
+        {{- $claims = append $claims (include "virtual-machine.secondaryPortClaim" (list $ .name)) }}
+        {{- end }}
+        sdn.cozystack.io/port-claims: {{ join "," $claims | quote }}
+        {{- end }}
         {{- with $routeTable }}
         sdn.cozystack.io/route-table: {{ . | quote }}
         {{- end }}
@@ -150,11 +169,9 @@ spec:
           interfaces:
           - name: default
             bridge: {}
-          {{- if not $cozyplaneSDN }}
-          {{- range $i, $net := $networks }}
+          {{- range $i, $net := (ternary $secondaryNetworks $networks $cozyplaneSDN) }}
           - name: {{ $net.name }}
             bridge: {}
-          {{- end }}
           {{- end }}
         machine:
           type: ""
@@ -193,10 +210,12 @@ spec:
       networks:
       - name: default
         pod: {}
-      {{- if not $cozyplaneSDN }}
-      {{- range $i, $net := $networks }}
+      {{- range $i, $net := (ternary $secondaryNetworks $networks $cozyplaneSDN) }}
       - name: {{ $net.name }}
         multus:
+          {{- if $cozyplaneSDN }}
+          networkName: {{ $.Release.Namespace }}/{{ printf "virtualprivatecloud-%s" $net.name }}
+          {{- else }}
           networkName: {{ $.Release.Namespace }}/{{ $net.name }}
-      {{- end }}
+          {{- end }}
       {{- end }}

@@ -96,3 +96,50 @@ tests:
       - equal:
           path: spec.vpcRef.name
           value: "virtualprivatecloud-mynet\n---\nkind: ClusterRoleBinding"
+
+  # Each secondary interface pins its own address and MAC; cozyplane matches
+  # the claim to the interface by VPC.
+  - it: claims a Port in each further VPC under a dotted name
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+        - name: other
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 1
+        equal:
+          path: metadata.name
+          value: test-vm.other
+      - documentIndex: 1
+        equal:
+          path: spec.vpcRef
+          value:
+            namespace: tenant-test
+            name: virtualprivatecloud-other
+
+  # cozyplane copies the claim name into a label value (at most 63 bytes): a
+  # long VM and network name must still give a valid, stable claim name.
+  - it: keeps a secondary claim name within a label value
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      fullnameOverride: vm-instance-a-rather-long-virtual-machine-name-here
+      networks:
+        - name: mynet
+        - name: vpc-b-with-long-name
+    asserts:
+      - documentIndex: 1
+        matchRegex:
+          path: metadata.name
+          pattern: '^vm-instance-a-rather-long-virtual-machine-name-here\.[0-9a-f]{10}$'
+      - documentIndex: 1
+        matchRegex:
+          path: metadata.name
+          pattern: '^.{1,63}$'

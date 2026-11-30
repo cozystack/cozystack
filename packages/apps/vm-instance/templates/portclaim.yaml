@@ -13,4 +13,19 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
+{{- range rest $networks }}
+---
+{{- /* A secondary interface keeps its address and MAC through its own claim,
+       which cozyplane matches to the interface by VPC. */}}
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ include "virtual-machine.secondaryPortClaim" (list $ .name) }}
+  labels:
+    {{- include "virtual-machine.labels" $ | nindent 4 }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ printf "virtualprivatecloud-%s" .name | quote }}
+{{- end }}
 {{- end }}

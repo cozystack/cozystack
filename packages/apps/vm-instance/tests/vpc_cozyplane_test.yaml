@@ -45,7 +45,9 @@ tests:
           path: spec.template.spec.networks[0].name
           value: default
 
-  - it: refuses more than one network on cozyplane
+  # The first network is the primary interface; every further one is a multus
+  # secondary interface delegated to cozyplane, bound to its own PortClaim.
+  - it: joins further VPCs as multus secondary interfaces
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -53,9 +55,46 @@ tests:
       networks:
         - name: one
         - name: two
+        - name: three
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-one
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+          value: test-vm.two,test-vm.three
+      - equal:
+          path: spec.template.spec.networks
+          value:
+            - name: default
+              pod: {}
+            - name: two
+              multus:
+                networkName: tenant-test/virtualprivatecloud-two
+            - name: three
+              multus:
+                networkName: tenant-test/virtualprivatecloud-three
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces
+          value:
+            - name: default
+              bridge: {}
+            - name: two
+              bridge: {}
+            - name: three
+              bridge: {}
+
+  - it: refuses a VPC listed twice on cozyplane
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: one
+        - name: one
     asserts:
       - failedTemplate:
-          errorPattern: 'cozyplane networking variant joins a VM to exactly one VPC'
+          errorPattern: 'networks lists VirtualPrivateCloud "one" twice'
 
   - it: carries no VPC annotation without networks
     capabilities:
