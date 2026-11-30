@@ -78,6 +78,10 @@
             "description": "Disk bus type (e.g. \"sata\").",
             "type": "string"
           },
+          "hotpluggable": {
+            "description": "Allow attaching and detaching the disk while the VM is running. Requires the DeclarativeHotplugVolumes feature gate on the cluster, and bus to be \"scsi\" or \"virtio\".",
+            "type": "boolean"
+          },
           "name": {
             "description": "Disk name.",
             "type": "string",
@@ -241,6 +245,11 @@
       "description": "Seed string to generate SMBIOS UUID for the VM.",
       "type": "string",
       "default": ""
+    },
+    "terminationGracePeriodSeconds": {
+      "description": "Seconds the guest gets to shut down cleanly (ACPI power button, or the guest agent) before the VM is stopped forcefully. Raise it for guests that need longer, such as Windows or databases. A change takes effect after the VM's next restart.",
+      "type": "integer",
+      "default": 30
     },
     "schedulingClass": {
       "description": "Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.",

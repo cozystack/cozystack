@@ -185,15 +185,26 @@ spec:
             # keys will be injected into metadata part of cloud-init disk
             noCloud: {}
       {{- end }}
-      terminationGracePeriodSeconds: 30
+      {{- $grace := .Values.terminationGracePeriodSeconds }}
+      {{- if kindIs "invalid" $grace }}{{ $grace = 30 }}{{ end }}
+      {{- if or (not (or (kindIs "float64" $grace) (kindIs "int64" $grace) (kindIs "int" $grace))) (lt (float64 $grace) 0.0) (ne (float64 $grace) (floor (float64 $grace))) }}
+      {{-   fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, 0 or more, got %v" $grace) }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ int64 $grace }}
 
       {{- include "virtual-machine.nodeAffinity" . | nindent 6 }}
 
       volumes:
       {{- range .Values.disks }}
+      {{- if and .hotpluggable (not (has (default "" .bus) (list "scsi" "virtio"))) }}
+      {{-   fail (printf "Disk %s: hotpluggable requires bus to be 'scsi' or 'virtio', got %q" .name (default "" .bus)) }}
+      {{- end }}
       - name: disk-{{ .name }}
         dataVolume:
           name: vm-disk-{{ .name }}
+          {{- if .hotpluggable }}
+          hotpluggable: true
+          {{- end }}
       {{- end }}
       {{- if or .Values.cloudInit .Values.sshKeys .Values.netplanDhcp }}
       - name: cloudinitdisk

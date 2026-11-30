@@ -76,6 +76,9 @@ type ConfigSpec struct {
 	// Seed string to generate SMBIOS UUID for the VM.
 	// +kubebuilder:default:=""
 	CloudInitSeed string `json:"cloudInitSeed"`
+	// Seconds the guest gets to shut down cleanly (ACPI power button, or the guest agent) before the VM is stopped forcefully. Raise it for guests that need longer, such as Windows or databases. A change takes effect after the VM's next restart.
+	// +kubebuilder:default:=30
+	TerminationGracePeriodSeconds int `json:"terminationGracePeriodSeconds"`
 	// Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=63
@@ -88,6 +91,8 @@ type Disk struct {
 	BootOrder *int `json:"bootOrder,omitempty"`
 	// Disk bus type (e.g. "sata").
 	Bus string `json:"bus,omitempty"`
+	// Allow attaching and detaching the disk while the VM is running. Requires the DeclarativeHotplugVolumes feature gate on the cluster, and bus to be "scsi" or "virtio".
+	Hotpluggable bool `json:"hotpluggable,omitempty"`
 	// Disk name.
 	Name string `json:"name"`
 }
