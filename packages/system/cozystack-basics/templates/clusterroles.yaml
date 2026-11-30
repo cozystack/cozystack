@@ -234,6 +234,16 @@ rules:
   - virtualmachines/restart
   verbs:
   - update
+{{- /* Pause and unpause freeze and resume a running VMI in place. They are
+     power controls of the same weight as start/stop/restart: they create no
+     object and change nothing the VM owner could not undo, so they sit on
+     the use level next to them. */}}
+- apiGroups: ["subresources.kubevirt.io"]
+  resources:
+  - virtualmachineinstances/pause
+  - virtualmachineinstances/unpause
+  verbs:
+  - update
 - apiGroups:
   - core.cozystack.io
   resources:

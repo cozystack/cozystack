@@ -1,0 +1,40 @@
+suite: tenant KubeVirt VM operations RBAC
+
+templates:
+  - templates/clusterroles.yaml
+
+release:
+  name: cozystack-basics
+  namespace: cozy-system
+
+tests:
+  - it: lets the use tier pause and unpause VMIs next to the power controls
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:use:base
+    asserts:
+      - equal:
+          path: metadata.labels["rbac.cozystack.io/aggregate-to-tenant-use"]
+          value: "true"
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["subresources.kubevirt.io"]
+            resources:
+              - virtualmachineinstances/pause
+              - virtualmachineinstances/unpause
+            verbs: ["update"]
+
+  - it: does not grant pause or unpause to the view tier
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["subresources.kubevirt.io"]
+            resources:
+              - virtualmachineinstances/pause
+              - virtualmachineinstances/unpause
+            verbs: ["update"]
