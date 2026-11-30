@@ -31,6 +31,29 @@
 {{-   fail "Either instanceType or resources (cpu, sockets, memory) must be specified" }}
 {{- end }}
 {{- $networks := .Values.networks | default .Values.subnets }}
+{{- /* Networks removed from `networks` while the VM exists. KubeVirt unplugs an
+       interface from a running VM only when the VM spec keeps it marked
+       state: absent; an interface that simply disappears from the spec counts
+       as a change that needs a restart. So every secondary interface the live
+       VM still carries but `networks` no longer names is rendered as absent,
+       with its network, until KubeVirt drops it from the spec itself after the
+       unplug. Switching a VM to another network is then an unplug plus a plug,
+       both live. */}}
+{{- $removedNets := list }}
+{{- $liveVM := lookup "kubevirt.io/v1" "VirtualMachine" .Release.Namespace (include "virtual-machine.fullname" .) }}
+{{- if $liveVM }}
+{{-   $wanted := list }}
+{{-   range ($networks | default list) }}{{ $wanted = append $wanted .name }}{{ end }}
+{{-   $liveNets := dict }}
+{{-   range (dig "spec" "template" "spec" "networks" (list) $liveVM) }}
+{{-     if .multus }}{{ $_ := set $liveNets .name .multus.networkName }}{{ end }}
+{{-   end }}
+{{-   range (dig "spec" "template" "spec" "domain" "devices" "interfaces" (list) $liveVM) }}
+{{-     if and (ne .name "default") (not (has .name $wanted)) (hasKey $liveNets .name) }}
+{{-       $removedNets = append $removedNets (dict "name" .name "networkName" (get $liveNets .name)) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
 {{- /* On the cozyplane networking variant a VM joins its VPC through a pod
        annotation: no multus, no secondary interfaces, and exactly one VPC per
        pod — so more than one network cannot be honored and must not render. */ -}}
@@ -172,6 +195,14 @@ spec:
             model: {{ . }}
             {{- end }}
           {{- end }}
+          {{- range $removedNets }}
+          - name: {{ .name }}
+            bridge: {}
+            {{- with $ifaceModel }}
+            model: {{ . }}
+            {{- end }}
+            state: absent
+          {{- end }}
           {{- end }}
         machine:
           type: ""
@@ -215,5 +246,10 @@ spec:
       - name: {{ $net.name }}
         multus:
           networkName: {{ $.Release.Namespace }}/{{ $net.name }}
+      {{- end }}
+      {{- range $removedNets }}
+      - name: {{ .name }}
+        multus:
+          networkName: {{ .networkName }}
       {{- end }}
       {{- end }}

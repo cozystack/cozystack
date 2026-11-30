@@ -1,0 +1,87 @@
+suite: vm-instance unplugs a removed network live
+
+# KubeVirt unplugs an interface from a running VM only when the VM spec keeps
+# it marked state: absent. A network removed from `networks` used to vanish from
+# the rendered spec, which KubeVirt treats as a change needing a restart. The
+# chart now renders such a network as absent while the live VM still has it.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "kubevirt.io/v1/VirtualMachine":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+      namespaced: true
+  objects:
+    - apiVersion: kubevirt.io/v1
+      kind: VirtualMachine
+      metadata: {name: test-vm, namespace: tenant-test}
+      spec:
+        template:
+          spec:
+            domain:
+              devices:
+                interfaces:
+                  - {name: default, bridge: {}}
+                  - {name: vlan139, bridge: {}}
+                  - {name: vlan153, bridge: {}}
+            networks:
+              - {name: default, pod: {}}
+              - {name: vlan139, multus: {networkName: tenant-test/vlan139}}
+              - {name: vlan153, multus: {networkName: tenant-test/vlan153}}
+tests:
+  - it: marks a removed network absent and keeps its network entry
+    set:
+      networks:
+        - name: vlan139
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces
+          value:
+            - {name: default, bridge: {}}
+            - {name: vlan139, bridge: {}}
+            - {name: vlan153, bridge: {}, state: absent}
+      - equal:
+          path: spec.template.spec.networks
+          value:
+            - {name: default, pod: {}}
+            - {name: vlan139, multus: {networkName: tenant-test/vlan139}}
+            - {name: vlan153, multus: {networkName: tenant-test/vlan153}}
+
+  - it: switches a VM to another network as an unplug plus a plug
+    set:
+      networks:
+        - name: vlan139
+        - name: vlan200
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces
+          value:
+            - {name: default, bridge: {}}
+            - {name: vlan139, bridge: {}}
+            - {name: vlan200, bridge: {}}
+            - {name: vlan153, bridge: {}, state: absent}
+
+  - it: renders nothing absent when every live network is still wanted
+    set:
+      networks:
+        - name: vlan139
+        - name: vlan153
+    asserts:
+      - notContains:
+          path: spec.template.spec.domain.devices.interfaces
+          content: {name: vlan153, bridge: {}, state: absent}
+      - lengthEqual: {path: spec.template.spec.domain.devices.interfaces, count: 3}
