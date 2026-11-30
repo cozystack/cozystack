@@ -395,6 +395,14 @@ func TestConvertConditions_WorkloadsReadyCarriesMonitorMessages(t *testing.T) {
 			cozyv1alpha1.WorkloadMonitorReasonDataVolumeNotReady,
 		},
 		{
+			"a failed Job",
+			[]runtime.Object{
+				monitor("mon-a", false, "Job mydb-repair failed: BackoffLimitExceeded: Job has reached the specified backoff limit", cozyv1alpha1.WorkloadMonitorReasonJobFailed),
+			},
+			"Job mydb-repair failed: BackoffLimitExceeded: Job has reached the specified backoff limit",
+			cozyv1alpha1.WorkloadMonitorReasonJobFailed,
+		},
+		{
 			"generic message when no monitor names a cause",
 			[]runtime.Object{monitor("mon-a", false, "", "")},
 			"One or more workloads are not operational",
