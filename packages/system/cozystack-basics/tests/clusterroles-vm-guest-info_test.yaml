@@ -1,0 +1,42 @@
+suite: cozystack-basics tenant viewers read what the guest agent reports
+
+templates:
+  - templates/clusterroles.yaml
+
+release:
+  name: cozystack-basics
+  namespace: cozy-system
+
+# The dashboard shows a VM's guest OS, addresses and agent state from the
+# VirtualMachineInstance status and its hostname from the guestosinfo
+# subresource. Both are reads at the view tier; nothing here writes a VMI.
+tests:
+  - it: cozy:tenant:view:base grants read and watch on kubevirt.io virtualmachineinstances
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachineinstances"]
+            verbs: ["get", "list", "watch"]
+
+  - it: cozy:tenant:view:base grants get on virtualmachineinstances/guestosinfo only
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["subresources.kubevirt.io"]
+            resources: ["virtualmachineinstances/guestosinfo"]
+            verbs: ["get"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["subresources.kubevirt.io"]
+            resources: ["virtualmachineinstances/console"]
+          any: true
