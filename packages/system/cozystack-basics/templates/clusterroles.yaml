@@ -299,6 +299,28 @@ rules:
   verbs:
   - get
   - list
+{{- /* Live migration of the tenant's own VMs. The migrate subresource makes
+     virt-api create the VirtualMachineInstanceMigration on the caller's
+     behalf with only the VMI name and an optional addedNodeSelector, which
+     can narrow the target nodes but never bypass the VM's own constraints.
+     Creating a migration object directly is not granted: its spec also
+     carries a priority and the decentralized sendTo/receive fields, which
+     are infrastructure controls. Delete is not granted either, so a tenant
+     cannot cancel the migrations a node drain starts. A migration holds a
+     second copy of the VM's memory on the target node while it runs, so it
+     sits at admin rather than next to the power controls at use. */}}
+- apiGroups: ["subresources.kubevirt.io"]
+  resources:
+  - virtualmachines/migrate
+  verbs:
+  - update
+- apiGroups: ["kubevirt.io"]
+  resources:
+  - virtualmachineinstancemigrations
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups: ["apps.cozystack.io"]
   resources:
   - buckets

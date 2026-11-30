@@ -38,3 +38,54 @@ tests:
               - virtualmachineinstances/pause
               - virtualmachineinstances/unpause
             verbs: ["update"]
+
+  - it: lets the admin tier start a live migration and follow it
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:admin:base
+    asserts:
+      - equal:
+          path: metadata.labels["rbac.cozystack.io/aggregate-to-tenant-admin"]
+          value: "true"
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["subresources.kubevirt.io"]
+            resources: ["virtualmachines/migrate"]
+            verbs: ["update"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachineinstancemigrations"]
+            verbs: ["get", "list", "watch"]
+
+  - it: keeps live migration out of the use tier
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:use:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["subresources.kubevirt.io"]
+            resources: ["virtualmachines/migrate"]
+            verbs: ["update"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachineinstancemigrations"]
+            verbs: ["get", "list", "watch"]
+
+  - it: keeps live migration out of the view tier
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["subresources.kubevirt.io"]
+            resources: ["virtualmachines/migrate"]
+            verbs: ["update"]
