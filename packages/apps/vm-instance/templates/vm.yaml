@@ -168,7 +168,12 @@ spec:
             # keys will be injected into metadata part of cloud-init disk
             noCloud: {}
       {{- end }}
-      terminationGracePeriodSeconds: 30
+      {{- $grace := .Values.terminationGracePeriodSeconds }}
+      {{- if kindIs "invalid" $grace }}{{ $grace = 30 }}{{ end }}
+      {{- if or (not (or (kindIs "float64" $grace) (kindIs "int64" $grace) (kindIs "int" $grace))) (lt (float64 $grace) 0.0) (ne (float64 $grace) (floor (float64 $grace))) }}
+      {{-   fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, 0 or more, got %v" $grace) }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ int64 $grace }}
 
       {{- include "virtual-machine.nodeAffinity" . | nindent 6 }}
 
