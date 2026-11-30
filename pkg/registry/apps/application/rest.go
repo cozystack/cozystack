@@ -2024,6 +2024,13 @@ func (r *REST) convertApplicationToHelmRelease(app *appsv1alpha1.Application) (*
 					Kind: "Secret",
 					Name: "cozystack-values",
 				},
+				// Rendered by the proxmox-network package into a namespace that owns
+				// Proxmox tenant networks; absent everywhere else.
+				{
+					Kind:     "ConfigMap",
+					Name:     "proxmox-network-values",
+					Optional: true,
+				},
 			},
 			Values: app.Spec,
 		},
