@@ -321,6 +321,22 @@ rules:
   - get
   - list
   - watch
+{{- /* Disk export. A VirtualMachineExport starts an exporter pod that serves
+     the disks of a stopped VM, so it creates objects and hands out disk
+     contents: admin, like CDI upload above. The download itself is
+     authenticated by a token kept in a core Secret. Core secrets are not
+     granted on purpose: get would expose every Secret in the namespace, not
+     only the tenant-visible ones TenantSecret filters, and create plus get
+     would let a tenant mint a token for any ServiceAccount there. */}}
+- apiGroups: ["export.kubevirt.io"]
+  resources:
+  - virtualmachineexports
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - delete
 - apiGroups: ["apps.cozystack.io"]
   resources:
   - buckets

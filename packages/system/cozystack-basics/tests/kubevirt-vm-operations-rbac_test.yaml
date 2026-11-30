@@ -89,3 +89,33 @@ tests:
             apiGroups: ["subresources.kubevirt.io"]
             resources: ["virtualmachines/migrate"]
             verbs: ["update"]
+
+  - it: lets the admin tier create, follow and remove VM exports
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:admin:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["export.kubevirt.io"]
+            resources: ["virtualmachineexports"]
+            verbs: ["get", "list", "watch", "create", "delete"]
+
+  - it: keeps VM export creation out of the use tier
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:use:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["export.kubevirt.io"]
+            resources: ["virtualmachineexports"]
+            verbs: ["get", "list", "watch", "create", "delete"]
+
+  - it: does not grant core Secrets on any tenant role
+    asserts:
+      - notMatchRegex:
+          path: rules[?(@.apiGroups[0] == "")].resources[*]
+          pattern: ^secrets$
