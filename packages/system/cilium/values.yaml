@@ -23,8 +23,8 @@ cilium:
     mode: "kubernetes"
   image:
     repository: ghcr.io/cozystack/cozystack/cilium
-    tag: v1.6.6
-    digest: "sha256:b48449fc2d378cf054cbfd65c397802cf03ac45497bbfe7eb5e394f542dce48b"
+    tag: v1.6.7-rc.1
+    digest: "sha256:aa6b9a2a11d04f40008fe06b2451941ab146c6267b16805e96a41407f944993b"
   envoy:
     enabled: true
     # Upstream default is {} — no requests/limits. The embedded envoy DaemonSet

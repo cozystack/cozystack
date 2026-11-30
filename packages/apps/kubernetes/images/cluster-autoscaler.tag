@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/cluster-autoscaler:v1.6.6@sha256:8e99f501564dec39937dfdaa691ed9531e4f9e3810dffe10ff6b126ea7aca4a0
+ghcr.io/cozystack/cozystack/cluster-autoscaler:v1.6.7-rc.1@sha256:017783a1113139411ad54e361c700cfbb6e37f4bbc6b37a2d881b51e90181e8a

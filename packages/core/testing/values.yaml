@@ -1,2 +1,2 @@
 e2e:
-  image: ghcr.io/cozystack/cozystack/e2e-sandbox:v1.6.6@sha256:3ea0ac03ea2a1a788f1e566af3560eb032650bec4cd0d17ab7b1d53ece297301
+  image: ghcr.io/cozystack/cozystack/e2e-sandbox:v1.6.7-rc.1@sha256:20ccf23276a2dc8394958525ac30ae054c8ab14a2a715f97615470c2345cb7a0
