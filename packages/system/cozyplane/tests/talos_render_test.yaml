@@ -35,9 +35,10 @@ tests:
             name: KUBERNETES_SERVICE_PORT
             value: "7445"
 
-  # 00- sorts before any co-installed CNI's conflist (Cilium ships 05-), so
-  # the kubelet keeps cozyplane as the primary CNI.
-  - it: writes the primary conflist under the 00- prefix
+  # Multus's 00-multus.conf must sort first: kubelet runs the lexically first
+  # conflist, and multus delegates both the primary interface and a VM's
+  # secondary VPCs to cozyplane.
+  - it: writes its conflist behind multus's
     templates: [charts/cozyplane/templates/agent.yaml]
     documentSelector:
       path: kind
@@ -45,7 +46,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: "--cni-conf-name=00-cozyplane.conflist"
+          content: "--cni-conf-name=05-cozyplane.conflist"
 
   - it: renders the controller
     templates: [charts/cozyplane/templates/controller.yaml]

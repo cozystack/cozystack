@@ -69,7 +69,14 @@ tests:
       - containsDocument:
           <<: *pkg2
           name: cozystack.multus
-        not: true
+      # multus hands each pod's primary interface to cozyplane, and a VM's
+      # secondary VPCs too.
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.multus
+        equal:
+          path: spec.components.multus.values.masterCNI
+          value: 05-cozyplane.conflist
       - containsDocument:
           <<: *pkg2
           name: cozystack.securitygroup-controller

@@ -1,7 +1,9 @@
 cozyplane:
-  # 00- sorts before any co-installed CNI's conflist, so the kubelet keeps
-  # cozyplane as the primary CNI.
-  cniConfName: "00-cozyplane.conflist"
+  # Kubelet runs the lexically first conflist, and that has to be multus's
+  # 00-multus.conf: multus delegates each pod's primary interface here and
+  # its secondary networks (a VM's second VPC) to cozyplane as well. The
+  # agent removes the conflist it wrote under an earlier name.
+  cniConfName: "05-cozyplane.conflist"
   # With no kube-proxy, the kubernetes.default ClusterIP is unserved until
   # cozyplane-kpr runs, and kpr needs the agent; the agent and the resolver
   # bootstrap against Talos's KubePrism instead.
