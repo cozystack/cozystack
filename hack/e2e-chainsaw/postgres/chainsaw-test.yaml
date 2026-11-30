@@ -127,9 +127,9 @@ spec:
 # The Postgres CR itself was applied by chainsaw and is deleted (and waited
 # on) automatically during cleanup — no explicit teardown step needed.
 
-  # The init Job rebuilds an index whose collation changed library version.
-  # The pass is SQL run by a Helm hook, so only a real server can say whether
-  # it works. A collation created with an explicit version reads as stale
+  # The collation repair Job rebuilds an index whose collation changed library
+  # version. The pass is SQL run by a Job a Helm hook starts, so only a real
+  # server can say whether it works. A collation created with an explicit version reads as stale
   # without swapping the operand image, and so does a C.<codeset> collation
   # once the database records another Debian release as the one it was
   # repaired for, which makes one more upgrade of the release enough to run
@@ -170,6 +170,15 @@ spec:
           EOF
         check:
           ($error == null): true
+    # A repair Job left by the install has completed already; it goes
+    # first, so that the Job awaited below is the one this upgrade starts.
+    - script:
+        timeout: 2m
+        content: |
+          set -eu
+          kubectl -n "$NAMESPACE" delete job postgres-test-collation-repair --ignore-not-found --wait=true
+        check:
+          ($error == null): true
     # A declared user is the smallest change that makes Helm upgrade the
     # release, and so run the hook, without restarting PostgreSQL.
     - patch:
@@ -194,6 +203,58 @@ spec:
           status:
             (conditions[?type == 'Complete']):
             - status: "True"
+    # The repair runs in a Job a post-upgrade hook starts outside the
+    # release, after the init Job. The label is what makes the
+    # WorkloadMonitor report a failed repair on the Application.
+    - assert:
+        timeout: 15m
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: postgres-test-collation-repair
+            labels:
+              app.kubernetes.io/name: postgres.apps.cozystack.io
+              app.kubernetes.io/instance: postgres-test
+              workloads.cozystack.io/report-failure: "true"
+          status:
+            (conditions[?type == 'Complete']):
+            - status: "True"
+    # The next upgrade finds that Job complete on the same image and replaces
+    # it with a new run under the same name.
+    - script:
+        timeout: 1m
+        content: |
+          set -eu
+          # A failed repair must stay visible until the next upgrade replaces it.
+          ttl=$(kubectl -n "$NAMESPACE" get job postgres-test-collation-repair -o jsonpath='{.spec.ttlSecondsAfterFinished}')
+          if [ -n "$ttl" ]; then
+            echo "the collation repair Job has ttlSecondsAfterFinished=$ttl, so a failed repair would disappear" >&2
+            exit 1
+          fi
+          kubectl -n "$NAMESPACE" annotate job postgres-test-collation-repair e2e.cozystack.io/previous-run=true
+        check:
+          ($error == null): true
+    - patch:
+        resource:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: Postgres
+          metadata:
+            name: test
+          spec:
+            users:
+              collationprobe: {}
+              collationprobe2: {}
+    - script:
+        timeout: 15m
+        content: |
+          set -eu
+          until [ "$(kubectl -n "$NAMESPACE" get job postgres-test-collation-repair --ignore-not-found \
+            -o jsonpath='{.metadata.annotations.e2e\.cozystack\.io/previous-run}|{.status.conditions[?(@.type=="Complete")].status}')" = "|True" ]; do
+            sleep 5
+          done
+        check:
+          ($error == null): true
     - script:
         timeout: 2m
         content: |
@@ -207,14 +268,14 @@ spec:
           }
           refreshed=$(q "SELECT collversion = pg_collation_actual_version(oid) FROM pg_collation WHERE collname = 'stale_icu'")
           if [ "$refreshed" != t ]; then
-            echo "the init Job left the collation version stale" >&2
+            echo "the collation repair Job left the collation version stale" >&2
             exit 1
           fi
           # REINDEX CONCURRENTLY gives the index a new OID, so an unchanged
           # one means the version was refreshed over an index nobody rebuilt.
           rebuilt=$(q "SELECT 'collation_probe_s'::regclass::oid <> index FROM collation_probe_before")
           if [ "$rebuilt" != t ]; then
-            echo "the init Job refreshed the collation version without rebuilding the index" >&2
+            echo "the collation repair Job refreshed the collation version without rebuilding the index" >&2
             exit 1
           fi
           q "CREATE EXTENSION IF NOT EXISTS amcheck"
@@ -223,18 +284,18 @@ spec:
           # OID and gets a new storage file.
           rebuilt_in_place=$(q "SELECT c.relfilenode <> b.in_place_file FROM pg_class c, collation_probe_before b WHERE c.oid = 'collation_probe_excl_s_excl'::regclass")
           if [ "$rebuilt_in_place" != t ]; then
-            echo "the init Job did not rebuild the exclusion constraint's index" >&2
+            echo "the collation repair Job did not rebuild the exclusion constraint's index" >&2
             exit 1
           fi
           rebuilt_c=$(q "SELECT 'collation_probe_c_s_key'::regclass::oid <> c_index FROM collation_probe_before")
           if [ "$rebuilt_c" != t ]; then
-            echo "the init Job did not rebuild the index on a C.<codeset> collation after the Debian release changed" >&2
+            echo "the collation repair Job did not rebuild the index on a C.<codeset> collation after the Debian release changed" >&2
             exit 1
           fi
           q "SELECT bt_index_check('collation_probe_c_s_key', true)"
           release=$(q "SELECT current_setting('cozystack.collation_release', true) = substring(current_setting('server_version') from 'pgdg[0-9]+')")
           if [ "$release" != t ]; then
-            echo "the init Job did not record the Debian release it repaired the database for" >&2
+            echo "the collation repair Job did not record the Debian release it repaired the database for" >&2
             exit 1
           fi
           qu() {
@@ -243,21 +304,21 @@ spec:
           }
           rebuilt_unrecorded=$(qu "SELECT 'collation_probe_c_s_key'::regclass::oid <> c_index FROM collation_probe_before")
           if [ "$rebuilt_unrecorded" != t ]; then
-            echo "the init Job did not rebuild the index on a C.<codeset> collation in a database that recorded no release and holds a stale libc collation" >&2
+            echo "the collation repair Job did not rebuild the index on a C.<codeset> collation in a database that recorded no release and holds a stale libc collation" >&2
             exit 1
           fi
           qu "CREATE EXTENSION IF NOT EXISTS amcheck"
           qu "SELECT bt_index_check('collation_probe_c_s_key', true)"
           release=$(qu "SELECT current_setting('cozystack.collation_release', true) = substring(current_setting('server_version') from 'pgdg[0-9]+')")
           if [ "$release" != t ]; then
-            echo "the init Job did not record the Debian release it repaired the unrecorded database for" >&2
+            echo "the collation repair Job did not record the Debian release it repaired the unrecorded database for" >&2
             exit 1
           fi
           # The pass keeps its progress in a setting of the database and
           # removes it once nothing is left to repair.
           progress=$(q "SELECT count(*) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) AS c WHERE d.datname = current_database() AND c LIKE 'cozystack.collation_repair=%'")
           if [ "$progress" != 0 ]; then
-            echo "the init Job left its repair setting on a database it finished repairing" >&2
+            echo "the collation repair Job left its repair setting on a database it finished repairing" >&2
             exit 1
           fi
           leftovers=$(q "SELECT count(*) FROM pg_index WHERE NOT indisvalid")
@@ -284,6 +345,11 @@ spec:
           apiVersion: batch/v1
           kind: Job
           name: postgres-test-init-job
+    - delete:
+        ref:
+          apiVersion: batch/v1
+          kind: Job
+          name: postgres-test-collation-repair
 ---
 # Full barman-cloud backup -> to-copy RestoreJob round-trip, driving the
 # validated example scripts (examples/backups/postgres) as the harness so the

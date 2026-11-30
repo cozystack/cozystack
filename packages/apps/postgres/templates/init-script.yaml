@@ -38,6 +38,28 @@ kind: Secret
 metadata:
   name: {{ .Release.Name }}-init-script
 stringData:
+  run.sh: |
+    #!/bin/bash
+    {{- /*
+      Both Jobs reach the server through the -rw Service while CNPG may be
+      restarting the instance behind it. psql exits with status 2 both when the
+      server refuses the connection ("the database system is shutting down")
+      and when it drops one mid-session, and each script is safe to run again
+      from the top, so that status reruns the script after a growing pause
+      instead of failing the Job; any other status is final. The child is
+      handed $SECONDS, which bash keeps counting from, so every bound a script
+      measures against it still counts from the first attempt.
+    */}}
+    delay=5
+    until SECONDS=$SECONDS bash "$1"; do
+      status=$?
+      if [ "$status" -ne 2 ] || [ $((SECONDS + delay)) -ge $((JOB_DEADLINE - 60)) ]; then
+        exit "$status"
+      fi
+      echo "lost the connection to the server; running $1 again in ${delay}s" >&2
+      sleep "$delay"
+      delay=$((delay * 2 > 60 ? 60 : delay * 2))
+    done
   init.sh: |
     #!/bin/bash
     set -e
@@ -229,6 +251,9 @@ stringData:
     EOT
     {{- end }}
     {{- end }}
+  repair.sh: |
+    #!/bin/bash
+    set -e
     {{- /*
       An operand image built on another Debian release ships another glibc and
       ICU, and an index ordered by a collation of either library is then
@@ -247,20 +272,27 @@ stringData:
       not need it, and still misses a collation that an expression applies to
       a column of another one.
 
-      This pass comes after the ones that manage roles and databases, so
-      that a rebuild that fails, or does not finish before the Job deadline,
-      costs none of them.
+      This pass runs in a Job of its own, which a post-upgrade hook starts
+      once the init-job has managed roles and databases, and which Helm does
+      not wait for. The hook runs as soon as the Cluster is patched, while
+      CNPG is still rolling the instances, the primary last, and an instance
+      whose clients keep their sessions open waits out smartShutdownTimeout
+      before it restarts: the rollout alone can take longer than Helm gives a
+      hook, and the rebuild of a large index as long again, so inside the
+      hook either one failed the upgrade. Here a rebuild that fails costs
+      nothing else, and the next upgrade starts the Job again.
 
-      Helm runs this hook as soon as the Cluster is patched, while CNPG is
-      still rolling the instances, so the primary may answer from the previous
-      image for minutes. The Job runs the image the Cluster is moving to, so
+      The primary may therefore answer from the previous image for minutes.
+      The Job runs the image the Cluster is moving to, so
       the server is on it once both report the same PostgreSQL version and
       the same Debian release. The rebuild counter that follows them is left
       out: a tag is rebuilt in place, so the Job and an instance can run
-      different rebuilds of one release for good. Waiting is only worth its
-      time when an index depends on a versioned collation. The wait ends 120
-      seconds before the Job's deadline, which is what a first run keeps for
-      rebuilding.
+      different rebuilds of one release for good. The pass waits for that
+      whenever the image changes, even when no index depends on a collation
+      yet: a plan made on the previous image misses an index created in the
+      meantime, which the release recorded at the end would then claim as
+      repaired. The wait ends 120 seconds before the Job's deadline, which is
+      what a first run keeps for rebuilding.
 
       Rebuilds survive a retry: REINDEX CONCURRENTLY gives the index a new
       OID, so the highest OID seen when the repair began separates the
@@ -303,9 +335,9 @@ stringData:
       failed there: the pass then leaves the table's stale indexes alone
       until an operator has dropped the leftovers. A rebuild that succeeds
       drops them itself. A failed or
-      skipped rebuild does not stop the others: the pass reports them and
-      exits non-zero at the end, with the recorded versions of that database
-      left as they are.
+      skipped rebuild does not stop the others: the pass reports them, and
+      the Job exits non-zero at its end, with the recorded versions of that
+      database left as they are.
 
       A collation that a range partition key depends on is never refreshed:
       rebuilding an index does not move a row to the partition the new
@@ -423,23 +455,17 @@ stringData:
     COLLATION_DBS=$(psql -v ON_ERROR_STOP=1 -t -A -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
     if [ "$(server_release)" != "$JOB_RELEASE" ]; then
     IMAGE_MOVED=true
-    DEPENDENT=""
     for db in $COLLATION_DBS; do
-    DEPENDENT="$DEPENDENT$(collation_run "$db" <<\EOT
-    SELECT index FROM cozystack_collation_index;
-    EOT
-    )"
+    collation_run "$db" </dev/null >/dev/null
     done
-    if [ -n "$DEPENDENT" ]; then
-    echo "indexes depend on a versioned collation; waiting for the server to run PostgreSQL $JOB_RELEASE"
+    echo "waiting for the server to run PostgreSQL $JOB_RELEASE"
     until [ "$(server_release)" = "$JOB_RELEASE" ]; do
       if [ "$SECONDS" -ge $((JOB_DEADLINE - 120)) ]; then
-        echo "the server did not move to PostgreSQL $JOB_RELEASE in time (check the rollout of the cnpg.io/Cluster); indexes that depend on a versioned collation are not rebuilt yet - failing the init-job, the next run of it rebuilds them" >&2
+        echo "the server did not move to PostgreSQL $JOB_RELEASE in time (check the rollout of the cnpg.io/Cluster); no index is rebuilt yet - failing the collation repair Job, the next upgrade of the release starts it again" >&2
         exit 1
       fi
       sleep 5
     done
-    fi
     fi
     COLLATION_FAILED=""
     for db in $COLLATION_DBS; do
@@ -460,7 +486,7 @@ stringData:
     for index in $PLAN; do
     LEFT=$((JOB_DEADLINE - SECONDS - 60))
     if [ "$LEFT" -lt 10 ]; then
-    echo "index $index in database $db was not rebuilt: the init-job is out of time, the next run of it carries on" >&2
+    echo "index $index in database $db was not rebuilt: the collation repair Job is out of time, the next upgrade of the release starts it again" >&2
     DB_FAILED=yes
     continue
     fi
@@ -470,7 +496,7 @@ stringData:
     SET lock_timeout = :'lock_wait';
     SELECT EXISTS (SELECT FROM pg_index i JOIN pg_stat_progress_create_index p ON p.relid = i.indrelid JOIN pg_database d ON d.oid = p.datid WHERE i.indexrelid = :'index'::oid AND d.datname = current_database() AND p.pid <> pg_backend_pid()) AS building \gset
     \if :building
-    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was skipped: another session is building an index of its table, as a rebuild left by an earlier run of the init-job does; the next run of the init-job carries on', :'index'::oid::regclass, current_database()))) \gexec
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was skipped: another session is building an index of its table, as a rebuild left by an earlier repair does; the next upgrade of the release starts the repair again', :'index'::oid::regclass, current_database()))) \gexec
     \endif
     SELECT count(*) = 1 AS present FROM pg_index WHERE indexrelid = :'index'::oid \gset
     \if :present
@@ -480,11 +506,11 @@ stringData:
            (SELECT count(*) FROM unnest(string_to_array(split_part(:'recorded', ':', 3), ',')) AS e WHERE e = :'index' || '/' || r.relfilenode) >= 2 AS abandoned_in_place
     FROM pg_index i JOIN pg_class r ON r.oid = i.indexrelid WHERE i.indexrelid = :'index'::oid \gset
     \if :abandoned
-    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs failed to rebuild an index of its table, and each left an invalid _ccnew index there. Fix what made them fail, then drop those _ccnew indexes; the next run of the init-job rebuilds this one', :'name', current_database()))) \gexec
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs failed to rebuild an index of its table, and each left an invalid _ccnew index there. Fix what made them fail, then drop those _ccnew indexes; the repair started by the next upgrade of the release rebuilds this one', :'name', current_database()))) \gexec
     \endif
     \if :exclusion
     \if :abandoned_in_place
-    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs began rebuilding it in place and did not finish. Rebuild it by hand with REINDEX INDEX, which blocks its table meanwhile; the next run of the init-job sees that it was rebuilt', :'name', current_database()))) \gexec
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs began rebuilding it in place and did not finish. Rebuild it by hand with REINDEX INDEX, which blocks its table meanwhile; the repair started by the next upgrade of the release sees that it was rebuilt', :'name', current_database()))) \gexec
     \endif
     SELECT format('rebuilding index %s in database %s in place: its collation changed version', :'name', current_database());
     SELECT format('ALTER DATABASE %I SET cozystack.collation_repair = %L', current_database(), split_part(:'recorded', ':', 1) || ':' || split_part(:'recorded', ':', 2) || ':' || concat_ws(',', nullif(split_part(:'recorded', ':', 3), ''), :'attempt')) WHERE :'recorded' <> '' \gexec
@@ -499,6 +525,7 @@ stringData:
     \endif
     EOT
     then
+    [ "${PIPESTATUS[0]}" != 2 ] || COLLATION_LOST=yes
     DB_FAILED=yes
     fi
     done
@@ -527,10 +554,14 @@ stringData:
     EOT
     fi
     done
-    if [ -n "$COLLATION_FAILED" ]; then
-      echo "index rebuilds failed in:$COLLATION_FAILED (the errors are above); the other indexes were rebuilt. A unique index cannot be rebuilt over rows that the previous ordering kept apart and the new one treats as equal, so remove such duplicates. The next run of the init-job tries again, except for an index an error above reports as left alone" >&2
-      exit 1
+    if [ -n "$COLLATION_LOST" ]; then
+      echo "lost the connection to the server during index rebuilds in:$COLLATION_FAILED" >&2
+      exit 2
     fi
+    if [ -n "$COLLATION_FAILED" ]; then
+      echo "index rebuilds failed in:$COLLATION_FAILED (the errors are above); the other indexes were rebuilt. A unique index cannot be rebuilt over rows that the previous ordering kept apart and the new one treats as equal, so remove such duplicates. The next upgrade of the release starts the repair again, except for an index an error above reports as left alone" >&2
+    fi
+    [ -z "$COLLATION_FAILED" ] || exit 1
 {{- end }}
 {{- if hasKey (.Values.users | default dict) "app" }}
 ---
