@@ -6,9 +6,20 @@
 {{- if and $instanceType (not (lookup "instancetype.kubevirt.io/v1beta1" "VirtualMachineClusterInstancetype" "" $instanceType)) }}
 {{-   fail (printf "Specified instanceType does not exist in the cluster: %s" $instanceType) }}
 {{- end }}
-{{- if and .Values.instanceProfile (not (lookup "instancetype.kubevirt.io/v1beta1" "VirtualMachineClusterPreference" "" .Values.instanceProfile)) }}
-{{-   fail (printf "Specified instanceProfile does not exist in the cluster: %s" .Values.instanceProfile) }}
+{{- $preference := dict }}
+{{- if .Values.instanceProfile }}
+{{-   $preference = lookup "instancetype.kubevirt.io/v1beta1" "VirtualMachineClusterPreference" "" .Values.instanceProfile }}
+{{-   if not $preference }}
+{{-     fail (printf "Specified instanceProfile does not exist in the cluster: %s" .Values.instanceProfile) }}
+{{-   end }}
 {{- end }}
+{{- /* The interface model the preference applies to the running VM. Rendered on
+       every interface so the VM template matches the running instance: KubeVirt
+       compares the two when the network list changes, and an interface whose
+       model differs only because the preference filled it in counts as changed,
+       which leaves the VM in RestartRequired after any network edit and blocks
+       every later live update until a restart. */}}
+{{- $ifaceModel := dig "spec" "devices" "preferredInterfaceModel" "" $preference }}
 {{- /* Raw values here, deliberately. This gate asks whether the user supplied
        a sizing source at all, which is a question about their input; every
        other read asks what gets rendered, which is a question about the
@@ -150,10 +161,16 @@ spec:
           interfaces:
           - name: default
             bridge: {}
+            {{- with $ifaceModel }}
+            model: {{ . }}
+            {{- end }}
           {{- if not $cozyplaneSDN }}
           {{- range $i, $net := $networks }}
           - name: {{ $net.name }}
             bridge: {}
+            {{- with $ifaceModel }}
+            model: {{ . }}
+            {{- end }}
           {{- end }}
           {{- end }}
         machine:
