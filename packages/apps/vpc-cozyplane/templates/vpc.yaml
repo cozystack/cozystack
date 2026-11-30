@@ -30,6 +30,20 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ .Release.Name }}
+---
+# How a workload joins this VPC as a secondary network: multus delegates the
+# interface to cozyplane, which attaches it under the VPCBinding above. A VM
+# whose first network is another VPC lists this one second.
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    cozystack.io/vpcName: {{ .Release.Name }}
+    cozystack.io/tenantName: {{ .Release.Namespace }}
+spec:
+  config: {{ dict "cniVersion" "1.0.0" "type" "cozyplane" "vpc" .Release.Name | toJson | quote }}
 {{- range .Values.peers }}
 ---
 # One half of a symmetric peering. The remote owner declares the mirror half in

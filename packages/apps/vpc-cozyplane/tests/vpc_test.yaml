@@ -5,12 +5,12 @@ release:
   name: virtualprivatecloud-myvpc
   namespace: tenant-team-a
 tests:
-  - it: renders the VPC and the owner-namespace binding, nothing else
+  - it: renders the VPC, the owner-namespace binding and its network attachment, nothing else
     set:
       cidrs: ["10.10.0.0/24"]
     asserts:
       - hasDocuments:
-          count: 2
+          count: 3
       - documentSelector:
           path: kind
           value: VPC
@@ -151,3 +151,22 @@ tests:
         equal:
           path: spec.loadBalancerClass
           value: metallb
+
+  # A VM joins the VPC as a secondary network through this attachment: multus
+  # hands the interface to cozyplane, which reads the VPC from the config.
+  - it: delegates a secondary interface to cozyplane for this VPC
+    set:
+      cidrs: ["10.10.0.0/24"]
+    asserts:
+      - documentSelector:
+          path: kind
+          value: NetworkAttachmentDefinition
+        equal:
+          path: metadata.name
+          value: virtualprivatecloud-myvpc
+      - documentSelector:
+          path: kind
+          value: NetworkAttachmentDefinition
+        equal:
+          path: spec.config
+          value: '{"cniVersion":"1.0.0","type":"cozyplane","vpc":"virtualprivatecloud-myvpc"}'

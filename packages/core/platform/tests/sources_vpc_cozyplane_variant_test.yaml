@@ -8,7 +8,7 @@ release:
   name: cozystack
   namespace: cozy-system
 tests:
-  - it: gates the cozyplane vpc flavor on the aggregated sdn apiserver, not on multus
+  - it: gates the cozyplane vpc flavor on the aggregated sdn apiserver and on multus
     documentSelector:
       path: metadata.name
       value: cozystack.virtualprivatecloud-application
@@ -21,9 +21,9 @@ tests:
       - contains:
           path: spec.variants[1].dependsOn
           content: cozystack.cozyplane-apiserver
-      # No NetworkAttachmentDefinitions in this flavor, so no multus edge —
-      # the cozyplane bundle never installs multus and the edge would hang.
-      - notContains:
+      # The VPC renders a NetworkAttachmentDefinition, a multus CRD: a VM
+      # joins the VPC as a secondary network through it.
+      - contains:
           path: spec.variants[1].dependsOn
           content: cozystack.multus
       # The rd component must select the cozyplane ApplicationDefinition, or
