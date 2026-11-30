@@ -7,6 +7,12 @@
 ##
 stageCniPlugins: false
 
+## @param masterCNI the conflist, in /etc/cni/net.d, of the cluster's primary network
+## Set this through the platform, not here: the networking variant on the cozystack-platform Package
+## decides which CNI multus delegates a pod's primary interface to.
+##
+masterCNI: 05-cilium.conflist
+
 ## @param resources resources of the kube-multus container
 ## Set this through the platform, not here: networking.multus.resources on the cozystack-platform
 ## Package. See packages/core/platform/values.yaml.
