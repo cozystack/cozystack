@@ -68,6 +68,26 @@ spec:
           metadata:
             name: postgres-ea-b-rw
           (subsets[0].addresses[0].ip != null): true
+    # The probes below mint testuser's password, which needs the Credential
+    # cozystack-controller keeps for each application user.
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: core.cozystack.io/v1alpha1
+          kind: Credential
+          metadata:
+            name: postgres-ea-a.testuser
+          spec:
+            user: testuser
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: core.cozystack.io/v1alpha1
+          kind: Credential
+          metadata:
+            name: postgres-ea-b.testuser
+          spec:
+            user: testuser
 
   # Lineage: ea-b's primary is tenant-facing, but not ea-a's, so an attachment
   # naming ea-a is refused and renders nothing.
@@ -121,18 +141,17 @@ spec:
             (addresses[0] != null): true
             (claimName != null): true
     - script:
-        timeout: 2m
+        timeout: 4m
         content: |
           set -eu
           ip=$(kubectl -n "$NAMESPACE" get endpointattachments.local.sdn.cozystack.io ea-a-ro -o jsonpath='{.status.addresses[0]}')
           pod=$(kubectl -n "$NAMESPACE" get pod -l cnpg.io/cluster=postgres-ea-a,cnpg.io/instanceRole=primary -o name | head -n1)
-          # The chart generates each user's password into its credentials Secret.
-          pw=$(kubectl get secret postgres-ea-a-credentials --namespace "$NAMESPACE" --output jsonpath='{.data.testuser}' | base64 -d)
           # The attached address must answer as a replica, not as the primary
           # the pod itself is: "t" from pg_is_in_recovery() proves the
-          # -ro selector was mirrored, not the -rw one.
-          kubectl -n "$NAMESPACE" exec "$pod" -c postgres -- \
-            env PGPASSWORD="$pw" psql -h "$ip" -U testuser -d testdb -tAc 'SELECT pg_is_in_recovery()'
+          # -ro selector was mirrored, not the -rw one. The wait is on the
+          # application's own -ro Service, so the replica already has the
+          # minted password when the address is asked.
+          ./query-as-testuser.sh postgres-ea-a "$pod" postgres-ea-a-ro "$ip" 'SELECT pg_is_in_recovery()'
         check:
           ($error == null): true
           (trim_space($stdout)): "t"
@@ -207,7 +226,7 @@ spec:
             phase: Attached
             claimName: ea-held
     - script:
-        timeout: 2m
+        timeout: 4m
         content: |
           set -eu
           ip=$(kubectl get ipaddressclaims.local.sdn.cozystack.io ea-held --namespace "$NAMESPACE" --output jsonpath='{.metadata.annotations.e2e\.cozystack\.io/reserved-address}')
@@ -217,9 +236,7 @@ spec:
           pod=$(kubectl -n "$NAMESPACE" get pod -l cnpg.io/cluster=postgres-ea-b -o name | head -n1)
           # Probe from ea-b's pod so the answer cannot come from the local
           # instance: the reserved address must reach ea-a's primary.
-          pw=$(kubectl get secret postgres-ea-a-credentials --namespace "$NAMESPACE" --output jsonpath='{.data.testuser}' | base64 -d)
-          kubectl -n "$NAMESPACE" exec "$pod" -c postgres -- \
-            env PGPASSWORD="$pw" psql -h "$ip" -U testuser -d testdb -tAc "SELECT current_setting('cluster_name') || ' ' || pg_is_in_recovery()"
+          ./query-as-testuser.sh postgres-ea-a "$pod" postgres-ea-a-rw "$ip" "SELECT current_setting('cluster_name') || ' ' || pg_is_in_recovery()"
         check:
           ($error == null): true
           (trim_space($stdout)): "postgres-ea-a false"
@@ -277,7 +294,7 @@ spec:
             phase: Attached
             claimName: ea-held
     - script:
-        timeout: 2m
+        timeout: 4m
         content: |
           set -eu
           ip=$(kubectl get ipaddressclaims.local.sdn.cozystack.io ea-held --namespace "$NAMESPACE" --output jsonpath='{.metadata.annotations.e2e\.cozystack\.io/reserved-address}')
@@ -285,9 +302,7 @@ spec:
           got=$(kubectl -n "$NAMESPACE" get endpointattachments.local.sdn.cozystack.io ea-b-rw-held -o jsonpath='{.status.addresses[0]}')
           [ "$got" = "$ip" ]
           pod=$(kubectl -n "$NAMESPACE" get pod -l cnpg.io/cluster=postgres-ea-a,cnpg.io/instanceRole=primary -o name | head -n1)
-          pw=$(kubectl get secret postgres-ea-b-credentials --namespace "$NAMESPACE" --output jsonpath='{.data.testuser}' | base64 -d)
-          kubectl -n "$NAMESPACE" exec "$pod" -c postgres -- \
-            env PGPASSWORD="$pw" psql -h "$ip" -U testuser -d testdb -tAc "SELECT current_setting('cluster_name') || ' ' || pg_is_in_recovery()"
+          ./query-as-testuser.sh postgres-ea-b "$pod" postgres-ea-b-rw "$ip" "SELECT current_setting('cluster_name') || ' ' || pg_is_in_recovery()"
         check:
           ($error == null): true
           (trim_space($stdout)): "postgres-ea-b false"
