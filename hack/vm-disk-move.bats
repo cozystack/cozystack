@@ -64,16 +64,17 @@ case "$verb" in
     ;;
   create)
     obj=$(cat)
-    kind=$(echo "$obj" | jq -r '.kind | ascii_downcase')
-    name=$(echo "$obj" | jq -r '.metadata.name')
+    # printf, as some sh echo backslash escapes inside the JSON strings.
+    kind=$(printf '%s\n' "$obj" | jq -r '.kind | ascii_downcase')
+    name=$(printf '%s\n' "$obj" | jq -r '.metadata.name')
     if [ -f "$WORLD/$kind/$name.json" ]; then
       echo "Error from server (AlreadyExists): $kind \"$name\" already exists" >&2
       exit 1
     fi
     mkdir -p "$WORLD/$kind"
-    echo "$obj" > "$WORLD/$kind/$name.json"
+    printf '%s\n' "$obj" > "$WORLD/$kind/$name.json"
     # Every object ever created, as the copies are gone once the move ends.
-    echo "$obj" | jq -c . >> "$WORLD/created"
+    printf '%s\n' "$obj" | jq -c . >> "$WORLD/created"
     ;;
   delete)
     kind=$(norm "$1") name=$2
@@ -169,6 +170,24 @@ for f in "$WORLD"/datavolume/*.json; do
        spec: {storageClassName: $s.storageClassName, volumeMode: "Block", resources: $s.resources},
        status: {capacity: ($s.resources.requests // {})}}' "$f" \
     > "$WORLD/persistentvolumeclaim/$name.json"
+  jq '.status.phase = "Succeeded"' "$f" > "$f.tmp"; save "$f"
+done
+
+# The copy pod: it runs once its target claim exists and records what it
+# copied in $WORLD/copies, or fails when FAIL_COPY is set.
+for f in "$WORLD"/pod/*-copy.json; do
+  [ -e "$f" ] || continue
+  [ "$(jq -r '.status.phase // ""' "$f")" = "" ] || continue
+  if [ -n "${FAIL_COPY:-}" ]; then
+    jq '.status = {phase: "Failed", containerStatuses: [{state: {terminated: {message: "the target (1 bytes) is smaller than the source (2 bytes)\n"}}}]}' \
+      "$f" > "$f.tmp"; save "$f"
+    continue
+  fi
+  from=$(jq -r '.spec.volumes[] | select(.name == "source") | .persistentVolumeClaim.claimName' "$f")
+  to=$(jq -r '.spec.volumes[] | select(.name == "target") | .persistentVolumeClaim.claimName' "$f")
+  t="$WORLD/persistentvolumeclaim/$to.json"
+  [ -f "$t" ] || continue
+  echo "$from $to" >> "$WORLD/copies"
   jq '.status.phase = "Succeeded"' "$f" > "$f.tmp"; save "$f"
 done
 
@@ -282,7 +301,7 @@ EOF
 # ACCESS_MODE, empty when it leaves the choice to CDI.
 run_move() {
   PATH="$1:$PATH" NAMESPACE=tenant-test DISK=vm-disk-data COPY=move-vm-disk-data \
-    CLASS=local SIZE=5Gi MOVE_NAME=vm-disk-data-move POLL=0 ACCESS_MODE="${2:-}" \
+    CLASS=local SIZE=5Gi MOVE_NAME=vm-disk-data-move POLL=0 ACCESS_MODE="${2:-}" COPY_IMAGE=example.org/copy:1 \
     sh "$MOVE_SH" > "$1/out" 2>&1
 }
 
@@ -315,7 +334,7 @@ assert_moved() {
   fi
 }
 
-@test "a disk no VM uses is cloned into the new class and back under its own name" {
+@test "a disk no VM uses is copied into the new class and cloned back under its own name" {
   tmp=$(mktemp -d)
   write_fakes "$tmp"
   seed "$tmp"
@@ -384,7 +403,7 @@ assert_moved() {
 # ReadWriteMany default, so the chart passes ReadWriteOnce and every
 # DataVolume the Job creates in that class must carry it, the clone path and
 # the live path alike.
-@test "a move into a class the chart asks ReadWriteOnce for clones with that access mode" {
+@test "an offline move into a class the chart asks ReadWriteOnce for copies with that access mode" {
   tmp=$(mktemp -d)
   write_fakes "$tmp"
   seed "$tmp"
@@ -736,6 +755,80 @@ created_sizes() {
   fi
   if [ "$(jq -r '.metadata.annotations["vm-disk.cozystack.io/moving"]' "$WORLD/virtualmachine/vm-a.json")" != vm-disk-other ]; then
     echo "FAIL: the lock of a move under way was taken"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+# CDI clones between two classes of one provisioner through the provisioner,
+# and LINSTOR never completes such a clone between layer lists (DRBD over
+# storage into storage alone). So a copy into another class goes into a blank
+# DataVolume through a pod of the Job, and only the copy back within the new
+# class is left to CDI.
+@test "an offline copy into another class is made by a pod, not by a CDI clone" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  echo '{"kind": "VirtualMachine", "metadata": {"name": "other"}, "spec": {"template": {"spec": {"volumes": []}}}}' \
+    > "$WORLD/virtualmachine/other.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if [ "$(jq -r 'select(.metadata.name == "move-vm-disk-data") | .spec.source | keys[0]' "$WORLD/created")" != blank ]; then
+    echo "FAIL: the copy into the new class was not a blank DataVolume"
+    cat "$WORLD/created"
+    false
+  fi
+  if [ "$(cat "$WORLD/copies")" != "vm-disk-data move-vm-disk-data" ]; then
+    echo "FAIL: the pod did not copy the disk into the copy"
+    cat "$WORLD/copies"
+    false
+  fi
+  pod=$(jq -c 'select(.kind == "Pod")' "$WORLD/created")
+  # The seed's claim names no volume mode (Filesystem); the fake CDI makes
+  # Block claims.
+  if [ "$(echo "$pod" | jq -c '[.metadata.name, .metadata.ownerReferences[0].uid, .spec.containers[0].image,
+        .spec.securityContext.runAsUser, .spec.automountServiceAccountToken,
+        (.spec.volumes[] | [.name, .persistentVolumeClaim.claimName, (.persistentVolumeClaim.readOnly // false)]),
+        .spec.containers[0].volumeMounts, .spec.containers[0].volumeDevices]')" != \
+     '["vm-disk-data-move-copy","cm-uid","example.org/copy:1",107,false,["source","vm-disk-data",true],["target","move-vm-disk-data",false],[{"name":"source","mountPath":"/source"}],[{"name":"target","devicePath":"/dev/target"}]]' ]; then
+    echo "FAIL: unexpected copy pod"
+    echo "$pod"
+    false
+  fi
+  if [ -e "$WORLD/pod/vm-disk-data-move-copy.json" ]; then
+    echo "FAIL: the copy pod was left behind"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "a failed copy fails the move with the pod's message and removes the pod" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  echo '{"kind": "VirtualMachine", "metadata": {"name": "other"}, "spec": {"template": {"spec": {"volumes": []}}}}' \
+    > "$WORLD/virtualmachine/other.json"
+
+  rc=0
+  FAIL_COPY=1 run_move "$tmp" || rc=$?
+  if [ "$rc" -eq 0 ] || ! grep -q "copying vm-disk-data into move-vm-disk-data failed: the target (1 bytes) is smaller than the source (2 bytes)$" "$tmp/out"; then
+    echo "FAIL: the move did not fail with the copy's message"
+    cat "$tmp/out"
+    false
+  fi
+  if [ -e "$WORLD/pod/vm-disk-data-move-copy.json" ]; then
+    echo "FAIL: the failed copy pod was left behind, so a retry would read its failure again"
+    false
+  fi
+  if [ "$(jq -r '.spec.storage.storageClassName' "$WORLD/datavolume/vm-disk-data.json")" != replicated ]; then
+    echo "FAIL: the original disk was touched"
     false
   fi
   rm -rf "$tmp"

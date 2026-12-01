@@ -27,7 +27,7 @@ type ConfigSpec struct {
 	// The size of the disk allocated for the virtual machine.
 	// +kubebuilder:default:="5Gi"
 	Storage resource.Quantity `json:"storage"`
-	// StorageClass used to store the data. Changing it on an existing disk moves the data to the new class and keeps the disk's name: a VM running on the disk keeps running while KubeVirt copies it live, twice, and a disk no VM runs on is cloned instead. While a move is under way the class and size cannot change again.
+	// StorageClass used to store the data. Changing it on an existing disk moves the data to the new class and keeps the disk's name: a VM running on the disk keeps running while KubeVirt copies it live, twice, and a disk no VM runs on is copied offline instead. While a move is under way the class and size cannot change again.
 	// +kubebuilder:default:="replicated"
 	StorageClass string `json:"storageClass"`
 	// Provision the volume at disk creation instead of waiting for a consumer.

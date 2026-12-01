@@ -26,8 +26,9 @@ existing DataVolume, so a change moves the data: the disk is copied into a
 DataVolume named by vm-disk.moveName in the new class, the original is
 deleted, and the disk is copied back under its own name, which is what VMs,
 backups and restores know it by. The move Job in move.yaml does the copying,
-live through KubeVirt volume migration while a VM runs on the disk and with
-CDI clones otherwise. This helper only decides, from what the cluster holds,
+live through KubeVirt volume migration while a VM runs on the disk, and
+otherwise with a pod of its own into the new class and a CDI clone back
+within it. This helper only decides, from what the cluster holds,
 whether a move is under way and refuses a request a move cannot honour.
 
 A move is under way while the move DataVolume exists, and starts when the

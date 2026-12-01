@@ -5,17 +5,21 @@
 # finding the disk under its usual name.
 #
 # Each hop copies live through KubeVirt volume migration while a VM runs on
-# the disk, and through a CDI clone otherwise. Every step is decided from what
-# the cluster holds, so a restarted Job picks up where the last one stopped.
+# the disk. Otherwise the first hop, into another class, is copied by a pod
+# of this Job, and the second, within the new class, is a CDI clone. Every
+# step is decided from what the cluster holds, so a restarted Job picks up
+# where the last one stopped.
 #
 # Inputs (environment): NAMESPACE, DISK, COPY, CLASS, SIZE (the least request
 # of a copy), MOVE_NAME (the ConfigMap this script comes from), OPTICAL,
 # ACCESS_MODE (the access mode the chart decided a disk in $CLASS needs, empty
-# to leave it to CDI), and $MOVE_DIR/disk.json (/move by default), the
-# metadata the chart renders for $DISK.
+# to leave it to CDI), COPY_IMAGE (the image of the copy pod), and
+# $MOVE_DIR/disk.json (/move by default), the metadata the chart renders for
+# $DISK.
 set -eu
 # POSIX sh has no local variables, so every helper keeps its own prefix.
 : "${NAMESPACE:?}" "${DISK:?}" "${COPY:?}" "${CLASS:?}" "${SIZE:?}" "${MOVE_NAME:?}" "${OPTICAL:=false}" "${ACCESS_MODE:=}"
+: "${COPY_IMAGE:?}"
 
 SC_ANN="vm-disk.cozystack.io/storage-class"
 KIND_ANN="vm-disk.cozystack.io/move-copy"
@@ -23,6 +27,21 @@ LOCK_ANN="vm-disk.cozystack.io/moving"
 POLL=${POLL:-10}
 # MiB a copy gets on top of the claim it copies; see copy_size.
 PAD_MIB=8
+COPY_POD="$MOVE_NAME-copy"
+# What the copy pod runs: the source and the target are block devices for a
+# Block claim and CDI's disk.img otherwise.
+# shellcheck disable=SC2016 # expanded by the pod's shell
+COPY_SCRIPT='
+src=/dev/source; [ -b "$src" ] || src=/source/disk.img
+dst=/dev/target; [ -b "$dst" ] || dst=/target/disk.img
+size() { if [ -b "$1" ]; then blockdev --getsize64 "$1"; else stat -c %s "$1"; fi; }
+[ -e "$src" ] || { echo "the source holds no disk.img"; exit 1; }
+[ -e "$dst" ] || { echo "the target holds no disk.img yet"; exit 1; }
+s=$(size "$src") d=$(size "$dst")
+[ "$d" -ge "$s" ] || { echo "the target ($d bytes) is smaller than the source ($s bytes)"; exit 1; }
+dd if="$src" of="$dst" bs=4M conv=notrunc,fsync
+echo "copied $s bytes"
+'
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 die() { log "ERROR: $*"; exit 1; }
@@ -178,6 +197,53 @@ create_dv() {
   log "created DataVolume $c_name ($c_kind, for $c_from) of $c_size in $CLASS"
 }
 
+# Field $2 (a jq path) of claim $1, empty when the claim is missing.
+claim() {
+  kubectl get pvc "$1" -o json 2>/dev/null | jq -r "$2 // \"\"" || true
+}
+
+# Phase of the copy pod, empty when there is none.
+copy_phase() {
+  kubectl get pod "$COPY_POD" -o json 2>/dev/null | jq -r '.status.phase // "Pending"' || true
+}
+
+# Starts the pod that copies claim $1 into claim $2. CDI clones between two
+# classes of one provisioner through that provisioner, and LINSTOR never
+# completes such a clone between classes with different layer lists, so the
+# copy is not left to CDI. The pod reads and writes as qemu (107), the user
+# CDI and KubeVirt give disk images and devices. It is owned by the move
+# ConfigMap, like the copies.
+start_copy() {
+  s_from=$1 s_to=$2
+  jq -n --arg name "$COPY_POD" --arg image "$COPY_IMAGE" --arg script "$COPY_SCRIPT" \
+    --arg from "$s_from" --arg to "$s_to" \
+    --arg fromMode "$(claim "$s_from" .spec.volumeMode)" --arg toMode "$(claim "$s_to" .spec.volumeMode)" \
+    --argjson owner "$(owner)" '
+    def attach($n; $mode):
+      if $mode == "Block" then {volumeDevices: [{name: $n, devicePath: "/dev/\($n)"}]}
+      else {volumeMounts: [{name: $n, mountPath: "/\($n)"}]} end;
+    {apiVersion: "v1", kind: "Pod",
+     metadata: {name: $name, ownerReferences: $owner},
+     spec: {restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false,
+            securityContext: {runAsNonRoot: true, runAsUser: 107, runAsGroup: 107, fsGroup: 107,
+                              seccompProfile: {type: "RuntimeDefault"}},
+            containers: [{name: "copy", image: $image, command: ["sh", "-ec", $script],
+                          terminationMessagePolicy: "FallbackToLogsOnError",
+                          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
+                          resources: {requests: {cpu: "50m", memory: "32Mi"}, limits: {cpu: "1", memory: "256Mi"}}}
+                         + ([attach("source"; $fromMode), attach("target"; $toMode)]
+                            | {volumeDevices: (map(.volumeDevices // []) | add),
+                               volumeMounts: (map(.volumeMounts // []) | add)}
+                            | with_entries(select(.value != [])))],
+            volumes: [{name: "source", persistentVolumeClaim: {claimName: $from, readOnly: true}},
+                      {name: "target", persistentVolumeClaim: {claimName: $to}}]}}' | kubectl create -f - >/dev/null
+  log "started pod $COPY_POD to copy $s_from into $s_to"
+}
+
+stop_copy() {
+  kubectl delete pod "$COPY_POD" --ignore-not-found --wait=false >/dev/null
+}
+
 owner() {
   kubectl get configmap "$MOVE_NAME" -o json 2>/dev/null |
     jq -c '[{apiVersion: "v1", kind: "ConfigMap", name: .metadata.name, uid: .metadata.uid}]' || echo '[]'
@@ -270,8 +336,8 @@ hop() {
         sleep "$POLL"
         continue
       fi
-      # A clone made while the VM was stopped is a valid target too: the
-      # migration mirrors the whole disk over it.
+      # An offline copy made while the VM was stopped is a valid target too:
+      # the migration mirrors the whole disk over it.
       [ -n "$(dv "$to")" ] || create_dv "$to" blank "$from"
       # Not called as a condition: errexit stays on inside it.
       copied=0
@@ -302,20 +368,48 @@ hop() {
       repoint "$vm" "$to" "$from"
     done
 
+    # Within one class CDI clones the disk, which LINSTOR does next to the
+    # data. Into another class the Job copies it into a blank DataVolume;
+    # one made for a live copy that did not happen serves as well.
+    want=clone
+    [ "$(claim "$from" .spec.storageClassName)" = "$CLASS" ] || want=blank
     target=$(dv "$to")
-    if [ -n "$target" ] && [ "$(echo "$target" | jq -r --arg k "$KIND_ANN" '.metadata.annotations[$k] // ""')" != clone ]; then
-      log "DataVolume $to was made for a live copy that did not happen, replacing it with a clone"
+    if [ -n "$target" ] && [ "$(echo "$target" | jq -r --arg k "$KIND_ANN" '.metadata.annotations[$k] // ""')" != "$want" ]; then
+      log "DataVolume $to was made for another kind of copy, replacing it with a $want one"
       delete_dv "$to"
       target=""
     fi
-    [ -n "$target" ] || create_dv "$to" clone "$from"
+    [ -n "$target" ] || create_dv "$to" "$want" "$from"
 
-    until [ "$(dv "$to" | jq -r '.status.phase // ""')" = Succeeded ]; do
-      for vm in $vms; do
-        [ -z "$(vmi_phase "$vm")" ] || continue 3
+    if [ "$want" = clone ]; then
+      until [ "$(dv "$to" | jq -r '.status.phase // ""')" = Succeeded ]; do
+        for vm in $vms; do
+          [ -z "$(vmi_phase "$vm")" ] || continue 3
+        done
+        sleep "$POLL"
       done
-      sleep "$POLL"
-    done
+    else
+      # The pod is the first consumer of the target, so a WaitForFirstConsumer
+      # class places it where the source can be read too, and CDI populates
+      # the blank target before it lets the pod start.
+      until [ "$(copy_phase)" = Succeeded ]; do
+        case "$(copy_phase)" in
+          "") [ -z "$(claim "$to" .metadata.name)" ] || start_copy "$from" "$to" ;;
+          Failed)
+            reason=$(kubectl get pod "$COPY_POD" -o json | jq -r '
+              [.status.containerStatuses[]?.state.terminated.message // empty] + [.status.message // empty]
+              | first // "no message" | rtrimstr("\n")')
+            stop_copy
+            die "copying $from into $to failed: $reason"
+            ;;
+        esac
+        for vm in $vms; do
+          [ -z "$(vmi_phase "$vm")" ] || { stop_copy; continue 3; }
+        done
+        sleep "$POLL"
+      done
+      stop_copy
+    fi
     for vm in $vms; do
       [ -z "$(vmi_phase "$vm")" ] || continue 2
     done
@@ -325,7 +419,7 @@ hop() {
     if [ "$from" != "$DISK" ]; then
       for vm in $vms; do repoint "$vm" "$from" "$to"; done
     fi
-    log "cloned $from into $to"
+    log "copied $from into $to"
     return 0
   done
 }

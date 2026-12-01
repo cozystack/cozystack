@@ -153,6 +153,16 @@ tests:
     kubernetesProvider:
       objects: *defaultObjects
     asserts:
+      # The offline copy into another class is a pod the Job starts and
+      # removes; the Role lives only as long as the move.
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods"]
+            verbs: ["create", "delete"]
+        template: templates/move.yaml
+        documentIndex: 2
       - isKind: {of: Role}
         template: templates/move.yaml
         documentIndex: 2
@@ -181,6 +191,29 @@ tests:
             verbs: ["get", "delete"]
         template: templates/move.yaml
         documentIndex: 2
+
+  # LINSTOR never completes a CDI clone between classes with different
+  # layer lists, so the Job copies into another class with a pod of its own.
+  # The pod runs the image the Job already runs, and nothing new is pulled.
+  - it: hands the Job its own image for the pod that copies into another class
+    kubernetesProvider:
+      objects: *defaultObjects
+    asserts:
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"COPY_IMAGE","value":"docker.io/alpine/k8s:1.36.2"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"image":"docker.io/alpine/k8s:1.36.2","name":"move"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: docker.io/alpine/k8s:1.36.2
+        template: templates/move.yaml
+        documentIndex: 4
 
   - it: sizes the copies to the claim when it is larger than storage
     kubernetesProvider:

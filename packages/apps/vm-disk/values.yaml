@@ -31,7 +31,7 @@ optical: false
 ## @param {quantity} storage - The size of the disk allocated for the virtual machine.
 storage: 5Gi
 
-## @param {string} storageClass - StorageClass used to store the data. Changing it on an existing disk moves the data to the new class and keeps the disk's name: a VM running on the disk keeps running while KubeVirt copies it live, twice, and a disk no VM runs on is cloned instead. While a move is under way the class and size cannot change again.
+## @param {string} storageClass - StorageClass used to store the data. Changing it on an existing disk moves the data to the new class and keeps the disk's name: a VM running on the disk keeps running while KubeVirt copies it live, twice, and a disk no VM runs on is copied offline instead. While a move is under way the class and size cannot change again.
 ## @x-cozystack-options {source: storageclass}
 storageClass: replicated
 

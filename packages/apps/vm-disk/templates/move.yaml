@@ -5,8 +5,9 @@
        the data does, and the release waits for what it renders, a Job
        included. So the release renders only the script, its RBAC and a short
        post-upgrade hook, and the hook starts the long-running Job outside the
-       release. The Job is owned by the ConfigMap, as is the copy DataVolume
-       it creates, so deleting the disk mid-move removes both; the ConfigMap
+       release. The Job is owned by the ConfigMap, as are the copy DataVolume
+       and the copy pod it creates, so deleting the disk mid-move removes
+       them all; the ConfigMap
        is rendered for as long as the copy exists. A hook on a later upgrade
        leaves a running Job alone and replaces one that finished, which is
        how a failed move is retried: any upgrade of the disk restarts it, and
@@ -17,6 +18,10 @@
 {{- $hookName := printf "%s-move-hook" .Release.Name | trunc 63 | trimSuffix "-" }}
 {{- $copyName := include "vm-disk.moveName" . }}
 {{- $sourceAnnotation := "vm-disk.cozystack.io/source" }}
+{{- /* The Job, its hook and the pod that copies the disk offline into
+       another class (start_copy in move.sh) share one image: kubectl and jq
+       for the first two, busybox sh, dd and blockdev for the pod. */}}
+{{- $image := "docker.io/alpine/k8s:1.36.2" }}
 {{- $disk := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" .Release.Namespace .Release.Name | default (lookup "cdi.kubevirt.io/v1beta1" "DataVolume" .Release.Namespace $copyName) | default dict }}
 {{- /* The disk comes back under its own name created by the Job, so it
        carries what Helm would render on it, plus Helm's ownership marks, and
@@ -52,7 +57,7 @@
             "securityContext" (dict "runAsNonRoot" true "runAsUser" 65534 "seccompProfile" (dict "type" "RuntimeDefault"))
             "containers" (list (dict
               "name" "move"
-              "image" "docker.io/alpine/k8s:1.36.2"
+              "image" $image
               "command" (list "sh" "/move/move.sh")
               "env" (list
                 (dict "name" "NAMESPACE" "value" .Release.Namespace)
@@ -62,7 +67,8 @@
                 (dict "name" "ACCESS_MODE" "value" (include "vm-disk.accessMode" (.Values.storageClass | toString)))
                 (dict "name" "SIZE" "value" ($move.size | default .Values.storage | toString))
                 (dict "name" "OPTICAL" "value" (.Values.optical | toString))
-                (dict "name" "MOVE_NAME" "value" $name))
+                (dict "name" "MOVE_NAME" "value" $name)
+                (dict "name" "COPY_IMAGE" "value" $image))
               "securityContext" (dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")))
               "resources" (dict "requests" (dict "cpu" "10m" "memory" "32Mi") "limits" (dict "cpu" "200m" "memory" "128Mi"))
               "volumeMounts" (list (dict "name" "move" "mountPath" "/move" "readOnly" true))))
@@ -99,11 +105,13 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims", "pods"]
     verbs: ["get", "list"]
-  # Finished virt-launcher pods left by a live migration hold the old claim;
-  # the move removes those, and only those (move.sh, finished_launchers_on).
+  # The move starts the pod that copies the disk offline into another class
+  # and removes it afterwards, and it removes the finished virt-launcher pods
+  # a live migration leaves holding the old claim (move.sh, start_copy and
+  # finished_launchers_on). It can name neither in advance.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["delete"]
+    verbs: ["create", "delete"]
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: [{{ $name | quote }}]
@@ -160,7 +168,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: start
-          image: docker.io/alpine/k8s:1.36.2
+          image: {{ $image }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
