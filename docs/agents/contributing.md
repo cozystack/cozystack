@@ -54,7 +54,7 @@ git commit --signoff --message "type(scope): brief description"
 
 **Types:** `feat`, `fix`, `security`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`
 
-`security` is the type of a fix that comes through a security advisory ([`SECURITY.md`](../../SECURITY.md)); any other correction of wrong behaviour is `fix`. Both reach the release lines through the [backport batch](../release/backports.md).
+`security` is the type of a fix that comes through a security advisory ([`SECURITY.md`](../../SECURITY.md)); any other correction of wrong behaviour is `fix`. An advisory fix developed in the open takes a `fix` title too, so that it does not point at the vulnerability before the advisory is published ([incident response](../security/incident-response.md#embargo-or-not)). A `fix` reaches the release lines through the [backport batch](../release/backports.md); a `security` fix, developed under embargo, lands on them through pull requests of its own on its release day ([incident response](../security/incident-response.md#release-day)).
 
 **Scopes** (examples — not an exhaustive list; pick the most specific scope that describes the change, and introduce a new one if a genuinely new area needs its own):
 
