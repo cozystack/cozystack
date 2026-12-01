@@ -217,6 +217,9 @@ type vmInstanceResources struct {
 	DataVolumes []backupsv1alpha1.DataVolumeResource `json:"dataVolumes,omitempty"`
 	IP          string                               `json:"ip,omitempty"`
 	MAC         string                               `json:"mac,omitempty"`
+	// PortClaims are the cozyplane counterpart of IP and MAC: the identity
+	// each of the VM's interfaces pinned, one claim per network.
+	PortClaims []portClaimResource `json:"portClaims,omitempty"`
 }
 
 // marshalUnderlyingResources serializes application-specific data into a
@@ -241,7 +244,7 @@ func getVMInstanceResources(ur *runtime.RawExtension) *vmInstanceResources {
 	if err := json.Unmarshal(ur.Raw, &res); err != nil {
 		return nil
 	}
-	if len(res.DataVolumes) == 0 && res.IP == "" && res.MAC == "" {
+	if len(res.DataVolumes) == 0 && res.IP == "" && res.MAC == "" && len(res.PortClaims) == 0 {
 		return nil
 	}
 	return &res
@@ -500,6 +503,18 @@ func (r *BackupJobReconciler) createVeleroBackup(ctx context.Context, backupJob 
 	if err != nil {
 		logger.Error(err, "failed to collect underlying resources, proceeding without them")
 		// Non-fatal: proceed with backup even if collection fails
+	}
+	// Only the Velero strategy restores PortClaims, so only it records them.
+	if backupJob.Spec.ApplicationRef.Kind == vmInstanceKind {
+		claims, err := r.collectPortClaims(ctx, app, backupJob.Namespace)
+		if err != nil {
+			// Non-fatal like the OVN address: the restored VM gets a new identity.
+			logger.Error(err, "failed to collect PortClaims, proceeding without them")
+		} else if ur, err := withPortClaims(underlyingResources, claims); err != nil {
+			logger.Error(err, "failed to record PortClaims, proceeding without them")
+		} else {
+			underlyingResources = ur
+		}
 	}
 
 	templateContext := map[string]any{
@@ -798,6 +813,23 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		if err != nil {
 			return failBeforeRestore(fmt.Sprintf("pre-restore preparation failed: %v", err))
 		}
+		// With the VM halted, free the recorded PortClaim names that hold
+		// another identity. This is Velero's step alone: the snapshot strategy
+		// shares prepareForRestore but has nothing that would recreate them.
+		if ready && keepsPortClaims(backup, target, restoreOpts) {
+			if vmRes := getVMInstanceResources(ur); vmRes != nil && len(vmRes.PortClaims) > 0 {
+				released, err := r.releaseStalePortClaims(ctx, restoreJob, restoreJob.Namespace, vmRes.PortClaims)
+				if err != nil {
+					r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "PrepareForRestore", err.Error())
+					result = ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}
+				} else if !released {
+					r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "PrepareForRestore",
+						"Waiting for PortClaims holding another address to be deleted")
+					result = ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}
+				}
+				ready = err == nil && released
+			}
+		}
 		if !ready {
 			if cond := meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondPreparationStarted); cond != nil &&
 				cond.Status == metav1.ConditionTrue && time.Since(cond.LastTransitionTime.Time) > restorePreparationDeadline {
@@ -989,6 +1021,7 @@ func marshalPatchData(v any) (string, error) {
 // createResourceModifiersConfigMap creates a Velero resource modifiers ConfigMap
 // that patches VM resources during restore:
 //   - OVN IP/MAC: sets OVN annotations on the VirtualMachine for correct ssh access to restored VM.
+//   - PortClaims: sets spec.ip/spec.mac on the restored cozyplane PortClaims.
 //
 // It returns nil when there is nothing to patch: Velero fails validation of a
 // Restore whose resource modifier has no rules.
@@ -1057,6 +1090,19 @@ func (r *RestoreJobReconciler) createResourceModifiersConfigMap(ctx context.Cont
 				},
 				MergePatches: []mergePatch{{PatchData: vmPatch}},
 			})
+		}
+	}
+
+	// PortClaim spec.ip/spec.mac, the cozyplane counterpart of the OVN
+	// annotations above. Never for a copy, which must not take the source
+	// VM's address.
+	if keepsPortClaims(backup, target, opts) {
+		if vmRes := getVMInstanceResources(ur); vmRes != nil && len(vmRes.PortClaims) > 0 {
+			pcRules, err := r.portClaimModifierRules(ctx, targetNS, vmRes.PortClaims)
+			if err != nil {
+				return nil, err
+			}
+			rules = append(rules, pcRules...)
 		}
 	}
 
