@@ -251,21 +251,32 @@ owner() {
     jq -c '[{apiVersion: "v1", kind: "ConfigMap", name: .metadata.name, uid: .metadata.uid}]' || echo '[]'
 }
 
+# One poll of waiting for deleted claim $1 to go away. A live migration
+# leaves the source virt-launcher pod behind in phase Succeeded, and KubeVirt
+# keeps it until the VMI ends. It still names the claim, so pvc-protection
+# never lets the claim go. Remove those finished launcher pods; nothing else
+# is touched.
+await_claim_gone() {
+  a_name=$1
+  for a_done in $(finished_launchers_on "$a_name"); do
+    kubectl delete pod "$a_done" --ignore-not-found --wait=false >/dev/null &&
+      log "removed finished launcher pod $a_done, which still named $a_name"
+  done
+  a_users=$(pods_on "$a_name")
+  if [ -n "$a_users" ]; then
+    log "claim $a_name is still open in $a_users, waiting for it to close"
+  elif [ "${a_said:-}" != "$a_name" ]; then
+    log "claim $a_name is being deleted, waiting for it to go"
+    a_said=$a_name
+  fi
+  sleep "$POLL"
+}
+
 delete_dv() {
   d_name=$1
   kubectl delete datavolume "$d_name" --ignore-not-found --wait=false
   while kubectl get pvc "$d_name" >/dev/null 2>&1; do
-    # A live migration leaves the source virt-launcher pod behind in phase
-    # Succeeded, and KubeVirt keeps it until the VMI ends. It still names the
-    # claim, so pvc-protection never lets the claim go. Remove those finished
-    # launcher pods; nothing else is touched.
-    for d_done in $(finished_launchers_on "$d_name"); do
-      kubectl delete pod "$d_done" --ignore-not-found --wait=false >/dev/null &&
-        log "removed finished launcher pod $d_done, which still named $d_name"
-    done
-    d_users=$(pods_on "$d_name")
-    [ -z "$d_users" ] || log "claim $d_name is still open in $d_users, waiting for it to close"
-    sleep "$POLL"
+    await_claim_gone "$d_name"
   done
   while kubectl get datavolume "$d_name" >/dev/null 2>&1; do sleep "$POLL"; done
   log "deleted DataVolume $d_name"
@@ -444,10 +455,11 @@ if [ -n "$disk" ] && [ "$(echo "$disk" | jq -r --arg k "$SC_ANN" '.metadata.anno
 fi
 if [ -n "$(dv "$COPY")" ]; then
   if [ -z "$disk" ]; then
-    # The original claim may still be on its way out after a restart.
+    # The original claim may still be on its way out after a restart, held
+    # by the same finished launcher pods delete_dv removes.
     while claim=$(kubectl get pvc "$DISK" -o json 2>/dev/null) &&
       echo "$claim" | jq -e '.metadata.deletionTimestamp != null' >/dev/null; do
-      sleep "$POLL"
+      await_claim_gone "$DISK"
     done
     [ -z "$(kubectl get pvc "$DISK" -o name 2>/dev/null)" ] ||
       die "claim $DISK exists without its DataVolume; a new DataVolume would adopt it instead of receiving the copy"

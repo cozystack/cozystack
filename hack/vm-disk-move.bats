@@ -599,6 +599,50 @@ EOF
   rm -rf "$tmp"
 }
 
+# A Job restarted after it deleted the original DataVolume finds the old
+# claim still terminating, held by the finished launcher pod a live migration
+# left behind. It removes that pod as delete_dv does and says what it waits
+# for, instead of waiting for ever in silence.
+@test "a Job restarted while the old claim is held by a finished launcher pod frees it and goes on" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  rm "$WORLD/datavolume/vm-disk-data.json"
+  echo '{"kind": "PersistentVolumeClaim", "metadata": {"name": "vm-disk-data", "deletionTimestamp": "now"}, "spec": {"storageClassName": "replicated"}}' \
+    > "$WORLD/persistentvolumeclaim/vm-disk-data.json"
+  echo '{"kind": "Pod", "metadata": {"name": "virt-launcher-old", "labels": {"kubevirt.io": "virt-launcher"}}, "spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "vm-disk-data"}}]}, "status": {"phase": "Succeeded"}}' \
+    > "$WORLD/pod/virt-launcher-old.json"
+  cat > "$WORLD/datavolume/move-vm-disk-data.json" <<'EOF'
+{"kind": "DataVolume", "metadata": {"name": "move-vm-disk-data",
+  "annotations": {"vm-disk.cozystack.io/storage-class": "local", "vm-disk.cozystack.io/move-copy": "blank"}},
+ "spec": {"source": {"blank": {}}, "storage": {"storageClassName": "local"}},
+ "status": {"phase": "Succeeded"}}
+EOF
+  echo '{"kind": "PersistentVolumeClaim", "metadata": {"name": "move-vm-disk-data"}, "spec": {"storageClassName": "local"}}' \
+    > "$WORLD/persistentvolumeclaim/move-vm-disk-data.json"
+  echo '{"kind": "VirtualMachine", "metadata": {"name": "other"}, "spec": {"template": {"spec": {"volumes": []}}}}' \
+    > "$WORLD/virtualmachine/other.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if [ -f "$WORLD/pod/virt-launcher-old.json" ]; then
+    echo "FAIL: the finished launcher pod holding the old claim was left in place"
+    false
+  fi
+  if ! grep -q "removed finished launcher pod virt-launcher-old, which still named vm-disk-data" "$tmp/out"; then
+    echo "FAIL: the Job did not say what held the old claim"
+    cat "$tmp/out"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
 # created_sizes: the request of every DataVolume the Job created, one line
 # each.
 created_sizes() {
