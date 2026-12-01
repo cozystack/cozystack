@@ -409,8 +409,13 @@ hop() {
         case "$(copy_phase)" in
           "") [ -z "$(claim "$to" .metadata.name)" ] || start_copy "$from" "$to" ;;
           Failed)
+            # The copy's own message, or its log on an error; a container
+            # the kernel killed for memory has neither, only a reason.
             reason=$(kubectl get pod "$COPY_POD" -o json | jq -r '
-              [.status.containerStatuses[]?.state.terminated.message // empty] + [.status.message // empty]
+              [.status.containerStatuses[]?.state.terminated // empty
+                | (.message // "" | select(. != ""))
+                  // (select(.reason) | "\(.reason) (exit code \(.exitCode // "unknown"))")]
+              + [.status.message // empty]
               | first // "no message" | rtrimstr("\n")')
             stop_copy
             die "copying $from into $to failed: $reason"

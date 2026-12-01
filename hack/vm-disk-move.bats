@@ -178,8 +178,12 @@ done
 for f in "$WORLD"/pod/*-copy.json; do
   [ -e "$f" ] || continue
   [ "$(jq -r '.status.phase // ""' "$f")" = "" ] || continue
-  if [ -n "${FAIL_COPY:-}" ]; then
-    jq '.status = {phase: "Failed", containerStatuses: [{state: {terminated: {message: "the target (1 bytes) is smaller than the source (2 bytes)\n"}}}]}' \
+  if [ "${FAIL_COPY:-}" = oom ]; then
+    jq '.status = {phase: "Failed", containerStatuses: [{state: {terminated: {exitCode: 137, reason: "OOMKilled"}}}]}' \
+      "$f" > "$f.tmp"; save "$f"
+    continue
+  elif [ -n "${FAIL_COPY:-}" ]; then
+    jq '.status = {phase: "Failed", containerStatuses: [{state: {terminated: {exitCode: 1, reason: "Error", message: "the target (1 bytes) is smaller than the source (2 bytes)\n"}}}]}' \
       "$f" > "$f.tmp"; save "$f"
     continue
   fi
@@ -848,6 +852,25 @@ created_sizes() {
   fi
   if [ -e "$WORLD/pod/vm-disk-data-move-copy.json" ]; then
     echo "FAIL: the copy pod was left behind"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+# An OOM kill sets only the reason of the terminated container, with no
+# message and no log to fall back on.
+@test "a copy killed without a message fails the move with the reason it was killed" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  echo '{"kind": "VirtualMachine", "metadata": {"name": "other"}, "spec": {"template": {"spec": {"volumes": []}}}}' \
+    > "$WORLD/virtualmachine/other.json"
+
+  rc=0
+  FAIL_COPY=oom run_move "$tmp" || rc=$?
+  if [ "$rc" -eq 0 ] || ! grep -q "copying vm-disk-data into move-vm-disk-data failed: OOMKilled (exit code 137)$" "$tmp/out"; then
+    echo "FAIL: the move did not fail with the reason the copy was killed"
+    cat "$tmp/out"
     false
   fi
   rm -rf "$tmp"
