@@ -328,3 +328,61 @@ func TestReconcileVeleroRestore_CompletedReleasesDeadline(t *testing.T) {
 		t.Errorf("message %q does not name the release that did not recreate its DataVolume", rj.Status.Message)
 	}
 }
+
+func (f *resumeFixture) add(objs ...client.Object) {
+	f.t.Helper()
+	for _, obj := range objs {
+		if err := f.c.Create(context.Background(), obj); err != nil {
+			f.t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
+		}
+	}
+}
+
+// The disk preparation kept aside is only a safety net for a restore that
+// fails; once the restore succeeded it is dropped and its PV goes back to the
+// policy it had, the way a snapshot revert does it.
+func TestReconcileVeleroRestore_SuccessDropsTheKeptDisks(t *testing.T) {
+	f := readyFixture(t)
+	f.add(keptCopy("sys", "rj-uid")...)
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionTrue, false, "ok")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("Phase = %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	assertPreRevertCopyDropped(t, f.r, "sys")
+}
+
+func TestReconcileVeleroRestore_ExplicitKeepOriginalPVCKeepsTheDisks(t *testing.T) {
+	f := readyFixture(t)
+	f.add(keptCopy("sys", "rj-uid")...)
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: resumeTestNS, Name: "rj"}, rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"keepOriginalPVC":true}`)}
+	if err := f.c.Update(context.Background(), rj); err != nil {
+		t.Fatalf("update RestoreJob: %v", err)
+	}
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionTrue, false, "ok")
+	if rj = f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("Phase = %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	assertPreRevertCopyKept(t, f.r, "sys")
+}
+
+// A restore that fails keeps the disks it set aside, and says where they are.
+func TestReconcileVeleroRestore_FailureKeepsTheDisks(t *testing.T) {
+	f := readyFixture(t)
+	f.add(keptCopy("sys", "rj-uid")...)
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, true, "render error")
+	rj := f.reconcile()
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("Phase = %q, want Failed", rj.Status.Phase)
+	}
+	assertPreRevertCopyKept(t, f.r, "sys")
+	if !strings.Contains(rj.Status.Message, origClaimName("sys")) {
+		t.Errorf("message %q does not name the kept PVC %s", rj.Status.Message, origClaimName("sys"))
+	}
+}

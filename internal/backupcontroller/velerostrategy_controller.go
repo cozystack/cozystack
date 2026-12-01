@@ -125,8 +125,8 @@ type RestoreOptions struct {
 	// KeepOriginalPVC renames the original PVC to <name>-orig-<hash> before restore;
 	// when false, the original PVC is deleted so that Velero recreates it.
 	// Only effective for an in-place VMInstance or VMDisk restore (no targetNamespace). Defaults to true when omitted.
-	// The Snapshot strategy keeps the copy only until its revert succeeds,
-	// unless this is set to true explicitly.
+	// The copy is kept only until the restore succeeds, unless this is set to
+	// true explicitly; a failed restore always keeps it.
 	KeepOriginalPVC *bool `json:"keepOriginalPVC,omitempty"`
 	// KeepOriginalIpAndMac preserves the original IP and MAC address via OVN
 	// annotations. Only effective for VMInstance restores. Defaults to true when omitted.
@@ -904,6 +904,13 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		leftovers := func() string { return r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts) }
 		if done, res, err := r.awaitRestoredReleases(ctx, restoreJob, target.Namespace, restoredReleases(backup, ur, target), leftovers); !done {
 			return res, err
+		}
+		// The application is back, so the disks kept aside for a failed
+		// restore are no longer needed; a copy renamed nothing.
+		if !target.IsCopy {
+			if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, ur, restoreOpts); err != nil || !res.IsZero() {
+				return res, err
+			}
 		}
 
 		now := metav1.Now()
