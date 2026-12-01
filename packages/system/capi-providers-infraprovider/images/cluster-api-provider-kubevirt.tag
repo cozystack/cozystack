@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/cluster-api-provider-kubevirt:v1.6.6@sha256:53e792f2045bfcd984d0f10c41231880b81b6baff380f23311b2bf9fb9deb7af
+ghcr.io/cozystack/cozystack/cluster-api-provider-kubevirt:v1.6.7@sha256:6e964dca203ddd1c5e9bf63a54506f9f427cbde8f5438738f3145b4d9319c785

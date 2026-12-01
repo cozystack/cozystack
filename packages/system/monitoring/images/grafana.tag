@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/grafana:v1.6.6@sha256:24b77b5e493183bb208b500a10bd01a55528f66354ea3cd42696490b4bb52a61
+ghcr.io/cozystack/cozystack/grafana:v1.6.7@sha256:02527df2003eae9d374fb18857d1711a77a5560503d9746d33f1c669a96e0948
