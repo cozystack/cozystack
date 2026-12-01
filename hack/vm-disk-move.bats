@@ -91,10 +91,17 @@ case "$verb" in
     kind=$(norm "$1") name=$2 ops=$6
     f="$WORLD/$kind/$name.json"
     [ -f "$f" ] || notfound "$kind" "$name"
+    # FAIL_PATCH makes every VM patch fail, as a lost API server would.
+    if [ -n "${FAIL_PATCH:-}" ] && [ "$kind" = virtualmachine ]; then
+      echo "fake kubectl: the server is unavailable" >&2
+      exit 1
+    fi
     jq --argjson ops "$ops" '
       reduce $ops[] as $op (.;
-        ($op.path | ltrimstr("/") | split("/") | map(tonumber? // .)) as $p
-        | if $op.op == "remove" then
+        ($op.path | ltrimstr("/") | split("/") | map(gsub("~1"; "/") | gsub("~0"; "~") | tonumber? // .)) as $p
+        | if $op.op == "test" then
+            (if getpath($p) != $op.value then error("test failed") else . end)
+          elif $op.op == "remove" then
             (if getpath($p) == null then error("no such path") else delpaths([$p]) end)
           else setpath($p; $op.value) end)' "$f" > "$f.tmp" 2>/dev/null || {
       rm -f "$f.tmp"
@@ -630,6 +637,105 @@ created_sizes() {
   if [ "$(created_sizes | head -1)" != "move-vm-disk-data 6152Mi" ]; then
     echo "FAIL: the copy was not sized from the claim's capacity"
     created_sizes
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+# The Job puts vm-disk.cozystack.io/moving on a VM as a lock while it copies
+# one of its disks live. A lock left behind holds every later move on that
+# VM, so the Job drops it on its way out unless a live copy is pending.
+@test "a move that fails before its live copy starts leaves no lock on the VM" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  add_vm vm-a yes
+
+  rc=0
+  FAIL_PATCH=1 run_move "$tmp" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: move succeeded although the VM could not be patched"
+    cat "$tmp/out"
+    false
+  fi
+  if jq -e '.metadata.annotations["vm-disk.cozystack.io/moving"] != null' "$WORLD/virtualmachine/vm-a.json" >/dev/null; then
+    echo "FAIL: the failed move left its lock on the VM"
+    cat "$tmp/out"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "a move stopped during a live copy keeps the lock the next Job needs" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  add_vm vm-a yes
+  # The copy is too small for KubeVirt, so the migration never completes and
+  # the fake sleep stops the Job.
+  jq '.metadata.annotations.REAL_SIZE = "999Gi"' "$WORLD/persistentvolumeclaim/vm-disk-data.json" > "$tmp/pvc"
+  mv "$tmp/pvc" "$WORLD/persistentvolumeclaim/vm-disk-data.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: move finished although the migration could not"
+    false
+  fi
+  vm="$WORLD/virtualmachine/vm-a.json"
+  if [ "$(jq -r '.metadata.annotations["vm-disk.cozystack.io/moving"] // ""' "$vm")" != vm-disk-data ] ||
+    [ "$(jq -r '.spec.template.spec.volumes[1].dataVolume.name' "$vm")" != move-vm-disk-data ]; then
+    echo "FAIL: the VM lost the lock while it still names the copy"
+    cat "$vm"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "a lock left by a move nobody runs any more is taken over" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  add_vm vm-a yes
+  jq '.metadata.annotations["vm-disk.cozystack.io/moving"] = "vm-disk-other"' \
+    "$WORLD/virtualmachine/vm-a.json" > "$tmp/vm"
+  mv "$tmp/vm" "$WORLD/virtualmachine/vm-a.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if jq -e '.metadata.annotations["vm-disk.cozystack.io/moving"] != null' "$WORLD/virtualmachine/vm-a.json" >/dev/null; then
+    echo "FAIL: a lock was left on the VM"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "a lock held by another disk's move under way is waited for" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  add_vm vm-a yes
+  jq '.metadata.annotations["vm-disk.cozystack.io/moving"] = "vm-disk-other"' \
+    "$WORLD/virtualmachine/vm-a.json" > "$tmp/vm"
+  mv "$tmp/vm" "$WORLD/virtualmachine/vm-a.json"
+  echo '{"kind": "DataVolume", "metadata": {"name": "move-vm-disk-other"}, "spec": {"source": {"blank": {}}, "storage": {}}, "status": {"phase": "Succeeded"}}' \
+    > "$WORLD/datavolume/move-vm-disk-other.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -eq 0 ] || ! grep -q "is moving another disk" "$tmp/out"; then
+    echo "FAIL: the move did not wait for the other disk's move"
+    cat "$tmp/out"
+    false
+  fi
+  if [ "$(jq -r '.metadata.annotations["vm-disk.cozystack.io/moving"]' "$WORLD/virtualmachine/vm-a.json")" != vm-disk-other ]; then
+    echo "FAIL: the lock of a move under way was taken"
     false
   fi
   rm -rf "$tmp"

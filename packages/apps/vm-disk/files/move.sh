@@ -99,6 +99,27 @@ release_vm() {
   kubectl annotate virtualmachine "$rel_vm" "$LOCK_ANN-" >/dev/null
 }
 
+# Run on every exit. On a failure or a stop it drops this move's lock from
+# each VM that has no live copy of the disk pending, that is no
+# updateVolumesStrategy, so the lock does not hold other disks' moves on that
+# VM. A VM with a live copy pending keeps it: it names a claim of this move,
+# and the next Job reads the lock to point it back if it stopped mid-copy.
+unlock() {
+  u_rc=$?
+  trap - EXIT
+  if [ "$u_rc" -ne 0 ]; then
+    set +e
+    for u_vm in $( { vms_naming "$DISK"; vms_naming "$COPY"; } 2>/dev/null | sort -u); do
+      u_state=$(kubectl get virtualmachine "$u_vm" -o json 2>/dev/null |
+        jq -r --arg k "$LOCK_ANN" '"\(.metadata.annotations[$k] // "") \(.spec.updateVolumesStrategy // "")"')
+      [ "$u_state" = "$DISK " ] || continue
+      kubectl annotate virtualmachine "$u_vm" "$LOCK_ANN-" >/dev/null &&
+        log "released the move lock on VM $u_vm"
+    done
+  fi
+  exit "$u_rc"
+}
+
 # The request of a copy of claim $1: the claim's size, its capacity or else
 # its request, never less than $SIZE, rounded up to a whole MiB, plus PAD_MIB.
 #
@@ -189,6 +210,17 @@ live_copy() {
   l_vm=$1 l_from=$2 l_to=$3
   until kubectl annotate virtualmachine "$l_vm" "$LOCK_ANN=$DISK" >/dev/null 2>&1 ||
     [ "$(lock_of "$l_vm")" = "$DISK" ]; do
+    # A lock whose disk has no move DataVolume (vm-disk.moveName) is left
+    # over from a move that was stopped by hand; take it over, but only if
+    # it still names that disk.
+    l_holder=$(lock_of "$l_vm")
+    if [ -n "$l_holder" ] && [ -z "$(dv "move-$l_holder")" ]; then
+      log "VM $l_vm holds a lock of $l_holder, which is not moving; taking it over"
+      kubectl patch virtualmachine "$l_vm" --type json -p "$(jq -nc --arg p "/metadata/annotations/$(echo "$LOCK_ANN" | sed 's,/,~1,')" \
+        --arg old "$l_holder" --arg new "$DISK" '[{op: "test", path: $p, value: $old}, {op: "replace", path: $p, value: $new}]')" \
+        >/dev/null 2>&1 || true
+      continue
+    fi
     log "VM $l_vm is moving another disk, waiting for it to finish"
     sleep "$POLL"
   done
@@ -302,6 +334,10 @@ finish() {
   for vm in $(vms_naming "$DISK"); do release_vm "$vm"; done
   log "VMDisk $DISK is in StorageClass $CLASS"
 }
+
+trap unlock EXIT
+# A stopped Job (its deletion, an eviction) exits through unlock as well.
+trap 'exit 143' TERM INT HUP
 
 disk=$(dv "$DISK")
 if [ -n "$disk" ] && [ "$(echo "$disk" | jq -r --arg k "$SC_ANN" '.metadata.annotations[$k] // ""')" != "$CLASS" ]; then
