@@ -205,3 +205,19 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --whitelist-domain=keycloak.example.org
+
+  # A shared CSRF cookie fails the re-login callback of every console tab but the
+  # last one to start a sign-in after a logout ("CSRF token mismatch", 403).
+  - it: keeps one CSRF cookie per sign-in flow
+    template: templates/gatekeeper.yaml
+    set:
+      _cluster:
+        root-host: example.org
+        oidc-enabled: "true"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-per-request=true
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-per-request-limit=10
