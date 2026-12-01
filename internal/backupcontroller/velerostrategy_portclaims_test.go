@@ -223,14 +223,35 @@ func TestCreateResourceModifiersConfigMap_InPlace_PinsPortClaims(t *testing.T) {
 		if !reflect.DeepEqual(rule.Conditions.Namespaces, []string{ns}) {
 			t.Errorf("rule %d namespaces = %v", i, rule.Conditions.Namespaces)
 		}
-		var patch map[string]map[string]string
-		if err := yaml.Unmarshal([]byte(rule.MergePatches[0].PatchData), &patch); err != nil {
-			t.Fatalf("rule %d patch: %v", i, err)
+		patch := portClaimPatch(t, rule)
+		if patch.Spec.IP != want.IP || patch.Spec.MAC != want.MAC {
+			t.Errorf("rule %d patch = %+v, want spec ip %s mac %s", i, patch, want.IP, want.MAC)
 		}
-		if patch["spec"]["ip"] != want.IP || patch["spec"]["mac"] != want.MAC {
-			t.Errorf("rule %d patch = %v, want spec ip %s mac %s", i, patch, want.IP, want.MAC)
+		// The chart adopts the spec of a claim marked restored instead of
+		// refusing it as an address its values do not ask for.
+		if got := patch.Metadata.Annotations[addressOriginAnnotation]; got != addressOriginRestored {
+			t.Errorf("rule %d %s = %q, want %q", i, addressOriginAnnotation, got, addressOriginRestored)
 		}
 	}
+}
+
+type portClaimPatchData struct {
+	Metadata struct {
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
+	Spec struct {
+		IP  string `json:"ip"`
+		MAC string `json:"mac"`
+	} `json:"spec"`
+}
+
+func portClaimPatch(t *testing.T, rule resourceModifierRule) portClaimPatchData {
+	t.Helper()
+	var patch portClaimPatchData
+	if err := yaml.Unmarshal([]byte(rule.MergePatches[0].PatchData), &patch); err != nil {
+		t.Fatalf("patch %q: %v", rule.MergePatches[0].PatchData, err)
+	}
+	return patch
 }
 
 // A copy must not take the source VM's address, even with
@@ -282,6 +303,11 @@ func TestCreateResourceModifiersConfigMap_ExistingPortClaimKeepsSpec(t *testing.
 	rules := portClaimRules(modifierRules(t, cm))
 	if len(rules) != 1 || !strings.Contains(rules[0].Conditions.ResourceNameRegex, "back") {
 		t.Fatalf("PortClaim rules = %+v, want one for the claim whose spec already pins its identity", rules)
+	}
+	// A live claim with spec.ip may be one the user pinned through the chart;
+	// marking it restored would let the chart drop that pin silently.
+	if patch := portClaimPatch(t, rules[0]); patch.Metadata.Annotations != nil {
+		t.Errorf("live claim patch sets annotations %v, want its metadata left alone", patch.Metadata.Annotations)
 	}
 }
 

@@ -37,6 +37,13 @@ const (
 	// Release label the vm-instance chart puts on its PortClaims; the default
 	// Velero strategy selects the VM's objects by the same label.
 	appInstanceLabel = "app.kubernetes.io/instance"
+	// addressOriginAnnotation marks a PortClaim the restore created with the
+	// recorded identity in its spec. The vm-instance chart refuses a claim
+	// whose spec.ip its values do not ask for, to keep an address the user
+	// pinned from being dropped silently; on a claim marked restored it keeps
+	// the spec instead, since the VM's values never named that address.
+	addressOriginAnnotation = "sdn.cozystack.io/address-origin"
+	addressOriginRestored   = "restored"
 )
 
 // portClaimResource is the identity a PortClaim pinned at backup time.
@@ -197,7 +204,9 @@ func (r *RestoreJobReconciler) releaseStalePortClaims(ctx context.Context, resto
 
 // portClaimModifierRules returns the resource modifier rules that write the
 // recorded identity into the spec of each restored PortClaim. Velero creates a
-// missing claim with that spec, so cozyplane pins the recorded address and MAC.
+// missing claim with that spec, so cozyplane pins the recorded address and MAC,
+// and marks it with addressOriginAnnotation so the vm-instance chart adopts the
+// pinned spec rather than refusing it.
 // A claim that exists still (it holds the recorded identity, see
 // releaseStalePortClaims) is patched by Velero's existingResourcePolicy=update
 // instead; its immutable spec is given back unchanged so the patch is accepted.
@@ -206,11 +215,13 @@ func (r *RestoreJobReconciler) portClaimModifierRules(ctx context.Context, ns st
 	var rules []resourceModifierRule
 	for _, want := range claims {
 		ip, mac := want.IP, want.MAC
+		recreated := true
 		live, err := r.Resource(portClaimGVR).Namespace(ns).Get(ctx, want.Name, metav1.GetOptions{})
 		switch {
 		case err == nil:
 			ip, _, _ = unstructured.NestedString(live.Object, "spec", "ip")
 			mac, _, _ = unstructured.NestedString(live.Object, "spec", "mac")
+			recreated = false
 		case isAPIAbsent(err):
 		default:
 			// Pin the recorded identity anyway: at worst Velero warns that it
@@ -227,7 +238,16 @@ func (r *RestoreJobReconciler) portClaimModifierRules(ctx context.Context, ns st
 		if len(spec) == 0 {
 			continue
 		}
-		patch, err := marshalPatchData(map[string]any{"spec": spec})
+		data := map[string]any{"spec": spec}
+		if recreated {
+			// Only a claim Velero creates gets the mark: a live one may be a
+			// claim the user pinned through the chart, which must stay
+			// guarded.
+			data["metadata"] = map[string]any{
+				"annotations": map[string]any{addressOriginAnnotation: addressOriginRestored},
+			}
+		}
+		patch, err := marshalPatchData(data)
 		if err != nil {
 			return nil, err
 		}
