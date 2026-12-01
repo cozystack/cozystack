@@ -61,10 +61,12 @@
   storageClassName on a PVC is immutable, and a StatefulSet's volumeClaimTemplate
   cannot be patched at all. The upstream chart renders both the jobservice PVC and
   the trivy VCT without a storageClassName unless one is passed, so on first install
-  the default-StorageClass admission stamps the cluster default onto the live object.
-  To avoid an immutable-field rejection on upgrade we keep the rendered value equal
-  to the live one: preserve an existing object's storageClassName, and only fall back
-  to the configured storageClass for a fresh install. See issue #2368.
+  the default-StorageClass admission stamps the cluster default onto the jobservice
+  PVC, while the StatefulSet keeps its template as rendered and only the PVCs it
+  creates get the default. To avoid an immutable-field rejection on upgrade we keep
+  the rendered value equal to the live one: preserve the storageClassName of the
+  jobservice PVC and of the trivy StatefulSet's template, and only fall back to the
+  configured storageClass for a fresh install. See issue #2368.
 
   A live object pinned to an explicit "" (no dynamic provisioning) must round-trip
   too: upstream maps the "-" sentinel back to storageClassName: "", so forward "-"
@@ -83,13 +85,15 @@
   {{- end }}
 {{- end }}
 
-{{- /* The trivy StatefulSet's VCT is named "data", so its PVCs are
-       data-<release>-trivy-0..N; the class is identical across ordinals, so the
-       first ordinal is representative. */}}
-{{- $trivyPvc := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "data-%s-trivy-0" .Release.Name) }}
+{{- $trivySts := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-trivy" .Release.Name) }}
 {{- $trivyStorageClass := .Values.storageClass }}
-{{- if $trivyPvc }}
-  {{- $trivySpec := $trivyPvc.spec | default dict }}
+{{- if $trivySts }}
+  {{- $trivySpec := dict }}
+  {{- range ($trivySts.spec.volumeClaimTemplates | default list) }}
+    {{- if eq .metadata.name "data" }}
+      {{- $trivySpec = .spec | default dict }}
+    {{- end }}
+  {{- end }}
   {{- if hasKey $trivySpec "storageClassName" }}
     {{- $trivyStorageClass = $trivySpec.storageClassName | default "-" }}
   {{- else }}
