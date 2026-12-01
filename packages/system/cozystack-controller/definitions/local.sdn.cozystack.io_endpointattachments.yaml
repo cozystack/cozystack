@@ -89,6 +89,18 @@ spec:
                   Endpoint selects which tenant-facing Service of the application to
                   attach the address to.
                 properties:
+                  network:
+                    description: |-
+                      Network selects which of a VM's networks the address is bound to, by
+                      the name the VMInstance lists it under in networks. Empty binds the
+                      VM's primary interface. It applies only to method WholeIP on a backend
+                      in a cozyplane VPC, where the network's VPC is the VirtualPrivateCloud
+                      application's release, virtualprivatecloud-<network>, in this
+                      namespace; the controller reports NetworkUnsupported anywhere else.
+                      Changing it re-points the binding without releasing the address.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
                   serviceName:
                     description: |-
                       ServiceName is a tenant-facing Service of the application, in the

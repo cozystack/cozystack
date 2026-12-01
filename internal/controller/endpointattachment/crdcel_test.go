@@ -19,6 +19,7 @@ package endpointattachment
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
@@ -140,6 +141,12 @@ func spec(lb map[string]interface{}) map[string]interface{} {
 	return s
 }
 
+// withNetwork sets endpoint.network on a spec built by spec.
+func withNetwork(s map[string]interface{}, network string) map[string]interface{} {
+	s["endpoint"].(map[string]interface{})["network"] = network
+	return s
+}
+
 func TestCreateAdmission(t *testing.T) {
 	a := specValidator(t)
 	tests := []struct {
@@ -163,6 +170,9 @@ func TestCreateAdmission(t *testing.T) {
 		{name: "unknown method", spec: spec(map[string]interface{}{"method": "Magic"}), wantReject: true},
 		{name: "unknown family", spec: spec(map[string]interface{}{"family": "IPv5"}), wantReject: true},
 		{name: "port out of range", spec: spec(map[string]interface{}{"ports": []interface{}{int64(70000)}}), wantReject: true},
+		{name: "network names a VMInstance network", spec: withNetwork(spec(map[string]interface{}{"method": "WholeIP"}), "frontend")},
+		{name: "network is not a DNS label", spec: withNetwork(spec(map[string]interface{}{"method": "WholeIP"}), "Front_End"), wantReject: true},
+		{name: "network longer than a DNS label", spec: withNetwork(spec(map[string]interface{}{"method": "WholeIP"}), strings.Repeat("a", 64)), wantReject: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -207,6 +217,7 @@ func TestUpdateAdmission(t *testing.T) {
 			s["endpoint"].(map[string]interface{})["serviceName"] = "postgres-mydb-rw"
 		})},
 		{name: "member removed", new: mutate(func(s map[string]interface{}) { delete(s, "loadBalancer") }), wantReject: true},
+		{name: "network added", new: mutate(func(s map[string]interface{}) { withNetwork(s, "backend") })},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
