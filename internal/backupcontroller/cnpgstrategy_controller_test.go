@@ -2503,9 +2503,14 @@ func newAttachedObjectStoreFixture(t *testing.T, startedAt time.Time, liveDestin
 	f := newCNPGRolloutFixture(t, newRolloutBackupJob(startedAt),
 		newRolloutCluster(cnpgClusterHealthyPhase, buildBarmanPlugin(rolloutCluster, rolloutCluster)),
 		newRolloutInstancePod(time.Now().Add(-time.Hour)))
+	// The ObjectStore an earlier backup wrote carries the sidecar configuration
+	// too; one without it reads as a change that rolls the instances.
 	store := &cnpgtypes.ObjectStore{
 		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: rolloutCluster},
-		Spec:       cnpgtypes.ObjectStoreSpec{Configuration: cnpgtypes.BarmanObjectStoreConfiguration{DestinationPath: liveDestination}},
+		Spec: cnpgtypes.ObjectStoreSpec{
+			Configuration:                cnpgtypes.BarmanObjectStoreConfiguration{DestinationPath: liveDestination},
+			InstanceSidecarConfiguration: barmanSidecarConfiguration(),
+		},
 	}
 	if err := f.c.Create(context.Background(), store); err != nil {
 		t.Fatalf("seed ObjectStore: %v", err)
@@ -2520,6 +2525,73 @@ func (f *cnpgRolloutFixture) liveDestination() string {
 		f.t.Fatalf("get ObjectStore: %v", err)
 	}
 	return store.Spec.Configuration.DestinationPath
+}
+
+// A change of the barman-cloud sidecar configuration on an ObjectStore that
+// already exists restarts every instance of the Cluster, as attaching the
+// plugin does. A cnpg.io/Backup created in the same pass fails with "instance
+// manager was restarted during backup", so the job must wait for the rollout
+// exactly as it does for an attach.
+func TestReconcileCNPG_SidecarChangeWaitsForRolloutBeforeBackup(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://bucket/")
+	// The ObjectStore predates the sidecar configuration the template now renders.
+	store := &cnpgtypes.ObjectStore{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, store); err != nil {
+		t.Fatalf("get ObjectStore: %v", err)
+	}
+	store.Spec.InstanceSidecarConfiguration = nil
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatalf("drop sidecar configuration from ObjectStore: %v", err)
+	}
+
+	oldPod := &corev1.Pod{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster + "-1"}, oldPod); err != nil {
+		t.Fatalf("get original instance pod: %v", err)
+	}
+	j, backups := f.pass()
+	if len(backups) != 0 {
+		t.Fatalf("a cnpg.io/Backup was created in the pass that changed the barman-cloud sidecar configuration, while CNPG rolls the instances: %+v", backups)
+	}
+	if cond := apimeta.FindStatusCondition(j.Status.Conditions, "Ready"); cond == nil || cond.Reason != "WaitingForPluginRollout" {
+		t.Fatalf("Ready condition = %+v, want reason WaitingForPluginRollout", cond)
+	}
+	// The latch pass must not write the new sidecar configuration: if its
+	// status write is lost, the next pass has to see the same change.
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, store); err != nil {
+		t.Fatalf("get ObjectStore: %v", err)
+	}
+	if store.Spec.InstanceSidecarConfiguration != nil {
+		t.Fatalf("ObjectStore carries the new sidecar configuration after the latch pass, so a lost latch would hide the change: %+v", store.Spec.InstanceSidecarConfiguration)
+	}
+	latch := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut)
+	if latch == nil {
+		t.Fatalf("no %s latch: %+v", backupCondPluginRolledOut, j.Status.Conditions)
+	}
+	// Leave enough time between the two passes to distinguish the write pass
+	// restarting the latch from preserving its original transition time.
+	latch.LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Hour))
+	if err := f.c.Status().Update(context.Background(), j); err != nil {
+		t.Fatalf("age rollout latch: %v", err)
+	}
+	// A pod can be recreated after the latch but before this pass writes the
+	// ObjectStore. That recreation predates the sidecar change and must not
+	// satisfy its rollout wait.
+	preWritePod := newRolloutInstancePod(latch.LastTransitionTime.Add(time.Minute))
+	f.replacePod(oldPod, preWritePod)
+	j, backups = f.pass()
+	if len(backups) != 0 {
+		t.Fatalf("created a Backup after a pod recreated before the sidecar write: %+v", backups)
+	}
+	writeLatch := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut)
+	if writeLatch == nil || !writeLatch.LastTransitionTime.After(latch.LastTransitionTime.Time) {
+		t.Fatalf("sidecar write did not restart rollout latch: before=%+v after=%+v", latch, writeLatch)
+	}
+	postWritePod := newRolloutInstancePod(writeLatch.LastTransitionTime.Add(time.Minute))
+	f.replacePod(preWritePod, postWritePod)
+	_, backups = f.pass()
+	if len(backups) != 1 {
+		t.Fatalf("after an instance recreated for the sidecar write, got %d Backups, want 1", len(backups))
+	}
 }
 
 // seedCNPGBackup creates a cnpg.io/Backup of cluster owned by the BackupJob
@@ -3358,7 +3430,10 @@ func TestReconcileCNPG_UnchangedWriteClaimsTheDestinationForTheRollout(t *testin
 	store := &cnpgtypes.ObjectStore{
 		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: rolloutCluster,
 			Annotations: map[string]string{cnpgDestinationWrittenByAnnotation: "bj-old"}},
-		Spec: cnpgtypes.ObjectStoreSpec{Configuration: cnpgtypes.BarmanObjectStoreConfiguration{DestinationPath: "s3://bucket/"}},
+		Spec: cnpgtypes.ObjectStoreSpec{
+			Configuration:                cnpgtypes.BarmanObjectStoreConfiguration{DestinationPath: "s3://bucket/"},
+			InstanceSidecarConfiguration: barmanSidecarConfiguration(),
+		},
 	}
 	if err := f.c.Create(context.Background(), store); err != nil {
 		t.Fatalf("seed ObjectStore: %v", err)
