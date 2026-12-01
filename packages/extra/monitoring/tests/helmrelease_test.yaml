@@ -217,3 +217,11 @@ tests:
       - equal:
           path: spec.values.vmagent.externalLabels.cluster
           value: "prod: eu/west #1"
+
+  # VictoriaLogs reads a retentionPeriod without a unit as months, so the
+  # default has to carry one: "1" kept a month of logs on a 10Gi volume.
+  - it: keeps logs for seven days by default
+    asserts:
+      - equal:
+          path: spec.values.logsStorages[0].retentionPeriod
+          value: 7d

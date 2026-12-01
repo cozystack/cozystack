@@ -35,3 +35,10 @@ tests:
     asserts:
       - notExists:
           path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+
+  # VictoriaLogs reads a retentionPeriod without a unit as months.
+  - it: keeps logs for seven days by default
+    asserts:
+      - equal:
+          path: spec.vlstorage.retentionPeriod
+          value: 7d

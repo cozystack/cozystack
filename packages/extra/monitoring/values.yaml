@@ -90,7 +90,7 @@ metricsStorages:
 ## @field {string} name - Name of the storage instance.
 ## @maxLength 63
 ## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-## @field {string} retentionPeriod="1" - Retention period for logs.
+## @field {string} retentionPeriod="7d" - Retention period for logs. Give a unit (h, d, w or y): VictoriaLogs reads a number without one as months.
 ## @field {string} storage="10Gi" - Persistent volume size. On top of retentionPeriod, the store drops its oldest day of logs once its filesystem is 80% full. VictoriaLogs always keeps the last two days, so logs arriving faster than the volume holds for two days can still fill it.
 ## @pattern ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
 ## @field {string} storageClassName="replicated" - StorageClass used to store the data.
@@ -100,7 +100,7 @@ metricsStorages:
 ## @param {[]LogsStorage} logsStorages - Configuration of logs storage instances.
 logsStorages:
 - name: generic
-  retentionPeriod: "1"
+  retentionPeriod: "7d"
   storage: 10Gi
   storageClassName: replicated
 
