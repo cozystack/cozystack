@@ -45,6 +45,46 @@ tests:
       - notExists:
           path: spec.mac
 
+  # A network added to a running VM reaches no launcher pod's annotations
+  # (KubeVirt copies them only when it creates the VMI); cozyplane finds the
+  # secondary claim through this list on the primary claim instead.
+  - it: lists the secondary claims on the primary claim
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: one
+        - name: two
+        - name: three
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.annotations["sdn.cozystack.io/port-claims"]
+          value: test-vm.two,test-vm.three
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: test-vm.two
+        documentIndex: 1
+      - notExists:
+          path: metadata.annotations
+        documentIndex: 1
+
+  - it: lists nothing on the claim of a VM in one VPC
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+    asserts:
+      - notExists:
+          path: metadata.annotations
+
   - it: binds the VM's launcher pods to the claim
     template: templates/vm.yaml
     capabilities:
