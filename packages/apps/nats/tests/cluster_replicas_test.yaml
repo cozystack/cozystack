@@ -1,0 +1,119 @@
+suite: NATS runs standalone only for one replica
+
+# The upstream chart requires 2 or more cluster replicas with JetStream. A
+# one-replica NATS rendered as a cluster never elected a JetStream meta leader,
+# so the pod stayed not ready and the release waited out its timeout.
+release:
+  name: my-nats
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cozy.local
+
+templates:
+  - templates/nats.yaml
+
+tests:
+  - it: runs a single server without cluster routes when replicas is 1
+    set:
+      replicas: 1
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.nats.config.cluster.enabled
+          value: false
+
+  - it: keeps a release scaled to zero at zero pods
+    set:
+      replicas: 0
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.nats.config.cluster.enabled
+          value: true
+      - equal:
+          path: spec.values.nats.config.cluster.replicas
+          value: 0
+
+  - it: keeps the cluster for 2 replicas
+    set:
+      replicas: 2
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.nats.config.cluster.enabled
+          value: true
+      - equal:
+          path: spec.values.nats.config.cluster.replicas
+          value: 2
+
+  - it: refuses a cluster port from config.merge on a standalone server
+    set:
+      replicas: 1
+      config:
+        merge:
+          cluster:
+            port: 6222
+    asserts:
+      - failedTemplate:
+          errorMessage: "nats: config.merge sets cluster.port, which makes the single server run JetStream as a cluster, and with no routes it does not start. Remove it, or run 2 or more replicas."
+
+  - it: refuses a gateway port from config.merge on a standalone server
+    set:
+      replicas: 1
+      config:
+        merge:
+          gateway:
+            name: east
+            port: 7222
+    asserts:
+      - failedTemplate:
+          errorMessage: "nats: config.merge sets gateway.port, which makes the single server run JetStream as a cluster, and with no routes it does not start. Remove it, or run 2 or more replicas."
+
+  - it: refuses a cluster listen address in any key case on a standalone server
+    set:
+      replicas: 1
+      config:
+        merge:
+          Cluster:
+            Listen: 0.0.0.0:6222
+    asserts:
+      - failedTemplate:
+          errorMessage: "nats: config.merge sets Cluster.Listen, which makes the single server run JetStream as a cluster, and with no routes it does not start. Remove it, or run 2 or more replicas."
+
+  - it: keeps a cluster name from config.merge on a standalone server
+    set:
+      replicas: 1
+      config:
+        merge:
+          cluster:
+            name: my-cluster
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.nats.config.merge.cluster.name
+          value: my-cluster
+
+  - it: keeps a cluster port from config.merge on a cluster
+    set:
+      replicas: 3
+      config:
+        merge:
+          cluster:
+            port: 6222
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.nats.config.merge.cluster.port
+          value: 6222
