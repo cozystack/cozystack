@@ -3,7 +3,9 @@
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
        and MAC through the upgrade. The spec is immutable, the requested
-       address included: vm.yaml refuses a change to it. */}}
+       address included: vm.yaml refuses a change to it, and a claim a backup
+       restore recreated is rendered back as it is. */}}
+{{- $restored := include "virtual-machine.restoredPortClaim" (list . (index $networks 0)) | fromJson }}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
@@ -14,7 +16,10 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
-  {{- with (index $networks 0).ip }}
+  {{- with ((index $networks 0).ip | default $restored.ip) }}
   ip: {{ toString . | quote }}
+  {{- end }}
+  {{- with $restored.mac }}
+  mac: {{ . | quote }}
   {{- end }}
 {{- end }}
