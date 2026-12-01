@@ -38,12 +38,16 @@
 {{- end }}
 {{- /* A requested address becomes PortClaim.spec.ip. What can be told from the
        values alone is refused here, with a message naming the network: a
-       string that is no IP address, and one cozyplane's API server would
-       refuse as non-canonical. Whether the address lies inside the VPC and
-       is free is cozyplane's to say, when the launcher pod's interface is
-       set up. */}}
+       string that is no IP address, one cozyplane's API server would refuse
+       as non-canonical, and, once the VPC exists, an address of the other
+       family than the VPC range cozyplane allocates interfaces from. Whether
+       the address lies inside that range and is free is cozyplane's to say,
+       when the launcher pod's interface is set up. The claim's spec is
+       immutable, so a change to the address of a claim that already exists
+       is refused here too, before the API server refuses the upgrade. */}}
 {{- range $i, $net := ($networks | default list) }}
 {{-   $ip := toString ($net.ip | default "") }}
+{{-   $vpcName := printf "virtualprivatecloud-%s" $net.name }}
 {{-   if $ip }}
 {{-     if not $cozyplaneSDN }}
 {{-       fail (printf "networks[%d].ip (%s) pins the VM's address in VirtualPrivateCloud %q through a cozyplane PortClaim, but the cluster does not serve sdn.cozystack.io: a fixed address needs the cozyplane networking variant. Remove ip from the network." $i $ip $net.name) }}
@@ -54,6 +58,24 @@
 {{-     end }}
 {{-     if ne $parsed.canonical $ip }}
 {{-       fail (printf "networks[%d].ip (%s) must be written in canonical form, as %s" $i $ip $parsed.canonical) }}
+{{-     end }}
+{{-     $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $.Release.Namespace $vpcName | default dict }}
+{{-     with (dig "spec" "cidrs" (list) $vpc) }}
+{{-       $cidr := toString (first .) }}
+{{-       $vpcFamily := ternary 6 4 (contains ":" $cidr) }}
+{{-       if ne (int $parsed.family) $vpcFamily }}
+{{-         fail (printf "networks[%d].ip (%s) is an IPv%d address, but VirtualPrivateCloud %q gives interfaces IPv%d addresses, from its first range %s" $i $ip (int $parsed.family) $net.name $vpcFamily $cidr) }}
+{{-       end }}
+{{-     end }}
+{{-   end }}
+{{-   if $cozyplaneSDN }}
+{{-     $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $.Release.Namespace (include "virtual-machine.fullname" $) | default dict }}
+{{-     $liveIP := dig "spec" "ip" "" $claim }}
+{{-     if and $claim (eq (dig "spec" "vpcRef" "name" "" $claim) $vpcName) (ne $liveIP $ip) }}
+{{-       $held := dig "status" "ip" "" $claim }}
+{{-       $state := ternary (printf "holds %s" $held) "already has a PortClaim" (ne $held "") }}
+{{-       $change := ternary (printf "cannot change to %s" $ip) (printf "cannot be removed while the interface was created with %s" $liveIP) (ne $ip "") }}
+{{-       fail (printf "networks[%d].ip %s: the VM's interface in VirtualPrivateCloud %q %s, and that PortClaim cannot be changed. The interface keeps its address for the life of the VM; to give it another one, delete the VM and create it again." $i $change $net.name $state) }}
 {{-     end }}
 {{-   end }}
 {{- end }}
