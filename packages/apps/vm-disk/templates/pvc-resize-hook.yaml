@@ -1,23 +1,32 @@
+{{- /* The claim grows to storage when storage is larger than it. A smaller
+       storage is refused, as a PersistentVolumeClaim cannot shrink: accepting
+       it would leave the VMDisk reporting a size its disk does not have while
+       the release reports success.
+
+       The refusal compares storage with the size the user asked for last,
+       recorded on the DataVolume (vm-disk.storageAnnotation), not with the
+       claim. A move to another StorageClass pads each copy over its source
+       (copy_size in move.sh), so after a move the claim is a little larger
+       than storage, and that padding is not a size anyone asked for. Mid-move
+       the record is read from the move DataVolume. A disk created before the
+       size was recorded is compared with its claim, as before. */}}
 {{- $existingPVC := lookup "v1" "PersistentVolumeClaim" .Release.Namespace .Release.Name }}
+{{- $existingDV := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" .Release.Namespace .Release.Name | default (lookup "cdi.kubevirt.io/v1beta1" "DataVolume" .Release.Namespace (include "vm-disk.moveName" .)) | default dict }}
+{{- $recordedStorage := dig "metadata" "annotations" (include "vm-disk.storageAnnotation" .) "" $existingDV | toString }}
 {{- $shouldResize := false -}}
-{{- if and $existingPVC .Values.storage -}}
-  {{- $currentStorage := $existingPVC.spec.resources.requests.storage | toString -}}
-  {{- if ne $currentStorage .Values.storage -}}
-    {{- $oldSize := (include "cozy-lib.resources.toFloat" $currentStorage) | float64 -}}
-    {{- $newSize := (include "cozy-lib.resources.toFloat" .Values.storage) | float64 -}}
-    {{- if gt $newSize $oldSize -}}
-      {{- $shouldResize = true -}}
-    {{- else if lt $newSize $oldSize -}}
-      {{- /* A PersistentVolumeClaim cannot shrink. Accepting the smaller value would
-             leave the VMDisk reporting a size its disk does not have while the
-             release reports success, so refuse it instead. */ -}}
-      {{- $shown := $currentStorage -}}
-      {{- /* CDI writes the claim's request in bytes; show it in Gi when it is whole. */ -}}
-      {{- if and (regexMatch "^[0-9]+$" $currentStorage) (eq (mod (int64 $currentStorage) 1073741824) 0) -}}
-        {{- $shown = printf "%dGi" (div (int64 $currentStorage) 1073741824) -}}
-      {{- end -}}
-      {{- fail (printf "VMDisk storage cannot be reduced: the disk is %s, the requested size is %s. Set storage back to %s or larger." $shown .Values.storage $shown) -}}
-    {{- end -}}
+{{- if .Values.storage -}}
+  {{- $newSize := (include "cozy-lib.resources.toFloat" (.Values.storage | toString)) | float64 -}}
+  {{- $currentStorage := "" -}}
+  {{- if $existingPVC -}}
+    {{- $currentStorage = dig "spec" "resources" "requests" "storage" "" $existingPVC | toString -}}
+  {{- end -}}
+  {{- $floor := $recordedStorage | default $currentStorage -}}
+  {{- if and $floor (lt $newSize ((include "cozy-lib.resources.toFloat" $floor) | float64)) -}}
+    {{- $shown := include "vm-disk.showSize" $floor -}}
+    {{- fail (printf "VMDisk storage cannot be reduced: the disk is %s, the requested size is %s. Set storage back to %s or larger." $shown (.Values.storage | toString) $shown) -}}
+  {{- end -}}
+  {{- if and $currentStorage (gt $newSize ((include "cozy-lib.resources.toFloat" $currentStorage) | float64)) -}}
+    {{- $shouldResize = true -}}
   {{- end -}}
 {{- end -}}
 

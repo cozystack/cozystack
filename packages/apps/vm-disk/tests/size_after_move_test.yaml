@@ -1,0 +1,208 @@
+suite: vm-disk size after a move
+
+# A move pads every copy over the claim it copies (copy_size in move.sh), so
+# after a move the claim is a little larger than storage: 1Gi comes back as
+# 1040Mi. The shrink refusal compares storage with the size the user asked
+# for, recorded on the DataVolume, so that padding never counts as a smaller
+# storage; a disk created before the record compares with its claim.
+
+release:
+  name: test-vm-disk
+  namespace: tenant-test
+templates:
+  - templates/pvc-resize-hook.yaml
+  - templates/move.yaml
+  - templates/dv.yaml
+
+set:
+  storage: 1Gi
+  storageClass: local
+  source: {http: {url: https://example.com/original.qcow2}}
+
+kubernetesProvider:
+  scheme:
+    "cdi.kubevirt.io/v1beta1/DataVolume":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachine":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachineInstance":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachineinstances}
+      namespaced: true
+    "v1/PersistentVolumeClaim":
+      gvr: {group: "", version: v1, resource: persistentvolumeclaims}
+      namespaced: true
+    "storage.k8s.io/v1/StorageClass":
+      gvr: {group: storage.k8s.io, version: v1, resource: storageclasses}
+      namespaced: false
+    "cdi.kubevirt.io/v1beta1/StorageProfile":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: storageprofiles}
+      namespaced: false
+
+tests:
+  - it: accepts the same storage after a move padded the claim
+    kubernetesProvider:
+      objects: &moved
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: local
+              vm-disk.cozystack.io/storage: 1Gi
+          spec:
+            source: {pvc: {name: move-test-vm-disk, namespace: tenant-test}}
+            storage: {resources: {requests: {storage: 1040Mi}}, storageClassName: local}
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {resources: {requests: {storage: "1090519040"}}}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/pvc-resize-hook.yaml
+      - hasDocuments: {count: 0}
+        template: templates/move.yaml
+      - equal:
+          path: metadata.annotations["vm-disk.cozystack.io/storage"]
+          value: 1Gi
+        template: templates/dv.yaml
+
+  - it: starts a move back after a move padded the claim
+    set:
+      storageClass: replicated
+    kubernetesProvider:
+      objects: *moved
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/pvc-resize-hook.yaml
+      - hasDocuments: {count: 5}
+        template: templates/move.yaml
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"CLASS","value":"replicated"'
+        template: templates/move.yaml
+        documentIndex: 0
+
+  - it: grows the claim only when storage exceeds the padded claim
+    set:
+      storage: 2Gi
+    kubernetesProvider:
+      objects: *moved
+    asserts:
+      - containsDocument: {kind: Job, apiVersion: batch/v1}
+        template: templates/pvc-resize-hook.yaml
+        documentIndex: 0
+      - equal:
+          path: metadata.annotations["vm-disk.cozystack.io/storage"]
+          value: 2Gi
+        template: templates/dv.yaml
+
+  - it: does not shrink the claim for a storage between the record and the padded claim
+    set:
+      storage: 1030Mi
+    kubernetesProvider:
+      objects: *moved
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/pvc-resize-hook.yaml
+      - equal:
+          path: metadata.annotations["vm-disk.cozystack.io/storage"]
+          value: 1030Mi
+        template: templates/dv.yaml
+
+  - it: still refuses a storage below the recorded one
+    set:
+      storage: 512Mi
+    kubernetesProvider:
+      objects: *moved
+    asserts:
+      - failedTemplate:
+          errorPattern: 'VMDisk storage cannot be reduced: the disk is 1Gi, the requested size is 512Mi. Set storage back to 1Gi or larger.'
+        template: templates/pvc-resize-hook.yaml
+
+  - it: reads the record from the move DataVolume while the disk's own is gone
+    set:
+      storage: 1Gi
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: move-test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/storage-class: local
+              vm-disk.cozystack.io/storage: 2Gi
+          spec:
+            source: {blank: {}}
+            storage: {resources: {requests: {storage: 2056Mi}}, storageClassName: local}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the disk is 2Gi, the requested size is 1Gi'
+        template: templates/pvc-resize-hook.yaml
+
+  - it: compares a disk without the record with its claim, in Mi when not a whole Gi
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: local
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 1040Mi}}, storageClassName: local}
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {resources: {requests: {storage: "1090519040"}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'VMDisk storage cannot be reduced: the disk is 1040Mi, the requested size is 1Gi. Set storage back to 1040Mi or larger.'
+        template: templates/pvc-resize-hook.yaml
+
+  - it: records storage on a new disk
+    asserts:
+      - equal:
+          path: metadata.annotations["vm-disk.cozystack.io/storage"]
+          value: 1Gi
+        template: templates/dv.yaml
+
+  - it: hands the Job a recorded storage for the disk it creates back
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 1Gi}}, storageClassName: replicated}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
+    asserts:
+      - matchRegex:
+          path: data["disk.json"]
+          pattern: '"vm-disk.cozystack.io/storage":"1Gi"'
+        template: templates/move.yaml
+        documentIndex: 0

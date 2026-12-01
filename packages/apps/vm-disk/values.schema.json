@@ -82,15 +82,9 @@
       "x-kubernetes-int-or-string": true
     },
     "storageClass": {
-      "description": "StorageClass used to store the data.",
+      "description": "StorageClass used to store the data. Changing it on an existing disk moves the data to the new class and keeps the disk's name: a VM running on the disk keeps running while KubeVirt copies it live, twice, and a disk no VM runs on is copied offline instead. While a move is under way the class and size cannot change again.",
       "type": "string",
       "default": "replicated",
-      "x-kubernetes-validations": [
-        {
-          "rule": "self == oldSelf",
-          "message": "storageClass is immutable"
-        }
-      ],
       "x-cozystack-options": {
         "source": "storageclass"
       }

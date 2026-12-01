@@ -1,0 +1,164 @@
+suite: vm-instance disks moving to another StorageClass
+
+# A VMDisk whose storageClass changes is moved by its own release: a Job copies
+# it into DataVolume move-vm-disk-<name> and back into vm-disk-<name> in the
+# new class, pointing a running VM at each in turn with
+# updateVolumesStrategy: Migration so KubeVirt copies the data live. This
+# chart must not undo that on an upgrade mid-move: while the move DataVolume
+# exists it keeps whichever of the two claims the VM is on, and the strategy
+# the Job set. Without a move, and without a cluster, a disk is always
+# vm-disk-<name> and no strategy is rendered.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  disks:
+    - name: system
+    - name: data
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "cdi.kubevirt.io/v1beta1/DataVolume":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachine":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+      namespaced: true
+tests:
+  - it: names each disk by its own DataVolume when nothing moves
+    kubernetesProvider:
+      objects:
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-system, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-data, namespace: tenant-test, annotations: {}}}
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[0].dataVolume.name", value: vm-disk-system}
+      - equal: {path: "spec.template.spec.volumes[1].dataVolume.name", value: vm-disk-data}
+      - notExists: {path: spec.updateVolumesStrategy}
+
+  - it: keeps the VM on the move copy with the Migration strategy the move Job set
+    kubernetesProvider:
+      objects:
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-system, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-data, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: move-vm-disk-data, namespace: tenant-test, annotations: {}}}
+        - apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: test-vm, namespace: tenant-test}
+          spec:
+            updateVolumesStrategy: Migration
+            template:
+              spec:
+                volumes:
+                  - {name: disk-system, dataVolume: {name: vm-disk-system}}
+                  - {name: disk-data, dataVolume: {name: move-vm-disk-data}}
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[0].dataVolume.name", value: vm-disk-system}
+      - equal: {path: "spec.template.spec.volumes[1].dataVolume.name", value: move-vm-disk-data}
+      - equal: {path: spec.updateVolumesStrategy, value: Migration}
+
+  - it: keeps the VM on the move copy while the disk's own DataVolume is recreated
+    kubernetesProvider:
+      objects:
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-system, namespace: tenant-test, annotations: {}}}
+        - apiVersion: cdi.kubevirt.io/v1beta1
+          kind: DataVolume
+          metadata:
+            name: move-vm-disk-data
+            namespace: tenant-test
+            annotations: {vm-disk.cozystack.io/optical: "false"}
+        - apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: test-vm, namespace: tenant-test}
+          spec:
+            updateVolumesStrategy: Migration
+            template:
+              spec:
+                volumes:
+                  - {name: disk-system, dataVolume: {name: vm-disk-system}}
+                  - {name: disk-data, dataVolume: {name: move-vm-disk-data}}
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[1].dataVolume.name", value: move-vm-disk-data}
+      - equal: {path: "spec.template.spec.domain.devices.disks[1].name", value: disk-data}
+      - exists: {path: "spec.template.spec.domain.devices.disks[1].disk"}
+
+  - it: keeps the VM on its own disk while it is copied offline
+    # A stopped VM is not repointed for an offline copy: the disk comes back
+    # under its own name, so nothing changes in the VM and no strategy is set.
+    kubernetesProvider:
+      objects:
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-system, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-data, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: move-vm-disk-data, namespace: tenant-test, annotations: {}}}
+        - apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: test-vm, namespace: tenant-test}
+          spec:
+            runStrategy: Halted
+            template:
+              spec:
+                volumes:
+                  - {name: disk-system, dataVolume: {name: vm-disk-system}}
+                  - {name: disk-data, dataVolume: {name: vm-disk-data}}
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[1].dataVolume.name", value: vm-disk-data}
+      - notExists: {path: spec.updateVolumesStrategy}
+
+  - it: drops the Migration strategy once the move is over
+    kubernetesProvider:
+      objects:
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-system, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-data, namespace: tenant-test, annotations: {}}}
+        - apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: test-vm, namespace: tenant-test}
+          spec:
+            updateVolumesStrategy: Migration
+            template:
+              spec:
+                volumes:
+                  - {name: disk-system, dataVolume: {name: vm-disk-system}}
+                  - {name: disk-data, dataVolume: {name: vm-disk-data}}
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[1].dataVolume.name", value: vm-disk-data}
+      - notExists: {path: spec.updateVolumesStrategy}
+
+  - it: refuses to attach a disk that is moving
+    kubernetesProvider:
+      objects:
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-system, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: vm-disk-data, namespace: tenant-test, annotations: {}}}
+        - {apiVersion: cdi.kubevirt.io/v1beta1, kind: DataVolume, metadata: {name: move-vm-disk-data, namespace: tenant-test, annotations: {}}}
+        - apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: test-vm, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                volumes:
+                  - {name: disk-system, dataVolume: {name: vm-disk-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'disk data is moving to another storageClass, so it cannot be attached to this VM until the move finishes'
+
+  - it: renders without a cluster
+    set:
+      fullnameOverride: test-vm
+      instanceType: ""
+      instanceProfile: ""
+      resources: {cpu: 1, sockets: 1, memory: 1Gi}
+      disks: []
+      _cluster: {scheduling: {dedicatedNodesForWindowsVMs: "false"}}
+    asserts:
+      - isKind: {of: VirtualMachine}
+      - notExists: {path: spec.updateVolumesStrategy}

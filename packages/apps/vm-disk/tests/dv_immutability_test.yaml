@@ -1,5 +1,9 @@
 suite: vm-disk DataVolume immutable fields (storageClass/source)
 
+# A storageClass change on an existing disk no longer fails here: it starts a
+# move (templates/move.yaml, tests/move_test.yaml), and the DataVolume keeps its
+# stored spec and recorded class until the move Job replaces it.
+#
 # Regression for #2985: editing storageClass/source on an existing VMDisk used
 # to be silently ignored — dv.yaml reused the existing DataVolume.spec verbatim
 # and the edit rendered as a no-op while the HelmRelease reported success. The
@@ -25,7 +29,7 @@ release:
 templates:
   - templates/dv.yaml
 tests:
-  - it: rejects a storageClass change on an existing DataVolume
+  - it: keeps the stored spec and recorded class when storageClass changes on an existing DataVolume
     set:
       storageClass: other
       source: {http: {url: https://example.com/original.qcow2}}
@@ -34,7 +38,21 @@ tests:
         "cdi.kubevirt.io/v1beta1/DataVolume":
           gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
           namespaced: true
+        "kubevirt.io/v1/VirtualMachine":
+          gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+          namespaced: true
+        "kubevirt.io/v1/VirtualMachineInstance":
+          gvr: {group: kubevirt.io, version: v1, resource: virtualmachineinstances}
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr: {group: "", version: v1, resource: persistentvolumeclaims}
+          namespaced: true
       objects:
+        # The fake client lists only kinds it holds an object of.
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
         - kind: DataVolume
           apiVersion: cdi.kubevirt.io/v1beta1
           metadata:
@@ -47,13 +65,18 @@ tests:
             source: {http: {url: https://example.com/original.qcow2}}
             storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
     asserts:
-      - failedTemplate:
-          errorPattern: 'VMDisk storageClass is immutable after creation'
+      - equal:
+          path: spec.storage.storageClassName
+          value: replicated
+      - equal:
+          path: metadata.annotations["vm-disk.cozystack.io/storage-class"]
+          value: replicated
 
   - it: rejects clearing storageClass to empty on a disk created with a class
     # coderabbit finding: replicated -> "" must not be silently ignored. The
     # requested value is compared against the storage-class recorded at
-    # creation, so an empty requested value is still caught.
+    # creation, so an empty requested value is still caught: a move needs a
+    # named class to go to.
     set:
       storageClass: ""
       source: {http: {url: https://example.com/original.qcow2}}
@@ -76,7 +99,7 @@ tests:
             storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
     asserts:
       - failedTemplate:
-          errorPattern: 'VMDisk storageClass is immutable after creation'
+          errorPattern: 'VMDisk storageClass cannot be cleared on an existing disk'
 
   - it: does not reject an unchanged disk created with an empty storageClass
     # A disk created with "" records an empty storage-class annotation; an
@@ -104,9 +127,11 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - it: rejects setting a concrete class on a disk created with an empty storageClass
+  - it: keeps a disk created with an empty storageClass as it is while it moves to a concrete class
     # coderabbit finding: "" -> replicated must be caught. Annotation-key presence
-    # (not value truthiness) marks the empty class as recorded provenance.
+    # (not value truthiness) marks the empty class as recorded provenance, so
+    # the change starts a move (tests/move_test.yaml) rather than passing
+    # unnoticed, and the DataVolume keeps its spec until the move replaces it.
     set:
       storageClass: replicated
       source: {http: {url: https://example.com/original.qcow2}}
@@ -115,7 +140,21 @@ tests:
         "cdi.kubevirt.io/v1beta1/DataVolume":
           gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
           namespaced: true
+        "kubevirt.io/v1/VirtualMachine":
+          gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+          namespaced: true
+        "kubevirt.io/v1/VirtualMachineInstance":
+          gvr: {group: kubevirt.io, version: v1, resource: virtualmachineinstances}
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr: {group: "", version: v1, resource: persistentvolumeclaims}
+          namespaced: true
       objects:
+        # The fake client lists only kinds it holds an object of.
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
         - kind: DataVolume
           apiVersion: cdi.kubevirt.io/v1beta1
           metadata:
@@ -128,8 +167,11 @@ tests:
             source: {http: {url: https://example.com/original.qcow2}}
             storage: {resources: {requests: {storage: 5Gi}}}
     asserts:
-      - failedTemplate:
-          errorPattern: 'VMDisk storageClass is immutable after creation'
+      - notExists:
+          path: spec.storage.storageClassName
+      - equal:
+          path: metadata.annotations["vm-disk.cozystack.io/storage-class"]
+          value: ""
 
   - it: rejects a source change on an existing DataVolume
     set:

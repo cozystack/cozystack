@@ -87,3 +87,30 @@ cluster, or for a class that does not exist yet, nothing is requested.
   {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Annotation on the DataVolume that records the storage the user asked for
+last. The claim can be larger: a move pads every copy (copy_size in
+move.sh). pvc-resize-hook.yaml refuses a storage below this record.
+*/}}
+{{- define "vm-disk.storageAnnotation" -}}
+vm-disk.cozystack.io/storage
+{{- end -}}
+
+{{/*
+Size . (a quantity) for a message. CDI and a move write sizes in bytes, which
+read badly, so a whole number of Gi or of Mi is shown in that unit; any other
+quantity is shown as given.
+*/}}
+{{- define "vm-disk.showSize" -}}
+{{- $size := . | toString -}}
+{{- if regexMatch "^[0-9]+$" $size -}}
+  {{- $bytes := int64 $size -}}
+  {{- if and (gt $bytes 0) (eq (mod $bytes 1073741824) 0) -}}
+    {{- $size = printf "%dGi" (div $bytes 1073741824) -}}
+  {{- else if and (gt $bytes 0) (eq (mod $bytes 1048576) 0) -}}
+    {{- $size = printf "%dMi" (div $bytes 1048576) -}}
+  {{- end -}}
+{{- end -}}
+{{- $size -}}
+{{- end -}}
