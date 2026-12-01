@@ -18,6 +18,7 @@ package endpointattachment
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -50,6 +51,22 @@ const (
 	// vpcIPAnnotation is where cozyplane's CNI copies the pod's VPC address
 	// once it has attached the pod.
 	vpcIPAnnotation = "sdn.cozystack.io/vpc-ip"
+	// vpcIPsAnnotation is where cozyplane's CNI records the address of every
+	// VPC interface of the pod, the primary one and each secondary one, as a
+	// JSON object keyed by VPC in the vpcAnnotation syntax. A cozyplane that
+	// predates it writes vpcIPAnnotation only.
+	vpcIPsAnnotation = "sdn.cozystack.io/vpc-ips"
+	// multusNetworksAnnotation lists the secondary networks multus attaches
+	// to the pod. The VM chart names a VPC's NetworkAttachmentDefinition
+	// after the VPC itself.
+	multusNetworksAnnotation = "k8s.v1.cni.cncf.io/networks"
+
+	// vpcNamePrefix turns a VMInstance network name into the name of its
+	// VPC: the vm-instance and vpc charts both name a VirtualPrivateCloud's
+	// VPC, PortClaim targets and NetworkAttachmentDefinition after the
+	// application's release, virtualprivatecloud-<name>, in the tenant's
+	// namespace. endpoint.network relies on that convention.
+	vpcNamePrefix = "virtualprivatecloud-"
 
 	floatingIPPhaseReady = "Ready"
 
@@ -57,6 +74,10 @@ const (
 	// endpoint Service it was bound for. A stopped VM has no pod to say which
 	// endpoint a binding serves, so it is read from here.
 	endpointAnnotation = "cozystack.io/endpoint-attachment-endpoint"
+	// networkAnnotation records the endpoint.network a FloatingIP was bound
+	// for, absent for the primary interface, so that a stopped VM's binding
+	// to one network is not kept for another.
+	networkAnnotation = "cozystack.io/endpoint-attachment-network"
 )
 
 var floatingIPGVK = schema.GroupVersion{Group: "sdn.cozystack.io", Version: "v1alpha1"}.WithKind("FloatingIP")
@@ -89,11 +110,96 @@ type vpcBackends struct {
 	Waiting []string
 	// Foreign names a VPC owned by another namespace, as "<ns>/<vpc>".
 	Foreign string
+	// NotAttached names VPC backends with no interface in the selected
+	// network.
+	NotAttached []string
+}
+
+// networkVPC is the VPC a VMInstance network joins.
+func networkVPC(network string) string {
+	return vpcNamePrefix + network
+}
+
+// vpcIPs reads the per-VPC address map cozyplane stamps on a pod. An
+// unreadable value counts as absent: cozyplane rewrites it on the next
+// attachment.
+func vpcIPs(pod *corev1.Pod) map[string]string {
+	m := map[string]string{}
+	if v := pod.Annotations[vpcIPsAnnotation]; v != "" {
+		if err := json.Unmarshal([]byte(v), &m); err != nil {
+			return map[string]string{}
+		}
+	}
+	return m
+}
+
+// multusAttaches reports whether the pod's multus annotation asks for the
+// NetworkAttachmentDefinition vpc in the pod's own namespace. Both forms of
+// the annotation are read: the JSON list KubeVirt writes, and the
+// comma-separated "[<ns>/]<name>[@<ifname>]" shorthand.
+func multusAttaches(pod *corev1.Pod, vpc string) bool {
+	v := strings.TrimSpace(pod.Annotations[multusNetworksAnnotation])
+	if v == "" {
+		return false
+	}
+	local := func(namespace, name string) bool {
+		return name == vpc && (namespace == "" || namespace == pod.Namespace)
+	}
+	if strings.HasPrefix(v, "[") {
+		var list []struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		}
+		if err := json.Unmarshal([]byte(v), &list); err != nil {
+			return false
+		}
+		for _, n := range list {
+			if local(n.Namespace, n.Name) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, item := range strings.Split(v, ",") {
+		item, _, _ = strings.Cut(strings.TrimSpace(item), "@")
+		namespace, name, cut := strings.Cut(item, "/")
+		if !cut {
+			namespace, name = "", item
+		}
+		if local(namespace, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// networkAddress finds the pod's address in the VPC of the selected network.
+// attached is false when the pod has no interface there; an attached pod with
+// no address yet is waiting for cozyplane to record it.
+func networkAddress(pod *corev1.Pod, primaryRef, network string) (ip string, attached bool) {
+	vpc := networkVPC(network)
+	recorded := vpcIPs(pod)[vpc]
+	if ns, name, cut := strings.Cut(primaryRef, "/"); cut && ns == pod.Namespace {
+		primaryRef = name
+	}
+	if primaryRef == vpc {
+		// The primary interface: a cozyplane without the map still stamps
+		// this address on its own.
+		if recorded == "" {
+			recorded = pod.Annotations[vpcIPAnnotation]
+		}
+		return recorded, true
+	}
+	if multusAttaches(pod, vpc) {
+		return recorded, true
+	}
+	return "", false
 }
 
 // resolveVPCBackends reads the endpoint's backend pods. Not-ready endpoints
 // count, so that a booting VM is recognised before its first readiness probe;
-// terminating ones do not.
+// terminating ones do not. With endpoint.network set, each pod's target is its
+// address in that network's VPC rather than its primary one.
 func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment, svc *corev1.Service) (vpcBackends, error) {
 	var out vpcBackends
 	slices := &discoveryv1.EndpointSliceList{}
@@ -101,6 +207,7 @@ func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.En
 		client.MatchingLabels{discoveryv1.LabelServiceName: svc.Name}); err != nil {
 		return out, err
 	}
+	network := ea.Spec.Endpoint.Network
 	seenPods := map[string]bool{}
 	seenTargets := map[vpcTarget]bool{}
 	outside := 0
@@ -127,14 +234,27 @@ func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.En
 				continue
 			}
 			out.InVPC = true
-			vpc := ref
-			if ns, name, cut := strings.Cut(ref, "/"); cut {
-				if ns != ea.Namespace {
-					out.Foreign = ref
+			var vpc, ip string
+			if network != "" {
+				// The network's VPC is always in this namespace, so the
+				// primary VPC is foreign only when it is not the one asked
+				// for, and then it does not matter.
+				var attached bool
+				vpc = networkVPC(network)
+				if ip, attached = networkAddress(pod, ref, network); !attached {
+					out.NotAttached = append(out.NotAttached, pod.Name)
+					continue
 				}
-				vpc = name
+			} else {
+				vpc = ref
+				if ns, name, cut := strings.Cut(ref, "/"); cut {
+					if ns != ea.Namespace {
+						out.Foreign = ref
+					}
+					vpc = name
+				}
+				ip = pod.Annotations[vpcIPAnnotation]
 			}
-			ip := pod.Annotations[vpcIPAnnotation]
 			if ip == "" {
 				out.Waiting = append(out.Waiting, pod.Name)
 				continue
@@ -149,6 +269,7 @@ func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.En
 	out.Mixed = out.InVPC && outside > 0
 	sort.Slice(out.Targets, func(i, j int) bool { return out.Targets[i].IP < out.Targets[j].IP })
 	sort.Strings(out.Waiting)
+	sort.Strings(out.NotAttached)
 	return out, nil
 }
 
@@ -196,11 +317,35 @@ func (r *Reconciler) withdrawFloatingIP(ctx context.Context, ea *cozyv1alpha1.En
 	return nil
 }
 
-// bindsEndpoint reports whether a FloatingIP was bound for this endpoint. One
-// without the record was made before it existed, for an endpoint that can no
-// longer be told, so it is not kept on that alone.
-func bindsEndpoint(fip *unstructured.Unstructured, endpoint string) bool {
-	return fip.GetAnnotations()[endpointAnnotation] == endpoint
+// bindsEndpoint reports whether a FloatingIP was bound for this endpoint and
+// network. One without the endpoint record was made before it existed, for an
+// endpoint that can no longer be told, so it is not kept on that alone. One
+// without the network record was bound to the primary interface, which is
+// what an empty network selects.
+func bindsEndpoint(fip *unstructured.Unstructured, endpoint, network string) bool {
+	ann := fip.GetAnnotations()
+	return ann[endpointAnnotation] == endpoint && ann[networkAnnotation] == network
+}
+
+// bindingAnnotations sets the endpoint and network records on a FloatingIP's
+// annotations, returning whether they changed.
+func bindingAnnotations(fip *unstructured.Unstructured, endpoint, network string) bool {
+	ann := fip.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	changed := ann[endpointAnnotation] != endpoint
+	ann[endpointAnnotation] = endpoint
+	if network == "" {
+		_, had := ann[networkAnnotation]
+		changed = changed || had
+		delete(ann, networkAnnotation)
+	} else {
+		changed = changed || ann[networkAnnotation] != network
+		ann[networkAnnotation] = network
+	}
+	fip.SetAnnotations(ann)
+	return changed
 }
 
 // floatingIPGenerateName leaves one character more than other children do:
@@ -231,6 +376,7 @@ func floatingIPSpec(t vpcTarget, claim, lbClass string) map[string]interface{} {
 func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment, own *corev1.Service,
 	fip *unstructured.Unstructured, served bool, vb vpcBackends, view claimView, lbClass, endpoint string) (ctrl.Result, error) {
 	lb := ea.Spec.LoadBalancer
+	network := ea.Spec.Endpoint.Network
 	// The claim has one consumer at a time, and the FloatingIP's own Service
 	// is that consumer here. A Service this attachment rendered earlier goes
 	// first, and nothing new is created until it has gone: an accepted delete
@@ -265,6 +411,11 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 			fmt.Sprintf("the backend is attached to VPC %s; a FloatingIP binds a VPC in its own namespace only, and must sit beside claim %s in %s", vb.Foreign, view.Name, ea.Namespace))
 		return ctrl.Result{}, r.withdrawFloatingIP(ctx, ea, fip)
 	}
+	if len(vb.NotAttached) > 0 {
+		setUnprovisioned(ea, cozyv1alpha1.ReasonNetworkNotAttached,
+			fmt.Sprintf("network %s selects VPC %s, and %s has no interface there; list the network in the VMInstance's networks, or clear endpoint.network to bind the primary interface", network, networkVPC(network), strings.Join(vb.NotAttached, ",")))
+		return ctrl.Result{}, r.withdrawFloatingIP(ctx, ea, fip)
+	}
 	if len(vb.Targets) > 1 || vb.Mixed {
 		what := describeTargets(vb.Targets)
 		if vb.Mixed {
@@ -280,14 +431,17 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 		// stays as it is; nothing is created or re-pointed until every
 		// backend has its address, since an unstamped one may turn out to
 		// hold a different one.
-		if fip != nil && bindsEndpoint(fip, endpoint) {
+		if fip != nil && bindsEndpoint(fip, endpoint, network) {
 			return r.reportFloatingIP(ea, fip, view), nil
 		}
 		if err := r.withdrawFloatingIP(ctx, ea, fip); err != nil {
 			return ctrl.Result{}, err
 		}
-		setUnprovisioned(ea, cozyv1alpha1.ReasonWaitingForVPCAddress,
-			fmt.Sprintf("waiting for cozyplane to assign a VPC address to %s", strings.Join(vb.Waiting, ",")))
+		msg := fmt.Sprintf("waiting for cozyplane to assign a VPC address to %s", strings.Join(vb.Waiting, ","))
+		if network != "" {
+			msg = fmt.Sprintf("waiting for cozyplane to record the address of network %s (VPC %s) on %s in the %s annotation; a cozyplane that does not write it never will", network, networkVPC(network), strings.Join(vb.Waiting, ","), vpcIPsAnnotation)
+		}
+		setUnprovisioned(ea, cozyv1alpha1.ReasonWaitingForVPCAddress, msg)
 		return ctrl.Result{RequeueAfter: requeueBackstop}, nil
 	}
 
@@ -297,7 +451,7 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 		u.SetNamespace(ea.Namespace)
 		u.SetGenerateName(floatingIPGenerateName(ea.Name))
 		u.SetLabels(map[string]string{OwnerLabel: ownerLabelValue(ea.Name)})
-		u.SetAnnotations(map[string]string{endpointAnnotation: endpoint})
+		bindingAnnotations(u, endpoint, network)
 		u.SetOwnerReferences([]metav1.OwnerReference{controllerOwnerReference(ea)})
 		u.Object["spec"] = desired
 		if err := r.Create(ctx, u); err != nil {
@@ -306,14 +460,9 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 		}
 		r.event(ea, corev1.EventTypeNormal, "Rendered", "created FloatingIP %s binding %s in VPC %s", u.GetName(), vb.Targets[0].IP, vb.Targets[0].VPC)
 		fip = u
-	} else if current, _, _ := unstructured.NestedMap(fip.Object, "spec"); !floatingIPSpecMatches(current, desired) || fip.GetAnnotations()[endpointAnnotation] != endpoint {
+	} else if current, _, _ := unstructured.NestedMap(fip.Object, "spec"); !floatingIPSpecMatches(current, desired) || !bindsEndpoint(fip, endpoint, network) {
 		fip.Object["spec"] = desired
-		ann := fip.GetAnnotations()
-		if ann == nil {
-			ann = map[string]string{}
-		}
-		ann[endpointAnnotation] = endpoint
-		fip.SetAnnotations(ann)
+		bindingAnnotations(fip, endpoint, network)
 		if err := r.Update(ctx, fip); err != nil {
 			setUnprovisioned(ea, cozyv1alpha1.ReasonRenderFailed, fmt.Sprintf("updating FloatingIP %s failed: %v", fip.GetName(), err))
 			return ctrl.Result{}, fmt.Errorf("update FloatingIP %s: %w", fip.GetName(), err)
