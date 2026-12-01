@@ -35,6 +35,7 @@
       $sourceAnnotation (dig "metadata" "annotations" $sourceAnnotation (toJson (.Values.source | default dict)) $disk | toString)
       "vm-disk.cozystack.io/storage-class" (.Values.storageClass | toString)
       "vm-disk.cozystack.io/optical" (.Values.optical | toString)
+      (include "vm-disk.storageAnnotation" .) (.Values.storage | toString)
       "cdi.kubevirt.io/allowClaimAdoption" "true" }}
 {{- if .Values.bindImmediately }}
 {{- $_ := set $annotations "cdi.kubevirt.io/storage.bind.immediate.requested" "true" }}

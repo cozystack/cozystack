@@ -268,6 +268,12 @@ metadata:
     {{ $storageClassAnnotation }}: {{ $requestedSC | quote }}
     {{- end }}
     vm-disk.cozystack.io/optical: "{{ .Values.optical }}"
+    {{- /* The storage the user asked for, which pvc-resize-hook.yaml refuses
+           to go below; the claim can be larger after a move. Updated on
+           every render, as a smaller value never gets this far. */}}
+    {{- with .Values.storage }}
+    {{ include "vm-disk.storageAnnotation" $ }}: {{ . | toString | quote }}
+    {{- end }}
     {{- /* A Velero restore deletes the DataVolume and recreates the PVC under
            its name, so the next Helm upgrade creates this DataVolume over a
            claim CDI did not make for it. CDI v1.66 accepts that only with this
