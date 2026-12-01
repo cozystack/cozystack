@@ -1,0 +1,330 @@
+suite: vm-disk asks for ReadWriteOnce in a LINSTOR class without DRBD
+# A DataVolume that names no access mode gets the first claimPropertySet of
+# its StorageProfile, which CDI fills for linstor.csi.linbit.com with
+# ReadWriteMany Block first. linstor-csi refuses ReadWriteMany unless the
+# layer list starts with DRBD (shared storage pools aside), so a disk in a
+# class such as `layerList: storage` would never provision. The chart asks
+# for ReadWriteOnce there and leaves the volume mode to CDI. Every other
+# class, a profile the administrator configured, an existing disk and a
+# render without a cluster stay exactly as before.
+release:
+  name: test-vm-disk
+  namespace: tenant-test
+templates:
+  - templates/dv.yaml
+tests:
+  - it: asks for ReadWriteOnce in a class whose layer list is storage only
+    set:
+      storageClass: local
+    kubernetesProvider:
+      scheme: &scheme
+        "cdi.kubevirt.io/v1beta1/DataVolume":
+          gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+          namespaced: true
+        "cdi.kubevirt.io/v1beta1/CDI":
+          gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: cdis}
+          namespaced: false
+        "cdi.kubevirt.io/v1beta1/StorageProfile":
+          gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: storageprofiles}
+          namespaced: false
+        "v1/Namespace":
+          gvr: {group: "", version: v1, resource: namespaces}
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr: {group: "", version: v1, resource: persistentvolumeclaims}
+          namespaced: true
+        "storage.k8s.io/v1/StorageClass":
+          gvr: {group: storage.k8s.io, version: v1, resource: storageclasses}
+          namespaced: false
+      objects:
+        - &localClass
+          kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: local}
+          provisioner: linstor.csi.linbit.com
+          volumeBindingMode: WaitForFirstConsumer
+          allowVolumeExpansion: true
+          parameters:
+            linstor.csi.linbit.com/layerList: storage
+            linstor.csi.linbit.com/allowRemoteVolumeAccess: "false"
+        - &localProfile
+          kind: StorageProfile
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: local}
+          status:
+            claimPropertySets:
+              - {accessModes: [ReadWriteMany], volumeMode: Block}
+              - {accessModes: [ReadWriteOnce], volumeMode: Block}
+    asserts:
+      - equal:
+          path: spec.storage.accessModes
+          value: [ReadWriteOnce]
+      # CDI keeps choosing the volume mode, from the first set offering
+      # ReadWriteOnce.
+      - notExists:
+          path: spec.storage.volumeMode
+      - equal:
+          path: spec.storage.storageClassName
+          value: local
+
+  # linstor-csi takes the key with or without its prefix and in any case, and
+  # the layer names in any case. Any first layer other than DRBD is refused
+  # ReadWriteMany, NVMe and LUKS included.
+  - it: reads the layer list however the class spells it
+    set:
+      storageClass: local
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: local}
+          provisioner: linstor.csi.linbit.com
+          parameters: {LayerList: "LUKS STORAGE"}
+    asserts:
+      - equal:
+          path: spec.storage.accessModes
+          value: [ReadWriteOnce]
+
+  - it: asks for ReadWriteOnce under an NVMe layer list without DRBD
+    set:
+      storageClass: nvme
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: nvme}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/layerList: "nvme storage"}
+    asserts:
+      - equal:
+          path: spec.storage.accessModes
+          value: [ReadWriteOnce]
+
+  # The default layer list is DRBD over storage, so a class that does not
+  # name one keeps ReadWriteMany and live migration.
+  - it: leaves the access mode to CDI in a class with the default layer list
+    set:
+      storageClass: replicated
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: replicated}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/allowRemoteVolumeAccess: "false"}
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+
+  - it: leaves the access mode to CDI in a class whose layer list starts with DRBD
+    set:
+      storageClass: replicated
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: replicated}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/layerList: "drbd luks storage"}
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+
+  # Another provisioner's parameters mean nothing to linstor-csi's rule.
+  - it: leaves the access mode to CDI for another provisioner
+    set:
+      storageClass: other
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: other}
+          provisioner: example.com/csi
+          parameters: {layerList: storage}
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+
+  # claimPropertySets in the profile's spec are the administrator's answer
+  # for the class, for example ReadWriteMany Block over shared storage pools,
+  # which linstor-csi does accept without DRBD.
+  - it: leaves the access mode to a StorageProfile the administrator configured
+    set:
+      storageClass: local
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *localClass
+        - kind: StorageProfile
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: local}
+          spec:
+            claimPropertySets: [{accessModes: [ReadWriteMany], volumeMode: Block}]
+          status:
+            claimPropertySets: [{accessModes: [ReadWriteMany], volumeMode: Block}]
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+
+  # An empty storageClass is resolved the way CDI resolves it: the default
+  # virt class first, then the Kubernetes default class.
+  - it: resolves an empty storageClass to the default virt class
+    set:
+      storageClass: ""
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: local
+            annotations: {storageclass.kubevirt.io/is-default-virt-class: "true"}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/layerList: storage}
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: replicated
+            annotations: {storageclass.kubernetes.io/is-default-class: "true"}
+          provisioner: linstor.csi.linbit.com
+    asserts:
+      - equal:
+          path: spec.storage.accessModes
+          value: [ReadWriteOnce]
+      - notExists:
+          path: spec.storage.storageClassName
+
+  - it: resolves an empty storageClass to the Kubernetes default class
+    set:
+      storageClass: ""
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: local
+            annotations: {storageclass.kubernetes.io/is-default-class: "true"}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/layerList: storage}
+    asserts:
+      - equal:
+          path: spec.storage.accessModes
+          value: [ReadWriteOnce]
+
+  # CDI breaks the tie by creation time, which the chart does not reproduce.
+  - it: leaves the access mode to CDI when several default classes tie
+    set:
+      storageClass: ""
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: local
+            annotations: {storageclass.kubernetes.io/is-default-class: "true"}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/layerList: storage}
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: local-too
+            annotations: {storageclass.kubernetes.io/is-default-class: "true"}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/layerList: storage}
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+
+  - it: leaves the access mode to CDI for a class that does not exist
+    set:
+      storageClass: local
+    kubernetesProvider:
+      scheme: *scheme
+      objects: []
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+
+  - it: renders without a cluster as before
+    set:
+      storageClass: local
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+      - equal:
+          path: spec.storage
+          value:
+            resources: {requests: {storage: 5Gi}}
+            storageClassName: local
+
+  # DataVolume.spec is immutable; an existing disk keeps the spec it has.
+  - it: keeps the stored spec of an existing disk
+    set:
+      storageClass: local
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *localClass
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: "{}"
+              vm-disk.cozystack.io/storage-class: local
+          spec:
+            source: {blank: {}}
+            storage:
+              resources: {requests: {storage: 5Gi}}
+              storageClassName: local
+    asserts:
+      - notExists:
+          path: spec.storage.accessModes
+
+  # The golden-image clone check compares the volume mode CDI will pick,
+  # which with ReadWriteOnce requested comes from the first set offering it.
+  # Here that is Block like the golden, so the clone is refused as one that
+  # may never bind; the profile's first set alone would have said Filesystem
+  # and let it through.
+  - it: compares the golden's volume mode with the one CDI picks for ReadWriteOnce
+    set:
+      source: {image: {name: ubuntu}}
+      storageClass: local
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata: {name: tenant-test}
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: vm-default-images-ubuntu, namespace: cozy-public}
+          spec: {storageClassName: replicated, volumeMode: Block}
+        - kind: CDI
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: cdi}
+          spec: {cloneStrategyOverride: csi-clone}
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: replicated}
+          provisioner: linstor.csi.linbit.com
+          allowVolumeExpansion: true
+        - *localClass
+        - kind: StorageProfile
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: local}
+          status:
+            claimPropertySets:
+              - {accessModes: [ReadWriteMany], volumeMode: Filesystem}
+              - {accessModes: [ReadWriteOnce], volumeMode: Block}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'StorageClass "local" does not allow remote volume access from every node'

@@ -6,6 +6,16 @@
 {{- /* A storageClass change moves the disk instead of being refused; see
        vm-disk.move in _move.tpl and move.yaml. */}}
 {{- $move := include "vm-disk.move" . | fromJson }}
+{{- /* A new disk in a LINSTOR class without DRBD asks for ReadWriteOnce, as
+       CDI would otherwise ask linstor-csi for ReadWriteMany, which it refuses
+       there; see vm-disk.accessMode in _storage.tpl. An existing disk keeps
+       its stored spec below, so this is decided only for a new one. */}}
+{{- $accessMode := "" }}
+{{- if not $existingDV }}
+  {{- $diskSC := $requestedSC }}
+  {{- if not $diskSC }}{{- $diskSC = include "vm-disk.defaultStorageClass" . }}{{- end }}
+  {{- with $diskSC }}{{- $accessMode = include "vm-disk.accessMode" . }}{{- end }}
+{{- end }}
 {{- /* Build the desired source spec from .Values so it can be both rendered and compared. */}}
 {{- $desiredSource := dict }}
 {{- if .Values.source }}
@@ -62,22 +72,7 @@
       {{- $goldenSC := dig "spec" "storageClassName" "" ($goldenPVC | default dict) | toString }}
       {{- $targetSC := $requestedSC }}
       {{- if and $goldenSC (not $targetSC) }}
-        {{- $classes := (lookup "storage.k8s.io/v1" "StorageClass" "" "").items | default list }}
-        {{- $resolved := false }}
-        {{- range $annotation := list "storageclass.kubevirt.io/is-default-virt-class" "storageclass.kubernetes.io/is-default-class" }}
-          {{- if not $resolved }}
-            {{- $defaults := list }}
-            {{- range $classes }}
-              {{- if eq (dig "metadata" "annotations" $annotation "" . | toString) "true" }}
-                {{- $defaults = append $defaults .metadata.name }}
-              {{- end }}
-            {{- end }}
-            {{- if $defaults }}
-              {{- $resolved = true }}
-              {{- if eq (len $defaults) 1 }}{{- $targetSC = first $defaults }}{{- end }}
-            {{- end }}
-          {{- end }}
-        {{- end }}
+        {{- $targetSC = include "vm-disk.defaultStorageClass" . }}
       {{- end }}
       {{- if and $goldenSC $targetSC (ne $goldenSC $targetSC) }}
         {{- /* Mirror CDI's planner (pkg/controller/clone/planner.go at
@@ -128,36 +123,17 @@
             {{- end }}
           {{- end }}
         {{- end }}
+        {{- /* The volume mode CDI picks: the first claimPropertySet's, or
+               with an access mode requested, that of the first set offering
+               it. */}}
         {{- $propertySets := dig "status" "claimPropertySets" list $profile }}
         {{- $targetMode := "" }}
-        {{- if $propertySets }}
-          {{- $targetMode = dig "volumeMode" "Filesystem" (first $propertySets) | toString }}
-        {{- end }}
-        {{- /* linstor-csi takes the parameter with or without its prefix and
-               the key in any case, parses the value with strconv.ParseBool, and
-               without it allows remote access when the layer list (DRBD and
-               storage by default) has a DRBD or NVMe layer. Any other value is
-               a list of rules, and a rule naming no fromSame label allows
-               access from anywhere. */}}
-        {{- $remoteAccess := "" }}
-        {{- $layerList := "drbd storage" }}
-        {{- range $key, $value := dig "parameters" dict $targetClass }}
-          {{- $parts := splitn "/" 2 $key }}
-          {{- $name := $parts._0 }}
-          {{- if $parts._1 }}
-            {{- $name = ternary $parts._1 "" (eq $parts._0 "linstor.csi.linbit.com") }}
-          {{- end }}
-          {{- if eq (lower $name) "allowremotevolumeaccess" }}{{- $remoteAccess = $value | toString }}{{- end }}
-          {{- if eq (lower $name) "layerlist" }}{{- $layerList = $value | toString }}{{- end }}
-        {{- end }}
-        {{- $layers := splitList " " (lower $layerList) }}
-        {{- $remoteFromAnywhere := or (has "drbd" $layers) (has "nvme" $layers) }}
-        {{- if $remoteAccess }}
-          {{- $remoteFromAnywhere = has $remoteAccess (list "1" "t" "T" "TRUE" "true" "True") }}
-          {{- range fromYamlArray $remoteAccess }}
-            {{- if and (kindIs "map" .) (not (get . "fromSame")) }}{{- $remoteFromAnywhere = true }}{{- end }}
+        {{- range $propertySets }}
+          {{- if and (not $targetMode) (or (not $accessMode) (has $accessMode (dig "accessModes" list . | default list))) }}
+            {{- $targetMode = dig "volumeMode" "Filesystem" . | toString }}
           {{- end }}
         {{- end }}
+        {{- $remoteFromAnywhere := (include "vm-disk.linstorClass" $targetClass | fromJson).remoteFromAnywhere }}
         {{- if and $advanced $sameProvisioner (eq $goldenProvisioner "linstor.csi.linbit.com") (not $remoteFromAnywhere) (eq $targetMode (dig "spec" "volumeMode" "Filesystem" $goldenPVC | toString)) (dig "allowVolumeExpansion" false $targetClass) }}
           {{- fail (printf "source.image %q: golden image %q lives in StorageClass %q, and a clone into StorageClass %q of the same provisioner gets no host-assisted fallback from CDI. LINSTOR creates the clone next to the source data, and StorageClass %q does not allow remote volume access from every node, so the clone may never bind. Set storageClass to %q, or ask the platform administrator to set cloneStrategyOverride to copy in the kubevirt-cdi package." .Values.source.image.name $desiredSource.pvc.name $goldenSC $targetSC $targetSC $goldenSC) }}
         {{- end }}
@@ -312,6 +288,9 @@ spec:
   source:
     {{- toYaml $desiredSource | nindent 4 }}
   storage:
+    {{- with $accessMode }}
+    accessModes: [{{ . }}]
+    {{- end }}
     resources:
       requests:
         storage: {{ .Values.storage }}
