@@ -39,7 +39,9 @@ size() { if [ -b "$1" ]; then blockdev --getsize64 "$1"; else stat -c %s "$1"; f
 [ -e "$dst" ] || { echo "the target holds no disk.img yet"; exit 1; }
 s=$(size "$src") d=$(size "$dst")
 [ "$d" -ge "$s" ] || { echo "the target ($d bytes) is smaller than the source ($s bytes)"; exit 1; }
-dd if="$src" of="$dst" bs=4M conv=notrunc,fsync
+# Direct I/O: through the page cache a copy of a whole disk charges the pod
+# for every dirty page and runs it out of memory.
+dd if="$src" of="$dst" bs=4M iflag=direct oflag=direct conv=notrunc,fsync
 echo "copied $s bytes"
 '
 
