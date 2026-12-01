@@ -1,5 +1,4 @@
-image: "ghcr.io/cozystack/cozystack/flux-plunger:latest@sha256:6a6ec938973e6583c5e1573f7d25beddc1852a6699a089116b2407e29a564a72"
-
+image: "ghcr.io/cozystack/cozystack/flux-plunger:v1.8.0-rc.1@sha256:603a175a18cf4f93dc5bf1ce0868de1575fbf1f89a26c16200c3005fb6e02c80"
 # How long flux-plunger is given to stop, between 40 and 140. On SIGTERM it stops
 # its manager (up to 10 seconds), then gives up the uninstall fences it holds,
 # waiting for helm-controller to uninstall a release being deleted, under a
@@ -8,7 +7,6 @@ image: "ghcr.io/cozystack/cozystack/flux-plunger:latest@sha256:6a6ec938973e6583c
 # acts. The pre-delete hook waits for the pod a little longer than this before it
 # releases what is left.
 shutdownGracePeriodSeconds: 90
-
 # Image for the pre-delete uninstall-fence cleanup hook Job (see
 # templates/uninstall-fence-cleanup.yaml). Only needs a kubectl binary. The tag
 # is digest-pinned so an upstream retag does not change what runs across the

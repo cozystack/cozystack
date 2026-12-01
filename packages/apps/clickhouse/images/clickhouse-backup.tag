@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/clickhouse-backup:v1.6.0@sha256:8efef62d59fb82d39544823f81a797c2b9ac130a50241fee48e701161ce2670d
+ghcr.io/cozystack/cozystack/clickhouse-backup:v1.8.0-rc.1@sha256:9efe36e7715dae0e09dc90ff446796f78aa2a918b7b0659defd5d1aafd449c7d

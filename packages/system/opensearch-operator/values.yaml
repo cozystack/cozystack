@@ -16,12 +16,11 @@ opensearch-operator:
     # retag and mirror. `make image` rewrites both keys on every build.
     image:
       repository: ghcr.io/cozystack/cozystack/opensearch-operator
-      tag: v2.8.0@sha256:cbe6b50f13aa5abf338209d38dfcd80e73296e97510465b5fca73a0130bfaad7
+      tag: v1.8.0-rc.1@sha256:8cde36a3742ad8a5eef32de27bb8792a96f346c33d227c8ac28f0af36c167f07
   kubeRbacProxy:
     image:
       # gcr.io/kubebuilder/kube-rbac-proxy was sunset; use the original upstream
       repository: "quay.io/brancz/kube-rbac-proxy"
-
 sysctl:
   # busybox carries the sysctl applet and doubles as the idle main container.
   # Third-party pass-through pinned by digest, the same reference the kubernetes

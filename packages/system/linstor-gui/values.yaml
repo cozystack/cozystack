@@ -1,13 +1,12 @@
 # Injected by the platform from the cozystack-values Secret. The empty
 # default keeps the chart renderable on its own, outside a cluster.
 _cluster: {}
-
 ## @section Image
 ## @param image.repository LINSTOR GUI container image repository
 ## @param image.tag LINSTOR GUI container image tag (digest recommended)
 image:
   repository: ghcr.io/cozystack/cozystack/linstor-gui
-  tag: v1.6.0@sha256:6e11829de86709f5e21636cdd1a1ada1239a7dcc1741f91e9d95d9f6ade603a2
+  tag: v1.8.0-rc.1@sha256:f871ca3528409621b2b29a944c40e84a48aa1a4082ecd21a55895fdfc8976262
 ## @section Deployment
 ## @param replicas Number of linstor-gui replicas
 replicas: 1
