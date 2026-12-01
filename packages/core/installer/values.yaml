@@ -23,7 +23,7 @@ cozystackOperator:
   disableTelemetry: false
   image: ghcr.io/cozystack/cozystack/cozystack-operator:v1.6.7@sha256:d59b76d1017cda9f683ac2fc47f14f6b3420e72bc27153cc6d02753f4ecec3a4
   platformSourceUrl: 'oci://ghcr.io/cozystack/cozystack/cozystack-packages'
-  platformSourceRef: 'digest=sha256:e6f5121e2b88e69c895975f0af7558be827274a95cc0fbe18fa04b73b52808c8'
+  platformSourceRef: 'digest=sha256:d6d429e5a303ff64a046cc82e86d1a359f5e9972ba4c9ffd16e73f1b96796da5'
   # When non-empty, overrides the operator's --helmrelease-interval flag
   # (operator default: 5m). E2E sets this to 30s; production should leave empty.
   helmReleaseInterval: ""
