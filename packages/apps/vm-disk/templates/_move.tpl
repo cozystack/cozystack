@@ -18,7 +18,8 @@ Job name stops at 63, since the API server copies it into a label.
 
 {{/*
 Whether the disk is moving to another StorageClass, as JSON:
-{"moving": bool, "size": "<request of the copies>"}.
+{"moving": bool, "size": "<least request of a copy>"}. The Job sizes each
+copy from the claim it copies and never below this (copy_size in move.sh).
 
 storageClass names where the disk's data lives, and CDI cannot change it on an
 existing DataVolume, so a change moves the data: the disk is copied into a
@@ -87,7 +88,8 @@ asked for. Without a cluster nothing is found and nothing moves.
     {{- end -}}
     {{- $moving = true -}}
     {{- /* The copies must hold the whole disk: a live copy mirrors every
-           block, so it is never smaller than the claim it copies. */}}
+           block, so it is never smaller than the claim it copies. The Job
+           pads each copy further from the real size of its source. */}}
     {{- $size = .Values.storage | toString -}}
     {{- with lookup "v1" "PersistentVolumeClaim" .Release.Namespace .Release.Name -}}
       {{- $current := dig "spec" "resources" "requests" "storage" "" . | toString -}}

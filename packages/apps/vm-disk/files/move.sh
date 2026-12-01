@@ -8,11 +8,11 @@
 # the disk, and through a CDI clone otherwise. Every step is decided from what
 # the cluster holds, so a restarted Job picks up where the last one stopped.
 #
-# Inputs (environment): NAMESPACE, DISK, COPY, CLASS, SIZE, MOVE_NAME (the
-# ConfigMap this script comes from), OPTICAL, ACCESS_MODE (the access mode the
-# chart decided a disk in $CLASS needs, empty to leave it to CDI), and
-# $MOVE_DIR/disk.json (/move by default), the metadata the chart renders for
-# $DISK.
+# Inputs (environment): NAMESPACE, DISK, COPY, CLASS, SIZE (the least request
+# of a copy), MOVE_NAME (the ConfigMap this script comes from), OPTICAL,
+# ACCESS_MODE (the access mode the chart decided a disk in $CLASS needs, empty
+# to leave it to CDI), and $MOVE_DIR/disk.json (/move by default), the
+# metadata the chart renders for $DISK.
 set -eu
 # POSIX sh has no local variables, so every helper keeps its own prefix.
 : "${NAMESPACE:?}" "${DISK:?}" "${COPY:?}" "${CLASS:?}" "${SIZE:?}" "${MOVE_NAME:?}" "${OPTICAL:=false}" "${ACCESS_MODE:=}"
@@ -21,6 +21,8 @@ SC_ANN="vm-disk.cozystack.io/storage-class"
 KIND_ANN="vm-disk.cozystack.io/move-copy"
 LOCK_ANN="vm-disk.cozystack.io/moving"
 POLL=${POLL:-10}
+# MiB a copy gets on top of the claim it copies; see copy_size.
+PAD_MIB=8
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 die() { log "ERROR: $*"; exit 1; }
@@ -97,13 +99,41 @@ release_vm() {
   kubectl annotate virtualmachine "$rel_vm" "$LOCK_ANN-" >/dev/null
 }
 
-# Creates DataVolume $1 in $CLASS: blank as the target of a live copy, or a
-# clone of claim $3 when $2 is "clone". It asks for $ACCESS_MODE when set and
-# otherwise leaves the access mode to CDI, as the chart does for a new disk.
+# The request of a copy of claim $1: the claim's size, its capacity or else
+# its request, never less than $SIZE, rounded up to a whole MiB, plus PAD_MIB.
+#
+# A copy may not be smaller than what it copies: KubeVirt refuses to migrate
+# into a smaller volume, and CDI to clone into one. The size the guest sees
+# is not in the API, though. A LINSTOR volume with DRBD exposes a little more
+# than it was asked for and reports the request as its capacity (2Gi showed
+# up as 2147491840 bytes), while one without DRBD exposes exactly the
+# request, so a copy of the same request from DRBD to no DRBD is too small.
+# The excess comes from rounding the backing volume up to the storage pool's
+# allocation unit: a few KiB on ZFS, less than the default 4 MiB extent on
+# LVM. PAD_MIB covers both. Rounding to a whole MiB keeps the request one any
+# class accepts. The price is that the disk grows by about two pads per move.
+copy_size() {
+  { kubectl get pvc "$1" -o json 2>/dev/null || echo '{}'; } |
+    jq -r --arg floor "$SIZE" --argjson pad "$PAD_MIB" '
+      def bytes:
+        capture("^(?<n>[0-9.]+)(?<u>[a-zA-Z]*)$") as $q
+        | ($q.n | tonumber) * ({"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
+            "Ki": 1024, "Mi": 1048576, "Gi": 1073741824, "Ti": 1099511627776, "Pi": 1125899906842624}[$q.u]
+            // error("unknown quantity \(.)"));
+      [ ($floor | bytes), ((.status.capacity.storage // .spec.resources.requests.storage // "0") | tostring | bytes) ]
+      | max / 1048576 | ceil + $pad | "\(.)Mi"'
+}
+
+# Creates DataVolume $1 in $CLASS that receives a copy of claim $3: blank, to
+# be filled by a live copy or by the copy pod, or a CDI clone of $3 when $2 is
+# "clone". It asks for $ACCESS_MODE when set and otherwise leaves the access
+# mode to CDI, as the chart does for a new disk.
 create_dv() {
-  c_name=$1 c_kind=$2 c_from=${3:-}
+  c_name=$1 c_kind=$2 c_from=$3
+  c_size=$(copy_size "$c_from")
+  [ -n "$c_size" ] || die "cannot size a copy of claim $c_from"
   jq -n --arg name "$c_name" --arg kind "$c_kind" --arg from "$c_from" \
-    --arg class "$CLASS" --arg size "$SIZE" --arg ns "$NAMESPACE" --arg mode "$ACCESS_MODE" \
+    --arg class "$CLASS" --arg size "$c_size" --arg ns "$NAMESPACE" --arg mode "$ACCESS_MODE" \
     --arg disk "$DISK" --arg sc "$SC_ANN" --arg ka "$KIND_ANN" \
     --argjson meta "$(cat "${MOVE_DIR:-/move}/disk.json")" --argjson owner "$(owner)" '
     ($meta.annotations + {($sc): $class, ($ka): $kind}
@@ -124,7 +154,7 @@ create_dv() {
         | .metadata.labels |= del(.["app.kubernetes.io/managed-by"])
         | .metadata.ownerReferences = $owner
       else . end' | kubectl create -f -
-  log "created DataVolume $c_name ($c_kind${c_from:+ of $c_from}) in $CLASS"
+  log "created DataVolume $c_name ($c_kind, for $c_from) of $c_size in $CLASS"
 }
 
 owner() {
@@ -210,7 +240,7 @@ hop() {
       fi
       # A clone made while the VM was stopped is a valid target too: the
       # migration mirrors the whole disk over it.
-      [ -n "$(dv "$to")" ] || create_dv "$to" blank
+      [ -n "$(dv "$to")" ] || create_dv "$to" blank "$from"
       # Not called as a condition: errexit stays on inside it.
       copied=0
       live_copy "$running" "$from" "$to"

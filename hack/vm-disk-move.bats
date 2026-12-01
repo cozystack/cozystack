@@ -156,8 +156,11 @@ for f in "$WORLD"/datavolume/*.json; do
   name=$(jq -r .metadata.name "$f")
   src=$(jq -r '.spec.source.pvc.name // ""' "$f")
   [ -z "$src" ] || [ -f "$WORLD/persistentvolumeclaim/$src.json" ] || continue
-  jq -n --arg n "$name" --arg sc "$(jq -r '.spec.storage.storageClassName' "$f")" \
-    '{kind: "PersistentVolumeClaim", metadata: {name: $n}, spec: {storageClassName: $sc}}' \
+  # The claim reports its request as its capacity, as linstor-csi does.
+  jq --arg n "$name" '.spec.storage as $s
+    | {kind: "PersistentVolumeClaim", metadata: {name: $n},
+       spec: {storageClassName: $s.storageClassName, volumeMode: "Block", resources: $s.resources},
+       status: {capacity: ($s.resources.requests // {})}}' "$f" \
     > "$WORLD/persistentvolumeclaim/$name.json"
   jq '.status.phase = "Succeeded"' "$f" > "$f.tmp"; save "$f"
 done
@@ -191,6 +194,18 @@ for f in "$WORLD"/virtualmachine/*.json; do
       | {volumeName: .name, sourcePVCInfo: {claimName: .dataVolume.name},
          destinationPVCInfo: {claimName: $v.dataVolume.name}} ]' "$f")
   [ "$changed" != "[]" ] || continue
+  # A destination smaller than its source fails the migration, and KubeVirt
+  # retries it for ever. The device size is REAL_SIZE when a claim has one,
+  # as a DRBD device is larger than it reports, and its capacity otherwise.
+  small=$(echo "$changed" | jq -r '.[] | "\(.sourcePVCInfo.claimName) \(.destinationPVCInfo.claimName)"' |
+    while read -r from to; do
+      jq -s 'def bytes: capture("^(?<n>[0-9.]+)(?<u>[a-zA-Z]*)$") as $q
+               | ($q.n | tonumber) * {"": 1, "Mi": 1048576, "Gi": 1073741824}[$q.u];
+             map(.metadata.annotations.REAL_SIZE // .status.capacity.storage // "0" | bytes)
+             | if .[1] < .[0] then "small" else empty end' -r \
+        "$WORLD/persistentvolumeclaim/$from.json" "$WORLD/persistentvolumeclaim/$to.json"
+    done)
+  [ -z "$small" ] || continue
   if [ -n "${REFUSE_MIGRATION:-}" ]; then
     jq '.status.conditions = [{type: "RestartRequired", status: "True",
           message: "cannot migrate the VMI: cannot migrate the volumes as the VMI isn'"'"'t migratable: HostDevice"}]' \
@@ -555,5 +570,67 @@ EOF
     false
   fi
   assert_moved "$tmp"
+  rm -rf "$tmp"
+}
+
+# created_sizes: the request of every DataVolume the Job created, one line
+# each.
+created_sizes() {
+  jq -r 'select(.kind == "DataVolume") | "\(.metadata.name) \(.spec.storage.resources.requests.storage)"' \
+    "$WORLD/created"
+}
+
+# A DRBD volume exposes a little more than its request and reports the
+# request as its capacity; a volume without DRBD exposes exactly its request.
+# A copy of the same request is then smaller than its source, and KubeVirt
+# retries that migration for ever. Each copy gets a pad over its source.
+@test "a live move out of a DRBD volume larger than its request gives each copy room for it" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  add_vm vm-a yes
+  jq '.metadata.annotations.REAL_SIZE = "5368717312" | .spec.resources.requests.storage = "5Gi"
+    | .status.capacity.storage = "5Gi"' "$WORLD/persistentvolumeclaim/vm-disk-data.json" > "$tmp/pvc"
+  mv "$tmp/pvc" "$WORLD/persistentvolumeclaim/vm-disk-data.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if [ "$(created_sizes)" != "$(printf 'move-vm-disk-data 5128Mi\nvm-disk-data 5136Mi')" ]; then
+    echo "FAIL: the copies are not padded over their sources"
+    created_sizes
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "a copy is sized from the claim's capacity when it is larger than storage" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  echo '{"kind": "VirtualMachine", "metadata": {"name": "other"}, "spec": {"template": {"spec": {"volumes": []}}}}' \
+    > "$WORLD/virtualmachine/other.json"
+  jq '.spec.resources.requests.storage = "5Gi" | .status.capacity.storage = "6Gi"' \
+    "$WORLD/persistentvolumeclaim/vm-disk-data.json" > "$tmp/pvc"
+  mv "$tmp/pvc" "$WORLD/persistentvolumeclaim/vm-disk-data.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if [ "$(created_sizes | head -1)" != "move-vm-disk-data 6152Mi" ]; then
+    echo "FAIL: the copy was not sized from the claim's capacity"
+    created_sizes
+    false
+  fi
   rm -rf "$tmp"
 }
