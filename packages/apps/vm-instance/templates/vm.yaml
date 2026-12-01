@@ -44,7 +44,10 @@
        the address lies inside that range and is free is cozyplane's to say,
        when the launcher pod's interface is set up. The claim's spec is
        immutable, so a change to the address of a claim that already exists
-       is refused here too, before the API server refuses the upgrade. */}}
+       is refused here too, before the API server refuses the upgrade. A
+       claim a backup restore recreated is the exception when the values name
+       no address: portclaim.yaml renders its spec back, see
+       virtual-machine.restoredPortClaim. */}}
 {{- range $i, $net := ($networks | default list) }}
 {{-   $ip := toString ($net.ip | default "") }}
 {{-   $vpcName := printf "virtualprivatecloud-%s" $net.name }}
@@ -71,7 +74,8 @@
 {{-   if $cozyplaneSDN }}
 {{-     $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $.Release.Namespace (include "virtual-machine.fullname" $) | default dict }}
 {{-     $liveIP := dig "spec" "ip" "" $claim }}
-{{-     if and $claim (eq (dig "spec" "vpcRef" "name" "" $claim) $vpcName) (ne $liveIP $ip) }}
+{{-     $restored := include "virtual-machine.restoredPortClaim" (list $ $net) | fromJson }}
+{{-     if and $claim (eq (dig "spec" "vpcRef" "name" "" $claim) $vpcName) (ne $liveIP $ip) (not (and (eq $ip "") $restored.ip)) }}
 {{-       $held := dig "status" "ip" "" $claim }}
 {{-       $state := ternary (printf "holds %s" $held) "already has a PortClaim" (ne $held "") }}
 {{-       $change := ternary (printf "cannot change to %s" $ip) (printf "cannot be removed while the interface was created with %s" $liveIP) (ne $ip "") }}
