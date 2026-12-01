@@ -70,6 +70,40 @@
 {{-     fail (printf "routeTable %q needs the VM to join a VPC: name the VirtualPrivateCloud in networks" $routeTable) }}
 {{-   end }}
 {{- end }}
+{{- /* The claim behind each disk. A VMDisk lives in DataVolume vm-disk-<name>,
+       except while it moves to another StorageClass: its data then passes
+       through DataVolume move-vm-disk-<name>, and the vm-disk release's move
+       Job points the VM at one and then the other through KubeVirt volume
+       migration. While that DataVolume exists the VM keeps the claim and the
+       updateVolumesStrategy the Job gave it, so an upgrade of this release
+       mid-move neither reverts a copy nor cancels it. A disk the VM does not
+       already use is not attached mid-move: the move would not know to copy
+       it. Without a cluster every disk is vm-disk-<name>. */}}
+{{- $liveVM := lookup "kubevirt.io/v1" "VirtualMachine" .Release.Namespace (include "virtual-machine.fullname" .) | default dict }}
+{{- $liveClaims := dict }}
+{{- range dig "spec" "template" "spec" "volumes" list $liveVM }}
+{{-   $_ := set $liveClaims (toString .name) (dig "dataVolume" "name" "" . | toString) }}
+{{- end }}
+{{- $diskClaims := dict }}
+{{- $diskDVs := dict }}
+{{- $diskMoving := false }}
+{{- range .Values.disks }}
+{{-   $claim := printf "vm-disk-%s" .name }}
+{{-   $copy := printf "move-%s" $claim }}
+{{-   $dv := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" $.Release.Namespace $claim }}
+{{-   $copyDV := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" $.Release.Namespace $copy }}
+{{-   if $copyDV }}
+{{-     $diskMoving = true }}
+{{-     $live := get $liveClaims (printf "disk-%s" .name) }}
+{{-     if not (has $live (list $claim $copy)) }}
+{{-       fail (printf "disk %s is moving to another storageClass, so it cannot be attached to this VM until the move finishes (DataVolume %s disappears)" .name $copy) }}
+{{-     end }}
+{{-     $claim = $live }}
+{{-     $dv = $dv | default $copyDV }}
+{{-   end }}
+{{-   $_ := set $diskClaims .name $claim }}
+{{-   $_ := set $diskDVs .name $dv }}
+{{- end }}
 
 apiVersion: kubevirt.io/v1
 kind: VirtualMachine
@@ -82,6 +116,9 @@ spec:
   runStrategy: {{ .Values.runStrategy }}
   {{- else }}
   runStrategy: {{ ternary "Always" "Halted" (.Values.running | default true) }}
+  {{- end }}
+  {{- with and $diskMoving (dig "spec" "updateVolumesStrategy" "" $liveVM) }}
+  updateVolumesStrategy: {{ . }}
   {{- end }}
   {{- with $instanceType }}
   instancetype:
@@ -162,7 +199,7 @@ spec:
           {{- end }}
           {{- $_ := set $bootOrderOwners (toString $bootOrder) $disk.name }}
           - name: disk-{{ $disk.name }}
-            {{- $dv := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" $.Release.Namespace (printf "vm-disk-%s" $disk.name) }}
+            {{- $dv := get $diskDVs $disk.name }}
             {{- if $dv }}
             {{- $isOptical := and (hasKey $dv.metadata.annotations "vm-disk.cozystack.io/optical") (eq (index $dv.metadata.annotations "vm-disk.cozystack.io/optical") "true") }}
             {{- $deviceKey := ternary "cdrom" "disk" $isOptical }}
@@ -232,7 +269,7 @@ spec:
       {{- end }}
       - name: disk-{{ .name }}
         dataVolume:
-          name: vm-disk-{{ .name }}
+          name: {{ get $diskClaims .name }}
           {{- if .hotpluggable }}
           hotpluggable: true
           {{- end }}
