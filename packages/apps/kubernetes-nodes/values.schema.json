@@ -53,7 +53,7 @@
       "default": 0
     },
     "maxReplicas": {
-      "description": "Maximum number of replicas in this pool. Used as the cluster-autoscaler ceiling.",
+      "description": "Maximum number of replicas in this pool. Used as the cluster-autoscaler ceiling. 0 pauses the pool: its workers are scaled down to zero.",
       "type": "integer",
       "default": 10
     },
