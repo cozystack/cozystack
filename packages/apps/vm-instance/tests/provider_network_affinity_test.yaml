@@ -88,14 +88,16 @@ tests:
                 - key: providernetwork.sdn.cozystack.io/vlan139
                   operator: Exists
 
-  - it: requires the label of a VLAN-backed secondary VPC
+  # The overlay secondary adds no requirement, and its namesake in another
+  # tenant, which rides a VLAN, is not read.
+  - it: requires only the primary's label next to an overlay secondary VPC
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       networks:
-        - name: overlay
         - name: legacy
+        - name: overlay
     asserts:
       - equal:
           path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
@@ -104,8 +106,21 @@ tests:
                 - key: providernetwork.sdn.cozystack.io/vlan139
                   operator: Exists
 
-  # One term, so the node must carry every VLAN, not any one of them.
-  - it: requires every VLAN in a single term
+  # cozyplane attaches a VLAN-backed VPC only as a pod's primary network; the
+  # VM would render and then never start.
+  - it: refuses a VLAN-backed VPC as a secondary network
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: overlay
+        - name: legacy
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[1\]: VirtualPrivateCloud "legacy" is backed by providerNetwork "vlan139", and the cozyplane networking variant attaches such a VPC only as a VM''s first network'
+
+  - it: refuses a second VLAN-backed VPC behind a VLAN-backed primary
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -114,14 +129,8 @@ tests:
         - name: legacy
         - name: backup
     asserts:
-      - equal:
-          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
-          value:
-            - matchExpressions:
-                - key: providernetwork.sdn.cozystack.io/vlan139
-                  operator: Exists
-                - key: providernetwork.sdn.cozystack.io/vlan153
-                  operator: Exists
+      - failedTemplate:
+          errorPattern: 'networks\[1\]: VirtualPrivateCloud "backup" is backed by providerNetwork "vlan153"'
 
   # A VPC created in the same reconcile as the VM is not readable yet; no
   # constraint renders, and cozyplane refuses the pod on a node without the link.

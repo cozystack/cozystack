@@ -209,13 +209,20 @@ marks them with the label providernetwork.sdn.cozystack.io/<name>; placing the
 VM there is left to the platform. The VPC is read at render time: an object
 that does not exist yet, or a render without a cluster, yields no names and so
 no constraint, and cozyplane still refuses a pod on a node without the link.
+
+cozyplane attaches a VLAN-backed VPC only as a pod's primary network, so such
+a VPC anywhere but first in networks is refused here: rendered, it would give
+a VM whose launcher pod never gets past ContainerCreating.
 */}}
 {{- define "virtual-machine.providerNetworks" -}}
 {{- $names := list -}}
 {{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
-{{-   range (.Values.networks | default .Values.subnets | default list) -}}
-{{-     $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $.Release.Namespace (printf "virtualprivatecloud-%s" .name) -}}
+{{-   range $i, $network := (.Values.networks | default .Values.subnets | default list) -}}
+{{-     $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $.Release.Namespace (printf "virtualprivatecloud-%s" $network.name) -}}
 {{-     with (dig "spec" "providerNetworkRef" "name" "" ($vpc | default dict)) -}}
+{{-       if gt $i 0 -}}
+{{-         fail (printf "networks[%d]: VirtualPrivateCloud %q is backed by providerNetwork %q, and the cozyplane networking variant attaches such a VPC only as a VM's first network for now: list it first, or use a VPC without providerNetwork as a secondary network" $i $network.name .) -}}
+{{-       end -}}
 {{-       $names = append $names . -}}
 {{-     end -}}
 {{-   end -}}
