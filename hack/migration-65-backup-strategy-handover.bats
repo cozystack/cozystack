@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
-# Platform migration 64 hands the objects of the single backupstrategy-controller
+# Platform migration 65 hands the objects of the single backupstrategy-controller
 # Helm release over to the per-strategy releases before the charts change. A
 # migration runs once and is never repeated, and what this one fails to protect
 # is deleted by the upgrade that follows, so these cases run the real script
 # against a kubectl that serves a cluster described as files
-# (hack/testdata/migration-64/kubectl) and assert on the order of what it
+# (hack/testdata/migration-65/kubectl) and assert on the order of what it
 # changes. The steps of the handover are tested where they are maintained, in
 # github.com/cozystack/backup-strategies.
 #
@@ -14,14 +14,14 @@
 
 load test_helper
 
-MIG="$PWD/packages/core/platform/images/migrations/migrations/64"
+MIG="$PWD/packages/core/platform/images/migrations/migrations/65"
 GROUP=strategy.backups.cozystack.io
 
 cluster() {
   FAKE_STATE=$(mktemp -d)
   export FAKE_STATE
   mkdir -p "$FAKE_STATE/bin" "$FAKE_STATE/owner" "$FAKE_STATE/objects"
-  cp "$PWD/hack/testdata/migration-64/kubectl" "$FAKE_STATE/bin/kubectl"
+  cp "$PWD/hack/testdata/migration-65/kubectl" "$FAKE_STATE/bin/kubectl"
   PATH="$FAKE_STATE/bin:$PATH"
   export PATH
   unset KUBECTL
@@ -35,22 +35,22 @@ cluster() {
     > "$FAKE_STATE/class-strategies"
 }
 
-@test "migration 64 protects the strategy CRDs, then stamps version 65" {
+@test "migration 65 protects the strategy CRDs, then stamps version 66" {
   cluster
   sh "$MIG"
   grep -F "customresourcedefinition cnpgs.$GROUP" "$FAKE_STATE/calls" | grep -F -q "helm.sh/resource-policy=keep"
   [ "$(tail -n 1 "$FAKE_STATE/calls")" = stamp ]
-  [ "$(yq '.data.version' "$FAKE_STATE/stamped")" = 65 ]
+  [ "$(yq '.data.version' "$FAKE_STATE/stamped")" = 66 ]
 }
 
-@test "migration 64 stamps version 65 on a cluster that never had the single release" {
+@test "migration 65 stamps version 66 on a cluster that never had the single release" {
   cluster
   rm "$FAKE_STATE/release"
   sh "$MIG"
   [ "$(cat "$FAKE_STATE/calls")" = stamp ]
 }
 
-@test "migration 64 does not stamp when the handover fails" {
+@test "migration 65 does not stamp when the handover fails" {
   cluster
   : > "$FAKE_STATE/fail-annotate"
   if sh "$MIG"; then
