@@ -611,8 +611,9 @@ stringData:
 
       This pass comes after the ones that manage roles and databases, so
       that a rebuild that fails, or does not finish before the Job deadline,
-      costs none of them. Only the record of an adopted restore follows it:
-      that record must not be written by a run that failed.
+      costs none of them. Only the PostGIS update and the record of an
+      adopted restore follow it: that record must not be written by a run
+      that failed.
 
       Helm runs this hook as soon as the Cluster is patched, while CNPG is
       still rolling the instances, so the primary may answer from the previous
@@ -648,6 +649,17 @@ stringData:
       minute in reserve: the deadline counts from the start of the Job,
       $SECONDS from the start of this script.
 
+      Such a rebuild outlives the run that started it: its backend does not
+      notice that the Job is gone until the rebuild ends. REINDEX finds an
+      index by name, and once it has waited behind that rebuild the name
+      belongs to the index the rebuild put in place, which would then be
+      rebuilt a second time. An index is therefore skipped, and reported like
+      a failed rebuild, while another session builds an index of its table;
+      the next run finds the new index above the mark. That check comes
+      first in the session, before the index is looked up: a rebuild that
+      ended before it has removed the index the session looks for, and an
+      orphaned one cannot start another after it.
+
       One index must be rebuilt within one run of the Job, and a retry would
       otherwise start a rebuild that cannot finish over and over. An
       interrupted or failed REINDEX CONCURRENTLY leaves an invalid index with
@@ -671,6 +683,29 @@ stringData:
       the codeset or a hyphen in it. A locale with no such collation cannot
       be checked, which a run that saw the image change says in a warning.
 
+      PostgreSQL records no version for a libc locale named C.<codeset>
+      either, yet the one Debian patched into the glibc of bullseye and the
+      one glibc ships since 2.35 order some characters differently. Such a
+      collation, and a database whose default collation is such a locale,
+      therefore take the Debian release of the server's build as their
+      version. The release a database was last repaired for is another
+      setting of it, written once a run repairs the database without a
+      failure. A database without that setting gets the release of the
+      server the pass first finds it on: that is the previous image whenever
+      the pass sees the image change, since it looks before it waits for the
+      rollout, so a retry after the primary has restarted still rebuilds
+      those indexes. A database that already runs on a new glibc by then is
+      recognised by a libc collation, or a libc database default, whose
+      recorded version differs from the server's, and is taken as repaired
+      for no release. Anything else, a new cluster included, is taken as
+      repaired for the release it runs. That includes a database a pass
+      without this rule already repaired on the new glibc: it refreshed the
+      libc versions and left no sign of the move behind, so its indexes on a
+      C.<codeset> collation have to be rebuilt by hand with REINDEX.
+      With no version for PostgreSQL to complain about, a range partition key
+      of such a collation is reported only by the run that rebuilds its
+      indexes.
+
       Every session of the pass pins search_path to pg_catalog: the Job
       connects as the superuser, and a function or operator a tenant defined
       in public would otherwise be picked wherever its argument types match
@@ -684,16 +719,24 @@ stringData:
     SET search_path = pg_catalog, pg_temp;
     SELECT current_setting('server_version_num')::int >= 150000 AS tracks_database \gset
     \if :tracks_database
-    SELECT datcollversion IS NOT NULL AS db_versioned, coalesce(pg_database_collation_actual_version(oid), '') AS db_actual, datcollversion IS NOT NULL AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid) AS db_stale, false AS db_unmatched FROM pg_database WHERE datname = current_database() \gset
+    SELECT datcollversion IS NOT NULL AS db_versioned, coalesce(pg_database_collation_actual_version(oid), '') AS db_actual, datcollversion IS NOT NULL AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid) AS db_stale, false AS db_unmatched, datlocprovider = 'c' AND datcollate ~* '^C\.' AS db_c, datlocprovider = 'c' AND datcollversion IS NOT NULL AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid) AS db_libc_stale FROM pg_database WHERE datname = current_database() \gset
     \else
-    SELECT d.datcollate NOT IN ('C', 'POSIX') AS db_versioned,
+    SELECT d.datcollate NOT IN ('C', 'POSIX') AND d.datcollate !~* '^C\.' AS db_versioned,
            coalesce(max(pg_collation_actual_version(c.oid)), '') AS db_actual,
            coalesce(bool_or(c.collversion IS DISTINCT FROM pg_collation_actual_version(c.oid)), false) AS db_stale,
-           d.datcollate NOT IN ('C', 'POSIX') AND count(c.oid) = 0 AS db_unmatched
+           d.datcollate NOT IN ('C', 'POSIX') AND d.datcollate !~* '^C\.' AND count(c.oid) = 0 AS db_unmatched,
+           d.datcollate ~* '^C\.' AS db_c,
+           false AS db_libc_stale
     FROM pg_database d
     LEFT JOIN pg_collation c ON c.collprovider = 'c' AND lower(replace(c.collcollate, '-', '')) = lower(replace(d.datcollate, '-', '')) AND c.collversion IS NOT NULL AND c.collencoding IN (-1, d.encoding)
     WHERE d.datname = current_database()
     GROUP BY d.datcollate \gset
+    \endif
+    SELECT coalesce(substring(current_setting('server_version') from 'pgdg[0-9]+'), '') AS release, coalesce(current_setting('cozystack.collation_release', true), '') AS repaired \gset
+    SELECT :'repaired' = '' AND :'release' <> '' AS unrecorded \gset
+    \if :unrecorded
+    SELECT CASE WHEN :'db_libc_stale'::boolean OR EXISTS (SELECT FROM pg_collation c WHERE c.collprovider = 'c' AND c.collversion IS NOT NULL AND c.collversion IS DISTINCT FROM pg_collation_actual_version(c.oid)) THEN 'unknown' ELSE :'release' END AS repaired \gset
+    SELECT format('ALTER DATABASE %I SET cozystack.collation_release = %L', current_database(), :'repaired') \gexec
     \endif
     CREATE TEMP TABLE cozystack_collation AS
     SELECT v.oid, v.actual, v.stale,
@@ -705,7 +748,14 @@ stringData:
           AND c.collencoding IN (-1, (SELECT encoding FROM pg_database WHERE datname = current_database()))
         UNION ALL
         SELECT 100, :'db_actual', :'db_stale'::boolean WHERE :'db_versioned'::boolean
-    ) v;
+    ) v
+    UNION ALL
+    SELECT c.oid, :'release', :'repaired' <> :'release', false
+    FROM pg_collation c
+    WHERE :'release' <> '' AND c.collprovider = 'c' AND c.collversion IS NULL AND c.collcollate ~* '^C\.'
+      AND c.collencoding IN (-1, (SELECT encoding FROM pg_database WHERE datname = current_database()))
+    UNION ALL
+    SELECT 100, :'release', :'repaired' <> :'release', false WHERE :'release' <> '' AND :'db_c'::boolean;
     CREATE TEMP TABLE cozystack_collation_index AS
     SELECT i.indexrelid AS index, bool_or(c.stale) AS stale
     FROM (
@@ -782,6 +832,10 @@ stringData:
     SET client_min_messages = error;
     SET search_path = pg_catalog, pg_temp;
     SET lock_timeout = :'lock_wait';
+    SELECT EXISTS (SELECT FROM pg_index i JOIN pg_stat_progress_create_index p ON p.relid = i.indrelid JOIN pg_database d ON d.oid = p.datid WHERE i.indexrelid = :'index'::oid AND d.datname = current_database() AND p.pid <> pg_backend_pid()) AS building \gset
+    \if :building
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was skipped: another session is building an index of its table, as a rebuild left by an earlier run of the init-job does; the next run of the init-job carries on', :'index'::oid::regclass, current_database()))) \gexec
+    \endif
     SELECT count(*) = 1 AS present FROM pg_index WHERE indexrelid = :'index'::oid \gset
     \if :present
     SELECT coalesce(current_setting('cozystack.collation_repair', true), '') AS recorded \gset
@@ -817,7 +871,7 @@ stringData:
     else
     collation_run "$db" <<\EOT
     SELECT format('WARNING: database %s uses the locale %s, for which this PostgreSQL major records no collation version and the catalog has no collation to stand in; the indexes on its default collation were not checked. If this upgrade moved the image to another Debian release, rebuild them with REINDEX DATABASE', datname, datcollate) FROM pg_database WHERE datname = current_database() AND :'db_unmatched'::boolean AND :'moved'::boolean;
-    SELECT format('WARNING: %s in database %s is range-partitioned on a key whose collation changed version; rows stored before the change may now belong to another partition, and the collation version is left as recorded until that is checked', p.partrelid::regclass, current_database()) FROM pg_partitioned_table p WHERE p.partstrat = 'r' AND EXISTS (SELECT FROM cozystack_collation c WHERE c.stale AND c.oid = ANY (p.partcollation::oid[]));
+    SELECT format('WARNING: %s in database %s is range-partitioned on a key whose collation changed version; rows stored before the change may now belong to another partition, %s', p.partrelid::regclass, current_database(), CASE WHEN bool_or(c.held) THEN 'and the collation version is left as recorded until that is checked' ELSE 'and no later run says so again: PostgreSQL records no version for that collation' END) FROM pg_partitioned_table p JOIN cozystack_collation c ON c.stale AND c.oid = ANY (p.partcollation::oid[]) WHERE p.partstrat = 'r' GROUP BY p.partrelid;
     DO $$
     DECLARE
         entry record;
@@ -830,6 +884,7 @@ stringData:
         END LOOP;
     END$$;
     SELECT format('ALTER DATABASE %I REFRESH COLLATION VERSION', current_database()) FROM cozystack_collation WHERE oid = 100 AND stale AND NOT held AND current_setting('server_version_num')::int >= 150000 \gexec
+    SELECT format('ALTER DATABASE %I SET cozystack.collation_release = %L', current_database(), :'release') WHERE :'release' NOT IN ('', :'repaired') \gexec
     SELECT coalesce(md5(string_agg(oid || '=' || actual, ',' ORDER BY oid)), '') AS remaining FROM cozystack_collation WHERE stale AND held \gset
     SELECT CASE WHEN :'remaining' = '' THEN '' ELSE :'remaining' || ':0' END AS settled \gset
     SELECT CASE WHEN :'settled' = '' THEN format('ALTER DATABASE %I RESET cozystack.collation_repair', current_database()) ELSE format('ALTER DATABASE %I SET cozystack.collation_repair = %L', current_database(), :'settled') END WHERE coalesce(current_setting('cozystack.collation_repair', true), '') <> :'settled' \gexec
@@ -840,6 +895,121 @@ stringData:
       echo "index rebuilds failed in:$COLLATION_FAILED (the errors are above); the other indexes were rebuilt. A unique index cannot be rebuilt over rows that the previous ordering kept apart and the new one treats as equal, so remove such duplicates. The next run of the init-job tries again, except for an index an error above reports as left alone" >&2
       exit 1
     fi
+    {{- if eq .Values.flavor "postgis" }}
+    {{- /*
+      A new PostGIS library leaves the SQL objects of every database on the
+      release they were installed with until ALTER EXTENSION ... UPDATE runs
+      there, and postgis_full_version() reports them as needing an upgrade
+      meanwhile. The extensions were created in this Job's superuser session,
+      so only the superuser owns them and can update them; a tenant gets
+      "must be owner of extension". This pass updates them in every database
+      where they are installed, including ones values no longer list.
+
+      The target is the version the server offers, never one rendered here,
+      so a database only moves to what the running library implements, and
+      a database already on it is left alone. While CNPG is still rolling the
+      instances the server offers the previous release and there is nothing
+      to update yet, so the pass first waits for the server to offer the
+      PostGIS release the Job's own image ships, until 120 seconds before
+      the Job's deadline. A rollout that takes longer fails the Job: this Job
+      is a hook, so a run that ended well would not come again before the
+      next change of the release, while a failed one makes the release retry.
+
+      postgis_extensions_upgrade() is not used: it leaves out
+      address_standardizer, and it updates every installed extension to ANY
+      and back on each call, even when nothing changed. Each extension is
+      updated on its own instead, postgis before the ones that require it,
+      in sessions that pin search_path as the collation pass does. A version
+      the image ships no update path from is reported and left as it is: the
+      address_standardizer of PostGIS 3.7 has none from earlier releases.
+
+      ALTER EXTENSION is transactional, so an update that fails leaves its
+      extension as it was. A tenant transaction can hold a lock an update
+      needs, and one update can wait for several of them in turn, so each
+      update, its lock waits included, runs no longer than what is left of
+      the Job, with the same minute in reserve as the collation pass, and a
+      database reached with no time left counts as failed. The pass carries
+      on with the other databases and then fails the Job, so that the
+      release is retried and reported as failed instead of the error staying
+      in the log of a Job that is deleted an hour later.
+
+      The update scripts run as the superuser and write to tables a tenant's
+      admin role may attach triggers to (spatial_ref_sys among them), and a
+      trigger runs with the privileges of the session that fires it. The
+      update session therefore runs with session_replication_role = replica,
+      under which triggers enabled the default way do not fire; only a
+      table's owner, the superuser, can enable one ALWAYS or REPLICA, and a
+      database where such a trigger sits on a table of these extensions is
+      not updated.
+    */}}
+
+    echo "== update postgis extensions"
+    POSTGIS_SHIPPED=$(sed -n "s/^default_version *= *'\([^']*\)'.*/\1/p" "$(pg_config --sharedir)/extension/postgis.control")
+    postgis_offered() {
+    timeout 10 psql -t -A -c "SELECT default_version FROM pg_catalog.pg_available_extensions WHERE name = 'postgis'" 2>/dev/null
+    }
+    ALL_DBS=$(psql -v ON_ERROR_STOP=1 -t -A -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
+    POSTGIS_DBS=""
+    POSTGIS_FAILED=""
+    for db in $ALL_DBS; do
+    if ! installed=$(psql -v ON_ERROR_STOP=1 -q -t -A --dbname "$db" -c "SET search_path = pg_catalog, pg_temp" -c "SELECT count(*) FROM pg_extension WHERE extname IN ('postgis', 'postgis_raster', 'postgis_topology', 'postgis_sfcgal', 'postgis_tiger_geocoder', 'address_standardizer', 'address_standardizer_data_us')"); then
+    echo "the PostGIS extensions in database $db were not checked (the error is above); the next run of the init-job carries on" >&2
+    POSTGIS_FAILED="$POSTGIS_FAILED $db"
+    continue
+    fi
+    if [ "$installed" != 0 ]; then
+    POSTGIS_DBS="$POSTGIS_DBS $db"
+    fi
+    done
+    if [ -n "$POSTGIS_DBS" ] && [ -n "$POSTGIS_SHIPPED" ] && [ "$(postgis_offered)" != "$POSTGIS_SHIPPED" ]; then
+    echo "waiting for the server to offer PostGIS $POSTGIS_SHIPPED"
+    until [ "$(postgis_offered)" = "$POSTGIS_SHIPPED" ]; do
+      if [ "$SECONDS" -ge $((JOB_DEADLINE - 120)) ]; then
+        echo "the server did not move to PostGIS $POSTGIS_SHIPPED in time (check the rollout of the cnpg.io/Cluster); the PostGIS extensions are not updated yet - failing the init-job, the next run of it updates them" >&2
+        exit 1
+      fi
+      sleep 5
+    done
+    fi
+    for db in $POSTGIS_DBS; do
+    LEFT=$((JOB_DEADLINE - SECONDS - 60))
+    if [ "$LEFT" -lt 10 ]; then
+    echo "the PostGIS extensions in database $db were not updated: the init-job is out of time, the next run of it carries on" >&2
+    POSTGIS_FAILED="$POSTGIS_FAILED $db"
+    continue
+    fi
+    if ! psql -v ON_ERROR_STOP=1 -q -t -A --dbname "$db" -v lock_wait="${LEFT}s" <<\EOT
+    SET client_min_messages = warning;
+    SET search_path = pg_catalog, pg_temp;
+    SET lock_timeout = :'lock_wait';
+    SET session_replication_role = replica;
+    SELECT EXISTS (SELECT FROM pg_trigger t JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = t.tgrelid AND d.deptype = 'e' JOIN pg_extension x ON x.oid = d.refobjid WHERE NOT t.tgisinternal AND t.tgenabled IN ('A', 'R') AND x.extname IN ('postgis', 'postgis_raster', 'postgis_topology', 'postgis_sfcgal', 'postgis_tiger_geocoder', 'address_standardizer', 'address_standardizer_data_us')) AS armed \gset
+    \if :armed
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('the PostGIS extensions in database %s were not updated: a table of theirs carries a trigger enabled ALWAYS or REPLICA, which would run inside the superuser update; drop that trigger, and the next run of the init-job updates them', current_database()))) \gexec
+    \endif
+    SELECT clock_timestamp() + :'lock_wait'::interval AS deadline_at \gset
+    CREATE TEMP TABLE cozystack_postgis AS
+    SELECT e.extname, e.extversion, a.default_version, f.position,
+           EXISTS (SELECT FROM pg_extension_update_paths(e.extname) p WHERE p.source = e.extversion AND p.target = a.default_version AND p.path IS NOT NULL) AS reachable
+    FROM unnest(ARRAY['postgis', 'postgis_raster', 'postgis_topology', 'postgis_sfcgal', 'postgis_tiger_geocoder', 'address_standardizer', 'address_standardizer_data_us']::name[]) WITH ORDINALITY AS f(name, position)
+    JOIN pg_extension e ON e.extname = f.name
+    JOIN pg_available_extensions a ON a.name = e.extname
+    WHERE e.extversion <> a.default_version;
+    SELECT format('WARNING: extension %s in database %s stays at version %s: the image ships no update path from it to %s', extname, current_database(), extversion, default_version) FROM cozystack_postgis WHERE NOT reachable ORDER BY position;
+    SELECT format('updating extension %s in database %s from %s to %s', extname, current_database(), extversion, default_version) FROM cozystack_postgis WHERE reachable ORDER BY position;
+    SELECT format('DO %L', format('BEGIN PERFORM set_config(%L, greatest(1, floor(extract(epoch FROM %L::timestamptz - clock_timestamp()) * 1000))::bigint::text, false); PERFORM set_config(%L, current_setting(%L), false); END', 'statement_timeout', :'deadline_at', 'lock_timeout', 'statement_timeout')),
+           format('ALTER EXTENSION %I UPDATE TO %L', extname, default_version)
+    FROM cozystack_postgis WHERE reachable ORDER BY position \gexec
+    EOT
+    then
+    POSTGIS_FAILED="$POSTGIS_FAILED $db"
+    fi
+    done
+    if [ -n "$POSTGIS_FAILED" ]; then
+      echo "PostGIS extension updates failed in:$POSTGIS_FAILED (the errors are above); the extensions there stay at their previous version. The next run of the init-job tries again" >&2
+      exit 1
+    fi
+    {{- end }}
     {{- if .Values.bootstrap.newServerName }}
 
     echo "== record the adopted restore"
