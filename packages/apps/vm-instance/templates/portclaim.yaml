@@ -21,7 +21,8 @@
        PortClaims existed by the VM's name, so a running VM keeps its IP
        and MAC through the upgrade. Without a VPC the claim pins the VM's
        default-network address and MAC instead. The requested address is part of
-       the immutable spec too: vm.yaml refuses a change to it. */}}
+       the immutable spec too: vm.yaml refuses a change to it, and a VPC claim a
+       backup restore recreated is rendered back as it is. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
@@ -33,8 +34,12 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ $vpc | quote }}
-  {{- with (index $networks 0).ip }}
+  {{- $restored := include "virtual-machine.restoredPortClaim" (list . (index $networks 0)) | fromJson }}
+  {{- with ((index $networks 0).ip | default $restored.ip) }}
   ip: {{ toString . | quote }}
+  {{- end }}
+  {{- with $restored.mac }}
+  mac: {{ . | quote }}
   {{- end }}
 {{- else }}
 spec: {}

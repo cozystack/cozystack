@@ -232,6 +232,30 @@ affinity:
 {{- end -}}
 
 {{/*
+The identity a backup restore pinned on the VM's PortClaim. Call as
+(list $ <network>). A restore recreates the VM's claim with the recorded
+address and MAC in spec and marks it with the annotation
+sdn.cozystack.io/address-origin: restored. The values never named that
+address, so the chart renders the claim's spec back instead of reading it as
+a pinned address being dropped; a claim without the mark is the user's pin
+and stays guarded. Returns JSON: {} for a claim that is missing, unmarked or
+in another VPC, otherwise {"ip": ..., "mac": ...} with what its spec holds.
+*/}}
+{{- define "virtual-machine.restoredPortClaim" -}}
+{{- $root := index . 0 -}}
+{{- $net := index . 1 -}}
+{{- $out := dict -}}
+{{- if $root.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
+  {{- $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace (include "virtual-machine.fullname" $root) | default dict -}}
+  {{- if and (eq (dig "metadata" "annotations" "sdn.cozystack.io/address-origin" "" $claim) "restored") (eq (dig "spec" "vpcRef" "name" "" $claim) (printf "virtualprivatecloud-%s" $net.name)) -}}
+    {{- with dig "spec" "ip" "" $claim }}{{ $_ := set $out "ip" . }}{{ end -}}
+    {{- with dig "spec" "mac" "" $claim }}{{ $_ := set $out "mac" . }}{{ end -}}
+  {{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{/*
 Parse an IP address the way cozyplane's API server does for PortClaim.spec.ip,
 which accepts only what Go's net.ParseIP reads and net.IP.String writes back
 unchanged. Returns JSON: {} when the string is no IP address, otherwise
