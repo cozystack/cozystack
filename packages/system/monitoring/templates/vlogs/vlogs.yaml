@@ -30,6 +30,8 @@ spec:
     resources: {}
   vlstorage:
     retentionPeriod: {{ .retentionPeriod | quote }}
+    extraArgs:
+      retention.maxDiskUsagePercent: "80"
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vlstorage" .name "DoNotSchedule") | nindent 4 }}
     resources: {}

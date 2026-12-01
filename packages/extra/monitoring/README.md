@@ -44,13 +44,13 @@
 
 ### Logs storage configuration
 
-| Name                               | Description                              | Type       | Value        |
-| ---------------------------------- | ---------------------------------------- | ---------- | ------------ |
-| `logsStorages`                     | Configuration of logs storage instances. | `[]object` | `[...]`      |
-| `logsStorages[i].name`             | Name of the storage instance.            | `string`   | `""`         |
-| `logsStorages[i].retentionPeriod`  | Retention period for logs.               | `string`   | `1`          |
-| `logsStorages[i].storage`          | Persistent volume size.                  | `string`   | `10Gi`       |
-| `logsStorages[i].storageClassName` | StorageClass used to store the data.     | `string`   | `replicated` |
+| Name                               | Description                                                                                                                                                                                                                                           | Type       | Value        |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------ |
+| `logsStorages`                     | Configuration of logs storage instances.                                                                                                                                                                                                              | `[]object` | `[...]`      |
+| `logsStorages[i].name`             | Name of the storage instance.                                                                                                                                                                                                                         | `string`   | `""`         |
+| `logsStorages[i].retentionPeriod`  | Retention period for logs.                                                                                                                                                                                                                            | `string`   | `1`          |
+| `logsStorages[i].storage`          | Persistent volume size. On top of retentionPeriod, the store drops its oldest day of logs once its filesystem is 80% full. VictoriaLogs always keeps the last two days, so logs arriving faster than the volume holds for two days can still fill it. | `string`   | `10Gi`       |
+| `logsStorages[i].storageClassName` | StorageClass used to store the data.                                                                                                                                                                                                                  | `string`   | `replicated` |
 
 
 ### Traces storage configuration
