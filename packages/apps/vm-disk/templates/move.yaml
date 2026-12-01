@@ -99,6 +99,11 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims", "pods"]
     verbs: ["get", "list"]
+  # Finished virt-launcher pods left by a live migration hold the old claim;
+  # the move removes those, and only those (move.sh, finished_launchers_on).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: [{{ $name | quote }}]

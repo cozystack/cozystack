@@ -326,6 +326,38 @@ assert_moved() {
   rm -rf "$tmp"
 }
 
+# A live migration leaves the source virt-launcher pod behind in phase
+# Succeeded, still naming the claim, and pvc-protection keeps the claim while
+# that pod exists. The move removes such finished launcher pods, and only them.
+@test "a finished launcher pod left by a migration does not hold the old claim" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  mkdir -p "$WORLD/pod"
+  echo '{"kind": "Pod", "metadata": {"name": "virt-launcher-old", "labels": {"kubevirt.io": "virt-launcher"}}, "spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "vm-disk-data"}}]}, "status": {"phase": "Succeeded"}}' \
+    > "$WORLD/pod/virt-launcher-old.json"
+  echo '{"kind": "Pod", "metadata": {"name": "unrelated-done", "labels": {"app": "x"}}, "spec": {"volumes": []}, "status": {"phase": "Succeeded"}}' \
+    > "$WORLD/pod/unrelated-done.json"
+
+  rc=0
+  run_move "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if [ -f "$WORLD/pod/virt-launcher-old.json" ]; then
+    echo "FAIL: the finished launcher pod naming the old claim was left in place"
+    false
+  fi
+  if [ ! -f "$WORLD/pod/unrelated-done.json" ]; then
+    echo "FAIL: a pod that does not name the claim was deleted"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
 # A LINSTOR class whose layer list does not start with DRBD refuses CDI's
 # ReadWriteMany default, so the chart passes ReadWriteOnce and every
 # DataVolume the Job creates in that class must carry it, the clone path and

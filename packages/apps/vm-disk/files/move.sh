@@ -47,6 +47,14 @@ pods_on() {
     | .metadata.name'
 }
 
+# Finished (Succeeded or Failed) virt-launcher pods that still name claim $1.
+finished_launchers_on() {
+  kubectl get pods -l kubevirt.io=virt-launcher -o json | jq -r --arg c "$1" '.items[]
+    | select(.status.phase == "Succeeded" or .status.phase == "Failed")
+    | select(any(.spec.volumes[]?; .persistentVolumeClaim.claimName == $c))
+    | .metadata.name'
+}
+
 # Phase of the VMI of VM $1, empty when it has none or it has stopped.
 vmi_phase() {
   kubectl get virtualmachineinstance "$1" -o json 2>/dev/null |
@@ -128,6 +136,14 @@ delete_dv() {
   d_name=$1
   kubectl delete datavolume "$d_name" --ignore-not-found --wait=false
   while kubectl get pvc "$d_name" >/dev/null 2>&1; do
+    # A live migration leaves the source virt-launcher pod behind in phase
+    # Succeeded, and KubeVirt keeps it until the VMI ends. It still names the
+    # claim, so pvc-protection never lets the claim go. Remove those finished
+    # launcher pods; nothing else is touched.
+    for d_done in $(finished_launchers_on "$d_name"); do
+      kubectl delete pod "$d_done" --ignore-not-found --wait=false >/dev/null &&
+        log "removed finished launcher pod $d_done, which still named $d_name"
+    done
     d_users=$(pods_on "$d_name")
     [ -z "$d_users" ] || log "claim $d_name is still open in $d_users, waiting for it to close"
     sleep "$POLL"
