@@ -230,3 +230,20 @@ affinity:
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Name of the PortClaim pinning a secondary network's interface. Call as
+(list $ <network name>). The dot cannot occur in a VM's own claim name, so
+VM "a" on network "b" never takes the claim of a VM named "a-b". cozyplane
+copies the claim name into a label value, which holds at most 63 bytes, so a
+longer name is cut and suffixed with a hash of the full one: still stable for
+the VM and network, still unable to collide with a VM's own claim.
+*/}}
+{{- define "virtual-machine.secondaryPortClaim" -}}
+{{- $root := index . 0 -}}
+{{- $name := printf "%s.%s" (include "virtual-machine.fullname" $root) (index . 1) -}}
+{{- if gt (len $name) 63 -}}
+{{- $name = printf "%s.%s" (trunc 52 (include "virtual-machine.fullname" $root) | trimSuffix "-") (sha256sum $name | trunc 10) -}}
+{{- end -}}
+{{- $name -}}
+{{- end }}

@@ -548,3 +548,27 @@ tests:
       - notMatchRegex:
           path: spec.template.spec.initContainers[1].command[2]
           pattern: 'image:'
+
+  # The primary network multus delegates a pod's eth0 to follows the
+  # networking variant: Cilium by default, cozyplane on its variant.
+  - it: delegates the primary network to Cilium by default
+    template: templates/multus-daemonset-thick.yml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["daemon-config.json"]
+          pattern: '"multusMasterCNI": "05-cilium\.conflist"'
+
+  - it: delegates the primary network to the configured conflist
+    template: templates/multus-daemonset-thick.yml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      masterCNI: 05-cozyplane.conflist
+    asserts:
+      - matchRegex:
+          path: data["daemon-config.json"]
+          pattern: '"multusMasterCNI": "05-cozyplane\.conflist"'

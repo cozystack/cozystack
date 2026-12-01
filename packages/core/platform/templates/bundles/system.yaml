@@ -130,13 +130,17 @@
        networking.stageCniPlugins turns it off, for nodes whose operator
        manages that directory. The value is always emitted rather than left to
        the chart default, so the rendered Package states which way it went. */ -}}
-{{- /* multus delegates to the Cilium primary conflist (05-cilium.conflist),
-       which cozyplane never writes (it writes 00-cozyplane) → CrashLoopBackOff,
-       so the cozyplane variant runs without it. */ -}}
-{{- if ne $networkingVariant "cozyplane" }}
-{{- $multusComponents := dict "multus" (dict "values" (include "cozystack.platform.multus.values" (list $ true) | fromYaml)) -}}
-{{include "cozystack.platform.package.full" (list "cozystack.multus" "default" $ $multusComponents) }}
+{{- /* multus is what kubelet runs, and it delegates a pod's primary interface
+       to the variant's own conflist. On cozyplane it is the only way to give a
+       VM a secondary network, since KubeVirt describes one only as a Multus
+       network; the cozyplane package names its conflist 05-cozyplane.conflist
+       so that 00-multus.conf sorts first. */ -}}
+{{- $multusValues := include "cozystack.platform.multus.values" (list $ true) | fromYaml -}}
+{{- if eq $networkingVariant "cozyplane" }}
+{{- $_ := set $multusValues "masterCNI" "05-cozyplane.conflist" -}}
 {{- end }}
+{{- $multusComponents := dict "multus" (dict "values" $multusValues) -}}
+{{include "cozystack.platform.package.full" (list "cozystack.multus" "default" $ $multusComponents) }}
 {{- if eq (include "cozystack.platform.storage.backend" $) "blockstor" }}
 {{- $linstorComponents := dict "linstor" (dict "values" (dict "backend" "blockstor")) -}}
 {{include "cozystack.platform.package" (list "cozystack.linstor" "default" $ $linstorComponents) }}

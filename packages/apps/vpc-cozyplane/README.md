@@ -6,7 +6,7 @@ A Virtual Private Cloud backed by the cozyplane CNI: an isolated overlay network
 
 This is the VPC application for the `cozyplane` networking variant. It serves the same catalog kind as the kube-ovn/multus-backed VPC application, but creates `sdn.cozystack.io` resources: a namespaced `VPC` (the overlay, with a cluster-unique network id assigned by the platform), a `VPCBinding` that authorizes the tenant's own namespace to attach workloads (attachment is default-deny, ownership and use are separate), one `VPCPeering` half per declared peer, and an optional `VPCGateway`.
 
-Workloads attach to the VPC with the `sdn.cozystack.io/vpc` annotation naming the VPC; there are no secondary network interfaces and no NetworkAttachmentDefinitions on this variant.
+A workload's primary interface joins the VPC through the `sdn.cozystack.io/vpc` annotation naming the VPC. The release also renders a NetworkAttachmentDefinition of `type: cozyplane`, through which multus attaches the VPC as a secondary interface, which is how a VM lists several VPCs in `networks`.
 
 ## Deployment notes
 
