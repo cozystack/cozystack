@@ -9,6 +9,7 @@ import (
 
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -161,11 +162,111 @@ func TestReconcileVeleroRestore_CompletedVMInstanceForcesReleasesInOrder(t *test
 	}
 
 	f.createDataVolume("vm-disk-data")
-	if rj = f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
-		t.Fatalf("Phase = %q once every DataVolume exists, want Succeeded", rj.Status.Phase)
+	if rj = f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q right after the upgrades were requested, want Running until the releases are Ready", rj.Status.Phase)
 	}
 	if suspended, forceAt, _ := f.release("vm-instance-a"); suspended || forceAt != "rj-uid" {
 		t.Errorf("vm-instance-a: suspended=%v forceAt=%q, want resumed and forced by rj-uid", suspended, forceAt)
+	}
+	for _, name := range []string{"vm-disk-sys", "vm-disk-data", "vm-instance-a"} {
+		f.setReleaseOutcome(name, "rj-uid", metav1.ConditionTrue, false, "Helm upgrade succeeded")
+	}
+	if rj = f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("Phase = %q once every release is Ready, want Succeeded", rj.Status.Phase)
+	}
+}
+
+// setReleaseOutcome writes the status helm-controller leaves after it handled
+// the force request token: Ready with status and message, and Stalled when it
+// stopped retrying.
+func (f *resumeFixture) setReleaseOutcome(name, token string, ready metav1.ConditionStatus, stalled bool, message string) {
+	f.t.Helper()
+	hrs := f.dyn.Resource(helmReleaseGVR).Namespace(resumeTestNS)
+	hr, err := hrs.Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		f.t.Fatalf("get HelmRelease %s: %v", name, err)
+	}
+	conds := []any{map[string]any{"type": "Ready", "status": string(ready), "reason": "Test", "message": message, "observedGeneration": hr.GetGeneration()}}
+	if stalled {
+		conds = append(conds, map[string]any{"type": "Stalled", "status": "True", "reason": "RetriesExceeded", "message": message})
+	}
+	_ = unstructured.SetNestedField(hr.Object, token, "status", "lastHandledForceAt")
+	_ = unstructured.SetNestedSlice(hr.Object, conds, "status", "conditions")
+	if _, err := hrs.Update(context.Background(), hr, metav1.UpdateOptions{}); err != nil {
+		f.t.Fatalf("update HelmRelease %s: %v", name, err)
+	}
+}
+
+// readyFixture is a VM whose single disk is back, so every upgrade has been
+// requested and the job waits on the releases.
+func readyFixture(t *testing.T) *resumeFixture {
+	t.Helper()
+	f := newResumeFixture(t, vmInstanceKind, "a", []string{"sys"}, time.Minute,
+		suspendedHelmRelease(resumeTestNS, "vm-disk-sys", false),
+		suspendedHelmRelease(resumeTestNS, "vm-instance-a", false))
+	f.createDataVolume("vm-disk-sys")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning ||
+		!meta.IsStatusConditionTrue(rj.Status.Conditions, restoreCondReleasesUpgraded) {
+		t.Fatalf("Phase = %q, conditions %v; want Running with %s", rj.Status.Phase, rj.Status.Conditions, restoreCondReleasesUpgraded)
+	}
+	return f
+}
+
+// A Ready the release reported before it took this restore's upgrade says
+// nothing about the restored objects.
+func TestReconcileVeleroRestore_ReleaseReadyBeforeTheUpgradeDoesNotCount(t *testing.T) {
+	f := readyFixture(t)
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "an-earlier-request", metav1.ConditionTrue, false, "ok")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q with vm-instance-a not upgraded yet, want Running", rj.Status.Phase)
+	}
+}
+
+// A release that keeps failing after the restore (its chart refuses the
+// restored objects) is still retried by helm-controller, so the job waits;
+// once it stalls, the job fails with the release's own message.
+func TestReconcileVeleroRestore_ReleaseFailsAfterRestore(t *testing.T) {
+	f := readyFixture(t)
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, false, "Helm upgrade failed: render error")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q while helm-controller still retries, want Running", rj.Status.Phase)
+	}
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, true, "Helm upgrade failed: render error")
+	rj := f.reconcile()
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("Phase = %q with the VM release stalled, want Failed", rj.Status.Phase)
+	}
+	if !strings.Contains(rj.Status.Message, "HelmRelease vm-instance-a failed after the restore: Helm upgrade failed: render error") {
+		t.Errorf("message %q does not carry the release's Ready message", rj.Status.Message)
+	}
+}
+
+// A release that never becomes Ready fails the job once the wait runs out.
+func TestReconcileVeleroRestore_ReleasesReadyDeadline(t *testing.T) {
+	f := readyFixture(t)
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, false, "Helm install failed: render error")
+
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: resumeTestNS, Name: "rj"}, rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	for i := range rj.Status.Conditions {
+		if rj.Status.Conditions[i].Type == restoreCondReleasesUpgraded {
+			rj.Status.Conditions[i].LastTransitionTime = metav1.NewTime(time.Now().Add(-restoreReleasesReadyDeadline - time.Minute))
+		}
+	}
+	if err := f.c.Status().Update(context.Background(), rj); err != nil {
+		t.Fatalf("update RestoreJob: %v", err)
+	}
+	rj = f.reconcile()
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("Phase = %q past the deadline, want Failed", rj.Status.Phase)
+	}
+	if !strings.Contains(rj.Status.Message, "vm-instance-a (Helm install failed: render error) did not become Ready") {
+		t.Errorf("message %q does not name the release and its Ready message", rj.Status.Message)
 	}
 }
 
@@ -203,8 +304,12 @@ func TestReconcileVeleroRestore_CompletedVMDiskWaitsForDataVolume(t *testing.T) 
 		t.Errorf("vm-disk-data forceAt = %q, want rj-uid", forceAt)
 	}
 	f.createDataVolume("vm-disk-data")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q before the release is Ready, want Running", rj.Status.Phase)
+	}
+	f.setReleaseOutcome("vm-disk-data", "rj-uid", metav1.ConditionTrue, false, "ok")
 	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
-		t.Fatalf("Phase = %q once the DataVolume exists, want Succeeded", rj.Status.Phase)
+		t.Fatalf("Phase = %q once the release is Ready, want Succeeded", rj.Status.Phase)
 	}
 }
 

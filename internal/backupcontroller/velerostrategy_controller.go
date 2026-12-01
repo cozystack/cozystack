@@ -898,6 +898,13 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 				fmt.Sprintf("Waiting for HelmRelease %s to recreate its DataVolume", strings.Join(waiting, ", ")))
 			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 		}
+		// The forced upgrades are only requested above; a release that
+		// fails to render or apply leaves the application broken, so the
+		// job succeeds only once each one is Ready again.
+		leftovers := func() string { return r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts) }
+		if done, res, err := r.awaitRestoredReleases(ctx, restoreJob, target.Namespace, restoredReleases(backup, ur, target), leftovers); !done {
+			return res, err
+		}
 
 		now := metav1.Now()
 		restoreJob.Status.CompletedAt = &now
