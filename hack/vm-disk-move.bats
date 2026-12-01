@@ -72,6 +72,8 @@ case "$verb" in
     fi
     mkdir -p "$WORLD/$kind"
     echo "$obj" > "$WORLD/$kind/$name.json"
+    # Every object ever created, as the copies are gone once the move ends.
+    echo "$obj" | jq -c . >> "$WORLD/created"
     ;;
   delete)
     kind=$(norm "$1") name=$2
@@ -254,10 +256,19 @@ EOF
 EOF
 }
 
+# run_move <dir> [access mode]: the access mode is what the chart passes as
+# ACCESS_MODE, empty when it leaves the choice to CDI.
 run_move() {
   PATH="$1:$PATH" NAMESPACE=tenant-test DISK=vm-disk-data COPY=move-vm-disk-data \
-    CLASS=local SIZE=5Gi MOVE_NAME=vm-disk-data-move POLL=0 \
+    CLASS=local SIZE=5Gi MOVE_NAME=vm-disk-data-move POLL=0 ACCESS_MODE="${2:-}" \
     sh "$MOVE_SH" > "$1/out" 2>&1
+}
+
+# created_access_modes: the access modes of every DataVolume the Job
+# created, one line each, "none" for a DataVolume that names none.
+created_access_modes() {
+  jq -r 'select(.kind == "DataVolume") | "\(.metadata.name) \(.spec.storage.accessModes // ["none"] | join(","))"' \
+    "$WORLD/created"
 }
 
 # assert_moved <dir>: the disk is back under its own name in class local, the
@@ -304,6 +315,65 @@ assert_moved() {
   fi
   if grep -q '^patch' "$KLOG"; then
     echo "FAIL: a VM was patched although none uses the disk"
+    false
+  fi
+  # Without ACCESS_MODE the copies leave the access mode to CDI, as before.
+  if [ "$(created_access_modes)" != "$(printf 'move-vm-disk-data none\nvm-disk-data none')" ]; then
+    echo "FAIL: a DataVolume named an access mode the chart did not pass"
+    created_access_modes
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+# A LINSTOR class whose layer list does not start with DRBD refuses CDI's
+# ReadWriteMany default, so the chart passes ReadWriteOnce and every
+# DataVolume the Job creates in that class must carry it, the clone path and
+# the live path alike.
+@test "a move into a class the chart asks ReadWriteOnce for clones with that access mode" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  echo '{"kind": "VirtualMachine", "metadata": {"name": "other"}, "spec": {"template": {"spec": {"volumes": []}}}}' \
+    > "$WORLD/virtualmachine/other.json"
+
+  rc=0
+  run_move "$tmp" ReadWriteOnce || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if [ "$(created_access_modes)" != "$(printf 'move-vm-disk-data ReadWriteOnce\nvm-disk-data ReadWriteOnce')" ]; then
+    echo "FAIL: the copies did not ask for ReadWriteOnce"
+    created_access_modes
+    false
+  fi
+  if jq -e '.spec.storage.volumeMode != null' "$WORLD/datavolume/vm-disk-data.json" >/dev/null; then
+    echo "FAIL: the Job chose a volume mode; that is CDI's to pick"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "a live move into a class the chart asks ReadWriteOnce for creates targets with that access mode" {
+  tmp=$(mktemp -d)
+  write_fakes "$tmp"
+  seed "$tmp"
+  add_vm vm-a yes
+
+  rc=0
+  run_move "$tmp" ReadWriteOnce || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: move exited $rc"
+    cat "$tmp/out"
+    false
+  fi
+  assert_moved "$tmp"
+  if [ "$(created_access_modes)" != "$(printf 'move-vm-disk-data ReadWriteOnce\nvm-disk-data ReadWriteOnce')" ]; then
+    echo "FAIL: the migration targets did not ask for ReadWriteOnce"
+    created_access_modes
     false
   fi
   rm -rf "$tmp"

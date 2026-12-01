@@ -9,11 +9,13 @@
 # the cluster holds, so a restarted Job picks up where the last one stopped.
 #
 # Inputs (environment): NAMESPACE, DISK, COPY, CLASS, SIZE, MOVE_NAME (the
-# ConfigMap this script comes from), OPTICAL, and $MOVE_DIR/disk.json (/move
-# by default), the metadata the chart renders for $DISK.
+# ConfigMap this script comes from), OPTICAL, ACCESS_MODE (the access mode the
+# chart decided a disk in $CLASS needs, empty to leave it to CDI), and
+# $MOVE_DIR/disk.json (/move by default), the metadata the chart renders for
+# $DISK.
 set -eu
 # POSIX sh has no local variables, so every helper keeps its own prefix.
-: "${NAMESPACE:?}" "${DISK:?}" "${COPY:?}" "${CLASS:?}" "${SIZE:?}" "${MOVE_NAME:?}" "${OPTICAL:=false}"
+: "${NAMESPACE:?}" "${DISK:?}" "${COPY:?}" "${CLASS:?}" "${SIZE:?}" "${MOVE_NAME:?}" "${OPTICAL:=false}" "${ACCESS_MODE:=}"
 
 SC_ANN="vm-disk.cozystack.io/storage-class"
 KIND_ANN="vm-disk.cozystack.io/move-copy"
@@ -88,11 +90,12 @@ release_vm() {
 }
 
 # Creates DataVolume $1 in $CLASS: blank as the target of a live copy, or a
-# clone of claim $3 when $2 is "clone".
+# clone of claim $3 when $2 is "clone". It asks for $ACCESS_MODE when set and
+# otherwise leaves the access mode to CDI, as the chart does for a new disk.
 create_dv() {
   c_name=$1 c_kind=$2 c_from=${3:-}
   jq -n --arg name "$c_name" --arg kind "$c_kind" --arg from "$c_from" \
-    --arg class "$CLASS" --arg size "$SIZE" --arg ns "$NAMESPACE" \
+    --arg class "$CLASS" --arg size "$SIZE" --arg ns "$NAMESPACE" --arg mode "$ACCESS_MODE" \
     --arg disk "$DISK" --arg sc "$SC_ANN" --arg ka "$KIND_ANN" \
     --argjson meta "$(cat "${MOVE_DIR:-/move}/disk.json")" --argjson owner "$(owner)" '
     ($meta.annotations + {($sc): $class, ($ka): $kind}
@@ -104,7 +107,8 @@ create_dv() {
        metadata: {name: $name, labels: $meta.labels, annotations: $annotations},
        spec: {contentType: "kubevirt",
               source: (if $kind == "clone" then {pvc: {name: $from, namespace: $ns}} else {blank: {}} end),
-              storage: {resources: {requests: {storage: $size}}, storageClassName: $class}}}
+              storage: ({resources: {requests: {storage: $size}}, storageClassName: $class}
+                + (if $mode != "" then {accessModes: [$mode]} else {} end))}}
     # The copy is not part of the release: Helm must not adopt it, and it is
     # garbage-collected with the move ConfigMap if the disk is deleted mid-move.
     | if $name != $disk then

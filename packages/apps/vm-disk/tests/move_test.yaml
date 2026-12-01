@@ -38,6 +38,12 @@ kubernetesProvider:
     "v1/PersistentVolumeClaim":
       gvr: {group: "", version: v1, resource: persistentvolumeclaims}
       namespaced: true
+    "storage.k8s.io/v1/StorageClass":
+      gvr: {group: storage.k8s.io, version: v1, resource: storageclasses}
+      namespaced: false
+    "cdi.kubevirt.io/v1beta1/StorageProfile":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: storageprofiles}
+      namespaced: false
 
 tests:
   - it: starts a move when storageClass changes on a disk no VM uses
@@ -202,6 +208,73 @@ tests:
       - matchRegex:
           path: data["job.json"]
           pattern: '"name":"SIZE","value":"8Gi"'
+        template: templates/move.yaml
+        documentIndex: 0
+
+  # The copies are new DataVolumes in the target class, so they need the
+  # access mode a new disk there gets: a LINSTOR class whose layer list does
+  # not start with DRBD refuses CDI's ReadWriteMany default. The chart decides
+  # it once and hands it to the Job.
+  - it: hands the Job ReadWriteOnce for a move into a LINSTOR class without DRBD
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: local}
+          provisioner: linstor.csi.linbit.com
+          volumeBindingMode: WaitForFirstConsumer
+          parameters:
+            linstor.csi.linbit.com/layerList: storage
+            linstor.csi.linbit.com/allowRemoteVolumeAccess: "false"
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
+    asserts:
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"ACCESS_MODE","value":"ReadWriteOnce"'
+        template: templates/move.yaml
+        documentIndex: 0
+
+  - it: leaves the copies' access mode to CDI for a class with DRBD
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata: {name: local}
+          provisioner: linstor.csi.linbit.com
+          parameters: {linstor.csi.linbit.com/allowRemoteVolumeAccess: "false"}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
+    asserts:
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"ACCESS_MODE","value":""'
         template: templates/move.yaml
         documentIndex: 0
 

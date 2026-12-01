@@ -34,6 +34,9 @@
 {{- if .Values.bindImmediately }}
 {{- $_ := set $annotations "cdi.kubevirt.io/storage.bind.immediate.requested" "true" }}
 {{- end }}
+{{- /* The copies ask for the access mode a new disk in the target class
+       would (vm-disk.accessMode in _storage.tpl), so a move into a LINSTOR
+       class without DRBD does not stall on a ReadWriteMany request. */}}
 {{- $job := dict
       "apiVersion" "batch/v1"
       "kind" "Job"
@@ -56,6 +59,7 @@
                 (dict "name" "DISK" "value" .Release.Name)
                 (dict "name" "COPY" "value" $copyName)
                 (dict "name" "CLASS" "value" (.Values.storageClass | toString))
+                (dict "name" "ACCESS_MODE" "value" (include "vm-disk.accessMode" (.Values.storageClass | toString)))
                 (dict "name" "SIZE" "value" ($move.size | default .Values.storage | toString))
                 (dict "name" "OPTICAL" "value" (.Values.optical | toString))
                 (dict "name" "MOVE_NAME" "value" $name))
