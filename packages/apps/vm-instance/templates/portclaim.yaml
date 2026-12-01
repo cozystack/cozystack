@@ -24,29 +24,39 @@ metadata:
     {{- end }}
     sdn.cozystack.io/port-claims: {{ join "," $claims | quote }}
   {{- end }}
+{{- /* A claim a backup restore recreated keeps the identity it pinned:
+       its spec is immutable, so it is rendered back as it is. */}}
+{{- $restored := include "virtual-machine.restoredPortClaim" (list . 0 (index $networks 0)) | fromJson }}
 spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
-  {{- with (index $networks 0).ip }}
+  {{- with ((index $networks 0).ip | default $restored.ip) }}
   ip: {{ toString . | quote }}
   {{- end }}
-{{- range rest $networks }}
+  {{- with $restored.mac }}
+  mac: {{ . | quote }}
+  {{- end }}
+{{- range $i, $net := rest $networks }}
+{{- $restored := include "virtual-machine.restoredPortClaim" (list $ (add1 $i) $net) | fromJson }}
 ---
 {{- /* A secondary interface keeps its address and MAC through its own claim,
        which cozyplane matches to the interface by VPC. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
-  name: {{ include "virtual-machine.secondaryPortClaim" (list $ .name) }}
+  name: {{ include "virtual-machine.secondaryPortClaim" (list $ $net.name) }}
   labels:
     {{- include "virtual-machine.labels" $ | nindent 4 }}
 spec:
   vpcRef:
     namespace: {{ $.Release.Namespace }}
-    name: {{ printf "virtualprivatecloud-%s" .name | quote }}
-  {{- with .ip }}
+    name: {{ printf "virtualprivatecloud-%s" $net.name | quote }}
+  {{- with ($net.ip | default $restored.ip) }}
   ip: {{ toString . | quote }}
+  {{- end }}
+  {{- with $restored.mac }}
+  mac: {{ . | quote }}
   {{- end }}
 {{- end }}
 {{- end }}

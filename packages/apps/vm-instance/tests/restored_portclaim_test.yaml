@@ -1,0 +1,210 @@
+suite: a PortClaim recreated by a backup restore keeps the identity it pinned
+
+# A restore recreates a VM's claims with the recorded address and MAC in spec
+# and marks them sdn.cozystack.io/address-origin: restored. The VM's values
+# never named that address, so with no ip in networks the chart renders the
+# claim's spec back instead of refusing it as a pinned address being dropped.
+# A claim without the mark is an address the user pinned and stays guarded.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+  - templates/portclaim.yaml
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/VPC":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: vpcs
+      namespaced: true
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: portclaims
+      namespaced: true
+  objects:
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata:
+        name: virtualprivatecloud-four
+        namespace: tenant-test
+      spec:
+        cidrs: ["10.20.0.0/24"]
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata:
+        name: virtualprivatecloud-six
+        namespace: tenant-test
+      spec:
+        cidrs: ["fd00:20::/64"]
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata:
+        name: virtualprivatecloud-back
+        namespace: tenant-test
+      spec:
+        cidrs: ["10.40.0.0/24"]
+    # The primary claim, recreated by a restore with the recorded identity.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm
+        namespace: tenant-test
+        annotations:
+          sdn.cozystack.io/address-origin: restored
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-four
+        ip: 10.20.0.3
+        mac: 82:80:a7:37:a1:be
+      status:
+        ip: 10.20.0.3
+        mac: 82:80:a7:37:a1:be
+    # A secondary claim recreated the same way.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm.six
+        namespace: tenant-test
+        annotations:
+          sdn.cozystack.io/address-origin: restored
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-six
+        ip: fd00:20::2
+        mac: 96:87:c2:81:fa:22
+      status:
+        ip: fd00:20::2
+        mac: 96:87:c2:81:fa:22
+    # A secondary claim the user pinned through networks[].ip: no mark.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm.back
+        namespace: tenant-test
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-back
+        ip: 10.40.0.9
+      status:
+        ip: 10.40.0.9
+tests:
+  - it: accepts restored claims when the values name no address
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: four
+        - name: six
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: renders the restored identity back on the primary claim
+    template: templates/portclaim.yaml
+    documentIndex: 0
+    set:
+      networks:
+        - name: four
+        - name: six
+    asserts:
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-four
+            ip: 10.20.0.3
+            mac: 82:80:a7:37:a1:be
+
+  - it: renders the restored identity back on a secondary claim
+    template: templates/portclaim.yaml
+    documentIndex: 1
+    set:
+      networks:
+        - name: four
+        - name: six
+    asserts:
+      - equal:
+          path: metadata.name
+          value: test-vm.six
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-six
+            ip: fd00:20::2
+            mac: 96:87:c2:81:fa:22
+
+  # Writing the restored address into the values keeps the MAC the claim
+  # pinned: dropping it from the rendered spec would patch an immutable field.
+  - it: keeps the restored MAC when the values name the restored address
+    template: templates/portclaim.yaml
+    documentIndex: 0
+    set:
+      networks:
+        - name: four
+          ip: 10.20.0.3
+    asserts:
+      - equal:
+          path: spec.ip
+          value: 10.20.0.3
+      - equal:
+          path: spec.mac
+          value: 82:80:a7:37:a1:be
+
+  - it: still refuses another address for a restored claim
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: four
+          ip: 10.20.0.4
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip cannot change to 10\.20\.0\.4: the VM''s primary interface in VirtualPrivateCloud "four" holds 10\.20\.0\.3'
+
+  - it: still refuses dropping an address the user pinned
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: four
+        - name: back
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[1\]\.ip cannot be removed while the interface was created with 10\.40\.0\.9: the VM''s interface in VirtualPrivateCloud "back" holds 10\.40\.0\.9'
+
+  - it: renders no restored identity for a claim the user pinned
+    template: templates/portclaim.yaml
+    documentIndex: 1
+    set:
+      networks:
+        - name: four
+        - name: back
+          ip: 10.40.0.9
+    asserts:
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-back
+            ip: 10.40.0.9
