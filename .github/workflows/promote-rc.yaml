@@ -83,6 +83,23 @@ jobs:
       line: ${{ steps.parse.outputs.line }}
       e2e_verification: ${{ steps.e2e-gate.outputs.verification || steps.e2e-bypass.outputs.verification }}
     steps:
+      # A dispatch runs the copy of this workflow at the ref it was dispatched
+      # from, so a dispatch from release-X.Y runs that branch's older copy (on
+      # 2026-10-16 one job instead of five) and, now that release assets are
+      # signed, would fail at the upload step after the staging branch, the
+      # promotion-* candidate and the draft already exist.
+      # docs/release/signatures-and-sbom.md also pins the signature identity
+      # to this workflow on main. Refuse anything else here, before the first
+      # write.
+      - name: Refuse a dispatch from any ref but main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Promote RC must be dispatched from 'main' (got '$REF'); pick 'main' as the branch and let rc_tag choose the line."
+            exit 1
+          fi
+
       # Validate the dispatch input against a strict rc pattern before it ever
       # reaches a shell or an API call. Derives the stable version, the rc
       # staging branch, and the maintenance line.
@@ -615,6 +632,25 @@ jobs:
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: v3.1.3
+
+      # The stable release ships the rc's image digests, so their signatures
+      # are the rc's too: tags.yaml signed each index in the repository that
+      # finalize's retag copies the digest within, where cosign keeps the
+      # signature. Checked here, before any stable asset is uploaded, with the
+      # rc tree's script, so an rc cut from a tree without it is promoted as it
+      # always was, and one whose signatures are missing never reaches the
+      # promote PR.
+      - name: Verify the rc image signatures
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/.docker
+          REGISTRY: ghcr.io/cozystack/cozystack
+          RC_TAG: ${{ needs.parse.outputs.rc_tag }}
+        run: |
+          if [ -f hack/sign-release-images.sh ]; then
+            hack/sign-release-images.sh --verify-only packages "$REGISTRY"
+          else
+            echo "::notice::${RC_TAG} was cut from a tree without hack/sign-release-images.sh, so its images carry no signature to check"
+          fi
 
       - name: Create draft stable release and upload assets
         env:

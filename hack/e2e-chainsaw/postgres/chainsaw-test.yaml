@@ -127,6 +127,116 @@ spec:
           kind: Job
           name: postgres-test-init-job
 
+  # No second disclosure: the minted password logs in over TCP as the user,
+  # the Credential records the mint, no read path the design names carries
+  # the password (the audit log aside, which the sandbox does not collect),
+  # and a second mint replaces the first once CloudNativePG applies it.
+  - name: verify-minted-credential
+    try:
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: core.cozystack.io/v1alpha1
+          kind: Credential
+          metadata:
+            name: postgres-test.testuser
+          spec:
+            application:
+              kind: Postgres
+              name: test
+            user: testuser
+          status:
+            password:
+              origin: NotIssued
+    # bash for pipefail and process substitution; the sandbox's /bin/sh is dash.
+    - script:
+        timeout: 5m
+        shell: bash
+        content: |
+          set -euo pipefail
+          cred=postgres-test.testuser
+          as="--as=e2e-postgres-probe --as-group=system:authenticated --as-group=${NAMESPACE}-super-admin"
+          mint() {
+            kubectl create --raw "/apis/core.cozystack.io/v1alpha1/namespaces/$NAMESPACE/credentials/$cred/mint" \
+              -f <(printf '{"apiVersion":"core.cozystack.io/v1alpha1","kind":"CredentialRequest"}') \
+              | jq -r '.status.password'
+          }
+          # The password goes to psql on stdin: exec arguments travel in the
+          # request URI, which the audit log records at any level.
+          login() {
+            printf '%s\n' "$1" | kubectl -n "$NAMESPACE" exec -i "$pod" -c postgres -- \
+              sh -c 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql "$@"' sh \
+              -h postgres-test-rw -U testuser -d testdb -tAc 'SELECT 1' 2>/dev/null | tr -d '[:space:]' || true
+          }
+          # Fails when any of the named texts carries the password.
+          refuse() {
+            local what=$1 text=$2
+            if printf '%s' "$text" | grep -qF -- "$first"; then
+              echo "$what carries the minted password" >&2
+              exit 1
+            fi
+          }
+          pod=$(kubectl -n "$NAMESPACE" get pod \
+            -l cnpg.io/cluster=postgres-test,cnpg.io/instanceRole=primary -o name | head -n1)
+
+          first=$(mint)
+          [ "${#first}" -eq 32 ] || { echo "minted password has ${#first} characters, want 32" >&2; exit 1; }
+          # CloudNativePG applies the changed account Secret live; a readiness
+          # wait on that eventually consistent property, not a retry.
+          until [ "$(login "$first")" = "1" ]; do sleep 5; done
+
+          view=$(kubectl -n "$NAMESPACE" get credentials.core.cozystack.io "$cred" -o json)
+          [ "$(printf '%s' "$view" | jq -r .status.password.origin)" = "Minted" ] || { echo "origin is not Minted: $view" >&2; exit 1; }
+          [ "$(printf '%s' "$view" | jq -r '.status.history[0].operation')" = "Mint" ] || { echo "history lacks the mint: $view" >&2; exit 1; }
+          refuse "the Credential" "$view"
+
+          # The account Secret holds the verifier, decoded, never the password.
+          stored=$(kubectl -n "$NAMESPACE" get secret "$cred.account" -o json | jq -r '.data.password' | base64 -d)
+          case "$stored" in
+            'SCRAM-SHA-256$4096:'*) ;;
+            *) echo "the account Secret does not hold a SCRAM verifier" >&2; exit 1 ;;
+          esac
+          refuse "the account Secret" "$stored"
+
+          # Capture each read in an assignment first: under set -e a failing
+          # command substitution in an argument does not stop the script (the
+          # argument just comes out empty and the check passes without reading).
+          events=$(kubectl -n "$NAMESPACE" get events -o json)
+          refuse "an Event" "$events"
+          application=$(kubectl -n "$NAMESPACE" get postgreses.apps.cozystack.io test -o json)
+          refuse "the application" "$application"
+          # Every revision of the release, decoded: Helm stores each as base64
+          # of gzipped JSON inside the Secret's base64. Require at least one, so
+          # an empty match cannot pass the check without reading anything.
+          rels=$(kubectl -n "$NAMESPACE" get secret -l owner=helm,name=postgres-test -o name)
+          [ -n "$rels" ] || { echo "no Helm release Secret for postgres-test to inspect" >&2; exit 1; }
+          for rel in $rels; do
+            decoded=$(kubectl -n "$NAMESPACE" get "$rel" -o jsonpath='{.data.release}' | base64 -d | base64 -d | gunzip)
+            refuse "Helm release $rel" "$decoded"
+          done
+          # Everything the tenant's own super-admins can read through
+          # tenantsecrets, decoded; the account Secret is not among it.
+          visible=$(kubectl -n "$NAMESPACE" get tenantsecrets.core.cozystack.io $as -o json)
+          if printf '%s' "$visible" | jq -r '.items[].metadata.name' | grep -Fqx "$cred.account"; then
+            echo "the account Secret is listed through tenantsecrets" >&2; exit 1
+          fi
+          decoded_visible=$(printf '%s' "$visible" | jq -r '.items[].data // {} | .[] | @base64d')
+          refuse "tenantsecrets" "$decoded_visible"
+          # can-i exits 1 when it answers no, so the answer is read from its
+          # output; anything but a plain "no" fails, an error included.
+          answer=$(kubectl -n "$NAMESPACE" auth can-i get "secret/$cred.account" $as 2>&1) || true
+          if [ "$answer" != no ]; then
+            echo "the tenant super-admin group can read the account Secret, or can-i did not answer: $answer" >&2
+            exit 1
+          fi
+
+          second=$(mint)
+          [ "$second" != "$first" ] || { echo "a second mint returned the same password" >&2; exit 1; }
+          until [ "$(login "$second")" = "1" ]; do sleep 5; done
+          if [ "$(login "$first")" = "1" ]; then echo "the replaced password still logs in" >&2; exit 1; fi
+        check:
+          ($error == null): true
+
   # The trust anchor a client verifies against, checked against the live
   # operator rather than against our own beliefs about it.
   #
@@ -250,9 +360,9 @@ spec:
         check:
           ($error == null): true
 
-  # The init Job rebuilds an index whose collation changed library version.
-  # The pass is SQL run by a Helm hook, so only a real server can say whether
-  # it works. A collation created with an explicit version reads as stale
+  # The collation repair Job rebuilds an index whose collation changed library
+  # version. The pass is SQL run by a Job a Helm hook starts, so only a real
+  # server can say whether it works. A collation created with an explicit version reads as stale
   # without swapping the operand image, and so does a C.<codeset> collation
   # once the database records another Debian release as the one it was
   # repaired for, which makes one more upgrade of the release enough to run
@@ -293,6 +403,15 @@ spec:
           EOF
         check:
           ($error == null): true
+    # A repair Job left by the install has completed already; it goes
+    # first, so that the Job awaited below is the one this upgrade starts.
+    - script:
+        timeout: 2m
+        content: |
+          set -eu
+          kubectl -n "$NAMESPACE" delete job postgres-test-collation-repair --ignore-not-found --wait=true
+        check:
+          ($error == null): true
     # A declared user is the smallest change that makes Helm upgrade the
     # release, and so run the hook, without restarting PostgreSQL.
     - patch:
@@ -317,6 +436,58 @@ spec:
           status:
             (conditions[?type == 'Complete']):
             - status: "True"
+    # The repair runs in a Job a post-upgrade hook starts outside the
+    # release, after the init Job. The label is what makes the
+    # WorkloadMonitor report a failed repair on the Application.
+    - assert:
+        timeout: 15m
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: postgres-test-collation-repair
+            labels:
+              app.kubernetes.io/name: postgres.apps.cozystack.io
+              app.kubernetes.io/instance: postgres-test
+              workloads.cozystack.io/report-failure: "true"
+          status:
+            (conditions[?type == 'Complete']):
+            - status: "True"
+    # The next upgrade finds that Job complete on the same image and replaces
+    # it with a new run under the same name.
+    - script:
+        timeout: 1m
+        content: |
+          set -eu
+          # A failed repair must stay visible until the next upgrade replaces it.
+          ttl=$(kubectl -n "$NAMESPACE" get job postgres-test-collation-repair -o jsonpath='{.spec.ttlSecondsAfterFinished}')
+          if [ -n "$ttl" ]; then
+            echo "the collation repair Job has ttlSecondsAfterFinished=$ttl, so a failed repair would disappear" >&2
+            exit 1
+          fi
+          kubectl -n "$NAMESPACE" annotate job postgres-test-collation-repair e2e.cozystack.io/previous-run=true
+        check:
+          ($error == null): true
+    - patch:
+        resource:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: Postgres
+          metadata:
+            name: test
+          spec:
+            users:
+              collationprobe: {}
+              collationprobe2: {}
+    - script:
+        timeout: 15m
+        content: |
+          set -eu
+          until [ "$(kubectl -n "$NAMESPACE" get job postgres-test-collation-repair --ignore-not-found \
+            -o jsonpath='{.metadata.annotations.e2e\.cozystack\.io/previous-run}|{.status.conditions[?(@.type=="Complete")].status}')" = "|True" ]; do
+            sleep 5
+          done
+        check:
+          ($error == null): true
     - script:
         timeout: 2m
         content: |
@@ -330,14 +501,14 @@ spec:
           }
           refreshed=$(q "SELECT collversion = pg_collation_actual_version(oid) FROM pg_collation WHERE collname = 'stale_icu'")
           if [ "$refreshed" != t ]; then
-            echo "the init Job left the collation version stale" >&2
+            echo "the collation repair Job left the collation version stale" >&2
             exit 1
           fi
           # REINDEX CONCURRENTLY gives the index a new OID, so an unchanged
           # one means the version was refreshed over an index nobody rebuilt.
           rebuilt=$(q "SELECT 'collation_probe_s'::regclass::oid <> index FROM collation_probe_before")
           if [ "$rebuilt" != t ]; then
-            echo "the init Job refreshed the collation version without rebuilding the index" >&2
+            echo "the collation repair Job refreshed the collation version without rebuilding the index" >&2
             exit 1
           fi
           q "CREATE EXTENSION IF NOT EXISTS amcheck"
@@ -346,18 +517,18 @@ spec:
           # OID and gets a new storage file.
           rebuilt_in_place=$(q "SELECT c.relfilenode <> b.in_place_file FROM pg_class c, collation_probe_before b WHERE c.oid = 'collation_probe_excl_s_excl'::regclass")
           if [ "$rebuilt_in_place" != t ]; then
-            echo "the init Job did not rebuild the exclusion constraint's index" >&2
+            echo "the collation repair Job did not rebuild the exclusion constraint's index" >&2
             exit 1
           fi
           rebuilt_c=$(q "SELECT 'collation_probe_c_s_key'::regclass::oid <> c_index FROM collation_probe_before")
           if [ "$rebuilt_c" != t ]; then
-            echo "the init Job did not rebuild the index on a C.<codeset> collation after the Debian release changed" >&2
+            echo "the collation repair Job did not rebuild the index on a C.<codeset> collation after the Debian release changed" >&2
             exit 1
           fi
           q "SELECT bt_index_check('collation_probe_c_s_key', true)"
           release=$(q "SELECT current_setting('cozystack.collation_release', true) = substring(current_setting('server_version') from 'pgdg[0-9]+')")
           if [ "$release" != t ]; then
-            echo "the init Job did not record the Debian release it repaired the database for" >&2
+            echo "the collation repair Job did not record the Debian release it repaired the database for" >&2
             exit 1
           fi
           qu() {
@@ -366,21 +537,21 @@ spec:
           }
           rebuilt_unrecorded=$(qu "SELECT 'collation_probe_c_s_key'::regclass::oid <> c_index FROM collation_probe_before")
           if [ "$rebuilt_unrecorded" != t ]; then
-            echo "the init Job did not rebuild the index on a C.<codeset> collation in a database that recorded no release and holds a stale libc collation" >&2
+            echo "the collation repair Job did not rebuild the index on a C.<codeset> collation in a database that recorded no release and holds a stale libc collation" >&2
             exit 1
           fi
           qu "CREATE EXTENSION IF NOT EXISTS amcheck"
           qu "SELECT bt_index_check('collation_probe_c_s_key', true)"
           release=$(qu "SELECT current_setting('cozystack.collation_release', true) = substring(current_setting('server_version') from 'pgdg[0-9]+')")
           if [ "$release" != t ]; then
-            echo "the init Job did not record the Debian release it repaired the unrecorded database for" >&2
+            echo "the collation repair Job did not record the Debian release it repaired the unrecorded database for" >&2
             exit 1
           fi
           # The pass keeps its progress in a setting of the database and
           # removes it once nothing is left to repair.
           progress=$(q "SELECT count(*) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) AS c WHERE d.datname = current_database() AND c LIKE 'cozystack.collation_repair=%'")
           if [ "$progress" != 0 ]; then
-            echo "the init Job left its repair setting on a database it finished repairing" >&2
+            echo "the collation repair Job left its repair setting on a database it finished repairing" >&2
             exit 1
           fi
           leftovers=$(q "SELECT count(*) FROM pg_index WHERE NOT indisvalid")
@@ -407,6 +578,11 @@ spec:
           apiVersion: batch/v1
           kind: Job
           name: postgres-test-init-job
+    - delete:
+        ref:
+          apiVersion: batch/v1
+          kind: Job
+          name: postgres-test-collation-repair
 # The Postgres CR itself was applied by chainsaw and is deleted (and waited
 # on) automatically during cleanup — no explicit teardown step needed.
 ---

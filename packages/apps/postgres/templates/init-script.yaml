@@ -1,34 +1,18 @@
-{{- $existingSecret := lookup "v1" "Secret" .Release.Namespace (printf "%s-credentials" .Release.Name) }}
-{{- $passwords := dict }}
-
-{{- with (index $existingSecret "data") }}
-  {{- range $k, $v := . }}
-    {{- $_ := set $passwords $k (b64dec $v) }}
-  {{- end }}
-{{- end }}
-
 {{/*
-  Reject a username outside the Secret-key charset before it is interpolated
-  into the credentials Secret key, the init-script shell (pw=$(cat "/credentials/<user>"))
-  and the role SQL. The charset mirrors k8s IsConfigMapKey (rejecting ".", any name
-  starting with "..", and the metacharacters that would reach the shell). The
-  length cap is 63, NOT the 253-char Secret-key limit: the username is also a
-  PostgreSQL role name, and an identifier over NAMEDATALEN-1 (63 bytes) is silently
-  TRUNCATED by CREATE ROLE with a NOTICE, not an error, so ON_ERROR_STOP never sees
-  it: the role exists under its 63-byte prefix, two long names sharing that prefix
-  become one role, and the stored name is not the one the tenant declared. Cap at
-  63 so a too-long name is named here instead. A release that installed before the
-  cap still carries such a user's key in the credentials Secret read above and its
-  role under the truncated name; failing its upgrade would wedge the whole release,
-  so on upgrade the cap applies only to a user that Secret does not already carry,
-  i.e. a new one. The charset holds on both paths: a name
-  outside it is not a valid Secret key, so it never installed. The charset is
-  ASCII-only, so len (bytes) equals characters.
+  Reject a username outside the charset before it is interpolated into the role
+  SQL and the Cluster's managed roles. The charset mirrors k8s IsConfigMapKey
+  (rejecting ".", any name starting with "..", and the metacharacters that would
+  reach the shell). The length cap is 63: the username is a PostgreSQL role name,
+  and an identifier over NAMEDATALEN-1 (63 bytes) is silently TRUNCATED by CREATE
+  ROLE with a NOTICE, not an error, so the role exists under its 63-byte prefix,
+  two long names sharing that prefix become one role, and the stored name is not
+  the one the tenant declared. The account name the API derives from it is a DNS
+  label with the same cap, so the API refuses such a user before the chart sees
+  it. The charset is ASCII-only, so len (bytes) equals characters.
 */}}
 {{- range $user, $u := .Values.users }}
-  {{- $tooLong := and (gt (len $user) 63) (or $.Release.IsInstall (not (hasKey $passwords $user))) }}
-  {{- if or (not (regexMatch "^[-._a-zA-Z0-9]+$" $user)) (eq $user ".") (hasPrefix ".." $user) $tooLong }}
-    {{- fail (printf "invalid username %q: a username may contain only letters, digits and the characters -._ , must not be \".\" or start with \"..\", and must be at most 63 characters (it is a PostgreSQL role name, which CREATE ROLE silently truncates past 63 bytes, and it becomes a Kubernetes Secret key)" $user) }}
+  {{- if or (not (regexMatch "^[-._a-zA-Z0-9]+$" $user)) (eq $user ".") (hasPrefix ".." $user) (gt (len $user) 63) }}
+    {{- fail (printf "invalid username %q: a username may contain only letters, digits and the characters -._ , must not be \".\" or start with \"..\", and must be at most 63 characters (it is a PostgreSQL role name, which CREATE ROLE silently truncates past 63 bytes, and the account name derived from it is a Kubernetes object name)" $user) }}
   {{- end }}
 {{- end }}
 
@@ -82,62 +66,39 @@
 {{- end }}
 
 {{/*
-  Unlike MariaDB (secret.yaml carries the same lookup with a guard), postgres does
-  NOT reject an upgrade whose credentials lookup came back empty. The credentials
-  Secret here is gated on .Values.users, so a release installed with the default
-  `users: {}` has no Secret at all; adding its FIRST user is an upgrade whose
-  lookup is legitimately empty, and a guard on `IsUpgrade and not $existingSecret`
-  cannot tell that apart from a deleted Secret (both are empty). Postgres also has
-  no equivalent of MariaDB's bootstrap-only root: every role's password is applied
-  by the post-upgrade init-job (ALTER ROLE), so a re-mint on a genuinely deleted
-  Secret self-heals on the next reconcile rather than desyncing forever. So mint on
-  an empty lookup, and let the common first-user-on-upgrade path through.
-*/}}
-
-{{/*
-  Passwords are always chart-generated and preserved across reconciles via the
-  lookup above: a user keeps whatever password is already stored in the Secret,
-  and only a user without one yet gets a freshly generated value.
-*/}}
-{{- range $user, $u := .Values.users }}
-  {{- if not (index $passwords $user) }}
-    {{- $_ := set $passwords $user (randAlphaNum 16) }}
-  {{- end }}
-{{- end }}
-
-{{- if .Values.users }}
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ .Release.Name }}-credentials
-  {{- if .Values.bootstrap.enabled }}
-  annotations:
-    # During a restore the roles recovered from the backup keep their original
-    # password hashes, but this Secret holds freshly generated passwords and the
-    # init-job that would apply them (ALTER ROLE) is skipped while bootstrap is
-    # on. So the values below do NOT authenticate yet; they converge once the app
-    # leaves bootstrap and the init-job runs. Flag it so a reader (dashboard,
-    # tenant) does not treat the advertised password as usable mid-restore.
-    postgres.cozystack.io/credentials-pending: "true"
-  {{- end }}
-stringData:
-  {{- range $user, $u := .Values.users }}
-  {{ quote $user }}: {{ quote (index $passwords $user) }}
-  {{- end }}
-{{- end }}
-{{/*
   Skip the init-script Secret while bootstrap.recovery is in effect.
   It only feeds the init-job Job, which is also skipped in that mode
   (see init-job.yaml header comment). Keeping it would leave a stale
   Secret without a consumer; dropping it keeps the chart output minimal.
 */}}
 {{- if not .Values.bootstrap.enabled }}
----
 apiVersion: v1
 kind: Secret
 metadata:
   name: {{ .Release.Name }}-init-script
 stringData:
+  run.sh: |
+    #!/bin/bash
+    {{- /*
+      Both Jobs reach the server through the -rw Service while CNPG may be
+      restarting the instance behind it. psql exits with status 2 both when the
+      server refuses the connection ("the database system is shutting down")
+      and when it drops one mid-session, and each script is safe to run again
+      from the top, so that status reruns the script after a growing pause
+      instead of failing the Job; any other status is final. The child is
+      handed $SECONDS, which bash keeps counting from, so every bound a script
+      measures against it still counts from the first attempt.
+    */}}
+    delay=5
+    until SECONDS=$SECONDS bash "$1"; do
+      status=$?
+      if [ "$status" -ne 2 ] || [ $((SECONDS + delay)) -ge $((JOB_DEADLINE - 60)) ]; then
+        exit "$status"
+      fi
+      echo "lost the connection to the server; running $1 again in ${delay}s" >&2
+      sleep "$delay"
+      delay=$((delay * 2 > 60 ? 60 : delay * 2))
+    done
   init.sh: |
     #!/bin/bash
     set -e
@@ -202,77 +163,37 @@ stringData:
     END$$;
     EOT
 
-    echo "== create users"
+    echo "== mark users"
     {{- if .Values.users }}
     {{- /*
-      A CREATEROLE holder can create a role under a name values will declare later,
-      plant objects owned by it, role settings and default privileges, then drop the
-      intermediate role it did this through, so the squatted role shows no member at
-      all by the time it is declared. No catalog check can tell that apart from a
-      role a platform administrator created, so once any user has held createRole
-      the chart refuses to adopt a role it did not mark. Before that, adopting is
-      safe, and it is what a declared users.app does on install with the role CNPG
-      bootstraps. The flag is read at the start of this session and set only after
-      it, so the run that first grants createRole still adopts, and every user is
-      created and marked before any of them holds CREATEROLE.
+      CNPG creates, passwords and alters each account from the Cluster's
+      managed roles; a second writer here would fight it. Two things it has no
+      field for stay: the marker membership, which CNPG grants with the default
+      options and this re-grant narrows to a record, leaving the options of an
+      existing membership alone; and the reset of createrole_self_grant, which
+      an earlier chart set for a createRole user. Both need the role, which
+      CNPG creates within seconds of the spec but possibly after this hook
+      starts, so the pass waits for it a bounded time; a role still missing
+      then keeps CNPG's defaults until the next run.
     */}}
-    {{- $grantsCreateRole := false }}
+    {{- $declared := list }}
+    {{- range $user, $u := .Values.users }}{{ $declared = append $declared (printf "'%s'" $user) }}{{ end }}
+    roles_from=$SECONDS
+    until [ "$(psql -v ON_ERROR_STOP=1 -t -A -c "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ({{ join ", " $declared }})")" = "{{ len $declared }}" ]; do
+      if [ "$SECONDS" -ge $((roles_from + 60)) ]; then
+        echo "not every declared role exists yet; marking those that do, the next run marks the rest" >&2
+        break
+      fi
+      sleep 2
+    done
     psql -v ON_ERROR_STOP=1 --echo-all <<\EOT
     {{- range $user, $u := .Values.users }}
-    {{- if and (default false $u.createRole) (lt $pgMajor 16) }}
-    {{- fail (printf "SECURITY: users.%s.createRole requires PostgreSQL 16 or newer. On PostgreSQL 15 and older, a role holding CREATEROLE can grant itself any non-superuser role, including pg_execute_server_program, which escalates to command execution on the instance." $user) }}
-    {{- end }}
-    {{- if default false $u.createRole }}
-    {{- $grantsCreateRole = true }}
-    {{- end }}
-    SELECT format('DO $$BEGIN RAISE EXCEPTION %L; END$$', 'role "{{ $user }}" already exists and this chart did not create it; a user of this instance has held createRole, so the role may be controlled by that user and users.{{ $user }} will not adopt it. A platform administrator must inspect the role and drop it as the superuser, or declare the user under another name')
-    FROM pg_catalog.pg_roles r
-    WHERE r.rolname = '{{ $user }}'
-      AND current_setting('cozystack.createrole_granted', true) = 'on'
-      AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid WHERE g.rolname = 'cozystack:managed' AND m.member = r.oid)\gexec
-    SELECT 'CREATE ROLE "{{ $user }}" LOGIN INHERIT;'
-    WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{{ $user }}')\gexec
-    GRANT "cozystack:managed" TO "{{ $user }}"{{ $markOptions }};
+    SELECT 'GRANT "cozystack:managed" TO "{{ $user }}"{{ $markOptions }};'
+    WHERE EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{{ $user }}')\gexec
+    SELECT 'ALTER ROLE "{{ $user }}" RESET createrole_self_grant;'
+    WHERE EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{{ $user }}')\gexec
     {{- end }}
     EOT
-    {{- if $grantsCreateRole }}
-    psql -v ON_ERROR_STOP=1 --echo-all -c "ALTER DATABASE postgres SET cozystack.createrole_granted = 'on';"
-    {{- end }}
-    {{- /*
-      Each password is read from the mounted <release>-credentials Secret at run
-      time rather than rendered into this script: the init-script Secret is stored
-      verbatim in the Helm release manifest and kept for MaxHistory revisions, so a
-      literal password here would linger in cleartext history a tenant cannot scrub.
-      psql's :'pw' quotes and escapes the value, so it applies safely whatever
-      characters it holds. The password does reach psql through -v, i.e. its argv,
-      readable via /proc/<pid>/cmdline to a process sharing this container's PID
-      namespace -- but this init container runs alone, and any code with that reach
-      can already read the mounted /credentials/* files directly, so the argv path
-      widens no exposure. This rationale is a template comment so it ships ONCE, not
-      once per user, into the rendered init.sh.
-    */}}
-    {{- range $user, $u := .Values.users }}
-    pw=$(cat "/credentials/{{ $user }}")
-    psql -v ON_ERROR_STOP=1 -v pw="$pw" <<\EOT
-    ALTER ROLE "{{ $user }}" WITH PASSWORD :'pw' LOGIN INHERIT {{ ternary "REPLICATION" "NOREPLICATION" (default false $u.replication) }} {{ ternary "CREATEROLE" "NOCREATEROLE" (default false $u.createRole) }} {{ ternary "BYPASSRLS" "NOBYPASSRLS" (default false $u.bypassRls) }};
-    {{- /*
-      PostgreSQL 16 grants a CREATEROLE holder only ADMIN OPTION on the roles it
-      creates, governed by createrole_self_grant, whose default is empty. ADMIN
-      OPTION alone allows granting the role onward but not SET ROLE to it, and
-      creating an object owned by another role requires SET. Without this the
-      attribute looks functional — CREATE ROLE succeeds — yet the very next
-      statement a tenant writes, CREATE SCHEMA ... AUTHORIZATION <new role>,
-      fails with "must be able to SET ROLE". Set as a role-level default so it
-      applies to every session, and reset when the attribute is withdrawn.
-    */}}
-    {{- if default false $u.createRole }}
-    ALTER ROLE "{{ $user }}" SET createrole_self_grant = 'set, inherit';
-    {{- else }}
-    ALTER ROLE "{{ $user }}" RESET createrole_self_grant;
-    {{- end }}
-    COMMENT ON ROLE "{{ $user }}" IS 'user managed by helm';
-    EOT
-    {{- end }}
     {{- end }}
 
     echo "== delete users"
@@ -457,17 +378,13 @@ stringData:
     echo "== create databases and roles"
     {{- if .Values.databases }}
     {{- /*
-      The same adoption check as for users. This session starts after the create
-      users pass has recorded createRole, so the run that first grants it already
-      refuses: its CREATEROLE holders exist from that pass on.
+      The database roles are declared in the Cluster's managed roles as well,
+      but ALTER DATABASE ... OWNER below needs them in this run, so they are
+      still created here, idempotently, and CNPG then finds them as its spec
+      says. The refusal to adopt an unmarked role runs in the pre-upgrade hook.
     */}}
     psql -v ON_ERROR_STOP=1 --echo-all <<\EOT
     {{- range $database, $d := .Values.databases }}
-    SELECT format('DO $$BEGIN RAISE EXCEPTION %L; END$$', format('role "%s" already exists and this chart did not create it; a user of this instance has held createRole, so the role may be controlled by that user and databases.{{ $database }} will not adopt it. A platform administrator must inspect the role and drop it as the superuser, or declare the database under another name', r.rolname))
-    FROM pg_catalog.pg_roles r
-    WHERE r.rolname IN ('{{ $database }}_admin', '{{ $database }}_readonly')
-      AND current_setting('cozystack.createrole_granted', true) = 'on'
-      AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid WHERE g.rolname = 'cozystack:managed' AND m.member = r.oid)\gexec
     SELECT 'CREATE DATABASE "{{ $database }}"'
     WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{{ $database }}')\gexec
     COMMENT ON DATABASE "{{ $database }}" IS 'database managed by helm';
@@ -562,25 +479,6 @@ stringData:
     EOT
     {{- end }}
 
-    echo "== assign roles to users"
-    psql -v ON_ERROR_STOP=1 --echo-all <<\EOT
-    {{- range $database, $d := .Values.databases }}
-    {{- $roles := $d.roles | default dict }}
-    {{- range $user, $u := $.Values.users }}
-    {{- if has $user $roles.admin }}
-    GRANT "{{ $database }}_admin" TO "{{ $user }}";
-    {{- else }}
-    REVOKE "{{ $database }}_admin" FROM "{{ $user }}";
-    {{- end }}
-    {{- if has $user $roles.readonly }}
-    GRANT "{{ $database }}_readonly" TO "{{ $user }}";
-    {{- else }}
-    REVOKE "{{ $database }}_readonly" FROM "{{ $user }}";
-    {{- end }}
-    {{- end }}
-    {{- end }}
-    EOT
-
     echo "== create extensions"
     {{- range $database, $d := .Values.databases }}
     {{- if $d.extensions }}
@@ -591,6 +489,16 @@ stringData:
     EOT
     {{- end }}
     {{- end }}
+    {{- if .Values.bootstrap.newServerName }}
+
+    echo "== record the adopted restore"
+    psql -v ON_ERROR_STOP=1 --echo-all -v mark="$RESTORE_MARK" <<\EOT
+    ALTER DATABASE postgres SET cozystack.adopted_restore = :'mark';
+    EOT
+    {{- end }}
+  repair.sh: |
+    #!/bin/bash
+    set -e
     {{- /*
       An operand image built on another Debian release ships another glibc and
       ICU, and an index ordered by a collation of either library is then
@@ -609,22 +517,29 @@ stringData:
       not need it, and still misses a collation that an expression applies to
       a column of another one.
 
-      This pass comes after the ones that manage roles and databases, so
-      that a rebuild that fails, or does not finish before the Job deadline,
-      costs none of them. Only the PostGIS update and the record of an
-      adopted restore follow it: that record must not be written by a run
-      that failed.
+      This pass runs in a Job of its own, which a post-upgrade hook starts
+      once the init-job has managed roles and databases, and which Helm does
+      not wait for. The hook runs as soon as the Cluster is patched, while
+      CNPG is still rolling the instances, the primary last, and an instance
+      whose clients keep their sessions open waits out smartShutdownTimeout
+      before it restarts: the rollout alone can take longer than Helm gives a
+      hook, and the rebuild of a large index as long again, so inside the
+      hook either one failed the upgrade. Here a rebuild that fails costs
+      nothing else, and the next upgrade starts the Job again. The PostGIS
+      update, which waits for the same rollout, follows this pass in the
+      same Job.
 
-      Helm runs this hook as soon as the Cluster is patched, while CNPG is
-      still rolling the instances, so the primary may answer from the previous
-      image for minutes. The Job runs the image the Cluster is moving to, so
+      The primary may therefore answer from the previous image for minutes.
+      The Job runs the image the Cluster is moving to, so
       the server is on it once both report the same PostgreSQL version and
       the same Debian release. The rebuild counter that follows them is left
       out: a tag is rebuilt in place, so the Job and an instance can run
-      different rebuilds of one release for good. Waiting is only worth its
-      time when an index depends on a versioned collation. The wait ends 120
-      seconds before the Job's deadline, which is what a first run keeps for
-      rebuilding.
+      different rebuilds of one release for good. The pass waits for that
+      whenever the image changes, even when no index depends on a collation
+      yet: a plan made on the previous image misses an index created in the
+      meantime, which the release recorded at the end would then claim as
+      repaired. The wait ends 120 seconds before the Job's deadline, which is
+      what a first run keeps for rebuilding.
 
       Rebuilds survive a retry: REINDEX CONCURRENTLY gives the index a new
       OID, so the highest OID seen when the repair began separates the
@@ -667,9 +582,9 @@ stringData:
       failed there: the pass then leaves the table's stale indexes alone
       until an operator has dropped the leftovers. A rebuild that succeeds
       drops them itself. A failed or
-      skipped rebuild does not stop the others: the pass reports them and
-      exits non-zero at the end, with the recorded versions of that database
-      left as they are.
+      skipped rebuild does not stop the others, nor the PostGIS update: the
+      pass reports them, and the Job exits non-zero at its end, with the
+      recorded versions of that database left as they are.
 
       A collation that a range partition key depends on is never refreshed:
       rebuilding an index does not move a row to the partition the new
@@ -787,23 +702,17 @@ stringData:
     COLLATION_DBS=$(psql -v ON_ERROR_STOP=1 -t -A -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
     if [ "$(server_release)" != "$JOB_RELEASE" ]; then
     IMAGE_MOVED=true
-    DEPENDENT=""
     for db in $COLLATION_DBS; do
-    DEPENDENT="$DEPENDENT$(collation_run "$db" <<\EOT
-    SELECT index FROM cozystack_collation_index;
-    EOT
-    )"
+    collation_run "$db" </dev/null >/dev/null
     done
-    if [ -n "$DEPENDENT" ]; then
-    echo "indexes depend on a versioned collation; waiting for the server to run PostgreSQL $JOB_RELEASE"
+    echo "waiting for the server to run PostgreSQL $JOB_RELEASE"
     until [ "$(server_release)" = "$JOB_RELEASE" ]; do
       if [ "$SECONDS" -ge $((JOB_DEADLINE - 120)) ]; then
-        echo "the server did not move to PostgreSQL $JOB_RELEASE in time (check the rollout of the cnpg.io/Cluster); indexes that depend on a versioned collation are not rebuilt yet - failing the init-job, the next run of it rebuilds them" >&2
+        echo "the server did not move to PostgreSQL $JOB_RELEASE in time (check the rollout of the cnpg.io/Cluster); no index is rebuilt yet - failing the collation repair Job, the next upgrade of the release starts it again" >&2
         exit 1
       fi
       sleep 5
     done
-    fi
     fi
     COLLATION_FAILED=""
     for db in $COLLATION_DBS; do
@@ -824,7 +733,7 @@ stringData:
     for index in $PLAN; do
     LEFT=$((JOB_DEADLINE - SECONDS - 60))
     if [ "$LEFT" -lt 10 ]; then
-    echo "index $index in database $db was not rebuilt: the init-job is out of time, the next run of it carries on" >&2
+    echo "index $index in database $db was not rebuilt: the collation repair Job is out of time, the next upgrade of the release starts it again" >&2
     DB_FAILED=yes
     continue
     fi
@@ -834,7 +743,7 @@ stringData:
     SET lock_timeout = :'lock_wait';
     SELECT EXISTS (SELECT FROM pg_index i JOIN pg_stat_progress_create_index p ON p.relid = i.indrelid JOIN pg_database d ON d.oid = p.datid WHERE i.indexrelid = :'index'::oid AND d.datname = current_database() AND p.pid <> pg_backend_pid()) AS building \gset
     \if :building
-    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was skipped: another session is building an index of its table, as a rebuild left by an earlier run of the init-job does; the next run of the init-job carries on', :'index'::oid::regclass, current_database()))) \gexec
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was skipped: another session is building an index of its table, as a rebuild left by an earlier repair does; the next upgrade of the release starts the repair again', :'index'::oid::regclass, current_database()))) \gexec
     \endif
     SELECT count(*) = 1 AS present FROM pg_index WHERE indexrelid = :'index'::oid \gset
     \if :present
@@ -844,11 +753,11 @@ stringData:
            (SELECT count(*) FROM unnest(string_to_array(split_part(:'recorded', ':', 3), ',')) AS e WHERE e = :'index' || '/' || r.relfilenode) >= 2 AS abandoned_in_place
     FROM pg_index i JOIN pg_class r ON r.oid = i.indexrelid WHERE i.indexrelid = :'index'::oid \gset
     \if :abandoned
-    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs failed to rebuild an index of its table, and each left an invalid _ccnew index there. Fix what made them fail, then drop those _ccnew indexes; the next run of the init-job rebuilds this one', :'name', current_database()))) \gexec
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs failed to rebuild an index of its table, and each left an invalid _ccnew index there. Fix what made them fail, then drop those _ccnew indexes; the repair started by the next upgrade of the release rebuilds this one', :'name', current_database()))) \gexec
     \endif
     \if :exclusion
     \if :abandoned_in_place
-    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs began rebuilding it in place and did not finish. Rebuild it by hand with REINDEX INDEX, which blocks its table meanwhile; the next run of the init-job sees that it was rebuilt', :'name', current_database()))) \gexec
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('index %s in database %s was left alone: two earlier runs began rebuilding it in place and did not finish. Rebuild it by hand with REINDEX INDEX, which blocks its table meanwhile; the repair started by the next upgrade of the release sees that it was rebuilt', :'name', current_database()))) \gexec
     \endif
     SELECT format('rebuilding index %s in database %s in place: its collation changed version', :'name', current_database());
     SELECT format('ALTER DATABASE %I SET cozystack.collation_repair = %L', current_database(), split_part(:'recorded', ':', 1) || ':' || split_part(:'recorded', ':', 2) || ':' || concat_ws(',', nullif(split_part(:'recorded', ':', 3), ''), :'attempt')) WHERE :'recorded' <> '' \gexec
@@ -863,6 +772,7 @@ stringData:
     \endif
     EOT
     then
+    [ "${PIPESTATUS[0]}" != 2 ] || COLLATION_LOST=yes
     DB_FAILED=yes
     fi
     done
@@ -891,16 +801,19 @@ stringData:
     EOT
     fi
     done
+    if [ -n "$COLLATION_LOST" ]; then
+      echo "lost the connection to the server during index rebuilds in:$COLLATION_FAILED" >&2
+      exit 2
+    fi
     if [ -n "$COLLATION_FAILED" ]; then
-      echo "index rebuilds failed in:$COLLATION_FAILED (the errors are above); the other indexes were rebuilt. A unique index cannot be rebuilt over rows that the previous ordering kept apart and the new one treats as equal, so remove such duplicates. The next run of the init-job tries again, except for an index an error above reports as left alone" >&2
-      exit 1
+      echo "index rebuilds failed in:$COLLATION_FAILED (the errors are above); the other indexes were rebuilt. A unique index cannot be rebuilt over rows that the previous ordering kept apart and the new one treats as equal, so remove such duplicates. The next upgrade of the release starts the repair again, except for an index an error above reports as left alone" >&2
     fi
     {{- if eq .Values.flavor "postgis" }}
     {{- /*
       A new PostGIS library leaves the SQL objects of every database on the
       release they were installed with until ALTER EXTENSION ... UPDATE runs
       there, and postgis_full_version() reports them as needing an upgrade
-      meanwhile. The extensions were created in this Job's superuser session,
+      meanwhile. The extensions were created in the init-job's superuser session,
       so only the superuser owns them and can update them; a tenant gets
       "must be owner of extension". This pass updates them in every database
       where they are installed, including ones values no longer list.
@@ -911,9 +824,8 @@ stringData:
       instances the server offers the previous release and there is nothing
       to update yet, so the pass first waits for the server to offer the
       PostGIS release the Job's own image ships, until 120 seconds before
-      the Job's deadline. A rollout that takes longer fails the Job: this Job
-      is a hook, so a run that ended well would not come again before the
-      next change of the release, while a failed one makes the release retry.
+      the Job's deadline. A rollout that takes longer fails the Job, and the
+      next upgrade of the release starts it again.
 
       postgis_extensions_upgrade() is not used: it leaves out
       address_standardizer, and it updates every installed extension to ANY
@@ -929,9 +841,8 @@ stringData:
       update, its lock waits included, runs no longer than what is left of
       the Job, with the same minute in reserve as the collation pass, and a
       database reached with no time left counts as failed. The pass carries
-      on with the other databases and then fails the Job, so that the
-      release is retried and reported as failed instead of the error staying
-      in the log of a Job that is deleted an hour later.
+      on with the other databases and then fails the Job, whose log names
+      them; the next upgrade of the release starts it again.
 
       The update scripts run as the superuser and write to tables a tenant's
       admin role may attach triggers to (spatial_ref_sys among them), and a
@@ -951,9 +862,13 @@ stringData:
     ALL_DBS=$(psql -v ON_ERROR_STOP=1 -t -A -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
     POSTGIS_DBS=""
     POSTGIS_FAILED=""
+    POSTGIS_LOST=""
     for db in $ALL_DBS; do
-    if ! installed=$(psql -v ON_ERROR_STOP=1 -q -t -A --dbname "$db" -c "SET search_path = pg_catalog, pg_temp" -c "SELECT count(*) FROM pg_extension WHERE extname IN ('postgis', 'postgis_raster', 'postgis_topology', 'postgis_sfcgal', 'postgis_tiger_geocoder', 'address_standardizer', 'address_standardizer_data_us')"); then
-    echo "the PostGIS extensions in database $db were not checked (the error is above); the next run of the init-job carries on" >&2
+    status=0
+    installed=$(psql -v ON_ERROR_STOP=1 -q -t -A --dbname "$db" -c "SET search_path = pg_catalog, pg_temp" -c "SELECT count(*) FROM pg_extension WHERE extname IN ('postgis', 'postgis_raster', 'postgis_topology', 'postgis_sfcgal', 'postgis_tiger_geocoder', 'address_standardizer', 'address_standardizer_data_us')") || status=$?
+    if [ "$status" != 0 ]; then
+    [ "$status" != 2 ] || POSTGIS_LOST=yes
+    echo "the PostGIS extensions in database $db were not checked (the error is above); the next upgrade of the release starts the repair again" >&2
     POSTGIS_FAILED="$POSTGIS_FAILED $db"
     continue
     fi
@@ -965,7 +880,7 @@ stringData:
     echo "waiting for the server to offer PostGIS $POSTGIS_SHIPPED"
     until [ "$(postgis_offered)" = "$POSTGIS_SHIPPED" ]; do
       if [ "$SECONDS" -ge $((JOB_DEADLINE - 120)) ]; then
-        echo "the server did not move to PostGIS $POSTGIS_SHIPPED in time (check the rollout of the cnpg.io/Cluster); the PostGIS extensions are not updated yet - failing the init-job, the next run of it updates them" >&2
+        echo "the server did not move to PostGIS $POSTGIS_SHIPPED in time (check the rollout of the cnpg.io/Cluster); the PostGIS extensions are not updated yet - failing the collation repair Job, the next upgrade of the release starts it again" >&2
         exit 1
       fi
       sleep 5
@@ -974,7 +889,7 @@ stringData:
     for db in $POSTGIS_DBS; do
     LEFT=$((JOB_DEADLINE - SECONDS - 60))
     if [ "$LEFT" -lt 10 ]; then
-    echo "the PostGIS extensions in database $db were not updated: the init-job is out of time, the next run of it carries on" >&2
+    echo "the PostGIS extensions in database $db were not updated: the collation repair Job is out of time, the next upgrade of the release starts it again" >&2
     POSTGIS_FAILED="$POSTGIS_FAILED $db"
     continue
     fi
@@ -985,7 +900,7 @@ stringData:
     SET session_replication_role = replica;
     SELECT EXISTS (SELECT FROM pg_trigger t JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = t.tgrelid AND d.deptype = 'e' JOIN pg_extension x ON x.oid = d.refobjid WHERE NOT t.tgisinternal AND t.tgenabled IN ('A', 'R') AND x.extname IN ('postgis', 'postgis_raster', 'postgis_topology', 'postgis_sfcgal', 'postgis_tiger_geocoder', 'address_standardizer', 'address_standardizer_data_us')) AS armed \gset
     \if :armed
-    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('the PostGIS extensions in database %s were not updated: a table of theirs carries a trigger enabled ALWAYS or REPLICA, which would run inside the superuser update; drop that trigger, and the next run of the init-job updates them', current_database()))) \gexec
+    SELECT format('DO %L', format('BEGIN RAISE EXCEPTION %L, %L; END', '%', format('the PostGIS extensions in database %s were not updated: a table of theirs carries a trigger enabled ALWAYS or REPLICA, which would run inside the superuser update; drop that trigger, and the next upgrade of the release starts the repair again', current_database()))) \gexec
     \endif
     SELECT clock_timestamp() + :'lock_wait'::interval AS deadline_at \gset
     CREATE TEMP TABLE cozystack_postgis AS
@@ -1002,31 +917,18 @@ stringData:
     FROM cozystack_postgis WHERE reachable ORDER BY position \gexec
     EOT
     then
+    [ "${PIPESTATUS[0]}" != 2 ] || POSTGIS_LOST=yes
     POSTGIS_FAILED="$POSTGIS_FAILED $db"
     fi
     done
+    if [ -n "$POSTGIS_LOST" ]; then
+      echo "lost the connection to the server during the PostGIS update in:$POSTGIS_FAILED" >&2
+      exit 2
+    fi
     if [ -n "$POSTGIS_FAILED" ]; then
-      echo "PostGIS extension updates failed in:$POSTGIS_FAILED (the errors are above); the extensions there stay at their previous version. The next run of the init-job tries again" >&2
+      echo "PostGIS extension updates failed in:$POSTGIS_FAILED (the errors are above); the extensions there stay at their previous version. The next upgrade of the release starts the repair again" >&2
       exit 1
     fi
     {{- end }}
-    {{- if .Values.bootstrap.newServerName }}
-
-    echo "== record the adopted restore"
-    psql -v ON_ERROR_STOP=1 --echo-all -v mark="$RESTORE_MARK" <<\EOT
-    ALTER DATABASE postgres SET cozystack.adopted_restore = :'mark';
-    EOT
-    {{- end }}
-{{- end }}
-{{- if hasKey (.Values.users | default dict) "app" }}
----
-{{- /* The bootstrap secret db.yaml gives CNPG for its "app" owner; see there. */}}
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ .Release.Name }}-app-owner
-type: kubernetes.io/basic-auth
-stringData:
-  username: app
-  password: {{ quote (index $passwords "app") }}
+    [ -z "$COLLATION_FAILED" ] || exit 1
 {{- end }}
