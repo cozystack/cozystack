@@ -3,9 +3,9 @@ suite: snapshot CRDs and the VolumeGroupSnapshot gate
 # The vendored chart renders the snapshot CRDs from a template, so they belong
 # to this release: keepCRDs stops an uninstall from taking every VolumeSnapshot
 # with them. The group snapshot API is read at v1 by snapshot-controller,
-# csi-snapshotter and the linstor gate, and at v1beta2 by Velero 1.18 and the
-# vm-instance hook. The controller only acts on group snapshots with the
-# CSIVolumeGroupSnapshot gate on.
+# csi-snapshotter, the linstor gate and Velero 1.18.5 (which takes the highest
+# version served), and at v1beta2 by the vm-instance hook. The controller only
+# acts on group snapshots with the CSIVolumeGroupSnapshot gate on.
 
 templates:
   - charts/snapshot-controller/templates/crds.yaml
