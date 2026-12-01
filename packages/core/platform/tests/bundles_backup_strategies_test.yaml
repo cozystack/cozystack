@@ -137,3 +137,36 @@ tests:
     asserts:
       - notExists:
           path: spec.components
+
+  - it: the iaas bundle emits the Snapshot strategy next to Velero for VMs and disks
+    set:
+      bundles:
+        system: {enabled: true, variant: isp-full}
+        iaas: {enabled: true}
+    template: templates/bundles/iaas.yaml
+    asserts:
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.backup-strategy-snapshot
+          any: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.backup-strategy-velero
+          any: true
+
+  - it: dropping VMs drops the Snapshot strategy
+    set:
+      bundles:
+        system: {enabled: true, variant: isp-full}
+        iaas: {enabled: true}
+        disabledPackages: [cozystack.vm-instance-application]
+    template: templates/bundles/iaas.yaml
+    asserts:
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.backup-strategy-snapshot
+          any: true
+        not: true
