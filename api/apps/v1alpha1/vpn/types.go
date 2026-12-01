@@ -31,6 +31,8 @@ type ConfigSpec struct {
 	External bool `json:"external"`
 	// Host used to substitute into generated URLs.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Host string `json:"host"`
 	// Users configuration map.
 	// +kubebuilder:default:={}

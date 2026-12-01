@@ -6,7 +6,7 @@ metadata:
   labels:
     workloads.cozystack.io/resource-preset: {{ .Values.resourcesPreset | quote }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   minReplicas: 1
   kind: mariadb
   type: mariadb

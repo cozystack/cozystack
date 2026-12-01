@@ -91,24 +91,24 @@ spec:
       enabled: true
     {{- if .Values.sharding }}
     configsvrReplSet:
-      size: {{ .Values.shardingConfig.configServers }}
+      size: {{ .Values.shardingConfig.configServers | int }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:
           {{- with .Values.storageClass }}
-          storageClassName: {{ . }}
+          storageClassName: {{ . | quote }}
           {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .Values.shardingConfig.configServerSize }}
+              storage: {{ .Values.shardingConfig.configServerSize | quote }}
       affinity:
         antiAffinityTopologyKey: kubernetes.io/hostname
       podDisruptionBudget:
         maxUnavailable: 1
     mongos:
-      size: {{ .Values.shardingConfig.mongos }}
+      size: {{ .Values.shardingConfig.mongos | int }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       affinity:
         antiAffinityTopologyKey: kubernetes.io/hostname
@@ -121,19 +121,19 @@ spec:
   replsets:
     {{- if .Values.sharding }}
     {{- range .Values.shardingConfig.shards }}
-    - name: {{ .name }}
-      size: {{ .replicas }}
+    - name: {{ .name | quote }}
+      size: {{ .replicas | int }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $.Values.resourcesPreset $.Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:
           {{- with $.Values.storageClass }}
-          storageClassName: {{ . }}
+          storageClassName: {{ . | quote }}
           {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .size }}
+              storage: {{ .size | quote }}
       affinity:
         antiAffinityTopologyKey: kubernetes.io/hostname
       podDisruptionBudget:
@@ -141,18 +141,18 @@ spec:
     {{- end }}
     {{- else }}
     - name: rs0
-      size: {{ .Values.replicas }}
+      size: {{ .Values.replicas | int }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:
           {{- with .Values.storageClass }}
-          storageClassName: {{ . }}
+          storageClassName: {{ . | quote }}
           {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .Values.size }}
+              storage: {{ .Values.size | quote }}
       affinity:
         antiAffinityTopologyKey: kubernetes.io/hostname
       podDisruptionBudget:
@@ -191,6 +191,17 @@ spec:
       {{- end }}
     {{- end }}
 
+  {{- range $dbname, $_ := .Values.databases }}
+  {{- if not (regexMatch "^[A-Za-z0-9_-]{1,63}$" $dbname) }}
+  {{- fail (printf "invalid database name %q: a database name may contain only letters, digits, \"_\" and \"-\" and must be at most 63 characters" $dbname) }}
+  {{- end }}
+  {{- end }}
+  {{- range $username, $_ := .Values.users }}
+  {{- $secretName := printf "%s-user-%s" $.Release.Name $username }}
+  {{- if or (gt (len $secretName) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $secretName)) }}
+  {{- fail (printf "invalid username %q: it also names the Secret %q, which Kubernetes requires to be a DNS-1123 subdomain (lowercase letters, digits, \"-\" and \".\", starting and ending with a letter or digit)" $username $secretName) }}
+  {{- end }}
+  {{- end }}
   {{- if .Values.users }}
   {{- /* Build a map of username -> list of roles from databases config */}}
   {{- $userRoles := dict }}
@@ -213,15 +224,15 @@ spec:
     {{- if not $roles }}
     {{- fail (printf "user '%s' is not assigned to any database role in databases.*.roles" $username) }}
     {{- end }}
-    - name: {{ $username }}
+    - name: {{ $username | quote }}
       db: admin
       passwordSecretRef:
-        name: {{ $.Release.Name }}-user-{{ $username }}
+        name: {{ printf "%s-user-%s" $.Release.Name $username | quote }}
         key: password
       roles:
         {{- range $roles }}
-        - name: {{ .name }}
-          db: {{ .db }}
+        - name: {{ .name | quote }}
+          db: {{ .db | quote }}
         {{- end }}
     {{- end }}
   {{- end }}
@@ -248,7 +259,7 @@ spec:
           {{- with include "mongodb.backup.prefix" . }}
           prefix: {{ . | quote }}
           {{- end }}
-          endpointUrl: {{ .Values.backup.endpointURL }}
+          endpointUrl: {{ .Values.backup.endpointURL | quote }}
           credentialsSecret: {{ .Release.Name }}-s3-creds
           insecureSkipTLSVerify: {{ .Values.backup.insecureSkipTLSVerify | default false }}
           forcePathStyle: true
@@ -280,7 +291,7 @@ spec:
   {{- end }}
   replicas: {{ $totalReplicas }}
   {{- else }}
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   {{- end }}
   minReplicas: 1
   kind: mongodb

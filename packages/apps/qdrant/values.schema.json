@@ -112,6 +112,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",

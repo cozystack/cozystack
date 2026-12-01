@@ -36,16 +36,16 @@
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
-  name: "{{ $.Release.Name }}-{{ kebabcase $topic.name }}"
+  name: {{ printf "%s-%s" $.Release.Name (kebabcase $topic.name) | quote }}
   labels:
-    strimzi.io/cluster: "{{ $.Release.Name }}"
+    strimzi.io/cluster: {{ $.Release.Name | quote }}
 spec:
-  topicName: "{{ $topic.name }}"
+  topicName: {{ $topic.name | quote }}
   {{- with $topic.partitions }}
-  partitions: {{ . }}
+  partitions: {{ int . }}
   {{- end }}
   {{- with $topic.replicas }}
-  replicas: {{ . }}
+  replicas: {{ int . }}
   {{- end }}
   {{- with $topic.config }}
   config:

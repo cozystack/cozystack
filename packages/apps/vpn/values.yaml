@@ -72,6 +72,8 @@ external: false
 ##
 
 ## @param {string} host - Host used to substitute into generated URLs.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 host: ""
 
 ## @typedef {struct} User - User configuration.

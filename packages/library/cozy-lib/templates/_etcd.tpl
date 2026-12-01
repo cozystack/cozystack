@@ -42,11 +42,11 @@ metadata:
   name: {{ $name }}
 spec:
   version: {{ $values.version | quote }}
-  replicas: {{ $values.replicas }}
+  replicas: {{ int $values.replicas }}
   storage:
-    size: {{ $values.size }}
+    size: {{ $values.size | quote }}
     {{- with $values.storageClass }}
-    storageClassName: {{ . }}
+    storageClassName: {{ . | quote }}
     {{- end }}
   options:
     # quotaBackendBytes/snapshotCount are typed integers in v1alpha2 (no quotes).
@@ -333,7 +333,7 @@ metadata:
   name: {{ $name }}
   namespace: {{ $root.Release.Namespace }}
 spec:
-  replicas: {{ .values.replicas }}
+  replicas: {{ int .values.replicas }}
   minReplicas: {{ div .values.replicas 2 | add1 }}
   kind: etcd
   type: etcd

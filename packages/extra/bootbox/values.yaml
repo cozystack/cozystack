@@ -20,7 +20,10 @@ whitelist: []
 
 ## @typedef {struct} Machine - Machine configuration.
 ## @field {string} hostname - Hostname.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} arch - Architecture.
+## @pattern ^[A-Za-z0-9_]*$
 ## @field {MachineConfig} ip - IP address configuration.
 ## @field {int} leaseTime - Lease time.
 ## @field {[]string} mac - MAC addresses.

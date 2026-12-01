@@ -11,6 +11,9 @@
 {{- end }}
 
 {{- range $user, $u := $users }}
+  {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_.-]*$" $user) }}
+    {{- fail (printf "invalid username %q: a username may contain only letters, digits and the characters _.- and must start with a letter or an underscore" $user) }}
+  {{- end }}
   {{- if $u.password }}
     {{- $_ := set $passwords $user $u.password }}
   {{- else if not (index $passwords $user) }}
@@ -43,9 +46,9 @@ spec:
     {{- with $users }}
     users:
       {{- range $name, $u := . }}
-      {{ $name }}/password_sha256_hex: {{ sha256sum (index $passwords $name) }}
-      {{ $name }}/profile: {{ ternary "readonly" "default" (index $u "readonly" | default false) }}
-      {{ $name }}/networks/ip: ["::/0"]
+      {{ printf "%s/password_sha256_hex" $name | quote }}: {{ sha256sum (index $passwords $name) | quote }}
+      {{ printf "%s/profile" $name | quote }}: {{ ternary "readonly" "default" (index $u "readonly" | default false) }}
+      {{ printf "%s/networks/ip" $name | quote }}: ["::/0"]
       {{- end }}
     {{- end }}
     files:
@@ -69,7 +72,7 @@ spec:
                 <table>query_log</table>
                 <engine>ENGINE = MergeTree PARTITION BY (event_date)
                         ORDER BY (event_time)
-                        TTL event_date + INTERVAL {{ .Values.logTTL }} DAY DELETE
+                        TTL event_date + INTERVAL {{ .Values.logTTL | int }} DAY DELETE
                 </engine>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_log>
@@ -78,7 +81,7 @@ spec:
                 <table>query_thread_log</table>
                 <engine>ENGINE = MergeTree PARTITION BY (event_date)
                         ORDER BY (event_time)
-                        TTL event_date + INTERVAL {{ .Values.logTTL }} DAY DELETE
+                        TTL event_date + INTERVAL {{ .Values.logTTL | int }} DAY DELETE
                 </engine>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_thread_log>
@@ -88,8 +91,8 @@ spec:
     clusters:
       - name: "clickhouse"
         layout:
-          shardsCount: {{ .Values.shards }}
-          replicasCount: {{ .Values.replicas }}
+          shardsCount: {{ .Values.shards | int }}
+          replicasCount: {{ .Values.replicas | int }}
     {{- if .Values.clickhouseKeeper.enabled }}
     zookeeper:
       nodes:
@@ -112,7 +115,7 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .Values.size }}
+              storage: {{ .Values.size | quote }}
       - name: log-volume-template
         metadata:
           labels:
@@ -122,7 +125,7 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .Values.logStorageSize }}
+              storage: {{ .Values.logStorageSize | quote }}
     podTemplates:
       - name: clickhouse-per-host
         metadata:

@@ -79,7 +79,7 @@ metadata:
     rabbitmq.com/operator-connection-uri: "http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc.{{ include "rabbitmq.clusterDomain" . }}:15672"
   {{- end }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   image: 'rabbitmq:{{ include "rabbitmq.versionMap" $ }}-management'
   {{- if .Values.external }}
   service:
@@ -125,9 +125,9 @@ spec:
 
   persistence:
     {{- with .Values.storageClass }}
-    storageClassName: {{ . }}
+    storageClassName: {{ . | quote }}
     {{- end }}
-    storage: {{ .Values.size }}
+    storage: {{ .Values.size | quote }}
 
 {{- range $user, $u := .Values.users }}
 
@@ -145,19 +145,19 @@ spec:
 apiVersion: rabbitmq.com/v1beta1
 kind: User
 metadata:
-  name: {{ $.Release.Name }}-{{ kebabcase $user }}
+  name: {{ printf "%s-%s" $.Release.Name (kebabcase $user) | quote }}
   annotations:
     config: '{{ printf "%s %s" $user $password | sha256sum }}'
 spec:
   importCredentialsSecret:
-    name: {{ $.Release.Name }}-{{ kebabcase $user }}-credentials
+    name: {{ printf "%s-%s-credentials" $.Release.Name (kebabcase $user) | quote }}
   rabbitmqClusterReference:
     name: {{ $.Release.Name }}
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ $.Release.Name }}-{{ kebabcase $user }}-credentials
+  name: {{ printf "%s-%s-credentials" $.Release.Name (kebabcase $user) | quote }}
   labels:
     apps.cozystack.io/user-secret: "true"
     # Topology Operator >= 1.20 caches only Secrets carrying this label, and its User
@@ -165,8 +165,8 @@ metadata:
     rabbitmq.com/topology-operator: "true"
 type: Opaque
 stringData:
-  username: {{ $user }}
-  password: {{ $password }}
+  username: {{ $user | quote }}
+  password: {{ $password | quote }}
 {{- end }}
 
 {{- range $host, $h := .Values.vhosts }}
@@ -174,9 +174,9 @@ stringData:
 apiVersion: rabbitmq.com/v1beta1
 kind: Vhost
 metadata:
-  name: {{ $.Release.Name }}-{{ kebabcase $host }}
+  name: {{ printf "%s-%s" $.Release.Name (kebabcase $host) | quote }}
 spec:
-  name: {{ $host }}
+  name: {{ $host | quote }}
   rabbitmqClusterReference:
     name: {{ $.Release.Name }}
 {{- range $user := $h.roles.admin }}
@@ -184,10 +184,10 @@ spec:
 apiVersion: rabbitmq.com/v1beta1
 kind: Permission
 metadata:
-  name: {{ $.Release.Name }}-{{ kebabcase $host }}-{{ kebabcase $user }}
+  name: {{ printf "%s-%s-%s" $.Release.Name (kebabcase $host) (kebabcase $user) | quote }}
 spec:
-  vhost: "{{ $host }}"
-  user: "{{ $user }}"
+  vhost: {{ $host | quote }}
+  user: {{ $user | quote }}
   permissions:
     write: ".*"
     configure: ".*"
@@ -200,10 +200,10 @@ spec:
 apiVersion: rabbitmq.com/v1beta1
 kind: Permission
 metadata:
-  name: {{ $.Release.Name }}-{{ kebabcase $host }}-{{ kebabcase $user }}
+  name: {{ printf "%s-%s-%s" $.Release.Name (kebabcase $host) (kebabcase $user) | quote }}
 spec:
-  vhost: "{{ $host }}"
-  user: "{{ $user }}"
+  vhost: {{ $host | quote }}
+  user: {{ $user | quote }}
   permissions:
     read: ".*"
   rabbitmqClusterReference:

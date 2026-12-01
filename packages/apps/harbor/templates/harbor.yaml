@@ -106,7 +106,7 @@ metadata:
 stringData:
   admin-password: {{ $adminPassword | quote }}
   redis-password: {{ $redisPassword | quote }}
-  url: https://{{ $harborHost }}
+  url: {{ printf "https://%s" $harborHost | quote }}
 
 ---
 
@@ -218,21 +218,21 @@ spec:
     valuesKey: BucketInfo
   values:
     db:
-      replicas: {{ .Values.database.replicas }}
-      size: {{ .Values.database.size }}
+      replicas: {{ .Values.database.replicas | toJson }}
+      size: {{ .Values.database.size | toJson }}
       {{- with .Values.storageClass }}
-      storageClass: {{ . }}
+      storageClass: {{ . | quote }}
       {{- end }}
     redis:
-      replicas: {{ .Values.redis.replicas }}
-      size: {{ .Values.redis.size }}
+      replicas: {{ .Values.redis.replicas | toJson }}
+      size: {{ .Values.redis.size | toJson }}
       {{- with .Values.storageClass }}
-      storageClass: {{ . }}
+      storageClass: {{ . | quote }}
       {{- end }}
     harbor:
       fullnameOverride: {{ .Release.Name }}
       harborAdminPassword: {{ $adminPassword | quote }}
-      externalURL: https://{{ $harborHost }}
+      externalURL: {{ printf "https://%s" $harborHost | quote }}
       expose:
         type: clusterIP
         clusterIP:
@@ -259,7 +259,7 @@ spec:
           {{- end }}
           {{- if .Values.trivy.enabled }}
           trivy:
-            size: {{ .Values.trivy.size }}
+            size: {{ .Values.trivy.size | toJson }}
             {{- with $trivyStorageClass }}
             storageClass: {{ . | quote }}
             {{- end }}
@@ -289,7 +289,7 @@ spec:
       jobservice:
         resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.jobservice.resourcesPreset .Values.jobservice.resources $) | nindent 10 }}
       trivy:
-        enabled: {{ .Values.trivy.enabled }}
+        enabled: {{ .Values.trivy.enabled | toJson }}
         {{- if .Values.trivy.enabled }}
         resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.trivy.resourcesPreset .Values.trivy.resources $) | nindent 10 }}
         {{- end }}

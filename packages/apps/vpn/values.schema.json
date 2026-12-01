@@ -102,7 +102,9 @@
     "host": {
       "description": "Host used to substitute into generated URLs.",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "users": {
       "description": "Users configuration map.",

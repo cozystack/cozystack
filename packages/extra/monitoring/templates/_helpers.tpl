@@ -15,3 +15,62 @@
 {{-   end -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "monitoring.childValueShape" -}}
+{{- $resources := dict "requests" (dict "cpu" "*" "memory" "*") "limits" (dict "cpu" "*" "memory" "*") -}}
+{{- $bounds := dict "minAllowed" (dict "cpu" "*" "memory" "*") "maxAllowed" (dict "cpu" "*" "memory" "*") -}}
+{{- dict
+    "host" "*"
+    "metricsStorages" (list (dict "name" "*" "retentionPeriod" "*" "deduplicationInterval" "*" "storage" "*" "storageClassName" "*" "vminsert" $bounds "vmselect" $bounds "vmstorage" $bounds))
+    "logsStorages" (list (dict "name" "*" "retentionPeriod" "*" "storage" "*" "storageClassName" "*"))
+    "tracingStorages" (list (dict "name" "*" "mode" "*" "retentionPeriod" "*" "storage" "*" "storageClassName" "*" "retentionDiskUsageBytes" "*"))
+    "tracingCentralHost" "*"
+    "tracingCollector" (dict "enabled" "*" "replicas" "*" "samplingPercentage" "*" "redactAttributes" "*" "resources" $resources)
+    "alerta" (dict "storage" "*" "storageClassName" "*" "resources" $resources "alerts" (dict
+        "telegram" (dict "token" "*" "chatID" "*" "disabledSeverity" "*")
+        "slack" (dict "url" "*" "disabledSeverity" "*" "dashboardUrl" "*" "summaryFmt" "*")
+        "email" (dict "to" "*" "from" "*" "smarthost" "*" "authUsername" "*" "repeatInterval" "*" "alertnames" "*" "severities" "*" "template" "*")))
+    "grafana" (dict "db" (dict "size" "*") "resources" $resources)
+    "vmagent" (dict "externalLabels" "*" "remoteWrite" (dict "urls" "*") "inlineScrapeConfig" "*")
+    "oidc" (dict "mode" "*" "customConfig" (dict "config" "*" "secretRef" (dict "name" "*")) "users" (list (dict "email" "*" "role" "*")))
+    "schedulingClass" "*"
+  | toJson -}}
+{{- end -}}
+
+{{- define "monitoring.cutToShape" -}}
+{{- $value := index . 0 -}}
+{{- $shape := index . 1 -}}
+{{- if and (kindIs "map" $shape) (kindIs "map" $value) -}}
+{{-   $out := dict -}}
+{{-   range $key, $child := $value -}}
+{{-     if hasKey $shape $key -}}
+{{-       $_ := set $out $key (include "monitoring.cutToShape" (list $child (get $shape $key)) | fromJson).v -}}
+{{-     end -}}
+{{-   end -}}
+{{-   dict "v" $out | toJson -}}
+{{- else if and (kindIs "slice" $shape) (kindIs "slice" $value) -}}
+{{-   $out := list -}}
+{{-   range $value -}}
+{{-     $out = append $out (include "monitoring.cutToShape" (list . (first $shape)) | fromJson).v -}}
+{{-   end -}}
+{{-   dict "v" $out | toJson -}}
+{{- else -}}
+{{-   dict "v" $value | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "monitoring.childValues" -}}
+{{- $values := (include "monitoring.cutToShape" (list (omit .Values "_cluster" "_namespace") (include "monitoring.childValueShape" . | fromJson)) | fromJson).v -}}
+{{- with (dig "vmagent" "inlineScrapeConfig" "" $values) -}}
+{{-   $scrape := fromYamlArray (toString .) -}}
+{{-   if and (eq (len $scrape) 1) (kindIs "string" (first $scrape)) (hasPrefix "error" (first $scrape)) -}}
+{{-     fail (printf "vmagent.inlineScrapeConfig must be a YAML list of scrape configs: %s" (first $scrape)) -}}
+{{-   end -}}
+{{-   $_ := set $values.vmagent "inlineScrapeConfig" (toYaml $scrape) -}}
+{{- end -}}
+{{- $cluster := toString (dig "vmagent" "externalLabels" "cluster" "" $values) -}}
+{{- if not (regexMatch "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$" $cluster) -}}
+{{-   fail (printf "vmagent.externalLabels.cluster %q must be letters, digits, '-', '_' or '.', starting and ending with a letter or digit." $cluster) -}}
+{{- end -}}
+{{- $values | toJson -}}
+{{- end -}}

@@ -60,6 +60,14 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if not (regexMatch "^[A-Za-z0-9][-A-Za-z0-9._:/@]*$" (toString $root.Values.talos.installerRepository)) }}
+{{- fail (printf "talos.installerRepository %q is not an OCI repository such as factory.talos.dev/installer" (toString $root.Values.talos.installerRepository)) }}
+{{- end }}
+{{- with $root.Values.talos.registryMirrors }}
+{{- if regexMatch `[\r\x{85}\x{2028}\x{2029}]` (toYaml .) }}
+{{- fail "talos.registryMirrors must not contain carriage returns or Unicode line separators" }}
+{{- end }}
+{{- end }}
 {{- $kubeletVersion := include "kubernetes.versionMap" $root | trim }}
 {{- /* Resolve this pool's worker image (schematicID, version) from .Values.osImage
        — the same selection templates/nodegroup.yaml uses for the boot disk — so the

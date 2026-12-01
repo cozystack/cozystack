@@ -31,11 +31,14 @@
         "properties": {
           "arch": {
             "description": "Architecture.",
-            "type": "string"
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]*$"
           },
           "hostname": {
             "description": "Hostname.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "ip": {
             "description": "IP address configuration.",

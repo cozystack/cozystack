@@ -42,7 +42,6 @@ kind: Secret
 metadata:
   name: {{ .Release.Name }}-cert-manager-crds-values-override
 stringData:
-  values: |
-    {{- toYaml .Values.addons.certManager.valuesOverride | nindent 4 }}
+  values: {{ printf "%s\n" (toYaml .Values.addons.certManager.valuesOverride) | quote }}
 {{- end }}
 {{- end }}

@@ -743,7 +743,7 @@ spec:
     ingress:
       extraAnnotations:
         nginx.ingress.kubernetes.io/ssl-passthrough: "true"
-      hostname: {{ .Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .)) }}:443
+      hostname: {{ printf "%s:443" (.Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .))) | quote }}
       className: "{{ $ingress }}"
     additionalServicePorts:
       - name: talos-trustd
@@ -826,7 +826,7 @@ spec:
       {{- if $oidcEnabled }}
       - name: authentication-config
         secret:
-          secretName: {{ $oidcAuthnSecret }}
+          secretName: {{ $oidcAuthnSecret | quote }}
           items:
           - key: config.yaml
             path: config.yaml
