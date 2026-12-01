@@ -17,6 +17,7 @@
 ## @typedef {struct} Network - Network to attach the VM to.
 ## @field {string} [name] - Network attachment name.
 ## @x-cozystack-options {source: network}
+## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed once the VM has joined the network: it lasts as long as the VM.
 
 ## @typedef {struct} GPU - GPU device configuration.
 ## @field {string} name - The name of the GPU resource to attach.
@@ -89,6 +90,7 @@ networks: []
 ## networks:
 ##   - name: subnet-84dbec17
 ##   - name: subnet-aa8896b5
+##     ip: 10.20.0.15
 
 ## @param {[]Network} subnets - Deprecated: use networks instead.
 subnets: []

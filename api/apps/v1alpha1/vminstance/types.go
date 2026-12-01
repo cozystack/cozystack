@@ -112,6 +112,8 @@ type GPU struct {
 }
 
 type Network struct {
+	// Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed once the VM has joined the network: it lasts as long as the VM.
+	Ip string `json:"ip,omitempty"`
 	// Network attachment name.
 	Name string `json:"name,omitempty"`
 }

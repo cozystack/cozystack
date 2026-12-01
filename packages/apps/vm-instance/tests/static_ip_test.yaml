@@ -1,0 +1,200 @@
+suite: a VM pins its address in a cozyplane VPC through PortClaim.spec.ip
+
+# networks[i].ip becomes the spec.ip of the PortClaim that holds the VM's
+# interface in that VPC. cozyplane's API server accepts only a canonical IP
+# there and keeps the claim's spec immutable; its CNI then refuses an address
+# outside the VPC's first range, below its first usable address, or held by
+# another Port. The chart refuses what the values alone show (no IP, not
+# canonical, wrong family once the VPC exists, a change to a live claim) and
+# on any other networking variant refuses the field outright, since nothing
+# there would honour it.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+  - templates/portclaim.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+tests:
+  - it: requests the address on the primary claim
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: 10.20.0.15
+    asserts:
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-mynet
+            ip: 10.20.0.15
+
+  - it: renders one claim, for the VM's single network
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: one
+          ip: fd00:20::15
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.ip
+          value: fd00:20::15
+
+  - it: leaves the address to cozyplane when ip is empty
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: ""
+    asserts:
+      - notExists:
+          path: spec.ip
+
+  - it: takes the address from the deprecated subnets too
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      subnets:
+        - name: mynet
+          ip: 10.20.0.15
+    asserts:
+      - equal:
+          path: spec.ip
+          value: 10.20.0.15
+
+  - it: refuses a string that is no IP address
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: vm-one
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip \(vm-one\) must be an IPv4 or IPv6 address'
+
+  - it: refuses an address with a prefix length
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: one
+          ip: 10.20.0.15/24
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip \(10\.20\.0\.15/24\) must be an IPv4 or IPv6 address'
+
+  - it: refuses an IPv4 address with leading zeros, which cozyplane cannot parse
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: 10.20.0.015
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip \(10\.20\.0\.015\) must be an IPv4 or IPv6 address'
+
+  # cozyplane's API server compares the address with Go's own rendering of it,
+  # so a valid but differently written IPv6 address would fail the upgrade.
+  - it: refuses an IPv6 address not in canonical form and names the canonical one
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: FD00:20:0:0:0:0:0:015
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip \(FD00:20:0:0:0:0:0:015\) must be written in canonical form, as fd00:20::15'
+
+  - it: refuses an IPv4-mapped address and names its IPv4 form
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: ::ffff:10.20.0.15
+    asserts:
+      - failedTemplate:
+          errorPattern: 'must be written in canonical form, as 10\.20\.0\.15$'
+
+  - it: compresses the first of two equal zero runs, as cozyplane does
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: 2001:db8:0:0:1::1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'as 2001:db8::1:0:0:1$'
+
+  - it: accepts a canonical IPv6 address
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+          ip: 2001:db8::1:0:0:1
+    asserts:
+      - notFailedTemplate: {}
+
+  # Nothing on the Kube-OVN variant reads the value: silently dropping it
+  # would start the VM on another address than the one asked for.
+  - it: refuses an address outside the cozyplane variant
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: mynet
+          ip: 10.20.0.15
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip \(10\.20\.0\.15\) pins the VM''s address in VirtualPrivateCloud "mynet" through a cozyplane PortClaim, but the cluster does not serve sdn\.cozystack\.io'
+
+  - it: renders networks without an address outside the cozyplane variant
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: mynet
+    asserts:
+      - notFailedTemplate: {}
