@@ -1,0 +1,476 @@
+suite: vm-disk move to another StorageClass
+
+# A storageClass change on an existing disk moves its data instead of being
+# refused. The release renders the move script, its RBAC and a post-upgrade
+# hook that starts the move Job outside the release; dv.yaml keeps rendering
+# the disk's DataVolume from its stored spec while it exists. The move Job is
+# a shell script, so these cases cover what the render decides: when a move
+# starts, what it is given, what it refuses, and that nothing moves without a
+# cluster.
+#
+# The fake client lists only kinds it holds an object of, so every case that
+# reaches the VM lookup carries at least one VirtualMachine. Objects given in a
+# case add to the suite's rather than replace them, so each case brings its own;
+# a case's set, on the other hand, replaces the suite's.
+
+release:
+  name: test-vm-disk
+  namespace: tenant-test
+templates:
+  - templates/move.yaml
+  - templates/dv.yaml
+
+set:
+  storageClass: local
+  source: {http: {url: https://example.com/original.qcow2}}
+
+kubernetesProvider:
+  scheme:
+    "cdi.kubevirt.io/v1beta1/DataVolume":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachine":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachineInstance":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachineinstances}
+      namespaced: true
+    "v1/PersistentVolumeClaim":
+      gvr: {group: "", version: v1, resource: persistentvolumeclaims}
+      namespaced: true
+
+tests:
+  - it: starts a move when storageClass changes on a disk no VM uses
+    kubernetesProvider:
+      objects: &defaultObjects
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            labels:
+              app.kubernetes.io/instance: test-vm-disk
+              app.kubernetes.io/managed-by: Helm
+              helm.toolkit.fluxcd.io/name: test-vm-disk
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: [{name: disk-other, dataVolume: {name: vm-disk-other}}]}}}
+    asserts:
+      - hasDocuments: {count: 5}
+        template: templates/move.yaml
+      - isKind: {of: ConfigMap}
+        template: templates/move.yaml
+        documentIndex: 0
+      - equal: {path: metadata.name, value: test-vm-disk-move}
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"CLASS","value":"local"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"COPY","value":"move-test-vm-disk"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"SIZE","value":"5Gi"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["move.sh"]
+          pattern: 'hop "\$DISK" "\$COPY"'
+        template: templates/move.yaml
+        documentIndex: 0
+      # The disk is recreated under its own name with what Helm renders on
+      # it, its recorded source and the new class, and Helm's ownership
+      # marks so the next upgrade adopts it. Labels the cluster added stay.
+      - matchRegex:
+          path: data["disk.json"]
+          pattern: '"meta.helm.sh/release-name":"test-vm-disk"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["disk.json"]
+          pattern: '"vm-disk.cozystack.io/storage-class":"local"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["disk.json"]
+          pattern: 'original.qcow2'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["disk.json"]
+          pattern: '"helm.toolkit.fluxcd.io/name":"test-vm-disk"'
+        template: templates/move.yaml
+        documentIndex: 0
+      # The disk itself is left as it is until the Job replaces it.
+      - equal: {path: spec.storage.storageClassName, value: replicated}
+        template: templates/dv.yaml
+      - equal:
+          path: metadata.annotations["vm-disk.cozystack.io/storage-class"]
+          value: replicated
+        template: templates/dv.yaml
+
+  - it: starts the move Job from a post-upgrade hook so the release does not wait on the copy
+    kubernetesProvider:
+      objects: *defaultObjects
+    asserts:
+      - isKind: {of: Job}
+        template: templates/move.yaml
+        documentIndex: 4
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-upgrade
+        template: templates/move.yaml
+        documentIndex: 4
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'kubectl create -f -'
+        template: templates/move.yaml
+        documentIndex: 4
+      - equal: {path: spec.template.spec.serviceAccountName, value: test-vm-disk-move}
+        template: templates/move.yaml
+        documentIndex: 4
+
+  - it: lets the move Job clone the disk and repoint VMs, and nothing wider
+    kubernetesProvider:
+      objects: *defaultObjects
+    asserts:
+      - isKind: {of: Role}
+        template: templates/move.yaml
+        documentIndex: 2
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["cdi.kubevirt.io"]
+            resources: ["datavolumes/source"]
+            verbs: ["create"]
+        template: templates/move.yaml
+        documentIndex: 2
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachines"]
+            verbs: ["get", "list", "patch"]
+        template: templates/move.yaml
+        documentIndex: 2
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["batch"]
+            resources: ["jobs"]
+            resourceNames: ["test-vm-disk-move"]
+            verbs: ["get", "delete"]
+        template: templates/move.yaml
+        documentIndex: 2
+
+  - it: sizes the copies to the claim when it is larger than storage
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {resources: {requests: {storage: 8Gi}}}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
+    asserts:
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"SIZE","value":"8Gi"'
+        template: templates/move.yaml
+        documentIndex: 0
+
+  - it: starts a move for a disk of a stopped VM
+    # No VMI: the Job clones the disk instead of copying it live.
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-a, namespace: tenant-test}
+          spec: {template: {spec: {volumes: [{name: disk-test, dataVolume: {name: test-vm-disk}}]}}}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-b, namespace: tenant-test}
+          spec: {template: {spec: {volumes: [{name: disk-test, dataVolume: {name: test-vm-disk}}]}}}
+    asserts:
+      - hasDocuments: {count: 5}
+        template: templates/move.yaml
+
+  - it: starts a move for a disk one running VM uses
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-a, namespace: tenant-test}
+          spec: {template: {spec: {volumes: [{name: disk-test, dataVolume: {name: test-vm-disk}}]}}}
+        - kind: VirtualMachineInstance
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-a, namespace: tenant-test}
+          status: {phase: Running}
+    asserts:
+      - hasDocuments: {count: 5}
+        template: templates/move.yaml
+
+  - it: refuses a move while a VM runs on a disk other VMs also use
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-a, namespace: tenant-test}
+          spec: {template: {spec: {volumes: [{name: disk-test, dataVolume: {name: test-vm-disk}}]}}}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-b, namespace: tenant-test}
+          spec: {template: {spec: {volumes: [{name: disk-test, dataVolume: {name: test-vm-disk}}]}}}
+        - kind: VirtualMachineInstance
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-b, namespace: tenant-test}
+          status: {phase: Running}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'attached to several VMs \(vm-a, vm-b\) and vm-b running'
+        template: templates/move.yaml
+
+  - it: refuses to move an optical disk a running VM uses
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-a, namespace: tenant-test}
+          spec: {template: {spec: {volumes: [{name: disk-test, dataVolume: {name: test-vm-disk}}]}}}
+        - kind: VirtualMachineInstance
+          apiVersion: kubevirt.io/v1
+          metadata: {name: vm-a, namespace: tenant-test}
+          status: {phase: Running}
+    set:
+      storageClass: local
+      source: {http: {url: https://example.com/original.qcow2}}
+      optical: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'optical disk in use by running VM vm-a'
+        template: templates/move.yaml
+
+  - it: keeps rendering the move and drops the disk's DataVolume while the copy holds the data
+    # Between the two copies the disk's own DataVolume is gone; rendering it
+    # from values would create a fresh disk where the Job is about to put the
+    # copy back.
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: move-test-vm-disk
+            namespace: tenant-test
+            labels:
+              app.kubernetes.io/instance: test-vm-disk
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: local
+          spec:
+            source: {blank: {}}
+            storage: {resources: {requests: {storage: 6Gi}}, storageClassName: local}
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/dv.yaml
+      - hasDocuments: {count: 5}
+        template: templates/move.yaml
+      - matchRegex:
+          path: data["job.json"]
+          pattern: '"name":"SIZE","value":"6Gi"'
+        template: templates/move.yaml
+        documentIndex: 0
+      - matchRegex:
+          path: data["disk.json"]
+          pattern: 'original.qcow2'
+        template: templates/move.yaml
+        documentIndex: 0
+
+  - it: refuses another storageClass while a move is under way
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: move-test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/storage-class: local
+          spec:
+            source: {blank: {}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: local}
+    set:
+      storageClass: replicated
+    asserts:
+      - failedTemplate:
+          errorPattern: 'is moving to storageClass "local", so storageClass cannot change to "replicated"'
+        template: templates/move.yaml
+
+  - it: refuses growing the disk while a move is under way
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: move-test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/storage-class: local
+          spec:
+            source: {blank: {}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: local}
+    set:
+      storageClass: local
+      source: {http: {url: https://example.com/original.qcow2}}
+      storage: 10Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'its storage cannot grow from 5Gi to 10Gi until the move finishes'
+        template: templates/move.yaml
+
+  - it: stops rendering the move once the disk is back in the requested class
+    # The Job deletes the copy last; the next upgrade drops the script, its
+    # RBAC and the hook.
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: test-vm-disk
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: local
+          spec:
+            source: {blank: {}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: local}
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/move.yaml
+      # The disk came back blank as the target of a copy; its recorded source
+      # still matches the request, so the source guard stays quiet.
+      - equal: {path: spec.source, value: {blank: {}}}
+        template: templates/dv.yaml
+
+  - it: does not move a disk that never recorded its class
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/move.yaml
+
+  - it: renders no move without a cluster
+    kubernetesProvider:
+      objects: []
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/move.yaml
+      - equal: {path: spec.storage.storageClassName, value: local}
+        template: templates/dv.yaml
+
+  - it: keeps the move Job and hook names within 63 characters for the longest release
+    release:
+      name: vm-disk-abcdefghijklmnopqrstuvwxyz0123456789abcdefghi
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata:
+            name: vm-disk-abcdefghijklmnopqrstuvwxyz0123456789abcdefghi
+            namespace: tenant-test
+            annotations:
+              vm-disk.cozystack.io/source: '{"http":{"url":"https://example.com/original.qcow2"}}'
+              vm-disk.cozystack.io/storage-class: replicated
+          spec:
+            source: {http: {url: https://example.com/original.qcow2}}
+            storage: {resources: {requests: {storage: 5Gi}}, storageClassName: replicated}
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata: {name: unrelated, namespace: tenant-test}
+          spec: {template: {spec: {volumes: []}}}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: vm-disk-abcdefghijklmnopqrstuvwxyz0123456789abcdefghi-move
+        template: templates/move.yaml
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: vm-disk-abcdefghijklmnopqrstuvwxyz0123456789abcdefghi-move-hook
+        template: templates/move.yaml
+        documentIndex: 4

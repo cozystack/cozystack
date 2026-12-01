@@ -1,0 +1,188 @@
+{{- /* Moves the disk to the requested StorageClass; vm-disk.move in
+       _move.tpl decides whether a move is under way.
+
+       The move outlives any single Helm upgrade: a live copy takes as long as
+       the data does, and the release waits for what it renders, a Job
+       included. So the release renders only the script, its RBAC and a short
+       post-upgrade hook, and the hook starts the long-running Job outside the
+       release. The Job is owned by the ConfigMap, as is the copy DataVolume
+       it creates, so deleting the disk mid-move removes both; the ConfigMap
+       is rendered for as long as the copy exists. A hook on a later upgrade
+       leaves a running Job alone and replaces one that finished, which is
+       how a failed move is retried: any upgrade of the disk restarts it, and
+       the Job resumes from what the cluster holds. */}}
+{{- $move := include "vm-disk.move" . | fromJson }}
+{{- if $move.moving }}
+{{- $name := include "vm-disk.moveJobName" . }}
+{{- $hookName := printf "%s-move-hook" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $copyName := include "vm-disk.moveName" . }}
+{{- $sourceAnnotation := "vm-disk.cozystack.io/source" }}
+{{- $disk := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" .Release.Namespace .Release.Name | default (lookup "cdi.kubevirt.io/v1beta1" "DataVolume" .Release.Namespace $copyName) | default dict }}
+{{- /* The disk comes back under its own name created by the Job, so it
+       carries what Helm would render on it, plus Helm's ownership marks, and
+       the next upgrade adopts it. Labels the cluster added to the disk, such
+       as Flux's, are kept. */}}
+{{- $labels := omit (dig "metadata" "labels" dict $disk) "app.kubernetes.io/managed-by" }}
+{{- $labels = merge (dict "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" "Helm") $labels }}
+{{- $annotations := dict
+      "meta.helm.sh/release-name" .Release.Name
+      "meta.helm.sh/release-namespace" .Release.Namespace
+      $sourceAnnotation (dig "metadata" "annotations" $sourceAnnotation (toJson (.Values.source | default dict)) $disk | toString)
+      "vm-disk.cozystack.io/storage-class" (.Values.storageClass | toString)
+      "vm-disk.cozystack.io/optical" (.Values.optical | toString)
+      "cdi.kubevirt.io/allowClaimAdoption" "true" }}
+{{- if .Values.bindImmediately }}
+{{- $_ := set $annotations "cdi.kubevirt.io/storage.bind.immediate.requested" "true" }}
+{{- end }}
+{{- $job := dict
+      "apiVersion" "batch/v1"
+      "kind" "Job"
+      "metadata" (dict "name" $name "labels" (dict "app.kubernetes.io/instance" .Release.Name))
+      "spec" (dict
+        "backoffLimit" 6
+        "ttlSecondsAfterFinished" 86400
+        "template" (dict
+          "metadata" (dict "labels" (dict "policy.cozystack.io/allow-to-apiserver" "true"))
+          "spec" (dict
+            "serviceAccountName" $name
+            "restartPolicy" "Never"
+            "securityContext" (dict "runAsNonRoot" true "runAsUser" 65534 "seccompProfile" (dict "type" "RuntimeDefault"))
+            "containers" (list (dict
+              "name" "move"
+              "image" "docker.io/alpine/k8s:1.36.2"
+              "command" (list "sh" "/move/move.sh")
+              "env" (list
+                (dict "name" "NAMESPACE" "value" .Release.Namespace)
+                (dict "name" "DISK" "value" .Release.Name)
+                (dict "name" "COPY" "value" $copyName)
+                (dict "name" "CLASS" "value" (.Values.storageClass | toString))
+                (dict "name" "SIZE" "value" ($move.size | default .Values.storage | toString))
+                (dict "name" "OPTICAL" "value" (.Values.optical | toString))
+                (dict "name" "MOVE_NAME" "value" $name))
+              "securityContext" (dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")))
+              "resources" (dict "requests" (dict "cpu" "10m" "memory" "32Mi") "limits" (dict "cpu" "200m" "memory" "128Mi"))
+              "volumeMounts" (list (dict "name" "move" "mountPath" "/move" "readOnly" true))))
+            "volumes" (list (dict "name" "move" "configMap" (dict "name" $name)))))) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+data:
+  move.sh: |
+    {{- .Files.Get "files/move.sh" | nindent 4 }}
+  disk.json: {{ dict "labels" $labels "annotations" $annotations | toJson | quote }}
+  job.json: {{ $job | toJson | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+rules:
+  - apiGroups: ["cdi.kubevirt.io"]
+    resources: ["datavolumes"]
+    verbs: ["get", "list", "create", "delete"]
+  # CDI authorizes a clone against the creator's right to read the source.
+  - apiGroups: ["cdi.kubevirt.io"]
+    resources: ["datavolumes/source"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachines"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachineinstances"]
+    verbs: ["get", "list"]
+  # The hook starts the move Job; it can name no Job in advance to create.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+roleRef:
+  kind: Role
+  name: {{ $name }}
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $hookName }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        policy.cozystack.io/allow-to-apiserver: "true"
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: start
+          image: docker.io/alpine/k8s:1.36.2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          command: ["sh", "-ec"]
+          args:
+            - |
+              job={{ $name }}
+              state=$(kubectl get job "$job" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}' 2>/dev/null || echo absent)
+              case "$state" in
+                absent) ;;
+                *Complete*|*Failed*) kubectl delete job "$job" --wait=true ;;
+                *) echo "move Job $job is running"; exit 0 ;;
+              esac
+              uid=$(kubectl get configmap "$job" -o jsonpath='{.metadata.uid}')
+              jq --arg uid "$uid" --arg cm "$job" \
+                '.metadata.ownerReferences = [{apiVersion: "v1", kind: "ConfigMap", name: $cm, uid: $uid}]' \
+                /move/job.json | kubectl create -f -
+          volumeMounts:
+            - name: move
+              mountPath: /move
+              readOnly: true
+      volumes:
+        - name: move
+          configMap:
+            name: {{ $name }}
+{{- end }}

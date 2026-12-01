@@ -3,6 +3,9 @@
 {{- $storageClassAnnotation := "vm-disk.cozystack.io/storage-class" }}
 {{- $requestedSource := toJson (.Values.source | default dict) }}
 {{- $requestedSC := (.Values.storageClass | default "") | toString }}
+{{- /* A storageClass change moves the disk instead of being refused; see
+       vm-disk.move in _move.tpl and move.yaml. */}}
+{{- $move := include "vm-disk.move" . | fromJson }}
 {{- /* Build the desired source spec from .Values so it can be both rendered and compared. */}}
 {{- $desiredSource := dict }}
 {{- if .Values.source }}
@@ -30,7 +33,7 @@
            immutable, so failing the render cannot rescue it and would only block
            this release's upgrades. Its PVC alone counts as existing, since CDI
            can garbage-collect a completed DataVolume and leave the PVC. */}}
-    {{- if not (or $existingDV (lookup "v1" "PersistentVolumeClaim" .Release.Namespace .Release.Name)) }}
+    {{- if not (or $existingDV $move.moving (lookup "v1" "PersistentVolumeClaim" .Release.Namespace .Release.Name)) }}
       {{- $golden := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" "cozy-public" $desiredSource.pvc.name }}
       {{- $goldenPVC := lookup "v1" "PersistentVolumeClaim" "cozy-public" $desiredSource.pvc.name }}
       {{- $goldenPhase := dig "status" "phase" "" $golden | toString }}
@@ -193,20 +196,17 @@
   {{- $desiredSource = dict "blank" dict }}
 {{- end }}
 {{- /*
-  DataVolume.spec is immutable in CDI, so editing storageClass/source on an
-  existing disk is a silent no-op that diverges the CR from the cluster (#2985);
-  fail instead. Both are compared against the operator input recorded in an
-  annotation at creation (legacy disks fall back to stored spec.source). Full
-  contract + caveats: https://cozystack.io/docs/v1/operations/storage-class-immutability/. Size growth: pvc-resize-hook.
+  DataVolume.spec is immutable in CDI, so editing source on an existing disk is
+  a silent no-op that diverges the CR from the cluster (#2985); fail instead.
+  It is compared against the operator input recorded in an annotation at
+  creation (legacy disks fall back to stored spec.source). Full contract +
+  caveats: https://cozystack.io/docs/v1/operations/storage-class-immutability/.
+  Size growth: pvc-resize-hook. A storageClass change is not refused here: it
+  moves the disk (_move.tpl), and the DataVolume below keeps its stored spec,
+  recorded class included, until the move Job replaces it.
 */}}
 {{- if $existingDV }}
   {{- $existingAnnotations := $existingDV.metadata.annotations | default dict }}
-  {{- if hasKey $existingAnnotations $storageClassAnnotation }}
-    {{- $recordedSC := (index $existingAnnotations $storageClassAnnotation) | toString }}
-    {{- if ne $recordedSC $requestedSC }}
-      {{- fail (printf "VMDisk storageClass is immutable after creation (current: %q, requested: %q). Delete and recreate the disk to change it." $recordedSC $requestedSC) }}
-    {{- end }}
-  {{- end }}
   {{- $recordedSource := (index $existingAnnotations $sourceAnnotation) | default "" }}
   {{- if $recordedSource }}
     {{- if ne $recordedSource $requestedSource }}
@@ -255,6 +255,9 @@
     {{- end }}
   {{- end }}
 {{- end }}
+{{- /* Mid-move the disk's own DataVolume is gone between the two copies; the
+       move Job creates it again and Helm adopts it on the next upgrade. */}}
+{{- if or $existingDV (not $move.moving) }}
 apiVersion: cdi.kubevirt.io/v1beta1
 kind: DataVolume
 metadata:
@@ -316,3 +319,4 @@ spec:
     storageClassName: {{ . }}
     {{- end }}
   {{- end }}
+{{- end }}
