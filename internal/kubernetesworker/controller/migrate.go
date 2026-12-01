@@ -432,7 +432,7 @@ func (m *Migrator) SetupWithManager(mgr ctrl.Manager) error {
 // notably _cluster and _namespace, which Resolve does not read.
 func resolutionInputs(values map[string]any) []string {
 	fields := config.OSSettings(values)
-	for _, field := range []string{config.ClassField, "version", "substrate", "gpus"} {
+	for _, field := range []string{config.ClassField, "version", "substrate", "gpus", "sshKeys"} {
 		if _, present := values[field]; present {
 			fields = append(fields, field)
 		}

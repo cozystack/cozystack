@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	workers "github.com/cozystack/cozystack/api/workers/v1alpha1"
@@ -17,6 +18,16 @@ import (
 
 //go:embed defaults.json
 var defaultsJSON []byte
+
+// The Kairos minimum lives apart from defaults.json, whose digest the
+// migration compares: a Kairos change must not make Talos pools wait.
+//
+//go:embed kairos.json
+var kairosJSON []byte
+
+type kairosDefaults struct {
+	MinimumKubernetesMinor string `json:"kairosMinimumKubernetesMinor"`
+}
 
 const ClassField = "workerClassName"
 
@@ -60,8 +71,11 @@ var OSFields = []string{"talos", "kernelModules", "osImage", "proxmox.templateTa
 const LegacyClassPrefix = "legacy-"
 
 // Alias reports a family name a pool may request in place of a class; the
-// mutating webhook replaces it with the platform's current class.
-func Alias(name string) bool { return name == string(workers.BootstrapTalos) }
+// mutating webhook replaces it with the platform's current class of that
+// family, if the platform publishes one.
+func Alias(name string) bool {
+	return name == string(workers.BootstrapTalos)
+}
 
 // OSSettings lists the OS keys present in pool, in OSFields order. Presence is
 // the test, not content: an empty value is a choice too.
@@ -131,16 +145,35 @@ func Resolve(class *workers.WorkerClassSpec, pool map[string]any) (*Resolved, er
 		return nil, fmt.Errorf("version %q must be a Kubernetes minor", version)
 	}
 	out.KubernetesVersion = version
+	keys, err := stringList(pool["sshKeys"])
+	if err != nil {
+		return nil, PoolError{fmt.Errorf("sshKeys: %w", err)}
+	}
+	for _, key := range keys {
+		// The key lands in cloud-config, where a line break starts a new directive.
+		if key == "" || strings.ContainsAny(key, "\r\n") {
+			return nil, PoolError{fmt.Errorf("sshKeys: a key must be a single non-empty line")}
+		}
+	}
 	if class != nil {
-		if class.Bootstrap != workers.BootstrapTalos {
+		if class.Bootstrap != workers.BootstrapTalos && class.Bootstrap != workers.BootstrapKairos {
 			return nil, fmt.Errorf("unsupported bootstrap %q", class.Bootstrap)
 		}
 		if present := OSSettings(pool); len(present) > 0 {
 			return nil, PoolError{fmt.Errorf("pool: %s is set by the WorkerClass and cannot be set on a pool; choose a class with the settings you need", strings.Join(present, ", "))}
 		}
+		if class.Bootstrap == workers.BootstrapKairos {
+			return kairos(class, pool, out, keys)
+		}
+		if class.Talos == nil {
+			return nil, fmt.Errorf("bootstrap talos needs talos settings")
+		}
+	}
+	if len(keys) > 0 {
+		return nil, PoolError{fmt.Errorf("sshKeys: Talos has no SSH server")}
 	}
 	if class != nil {
-		out.Talos = classTalos(class.Talos)
+		out.Talos = classTalos(*class.Talos)
 	} else {
 		for key, value := range asMap(pool["talos"]) {
 			// A null member is not set: the typed Go client sends
@@ -203,6 +236,55 @@ func Resolve(class *workers.WorkerClassSpec, pool map[string]any) (*Resolved, er
 		return nil, err
 	}
 	return out, nil
+}
+
+// kairos resolves a pool on a Kairos class, whose workers boot the class's
+// disk and join with its exact Kubernetes release.
+func kairos(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved, keys []string) (*Resolved, error) {
+	var defaults kairosDefaults
+	if err := json.Unmarshal(kairosJSON, &defaults); err != nil {
+		return nil, err
+	}
+	if class.Image == nil {
+		return nil, fmt.Errorf("bootstrap kairos needs an image")
+	}
+	if nonempty(pool["gpus"]) {
+		return nil, PoolError{fmt.Errorf("gpus: Kairos workers have no NVIDIA driver path; use a Talos class for a GPU pool")}
+	}
+	if substrate := Substrate(pool); substrate != "kubevirt" {
+		return nil, PoolError{fmt.Errorf("bootstrap kairos requires substrate kubevirt, not %q", substrate)}
+	}
+	// The bootstrap provider holds a single sshPublicKey.
+	if len(keys) > 1 {
+		return nil, PoolError{fmt.Errorf("sshKeys: a Kairos worker authorizes a single key, got %d", len(keys))}
+	}
+	// Below the minimum no class of the pool's minor exists, so choosing one
+	// is no remedy.
+	if !minorAtLeast(out.KubernetesVersion, defaults.MinimumKubernetesMinor) {
+		return nil, PoolError{fmt.Errorf("version %s: Kairos workers need Kubernetes %s or later; raise the pool's version and choose a Kairos WorkerClass for that minor", out.KubernetesVersion, defaults.MinimumKubernetesMinor)}
+	}
+	release := class.Image.KubernetesVersion
+	if !strings.HasPrefix(release, out.KubernetesVersion+".") {
+		return nil, fmt.Errorf("image.kubernetesVersion %s is not a release of the pool's version %s", release, out.KubernetesVersion)
+	}
+	out.Bootstrap = workers.BootstrapKairos
+	out.Talos = nil
+	out.Source = "kairos"
+	out.KubernetesVersion = release
+	return out, nil
+}
+
+// minorAtLeast compares two vMAJOR.MINOR versions numerically.
+func minorAtLeast(version, minimum string) bool {
+	parse := func(v string) (int, int, bool) {
+		major, minor, ok := strings.Cut(strings.TrimPrefix(v, "v"), ".")
+		a, errA := strconv.Atoi(major)
+		b, errB := strconv.Atoi(minor)
+		return a, b, ok && errA == nil && errB == nil
+	}
+	vMajor, vMinor, okV := parse(version)
+	mMajor, mMinor, okM := parse(minimum)
+	return okV && okM && (vMajor > mMajor || vMajor == mMajor && vMinor >= mMinor)
 }
 
 // classTalos is the class's Talos configuration as the chart reads it. An

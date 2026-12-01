@@ -44,7 +44,7 @@ func LegacyClass(pool map[string]any) (name string, spec *workers.WorkerClassSpe
 	if err != nil {
 		return "", nil, nil, err
 	}
-	spec = &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos}
+	spec = &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{}}
 	data, err := json.Marshal(resolved.Talos)
 	if err != nil {
 		return "", nil, nil, err
@@ -53,10 +53,10 @@ func LegacyClass(pool map[string]any) (name string, spec *workers.WorkerClassSpe
 	// key the class cannot carry would change the pool's templates.
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&spec.Talos); err != nil {
+	if err = decoder.Decode(spec.Talos); err != nil {
 		return "", nil, nil, fmt.Errorf("talos: %w; a WorkerClass cannot carry it", err)
 	}
-	if err = withinCRDLimits(spec.Talos); err != nil {
+	if err = withinCRDLimits(*spec.Talos); err != nil {
 		return "", nil, nil, fmt.Errorf("talos.%w; a WorkerClass cannot carry it", err)
 	}
 	if _, set := pool["kernelModules"]; set {

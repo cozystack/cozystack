@@ -22,6 +22,9 @@ spec:
     - jsonPath: .spec.talos.version
       name: Talos
       type: string
+    - jsonPath: .spec.image.kubernetesVersion
+      name: Kubernetes
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -31,9 +34,9 @@ spec:
         description: |-
           WorkerClass is the complete OS profile of the worker pools that name it.
           Only the managed-Kubernetes package installs this kind and its controller.
-          The name talos is a family alias a pool may request; admission replaces it
-          with the platform's current class. The name kairos is reserved for a later
-          family. No class takes either name.
+          No class takes the names talos and kairos: a pool may request talos, which
+          admission replaces with the platform's current class, and admission
+          refuses kairos, for which the platform publishes no class.
         properties:
           apiVersion:
             description: |-
@@ -64,7 +67,28 @@ spec:
                   tenant control plane.
                 enum:
                 - talos
+                - kairos
                 type: string
+              image:
+                description: |-
+                  WorkerImage identifies a Kairos container disk and the exact Kubernetes
+                  release its kubelet and kubeadm carry.
+                properties:
+                  kubernetesVersion:
+                    pattern: ^v[0-9]+\.[0-9]+\.[0-9]+$
+                    type: string
+                  reference:
+                    description: Reference carries no scheme or pull credential.
+                    maxLength: 512
+                    pattern: ^((?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*(?::[0-9]+)?|[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?@sha256:[0-9a-f]+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: reference must be pinned by sha256 digest
+                      rule: self.matches('@sha256:[0-9a-f]{64}$')
+                required:
+                - kubernetesVersion
+                - reference
+                type: object
               kernelModules:
                 description: |-
                   Nil applies the automatic NVIDIA module rule to a pool with an NVIDIA
@@ -190,11 +214,16 @@ spec:
                 type: object
             required:
             - bootstrap
-            - talos
             type: object
             x-kubernetes-validations:
             - message: spec is immutable; create a new WorkerClass
               rule: self == oldSelf
+            - message: bootstrap talos requires talos and forbids image
+              rule: self.bootstrap != 'talos' || (has(self.talos) && !has(self.image))
+            - message: bootstrap kairos requires image and forbids talos, kernelModules
+                and substrates
+              rule: self.bootstrap != 'kairos' || (has(self.image) && !has(self.talos)
+                && !has(self.kernelModules) && !has(self.substrates))
         required:
         - spec
         type: object

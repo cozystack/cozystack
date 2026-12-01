@@ -10,7 +10,7 @@ import (
 )
 
 func talosClass() *workers.WorkerClassSpec {
-	return &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: workers.TalosSettings{
+	return &workers.WorkerClassSpec{Bootstrap: workers.BootstrapTalos, Talos: &workers.TalosSettings{
 		Version: "v1.13.7", SchematicID: "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
 		ImageFactoryURL: "https://factory.example.com", InstallerRepository: "registry.example.com/installer",
 	}}
@@ -52,6 +52,15 @@ func TestRefusesAPoolThatIsAlreadyLegacy(t *testing.T) {
 		if _, err := Prepare(tc.class, tc.values); err == nil {
 			t.Fatal("unsafe restoration accepted")
 		}
+	}
+}
+
+// A release without WorkerClass renders Talos only, so a Kairos pool has no
+// classless form to go back to.
+func TestRefusesAKairosPool(t *testing.T) {
+	class := &workers.WorkerClassSpec{Bootstrap: workers.BootstrapKairos, Image: &workers.WorkerImage{KubernetesVersion: "v1.35.2", Reference: "registry.example.com/kairos/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111"}}
+	if _, err := Prepare(class, map[string]any{"cluster": "k", "workerClassName": "acme-kairos", "version": "v1.35"}); err == nil || !strings.Contains(err.Error(), "Kairos") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

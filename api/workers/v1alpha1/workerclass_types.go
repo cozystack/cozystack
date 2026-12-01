@@ -19,10 +19,27 @@ package v1alpha1
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 // Bootstrap is the family that joins the worker to its tenant control plane.
-// +kubebuilder:validation:Enum=talos
+// +kubebuilder:validation:Enum=talos;kairos
 type Bootstrap string
 
-const BootstrapTalos Bootstrap = "talos"
+const (
+	BootstrapTalos  Bootstrap = "talos"
+	BootstrapKairos Bootstrap = "kairos"
+)
+
+// WorkerImage identifies a Kairos container disk and the exact Kubernetes
+// release its kubelet and kubeadm carry.
+type WorkerImage struct {
+	// +required
+	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+$`
+	KubernetesVersion string `json:"kubernetesVersion"`
+	// Reference carries no scheme or pull credential.
+	// +required
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^((?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*(?::[0-9]+)?|[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?@sha256:[0-9a-f]+$`
+	// +kubebuilder:validation:XValidation:rule="self.matches('@sha256:[0-9a-f]{64}$')",message="reference must be pinned by sha256 digest"
+	Reference string `json:"reference"`
+}
 
 // TalosSettings are the complete Talos configuration of a class's workers. A
 // pool sets none of them, and no chart default fills one in, so a pool renders
@@ -128,11 +145,15 @@ type Substrates struct {
 // must be omitempty and the schema must declare no default, or every
 // generated class gets another name.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; create a new WorkerClass"
+// +kubebuilder:validation:XValidation:rule="self.bootstrap != 'talos' || (has(self.talos) && !has(self.image))",message="bootstrap talos requires talos and forbids image"
+// +kubebuilder:validation:XValidation:rule="self.bootstrap != 'kairos' || (has(self.image) && !has(self.talos) && !has(self.kernelModules) && !has(self.substrates))",message="bootstrap kairos requires image and forbids talos, kernelModules and substrates"
 type WorkerClassSpec struct {
 	// +required
 	Bootstrap Bootstrap `json:"bootstrap"`
-	// +required
-	Talos TalosSettings `json:"talos"`
+	// +optional
+	Image *WorkerImage `json:"image,omitempty"`
+	// +optional
+	Talos *TalosSettings `json:"talos,omitempty"`
 	// Nil applies the automatic NVIDIA module rule to a pool with an NVIDIA
 	// GPU; an empty list loads no module.
 	// +optional
@@ -143,9 +164,9 @@ type WorkerClassSpec struct {
 
 // WorkerClass is the complete OS profile of the worker pools that name it.
 // Only the managed-Kubernetes package installs this kind and its controller.
-// The name talos is a family alias a pool may request; admission replaces it
-// with the platform's current class. The name kairos is reserved for a later
-// family. No class takes either name.
+// No class takes the names talos and kairos: a pool may request talos, which
+// admission replaces with the platform's current class, and admission
+// refuses kairos, for which the platform publishes no class.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
@@ -153,6 +174,7 @@ type WorkerClassSpec struct {
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.startsWith('talos-') && !self.metadata.name.startsWith('legacy-') && !self.metadata.name.startsWith('kairos-') || self.metadata.name.matches('^(talos-|legacy-|kairos-v[0-9]+-[0-9]+-)[0-9a-f]{40}$')",message="talos-, legacy- and kairos- are reserved for generated names with a forty-character content hash"
 // +kubebuilder:printcolumn:name="Bootstrap",type="string",JSONPath=".spec.bootstrap"
 // +kubebuilder:printcolumn:name="Talos",type="string",JSONPath=".spec.talos.version"
+// +kubebuilder:printcolumn:name="Kubernetes",type="string",JSONPath=".spec.image.kubernetesVersion"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 type WorkerClass struct {
 	metav1.TypeMeta   `json:",inline"`

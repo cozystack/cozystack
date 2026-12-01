@@ -463,9 +463,9 @@ func TestReferencedOSSettingsAreLeftForTheOperator(t *testing.T) {
 }
 
 func TestResolverInputsFromReferencesRefuseMigration(t *testing.T) {
-	for _, field := range []string{"substrate", "gpus", "version"} {
+	for _, field := range []string{"substrate", "gpus", "version", "sshKeys"} {
 		t.Run(field, func(t *testing.T) {
-			values := map[string]any{"substrate": "proxmox", "gpus": []any{map[string]any{"name": "nvidia.com/A10"}}, "version": "v1.35"}
+			values := map[string]any{"substrate": "proxmox", "gpus": []any{map[string]any{"name": "nvidia.com/A10"}}, "version": "v1.35", "sshKeys": []any{}}
 			raw, _ := json.Marshal(map[string]any{field: values[field]})
 			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "pool-settings", Namespace: "tenant-a"}, Data: map[string]string{"values.yaml": string(raw)}}
 			hr := legacyRelease(legacyValues(), nil, nil)

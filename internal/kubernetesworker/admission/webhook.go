@@ -219,6 +219,9 @@ func (v *Validator) Handle(ctx context.Context, req ca.Request) ca.Response {
 	if strings.HasPrefix(name, config.LegacyClassPrefix) && (req.Operation == av1.Create || name != oldName) {
 		return ca.Denied(fmt.Sprintf("WorkerClass %q holds the settings of pools moved by the platform migration; choose another class", name))
 	}
+	if name == string(workers.BootstrapKairos) {
+		return ca.Denied(`the platform publishes no class for the "kairos" alias; name a WorkerClass with bootstrap kairos`)
+	}
 	if config.Alias(name) {
 		return ca.Denied(fmt.Sprintf("%q is a family alias that admission replaces with a class; no platform class is published for it", name))
 	}
@@ -261,14 +264,41 @@ func (v *Validator) Handle(ctx context.Context, req ca.Request) ca.Response {
 	if !controllerutil.ContainsFinalizer(class, controller.Finalizer) && (req.Operation == av1.Create || name != oldName) {
 		return ca.Denied(fmt.Sprintf("WorkerClass %q is not yet protected against deletion; retry in a few seconds", name))
 	}
+	if req.Operation == av1.Update && name != oldName {
+		denied, err := v.familySwitch(ctx, oldName, class)
+		if err != nil {
+			return ca.Errored(http.StatusInternalServerError, fmt.Errorf("reading the stored WorkerClass %q: %w", oldName, err))
+		}
+		if denied != "" {
+			return ca.Denied(denied)
+		}
+	}
 	if _, err := config.Resolve(&class.Spec, pool); err != nil {
 		var own config.PoolError
 		if errors.As(err, &own) {
 			return ca.Denied(err.Error())
 		}
-		return ca.Denied(fmt.Sprintf("%s: %v; choose a class that fits the pool, or send workerClassName: talos with the update to move it onto the current platform class", subject(name), err))
+		remedy := "choose a class that fits the pool, or send workerClassName: talos with the update to move it onto the current platform class"
+		if class.Spec.Bootstrap == workers.BootstrapKairos {
+			remedy = "choose a Kairos WorkerClass whose image matches the requested Kubernetes minor"
+		}
+		return ca.Denied(fmt.Sprintf("%s: %v; %s", subject(name), err, remedy))
 	}
 	return ca.Allowed("")
+}
+
+// familySwitch refuses moving a pool between bootstrap families, which would
+// replace every worker with one running the other OS. A stored class that is
+// gone leaves the decision to the chart, which compares the live workers.
+func (v *Validator) familySwitch(ctx context.Context, oldName string, class *workers.WorkerClass) (string, error) {
+	old, err := v.class(ctx, oldName)
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil || old.Spec.Bootstrap == class.Spec.Bootstrap {
+		return "", err
+	}
+	return fmt.Sprintf("WorkerClass %q is %s and the pool runs %s workers of WorkerClass %q; a pool cannot change its bootstrap family, create a new pool instead", class.Name, class.Spec.Bootstrap, old.Spec.Bootstrap, oldName), nil
 }
 
 // lookup returns a top-level field, or a member for "object.member", and
