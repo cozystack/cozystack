@@ -93,6 +93,8 @@ spec:
         # kubernetes-previous, which carries no OIDC fold, at 470.19s. The
         # ceilings only bind when something is already hung.
         timeout: 67m
+        # The upgrade library is bash, and the sandbox's sh is dash.
+        shell: bash
         # Co-locate the tenant crust-gather snapshot (captured by
         # run-kubernetes.sh on failure) under the same snapshots/<test>/ dir as
         # the global .chainsaw.yaml catch's host snapshot.
@@ -103,13 +105,61 @@ spec:
           set -eu
           cd ../../..
           . hack/e2e-chainsaw/_lib/run-kubernetes.sh
+          . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+          version_expr='keys | sort_by(.) | .[-1]'
+          if cozy_worker_upgrade_required; then
+            cozy_worker_upgrade_preflight
+            minor=$(cozy_worker_upgrade_minor)
+            version_expr="\"$minor\""
+            cozy_worker_upgrade_decline_green_capture
+          fi
           # 4th arg folds the ouroboros hairpin-NAT assertions onto this cluster;
           # the 5th folds the System -> CustomConfig OIDC lifecycle onto the same
           # ready workers. Neither feature needs another tenant-cluster bringup.
-          run_kubernetes_test 'keys | sort_by(.) | .[-1]' 'test-latest-version' '59991' 'true' 'true'
+          run_kubernetes_test "$version_expr" 'test-latest-version' '59991' 'true' 'true'
+          if cozy_worker_upgrade_required; then
+            cozy_worker_upgrade_before test-latest-version
+          fi
         check:
           ($error == null): true
     - script:
+        timeout: 76m
+        shell: bash
+        content: |
+          set -eu
+          cd ../../..
+          . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+          # The bound is the sum of the stage ceilings. A stage checks its
+          # deadline between reads, so it can run one read past it; when such
+          # tails push the operation past the bound, the bound fires first and
+          # names the stage.
+          if cozy_worker_upgrade_required; then
+            cozy_worker_upgrade_run_bounded "$(cozy_worker_upgrade_apply_bound)" bash -c 'set -eu; . hack/e2e-chainsaw/_lib/run-kubernetes.sh; . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh; cozy_worker_upgrade_apply test-latest-version'
+          fi
+        check:
+          ($error == null): true
+    # The inner timeout outlasts the sum of the default-class pool test's
+    # ceilings (cozy_worker_upgrade_default_bound) by at least a minute, and
+    # the step outlasts the inner timeout; a test holds both.
+    - script:
+        timeout: 35m
+        content: |
+          timeout --kill-after=10s 33m bash <<'BASH'
+          set -eu
+          cd ../../..
+          . hack/e2e-chainsaw/_lib/run-kubernetes.sh
+          . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+          if cozy_worker_upgrade_required; then
+            cozy_worker_upgrade_default_test test-latest-version
+          fi
+          BASH
+        check:
+          ($error == null): true
+    # An operation whose description starts with "in-tree only:" is left out
+    # of the worker upgrade job's copy of this suite (cozy_worker_upgrade_lane_suite);
+    # E2E (in-tree) runs it on a fresh install.
+    - description: "in-tree only: run the guest etcd maintenance job"
+      script:
         timeout: 1m
         content: |
           set -eu
@@ -117,7 +167,8 @@ spec:
           kubectl --namespace tenant-test create job guest-etcd-defrag-e2e --from=cronjob/kubernetes-test-latest-version-etcd-defrag
         check:
           ($error == null): true
-    - assert:
+    - description: "in-tree only: the guest etcd maintenance job completes"
+      assert:
         timeout: 3m
         resource:
           apiVersion: batch/v1
@@ -133,9 +184,11 @@ spec:
     # its own verdict and ends Succeeded only when it matches, see
     # etcd-client-probes.yaml. 3m covers a cold pull of the probe image plus
     # the control's 60s poll.
-    - apply:
+    - description: "in-tree only: the guest etcd client probes"
+      apply:
         file: etcd-client-probes.yaml
-    - assert:
+    - description: "in-tree only: etcd-probe-allowed ends as it must"
+      assert:
         timeout: 3m
         resource:
           apiVersion: v1
@@ -145,7 +198,8 @@ spec:
             name: etcd-probe-allowed
           status:
             phase: Succeeded
-    - assert:
+    - description: "in-tree only: etcd-probe-unlabelled ends as it must"
+      assert:
         timeout: 3m
         resource:
           apiVersion: v1
@@ -155,7 +209,8 @@ spec:
             name: etcd-probe-unlabelled
           status:
             phase: Succeeded
-    - assert:
+    - description: "in-tree only: etcd-probe-other-tenant ends as it must"
+      assert:
         timeout: 3m
         resource:
           apiVersion: v1
@@ -166,7 +221,7 @@ spec:
           status:
             phase: Succeeded
     finally:
-    - description: reclaim the guest etcd maintenance job
+    - description: "in-tree only: reclaim the guest etcd maintenance job"
       script:
         timeout: 1m
         content: |
