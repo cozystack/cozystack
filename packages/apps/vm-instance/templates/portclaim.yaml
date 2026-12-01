@@ -21,7 +21,7 @@
        PortClaims existed by the VM's name, so a running VM keeps its IP
        and MAC through the upgrade. Without a VPC the claim pins the VM's
        default-network address and MAC instead. The requested address is part of
-       the immutable spec too. */}}
+       the immutable spec too: vm.yaml refuses a change to it. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
