@@ -82,6 +82,27 @@
 {{-     fail (printf "routeTable %q needs the VM to join a VPC: name the VirtualPrivateCloud in networks" $routeTable) }}
 {{-   end }}
 {{- end }}
+{{- /* A requested address becomes PortClaim.spec.ip. What can be told from the
+       values alone is refused here, with a message naming the network: a
+       string that is no IP address, and one cozyplane's API server would
+       refuse as non-canonical. Whether the address lies inside the VPC and
+       is free is cozyplane's to say, when the launcher pod's interface is
+       set up. */}}
+{{- range $i, $net := ($networks | default list) }}
+{{-   $ip := toString ($net.ip | default "") }}
+{{-   if $ip }}
+{{-     if not $cozyplaneSDN }}
+{{-       fail (printf "networks[%d].ip (%s) pins the VM's address in VirtualPrivateCloud %q through a cozyplane PortClaim, but the cluster does not serve sdn.cozystack.io: a fixed address needs the cozyplane networking variant. Remove ip from the network." $i $ip $net.name) }}
+{{-     end }}
+{{-     $parsed := include "virtual-machine.parseIP" $ip | fromJson }}
+{{-     if not $parsed.canonical }}
+{{-       fail (printf "networks[%d].ip (%s) must be an IPv4 or IPv6 address, such as 10.0.0.5 or fd00::5, with no prefix length" $i $ip) }}
+{{-     end }}
+{{-     if ne $parsed.canonical $ip }}
+{{-       fail (printf "networks[%d].ip (%s) must be written in canonical form, as %s" $i $ip $parsed.canonical) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
 
 apiVersion: kubevirt.io/v1
 kind: VirtualMachine

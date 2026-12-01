@@ -247,3 +247,83 @@ the VM and network, still unable to collide with a VM's own claim.
 {{- end -}}
 {{- $name -}}
 {{- end }}
+
+{{/*
+Parse an IP address the way cozyplane's API server does for PortClaim.spec.ip,
+which accepts only what Go's net.ParseIP reads and net.IP.String writes back
+unchanged. Returns JSON: {} when the string is no IP address, otherwise
+{"family": 4|6, "canonical": "<the form cozyplane accepts>"}. IPv6 is
+canonical per RFC 5952: lower-case, no leading zeros, the longest run of two
+or more zero groups (the first on a tie) shortened to "::"; an IPv4-mapped
+address is written as plain IPv4.
+*/}}
+{{- define "virtual-machine.parseIP" -}}
+{{- $s := toString . -}}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" -}}
+{{- $v4 := printf "%s(\\.%s){3}" $octet $octet -}}
+{{- if regexMatch (printf "^[0-9A-Fa-f:]*:%s$" $v4) $s -}}
+  {{- /* An IPv6 address may end in dotted IPv4: rewrite it as two groups. */ -}}
+  {{- $dotted := regexFind (printf "%s$" $v4) $s -}}
+  {{- $b := splitList "." $dotted -}}
+  {{- $s = printf "%s%x:%x" (trimSuffix $dotted $s) (add (mul (atoi (index $b 0)) 256) (atoi (index $b 1))) (add (mul (atoi (index $b 2)) 256) (atoi (index $b 3))) -}}
+{{- end -}}
+{{- $out := dict -}}
+{{- if regexMatch (printf "^%s$" $v4) $s -}}
+  {{- $out = dict "family" 4 "canonical" $s -}}
+{{- else if and (contains ":" $s) (regexMatch "^[0-9A-Fa-f:]+$" $s) -}}
+  {{- $valid := true -}}
+  {{- $groups := list -}}
+  {{- $halves := splitList "::" $s -}}
+  {{- if eq (len $halves) 1 -}}
+    {{- $groups = splitList ":" $s -}}
+    {{- if ne (len $groups) 8 }}{{ $valid = false }}{{ end -}}
+  {{- else if eq (len $halves) 2 -}}
+    {{- $head := ternary (list) (splitList ":" (index $halves 0)) (eq (index $halves 0) "") -}}
+    {{- $tail := ternary (list) (splitList ":" (index $halves 1)) (eq (index $halves 1) "") -}}
+    {{- $fill := sub 8 (add (len $head) (len $tail)) -}}
+    {{- if lt $fill 1 -}}
+      {{- $valid = false -}}
+    {{- else -}}
+      {{- $groups = $head -}}
+      {{- range until (int $fill) }}{{ $groups = append $groups "0" }}{{ end -}}
+      {{- $groups = concat $groups $tail -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $valid = false -}}
+  {{- end -}}
+  {{- $norm := list -}}
+  {{- range $groups -}}
+    {{- if not (regexMatch "^[0-9A-Fa-f]{1,4}$" .) }}{{ $valid = false }}{{ end -}}
+    {{- $norm = append $norm (regexReplaceAll "^0+" (lower .) "" | default "0") -}}
+  {{- end -}}
+  {{- if $valid -}}
+    {{- if and (eq (join ":" (slice $norm 0 5)) "0:0:0:0:0") (eq (index $norm 5) "ffff") -}}
+      {{- $hi := int64 (printf "0x%s" (index $norm 6)) -}}
+      {{- $lo := int64 (printf "0x%s" (index $norm 7)) -}}
+      {{- $out = dict "family" 4 "canonical" (printf "%d.%d.%d.%d" (div $hi 256) (mod $hi 256) (div $lo 256) (mod $lo 256)) -}}
+    {{- else -}}
+      {{- $bestStart := -1 -}}
+      {{- $bestLen := 0 -}}
+      {{- $runStart := -1 -}}
+      {{- range $i, $g := $norm -}}
+        {{- if eq $g "0" -}}
+          {{- if lt $runStart 0 }}{{ $runStart = $i }}{{ end -}}
+          {{- $runLen := int (add (sub $i $runStart) 1) -}}
+          {{- if and (ge $runLen 2) (gt $runLen $bestLen) -}}
+            {{- $bestStart = $runStart -}}
+            {{- $bestLen = $runLen -}}
+          {{- end -}}
+        {{- else -}}
+          {{- $runStart = -1 -}}
+        {{- end -}}
+      {{- end -}}
+      {{- $canonical := join ":" $norm -}}
+      {{- if ge $bestStart 0 -}}
+        {{- $canonical = printf "%s::%s" (join ":" (slice $norm 0 $bestStart)) (join ":" (slice $norm (int (add $bestStart $bestLen)) 8)) -}}
+      {{- end -}}
+      {{- $out = dict "family" 6 "canonical" $canonical -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end }}

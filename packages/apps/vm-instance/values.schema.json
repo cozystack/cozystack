@@ -99,6 +99,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "ip": {
+            "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed once the VM has joined the network: remove a secondary network and add it back to change it; the primary address lasts as long as the VM.",
+            "type": "string"
+          },
           "name": {
             "description": "Network attachment name.",
             "type": "string",
@@ -116,6 +120,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "ip": {
+            "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed once the VM has joined the network: remove a secondary network and add it back to change it; the primary address lasts as long as the VM.",
+            "type": "string"
+          },
           "name": {
             "description": "Network attachment name.",
             "type": "string",

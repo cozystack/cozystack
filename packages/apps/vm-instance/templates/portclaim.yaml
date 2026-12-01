@@ -2,7 +2,8 @@
 {{- if and (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") (gt (len ($networks | default list)) 0) }}
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
-       and MAC through the upgrade. The spec is immutable. */}}
+       and MAC through the upgrade. The spec is immutable, the requested
+       address included. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
@@ -27,6 +28,9 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
+  {{- with (index $networks 0).ip }}
+  ip: {{ toString . | quote }}
+  {{- end }}
 {{- range rest $networks }}
 ---
 {{- /* A secondary interface keeps its address and MAC through its own claim,
@@ -41,5 +45,8 @@ spec:
   vpcRef:
     namespace: {{ $.Release.Namespace }}
     name: {{ printf "virtualprivatecloud-%s" .name | quote }}
+  {{- with .ip }}
+  ip: {{ toString . | quote }}
+  {{- end }}
 {{- end }}
 {{- end }}
