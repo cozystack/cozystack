@@ -3,7 +3,7 @@
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
        and MAC through the upgrade. The spec is immutable, the requested
-       address included. */}}
+       address included: vm.yaml refuses a change to it. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
