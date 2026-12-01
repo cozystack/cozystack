@@ -200,34 +200,67 @@ what was typed. Stop the render and name both sides instead.
 {{- end -}}
 
 {{/*
-Node Affinity for Windows VMs
+ProviderNetworks carrying the VPCs the VM joins, as a JSON list of names.
+
+On the cozyplane networking variant a VPC can be backed by a ProviderNetwork
+(a VLAN on a node interface) instead of the overlay. Only the nodes where the
+cozyplane agent realized that VLAN can host a Port of the VPC, and the agent
+marks them with the label providernetwork.sdn.cozystack.io/<name>; placing the
+VM there is left to the platform. The VPC is read at render time: an object
+that does not exist yet, or a render without a cluster, yields no names and so
+no constraint, and cozyplane still refuses a pod on a node without the link.
+
+cozyplane attaches a VLAN-backed VPC only as a pod's primary network, so such
+a VPC anywhere but first in networks is refused here: rendered, it would give
+a VM whose launcher pod never gets past ContainerCreating.
+*/}}
+{{- define "virtual-machine.providerNetworks" -}}
+{{- $names := list -}}
+{{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
+{{-   range $i, $network := (.Values.networks | default .Values.subnets | default list) -}}
+{{-     $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $.Release.Namespace (printf "virtualprivatecloud-%s" $network.name) -}}
+{{-     with (dig "spec" "providerNetworkRef" "name" "" ($vpc | default dict)) -}}
+{{-       if gt $i 0 -}}
+{{-         fail (printf "networks[%d]: VirtualPrivateCloud %q is backed by providerNetwork %q, and the cozyplane networking variant attaches such a VPC only as a VM's first network for now: list it first, or use a VPC without providerNetwork as a secondary network" $i $network.name .) -}}
+{{-       end -}}
+{{-       $names = append $names . -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+{{- $names | uniq | toJson -}}
+{{- end -}}
+
+{{/*
+Node affinity of the VM: the Windows placement rules, and every
+ProviderNetwork the VM's VPCs ride on. All requirements land in one node
+selector term, since separate terms would be alternatives rather than a
+conjunction.
 */}}
 {{- define "virtual-machine.nodeAffinity" -}}
+{{- $required := list -}}
+{{- $preferred := list -}}
 {{- if .Values._cluster.scheduling -}}
-{{- $dedicatedNodesForWindowsVMs := get .Values._cluster.scheduling "dedicatedNodesForWindowsVMs" -}}
-{{- if eq $dedicatedNodesForWindowsVMs "true" -}}
-{{- $isWindows := hasPrefix "windows" (toString .Values.instanceProfile) -}}
-affinity:
-  nodeAffinity:
-    {{- if $isWindows }}
-    requiredDuringSchedulingIgnoredDuringExecution:
-      nodeSelectorTerms:
-      - matchExpressions:
-        - key: scheduling.cozystack.io/vm-windows
-          operator: In
-          values:
-          - "true"
-    {{- else }}
-    preferredDuringSchedulingIgnoredDuringExecution:
-    - weight: 100
-      preference:
-        matchExpressions:
-        - key: scheduling.cozystack.io/vm-windows
-          operator: NotIn
-          values:
-          - "true"
-    {{- end }}
+{{-   $dedicatedNodesForWindowsVMs := get .Values._cluster.scheduling "dedicatedNodesForWindowsVMs" -}}
+{{-   if eq $dedicatedNodesForWindowsVMs "true" -}}
+{{-     if hasPrefix "windows" (toString .Values.instanceProfile) -}}
+{{-       $required = append $required (dict "key" "scheduling.cozystack.io/vm-windows" "operator" "In" "values" (list "true")) -}}
+{{-     else -}}
+{{-       $preferred = append $preferred (dict "weight" 100 "preference" (dict "matchExpressions" (list (dict "key" "scheduling.cozystack.io/vm-windows" "operator" "NotIn" "values" (list "true"))))) -}}
+{{-     end -}}
+{{-   end -}}
 {{- end -}}
+{{- range (include "virtual-machine.providerNetworks" . | fromJsonArray) -}}
+{{-   $required = append $required (dict "key" (printf "providernetwork.sdn.cozystack.io/%s" .) "operator" "Exists") -}}
+{{- end -}}
+{{- $nodeAffinity := dict -}}
+{{- with $required -}}
+{{-   $_ := set $nodeAffinity "requiredDuringSchedulingIgnoredDuringExecution" (dict "nodeSelectorTerms" (list (dict "matchExpressions" .))) -}}
+{{- end -}}
+{{- with $preferred -}}
+{{-   $_ := set $nodeAffinity "preferredDuringSchedulingIgnoredDuringExecution" . -}}
+{{- end -}}
+{{- with $nodeAffinity -}}
+{{- dict "affinity" (dict "nodeAffinity" .) | toYaml -}}
 {{- end -}}
 {{- end -}}
 

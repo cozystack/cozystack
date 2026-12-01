@@ -88,6 +88,12 @@ rules:
   - apiGroups: ["sdn.cozystack.io"]
     resources: ["hostfirewalls"]
     verbs: ["get", "list", "watch"]
+  # ProviderNetworks: the agent realizes the VLAN link of each bound network
+  # that selects its node and labels the node; the CNI plugin reads the subnet
+  # plan to allocate and wire a VLAN Port (docs/vlan-vpc.md).
+  - apiGroups: ["sdn.cozystack.io"]
+    resources: ["providernetworks"]
+    verbs: ["get", "list", "watch"]
   # PortClaims: the CNI plugin binds a pod to the claim its annotation names.
   - apiGroups: ["sdn.cozystack.io"]
     resources: ["portclaims"]

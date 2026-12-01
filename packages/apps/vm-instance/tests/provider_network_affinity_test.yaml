@@ -1,0 +1,207 @@
+suite: vm-instance lands on nodes that carry its VLAN-backed VPCs
+
+# A cozyplane VPC can ride a ProviderNetwork (a VLAN on a node interface)
+# instead of the overlay. Only nodes where the cozyplane agent realized the
+# VLAN can host a Port of that VPC, and the agent labels them
+# providernetwork.sdn.cozystack.io/<name>. cozyplane does not schedule, so the
+# chart reads each VPC the VM joins and requires those labels. KubeVirt reuses
+# the affinity for migration targets, which keeps them on such nodes too.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/VPC":
+      gvr: {group: sdn.cozystack.io, version: v1alpha1, resource: vpcs}
+      namespaced: true
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterPreference":
+      gvr: {group: instancetype.kubevirt.io, version: v1beta1, resource: virtualmachineclusterpreferences}
+      namespaced: false
+  objects:
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata: {name: virtualprivatecloud-overlay, namespace: tenant-test}
+      spec:
+        cidrs: ["10.10.0.0/24"]
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata: {name: virtualprivatecloud-legacy, namespace: tenant-test}
+      spec:
+        providerNetworkRef: {name: vlan139}
+        cidrs: ["10.139.0.0/24"]
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata: {name: virtualprivatecloud-backup, namespace: tenant-test}
+      spec:
+        providerNetworkRef: {name: vlan153}
+        cidrs: ["10.153.0.0/24"]
+    # Same name in another tenant: must not leak into this VM's placement.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata: {name: virtualprivatecloud-overlay, namespace: tenant-other}
+      spec:
+        providerNetworkRef: {name: vlan200}
+        cidrs: ["10.200.0.0/24"]
+    - apiVersion: instancetype.kubevirt.io/v1beta1
+      kind: VirtualMachineClusterPreference
+      metadata: {name: windows.2k22}
+      spec: {}
+# Capabilities are set per test: an empty test-level list does not clear a
+# suite-level one, so the suite could not take the API away for one test.
+tests:
+  - it: adds no affinity for a VM on overlay VPCs only
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: overlay
+    asserts:
+      - notExists:
+          path: spec.template.spec.affinity
+
+  - it: requires the label of a VLAN-backed primary VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: legacy
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchExpressions:
+                - key: providernetwork.sdn.cozystack.io/vlan139
+                  operator: Exists
+
+  # The overlay secondary adds no requirement, and its namesake in another
+  # tenant, which rides a VLAN, is not read.
+  - it: requires only the primary's label next to an overlay secondary VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: legacy
+        - name: overlay
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchExpressions:
+                - key: providernetwork.sdn.cozystack.io/vlan139
+                  operator: Exists
+
+  # cozyplane attaches a VLAN-backed VPC only as a pod's primary network; the
+  # VM would render and then never start.
+  - it: refuses a VLAN-backed VPC as a secondary network
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: overlay
+        - name: legacy
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[1\]: VirtualPrivateCloud "legacy" is backed by providerNetwork "vlan139", and the cozyplane networking variant attaches such a VPC only as a VM''s first network'
+
+  - it: refuses a second VLAN-backed VPC behind a VLAN-backed primary
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: legacy
+        - name: backup
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[1\]: VirtualPrivateCloud "backup" is backed by providerNetwork "vlan153"'
+
+  # A VPC created in the same reconcile as the VM is not readable yet; no
+  # constraint renders, and cozyplane refuses the pod on a node without the link.
+  - it: adds no affinity for a VPC that does not exist yet
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: missing
+    asserts:
+      - notExists:
+          path: spec.template.spec.affinity
+
+  - it: merges the VLAN into the Windows requirement
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      instanceProfile: windows.2k22
+      _cluster:
+        scheduling:
+          dedicatedNodesForWindowsVMs: "true"
+      networks:
+        - name: legacy
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity
+          value:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: scheduling.cozystack.io/vm-windows
+                      operator: In
+                      values: ["true"]
+                    - key: providernetwork.sdn.cozystack.io/vlan139
+                      operator: Exists
+
+  - it: keeps the Windows preference next to the VLAN requirement
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      _cluster:
+        scheduling:
+          dedicatedNodesForWindowsVMs: "true"
+      networks:
+        - name: legacy
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity
+          value:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: providernetwork.sdn.cozystack.io/vlan139
+                      operator: Exists
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                preference:
+                  matchExpressions:
+                    - key: scheduling.cozystack.io/vm-windows
+                      operator: NotIn
+                      values: ["true"]
+
+  - it: reads no VPC when the sdn API is not served
+    capabilities:
+      apiVersions: []
+    set:
+      networks:
+        - name: legacy
+    asserts:
+      - notExists:
+          path: spec.template.spec.affinity
