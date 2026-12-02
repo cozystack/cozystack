@@ -34,6 +34,12 @@ type WorkloadMonitorSpec struct {
 	Replicas *int32 `json:"replicas,omitempty"`
 }
 
+// WorkloadMonitorReportFailureLabel set to "true" on a Job that also carries a
+// monitor's selector labels makes a failure of that Job a failure of the
+// workload. Other Jobs, such as those an operator labels by inheritance from
+// the workload, never affect the monitor.
+const WorkloadMonitorReportFailureLabel = "workloads.cozystack.io/report-failure"
+
 // WorkloadMonitorStatus defines the observed state of WorkloadMonitor
 type WorkloadMonitorStatus struct {
 	// Operational indicates if the workload meets all operational requirements
