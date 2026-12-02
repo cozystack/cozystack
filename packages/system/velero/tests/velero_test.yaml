@@ -152,3 +152,44 @@ tests:
       - equal:
           path: spec.template.spec.containers[?(@.name=="node-agent")].resources.requests.memory
           value: 128Mi
+
+  # cozystack-controller keeps the backupPVC mapping of tenant-key classes in
+  # this ConfigMap; the node-agent refuses to start without it and reads it
+  # only at start.
+  - it: points the node-agent at the configuration cozystack-controller maps backups in
+    template: charts/velero/templates/node-agent-daemonset.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name=="node-agent")].args
+          content: --node-agent-configmap=cozystack-node-agent-config
+      - equal:
+          path: metadata.annotations["configmap.reloader.stakater.com/reload"]
+          value: cozystack-node-agent-config
+
+  - it: seeds an empty node-agent configuration on install
+    template: templates/node-agent-config.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: data
+          value:
+            node-agent-config.json: "{}"
+
+  - it: lets cozystack-controller update the node-agent configuration and restart the node-agent
+    template: templates/node-agent-config.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["configmaps"]
+              verbs: ["get", "update", "patch"]
+            - apiGroups: ["apps"]
+              resources: ["daemonsets"]
+              resourceNames: ["node-agent"]
+              verbs: ["get", "patch"]

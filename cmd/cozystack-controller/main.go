@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -47,12 +48,14 @@ import (
 	cozystackiov1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 	"github.com/cozystack/cozystack/internal/controller"
 	"github.com/cozystack/cozystack/internal/controller/cacert"
+	"github.com/cozystack/cozystack/internal/controller/encryptionkey"
 	"github.com/cozystack/cozystack/internal/controller/endpointattachment"
 	"github.com/cozystack/cozystack/internal/controller/tenantgateway"
 	"github.com/cozystack/cozystack/internal/controller/tenantlogrouting"
 	"github.com/cozystack/cozystack/internal/controller/tenantquota"
 	"github.com/cozystack/cozystack/internal/controller/wildcardsecret"
 	"github.com/cozystack/cozystack/internal/telemetry"
+	"github.com/cozystack/cozystack/pkg/encryptionkey/driver"
 
 	cmv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -97,6 +100,8 @@ func main() {
 	var seaweedfsMetricsEndpoint string
 	var cozyProxyContractImplemented bool
 	var endpointAttachmentNodePorts bool
+	var encryptionKeyDrivers string
+	var encryptionKeyVeleroNamespace string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -125,6 +130,11 @@ func main() {
 			"Without it such attachments render no Service and report DatapathContractUnavailable: a load balancer would still attract the address while every proxy skipped the Service.")
 	flag.BoolVar(&endpointAttachmentNodePorts, "endpoint-attachment-allocate-node-ports", false,
 		"Allocate node ports on the LoadBalancer Services EndpointAttachments render. Off by default, matching the platform convention; needed only by load balancers that forward through node ports (Hetzner RobotLB).")
+	flag.StringVar(&encryptionKeyDrivers, "encryption-key-drivers", "",
+		"Comma-separated storage drivers that encrypt volumes under a tenant's key on this cluster ("+strings.Join(driver.Known(), ", ")+"). "+
+			"With any, the controller counts what is encrypted under each tenant's key, labels StorageClasses by mode, maps tenant-key classes to raw-ciphertext ones for Velero, and destroys keys whose scheduled deletion is due.")
+	flag.StringVar(&encryptionKeyVeleroNamespace, "encryption-key-velero-namespace", "cozy-velero",
+		"Namespace of Velero, whose data uploads are counted as ciphertext backups and whose node-agent configuration maps tenant-key classes to raw-ciphertext ones. Empty leaves Velero alone.")
 	opts := zap.Options{
 		Development: false,
 	}
@@ -369,6 +379,25 @@ func main() {
 	}).SetupWithManager(mgr, caSecretCluster.GetCache()); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "CredentialTemplateCOSI")
 		os.Exit(1)
+	}
+	// Key Secrets hold a tenant's passphrase, so they too are watched as
+	// metadata on that cache and never read whole.
+	if encryptionKeyDrivers != "" {
+		drivers, err := driver.New(strings.Split(encryptionKeyDrivers, ","), mgr.GetAPIReader())
+		if err != nil {
+			setupLog.Error(err, "unable to set up encryption key drivers")
+			os.Exit(1)
+		}
+		if err = (&encryptionkey.Reconciler{
+			Client:          mgr.GetClient(),
+			Reader:          mgr.GetAPIReader(),
+			Drivers:         drivers,
+			VeleroNamespace: encryptionKeyVeleroNamespace,
+			Recorder:        mgr.GetEventRecorderFor("encryptionkey-controller"),
+		}).SetupWithManager(mgr, caSecretCluster.GetCache()); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "EncryptionKey")
+			os.Exit(1)
+		}
 	}
 	if err = (&controller.CredentialValuesReconciler{
 		Client: mgr.GetClient(),
