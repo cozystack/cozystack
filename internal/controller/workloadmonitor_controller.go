@@ -920,6 +920,21 @@ func (r *WorkloadMonitorReconciler) reconcileBucketClaimForMonitor(
 	return nil
 }
 
+// allocatedPool names the MetalLB pool a Service's address came from. MetalLB
+// writes the metallb.io key since v0.14.9; the metallb.universe.tf key is read
+// for Services still annotated by an older MetalLB.
+func allocatedPool(annotations map[string]string) string {
+	for _, key := range []string{
+		"metallb.io/ip-allocated-from-pool",
+		"metallb.universe.tf/ip-allocated-from-pool",
+	} {
+		if pool := annotations[key]; pool != "" {
+			return pool
+		}
+	}
+	return "default"
+}
+
 // reconcileServiceForMonitor creates or updates a Workload object for the given Service and WorkloadMonitor.
 func (r *WorkloadMonitorReconciler) reconcileServiceForMonitor(
 	ctx context.Context,
@@ -945,15 +960,7 @@ func (r *WorkloadMonitorReconciler) reconcileServiceForMonitor(
 		}
 	}
 
-	var resourceLabel string
-	if svc.Annotations != nil {
-		var ok bool
-		resourceLabel, ok = svc.Annotations["metallb.universe.tf/ip-allocated-from-pool"]
-		if !ok {
-			resourceLabel = "default"
-		}
-	}
-	resourceLabel = fmt.Sprintf("%s.ipaddresspool.metallb.io/requests.ipaddresses", resourceLabel)
+	resourceLabel := fmt.Sprintf("%s.ipaddresspool.metallb.io/requests.ipaddresses", allocatedPool(svc.Annotations))
 	resources[resourceLabel] = quantity
 
 	monitorLabels := r.getMonitorLabels(monitor)
