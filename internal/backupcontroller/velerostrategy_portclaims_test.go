@@ -304,10 +304,11 @@ func TestCreateResourceModifiersConfigMap_ExistingPortClaimKeepsSpec(t *testing.
 	if len(rules) != 1 || !strings.Contains(rules[0].Conditions.ResourceNameRegex, "back") {
 		t.Fatalf("PortClaim rules = %+v, want one for the claim whose spec already pins its identity", rules)
 	}
-	// A live claim with spec.ip may be one the user pinned through the chart;
-	// marking it restored would let the chart drop that pin silently.
-	if patch := portClaimPatch(t, rules[0]); patch.Metadata.Annotations != nil {
-		t.Errorf("live claim patch sets annotations %v, want its metadata left alone", patch.Metadata.Annotations)
+	// A claim an earlier restore created is updated with the backed-up
+	// metadata, which predates that restore; the rule must put the mark back,
+	// or the claim keeps spec.ip without it and the chart refuses the VM.
+	if got := portClaimPatch(t, rules[0]).Metadata.Annotations[addressOriginAnnotation]; got != addressOriginRestored {
+		t.Errorf("patch for the claim an earlier restore created sets %s = %q, want %q", addressOriginAnnotation, got, addressOriginRestored)
 	}
 }
 
@@ -336,5 +337,45 @@ func TestReleaseStalePortClaims(t *testing.T) {
 	ready, err = r.releaseStalePortClaims(ctx, restoreJob, ns, []portClaimResource{primaryClaim, secondaryClaim})
 	if err != nil || !ready {
 		t.Errorf("second pass = %v, %v; want ready", ready, err)
+	}
+}
+
+// A second in-place restore over a VM an earlier restore brought back: its
+// claims hold the recorded identity in spec and carry the mark, while the
+// backup was taken before that restore and has no mark. Velero's update
+// writes the backed-up metadata, so the rule has to carry the mark itself.
+func TestCreateResourceModifiersConfigMap_RestoreOverRestoredClaimsKeepsTheMark(t *testing.T) {
+	ns := "tenant-root"
+	var live []runtime.Object
+	for _, c := range []struct {
+		want    portClaimResource
+		network string
+	}{{primaryClaim, "front"}, {secondaryClaim, "back"}} {
+		pc := testPortClaim(ns, c.want.Name, "vm-instance-test", c.network, c.want.IP, c.want.MAC)
+		_ = unstructured.SetNestedField(pc.Object, c.want.IP, "spec", "ip")
+		_ = unstructured.SetNestedField(pc.Object, c.want.MAC, "spec", "mac")
+		pc.SetAnnotations(map[string]string{addressOriginAnnotation: addressOriginRestored})
+		live = append(live, pc)
+	}
+	r := newPortClaimRestoreReconciler(t, live...)
+
+	cm, err := r.createResourceModifiersConfigMap(context.Background(), makeTestRestoreJob(ns, "rj"),
+		makeTestBackup(ns, "test", vmInstanceKind), makePortClaimUR(primaryClaim, secondaryClaim),
+		restoreTarget{Namespace: ns, AppName: "test", AppKind: vmInstanceKind}, RestoreOptions{})
+	if err != nil {
+		t.Fatalf("createResourceModifiersConfigMap: %v", err)
+	}
+	rules := portClaimRules(modifierRules(t, cm))
+	if len(rules) != 2 {
+		t.Fatalf("got %d PortClaim rules, want 2: %+v", len(rules), rules)
+	}
+	for i, want := range []portClaimResource{primaryClaim, secondaryClaim} {
+		patch := portClaimPatch(t, rules[i])
+		if patch.Spec.IP != want.IP || patch.Spec.MAC != want.MAC {
+			t.Errorf("rule %d spec = %+v, want the live claim's immutable spec %s/%s", i, patch.Spec, want.IP, want.MAC)
+		}
+		if got := patch.Metadata.Annotations[addressOriginAnnotation]; got != addressOriginRestored {
+			t.Errorf("rule %d %s = %q, want %q kept through the update", i, addressOriginAnnotation, got, addressOriginRestored)
+		}
 	}
 }

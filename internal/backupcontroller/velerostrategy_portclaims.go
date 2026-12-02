@@ -206,7 +206,8 @@ func (r *RestoreJobReconciler) releaseStalePortClaims(ctx context.Context, resto
 // recorded identity into the spec of each restored PortClaim. Velero creates a
 // missing claim with that spec, so cozyplane pins the recorded address and MAC,
 // and marks it with addressOriginAnnotation so the vm-instance chart adopts the
-// pinned spec rather than refusing it.
+// pinned spec rather than refusing it. A claim that exists still is marked
+// too (see below).
 // A claim that exists still (it holds the recorded identity, see
 // releaseStalePortClaims) is patched by Velero's existingResourcePolicy=update
 // instead; its immutable spec is given back unchanged so the patch is accepted.
@@ -215,13 +216,11 @@ func (r *RestoreJobReconciler) portClaimModifierRules(ctx context.Context, ns st
 	var rules []resourceModifierRule
 	for _, want := range claims {
 		ip, mac := want.IP, want.MAC
-		recreated := true
 		live, err := r.Resource(portClaimGVR).Namespace(ns).Get(ctx, want.Name, metav1.GetOptions{})
 		switch {
 		case err == nil:
 			ip, _, _ = unstructured.NestedString(live.Object, "spec", "ip")
 			mac, _, _ = unstructured.NestedString(live.Object, "spec", "mac")
-			recreated = false
 		case isAPIAbsent(err):
 		default:
 			// Pin the recorded identity anyway: at worst Velero warns that it
@@ -238,16 +237,17 @@ func (r *RestoreJobReconciler) portClaimModifierRules(ctx context.Context, ns st
 		if len(spec) == 0 {
 			continue
 		}
-		data := map[string]any{"spec": spec}
-		if recreated {
-			// Only a claim Velero creates gets the mark: a live one may be a
-			// claim the user pinned through the chart, which must stay
-			// guarded.
-			data["metadata"] = map[string]any{
+		// Every claim the restore writes carries the mark, the one Velero
+		// creates and the one it updates alike: an update applies the
+		// backed-up metadata, which predates any earlier restore, so a claim
+		// marked by that restore would otherwise lose the mark and keep its
+		// spec.ip, and the chart would refuse the VM from then on.
+		patch, err := marshalPatchData(map[string]any{
+			"metadata": map[string]any{
 				"annotations": map[string]any{addressOriginAnnotation: addressOriginRestored},
-			}
-		}
-		patch, err := marshalPatchData(data)
+			},
+			"spec": spec,
+		})
 		if err != nil {
 			return nil, err
 		}
