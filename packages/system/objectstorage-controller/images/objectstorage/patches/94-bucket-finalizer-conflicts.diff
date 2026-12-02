@@ -1,5 +1,5 @@
 diff --git a/sidecar/pkg/bucket/bucket_controller.go b/sidecar/pkg/bucket/bucket_controller.go
-index 4f11e3d..61a78de 100644
+index 4f11e3d..c9e0270 100644
 --- a/sidecar/pkg/bucket/bucket_controller.go
 +++ b/sidecar/pkg/bucket/bucket_controller.go
 @@ -17,7 +17,9 @@ package bucket
@@ -20,10 +20,13 @@ index 4f11e3d..61a78de 100644
  	"k8s.io/klog/v2"
  	"sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/consts"
  	"sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha1"
-@@ -123,6 +126,21 @@ func (b *BucketListener) Add(ctx context.Context, inputBucket *v1alpha1.Bucket)
+@@ -123,33 +126,63 @@ func (b *BucketListener) Add(ctx context.Context, inputBucket *v1alpha1.Bucket)
  			}
  		}
  	} else {
+-		req := &cosi.DriverCreateBucketRequest{
+-			Parameters: bucket.Spec.Parameters,
+-			Name:       bucket.ObjectMeta.Name,
 +		// A Bucket without the finalizer is removed the moment it is deleted,
 +		// and the driver is never asked to delete what it created. Adding the
 +		// finalizer only after DriverCreateBucket left that window open
@@ -33,16 +36,75 @@ index 4f11e3d..61a78de 100644
 +		})
 +		if errors.Is(err, errBucketDeleting) {
 +			return nil
-+		}
-+		if err != nil {
+ 		}
+-
+-		rsp, err := b.provisionerClient.DriverCreateBucket(ctx, req)
+ 		if err != nil {
+-			if status.Code(err) != codes.AlreadyExists {
+-				return b.recordError(inputBucket, v1.EventTypeWarning, v1alpha1.FailedCreateBucket, fmt.Errorf("failed to create bucket: %w", err))
+-			}
 +			return b.recordError(inputBucket, v1.EventTypeWarning, v1alpha1.FailedCreateBucket,
 +				fmt.Errorf("failed to add bucket finalizer: %w", err))
-+		}
+ 		}
+ 
+-		if rsp == nil {
+-			err = consts.ErrInternal
+-			klog.V(3).ErrorS(err, "Internal Error from driver",
+-				"bucket", bucket.ObjectMeta.Name)
+-			return fmt.Errorf("%w for Bucket %v", err, bucket.Name)
+-		}
++		// An ID recorded by an earlier pass means the driver already created
++		// the bucket and only the BucketClaim update is left.
++		bucketID = bucket.Status.BucketID
++		if bucketID == "" {
++			req := &cosi.DriverCreateBucketRequest{
++				Parameters: bucket.Spec.Parameters,
++				Name:       bucket.ObjectMeta.Name,
++			}
 +
- 		req := &cosi.DriverCreateBucketRequest{
- 			Parameters: bucket.Spec.Parameters,
- 			Name:       bucket.ObjectMeta.Name,
-@@ -174,21 +192,43 @@ func (b *BucketListener) Add(ctx context.Context, inputBucket *v1alpha1.Bucket)
++			rsp, err := b.provisionerClient.DriverCreateBucket(ctx, req)
++			if err != nil {
++				if status.Code(err) != codes.AlreadyExists {
++					return b.recordError(inputBucket, v1.EventTypeWarning, v1alpha1.FailedCreateBucket, fmt.Errorf("failed to create bucket: %w", err))
++				}
++			}
++
++			if rsp == nil {
++				err = consts.ErrInternal
++				klog.V(3).ErrorS(err, "Internal Error from driver",
++					"bucket", bucket.ObjectMeta.Name)
++				return fmt.Errorf("%w for Bucket %v", err, bucket.Name)
++			}
++
++			if rsp.BucketId == "" {
++				klog.V(3).ErrorS(err, "DriverCreateBucket returned an empty bucketID",
++					"bucket", bucket.ObjectMeta.Name)
++				return fmt.Errorf("%w for Bucket %v", consts.ErrEmptyBucketID, bucket.Name)
++			}
+ 
+-		if rsp.BucketId != "" {
+ 			bucketID = rsp.BucketId
+-			bucketReady = true
+-		} else {
+-			klog.V(3).ErrorS(err, "DriverCreateBucket returned an empty bucketID",
+-				"bucket", bucket.ObjectMeta.Name)
+-			return fmt.Errorf("%w for Bucket %v", consts.ErrEmptyBucketID, bucket.Name)
++
++			// The ID is stored before the BucketClaim calls, which fail once
++			// the claim is deleted: deletion hands only a stored ID to
++			// DriverDeleteBucket. BucketReady stays false until the claim
++			// is updated, so a retry still reaches that update.
++			bucket, err = b.updateBucketStatus(ctx, bucket, false, bucketID)
++			if err != nil {
++				return b.recordError(inputBucket, v1.EventTypeWarning, v1alpha1.FailedCreateBucket,
++					fmt.Errorf("failed to record bucket ID: %w", err))
++			}
+ 		}
++		bucketReady = true
+ 
+ 		// Now we update the BucketReady status of BucketClaim
+ 		if bucket.Spec.BucketClaim != nil {
+@@ -174,21 +207,28 @@ func (b *BucketListener) Add(ctx context.Context, inputBucket *v1alpha1.Bucket)
  		}
  	}
  
@@ -74,28 +136,26 @@ index 4f11e3d..61a78de 100644
 -
 -	// if this step fails, then controller will retry with backoff
 -	if _, err = b.buckets().UpdateStatus(ctx, bucket, metav1.UpdateOptions{}); err != nil {
-+	// The ID is recorded even on a Bucket that is being deleted: its deletion
-+	// hands the ID to DriverDeleteBucket, and status writes are still allowed.
-+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-+		bucket.Status.BucketReady = bucketReady
-+		bucket.Status.BucketID = bucketID
-+
-+		_, updateErr := b.buckets().UpdateStatus(ctx, bucket, metav1.UpdateOptions{})
-+		if kubeerrors.IsConflict(updateErr) {
-+			latest, getErr := b.buckets().Get(ctx, bucket.Name, metav1.GetOptions{})
-+			if getErr != nil {
-+				return getErr
-+			}
-+			bucket = latest
-+		}
-+		return updateErr
-+	})
++	bucket, err = b.updateBucketStatus(ctx, bucket, bucketReady, bucketID)
 +	if err != nil {
  		klog.V(3).ErrorS(err, "Failed to update bucket status",
  			"bucket", bucket.ObjectMeta.Name)
  		return b.recordError(bucket, v1.EventTypeWarning, v1alpha1.FailedCreateBucket,
-@@ -264,7 +304,28 @@ func (b *BucketListener) handleDeletion(ctx context.Context, bucket *v1alpha1.Bu
+@@ -257,14 +297,45 @@ func (b *BucketListener) handleDeletion(ctx context.Context, bucket *v1alpha1.Bu
+ 		controllerutil.RemoveFinalizer(bucket, consts.BABucketFinalizer)
+ 	}
+ 
++	// deleteBucketOp decides from this Bucket, which may be an event older
++	// than the status write that recorded the bucket's ID.
++	deletedID := bucket.Status.BucketID
++	removedBucketFinalizer := false
++
+ 	if controllerutil.ContainsFinalizer(bucket, consts.BucketFinalizer) {
+ 		if err = b.deleteBucketOp(ctx, bucket); err != nil {
+ 			return b.recordError(bucket, v1.EventTypeWarning, v1alpha1.FailedDeleteBucket, err)
+ 		}
  		controllerutil.RemoveFinalizer(bucket, consts.BucketFinalizer)
++		removedBucketFinalizer = true
  	}
  
 -	if _, err = b.buckets().Update(ctx, bucket, metav1.UpdateOptions{}); err != nil {
@@ -112,6 +172,10 @@ index 4f11e3d..61a78de 100644
 +		if getErr != nil {
 +			return getErr
 +		}
++		if removedBucketFinalizer && latest.Status.BucketID != deletedID {
++			// The next pass sees the stored ID and deletes with it.
++			return fmt.Errorf("%w: %q, deletion ran with %q", errBucketIDChanged, latest.Status.BucketID, deletedID)
++		}
 +		for _, finalizer := range []string{consts.BABucketFinalizer, consts.BucketFinalizer} {
 +			if !slices.Contains(kept, finalizer) {
 +				controllerutil.RemoveFinalizer(latest, finalizer)
@@ -124,7 +188,7 @@ index 4f11e3d..61a78de 100644
  		klog.V(3).ErrorS(err, "Error updating bucket after removing finalizers",
  			"bucket", bucket.ObjectMeta.Name)
  		return err
-@@ -336,7 +397,12 @@ func (b *BucketListener) deleteBucketOp(ctx context.Context, bucket *v1alpha1.Bu
+@@ -336,7 +407,12 @@ func (b *BucketListener) deleteBucketOp(ctx context.Context, bucket *v1alpha1.Bu
  
  	// We ask the driver to clean up the bucket from the storage provider
  	// only when the retain policy is set to Delete
@@ -138,7 +202,7 @@ index 4f11e3d..61a78de 100644
  		req := &cosi.DriverDeleteBucketRequest{
  			BucketId:      bucket.Status.BucketID,
  			DeleteContext: bucket.Spec.Parameters,
-@@ -354,6 +420,10 @@ func (b *BucketListener) deleteBucketOp(ctx context.Context, bucket *v1alpha1.Bu
+@@ -354,6 +430,10 @@ func (b *BucketListener) deleteBucketOp(ctx context.Context, bucket *v1alpha1.Bu
  	if bucket.Spec.BucketClaim != nil {
  		ref := bucket.Spec.BucketClaim
  		bucketClaim, err := b.bucketClaims(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
@@ -149,7 +213,7 @@ index 4f11e3d..61a78de 100644
  		if err != nil {
  			klog.V(3).ErrorS(err, "Error fetching bucketClaim",
  				"bucketClaim", ref.Name,
-@@ -376,6 +446,35 @@ func (b *BucketListener) deleteBucketOp(ctx context.Context, bucket *v1alpha1.Bu
+@@ -376,6 +456,63 @@ func (b *BucketListener) deleteBucketOp(ctx context.Context, bucket *v1alpha1.Bu
  	return nil
  }
  
@@ -157,6 +221,34 @@ index 4f11e3d..61a78de 100644
 +// deleted: new finalizers cannot be added to it, and its deletion is handled
 +// by Update.
 +var errBucketDeleting = errors.New("bucket is being deleted")
++
++var errBucketIDChanged = errors.New("bucket ID changed during deletion")
++
++// updateBucketStatus writes BucketReady and BucketID, re-reading the Bucket
++// on conflict. It writes them on a Bucket being deleted as well, whose
++// deletion needs the ID.
++func (b *BucketListener) updateBucketStatus(ctx context.Context, bucket *v1alpha1.Bucket, ready bool, id string) (*v1alpha1.Bucket, error) {
++	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
++		bucket.Status.BucketReady = ready
++		bucket.Status.BucketID = id
++
++		updated, updateErr := b.buckets().UpdateStatus(ctx, bucket, metav1.UpdateOptions{})
++		if updateErr == nil {
++			bucket = updated
++			return nil
++		}
++		if kubeerrors.IsConflict(updateErr) {
++			latest, getErr := b.buckets().Get(ctx, bucket.Name, metav1.GetOptions{})
++			if getErr != nil {
++				return getErr
++			}
++			bucket = latest
++		}
++		return updateErr
++	})
++
++	return bucket, err
++}
 +
 +// updateBucket applies mutate to the live Bucket and writes it back if mutate
 +// reports a change, retrying on conflict. It returns the Bucket as stored.
@@ -186,10 +278,18 @@ index 4f11e3d..61a78de 100644
  	if b.bucketClient != nil {
  		return b.bucketClient.ObjectstorageV1alpha1().Buckets()
 diff --git a/sidecar/pkg/bucket/bucket_controller_test.go b/sidecar/pkg/bucket/bucket_controller_test.go
-index 7531732..cb66fb7 100644
+index 7531732..895f647 100644
 --- a/sidecar/pkg/bucket/bucket_controller_test.go
 +++ b/sidecar/pkg/bucket/bucket_controller_test.go
-@@ -30,12 +30,14 @@ import (
+@@ -19,6 +19,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"slices"
+ 	"testing"
+ 	"time"
+ 
+@@ -30,12 +31,14 @@ import (
  	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
  	"k8s.io/apimachinery/pkg/runtime"
  	fakekubeclientset "k8s.io/client-go/kubernetes/fake"
@@ -204,7 +304,7 @@ index 7531732..cb66fb7 100644
  )
  
  func TestInitializeKubeClient(t *testing.T) {
-@@ -225,7 +227,7 @@ func TestRecordEvents(t *testing.T) {
+@@ -225,7 +228,7 @@ func TestRecordEvents(t *testing.T) {
  				v1.EventTypeWarning,
  				v1alpha1.FailedCreateBucket,
  				"failed to create bucket: rpc error: code = Internal desc = internal error test"),
@@ -213,7 +313,7 @@ index 7531732..cb66fb7 100644
  			eventTrigger: func(t *testing.T, bl *BucketListener) {
  				bucket := bucket.DeepCopy()
  				bucket.Spec.BucketClassName = bucketClass.GetObjectMeta().GetName()
-@@ -257,6 +259,7 @@ func TestRecordEvents(t *testing.T) {
+@@ -257,6 +260,7 @@ func TestRecordEvents(t *testing.T) {
  				bucket := bucket.DeepCopy()
  				time, _ := time.Parse(time.DateTime, "2006-01-02 15:04:05")
  				bucket.ObjectMeta.DeletionTimestamp = &metav1.Time{Time: time}
@@ -221,7 +321,7 @@ index 7531732..cb66fb7 100644
  
  				if err := bl.Update(context.TODO(), bucket, bucket); status.Code(errors.Unwrap(err)) != codes.Internal {
  					t.Errorf("expected Internal got %v", err)
-@@ -350,3 +353,181 @@ func TestAddDeletedBucket(t *testing.T) {
+@@ -350,3 +354,273 @@ func TestAddDeletedBucket(t *testing.T) {
  		t.Fatalf("Add returned error for deleted bucket: %v", err)
  	}
  }
@@ -401,5 +501,97 @@ index 7531732..cb66fb7 100644
 +	}
 +	if deletes != 1 {
 +		t.Fatalf("DriverDeleteBucket called %d times, want 1", deletes)
++	}
++}
++
++// TestAddRecordsIDBeforeClaimUpdate checks that a bucket the driver created
++// is still deleted from the object storage when its BucketClaim is gone by
++// the time the sidecar updates it.
++func TestAddRecordsIDBeforeClaimUpdate(t *testing.T) {
++	var deleted []string
++
++	driver := struct{ fakespec.FakeProvisionerClient }{}
++	driver.FakeDriverCreateBucket = func(context.Context, *cosi.DriverCreateBucketRequest, ...grpc.CallOption) (*cosi.DriverCreateBucketResponse, error) {
++		return &cosi.DriverCreateBucketResponse{BucketId: "id-4"}, nil
++	}
++	driver.FakeDriverDeleteBucket = func(_ context.Context, req *cosi.DriverDeleteBucketRequest, _ ...grpc.CallOption) (*cosi.DriverDeleteBucketResponse, error) {
++		deleted = append(deleted, req.GetBucketId())
++		return &cosi.DriverDeleteBucketResponse{}, nil
++	}
++
++	bucket := newTestBucket()
++	bucket.Spec.BucketClaim = &v1.ObjectReference{Namespace: "ns", Name: "gone"}
++
++	listener, client := newTestListener(t, &driver, bucket)
++
++	if err := listener.Add(context.TODO(), bucket); err == nil {
++		t.Fatalf("Add succeeded although the BucketClaim does not exist")
++	}
++
++	live, err := client.ObjectstorageV1alpha1().Buckets().Get(context.TODO(), bucket.Name, metav1.GetOptions{})
++	if err != nil {
++		t.Fatalf("getting bucket: %v", err)
++	}
++	if live.Status.BucketID != "id-4" || live.Status.BucketReady {
++		t.Fatalf("status = %+v, want id-4 recorded and not ready", live.Status)
++	}
++
++	now := metav1.Now()
++	live.DeletionTimestamp = &now
++
++	if err := listener.Update(context.TODO(), live, live); err != nil {
++		t.Fatalf("Update: %v", err)
++	}
++	if !slices.Equal(deleted, []string{"id-4"}) {
++		t.Fatalf("DriverDeleteBucket called with %v, want [id-4]", deleted)
++	}
++}
++
++// TestDeleteWaitsForAnIDRecordedAfterTheSnapshot checks that deletion running
++// on an event older than the write that recorded the bucket's ID keeps the
++// finalizer, so the next pass deletes the bucket with that ID.
++func TestDeleteWaitsForAnIDRecordedAfterTheSnapshot(t *testing.T) {
++	var deleted []string
++
++	driver := struct{ fakespec.FakeProvisionerClient }{}
++	driver.FakeDriverDeleteBucket = func(_ context.Context, req *cosi.DriverDeleteBucketRequest, _ ...grpc.CallOption) (*cosi.DriverDeleteBucketResponse, error) {
++		deleted = append(deleted, req.GetBucketId())
++		return &cosi.DriverDeleteBucketResponse{}, nil
++	}
++
++	now := metav1.Now()
++	stored := newTestBucket()
++	stored.DeletionTimestamp = &now
++	stored.Finalizers = []string{consts.BucketFinalizer}
++	stored.Status.BucketID = "id-5"
++
++	listener, client := newTestListener(t, &driver, stored)
++
++	conflicted := false
++	client.PrependReactor("update", "buckets", func(action k8stesting.Action) (bool, runtime.Object, error) {
++		if !conflicted && action.GetSubresource() == "" {
++			conflicted = true
++			return true, nil, kubeerrors.NewConflict(v1alpha1.Resource("buckets"), stored.Name, errors.New("modified"))
++		}
++		return false, nil, nil
++	})
++
++	snapshot := stored.DeepCopy()
++	snapshot.Status.BucketID = ""
++
++	if err := listener.Update(context.TODO(), snapshot, snapshot); err == nil {
++		t.Fatalf("Update on a snapshot without the stored ID succeeded")
++	}
++
++	live, err := client.ObjectstorageV1alpha1().Buckets().Get(context.TODO(), stored.Name, metav1.GetOptions{})
++	if err != nil || !controllerutil.ContainsFinalizer(live, consts.BucketFinalizer) {
++		t.Fatalf("finalizer dropped before the stored ID reached the driver: %v, %v", live, err)
++	}
++
++	if err := listener.Update(context.TODO(), live, live); err != nil {
++		t.Fatalf("Update on the stored Bucket: %v", err)
++	}
++	if !slices.Equal(deleted, []string{"id-5"}) {
++		t.Fatalf("DriverDeleteBucket called with %v, want [id-5]", deleted)
 +	}
 +}
