@@ -63,7 +63,7 @@ func startStaticGroupsServer(t *testing.T, serveSDN bool) *httptest.Server {
 	}
 	cli := fake.NewClientBuilder().Build()
 	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
-	if err := apiserver.InstallStaticAPIGroups(srv, cli, cli, dyn, serveSDN, 0); err != nil {
+	if err := apiserver.InstallStaticAPIGroups(srv, cli, cli, dyn, serveSDN, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	srv.PrepareRun()
@@ -175,5 +175,42 @@ func TestServeSDNOnPublishesSecurityGroupSchema(t *testing.T) {
 	stale := "/openapi/v3/" + sdnGroupVersionPath + "?hash=0"
 	if code, _ := get(t, ts, stale); code != http.StatusMovedPermanently {
 		t.Errorf("GET %s = %d, want 301", stale, code)
+	}
+}
+
+// encryptionkeys is served whether or not a storage driver can use a tenant
+// key, so discovery and the dashboard see the same group on every cluster;
+// the set subresource refuses on its own where the key would encrypt nothing.
+func TestCoreGroupServesEncryptionKeysWithItsSubresources(t *testing.T) {
+	ts := startStaticGroupsServer(t, false)
+
+	code, body := get(t, ts, "/"+coreGroupVersionPath)
+	if code != http.StatusOK {
+		t.Fatalf("GET /%s: %d %s", coreGroupVersionPath, code, body)
+	}
+	var list struct {
+		Resources []struct {
+			Name  string   `json:"name"`
+			Kind  string   `json:"kind"`
+			Verbs []string `json:"verbs"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range list.Resources {
+		got[r.Name] = r.Kind + " " + strings.Join(r.Verbs, ",")
+	}
+	if got["encryptionkeys"] != "EncryptionKey delete,get,list" {
+		t.Errorf("encryptionkeys: %q", got["encryptionkeys"])
+	}
+	if got["encryptionkeys/set"] != "EncryptionKeyRequest create" {
+		t.Errorf("encryptionkeys/set: %q", got["encryptionkeys/set"])
+	}
+	for _, sub := range []string{"encryptionkeys/lock", "encryptionkeys/unlock"} {
+		if got[sub] != "EncryptionKey create" {
+			t.Errorf("%s: %q", sub, got[sub])
+		}
 	}
 }
