@@ -67,6 +67,15 @@ rules:
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- if .Values.cozystackController.encryptionKeys.drivers }}
+# A tenant's encryption key whose scheduled deletion is due takes the Velero
+# backups of its namespace with it: the controller asks Velero to delete
+# them, data included, through DeleteBackupRequests. Reading the backups is
+# covered by the catch-all rule below.
+- apiGroups: ["velero.io"]
+  resources: ["deletebackuprequests"]
+  verbs: ["create"]
+{{- end }}
 # Leader election (--leader-elect) is granted by a namespaced Role in cozy-system
 # (see leader-election-role.yaml): the Lease lives in the controller's own
 # namespace, so the write does not need to reach every namespace.
