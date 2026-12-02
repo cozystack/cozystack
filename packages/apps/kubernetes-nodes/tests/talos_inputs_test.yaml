@@ -1,0 +1,220 @@
+suite: talos and image settings are held to their own shape
+
+# talos.version and talos.schematicID are written into the unquoted shell
+# here-document of the talos-reconcile Job and, with talos.imageFactoryURL,
+# into the worker disk URL as a plain YAML scalar. images.kubectl is written
+# into a double-quoted scalar. Each is held to its real shape, which keeps it
+# literal in all of them.
+
+templates:
+  - templates/nodegroup.yaml
+  - templates/talos-reconcile-job.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ""
+  diskSize: 20Gi
+  storageClass: replicated
+  roles:
+    - ingress-nginx
+  resources:
+    cpu: "2"
+    memory: 4Gi
+
+tests:
+  - it: renders a pre-release Talos version, a mirror and a pinned kubectl image
+    set:
+      talos:
+        version: v1.13.0-beta.1
+        schematicID: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
+        imageFactoryURL: http://factory.example.org:8080/mirror/
+        installerRepository: registry.example.org/talos/installer
+      images:
+        kubectl: registry.example.org/kubectl:v1.35.0@sha256:0123abcd
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: http://factory.example.org:8080/mirror/image/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515/v1.13.0-beta.1/openstack-amd64.raw.xz
+        template: templates/nodegroup.yaml
+        documentSelector:
+          path: kind
+          value: KubevirtMachineTemplate
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.org/kubectl:v1.35.0@sha256:0123abcd
+        template: templates/talos-reconcile-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: registry\.example\.org/talos/installer/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1\.13\.0-beta\.1'
+        template: templates/talos-reconcile-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+
+  - it: refuses a Talos version with a dollar sign
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        version: v1.13.6$(x)
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.version is "v1\.13\.6\$\(x\)": it must be a Talos release'
+
+  - it: refuses a Talos version with a backtick
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        version: v1.13.6`x`
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.version is "v1\.13\.6`x`"'
+
+  - it: refuses a Talos version with a double quote
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        version: 'v1.13.6" extra: "x'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.version is "v1\.13\.6\\" extra: \\"x"'
+
+  - it: refuses a Talos version with a line feed
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        version: "v1.13.6\nextra: field"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.version is "v1\.13\.6\\nextra: field"'
+
+  - it: refuses a Talos version with only a minor
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        version: v1.13
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.version is "v1\.13"'
+
+  - it: refuses a schematic ID with a dollar sign
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        schematicID: abc$(x)
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.schematicID is "abc\$\(x\)": it must be lowercase letters'
+
+  - it: refuses a schematic ID with a semicolon
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        schematicID: abc;x
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.schematicID is "abc;x"'
+
+  - it: refuses a schematic ID with a path separator
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        schematicID: abc/../x
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.schematicID is "abc/\.\./x"'
+
+  - it: refuses an image factory URL with a line feed
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        imageFactoryURL: "https://factory.talos.dev\nextra: field"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.imageFactoryURL is "https://factory\.talos\.dev\\nextra: field": it must be a plain http\(s\) URL'
+
+  - it: refuses an image factory URL with a space
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        imageFactoryURL: "https://factory.talos.dev #x"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.imageFactoryURL is "https://factory\.talos\.dev #x"'
+
+  - it: refuses an image factory URL with a double quote
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        imageFactoryURL: 'https://factory.talos.dev/"'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.imageFactoryURL is "https://factory\.talos\.dev/\\""'
+
+  - it: refuses an image factory URL that is not http(s)
+    template: templates/nodegroup.yaml
+    set:
+      talos:
+        imageFactoryURL: file:///etc
+    asserts:
+      - failedTemplate:
+          errorPattern: 'talos\.imageFactoryURL is "file:///etc"'
+
+  - it: refuses a kubectl image with a double quote
+    template: templates/talos-reconcile-job.yaml
+    set:
+      images:
+        kubectl: 'kubectl:v1" extra: "x'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'images\.kubectl is "kubectl:v1\\" extra: \\"x": it must be an image reference'
+
+  - it: refuses a kubectl image with a line feed
+    template: templates/talos-reconcile-job.yaml
+    set:
+      images:
+        kubectl: "kubectl:v1\nextra: field"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'images\.kubectl is "kubectl:v1\\nextra: field"'
+
+  - it: refuses a kubectl image with a backslash
+    template: templates/talos-reconcile-job.yaml
+    set:
+      images:
+        kubectl: 'kubectl:v1\"'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'images\.kubectl is "kubectl:v1\\\\\\""'
+
+  # A registry may be a bracketed IPv6 address. The installer image then opens
+  # with "[", which YAML would read as a flow sequence, so it is quoted.
+  - it: accepts a registry given as a bracketed IPv6 address
+    template: templates/talos-reconcile-job.yaml
+    set:
+      talos:
+        installerRepository: "[fd00::10]:5000/talos/installer"
+      images:
+        kubectl: "[fd00::10]:5000/kubectl:v1.35.0"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: "[fd00::10]:5000/kubectl:v1.35.0"
+        documentSelector:
+          path: kind
+          value: Job
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: "\[fd00::10\]:5000/talos/installer/[0-9a-f]+:v[0-9.]+"'
+        documentSelector:
+          path: kind
+          value: Job

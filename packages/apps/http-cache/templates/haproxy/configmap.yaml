@@ -1,3 +1,13 @@
+{{- range $i, $net := .Values.whitelist }}
+{{-   if not (regexMatch "^[0-9A-Fa-f.:]+(/[0-9]+)?$" (toString $net)) }}
+{{-     fail (printf "whitelist[%d] is %q: entries must be IPv4 or IPv6 addresses or networks" $i (toString $net)) }}
+{{-   end }}
+{{- end }}
+{{- range $i, $ep := .Values.endpoints }}
+{{-   if not (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.:]*[A-Za-z0-9])?$|^\\[[0-9A-Fa-f:.]+\\](:[0-9]+)?$" (toString $ep)) }}
+{{-     fail (printf "endpoints[%d] is %q: entries must be IP addresses or host names with a port" $i (toString $ep)) }}
+{{-   end }}
+{{- end }}
 {{- define "backendoptions" }}
 {{- if eq . "http" }}
 mode http

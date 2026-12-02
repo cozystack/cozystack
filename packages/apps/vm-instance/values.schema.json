@@ -47,6 +47,8 @@
       "description": "Virtual Machine instance type.",
       "type": "string",
       "default": "u1.medium",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-cozystack-options": {
         "source": "instancetype"
       }
@@ -55,6 +57,8 @@
       "description": "Virtual Machine preferences profile.",
       "type": "string",
       "default": "ubuntu",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-cozystack-options": {
         "source": "instanceprofile"
       }
@@ -71,11 +75,15 @@
         "properties": {
           "bus": {
             "description": "Disk bus type (e.g. \"sata\").",
-            "type": "string"
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^[a-z0-9]*$"
           },
           "name": {
             "description": "Disk name.",
             "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
             "x-cozystack-options": {
               "source": "vmdisk"
             }
@@ -93,6 +101,8 @@
           "name": {
             "description": "Network attachment name.",
             "type": "string",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
             "x-cozystack-options": {
               "source": "network"
             }
@@ -110,6 +120,8 @@
           "name": {
             "description": "Network attachment name.",
             "type": "string",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
             "x-cozystack-options": {
               "source": "network"
             }
@@ -130,6 +142,8 @@
           "name": {
             "description": "The name of the GPU resource to attach.",
             "type": "string",
+            "maxLength": 317,
+            "pattern": "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$",
             "x-cozystack-options": {
               "source": "gpu"
             }
@@ -140,7 +154,9 @@
     "cpuModel": {
       "description": "Model specifies the CPU model inside the VMI. List of available models https://github.com/libvirt/libvirt/tree/master/src/cpu_map",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 128,
+      "pattern": "^([A-Za-z0-9][-A-Za-z0-9_.+]*)?$"
     },
     "resources": {
       "description": "Resource configuration for the virtual machine.",

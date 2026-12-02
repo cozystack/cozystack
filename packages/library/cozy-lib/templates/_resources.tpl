@@ -138,7 +138,7 @@
 {{-       $_ := set $output.limits $k $v }}
 {{-     end }}
 {{-   end }}
-{{-   $output | toYaml }}
+{{-   include "cozy-lib.yaml.toYaml" (list $output "resources") }}
 {{- end  }}
 
 {{- /*
@@ -199,7 +199,7 @@
 
 {{- define "cozy-lib.resources.flatten" -}}
 {{-   $out := dict -}}
-{{-   $res := include "cozy-lib.resources.sanitize" . | fromYaml -}}
+{{-   $res := include "cozy-lib.yaml.fromYaml" (list (include "cozy-lib.resources.sanitize" .) "resources") | fromJson -}}
 {{-   range $section, $values := $res }}
 {{-     range $k, $v := $values }}
 {{-       with include "cozy-lib.resources.flattenResource" (list $section $k) }}
@@ -207,7 +207,7 @@
 {{-       end }}
 {{-     end }}
 {{-   end }}
-{{-   $out | toYaml }}
+{{-   include "cozy-lib.yaml.toYaml" (list $out "resources") }}
 {{- end }}
 
 {{/*

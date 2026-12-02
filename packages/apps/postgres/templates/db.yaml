@@ -5,7 +5,7 @@ kind: Cluster
 metadata:
   name: {{ .Release.Name }}
 spec:
-  instances: {{ .Values.replicas }}
+  instances: {{ .Values.replicas | int }}
   {{- if and $tlsEnabled .Values.external }}
   # Operator-managed TLS. CNPG auto-generates its own self-signed CA and signs
   # server + client + replication certs from it. The operator's default SAN list
@@ -124,7 +124,7 @@ spec:
         # to the Cluster name anyway); the driver preserves it on a live cluster.
         # On restore bootstrap.newServerName overrides it with a fresh prefix, so
         # the re-bootstrapped cluster does not archive onto the recovery source.
-        serverName: {{ .Values.bootstrap.newServerName | default .Release.Name }}
+        serverName: {{ .Values.bootstrap.newServerName | default .Release.Name | quote }}
   {{- end }}
 
   {{/*
@@ -165,13 +165,13 @@ spec:
   {{- if .Values.bootstrap.enabled }}
   bootstrap:
     recovery:
-      source: {{ .Values.bootstrap.oldName }}
+      source: {{ .Values.bootstrap.oldName | quote }}
       {{- if .Values.bootstrap.recoveryTime }}
       recoveryTarget:
-        targetTime: {{ .Values.bootstrap.recoveryTime }}
+        targetTime: {{ .Values.bootstrap.recoveryTime | quote }}
       {{- end }}
   externalClusters:
-    - name: {{ .Values.bootstrap.oldName }}
+    - name: {{ .Values.bootstrap.oldName | quote }}
       plugin:
         name: barman-cloud.cloudnative-pg.io
         parameters:
@@ -183,7 +183,7 @@ spec:
           # cluster's NAME (= oldName), but the plugin defaults it to the NEW
           # cluster's name — which would read the wrong S3 prefix on restore.
           barmanObjectName: {{ .Release.Name }}-recovery
-          serverName: {{ .Values.bootstrap.serverName | default .Values.bootstrap.oldName }}
+          serverName: {{ .Values.bootstrap.serverName | default .Values.bootstrap.oldName | quote }}
   {{- else if hasKey (.Values.users | default dict) "app" }}
   {{- /*
     "app" is the owner CNPG bootstraps, and users.app adopts that role. CNPG's
@@ -255,23 +255,26 @@ spec:
       {{- /* Security: Block parameters that enable arbitrary code execution (shell commands or .so loading) */ -}}
       {{- $dangerousParams := list "archive_command" "restore_command" "ssl_passphrase_command" "archive_cleanup_command" "recovery_end_command" "dynamic_library_path" "local_preload_libraries" "session_preload_libraries" "shared_preload_libraries" }}
       {{- range $key, $value := $params }}
+      {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_.]*$" $key) }}
+      {{- fail (printf "postgresql.parameters: %q is not a PostgreSQL parameter name; a name may contain only letters, digits, underscores and dots, and must start with a letter or an underscore" $key) }}
+      {{- end }}
       {{- $normalizedKey := lower $key }}
       {{- if has $normalizedKey $dangerousParams }}
       {{- fail (printf "SECURITY: Parameter '%s' is blocked. This parameter can enable arbitrary code execution and must not be set by tenants." $key) }}
       {{- end }}
-      {{ $key }}: {{ $value | toString | quote }}
+      {{ $key | quote }}: {{ $value | toString | quote }}
       {{- end }}
 
-  minSyncReplicas: {{ .Values.quorum.minSyncReplicas }}
-  maxSyncReplicas: {{ .Values.quorum.maxSyncReplicas }}
+  minSyncReplicas: {{ .Values.quorum.minSyncReplicas | int }}
+  maxSyncReplicas: {{ .Values.quorum.maxSyncReplicas | int }}
 
   monitoring:
     enablePodMonitor: true
 
   storage:
-    size: {{ required ".Values.size is required" .Values.size }}
+    size: {{ required ".Values.size is required" .Values.size | quote }}
     {{- with .Values.storageClass }}
-    storageClass: {{ . }}
+    storageClass: {{ . | quote }}
     {{- end }}
 
   inheritedMetadata:
@@ -287,7 +290,7 @@ metadata:
   labels:
     workloads.cozystack.io/resource-preset: {{ .Values.resourcesPreset | quote }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   minReplicas: 1
   kind: postgres
   type: postgres
@@ -315,20 +318,20 @@ spec:
   # cozy-lib.barman.sidecarConfiguration).
   {{- include "cozy-lib.barman.sidecarConfiguration" . | nindent 2 }}
   configuration:
-    destinationPath: {{ $destinationPath }}
-    endpointURL: {{ $endpointURL }}
+    destinationPath: {{ $destinationPath | quote }}
+    endpointURL: {{ $endpointURL | quote }}
     {{- if $caCfg.name }}
     endpointCA:
-      name: {{ $caCfg.name }}
-      key: {{ $caKey }}
+      name: {{ $caCfg.name | quote }}
+      key: {{ $caKey | quote }}
     {{- end }}
     s3Credentials:
       accessKeyId:
-        name: {{ $credSecretName }}
-        key: {{ $credAccessKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credAccessKey | quote }}
       secretAccessKey:
-        name: {{ $credSecretName }}
-        key: {{ $credSecretKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credSecretKey | quote }}
 {{- end }}
 {{- if .Values.bootstrap.enabled }}
 ---
@@ -343,18 +346,18 @@ spec:
   # Same sidecar configuration as the backup ObjectStore above.
   {{- include "cozy-lib.barman.sidecarConfiguration" . | nindent 2 }}
   configuration:
-    destinationPath: {{ $destinationPath }}
-    endpointURL: {{ $endpointURL }}
+    destinationPath: {{ $destinationPath | quote }}
+    endpointURL: {{ $endpointURL | quote }}
     {{- if $caCfg.name }}
     endpointCA:
-      name: {{ $caCfg.name }}
-      key: {{ $caKey }}
+      name: {{ $caCfg.name | quote }}
+      key: {{ $caKey | quote }}
     {{- end }}
     s3Credentials:
       accessKeyId:
-        name: {{ $credSecretName }}
-        key: {{ $credAccessKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credAccessKey | quote }}
       secretAccessKey:
-        name: {{ $credSecretName }}
-        key: {{ $credSecretKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credSecretKey | quote }}
 {{- end }}

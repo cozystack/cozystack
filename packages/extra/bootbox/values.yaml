@@ -19,8 +19,11 @@ whitelist: []
 ## @field {string} netmask - Netmask.
 
 ## @typedef {struct} Machine - Machine configuration.
-## @field {string} hostname - Hostname.
+## @field {string} hostname - Hostname, a DNS subdomain such as `node1` or `node1.rack2.example.com`.
+## @maxLength 253
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
 ## @field {string} arch - Architecture.
+## @pattern ^[A-Za-z0-9_]*$
 ## @field {MachineConfig} ip - IP address configuration.
 ## @field {int} leaseTime - Lease time.
 ## @field {[]string} mac - MAC addresses.

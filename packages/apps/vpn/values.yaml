@@ -71,7 +71,9 @@ external: false
 ## @section Application-specific parameters
 ##
 
-## @param {string} host - Host used to substitute into generated URLs.
+## @param {string} host - Host used to substitute into generated URLs: a DNS name, an IPv4 address or an IPv6 address.
+## @maxLength 253
+## @pattern ^(([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*)|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)?$
 host: ""
 
 ## @typedef {struct} User - User configuration.

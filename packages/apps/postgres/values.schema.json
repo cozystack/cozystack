@@ -112,6 +112,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",
@@ -268,7 +270,8 @@
         "destinationPath": {
           "description": "DEPRECATED. Per-tenant S3 configuration is superseded by the platform-managed `cozy-default` BackupClass and the `cozy-backups` system bucket. Leave empty for new installations; the BackupClass driver picks up the system-managed coordinates. Kept for in-place upgrade compatibility.",
           "type": "string",
-          "default": "s3://bucket/path/to/folder/"
+          "default": "s3://bucket/path/to/folder/",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "enabled": {
           "description": "Enable regular backups.",
@@ -283,24 +286,30 @@
             "key": {
               "description": "Key within the Secret containing the CA bundle. Defaults to `ca.crt`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             },
             "name": {
               "description": "Name of the Secret in the application namespace. Empty means no endpointCA is emitted (the plugin uses the system trust store).",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
             }
           }
         },
         "endpointURL": {
           "description": "DEPRECATED. See `destinationPath`.",
           "type": "string",
-          "default": "http://minio-gateway-service:9000"
+          "default": "http://minio-gateway-service:9000",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "retentionPolicy": {
           "description": "Retention policy (e.g. \"30d\").",
           "type": "string",
-          "default": "30d"
+          "default": "30d",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "s3AccessKey": {
           "description": "DEPRECATED. Tenants no longer supply S3 keys; the system Bucket Secret is projected into the tenant namespace by the backup controller. Ignored when `s3CredentialsSecret.name` is set or `useSystemBucket` is true. The chart skips materialising `\u003crelease\u003e-s3-creds` whenever this field is empty so a default install does not leak placeholder credentials into the tenant namespace.",
@@ -315,17 +324,23 @@
             "accessKeyIDKey": {
               "description": "Key in the Secret holding the access key ID. Defaults to `AWS_ACCESS_KEY_ID`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             },
             "name": {
               "description": "Name of the Secret in the application namespace. Empty means the chart materialises `\u003crelease\u003e-s3-creds` from `s3AccessKey`/`s3SecretKey`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
             },
             "secretAccessKeyKey": {
               "description": "Key in the Secret holding the secret access key. Defaults to `AWS_SECRET_ACCESS_KEY`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             }
           }
         },
@@ -363,22 +378,27 @@
         "newServerName": {
           "description": "WAL-archive server name (S3 path prefix) the RESTORED cluster writes to. Must differ from `serverName` (the recovery source) so a restored cluster archives to a fresh, empty prefix and barman-cloud-check-wal-archive passes while it recovers from the source's prefix. The CNPG backup driver sets this on restore; empty means the cluster archives under its own name.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "oldName": {
           "description": "Previous cluster name before deletion.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "recoveryTime": {
           "description": "Timestamp (RFC3339) for point-in-time recovery; empty means latest.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[0-9TZtz:.+ -]*$"
         },
         "serverName": {
           "description": "Server name (S3 path prefix) used by the original cluster when writing backups; passed to the barman-cloud plugin via `externalClusters[].plugin.parameters.serverName`. Defaults to `bootstrap.oldName`. Set this only when the original cluster wrote backups under an explicit server name that differed from its Kubernetes resource name.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "sourceImageName": {
           "description": "Image of the cluster the backup was taken from. A restore of a backup taken on one of the bare Debian bullseye tags the chart used before standard-trixie comes back on that image (see `allowCollationChange`); any other value is ignored. The CNPG backup driver sets this on every restore, and clears it when the backup carries no image.",

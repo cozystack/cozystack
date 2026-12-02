@@ -34,9 +34,13 @@ type ConfigSpec struct {
 	RunStrategy RunStrategy `json:"runStrategy"`
 	// Virtual Machine instance type.
 	// +kubebuilder:default:="u1.medium"
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	InstanceType string `json:"instanceType"`
 	// Virtual Machine preferences profile.
 	// +kubebuilder:default:="ubuntu"
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	InstanceProfile string `json:"instanceProfile"`
 	// List of disks to attach.
 	// +kubebuilder:default:={}
@@ -52,6 +56,8 @@ type ConfigSpec struct {
 	Gpus []GPU `json:"gpus,omitempty"`
 	// Model specifies the CPU model inside the VMI. List of available models https://github.com/libvirt/libvirt/tree/master/src/cpu_map
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern="^([A-Za-z0-9][-A-Za-z0-9_.+]*)?$"
 	CpuModel string `json:"cpuModel"`
 	// Resource configuration for the virtual machine.
 	// +kubebuilder:default:={}
@@ -69,18 +75,26 @@ type ConfigSpec struct {
 
 type Disk struct {
 	// Disk bus type (e.g. "sata").
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:Pattern="^[a-z0-9]*$"
 	Bus string `json:"bus,omitempty"`
 	// Disk name.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	Name string `json:"name"`
 }
 
 type GPU struct {
 	// The name of the GPU resource to attach.
+	// +kubebuilder:validation:MaxLength=317
+	// +kubebuilder:validation:Pattern="^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
 	Name string `json:"name"`
 }
 
 type Network struct {
 	// Network attachment name.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Name string `json:"name,omitempty"`
 }
 

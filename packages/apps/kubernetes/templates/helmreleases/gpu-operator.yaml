@@ -63,7 +63,7 @@ spec:
   {{- $merged := mergeOverwrite (default (dict) $defaults) $overrides }}
   {{- if $merged }}
   values:
-    {{- toYaml $merged | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list $merged "addons.gpuOperator.valuesOverride") | nindent 4 }}
   {{- end }}
 
   dependsOn:

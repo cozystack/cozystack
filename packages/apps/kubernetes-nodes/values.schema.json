@@ -101,6 +101,8 @@
           "name": {
             "description": "Name of GPU, such as \"nvidia.com/AD102GL_L40S\".",
             "type": "string",
+            "maxLength": 317,
+            "pattern": "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$",
             "x-cozystack-options": {
               "source": "gpu"
             }
@@ -149,7 +151,8 @@
     "nodeStartupTimeout": {
       "description": "Maximum time a Machine is allowed to spend reaching the Ready condition before it is remediated. Raise for slow first boots (Talos image fetch from factory.talos.dev or a busy storage class on the kubevirt-csi PVC populator).",
       "type": "string",
-      "default": "10m"
+      "default": "10m",
+      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
     },
     "version": {
       "description": "Kubernetes major.minor version the pool joins. Must match the parent cluster's version and satisfy the Talos\u003c-\u003eKubernetes support matrix against `talos.version`.",
@@ -182,7 +185,8 @@
         "installerRepository": {
           "description": "OCI repository prefix for the Talos installer image used by the in-guest `talos-reconcile` upgrade Job. Resolved as `\u003cinstallerRepository\u003e/\u003cschematicID\u003e:\u003cversion\u003e`. Defaults to the public factory's installer path. Override for air-gapped or mirrored registries. No trailing slash.",
           "type": "string",
-          "default": "factory.talos.dev/installer"
+          "default": "factory.talos.dev/installer",
+          "pattern": "^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$"
         },
         "schematicID": {
           "description": "Talos image-factory schematic ID. Defaults to the cozystack-tested vanilla schematic. Operators using custom schematics (system extensions, kernel args) override here.",

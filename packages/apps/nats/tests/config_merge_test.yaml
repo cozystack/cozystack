@@ -129,3 +129,78 @@ tests:
     asserts:
       - notExists:
           path: spec.values.nats.config.merge
+
+  # The chart writes "<< x >>" into nats.conf unquoted. A number with a unit is
+  # the documented use and is accepted; a variable or anything else in that
+  # form is refused.
+  - it: passes a number with a unit wrapped in << >> through
+    set:
+      config:
+        merge:
+          max_payload: "<< 2MB >>"
+          jetstream:
+            max_file_store: "<< 1.5GB >>"
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.nats.config.merge.max_payload
+          value: "<< 2MB >>"
+      - equal:
+          path: spec.values.nats.config.merge.jetstream.max_file_store
+          value: "<< 1.5GB >>"
+
+  - it: refuses a variable wrapped in << >>
+    set:
+      config:
+        merge:
+          authorization:
+            token: "<< $TOKEN >>"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'config.merge.authorization.token: "<<" is allowed in NATS configuration values only around a number with a unit'
+
+  - it: refuses any other << in a value
+    set:
+      config:
+        merge:
+          max_payload: "<< 2MB >> }\ninclude other.conf\n{ x: << 1 >>"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'config.merge.max_payload: "<<" is allowed in NATS configuration values only around a number with a unit'
+
+  - it: hands the resolver PVC name on and drops its merge and patch
+    set:
+      config:
+        resolver:
+          pvc:
+            name: my-resolver
+            size: 2Gi
+            merge:
+              metadata:
+                labels:
+                  x: y
+            patch:
+              - op: add
+                path: /x
+                value: y
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.nats.config.resolver.pvc
+          value:
+            name: my-resolver
+            size: 2Gi
+
+  - it: refuses a resolver PVC name that is not a DNS-1123 label
+    set:
+      config:
+        resolver:
+          pvc:
+            name: "my-resolver\n- name: x"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'config.resolver.pvc.name must be a DNS-1123 label'

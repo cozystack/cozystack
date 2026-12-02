@@ -5,7 +5,9 @@
     "host": {
       "description": "The hostname used to access Grafana externally (defaults to 'grafana' subdomain for the tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "metricsStorages": {
       "description": "Configuration of metrics storage instances.",
@@ -41,7 +43,9 @@
           },
           "name": {
             "description": "Name of the storage instance.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "retentionPeriod": {
             "description": "Retention period for metrics.",
@@ -50,11 +54,14 @@
           "storage": {
             "description": "Persistent volume size.",
             "type": "string",
-            "default": "10Gi"
+            "default": "10Gi",
+            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
           },
           "storageClassName": {
             "description": "StorageClass used for the data.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           },
           "vminsert": {
             "description": "Configuration for vminsert.",
@@ -303,7 +310,9 @@
         "properties": {
           "name": {
             "description": "Name of the storage instance.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "retentionPeriod": {
             "description": "Retention period for logs.",
@@ -313,12 +322,15 @@
           "storage": {
             "description": "Persistent volume size.",
             "type": "string",
-            "default": "10Gi"
+            "default": "10Gi",
+            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
           },
           "storageClassName": {
             "description": "StorageClass used to store the data.",
             "type": "string",
-            "default": "replicated"
+            "default": "replicated",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           }
         }
       }
@@ -405,7 +417,8 @@
                 "url": {
                   "description": "Configuration uri for Slack alerts.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^(https?://[^\\s\"\\\\]*)?$"
                 }
               }
             },
@@ -421,7 +434,8 @@
                 "chatID": {
                   "description": "Telegram chat ID(s), separated by commas.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^[-@A-Za-z0-9_, ]*$"
                 },
                 "disabledSeverity": {
                   "description": "List of severities without alerts (e.g. [\"informational\",\"warning\"]).",
@@ -434,7 +448,8 @@
                 "token": {
                   "description": "Telegram bot token.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^([0-9]+:[A-Za-z0-9_-]+)?$"
                 }
               }
             }
@@ -520,12 +535,15 @@
         "storage": {
           "description": "Persistent volume size for the database.",
           "type": "string",
-          "default": "10Gi"
+          "default": "10Gi",
+          "pattern": "^((\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?)?$"
         },
         "storageClassName": {
           "description": "StorageClass used for the database.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         }
       }
     },
@@ -542,7 +560,8 @@
             "size": {
               "description": "Persistent volume size for the database.",
               "type": "string",
-              "default": "10Gi"
+              "default": "10Gi",
+              "pattern": "^((\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?)?$"
             }
           }
         },
@@ -675,7 +694,9 @@
                 "name": {
                   "description": "Name of an existing Secret in the release namespace whose `auth.ini` key holds a ready-made `[auth.generic_oauth]` block. Mutually exclusive with `customConfig.config`.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "maxLength": 253,
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
                 }
               }
             }

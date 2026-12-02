@@ -1,3 +1,25 @@
+{{- /* User and database names are written into the SQL below, as
+       quoted identifiers, string literals and inside dollar-quoted bodies,
+       into the shell of init.sh, in double-quoted strings, space-separated
+       lists and psql arguments, and into the YAML block scalar of the Secret.
+       A user name is also a key of the credentials Secret, so it takes the
+       Secret key rules. A database name is refused only for what one of
+       those cannot carry: a quote, a backslash, "$" or a backtick, white
+       space or a control character, and "=" or a postgres:// prefix, which
+       make psql read it as a connection string; any other name, one in a
+       non-Latin alphabet included, works as it did. CREATE ROLE truncates a name
+       past 63 bytes, and a database name also seeds "<db>_readonly", hence
+       the length caps. */}}
+{{- range $user, $_ := .Values.users }}
+{{-   if or (not (regexMatch "^[-._a-zA-Z0-9]+$" $user)) (eq $user ".") (hasPrefix ".." $user) (gt (len $user) 63) }}
+{{-     fail (printf "invalid users key %q: a user name may contain only letters, digits, \"-\", \"_\" and \".\", must not be \".\" or start with \"..\", and must be at most 63 characters" $user) }}
+{{-   end }}
+{{- end }}
+{{- range $database, $_ := .Values.databases }}
+{{-   if or (not (regexMatch "^[^\\p{Cc}\\p{Cf}\\p{Z}\"'\\\\$`=]+$" $database)) (regexMatch "^postgres(ql)?://" $database) (gt (len $database) 54) }}
+{{-     fail (printf "invalid databases key %q: a database name must not contain a quote, a backslash, \"$\", a backtick, \"=\", white space or a control character, must not be a postgres:// URI, and must be at most 54 bytes" $database) }}
+{{-   end }}
+{{- end }}
 {{- $existingSecret := lookup "v1" "Secret" .Release.Namespace (printf "%s-credentials" .Release.Name) }}
 {{- $passwords := dict }}
 
@@ -8,6 +30,9 @@
 {{- end }}
 
 {{- range $user, $u := .Values.users }}
+  {{- if regexMatch `[\r\n\x{85}\x{2028}\x{2029}]` (toString $u.password) }}
+  {{- fail (printf "users.%s.password must be a single line" $user) }}
+  {{- end }}
   {{- if $u.password }}
     {{- $_ := set $passwords $user $u.password }}
   {{- else if not (index $passwords $user) }}
@@ -72,7 +97,7 @@ stringData:
     {{- range $user, $u := .Values.users }}
     SELECT 'CREATE ROLE "{{ $user }}" LOGIN INHERIT;'
     WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{{ $user }}')\gexec
-    ALTER ROLE "{{ $user }}" WITH PASSWORD '{{ index $passwords $user }}' LOGIN INHERIT {{ ternary "REPLICATION" "NOREPLICATION" (default false $u.replication) }};
+    ALTER ROLE "{{ $user }}" WITH PASSWORD '{{ index $passwords $user | replace "'" "''" }}' LOGIN INHERIT {{ ternary "REPLICATION" "NOREPLICATION" (default false $u.replication) }};
     COMMENT ON ROLE "{{ $user }}" IS 'user managed by helm';
     {{- end }}
     EOT
@@ -246,6 +271,9 @@ stringData:
     {{- if $d.extensions }}
     psql -v ON_ERROR_STOP=1 --echo-all -d "{{ $database }}" <<\EOT
     {{- range $extension := $d.extensions }}
+    {{- if not (regexMatch "^[A-Za-z0-9_-]+$" (toString $extension)) }}
+    {{- fail (printf "databases.%s.extensions: %q is not an extension name" $database (toString $extension)) }}
+    {{- end }}
     CREATE EXTENSION IF NOT EXISTS {{ $extension }};
     {{- end }}
     EOT

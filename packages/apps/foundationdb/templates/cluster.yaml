@@ -12,8 +12,8 @@ spec:
   version: {{ .Values.cluster.version | quote }}
 
   databaseConfiguration:
-    redundancy_mode: {{ .Values.cluster.redundancyMode }}
-    storage_engine: {{ .Values.cluster.storageEngine }}
+    redundancy_mode: {{ .Values.cluster.redundancyMode | quote }}
+    storage_engine: {{ .Values.cluster.storageEngine | quote }}
 
   processCounts:
     {{- toYaml .Values.cluster.processCounts | nindent 4 }}
@@ -31,12 +31,12 @@ spec:
   # "field not declared in schema". Move all four fields to where the
   # operator actually reads them.
   faultDomain:
-    key: {{ .Values.cluster.faultDomain.key }}
+    key: {{ .Values.cluster.faultDomain.key | quote }}
     {{- if .Values.cluster.faultDomain.valueFrom }}
-    valueFrom: {{ .Values.cluster.faultDomain.valueFrom }}
+    valueFrom: {{ .Values.cluster.faultDomain.valueFrom | quote }}
     {{- end }}
 
-  imageType: {{ .Values.imageType }}
+  imageType: {{ .Values.imageType | quote }}
 
   labels:
     filterOnOwnerReference: false
@@ -54,7 +54,7 @@ spec:
       {{- if .Values.customParameters }}
       customParameters:
         {{- range .Values.customParameters }}
-        - {{ . }}
+        - {{ . | quote }}
         {{- end }}
       {{- end }}
       podTemplate:
@@ -64,7 +64,7 @@ spec:
         spec:
           serviceAccountName: {{ .Release.Name }}-foundationdb
           securityContext:
-            fsGroup: {{ .Values.securityContext.runAsGroup }}
+            fsGroup: {{ int .Values.securityContext.runAsGroup }}
           containers:
             - name: foundationdb
               resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 16 }}
@@ -94,14 +94,14 @@ spec:
       volumeClaimTemplate:
         spec:
           {{- if .Values.storage.storageClass }}
-          storageClassName: {{ .Values.storage.storageClass }}
+          storageClassName: {{ .Values.storage.storageClass | quote }}
           {{- end }}
           resources:
             requests:
-              storage: {{ .Values.storage.size }}
+              storage: {{ .Values.storage.size | toJson }}
   
   routing:
-    dnsDomain: {{ $clusterDomain }}
+    dnsDomain: {{ $clusterDomain | quote }}
     defineDNSLocalityFields: true
   
   sidecarContainer:

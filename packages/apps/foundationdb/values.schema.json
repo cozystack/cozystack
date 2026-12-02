@@ -26,12 +26,16 @@
             "key": {
               "description": "Fault domain key.",
               "type": "string",
-              "default": "kubernetes.io/hostname"
+              "default": "kubernetes.io/hostname",
+              "maxLength": 317,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
             },
             "valueFrom": {
               "description": "Fault domain value source.",
               "type": "string",
-              "default": "spec.nodeName"
+              "default": "spec.nodeName",
+              "maxLength": 317,
+              "pattern": "^[A-Za-z0-9_.$'\\[\\]/-]*$"
             }
           }
         },
@@ -106,6 +110,8 @@
           "description": "Storage class (if not set, uses cluster default).",
           "type": "string",
           "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
           "x-kubernetes-validations": [
             {
               "rule": "self == oldSelf",
@@ -239,7 +245,9 @@
             "bucket": {
               "description": "DEPRECATED S3 bucket name.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 63,
+              "pattern": "^([a-z0-9][a-z0-9.-]*[a-z0-9])?$"
             },
             "credentials": {
               "description": "DEPRECATED S3 credentials.",
@@ -265,7 +273,8 @@
             "endpoint": {
               "description": "DEPRECATED S3 endpoint URL.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
             },
             "region": {
               "description": "DEPRECATED S3 region.",
