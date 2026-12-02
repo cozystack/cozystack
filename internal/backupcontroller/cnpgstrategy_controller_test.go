@@ -2656,6 +2656,136 @@ func TestReconcileCNPG_SidecarChangeWaitsForRolloutBeforeBackup(t *testing.T) {
 	}
 }
 
+func TestReconcileCNPG_SidecarChangeRetryStartsClockAtSuccessfulClusterApply(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://bucket/")
+	oldPod := newRolloutInstancePod(time.Now().Add(-2 * time.Hour))
+	oldPod2 := oldPod.DeepCopy()
+	oldPod2.Name = rolloutCluster + "-2"
+	existingPod := &corev1.Pod{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster + "-1"}, existingPod); err != nil {
+		t.Fatalf("get original instance pod: %v", err)
+	}
+	f.replacePod(existingPod, oldPod)
+	if err := f.c.Create(context.Background(), oldPod2); err != nil {
+		t.Fatalf("seed second old instance pod: %v", err)
+	}
+	store := &cnpgtypes.ObjectStore{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, store); err != nil {
+		t.Fatalf("get ObjectStore: %v", err)
+	}
+	store.Spec.InstanceSidecarConfiguration = nil
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatalf("drop sidecar configuration from ObjectStore: %v", err)
+	}
+
+	j, backups := f.pass()
+	if len(backups) != 0 {
+		t.Fatalf("created a Backup in the rollout latch pass: %+v", backups)
+	}
+	latch := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut)
+	if latch == nil || latch.Status != metav1.ConditionFalse {
+		t.Fatalf("%s = %+v, want False before the sidecar write", backupCondPluginRolledOut, latch)
+	}
+	latch.LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Hour))
+	if err := f.c.Status().Update(context.Background(), j); err != nil {
+		t.Fatalf("age rollout latch: %v", err)
+	}
+	oldLatchAt := latch.LastTransitionTime
+
+	failedClusterWrite := false
+	var patchTypes []string
+	f.r.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			patchTypes = append(patchTypes, fmt.Sprintf("%T/%s", obj, obj.GetObjectKind().GroupVersionKind().Kind))
+			if obj.GetObjectKind().GroupVersionKind().Kind == "Cluster" && !failedClusterWrite {
+				failedClusterWrite = true
+				return errors.New("injected Cluster apply failure")
+			}
+			return cl.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	failedWriteJob := &backupsv1alpha1.BackupJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "bj"}, failedWriteJob); err != nil {
+		t.Fatalf("get BackupJob before sidecar write: %v", err)
+	}
+	if _, err := f.r.reconcileCNPG(context.Background(), failedWriteJob, f.resolved); err != nil {
+		t.Fatalf("reconcileCNPG: unexpected error after retryable Cluster apply failure: %v", err)
+	}
+	f.r.Client = f.c
+	if !failedClusterWrite {
+		t.Fatalf("Cluster apply failure was not injected (patches: %v)", patchTypes)
+	}
+	failedState := &backupsv1alpha1.BackupJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "bj"}, failedState); err != nil {
+		t.Fatalf("get BackupJob after retryable Cluster apply failure: %v", err)
+	}
+	if cond := apimeta.FindStatusCondition(failedState.Status.Conditions, backupCondDestinationApplied); cond == nil || cond.Reason != "ClusterPluginApplyRetrying" {
+		t.Fatalf("%s = %+v, want retryable Cluster apply failure", backupCondDestinationApplied, cond)
+	}
+
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, store); err != nil {
+		t.Fatalf("get ObjectStore after failed Cluster apply: %v", err)
+	}
+	if !apiequality.Semantic.DeepEqual(store.Spec.InstanceSidecarConfiguration, barmanSidecarConfiguration()) {
+		t.Fatalf("ObjectStore sidecar configuration = %+v, want applied configuration %+v", store.Spec.InstanceSidecarConfiguration, barmanSidecarConfiguration())
+	}
+	if store.Annotations[cnpgSidecarChangedAtAnnotation] == "" {
+		t.Fatalf("ObjectStore lacks %s after its sidecar configuration changed", cnpgSidecarChangedAtAnnotation)
+	}
+
+	// The retry sees no config difference. It must still use the successful
+	// Cluster apply time as the rollout start, rather than the aged latch.
+	j, backups = f.pass()
+	if len(backups) != 0 {
+		t.Fatalf("created a Backup during the retry after Cluster apply succeeded: %+v", backups)
+	}
+	rollout := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut)
+	if rollout == nil || rollout.Status != metav1.ConditionFalse || !rollout.LastTransitionTime.After(oldLatchAt.Time) {
+		t.Fatalf("%s = %+v, want a fresh False rollout condition after the successful Cluster apply", backupCondPluginRolledOut, rollout)
+	}
+	cluster := &cnpgtypes.Cluster{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, cluster); err != nil {
+		t.Fatalf("get Cluster after retry: %v", err)
+	}
+	clusterStart, ok, err := cnpgRecordedTime(cluster.Annotations[cnpgPluginAttachedAtAnnotation])
+	if err != nil || !ok {
+		t.Fatalf("Cluster %s = %q, want a valid rollout start time (ok=%t, err=%v)", cnpgPluginAttachedAtAnnotation, cluster.Annotations[cnpgPluginAttachedAtAnnotation], ok, err)
+	}
+	if !rollout.LastTransitionTime.Time.Truncate(time.Second).Equal(clusterStart.Truncate(time.Second)) {
+		t.Fatalf("rollout latch time %s differs from successful Cluster apply time %s", rollout.LastTransitionTime, clusterStart)
+	}
+	clusterStamp := cluster.Annotations[cnpgPluginAttachedAtAnnotation]
+	f.observeCNPG(cluster)
+
+	j, backups = f.pass()
+	if len(backups) != 0 {
+		t.Fatalf("created a Backup while the old instances remained: %+v", backups)
+	}
+	if got := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut).LastTransitionTime; !got.Time.Equal(rollout.LastTransitionTime.Time) {
+		t.Fatalf("unchanged sidecar config reset rollout time from %s to %s", rollout.LastTransitionTime, got)
+	}
+	cluster = &cnpgtypes.Cluster{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, cluster); err != nil {
+		t.Fatalf("get Cluster after unchanged retry: %v", err)
+	}
+	if cluster.Annotations[cnpgPluginAttachedAtAnnotation] != clusterStamp {
+		t.Fatalf("unchanged sidecar config changed rollout annotation from %q to %q", clusterStamp, cluster.Annotations[cnpgPluginAttachedAtAnnotation])
+	}
+
+	postWritePod := newRolloutInstancePod(clusterStart.Add(time.Minute))
+	postWritePod2 := postWritePod.DeepCopy()
+	postWritePod2.Name = rolloutCluster + "-2"
+	f.replacePod(oldPod, postWritePod)
+	f.replacePod(oldPod2, postWritePod2)
+	j, backups = f.pass()
+	if len(backups) != 1 {
+		t.Fatalf("after both instances rolled out, got %d Backups, want 1", len(backups))
+	}
+	if condition := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut); condition == nil || condition.Status != metav1.ConditionTrue {
+		t.Fatalf("%s = %+v, want True after rollout", backupCondPluginRolledOut, condition)
+	}
+}
+
 // seedCNPGBackup creates a cnpg.io/Backup of cluster owned by the BackupJob
 // named owner, labelled as ensureCNPGBackup labels it; an empty owner leaves
 // it unlabelled, as a Backup created by hand.
