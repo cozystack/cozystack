@@ -2,6 +2,7 @@ package backupcontroller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -26,6 +27,10 @@ const (
 	// How long the releases forced after a Velero restore may take to become
 	// Ready before the RestoreJob fails.
 	restoreReleasesReadyDeadline = 10 * time.Minute
+	// upgradeBaselineAnnotation records on a HelmRelease the state it was in
+	// when a restore forced its upgrade, as JSON upgradeBaseline, so the
+	// outcome of that upgrade can be told from an older Ready.
+	upgradeBaselineAnnotation = "backups.cozystack.io/upgrade-baseline"
 )
 
 // restoredReleases names the HelmReleases resumeRestoredReleases resumes and
@@ -43,15 +48,60 @@ func restoredReleases(backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, 
 	return names
 }
 
+// upgradeBaseline is the state of a HelmRelease when a restore forced its
+// upgrade: the newest release revision in status.history and the failure
+// counter. helm-controller counts a failed release action in status.failures
+// and clears it on a successful install or upgrade, which adds a revision.
+type upgradeBaseline struct {
+	Token    string `json:"token"`
+	Revision int64  `json:"revision"`
+	Failures int64  `json:"failures"`
+}
+
+// helmReleaseRevision returns the newest revision in status.history and its
+// status, or 0 when the release has none.
+func helmReleaseRevision(hr *unstructured.Unstructured) (int64, string) {
+	history, _, _ := unstructured.NestedSlice(hr.Object, "status", "history")
+	if len(history) == 0 {
+		return 0, ""
+	}
+	latest, ok := history[0].(map[string]any)
+	if !ok {
+		return 0, ""
+	}
+	version, _, _ := unstructured.NestedInt64(latest, "version")
+	status, _, _ := unstructured.NestedString(latest, "status")
+	return version, status
+}
+
+// upgradeBaselineOf returns the upgradeBaselineAnnotation value for a force
+// request made with token on hr as it is now.
+func upgradeBaselineOf(hr *unstructured.Unstructured, token string) string {
+	revision, _ := helmReleaseRevision(hr)
+	failures, _, _ := unstructured.NestedInt64(hr.Object, "status", "failures")
+	raw, _ := json.Marshal(upgradeBaseline{Token: token, Revision: revision, Failures: failures})
+	return string(raw)
+}
+
 // helmReleaseOutcome reads what helm-controller made of the upgrade a restore
-// forced with token. Until the release has taken that request
-// (status.lastHandledForceAt) and reported Ready for its current generation,
-// an earlier Ready says nothing about the restored objects. A release Ready
-// after the forced upgrade is done; one Stalled has stopped retrying and is
-// failed; anything else is still going, with its Ready message as the reason.
+// forced with token. Handling the request (status.lastHandledForceAt) is not
+// enough, and neither is Ready: a forced upgrade that fails to render leaves
+// the deployed revision in place, and the next ordinary reconcile finds that
+// revision in sync with the values and reports Ready again. So the outcome is
+// measured against the state recorded with the request: a newer deployed
+// revision with Ready=True is success, a failure counted since the request is
+// failure, with the release's message. A release forced by a controller that
+// recorded no baseline falls back to Ready alone.
 func helmReleaseOutcome(hr *unstructured.Unstructured, token string) (ready, failed bool, message string) {
 	if handled, _, _ := unstructured.NestedString(hr.Object, "status", "lastHandledForceAt"); handled != token {
 		return false, false, "has not taken the upgrade request yet"
+	}
+	var base *upgradeBaseline
+	if raw, ok := hr.GetAnnotations()[upgradeBaselineAnnotation]; ok {
+		var b upgradeBaseline
+		if err := json.Unmarshal([]byte(raw), &b); err == nil && b.Token == token {
+			base = &b
+		}
 	}
 	conditions, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
 	var readyCond, stalledCond map[string]any
@@ -74,9 +124,29 @@ func helmReleaseOutcome(hr *unstructured.Unstructured, token string) (ready, fai
 		return false, false, "has not reconciled its current generation yet"
 	}
 	msg, _ := readyCond["message"].(string)
+	if base != nil {
+		revision, status := helmReleaseRevision(hr)
+		if revision > base.Revision && status == "deployed" && readyCond["status"] == string(metav1.ConditionTrue) {
+			return true, false, ""
+		}
+		if failures, _, _ := unstructured.NestedInt64(hr.Object, "status", "failures"); failures > base.Failures {
+			// Released carries the failed action's own message; Ready may
+			// already be back to the old revision's.
+			if released := conditionMessage(conditions, "Released", metav1.ConditionFalse); released != "" {
+				msg = released
+			}
+			return false, true, msg
+		}
+		if revision > base.Revision && status == "failed" {
+			return false, true, fmt.Sprintf("revision %d is %s: %s", revision, status, msg)
+		}
+	}
 	switch readyCond["status"] {
 	case string(metav1.ConditionTrue):
-		return true, false, ""
+		if base == nil {
+			return true, false, ""
+		}
+		msg = "no new revision since the upgrade request yet"
 	case string(metav1.ConditionFalse):
 		if stalledCond != nil && stalledCond["status"] == string(metav1.ConditionTrue) {
 			return false, true, msg
@@ -86,6 +156,19 @@ func helmReleaseOutcome(hr *unstructured.Unstructured, token string) (ready, fai
 		msg = "upgrade in progress"
 	}
 	return false, false, msg
+}
+
+// conditionMessage returns the message of the condition of type t when its
+// status is status, or "".
+func conditionMessage(conditions []any, t string, status metav1.ConditionStatus) string {
+	for _, c := range conditions {
+		cond, ok := c.(map[string]any)
+		if ok && cond["type"] == t && cond["status"] == string(status) {
+			msg, _ := cond["message"].(string)
+			return msg
+		}
+	}
+	return ""
 }
 
 // awaitRestoredReleases reports whether every release in names that exists

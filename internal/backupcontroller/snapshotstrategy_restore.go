@@ -578,7 +578,9 @@ func (r *RestoreJobReconciler) cleanupSnapshotRestore(ctx context.Context, resto
 // release whose chart and values did not change is not upgraded again, so
 // without it the DataVolume stays deleted: the claim is left with no owner
 // and outlives the VMDisk. The token is the RestoreJob's UID, so later passes
-// of the same job do not ask again.
+// of the same job do not ask again. The release's state at the request is
+// recorded next to it, see upgradeBaselineAnnotation; the update is refused on
+// a conflict, so that state is exactly the one the request follows.
 func (r *RestoreJobReconciler) forceHelmReleaseUpgrade(ctx context.Context, ns, name, token string) error {
 	// helm-controller writes the release right after it is resumed, so a single read-update loses the race often enough to warn for nothing.
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -595,6 +597,7 @@ func (r *RestoreJobReconciler) forceHelmReleaseUpgrade(ctx context.Context, ns, 
 		}
 		ann["reconcile.fluxcd.io/requestedAt"] = token
 		ann["reconcile.fluxcd.io/forceAt"] = token
+		ann[upgradeBaselineAnnotation] = upgradeBaselineOf(hr, token)
 		hr.SetAnnotations(ann)
 		_, err = r.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{})
 		return err

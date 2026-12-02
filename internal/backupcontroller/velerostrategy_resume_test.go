@@ -177,21 +177,49 @@ func TestReconcileVeleroRestore_CompletedVMInstanceForcesReleasesInOrder(t *test
 }
 
 // setReleaseOutcome writes the status helm-controller leaves after it handled
-// the force request token: Ready with status and message, and Stalled when it
-// stopped retrying.
+// the force request token. Ready=True is a successful upgrade: a new deployed
+// revision on top of status.history, failures cleared. Ready=False is a failed
+// one: failures counted, Released=False with the message, no revision.
+// Ready=Unknown is an action still running. Stalled marks retries exhausted.
 func (f *resumeFixture) setReleaseOutcome(name, token string, ready metav1.ConditionStatus, stalled bool, message string) {
+	f.t.Helper()
+	f.updateRelease(name, func(hr *unstructured.Unstructured) {
+		revision, _ := helmReleaseRevision(hr)
+		failures, _, _ := unstructured.NestedInt64(hr.Object, "status", "failures")
+		conds := []any{map[string]any{"type": "Ready", "status": string(ready), "reason": "Test", "message": message, "observedGeneration": hr.GetGeneration()}}
+		switch ready {
+		case metav1.ConditionTrue:
+			setReleaseHistory(hr, revision+1)
+			failures = 0
+			conds = append(conds, map[string]any{"type": "Released", "status": "True", "reason": "UpgradeSucceeded", "message": message})
+		case metav1.ConditionFalse:
+			failures++
+			conds = append(conds, map[string]any{"type": "Released", "status": "False", "reason": "UpgradeFailed", "message": message})
+		}
+		if stalled {
+			conds = append(conds, map[string]any{"type": "Stalled", "status": "True", "reason": "RetriesExceeded", "message": message})
+		}
+		_ = unstructured.SetNestedField(hr.Object, token, "status", "lastHandledForceAt")
+		_ = unstructured.SetNestedField(hr.Object, failures, "status", "failures")
+		_ = unstructured.SetNestedSlice(hr.Object, conds, "status", "conditions")
+	})
+}
+
+// setReleaseHistory puts a deployed revision on top of status.history.
+func setReleaseHistory(hr *unstructured.Unstructured, revision int64) {
+	history, _, _ := unstructured.NestedSlice(hr.Object, "status", "history")
+	history = append([]any{map[string]any{"name": hr.GetName(), "version": revision, "status": "deployed"}}, history...)
+	_ = unstructured.SetNestedSlice(hr.Object, history, "status", "history")
+}
+
+func (f *resumeFixture) updateRelease(name string, mutate func(*unstructured.Unstructured)) {
 	f.t.Helper()
 	hrs := f.dyn.Resource(helmReleaseGVR).Namespace(resumeTestNS)
 	hr, err := hrs.Get(context.Background(), name, metav1.GetOptions{})
 	if err != nil {
 		f.t.Fatalf("get HelmRelease %s: %v", name, err)
 	}
-	conds := []any{map[string]any{"type": "Ready", "status": string(ready), "reason": "Test", "message": message, "observedGeneration": hr.GetGeneration()}}
-	if stalled {
-		conds = append(conds, map[string]any{"type": "Stalled", "status": "True", "reason": "RetriesExceeded", "message": message})
-	}
-	_ = unstructured.SetNestedField(hr.Object, token, "status", "lastHandledForceAt")
-	_ = unstructured.SetNestedSlice(hr.Object, conds, "status", "conditions")
+	mutate(hr)
 	if _, err := hrs.Update(context.Background(), hr, metav1.UpdateOptions{}); err != nil {
 		f.t.Fatalf("update HelmRelease %s: %v", name, err)
 	}
@@ -223,31 +251,103 @@ func TestReconcileVeleroRestore_ReleaseReadyBeforeTheUpgradeDoesNotCount(t *test
 	}
 }
 
-// A release that keeps failing after the restore (its chart refuses the
-// restored objects) is still retried by helm-controller, so the job waits;
-// once it stalls, the job fails with the release's own message.
+// A forced upgrade that fails fails the job with the failed action's message,
+// whatever Ready says by then.
 func TestReconcileVeleroRestore_ReleaseFailsAfterRestore(t *testing.T) {
 	f := readyFixture(t)
 	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
 	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, false, "Helm upgrade failed: render error")
-	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
-		t.Fatalf("Phase = %q while helm-controller still retries, want Running", rj.Status.Phase)
-	}
-	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, true, "Helm upgrade failed: render error")
 	rj := f.reconcile()
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
-		t.Fatalf("Phase = %q with the VM release stalled, want Failed", rj.Status.Phase)
+		t.Fatalf("Phase = %q after the forced upgrade failed, want Failed", rj.Status.Phase)
 	}
 	if !strings.Contains(rj.Status.Message, "HelmRelease vm-instance-a failed after the restore: Helm upgrade failed: render error") {
-		t.Errorf("message %q does not carry the release's Ready message", rj.Status.Message)
+		t.Errorf("message %q does not carry the release's message", rj.Status.Message)
 	}
+}
+
+// releasedFixture is a VM whose releases were deployed at revision 3 before
+// the restore, so the force request records revision 3 as its baseline.
+func releasedFixture(t *testing.T) *resumeFixture {
+	t.Helper()
+	var hrs []*unstructured.Unstructured
+	for _, name := range []string{"vm-disk-sys", "vm-instance-a"} {
+		hr := suspendedHelmRelease(resumeTestNS, name, false)
+		for rev := int64(1); rev <= 3; rev++ {
+			setReleaseHistory(hr, rev)
+		}
+		_ = unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"type": "Ready", "status": "True", "reason": "UpgradeSucceeded",
+			"message": "Helm upgrade succeeded for release v3"}}, "status", "conditions")
+		hrs = append(hrs, hr)
+	}
+	f := newResumeFixture(t, vmInstanceKind, "a", []string{"sys"}, time.Minute, hrs...)
+	f.createDataVolume("vm-disk-sys")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q right after the upgrades were requested, want Running", rj.Status.Phase)
+	}
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	return f
+}
+
+// The forced upgrade fails to render, and helm-controller's next ordinary
+// reconcile finds the deployed revision 3 in sync with the values and reports
+// Ready=True with that revision's message. Nothing new was released, so the
+// job fails with the failed upgrade's message.
+func TestReconcileVeleroRestore_ReadyFromANoOpReconcileAfterAFailedUpgrade(t *testing.T) {
+	f := releasedFixture(t)
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, false, "Helm upgrade failed: vm.yaml:131:12: render error")
+	f.updateRelease("vm-instance-a", func(hr *unstructured.Unstructured) {
+		conds, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
+		conds[0] = map[string]any{"type": "Ready", "status": "True", "reason": "UpgradeSucceeded", "message": "Helm upgrade succeeded for release v3"}
+		_ = unstructured.SetNestedSlice(hr.Object, conds, "status", "conditions")
+	})
+	rj := f.reconcile()
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("Phase = %q with Ready=True but no revision after the request, want Failed", rj.Status.Phase)
+	}
+	if !strings.Contains(rj.Status.Message, "vm.yaml:131:12: render error") {
+		t.Errorf("message %q does not carry the failed upgrade's message", rj.Status.Message)
+	}
+}
+
+// Ready=True with no new revision and no failure counted is not success yet:
+// the upgrade has not run.
+func TestReconcileVeleroRestore_ReadyWithoutANewRevisionWaits(t *testing.T) {
+	f := releasedFixture(t)
+	f.updateRelease("vm-instance-a", func(hr *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(hr.Object, "rj-uid", "status", "lastHandledForceAt")
+	})
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q with no revision since the request, want Running", rj.Status.Phase)
+	}
+}
+
+// The forced upgrade releases revision 4: the job succeeds.
+func TestReconcileVeleroRestore_ForcedUpgradeReleasedSucceeds(t *testing.T) {
+	f := releasedFixture(t)
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionTrue, false, "Helm upgrade succeeded for release v4")
+	if rev, _ := helmReleaseRevision(f.getRelease("vm-instance-a")); rev != 4 {
+		t.Fatalf("fixture revision = %d, want 4", rev)
+	}
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("Phase = %q (%s) after revision 4 was released, want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+}
+
+func (f *resumeFixture) getRelease(name string) *unstructured.Unstructured {
+	f.t.Helper()
+	hr, err := f.dyn.Resource(helmReleaseGVR).Namespace(resumeTestNS).Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		f.t.Fatalf("get HelmRelease %s: %v", name, err)
+	}
+	return hr
 }
 
 // A release that never becomes Ready fails the job once the wait runs out.
 func TestReconcileVeleroRestore_ReleasesReadyDeadline(t *testing.T) {
 	f := readyFixture(t)
 	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
-	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, false, "Helm install failed: render error")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionUnknown, false, "Running 'install' action")
 
 	rj := &backupsv1alpha1.RestoreJob{}
 	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: resumeTestNS, Name: "rj"}, rj); err != nil {
@@ -265,7 +365,7 @@ func TestReconcileVeleroRestore_ReleasesReadyDeadline(t *testing.T) {
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
 		t.Fatalf("Phase = %q past the deadline, want Failed", rj.Status.Phase)
 	}
-	if !strings.Contains(rj.Status.Message, "vm-instance-a (Helm install failed: render error) did not become Ready") {
+	if !strings.Contains(rj.Status.Message, "vm-instance-a (Running 'install' action) did not become Ready") {
 		t.Errorf("message %q does not name the release and its Ready message", rj.Status.Message)
 	}
 }
