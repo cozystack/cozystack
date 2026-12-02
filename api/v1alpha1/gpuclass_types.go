@@ -200,7 +200,8 @@ type GPUClassStatus struct {
 	// are Ready, not cordoned and have no NoSchedule or NoExecute taint
 	// the class does not tolerate, other than the taints
 	// Kubernetes sets for a cordoned or unready node. Absent until the
-	// controller has computed it.
+	// controller has computed it, and again while GPU features for VMs
+	// are off.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Free *int32 `json:"free,omitempty"`
