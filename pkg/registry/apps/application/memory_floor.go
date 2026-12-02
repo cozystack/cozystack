@@ -63,7 +63,8 @@ func (r *REST) validateWorkloadMemory(app *appsv1alpha1.Application, previous *a
 }
 
 // Only walk declared object fields. Arbitrary chart settings and tenant resourceQuotas
-// can also contain keys named "memory", with different semantics.
+// can also contain keys named "memory", with different semantics. Workload resources
+// sit next to resourcesPreset, or next to instanceType on VMs and node pools.
 func changedWorkloadMemory(values, old map[string]any, schema *structuralschema.Structural, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, key := range sortedKeys(values) {
@@ -75,7 +76,8 @@ func changedWorkloadMemory(values, old map[string]any, schema *structuralschema.
 		previous, _ := old[key].(map[string]any)
 		where := path.Child(key)
 		_, preset := schema.Properties["resourcesPreset"]
-		if key == "resources" && preset && child.Properties["memory"].XIntOrString && child.Properties["cpu"].XIntOrString {
+		_, instanceType := schema.Properties["instanceType"]
+		if key == "resources" && (preset || instanceType) && child.Properties["memory"].XIntOrString && child.Properties["cpu"].XIntOrString {
 			memory := current["memory"]
 			if memory == nil || reflect.DeepEqual(memory, previous["memory"]) {
 				continue
