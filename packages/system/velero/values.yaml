@@ -20,6 +20,13 @@ velero:
 
   deployNodeAgent: true
   nodeAgent:
+    # The node-agent reads cozystack-node-agent-config (templates/
+    # node-agent-config.yaml) only when it starts, so reloader restarts it
+    # when cozystack-controller changes the backupPVC mapping in it.
+    extraArgs:
+      - --node-agent-configmap=cozystack-node-agent-config
+    annotations:
+      configmap.reloader.stakater.com/reload: cozystack-node-agent-config
     # node-agent is a DaemonSet and ran BestEffort. A memory limit is what sets
     # memory.max on the pod cgroup, and the Talos userspace OOM handler (v1.12+)
     # only ever kills cgroups that lack one — so it was an eviction candidate on

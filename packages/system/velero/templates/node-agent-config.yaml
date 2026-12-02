@@ -1,0 +1,49 @@
+{{- /* The node-agent's configuration (--node-agent-configmap). Velero reads it
+       only when the node-agent starts and refuses to start without it, so it
+       is created here, with the chart, and the node-agent DaemonSet restarts
+       through reloader when it changes.
+
+       cozystack-controller writes its backupPVC section, which maps every
+       tenant-key StorageClass to a raw-ciphertext class so a backup of a
+       tenant-key volume stays ciphertext. The chart therefore renders the
+       content already in the cluster, and only seeds an empty configuration
+       on install: rendering a fixed one would put the mapping back to empty
+       on every upgrade. */}}
+{{- $name := "cozystack-node-agent-config" }}
+{{- $existing := lookup "v1" "ConfigMap" .Release.Namespace $name }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  {{- if and $existing $existing.data }}
+  {{- toYaml $existing.data | nindent 2 }}
+  {{- else }}
+  node-agent-config.json: "{}"
+  {{- end }}
+---
+{{- /* cozystack-controller updates that ConfigMap and nothing else here. The
+       grant lives in this chart so it exists only where Velero's namespace
+       does. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cozystack.io:encryption-keys:node-agent-config
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: [{{ $name | quote }}]
+  verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cozystack.io:encryption-keys:node-agent-config
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cozystack.io:encryption-keys:node-agent-config
+subjects:
+- kind: ServiceAccount
+  name: cozystack-controller
+  namespace: cozy-system
