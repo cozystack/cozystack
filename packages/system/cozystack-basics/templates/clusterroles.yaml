@@ -66,6 +66,20 @@ rules:
   - credentials/mint
   - credentials/revoke
   verbs: ["create"]
+# It also sets, locks, unlocks and deletes the tenant's volume encryption key
+# as a tenant admin does.
+- apiGroups:
+  - core.cozystack.io
+  resources:
+  - encryptionkeys
+  verbs: ["get", "list", "delete"]
+- apiGroups:
+  - core.cozystack.io
+  resources:
+  - encryptionkeys/set
+  - encryptionkeys/lock
+  - encryptionkeys/unlock
+  verbs: ["create"]
 ---
 # == view cluster role ==
 # Aggregates all roles labeled for view access
@@ -165,6 +179,14 @@ rules:
   - core.cozystack.io
   resources:
   - credentials
+  verbs: ["get", "list"]
+{{/* An EncryptionKey is the record of the tenant's volume encryption key: its
+     ID, state, who set it and when, never the passphrase. Setting, locking,
+     unlocking and deleting it are granted at admin. */}}
+- apiGroups:
+  - core.cozystack.io
+  resources:
+  - encryptionkeys
   verbs: ["get", "list"]
 {{/* Read-only visibility into the objects that govern read-replica autoscaling of a
      tenant's own databases: the KEDA ScaledObject the chart renders into the tenant
@@ -337,6 +359,22 @@ rules:
   - credentials/revoke
   verbs:
   - create
+# Setting the volume encryption key changes what every new encrypted volume
+# of the tenant is encrypted under, locking it stops every volume under it from
+# opening, and deleting it leaves them unreadable for good once the grace
+# period ends, so all of them are an admin's writes.
+- apiGroups: ["core.cozystack.io"]
+  resources:
+  - encryptionkeys/set
+  - encryptionkeys/lock
+  - encryptionkeys/unlock
+  verbs:
+  - create
+- apiGroups: ["core.cozystack.io"]
+  resources:
+  - encryptionkeys
+  verbs:
+  - delete
 - apiGroups: ["local.sdn.cozystack.io"]
   resources:
   - endpointattachments
