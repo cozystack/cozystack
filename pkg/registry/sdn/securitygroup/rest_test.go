@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternal "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -253,6 +254,145 @@ func TestFQDNProjectionAddsDNSVisibility(t *testing.T) {
 	}
 	if got := out.(*sdnv1alpha1.SecurityGroup).Spec; !reflect.DeepEqual(got, in.Spec) {
 		t.Fatalf("DNS visibility rule leaked into SecurityGroup round-trip:\n got: %+v\nwant: %+v", got, in.Spec)
+	}
+}
+
+func TestMigrateDNSVisibilityUpgradesExistingPolicies(t *testing.T) {
+	legacy := markedPolicy("sg-legacy")
+	legacy.Spec = &CiliumNetworkPolicySpec{
+		EndpointSelector: buildEndpointSelector(legacy.Name),
+		Egress: []CiliumEgressRule{{
+			ToFQDNs: []sdnv1alpha1.FQDNSelector{{MatchName: "api.example.org"}},
+		}},
+	}
+	current := legacy.DeepCopy()
+	current.Name = "sg-current"
+	current.Spec.Egress = append(current.Spec.Egress, dnsVisibilityRule())
+	nonFQDN := markedPolicy("sg-cidr")
+	nonFQDN.Spec = &CiliumNetworkPolicySpec{
+		EndpointSelector: buildEndpointSelector(nonFQDN.Name),
+		Egress:           []CiliumEgressRule{{ToCIDR: []string{"192.0.2.0/24"}}},
+	}
+	unmarked := unmarkedPolicy("sg-unmarked")
+	unmarked.Spec = legacy.Spec.DeepCopy()
+	r := newTestREST(t, legacy, current, nonFQDN, unmarked)
+
+	if err := MigrateDNSVisibility(context.Background(), r.c); err != nil {
+		t.Fatalf("MigrateDNSVisibility returned error: %v", err)
+	}
+
+	legacy = getBackingPolicy(t, r, "sg-legacy")
+	if len(legacy.Spec.Egress) != 2 || !reflect.DeepEqual(legacy.Spec.Egress[1], dnsVisibilityRule()) {
+		t.Fatalf("legacy FQDN policy did not gain exactly one DNS helper: %+v", legacy.Spec.Egress)
+	}
+	current = getBackingPolicy(t, r, "sg-current")
+	if len(current.Spec.Egress) != 2 {
+		t.Fatalf("migration duplicated an existing DNS helper: %+v", current.Spec.Egress)
+	}
+	nonFQDN = getBackingPolicy(t, r, "sg-cidr")
+	if len(nonFQDN.Spec.Egress) != 1 {
+		t.Fatalf("migration changed a non-FQDN policy: %+v", nonFQDN.Spec.Egress)
+	}
+	unmarked = getBackingPolicy(t, r, "sg-unmarked")
+	if len(unmarked.Spec.Egress) != 1 {
+		t.Fatalf("migration changed an unmarked policy: %+v", unmarked.Spec.Egress)
+	}
+}
+
+func TestMigrateDNSVisibilityIgnoresConcurrentDeletion(t *testing.T) {
+	legacy := markedPolicy("sg-legacy")
+	legacy.Spec = &CiliumNetworkPolicySpec{
+		EndpointSelector: buildEndpointSelector(legacy.Name),
+		Egress: []CiliumEgressRule{{
+			ToFQDNs: []sdnv1alpha1.FQDNSelector{{MatchName: "api.example.org"}},
+		}},
+	}
+	r := newTestREST(t, legacy)
+	updated := false
+	c := interceptor.NewClient(r.c.(client.WithWatch), interceptor.Funcs{
+		Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+			updated = true
+			return apierrors.NewNotFound(schema.GroupResource{Group: "cilium.io", Resource: "ciliumnetworkpolicies"}, obj.GetName())
+		},
+	})
+
+	if err := MigrateDNSVisibility(context.Background(), c); err != nil {
+		t.Fatalf("concurrent deletion must not abort migration: %v", err)
+	}
+	if !updated {
+		t.Fatal("migration did not attempt to update the legacy policy")
+	}
+}
+
+func TestMigrateDNSVisibilityPreservesRawPolicyFields(t *testing.T) {
+	legacy := markedPolicy("sg-legacy")
+	legacy.Spec = &CiliumNetworkPolicySpec{
+		EndpointSelector: buildEndpointSelector(legacy.Name),
+		Egress: []CiliumEgressRule{{
+			ToFQDNs: []sdnv1alpha1.FQDNSelector{{MatchName: "api.example.org"}},
+		}},
+	}
+	r := newTestREST(t, legacy)
+	raw := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": cnpAPIVersionFull,
+		"kind":       cnpKind,
+		"metadata": map[string]any{
+			"name":            legacy.Name,
+			"namespace":       legacy.Namespace,
+			"resourceVersion": "17",
+			"labels":          map[string]any{sgLabelKey: sgLabelValue},
+			"annotations":     map[string]any{"operator.example.io/retained": "true"},
+		},
+		"spec": map[string]any{
+			"endpointSelector": map[string]any{"matchLabels": map[string]any{membershipLabelKey(legacy.Name): ""}},
+			"egress": []any{map[string]any{
+				"toFQDNs":   []any{map[string]any{"matchName": "api.example.org"}},
+				"toCIDRSet": []any{map[string]any{"cidrGroupRef": "operator-managed"}},
+			}},
+			"egressDeny": []any{map[string]any{"toCIDR": []any{"198.51.100.0/24"}}},
+		},
+	}}
+	expected := raw.DeepCopy()
+	helper := dnsVisibilityRule()
+	rawHelper, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&helper)
+	if err != nil {
+		t.Fatalf("convert expected DNS helper: %v", err)
+	}
+	egress, _, err := unstructured.NestedSlice(expected.Object, "spec", "egress")
+	if err != nil {
+		t.Fatalf("read expected egress: %v", err)
+	}
+	if err := unstructured.SetNestedSlice(expected.Object, append(egress, rawHelper), "spec", "egress"); err != nil {
+		t.Fatalf("set expected egress: %v", err)
+	}
+
+	updated := false
+	c := interceptor.NewClient(r.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if u, ok := obj.(*unstructured.Unstructured); ok {
+				u.Object = runtime.DeepCopyJSON(raw.Object)
+				return nil
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+		Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+			updated = true
+			u, ok := obj.(*unstructured.Unstructured)
+			if !ok {
+				t.Fatalf("migration used typed %T for a full update; raw Cilium fields would be dropped", obj)
+			}
+			if !reflect.DeepEqual(u.Object, expected.Object) {
+				t.Fatalf("migration changed raw fields beyond the generated helper:\n got: %#v\nwant: %#v", u.Object, expected.Object)
+			}
+			return nil
+		},
+	})
+
+	if err := MigrateDNSVisibility(context.Background(), c); err != nil {
+		t.Fatalf("MigrateDNSVisibility returned error: %v", err)
+	}
+	if !updated {
+		t.Fatal("migration did not attempt to update the legacy policy")
 	}
 }
 

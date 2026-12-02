@@ -22,7 +22,31 @@ spec:
     command:
     - sh
     - -c
-    - curl --fail --silent --show-error --max-time 15 --output /dev/null https://example.com
+    - |
+      set -eu
+      resolved=$(getent ahosts "${FQDN}") || {
+        echo "FAIL: allowed FQDN ${FQDN} did not resolve through cluster DNS" >&2
+        exit 1
+      }
+      echo "${resolved}"
+      set -- ${resolved}
+      if [ "$#" -eq 0 ] || [ $(( $# % 3 )) -ne 0 ]; then
+        echo "FAIL: allowed FQDN returned malformed getent ahosts output" >&2
+        exit 1
+      fi
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" != "${EXPECTED_IP}" ]; then
+          echo "FAIL: allowed FQDN returned unexpected DNS answers; expected only ${EXPECTED_IP}" >&2
+          exit 1
+        fi
+        shift 3
+      done
+      curl --fail --silent --show-error --max-time 15 --output /dev/null "http://${FQDN}/"
+    env:
+    - name: FQDN
+      value: sg-fqdn-allowed-e2e.sg-fqdn-e2e.svc.cozy.local
+    - name: EXPECTED_IP
+      value: "192.168.123.251"
     securityContext:
       allowPrivilegeEscalation: false
       readOnlyRootFilesystem: true

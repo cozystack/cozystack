@@ -60,12 +60,12 @@ update:
 	{ git -C "$$tmpdir/src" apply --check $(CURDIR)/images/cilium/patches/*.diff || \
 		{ echo "ERROR: images/cilium/patches/*.diff no longer apply to cilium v$${version}; regenerate them, or drop the ones the new tag already carries" >&2; \
 		rm -rf "$$tmpdir"; exit 1; }; } && \
-	golang=$$(sed --quiet 's/^ARG GOLANG_IMAGE=//p' "$$tmpdir/src/images/builder/Dockerfile") && \
+	golang=$$(sed -n 's/^ARG GOLANG_IMAGE=//p' "$$tmpdir/src/images/builder/Dockerfile") && \
 	{ [ -n "$$golang" ] || { echo "ERROR: no GOLANG_IMAGE in upstream images/builder/Dockerfile v$${version}" >&2; rm -rf "$$tmpdir"; exit 1; }; } && \
 	$(SED_INPLACE) "s|^FROM --platform=\$$BUILDPLATFORM [^ ]* AS builder$$|FROM --platform=\$$BUILDPLATFORM $${golang} AS builder|" images/cilium-operator/Dockerfile && \
 	{ grep --quiet --fixed-strings "FROM --platform=\$$BUILDPLATFORM $${golang} AS builder" images/cilium-operator/Dockerfile || \
 		{ echo "ERROR: the builder FROM line in images/cilium-operator/Dockerfile was not re-pinned; its shape no longer matches the update recipe" >&2; rm -rf "$$tmpdir"; exit 1; }; } && \
-	builder=$$(sed --quiet 's/^ARG CILIUM_BUILDER_IMAGE=//p' "$$tmpdir/src/images/cilium/Dockerfile") && \
+	builder=$$(sed -n 's/^ARG CILIUM_BUILDER_IMAGE=//p' "$$tmpdir/src/images/cilium/Dockerfile") && \
 	{ [ -n "$$builder" ] || { echo "ERROR: no CILIUM_BUILDER_IMAGE in upstream images/cilium/Dockerfile v$${version}" >&2; rm -rf "$$tmpdir"; exit 1; }; } && \
 	$(SED_INPLACE) "s|^ARG CILIUM_BUILDER_IMAGE=.*|ARG CILIUM_BUILDER_IMAGE=$${builder}|" images/cilium/Dockerfile && \
 	{ grep --quiet --fixed-strings "ARG CILIUM_BUILDER_IMAGE=$${builder}" images/cilium/Dockerfile || \
