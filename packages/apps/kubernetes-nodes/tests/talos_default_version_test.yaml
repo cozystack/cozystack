@@ -1,0 +1,28 @@
+suite: shipped default Talos version
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  instanceType: ""
+  resources:
+    cpu: "2"
+    memory: 4Gi
+
+tests:
+  - it: imports the shipped default Talos release when no version is set
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          pattern: '/v1\.13\.12/openstack-amd64\.raw\.xz$'

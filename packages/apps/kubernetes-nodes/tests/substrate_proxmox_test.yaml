@@ -9,6 +9,7 @@ release:
   name: kubernetes-nodes-myk8s-md0
   namespace: tenant-test
 set:
+  talos.version: v1.13.0
   cluster: myk8s
   _cluster:
     cluster-domain: cozy.local
@@ -27,7 +28,7 @@ set:
       - capmox-template
       - cozystack
       - talos
-      - talos-v1.13.12
+      - talos-v1.13.0
     full: true
     network:
       bridge: vmbr0
@@ -65,7 +66,7 @@ tests:
             - capmox-template
             - cozystack
             - talos
-            - talos-v1.13.12
+            - talos-v1.13.0
 
   - it: sizes the VM from resources, the only sizing source Proxmox has
     documentSelector:
@@ -140,7 +141,7 @@ tests:
       proxmox.templateTags: [capmox-template, cozystack, talos, talos-v1.13.6]
     asserts:
       - failedTemplate:
-          errorPattern: 'proxmox.templateTags selects a template tagged "talos-v1.13.6", but talos.version is "v1.13.12"'
+          errorPattern: 'proxmox.templateTags selects a template tagged "talos-v1.13.6", but talos.version is "v1.13.0"'
 
   - it: accepts template tags that name the release talos.version pins
     set:

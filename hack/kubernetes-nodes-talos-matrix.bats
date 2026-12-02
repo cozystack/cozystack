@@ -27,6 +27,7 @@ render_pool() {
   fi
   helm template kubernetes-nodes-myk8s-md0 "$copy" --namespace tenant-test \
     --skip-schema-validation \
+    --set talos.version=v1.13.6 \
     --set cluster=myk8s \
     --set _cluster.cluster-domain=cozy.local \
     --set minReplicas=1 --set maxReplicas=3 \
@@ -42,10 +43,10 @@ render_pool() {
 
 @test "a Kubernetes version outside the row of talos.version is refused" {
   if out=$(render_pool --set version=v1.30); then
-    echo "render succeeded with Kubernetes v1.30 on the default Talos" >&2
+    echo "render succeeded with Kubernetes v1.30 on Talos v1.13.6" >&2
     return 1
   fi
-  printf '%s\n' "$out" | grep -qF "Kubernetes v1.30 is not supported by Talos v1.13.12. Supported versions: [v1.31 v1.32 v1.33 v1.34 v1.35 v1.36]. Bump 'version' or set talos.version explicitly." \
+  printf '%s\n' "$out" | grep -qF "Kubernetes v1.30 is not supported by Talos v1.13.6. Supported versions: [v1.31 v1.32 v1.33 v1.34 v1.35 v1.36]. Bump 'version' or set talos.version explicitly." \
     || { echo "$out" >&2; return 1; }
 }
 

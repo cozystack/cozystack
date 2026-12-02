@@ -13,6 +13,7 @@ release:
   namespace: tenant-test
 
 set:
+  talos.version: v1.13.0
   cluster: myk8s
   _cluster:
     cluster-domain: cozy.local
@@ -44,7 +45,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'image: factory\.talos\.dev/installer/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1\.13\.12'
+          pattern: 'image: factory\.talos\.dev/installer/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1\.13\.0'
         documentSelector: {path: kind, value: Job}
 
   - it: install.image pins a builtin pool's schematicID/version
