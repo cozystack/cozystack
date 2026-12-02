@@ -907,6 +907,7 @@ func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptio
 	// metav1.InitialEventsAnnotationKey. controller-runtime's cache already
 	// replays the ADDED events, so we just emit the terminating bookmark.
 	initialEventsEnd := registry.InitialEventsEndBookmarkRequested(options)
+	sendInitialEvents := options.SendInitialEvents != nil && *options.SendInitialEvents
 	bookmarker := registry.NewInitialEventsBookmarker(initialEventsEnd, options.ResourceVersion, func() runtime.Object {
 		app := &appsv1alpha1.Application{}
 		app.TypeMeta = metav1.TypeMeta{
@@ -1150,8 +1151,12 @@ func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptio
 					}
 				}
 
-				// Skip ADDED events based on resourceVersion comparison
-				if event.Type == watch.Added && startingRV > 0 {
+				// Skip ADDED events a client resuming a plain watch from a
+				// resourceVersion already has. Never during a sendInitialEvents
+				// replay: the initial-events-end bookmark tells a watch-list client
+				// the state it holds is complete, so an object left out reads as
+				// deleted and the garbage collector removes its dependents.
+				if !sendInitialEvents && event.Type == watch.Added && startingRV > 0 {
 					objRV, parseErr := strconv.ParseUint(app.ResourceVersion, 10, 64)
 					// Skip objects client already has (objRV <= startingRV)
 					if parseErr == nil && objRV <= startingRV {
