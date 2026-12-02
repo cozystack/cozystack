@@ -123,10 +123,25 @@ spec:
       spec:
         initContainers:
         - name: linstor-wait-api-online
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
         containers:
         - name: linstor-csi
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
+          {{- if $external }}
+          {{- /* The operator's arguments restated, since a strategic merge
+                 replaces args, plus the namespaces where CDI and Velero create
+                 claims for volumes that end up in a tenant namespace, which
+                 the driver resolves the owner of. Re-check the list on every
+                 piraeus-operator bump. */}}
+          args:
+          - --csi-endpoint=unix://$(ADDRESS)
+          - --property-namespace=$(PROPERTY_NAMESPACE)
+          - --label-by-storage-pool=$(LABEL_BY_STORAGE_POOL)
+          - --enable-rwx=$(ENABLE_RWX)
+          - --enable-consistency-groups=$(ENABLE_CONSISTENCY_GROUPS)
+          - --nfs-reactor-config-map-name=$(NFS_REACTOR_CONFIG_MAP_NAME)
+          - --encryption-platform-namespaces={{ join "," .Values.blockstorCSI.platformNamespaces }}
+          {{- end }}
         {{- /* piraeus-operator probes groupsnapshot.storage.k8s.io/v1
                once, when it starts, and only for VolumeGroupSnapshot. Its
                answer goes stale when the CRDs change after it started, so the
@@ -135,7 +150,7 @@ spec:
           env:
           - name: FEATURE_GATE_CSI_VOLUME_GROUP_SNAPSHOT
             value: {{ include "linstor.groupSnapshotAPIServed" . | default "false" | quote }}
-        {{- if .Values.linstorCSI.strictTopology }}
+        {{- if or .Values.linstorCSI.strictTopology $external }}
         {{- /* A `#` comment in a rendered template is part of the output: it
                is applied to the live LinstorCluster and read back on every
                `kubectl get`. Explanations therefore live in a template comment,
@@ -150,7 +165,14 @@ spec:
                the suite can observe that, see tests/csi-topology_test.yaml. The
                $(VAR) references are resolved from the container's env by
                Kubernetes and are stable across versions. */}}
+        {{- /* blockstor-csi ships its own external-provisioner, patched so
+               that a claim CDI or Velero creates in a platform namespace gets a
+               PV naming the Secret of the tenant namespace the driver resolves,
+               not the platform namespace's. The two flags are that patch's. */}}
         - name: csi-provisioner
+          {{- if $external }}
+          image: {{ .Values.blockstorCSI.provisionerImage.repository }}:{{ .Values.blockstorCSI.provisionerImage.tag }}
+          {{- end }}
           args:
           - --v=$(VERBOSE)
           - --csi-address=$(ADDRESS)
@@ -161,22 +183,76 @@ spec:
           - --http-endpoint=$(HTTP_ENDPOINT)
           - --default-fstype=$(DEFAULT_FS_TYPE)
           - --enable-capacity=$(ENABLE_CAPACITY)
+          {{- if $external }}
+          {{- /* The driver takes the claim's namespace from this metadata
+                 and refuses a tenant-key volume without it
+                 (PVCNamespaceMissing), so it is not left to the operator's
+                 env. */}}
+          - --extra-create-metadata=true
+          {{- else }}
           - --extra-create-metadata=$(EXTRA_CREATE_METADATA)
+          {{- end }}
           - --capacity-ownerref-level=$(CAPACITY_OWNERREF_LEVEL)
+          {{- if .Values.linstorCSI.strictTopology }}
           - --strict-topology
+          {{- end }}
+          {{- if $external }}
+          - --driver-resolved-secret-namespaces={{ join "," .Values.blockstorCSI.platformNamespaces }}
+          - --driver-resolved-secret-namespace-key=linstor.csi.linbit.com/secret-namespace
+          {{- end }}
         {{- end }}
   csiNode:
     podTemplate:
       spec:
         initContainers:
         - name: linstor-wait-node-online
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
         containers:
         - name: linstor-csi
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
+          {{- if $external }}
+          {{- /* The operator's arguments restated, plus: no controller-side
+                 watchers, which a node never uses and which would want more
+                 API access than blockstor-csi-node-events grants; and the KMS
+                 addresses a tenant key Secret may name, none by default, which
+                 refuses every KMS-source key. */}}
+          args:
+          - --csi-endpoint=unix://$(ADDRESS)
+          - --node=$(KUBE_NODE_NAME)
+          - --property-namespace=$(PROPERTY_NAMESPACE)
+          - --label-by-storage-pool=$(LABEL_BY_STORAGE_POOL)
+          - --disable-rwx-block-validation
+          - --enable-volume-snapshot-classes=false
+          - --kms-allowed-addresses={{ include "linstor.kmsAllowedAddresses" . }}
+          {{- /* cryptsetup takes its locks under /run/cryptsetup, and the
+                 node plugin's root filesystem is read-only, so luksFormat
+                 and luksOpen fail without it. The host's directory, not an
+                 emptyDir, so the locks are shared with any other cryptsetup
+                 on the node. */}}
+          volumeMounts:
+          - name: run-cryptsetup
+            mountPath: /run/cryptsetup
+          {{- end }}
+        {{- if $external }}
+        {{- /* blockstor-csi's node plugin records a TenantKeyVolumeOpened and
+               a TenantKeyVolumeClosed Event on the claim each time it opens or
+               closes a tenant-key volume, which takes an API token the
+               operator does not mount for linstor-csi. The token's account may
+               do no more than blockstor-csi-node-events grants. The node
+               plugin runs on the host network and resolves a tenant's KMS
+               through cluster DNS, so the DNS policy is stated rather than
+               left to the operator's default. */}}
+        automountServiceAccountToken: true
+        dnsPolicy: ClusterFirstWithHostNet
+        volumes:
+        - name: run-cryptsetup
+          hostPath:
+            path: /run/cryptsetup
+            type: DirectoryOrCreate
+        {{- end }}
   {{- /* The NFS server DaemonSet runs one init container on the CSI image.
          Left unset it follows the operator's default image and tag, not
-         linstorCSI.image. An absent nfsServer means enabled to the operator,
+         linstor.csiImage. An absent nfsServer means enabled to the operator,
          so enabled is stated explicitly to keep that unchanged. */}}
   nfsServer:
     enabled: true
@@ -184,7 +260,7 @@ spec:
       spec:
         initContainers:
         - name: linstor-wait-node-online
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
   patches:
     {{- if not $external }}
     - target:
