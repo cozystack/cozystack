@@ -25,6 +25,8 @@ render_chart() {
     tenant) set -- tenant-sub --api-versions v1.edp.epam.com/v1 ;;
     # Satisfy the parent-cluster and release-name contract before the lookup.
     kubernetes-nodes) set -- kubernetes-nodes-render-check --set-string cluster=render ;;
+    # Both refuse to render without S3 up the tenant chain.
+    bucket|harbor) set -- "$name-render-check" --set-string _namespace.seaweedfs=tenant-root ;;
     *) set -- "$name-render-check" ;;
   esac
   helm template "$@" "$chart" -n tenant-test -f "$fixture"

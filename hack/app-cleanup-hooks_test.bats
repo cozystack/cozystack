@@ -286,7 +286,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -322,7 +322,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST=''
@@ -350,7 +350,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -396,7 +396,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -438,7 +438,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -480,7 +480,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST=''
