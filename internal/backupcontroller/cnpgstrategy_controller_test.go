@@ -2534,6 +2534,11 @@ func (f *cnpgRolloutFixture) liveDestination() string {
 // exactly as it does for an attach.
 func TestReconcileCNPG_SidecarChangeWaitsForRolloutBeforeBackup(t *testing.T) {
 	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://bucket/")
+	oldPod2 := newRolloutInstancePod(time.Now().Add(-time.Hour))
+	oldPod2.Name = rolloutCluster + "-2"
+	if err := f.c.Create(context.Background(), oldPod2); err != nil {
+		t.Fatalf("seed second instance pod: %v", err)
+	}
 	// The ObjectStore predates the sidecar configuration the template now renders.
 	store := &cnpgtypes.ObjectStore{}
 	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, store); err != nil {
@@ -2564,8 +2569,8 @@ func TestReconcileCNPG_SidecarChangeWaitsForRolloutBeforeBackup(t *testing.T) {
 		t.Fatalf("ObjectStore carries the new sidecar configuration after the latch pass, so a lost latch would hide the change: %+v", store.Spec.InstanceSidecarConfiguration)
 	}
 	latch := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut)
-	if latch == nil {
-		t.Fatalf("no %s latch: %+v", backupCondPluginRolledOut, j.Status.Conditions)
+	if latch == nil || latch.Status != metav1.ConditionFalse || !strings.Contains(latch.Message, "rolls its instances") {
+		t.Fatalf("%s = %+v, want False with a pending rollout message", backupCondPluginRolledOut, latch)
 	}
 	// Leave enough time between the two passes to distinguish the write pass
 	// restarting the latch from preserving its original transition time.
@@ -2578,19 +2583,76 @@ func TestReconcileCNPG_SidecarChangeWaitsForRolloutBeforeBackup(t *testing.T) {
 	// satisfy its rollout wait.
 	preWritePod := newRolloutInstancePod(latch.LastTransitionTime.Add(time.Minute))
 	f.replacePod(oldPod, preWritePod)
+	// The sidecar write and its Cluster annotation must survive a later status
+	// write failure; otherwise the old latch plus this pod could look rolled out.
+	f.r.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if sub == "status" {
+				if _, ok := obj.(*backupsv1alpha1.BackupJob); ok {
+					return errors.New("injected BackupJob status write failure")
+				}
+			}
+			return cl.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	})
+	failedWriteJob := &backupsv1alpha1.BackupJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "bj"}, failedWriteJob); err != nil {
+		t.Fatalf("get BackupJob before sidecar write: %v", err)
+	}
+	if _, err := f.r.reconcileCNPG(context.Background(), failedWriteJob, f.resolved); err == nil || !strings.Contains(err.Error(), "injected BackupJob status write failure") {
+		t.Fatalf("reconcileCNPG error = %v, want injected status write failure", err)
+	}
+	f.r.Client = f.c
+
+	store = &cnpgtypes.ObjectStore{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, store); err != nil {
+		t.Fatalf("get ObjectStore after sidecar write: %v", err)
+	}
+	if !apiequality.Semantic.DeepEqual(store.Spec.InstanceSidecarConfiguration, barmanSidecarConfiguration()) {
+		t.Fatalf("ObjectStore sidecar configuration = %+v, want applied configuration %+v", store.Spec.InstanceSidecarConfiguration, barmanSidecarConfiguration())
+	}
+	attached := &cnpgtypes.Cluster{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, attached); err != nil {
+		t.Fatalf("get Cluster after sidecar write: %v", err)
+	}
+	attachedAt, ok, err := cnpgRecordedTime(attached.Annotations[cnpgPluginAttachedAtAnnotation])
+	if err != nil || !ok {
+		t.Fatalf("Cluster %s annotation = %q, want a valid rollout start time (ok=%t, err=%v)", cnpgPluginAttachedAtAnnotation, attached.Annotations[cnpgPluginAttachedAtAnnotation], ok, err)
+	}
+	if !preWritePod.CreationTimestamp.Time.Before(attachedAt) {
+		t.Fatalf("pre-write pod timestamp %s is not before durable rollout start %s", preWritePod.CreationTimestamp, attachedAt)
+	}
+	f.observeCNPG(attached)
+
+	// A later reconcile still sees the old instance and must keep the Backup
+	// blocked even though the status write that refreshed the latch was lost.
 	j, backups = f.pass()
 	if len(backups) != 0 {
-		t.Fatalf("created a Backup after a pod recreated before the sidecar write: %+v", backups)
+		t.Fatalf("created a Backup while the pre-write instance was still present: %+v", backups)
 	}
 	writeLatch := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut)
-	if writeLatch == nil || !writeLatch.LastTransitionTime.After(latch.LastTransitionTime.Time) {
-		t.Fatalf("sidecar write did not restart rollout latch: before=%+v after=%+v", latch, writeLatch)
+	if writeLatch == nil || writeLatch.Status != metav1.ConditionFalse {
+		t.Fatalf("%s = %+v, want False while the pre-write instance is present", backupCondPluginRolledOut, writeLatch)
 	}
-	postWritePod := newRolloutInstancePod(writeLatch.LastTransitionTime.Add(time.Minute))
+	ready := apimeta.FindStatusCondition(j.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "WaitingForPluginRollout" {
+		t.Fatalf("Ready = %+v, want False/WaitingForPluginRollout while the pre-write instance is present", ready)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("a cnpg.io/Backup exists before the instance rollout completed: %+v", backups)
+	}
+
+	postWritePod := newRolloutInstancePod(attachedAt.Add(time.Minute))
+	postWritePod2 := postWritePod.DeepCopy()
+	postWritePod2.Name = rolloutCluster + "-2"
 	f.replacePod(preWritePod, postWritePod)
-	_, backups = f.pass()
+	f.replacePod(oldPod2, postWritePod2)
+	j, backups = f.pass()
 	if len(backups) != 1 {
 		t.Fatalf("after an instance recreated for the sidecar write, got %d Backups, want 1", len(backups))
+	}
+	if condition := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut); condition == nil || condition.Status != metav1.ConditionTrue {
+		t.Fatalf("%s = %+v, want True after the post-write instance is ready", backupCondPluginRolledOut, condition)
 	}
 }
 

@@ -195,12 +195,10 @@ const (
 
 	cnpgClusterHealthyPhase = "Cluster in healthy state"
 
-	// Condition Type recorded on a BackupJob that has to attach the
-	// barman-cloud plugin to a Cluster carrying none: a fresh platform-flow
-	// app, or one an in-place restore re-rendered. Attaching it changes the
-	// instance pod spec (the plugin injects its sidecar), so CNPG rolls every
-	// instance, and a cnpg.io/Backup created meanwhile fails with "requested
-	// plugin is not available" or "instance manager was restarted during
+	// Condition Type recorded while a BackupJob waits for a barman-cloud plugin
+	// attach or sidecar configuration change. Both changes roll every instance,
+	// and a cnpg.io/Backup created meanwhile fails with "requested plugin is not
+	// available" or "instance manager was restarted during
 	// backup" and never recovers. False holds the Backup back; the instance
 	// pods must postdate its LastTransitionTime and the Cluster's
 	// cnpgPluginAttachedAtAnnotation (see cnpgReasonAttachingPlugin and
@@ -208,9 +206,9 @@ const (
 	backupCondPluginRolledOut = "PluginRolledOut"
 
 	// Reason of the PluginRolledOut latch recorded before the write that
-	// attaches the plugin. Every write of this job that attaches it replaces
-	// the condition with its own time, which retries can put long after the
-	// latch.
+	// attaches the plugin or changes its sidecar configuration. Every such
+	// write replaces the condition with its own time, which retries can put
+	// long after the latch.
 	cnpgReasonAttachingPlugin = "AttachingPlugin"
 
 	// Condition Type recorded while writing the WAL archive destination keeps
@@ -232,10 +230,10 @@ const (
 	// serverName the Cluster archived under.
 	cnpgWrittenDestinationAnnotation = "backups.cozystack.io/cnpg-written-destination"
 
-	// Annotation on a cnpg.io/Cluster carrying, as RFC 3339, when a backup
-	// job attached the barman-cloud plugin. It is written by the same apply
-	// that attaches the plugin, so unlike the PluginRolledOut condition it
-	// cannot be lost to a failed BackupJob status write after the attach.
+	// Annotation on a cnpg.io/Cluster carrying, as RFC 3339, the time of the
+	// latest barman-cloud plugin attach or sidecar configuration change. The
+	// durable record keeps a lost BackupJob status write from resetting the
+	// rollout deadline to an older latch.
 	cnpgPluginAttachedAtAnnotation = "backups.cozystack.io/barman-plugin-attached-at"
 
 	// CloudNativePG's utils.FencedInstanceAnnotation: a JSON list of fenced
@@ -1176,7 +1174,9 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 	// Re-sent unchanged on later applies: the field manager owns it, and an
 	// apply that left it out would delete it.
 	stamp := existing.Annotations[cnpgPluginAttachedAtAnnotation]
-	if attachment.missing {
+	if attachment.missing || sidecarChanged {
+		// Pods recreated between the ObjectStore write and this Cluster apply
+		// may still run the previous sidecar configuration.
 		stamp = metav1.Now().UTC().Format(time.RFC3339)
 	}
 	if stamp != "" {
@@ -1292,7 +1292,7 @@ type cnpgPluginAttachment struct {
 	// that differs from the one the ObjectStore carried, which rolls the
 	// instances the same way an attach does.
 	sidecarChanged bool
-	clusterStatus        cnpgtypes.ClusterStatus
+	clusterStatus  cnpgtypes.ClusterStatus
 	// fenced is set while the Cluster carries a non-empty
 	// cnpgFencedInstancesAnnotation.
 	fenced bool
