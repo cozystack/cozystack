@@ -294,7 +294,7 @@ func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli clien
 	)
 	coreV1alpha1Storage["options"] = cozyregistry.RESTInPeace(
 		optionstorage.NewRESTWithParams(
-			optionstorage.DefaultProviders(dyn),
+			optionstorage.DefaultProviders(dyn, encryptionKeyDrivers...),
 			optionstorage.DefaultParamProviders(dyn),
 		),
 	)
