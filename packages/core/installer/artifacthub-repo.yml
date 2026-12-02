@@ -1,0 +1,9 @@
+repositoryID: d26e335a-6ba0-4ca2-a970-7eef5f4f40e2
+owners:
+  - name: Timur Tukaev
+    email: 6355522@gmail.com
+  - name: Andrei Kvapil
+    email: kvapss@gmail.com
+ignore:
+  - name: cozy-installer
+    version: '^0\.0\.0-nightly'
