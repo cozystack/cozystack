@@ -97,6 +97,12 @@ type GPUClassToleration struct {
 	Effect corev1.TaintEffect `json:"effect,omitempty"`
 }
 
+// Toleration returns t as a pod toleration. A class toleration has no
+// tolerationSeconds, so the pod toleration never expires.
+func (t GPUClassToleration) Toleration() corev1.Toleration {
+	return corev1.Toleration{Key: t.Key, Operator: t.Operator, Value: t.Value, Effect: t.Effect}
+}
+
 // GPUClassLicense is how a VM of a vGPU class gets licensed: the platform
 // copies the Secret into every namespace entitled to vGPU, and each VM of
 // the class mounts the copy.
