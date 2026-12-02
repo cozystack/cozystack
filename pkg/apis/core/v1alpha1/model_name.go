@@ -122,3 +122,35 @@ func (in TapPackage) OpenAPIModelName() string {
 func (in TapVerify) OpenAPIModelName() string {
 	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.TapVerify"
 }
+
+func (in EncryptionKey) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKey"
+}
+
+func (in EncryptionKeyKMSReference) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKeyKMSReference"
+}
+
+func (in EncryptionKeyList) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKeyList"
+}
+
+func (in EncryptionKeyRequest) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKeyRequest"
+}
+
+func (in EncryptionKeyRequestPreconditions) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKeyRequestPreconditions"
+}
+
+func (in EncryptionKeyRequestSpec) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKeyRequestSpec"
+}
+
+func (in EncryptionKeyRequestStatus) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKeyRequestStatus"
+}
+
+func (in EncryptionKeyStatus) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.EncryptionKeyStatus"
+}
