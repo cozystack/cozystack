@@ -1,0 +1,54 @@
+suite: tenant encryption key drivers follow the storage backend
+templates:
+  - templates/bundles/system.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  # Only blockstor-csi encrypts under a tenant key. Under LINSTOR, and while a
+  # blockstorMigration keeps CSI on LINSTOR, the controller writes no key and
+  # has no driver to count with.
+  - it: leaves them off under linstor
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - notExists:
+          path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys
+
+  - it: turns them on where blockstor serves the API
+    set:
+      storage:
+        backend: blockstor
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys.drivers
+          value: [blockstor-csi]
+
+  - it: leaves them off while a blockstorMigration is in progress
+    set:
+      storage:
+        backend: blockstor
+        blockstorMigration: hold
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - notExists:
+          path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys
