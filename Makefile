@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests rd-presets-check migrations-target-check test-controllers preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests rd-presets-check migrations-target-check values-injection-check test-controllers preflight
 
 include hack/common-envs.mk
 
@@ -119,7 +119,7 @@ test:
 	make -C packages/core/testing apply
 	make -C packages/core/testing e2e
 
-unit-tests: helm-unit-tests bats-unit-tests go-unit-tests rd-presets-check test-check-readiness migrations-target-check
+unit-tests: helm-unit-tests bats-unit-tests go-unit-tests rd-presets-check test-check-readiness migrations-target-check values-injection-check
 
 helm-unit-tests:
 	hack/helm-unit-tests.sh
@@ -138,6 +138,15 @@ rd-presets-check:
 migrations-target-check:
 	hack/check-migrations-target.sh
 
+# Render every chart in packages/apps and packages/extra with generated values
+# in each field its schema allows, and fail when one changes the structure of
+# the output rather than only its content. Fields multi-line by design are
+# listed in hack/testdata/values-injection/allowlist.txt. The check is a module
+# of its own under hack/values-injection; go-unit-tests runs its unit tests.
+values-injection-check:
+	go -C hack/values-injection build -o $(CURDIR)/_out/bin/values-injection .
+	_out/bin/values-injection
+
 # Scoped go test over the cozystack-api surface that this repo owns. Kept
 # narrow intentionally - running `go test ./...` pulls in generated code
 # round-trip suites whose behavior depends on tool versions outside this
@@ -145,6 +154,7 @@ migrations-target-check:
 # from their generator workflows.
 go-unit-tests:
 	go test ./pkg/registry/... ./pkg/config/... ./pkg/cmd/server/...
+	go -C hack/values-injection test ./...
 
 # Go tests for the controllers and supporting packages under ./internal.
 # Excludes ./pkg/... and ./cmd/... — those are run separately by
