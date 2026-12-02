@@ -37,6 +37,12 @@ spec:
         {{- if .Values.cozystackController.endpointAttachments.allocateLoadBalancerNodePorts }}
         - --endpoint-attachment-allocate-node-ports
         {{- end }}
+        {{- with .Values.cozystackController.encryptionKeys }}
+        {{- if .drivers }}
+        - --encryption-key-drivers={{ join "," .drivers }}
+        - --encryption-key-velero-namespace={{ .veleroNamespace }}
+        {{- end }}
+        {{- end }}
         {{- with .Values.cozystackController.resources }}
         resources:
           {{- toYaml . | nindent 10 }}

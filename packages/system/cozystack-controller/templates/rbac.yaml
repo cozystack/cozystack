@@ -107,6 +107,14 @@ rules:
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- if .Values.cozystackController.encryptionKeys.drivers }}
+# For tenant encryption keys the controller labels StorageClasses with what they do with tenant keys
+# (encryption.cozystack.io/mode), for discovery. It never creates or
+# deletes one.
+- apiGroups: ["storage.k8s.io"]
+  resources: ["storageclasses"]
+  verbs: ["patch"]
+{{- end }}
 # Leader election (--leader-elect) is granted by a namespaced Role in cozy-system
 # (see leader-election-role.yaml): the Lease lives in the controller's own
 # namespace, so the write does not need to reach every namespace.
