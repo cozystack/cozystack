@@ -9,8 +9,10 @@ set:
 
 # Every image this package ships must be pinned by digest (tag@sha256:...) so a
 # moving upstream tag can never silently change what runs. blockstor-* are the
-# published ghcr.io/cozystack/blockstor-* release images; linstor-csi is reused
-# unchanged and pinned on the LinstorCluster CSI podTemplates.
+# published ghcr.io/cozystack/blockstor-* release images. blockstor-csi and
+# its provisioner replace linstor-csi on the LinstorCluster CSI podTemplates;
+# they run pull-request builds, pinned the same way, until the fork publishes
+# a release.
 tests:
   - it: pins blockstor-apiserver by digest
     template: templates/blockstor-apiserver.yaml
@@ -42,7 +44,7 @@ tests:
           path: spec.template.spec.containers[0].image
           pattern: '^ghcr\.io/cozystack/blockstor-satellite:[^@]+@sha256:[0-9a-f]{64}$'
 
-  - it: pins the reused linstor-csi by digest on the LinstorCluster
+  - it: ships blockstor-csi on every CSI podTemplate of the LinstorCluster
     template: templates/cluster.yaml
     documentSelector:
       path: kind
@@ -50,4 +52,154 @@ tests:
     asserts:
       - matchRegex:
           path: spec.csiController.podTemplate.spec.containers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:'
+      - matchRegex:
+          path: spec.csiController.podTemplate.spec.initContainers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:'
+      - matchRegex:
+          path: spec.csiNode.podTemplate.spec.containers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:[^@]+@sha256:[0-9a-f]{64}$'
+      - matchRegex:
+          path: spec.nfsServer.podTemplate.spec.initContainers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:'
+
+  # While blockstor adopts a LINSTOR cluster's volumes, CSI stays on LINSTOR,
+  # and so does its image.
+  - it: keeps linstor-csi while a blockstorMigration is in progress
+    template: templates/cluster.yaml
+    set:
+      blockstorMigration: adopt
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - matchRegex:
+          path: spec.csiController.podTemplate.spec.containers[0].image
           pattern: '^ghcr\.io/cozystack/cozystack/linstor-csi:[^@]+@sha256:[0-9a-f]{64}$'
+
+  # The patched external-provisioner is what writes a golden-image clone's or
+  # a Velero restore's PV with the tenant's Secret instead of the platform
+  # namespace's.
+  - it: runs the patched provisioner with the namespaces it resolves
+    template: templates/cluster.yaml
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - matchRegex:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi-provisioner:[^@]+@sha256:[0-9a-f]{64}$'
+      - contains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --driver-resolved-secret-namespaces=cozy-public,cozy-velero
+      - contains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --driver-resolved-secret-namespace-key=linstor.csi.linbit.com/secret-namespace
+      - contains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --extra-create-metadata=$(EXTRA_CREATE_METADATA)
+
+  - it: keeps the patched provisioner's flags with strict topology off
+    template: templates/cluster.yaml
+    set:
+      linstorCSI.strictTopology: false
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - lengthEqual:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          count: 13
+      - notContains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --strict-topology
+
+  - it: lets the CSI controller read what resolves a volume's namespace
+    template: templates/blockstor-csi-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["cdi.kubevirt.io"]
+            resources: ["volumeclonesources"]
+            verbs: ["get"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["datauploads", "datadownloads"]
+            verbs: ["get"]
+      # The patched external-provisioner watches VolumeSnapshots.
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.storage.k8s.io"]
+            resources: ["volumesnapshots"]
+            verbs: ["get", "list", "watch"]
+
+  # With its token mounted the node plugin also watches PersistentVolumes
+  # and VolumeSnapshotClasses; without that grant the node went without a
+  # registered CSI driver until the informers gave up. No Secrets, ever.
+  - it: lets the CSI node plugin record Events and run its informers, and read no Secret
+    template: templates/blockstor-csi-node-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["persistentvolumes"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list"]
+            - apiGroups: ["snapshot.storage.k8s.io"]
+              resources: ["volumesnapshotclasses"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["events"]
+              verbs: ["create", "patch"]
+      - notContains:
+          path: rules
+          any: true
+          content:
+            resources: ["secrets"]
+
+  - it: binds the Events grant to the CSI node ServiceAccount
+    template: templates/blockstor-csi-node-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: linstor-csi-node
+            namespace: cozy-linstor
+
+  - it: binds it to the CSI controller ServiceAccount
+    template: templates/blockstor-csi-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: linstor-csi-controller
+            namespace: cozy-linstor
+
+  - it: renders no CSI resolver RBAC while a blockstorMigration is in progress
+    template: templates/blockstor-csi-rbac.yaml
+    set:
+      blockstorMigration: hold
+    asserts:
+      - hasDocuments:
+          count: 0
