@@ -193,3 +193,87 @@ spec:
           metadata:
             name: sg-member-pod-e2e
           (metadata.labels."securitygroup.sdn.cozystack.io/sg-member-e2e" == null): true
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: securitygroup-fqdn
+spec:
+  catch:
+  - events: {}
+  - describe:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      name: sg-fqdn-e2e
+  - podLogs:
+      selector: app=sg-fqdn-client
+      tail: 100
+  steps:
+  - name: assert-fqdn-projection
+    try:
+    # External destinations keep the datapath check independent of Service NAT.
+    # The denied site has a disjoint address, so the allowed mapping cannot
+    # accidentally authorize it.
+    - apply:
+        file: fqdn-securitygroup.yaml
+    # The storage-owned DNS rule is what redirects CoreDNS traffic to Cilium's
+    # proxy. Assert its real CRD wire shape, including both DNS transports.
+    - assert:
+        timeout: 1m
+        resource:
+          apiVersion: cilium.io/v2
+          kind: CiliumNetworkPolicy
+          metadata:
+            name: sg-fqdn-e2e
+          spec:
+            (length(egress)): 2
+            (egress[0].toFQDNs[0].matchName): example.com
+            (egress[1].toEndpoints[0].matchLabels):
+              k8s:k8s-app: kube-dns
+              k8s:io.kubernetes.pod.namespace: kube-system
+            (egress[1].toPorts[0].ports[0].port): "53"
+            (egress[1].toPorts[0].ports[0].protocol): UDP
+            (egress[1].toPorts[0].ports[1].port): "53"
+            (egress[1].toPorts[0].ports[1].protocol): TCP
+            (egress[1].toPorts[0].rules.dns[0].matchPattern): "*"
+    # The generated helper must not become a tenant-visible egress rule.
+    - assert:
+        timeout: 1m
+        resource:
+          apiVersion: sdn.cozystack.io/v1alpha1
+          kind: SecurityGroup
+          metadata:
+            name: sg-fqdn-e2e
+          spec:
+            (length(egress)): 1
+            (egress[0].toFQDNs[0].matchName): example.com
+
+  - name: allowed-fqdn-connects
+    try:
+    # The clients are created after the policy and already carry its membership
+    # label, so their initial endpoint generation sees the complete policy.
+    - apply:
+        file: fqdn-client-allowed.yaml
+    - assert:
+        timeout: 1m
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: sg-fqdn-allowed-e2e
+          status:
+            phase: Succeeded
+
+  - name: other-fqdn-remains-denied
+    try:
+    - apply:
+        file: fqdn-client-denied.yaml
+    - assert:
+        timeout: 1m
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: sg-fqdn-denied-e2e
+          status:
+            phase: Succeeded

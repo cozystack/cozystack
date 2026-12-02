@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,12 +166,59 @@ func projectIngress(rules []sdnv1alpha1.IngressRule) []CiliumIngressRule {
 	return out
 }
 
-// projectEgress is the egress counterpart of projectIngress.
+// projectPortRules converts the public port-only rules to Cilium's wider port
+// rule shape. rules.dns is storage-owned and added only by dnsVisibilityRule.
+func projectPortRules(rules []sdnv1alpha1.PortRule) []CiliumPortRule {
+	if rules == nil {
+		return nil
+	}
+	out := make([]CiliumPortRule, len(rules))
+	for i := range rules {
+		out[i].Ports = rules[i].Ports
+	}
+	return out
+}
+
+// reconstructPortRules drops Cilium-only L7 rules from the tenant-facing view.
+func reconstructPortRules(rules []CiliumPortRule) []sdnv1alpha1.PortRule {
+	if rules == nil {
+		return nil
+	}
+	out := make([]sdnv1alpha1.PortRule, len(rules))
+	for i := range rules {
+		out[i].Ports = rules[i].Ports
+	}
+	return out
+}
+
+// dnsVisibilityRule redirects both DNS transports to Cilium's proxy so it can
+// learn the IP mappings required by toFQDNs. Without rules.dns, Cilium allows
+// the DNS packets but never populates its FQDN cache.
+func dnsVisibilityRule() CiliumEgressRule {
+	return CiliumEgressRule{
+		ToEndpoints: []metav1.LabelSelector{{MatchLabels: map[string]string{
+			"k8s:k8s-app":                     "kube-dns",
+			"k8s:io.kubernetes.pod.namespace": "kube-system",
+		}}},
+		ToPorts: []CiliumPortRule{{
+			Ports: []sdnv1alpha1.PortProtocol{
+				{Port: "53", Protocol: "UDP"},
+				{Port: "53", Protocol: "TCP"},
+			},
+			Rules: &CiliumPortRuleRules{DNS: []sdnv1alpha1.FQDNSelector{{MatchPattern: "*"}}},
+		}},
+	}
+}
+
+// projectEgress is the egress counterpart of projectIngress. A policy with any
+// FQDN selector gets one shared DNS visibility rule; per-rule copies would be
+// redundant and would not round-trip through the public SecurityGroup API.
 func projectEgress(rules []sdnv1alpha1.EgressRule) []CiliumEgressRule {
 	if rules == nil {
 		return nil
 	}
-	out := make([]CiliumEgressRule, len(rules))
+	out := make([]CiliumEgressRule, len(rules), len(rules)+1)
+	hasFQDN := false
 	for i := range rules {
 		var eps []metav1.LabelSelector
 		for _, app := range rules[i].ToApp {
@@ -179,12 +227,16 @@ func projectEgress(rules []sdnv1alpha1.EgressRule) []CiliumEgressRule {
 		for _, name := range rules[i].ToSG {
 			eps = append(eps, metav1.LabelSelector{MatchLabels: map[string]string{membershipLabelKey(name): ""}})
 		}
+		hasFQDN = hasFQDN || len(rules[i].ToFQDNs) > 0
 		out[i] = CiliumEgressRule{
 			ToEndpoints: eps,
 			ToCIDR:      append([]string(nil), rules[i].ToCIDR...),
 			ToFQDNs:     rules[i].ToFQDNs,
-			ToPorts:     rules[i].ToPorts,
+			ToPorts:     projectPortRules(rules[i].ToPorts),
 		}
+	}
+	if hasFQDN {
+		out = append(out, dnsVisibilityRule())
 	}
 	return out
 }
@@ -220,15 +272,21 @@ func reconstructIngress(rules []CiliumIngressRule) []sdnv1alpha1.IngressRule {
 	return out
 }
 
-// reconstructEgress is the egress counterpart of reconstructIngress.
+// reconstructEgress is the egress counterpart of reconstructIngress. The exact
+// generated DNS visibility rule is omitted so it never becomes tenant-editable;
+// a hand-edited rule with a different shape remains visible as far as the public
+// API can represent it.
 func reconstructEgress(rules []CiliumEgressRule) []sdnv1alpha1.EgressRule {
 	// Collapse an empty list to nil, so a SecurityGroup that carries no egress
 	// rules round-trips with egress unset.
 	if len(rules) == 0 {
 		return nil
 	}
-	out := make([]sdnv1alpha1.EgressRule, len(rules))
+	out := make([]sdnv1alpha1.EgressRule, 0, len(rules))
 	for i := range rules {
+		if reflect.DeepEqual(rules[i], dnsVisibilityRule()) {
+			continue
+		}
 		var apps []sdnv1alpha1.ApplicationReference
 		var sgs []string
 		for _, ep := range rules[i].ToEndpoints {
@@ -238,13 +296,16 @@ func reconstructEgress(rules []CiliumEgressRule) []sdnv1alpha1.EgressRule {
 				sgs = append(sgs, name)
 			}
 		}
-		out[i] = sdnv1alpha1.EgressRule{
+		out = append(out, sdnv1alpha1.EgressRule{
 			ToApp:   apps,
 			ToSG:    sgs,
 			ToCIDR:  append([]string(nil), rules[i].ToCIDR...),
 			ToFQDNs: rules[i].ToFQDNs,
-			ToPorts: rules[i].ToPorts,
-		}
+			ToPorts: reconstructPortRules(rules[i].ToPorts),
+		})
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -542,20 +603,22 @@ func normalizePortProtocols(spec *CiliumNetworkPolicySpec) {
 	if spec == nil {
 		return
 	}
-	norm := func(rules []sdnv1alpha1.PortRule) {
-		for i := range rules {
-			for j := range rules[i].Ports {
-				if p := &rules[i].Ports[j]; p.Protocol != "" {
-					p.Protocol = strings.ToUpper(p.Protocol)
-				}
+	norm := func(ports []sdnv1alpha1.PortProtocol) {
+		for i := range ports {
+			if ports[i].Protocol != "" {
+				ports[i].Protocol = strings.ToUpper(ports[i].Protocol)
 			}
 		}
 	}
 	for i := range spec.Ingress {
-		norm(spec.Ingress[i].ToPorts)
+		for j := range spec.Ingress[i].ToPorts {
+			norm(spec.Ingress[i].ToPorts[j].Ports)
+		}
 	}
 	for i := range spec.Egress {
-		norm(spec.Egress[i].ToPorts)
+		for j := range spec.Egress[i].ToPorts {
+			norm(spec.Egress[i].ToPorts[j].Ports)
+		}
 	}
 }
 
