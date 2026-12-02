@@ -12,16 +12,19 @@ import (
 	"sort"
 	"strings"
 
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
 
 	migrationv1alpha1 "github.com/cozystack/cozystack/api/migration/v1alpha1"
 	corev1alpha1 "github.com/cozystack/cozystack/pkg/apis/core/v1alpha1"
+	"github.com/cozystack/cozystack/pkg/encryptionkey/driver"
 )
 
 // kubevirtNamespace is where the singleton KubeVirt CR lives.
@@ -64,8 +67,10 @@ var (
 
 const defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-class"
 
-// DefaultProviders returns the registry of dropdown sources.
-func DefaultProviders(dyn dynamic.Interface) map[string]providerFunc {
+// DefaultProviders returns the registry of dropdown sources. keyDrivers are
+// the storage drivers that encrypt under a tenant's key on this cluster; the
+// StorageClass source marks the classes they claim.
+func DefaultProviders(dyn dynamic.Interface, keyDrivers ...driver.Driver) map[string]providerFunc {
 	return map[string]providerFunc{
 		"gpu":             gpuProvider(dyn),
 		"instancetype":    nameListProvider(dyn, gvrInstancetype),
@@ -73,7 +78,7 @@ func DefaultProviders(dyn dynamic.Interface) map[string]providerFunc {
 		"network":         nameListNamespacedProvider(dyn, gvrNADs),
 		"image":           imageProvider(dyn),
 		"storagepool":     storagePoolProvider(dyn),
-		"storageclass":    storageClassProvider(dyn),
+		"storageclass":    storageClassProvider(dyn, keyDrivers),
 		"backupclass":     nameListProvider(dyn, gvrBackupClass),
 		"vmdisk":          vmDiskProvider(dyn),
 		"plan":            nameListNamespacedProvider(dyn, gvrPlans),
@@ -180,10 +185,16 @@ func appKindProvider(dyn dynamic.Interface) providerFunc {
 	}
 }
 
+// tenantKeyDescription marks a class that encrypts under the tenant's own
+// key. A pod waits for the key, so the description says where it is set.
+const tenantKeyDescription = "Encrypted with the tenant's own key; volumes open once the key is set (core.cozystack.io encryptionkeys/default)"
+
 // storageClassProvider lists StorageClasses and marks the cluster-default one
 // (annotated storageclass.kubernetes.io/is-default-class) so the UI can
-// preselect it.
-func storageClassProvider(dyn dynamic.Interface) providerFunc {
+// preselect it. A class a key driver claims is listed like any other and
+// described as encrypted with the tenant's key; the same driver code decides
+// it as in cozystack-controller, so the class needs no label of its own.
+func storageClassProvider(dyn dynamic.Interface, keyDrivers []driver.Driver) providerFunc {
 	return func(ctx context.Context, _ string) ([]corev1alpha1.OptionItem, error) {
 		list, err := dyn.Resource(gvrStorageClass).List(ctx, listOpts())
 		if err != nil {
@@ -196,6 +207,12 @@ func storageClassProvider(dyn dynamic.Interface) providerFunc {
 			item := corev1alpha1.OptionItem{Value: name, Default: isDefault}
 			if isDefault {
 				item.Label = name + " (default)"
+			}
+			if len(keyDrivers) > 0 {
+				sc := &storagev1.StorageClass{}
+				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, sc); err == nil && driver.Claiming(keyDrivers, sc) != nil {
+					item.Description = tenantKeyDescription
+				}
 			}
 			items = append(items, item)
 		}
