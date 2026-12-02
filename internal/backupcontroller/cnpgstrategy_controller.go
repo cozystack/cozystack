@@ -1195,7 +1195,7 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 	if needsRolloutStamp {
 		// Pods recreated between the ObjectStore write and this Cluster apply
 		// may still run the previous sidecar configuration.
-		stamp = metav1.Now().UTC().Format(time.RFC3339Nano)
+		stamp = r.clock().UTC().Format(time.RFC3339Nano)
 	}
 	if stamp != "" {
 		patch.Annotations = map[string]string{cnpgPluginAttachedAtAnnotation: stamp}
@@ -1236,12 +1236,12 @@ func (r *BackupJobReconciler) objectStoreChangeRecord(ctx context.Context, desir
 	sidecarChanged = !apiequality.Semantic.DeepEqual(live.Spec.InstanceSidecarConfiguration, dry.Spec.InstanceSidecarConfiguration)
 	sidecarChangedAt = live.Annotations[cnpgSidecarChangedAtAnnotation]
 	if sidecarChanged {
-		sidecarChangedAt = metav1.Now().UTC().Format(time.RFC3339Nano)
+		sidecarChangedAt = r.clock().UTC().Format(time.RFC3339Nano)
 	} else if sidecarChangedAt != "" {
 		if _, ok, err := cnpgRecordedTime(sidecarChangedAt); err != nil || !ok {
 			// An invalid record cannot prove that the Cluster's rollout clock is
 			// current; refresh it conservatively with this successful apply.
-			sidecarChangedAt = metav1.Now().UTC().Format(time.RFC3339Nano)
+			sidecarChangedAt = r.clock().UTC().Format(time.RFC3339Nano)
 		}
 	}
 	if !apiequality.Semantic.DeepEqual(live.Spec.Configuration, dry.Spec.Configuration) {

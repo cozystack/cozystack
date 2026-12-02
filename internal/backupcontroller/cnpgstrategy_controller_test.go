@@ -2691,6 +2691,31 @@ func TestReconcileCNPG_SidecarChangeRetryStartsClockAtSuccessfulClusterApply(t *
 		t.Fatalf("age rollout latch: %v", err)
 	}
 	oldLatchAt := latch.LastTransitionTime
+	baselineCluster := &cnpgtypes.Cluster{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, baselineCluster); err != nil {
+		t.Fatalf("get Cluster before retry scenario: %v", err)
+	}
+	clockStart := time.Now().UTC().Truncate(time.Second)
+	objectStoreChangedAt := clockStart
+	failedClusterApplyAt := clockStart.Add(time.Second)
+	successfulClusterApplyAt := clockStart.Add(2 * time.Second)
+	clockTimes := []time.Time{objectStoreChangedAt, failedClusterApplyAt, successfulClusterApplyAt}
+	clockCalls := 0
+	f.r.now = func() time.Time {
+		if clockCalls == len(clockTimes) {
+			t.Fatalf("controller clock called more than %d times", len(clockTimes))
+		}
+		at := clockTimes[clockCalls]
+		clockCalls++
+		return at
+	}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, store); err != nil {
+		t.Fatalf("get ObjectStore before retry scenario: %v", err)
+	}
+	store.Spec.InstanceSidecarConfiguration = nil
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatalf("drop sidecar configuration before retry scenario: %v", err)
+	}
 
 	failedClusterWrite := false
 	var patchTypes []string
@@ -2732,6 +2757,19 @@ func TestReconcileCNPG_SidecarChangeRetryStartsClockAtSuccessfulClusterApply(t *
 	if store.Annotations[cnpgSidecarChangedAtAnnotation] == "" {
 		t.Fatalf("ObjectStore lacks %s after its sidecar configuration changed", cnpgSidecarChangedAtAnnotation)
 	}
+	if got := store.Annotations[cnpgSidecarChangedAtAnnotation]; got != objectStoreChangedAt.Format(time.RFC3339Nano) {
+		t.Fatalf("ObjectStore %s = %q, want its distinct write time %s", cnpgSidecarChangedAtAnnotation, got, objectStoreChangedAt.Format(time.RFC3339Nano))
+	}
+	if clockCalls != 2 {
+		t.Fatalf("clock calls after failed Cluster apply = %d, want 2", clockCalls)
+	}
+	clusterBeforeRetry := &cnpgtypes.Cluster{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, clusterBeforeRetry); err != nil {
+		t.Fatalf("get Cluster after failed retry attempt: %v", err)
+	}
+	if got := clusterBeforeRetry.Annotations[cnpgPluginAttachedAtAnnotation]; got != baselineCluster.Annotations[cnpgPluginAttachedAtAnnotation] {
+		t.Fatalf("Cluster %s changed to %q despite the failed apply; want previous value %q", cnpgPluginAttachedAtAnnotation, got, baselineCluster.Annotations[cnpgPluginAttachedAtAnnotation])
+	}
 
 	// The retry sees no config difference. It must still use the successful
 	// Cluster apply time as the rollout start, rather than the aged latch.
@@ -2751,7 +2789,13 @@ func TestReconcileCNPG_SidecarChangeRetryStartsClockAtSuccessfulClusterApply(t *
 	if err != nil || !ok {
 		t.Fatalf("Cluster %s = %q, want a valid rollout start time (ok=%t, err=%v)", cnpgPluginAttachedAtAnnotation, cluster.Annotations[cnpgPluginAttachedAtAnnotation], ok, err)
 	}
-	if !rollout.LastTransitionTime.Time.Truncate(time.Second).Equal(clusterStart.Truncate(time.Second)) {
+	if !clusterStart.Equal(successfulClusterApplyAt) {
+		t.Fatalf("Cluster %s = %s, want the successful retry time %s", cnpgPluginAttachedAtAnnotation, clusterStart, successfulClusterApplyAt)
+	}
+	if clusterStart.Equal(objectStoreChangedAt) {
+		t.Fatalf("Cluster %s reused the ObjectStore write time %s", cnpgPluginAttachedAtAnnotation, clusterStart)
+	}
+	if !rollout.LastTransitionTime.Time.Equal(clusterStart) {
 		t.Fatalf("rollout latch time %s differs from successful Cluster apply time %s", rollout.LastTransitionTime, clusterStart)
 	}
 	clusterStamp := cluster.Annotations[cnpgPluginAttachedAtAnnotation]
