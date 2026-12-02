@@ -77,10 +77,14 @@ func newResumeFixture(t *testing.T, kind, app string, disks []string, completedA
 	for _, hr := range releases {
 		objs = append(objs, hr)
 	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(s, map[schema.GroupVersionResource]string{
+	listKinds := map[schema.GroupVersionResource]string{
 		helmReleaseGVR: "HelmReleaseList",
 		dataVolumeGVR:  "DataVolumeList",
-	}, objs...)
+	}
+	for gvk, res := range leftoverGVKs {
+		listKinds[gvk.GroupVersion().WithResource(res)] = gvk.Kind + "List"
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(s, listKinds, objs...)
 	return &resumeFixture{
 		t:      t,
 		c:      c,
@@ -484,5 +488,40 @@ func TestReconcileVeleroRestore_FailureKeepsTheDisks(t *testing.T) {
 	assertPreRevertCopyKept(t, f.r, "sys")
 	if !strings.Contains(rj.Status.Message, origClaimName("sys")) {
 		t.Errorf("message %q does not name the kept PVC %s", rj.Status.Message, origClaimName("sys"))
+	}
+}
+
+// The failure message of a restore whose VM release failed after Velero ran
+// names what Velero left outside Helm, next to the kept disks.
+func TestReconcileVeleroRestore_FailureNamesRestoredObjects(t *testing.T) {
+	f := readyFixture(t)
+	f.r.RESTMapper = leftoverRESTMapper()
+	f.add(keptCopy("sys", "rj-uid")...)
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: veleroNamespace, Name: "rj-a"}, &velerov1.Restore{}); err != nil {
+		t.Fatalf("get Velero Restore: %v", err)
+	}
+	for _, obj := range []*unstructured.Unstructured{
+		restoredObject(vmGVK, "vm-instance-a", "rj-a", "vm-instance-a"),
+		restoredObject(pcGVK, "vm-instance-a", "rj-a", "vm-instance-a"),
+	} {
+		gvk := obj.GroupVersionKind()
+		if _, err := f.dyn.Resource(gvk.GroupVersion().WithResource(leftoverGVKs[gvk])).Namespace(resumeTestNS).
+			Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create %s: %v", obj.GetName(), err)
+		}
+	}
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionFalse, false, "render error")
+	rj := f.reconcile()
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("Phase = %q, want Failed", rj.Status.Phase)
+	}
+	for _, want := range []string{
+		origClaimName("sys"),
+		"Velero restored tenant-root/PortClaim/vm-instance-a, tenant-root/VirtualMachine/vm-instance-a outside Helm, left in place",
+	} {
+		if !strings.Contains(rj.Status.Message, want) {
+			t.Errorf("message %q does not contain %q", rj.Status.Message, want)
+		}
 	}
 }

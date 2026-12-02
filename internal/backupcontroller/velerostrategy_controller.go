@@ -892,7 +892,8 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 				return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
 					"Velero restored the data, but HelmRelease %s did not recreate its DataVolume within %s of the restore; the VM cannot start until it does",
 					strings.Join(waiting, ", "), restoreReleasesDeadline)+
-					r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts))
+					r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts)+
+					r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace))
 			}
 			r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "ResumeRelease",
 				fmt.Sprintf("Waiting for HelmRelease %s to recreate its DataVolume", strings.Join(waiting, ", ")))
@@ -901,7 +902,10 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		// The forced upgrades are only requested above; a release that
 		// fails to render or apply leaves the application broken, so the
 		// job succeeds only once each one is Ready again.
-		leftovers := func() string { return r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts) }
+		leftovers := func() string {
+			return r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts) +
+				r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace)
+		}
 		if done, res, err := r.awaitRestoredReleases(ctx, restoreJob, target.Namespace, restoredReleases(backup, ur, target), leftovers); !done {
 			return res, err
 		}
@@ -938,7 +942,8 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 			message = fmt.Sprintf("%s: %s", message, strings.Join(veleroRestore.Status.ValidationErrors, "; "))
 		}
 		return r.markPreparedRestoreFailed(ctx, restoreJob, message+
-			r.preparedRestoreLeftovers(ctx, restoreJob, backup, r.restoredUnderlyingResources(ctx, backup, veleroBackupName), target, restoreOpts))
+			r.preparedRestoreLeftovers(ctx, restoreJob, backup, r.restoredUnderlyingResources(ctx, backup, veleroBackupName), target, restoreOpts)+
+			r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace))
 	}
 
 	// Still in progress (InProgress, New, etc.)
