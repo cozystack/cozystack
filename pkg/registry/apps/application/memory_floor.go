@@ -62,20 +62,25 @@ func (r *REST) validateWorkloadMemory(app *appsv1alpha1.Application, previous *a
 	return nil
 }
 
-// Only walk declared object fields. Arbitrary chart settings and tenant resourceQuotas
-// can also contain keys named "memory", with different semantics.
+// Only walk fields the schema declares, by name or as typed map values such as node
+// groups and storage pools. Arbitrary chart settings and tenant resourceQuotas can also
+// contain keys named "memory", with different semantics. Workload resources are a
+// declared resources field with cpu and memory quantities.
 func changedWorkloadMemory(values, old map[string]any, schema *structuralschema.Structural, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, key := range sortedKeys(values) {
 		child, declared := schema.Properties[key]
+		resources := declared && key == "resources"
+		if !declared && schema.AdditionalProperties != nil && schema.AdditionalProperties.Structural != nil {
+			child, declared = *schema.AdditionalProperties.Structural, true
+		}
 		current, ok := values[key].(map[string]any)
 		if !declared || !ok {
 			continue
 		}
 		previous, _ := old[key].(map[string]any)
 		where := path.Child(key)
-		_, preset := schema.Properties["resourcesPreset"]
-		if key == "resources" && preset && child.Properties["memory"].XIntOrString && child.Properties["cpu"].XIntOrString {
+		if resources && child.Properties["memory"].XIntOrString && child.Properties["cpu"].XIntOrString {
 			memory := current["memory"]
 			if memory == nil || reflect.DeepEqual(memory, previous["memory"]) {
 				continue
