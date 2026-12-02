@@ -15,8 +15,10 @@ limitations under the License.
 */
 
 // Package gpu holds the names and limits that the GPU components of
-// cozystack-controller and cozystack-api share; package model holds their
-// pure logic. What the components do with them is specified in the
+// cozystack-controller and cozystack-api share, and the readers of other
+// projects' objects, such as the KubeVirt permittedHostDevices table;
+// package model holds the logic over cozystack's own types, which knows
+// nothing of KubeVirt. What the components do with them is specified in the
 // GPUDevice design:
 // https://github.com/cozystack/community/tree/main/design-proposals/gpudevice
 package gpu
