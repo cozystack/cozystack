@@ -199,6 +199,9 @@ kind: Test
 metadata:
   name: securitygroup-fqdn
 spec:
+  # Avoid tenant-test's additive world egress allow; the SecurityGroup's
+  # generated helper supplies the DNS access this isolated namespace needs.
+  namespace: sg-fqdn-e2e
   catch:
   - events: {}
   - describe:
@@ -209,11 +212,35 @@ spec:
       selector: app=sg-fqdn-client
       tail: 100
   steps:
+  - name: create-isolated-fqdn-namespace
+    try:
+    - apply:
+        resource:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: sg-fqdn-e2e
+
+  - name: create-controlled-fqdn-endpoints
+    try:
+    # Selector-less headless Services make CoreDNS return the Compose fixture
+    # addresses directly: no Service NAT, Pod identity or public service is
+    # involved. Direct preflight proves both HTTP servers are alive before the
+    # denied client relies on a dropped connection.
+    - apply:
+        file: fqdn-external-dns.yaml
+    - script:
+        timeout: 30s
+        content: |
+          set -eu
+          for ip in 192.168.123.251 192.168.123.252; do
+            curl --fail --silent --show-error --max-time 5 --output /dev/null "http://${ip}/"
+          done
+        check:
+          ($error == null): true
+
   - name: assert-fqdn-projection
     try:
-    # External destinations keep the datapath check independent of Service NAT.
-    # The denied site has a disjoint address, so the allowed mapping cannot
-    # accidentally authorize it.
     - apply:
         file: fqdn-securitygroup.yaml
     # The storage-owned DNS rule is what redirects CoreDNS traffic to Cilium's
@@ -227,7 +254,7 @@ spec:
             name: sg-fqdn-e2e
           spec:
             (length(egress)): 2
-            (egress[0].toFQDNs[0].matchName): example.com
+            (egress[0].toFQDNs[0].matchName): sg-fqdn-allowed-e2e.sg-fqdn-e2e.svc.cozy.local
             (egress[1].toEndpoints[0].matchLabels):
               k8s:k8s-app: kube-dns
               k8s:io.kubernetes.pod.namespace: kube-system
@@ -246,7 +273,7 @@ spec:
             name: sg-fqdn-e2e
           spec:
             (length(egress)): 1
-            (egress[0].toFQDNs[0].matchName): example.com
+            (egress[0].toFQDNs[0].matchName): sg-fqdn-allowed-e2e.sg-fqdn-e2e.svc.cozy.local
 
   - name: allowed-fqdn-connects
     try:

@@ -22,6 +22,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternal "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	sdnv1alpha1 "github.com/cozystack/cozystack/pkg/apis/sdn/v1alpha1"
@@ -239,6 +241,99 @@ func projectEgress(rules []sdnv1alpha1.EgressRule) []CiliumEgressRule {
 		out = append(out, dnsVisibilityRule())
 	}
 	return out
+}
+
+// ensureDNSVisibility adds the helper to a stored FQDN policy that predates it.
+// The bool reports whether the spec changed.
+func ensureDNSVisibility(spec *CiliumNetworkPolicySpec) bool {
+	if spec == nil {
+		return false
+	}
+	hasFQDN := false
+	for _, rule := range spec.Egress {
+		if reflect.DeepEqual(rule, dnsVisibilityRule()) {
+			return false
+		}
+		hasFQDN = hasFQDN || len(rule.ToFQDNs) > 0
+	}
+	if !hasFQDN {
+		return false
+	}
+	spec.Egress = append(spec.Egress, dnsVisibilityRule())
+	return true
+}
+
+// ensureDNSVisibilityUnstructured changes only spec.egress. Rebuilding the
+// whole object through the partial mirror would discard native Cilium fields
+// that the SecurityGroup API does not model.
+func ensureDNSVisibilityUnstructured(np *unstructured.Unstructured) (bool, error) {
+	egress, _, err := unstructured.NestedSlice(np.Object, "spec", "egress")
+	if err != nil {
+		return false, fmt.Errorf("decode egress: %w", err)
+	}
+	rules := make([]CiliumEgressRule, len(egress))
+	for i := range egress {
+		rawRule, ok := egress[i].(map[string]any)
+		if !ok {
+			return false, fmt.Errorf("decode egress rule %d: expected an object", i)
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(rawRule, &rules[i]); err != nil {
+			return false, fmt.Errorf("decode egress rule %d: %w", i, err)
+		}
+	}
+	spec := &CiliumNetworkPolicySpec{Egress: rules}
+	if !ensureDNSVisibility(spec) {
+		return false, nil
+	}
+	helper := dnsVisibilityRule()
+	rawHelper, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&helper)
+	if err != nil {
+		return false, fmt.Errorf("encode DNS visibility rule: %w", err)
+	}
+	if err := unstructured.SetNestedSlice(np.Object, append(egress, rawHelper), "spec", "egress"); err != nil {
+		return false, fmt.Errorf("encode egress: %w", err)
+	}
+	return true, nil
+}
+
+// MigrateDNSVisibility adds the storage-owned DNS helper to FQDN policies
+// written before the helper became part of the projection. RetryOnConflict also
+// lets the two API replicas run the migration concurrently: the loser re-reads
+// the winner's update and sees that no write is needed.
+func MigrateDNSVisibility(ctx context.Context, c client.Client) error {
+	list := &CiliumNetworkPolicyList{}
+	if err := c.List(ctx, list, client.MatchingLabels{sgLabelKey: sgLabelValue}); err != nil {
+		return fmt.Errorf("list SecurityGroup policies: %w", err)
+	}
+	for _, item := range list.Items {
+		key := types.NamespacedName{Namespace: item.Namespace, Name: item.Name}
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			np := &unstructured.Unstructured{}
+			np.SetGroupVersionKind(ciliumGroupVersion.WithKind(cnpKind))
+			if err := c.Get(ctx, key, np); err != nil {
+				if apierrors.IsNotFound(err) {
+					return nil
+				}
+				return err
+			}
+			deletionTimestamp := np.GetDeletionTimestamp()
+			if np.GetLabels()[sgLabelKey] != sgLabelValue || (deletionTimestamp != nil && !deletionTimestamp.IsZero()) {
+				return nil
+			}
+			changed, err := ensureDNSVisibilityUnstructured(np)
+			if err != nil || !changed {
+				return err
+			}
+			err = c.Update(ctx, np)
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}); err != nil {
+			return fmt.Errorf("migrate SecurityGroup policy %s: %w", key, err)
+		}
+	}
+	return nil
 }
 
 // reconstructIngress is the inverse of projectIngress, reading Cilium ingress
