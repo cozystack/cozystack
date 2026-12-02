@@ -16,6 +16,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	corev1alpha1 "github.com/cozystack/cozystack/pkg/apis/core/v1alpha1"
+	"github.com/cozystack/cozystack/pkg/encryptionkey/driver"
 )
 
 // listKinds maps the GVRs the providers query to the synthetic List kinds the
@@ -386,6 +387,43 @@ func TestStorageClassProviderMarksDefault(t *testing.T) {
 	slow, ok := itemByValue(items, "slow")
 	if !ok || slow.Default || slow.Label != "" {
 		t.Errorf("slow = %+v, want no default mark", slow)
+	}
+}
+
+// A tenant-key class is listed like any other, described as encrypted with
+// the tenant's key, and only where a driver that claims it is enabled.
+func TestStorageClassProviderMarksTenantKeyClasses(t *testing.T) {
+	scGVK := gvrStorageClass.GroupVersion().WithKind("StorageClass")
+	tenantKey := newObj(scGVK, "", "replicated-tenant-key", nil)
+	tenantKey.Object["provisioner"] = "linstor.csi.linbit.com"
+	tenantKey.Object["parameters"] = map[string]any{
+		"linstor.csi.linbit.com/layerList":               "drbd storage",
+		"blockstor.cozystack.io/encryption":              "tenant-key",
+		"csi.storage.k8s.io/node-stage-secret-name":      "default.encryption-key",
+		"csi.storage.k8s.io/node-stage-secret-namespace": "${pvc.namespace}",
+	}
+	plain := newObj(scGVK, "", "replicated", nil)
+	plain.Object["provisioner"] = "linstor.csi.linbit.com"
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(), tenantKey, plain)
+
+	items, err := DefaultProviders(dyn, &driver.BlockstorCSI{})["storageclass"](context.Background(), "tenant-acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, ok := itemByValue(items, "replicated-tenant-key")
+	if !ok || marked.Description != tenantKeyDescription {
+		t.Errorf("tenant-key class = %+v", marked)
+	}
+	if other, _ := itemByValue(items, "replicated"); other.Description != "" {
+		t.Errorf("plain class = %+v", other)
+	}
+
+	items, err = DefaultProviders(dyn)["storageclass"](context.Background(), "tenant-acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unmarked, _ := itemByValue(items, "replicated-tenant-key"); unmarked.Description != "" {
+		t.Errorf("marked with no driver enabled: %+v", unmarked)
 	}
 }
 
