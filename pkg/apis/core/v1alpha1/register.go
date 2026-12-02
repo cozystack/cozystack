@@ -68,7 +68,10 @@ func RegisterStaticTypes(scheme *runtime.Scheme) {
 		&Credential{},
 		&CredentialList{},
 		&CredentialRequest{},
+		&EncryptionKey{},
+		&EncryptionKeyList{},
+		&EncryptionKeyRequest{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
-	klog.V(1).Info("Registered static kinds: TenantNamespace, TenantSecret, TenantModule, Option, Tap, Credential, CredentialRequest")
+	klog.V(1).Info("Registered static kinds: TenantNamespace, TenantSecret, TenantModule, Option, Tap, Credential, CredentialRequest, EncryptionKey, EncryptionKeyRequest")
 }
