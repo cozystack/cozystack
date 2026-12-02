@@ -205,6 +205,67 @@ func TestCreateGetSpecRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFQDNProjectionAddsDNSVisibility(t *testing.T) {
+	// Cilium only learns FQDN mappings from DNS traffic redirected to its proxy.
+	// The tenant-facing API has no rules.dns field, so the backing policy must add
+	// the CoreDNS visibility rule itself and hide that implementation detail on read.
+	r := newTestREST(t)
+	in := &sdnv1alpha1.SecurityGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "sg-fqdn", Namespace: testNamespace},
+		Spec: sdnv1alpha1.SecurityGroupSpec{
+			Egress: []sdnv1alpha1.EgressRule{
+				{ToFQDNs: []sdnv1alpha1.FQDNSelector{{MatchName: "api.example.org"}}},
+				{ToFQDNs: []sdnv1alpha1.FQDNSelector{{MatchPattern: "*.example.org"}}},
+			},
+		},
+	}
+	createSG(t, r, in)
+
+	spec := specWire(t, getBackingPolicy(t, r, "sg-fqdn"))
+	egress, ok := spec["egress"].([]any)
+	if !ok || len(egress) != 3 {
+		t.Fatalf("FQDN policy must add exactly one DNS visibility rule: %v", spec["egress"])
+	}
+	wantDNSRule := map[string]any{
+		"toEndpoints": []any{map[string]any{
+			"matchLabels": map[string]any{
+				"k8s:k8s-app":                     "kube-dns",
+				"k8s:io.kubernetes.pod.namespace": "kube-system",
+			},
+		}},
+		"toPorts": []any{map[string]any{
+			"ports": []any{
+				map[string]any{"port": "53", "protocol": "UDP"},
+				map[string]any{"port": "53", "protocol": "TCP"},
+			},
+			"rules": map[string]any{
+				"dns": []any{map[string]any{"matchPattern": "*"}},
+			},
+		}},
+	}
+	if !reflect.DeepEqual(egress[2], wantDNSRule) {
+		t.Fatalf("generated DNS visibility rule mismatch:\n got: %#v\nwant: %#v", egress[2], wantDNSRule)
+	}
+
+	out, err := r.Get(ctxNS(), "sg-fqdn", &metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get returned error: %v", err)
+	}
+	if got := out.(*sdnv1alpha1.SecurityGroup).Spec; !reflect.DeepEqual(got, in.Spec) {
+		t.Fatalf("DNS visibility rule leaked into SecurityGroup round-trip:\n got: %+v\nwant: %+v", got, in.Spec)
+	}
+}
+
+func TestNonFQDNProjectionAddsNoDNSVisibility(t *testing.T) {
+	r := newTestREST(t)
+	createSG(t, r, sgWithEgress("sg-cidr", sdnv1alpha1.EgressRule{ToCIDR: []string{"192.0.2.0/24"}}))
+
+	spec := specWire(t, getBackingPolicy(t, r, "sg-cidr"))
+	if egress, _ := spec["egress"].([]any); len(egress) != 1 {
+		t.Fatalf("non-FQDN policy must not gain a DNS visibility rule: %v", spec["egress"])
+	}
+}
+
 func TestEgressPeerProjectionRoundTrip(t *testing.T) {
 	// Egress toApp/toSG peers mirror the ingress fromApp/fromSG path: toApp
 	// projects to a lineage-label endpointSelector and toSG to the referenced
@@ -1601,7 +1662,7 @@ func TestCreateAcceptsValidPortOrFQDN(t *testing.T) {
 			if err := r.c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: "sg-ok"}, np); err != nil {
 				t.Fatalf("backing policy not found: %v", err)
 			}
-			if got := np.Spec.Egress[0]; !reflect.DeepEqual(got.ToFQDNs, rule.ToFQDNs) || !reflect.DeepEqual(got.ToPorts, rule.ToPorts) {
+			if got := np.Spec.Egress[0]; !reflect.DeepEqual(got.ToFQDNs, rule.ToFQDNs) || !reflect.DeepEqual(reconstructPortRules(got.ToPorts), rule.ToPorts) {
 				t.Fatalf("egress rule not projected 1:1: got %+v, want %+v", got, rule)
 			}
 		})

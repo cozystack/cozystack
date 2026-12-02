@@ -42,12 +42,10 @@ update:
 	agent=$$(yq e '.image.digest' charts/cilium/values.yaml) && \
 	operator=$$(yq e '.operator.image.genericDigest' charts/cilium/values.yaml) && \
 	case "$$agent$$operator" in *null*|"") echo "ERROR: charts/cilium/values.yaml lacks .image.digest or .operator.image.genericDigest" >&2; exit 1;; esac && \
-	$(SED_INPLACE) "s/ARG VERSION=.*/ARG VERSION=v$${version}@$${agent}/" images/cilium/Dockerfile && \
+	$(SED_INPLACE) -e "s/ARG VERSION=.*/ARG VERSION=v$${version}/" -e "s/ARG UPSTREAM_DIGEST=.*/ARG UPSTREAM_DIGEST=$${agent}/" images/cilium/Dockerfile && \
 	$(SED_INPLACE) -e "s/ARG VERSION=.*/ARG VERSION=v$${version}/" -e "s/ARG UPSTREAM_DIGEST=.*/ARG UPSTREAM_DIGEST=$${operator}/" images/cilium-operator/Dockerfile
-	# The operator patches are Go and touch several files, so they are checked
-	# against the whole source tree of the new tag, and the operator builder
-	# takes the Go toolchain of upstream's builder image, which compiles the
-	# upstream operator.
+	# Both patch sets touch Go source, so check them against the whole source
+	# tree of the new tag and re-pin each image's source hash and builder.
 	version=$$(awk '$$1 == "version:" {print $$2}' charts/cilium/Chart.yaml) && \
 	tmpdir=$$(mktemp -d) && \
 	{ curl --fail --silent --show-error --location -o "$$tmpdir/source.tar.gz" \
@@ -55,34 +53,23 @@ update:
 		mkdir "$$tmpdir/src" && tar -xzf "$$tmpdir/source.tar.gz" --strip-components=1 -C "$$tmpdir/src" || { rm -rf "$$tmpdir"; exit 1; }; } && \
 	source=$$(sha256sum "$$tmpdir/source.tar.gz" | cut -d' ' -f1) && \
 	$(SED_INPLACE) "s/ARG SOURCE_SHA256=.*/ARG SOURCE_SHA256=$${source}/" images/cilium-operator/Dockerfile && \
+	$(SED_INPLACE) "s/ARG SOURCE_SHA256=.*/ARG SOURCE_SHA256=$${source}/" images/cilium/Dockerfile && \
 	{ git -C "$$tmpdir/src" apply --check $(CURDIR)/images/cilium-operator/patches/*.diff || \
 		{ echo "ERROR: images/cilium-operator/patches/*.diff no longer apply to cilium v$${version}; regenerate them, or drop the ones the new tag already carries" >&2; \
 		rm -rf "$$tmpdir"; exit 1; }; } && \
-	golang=$$(sed -n 's/^ARG GOLANG_IMAGE=//p' "$$tmpdir/src/images/builder/Dockerfile") && \
+	{ git -C "$$tmpdir/src" apply --check $(CURDIR)/images/cilium/patches/*.diff || \
+		{ echo "ERROR: images/cilium/patches/*.diff no longer apply to cilium v$${version}; regenerate them, or drop the ones the new tag already carries" >&2; \
+		rm -rf "$$tmpdir"; exit 1; }; } && \
+	golang=$$(sed --quiet 's/^ARG GOLANG_IMAGE=//p' "$$tmpdir/src/images/builder/Dockerfile") && \
 	{ [ -n "$$golang" ] || { echo "ERROR: no GOLANG_IMAGE in upstream images/builder/Dockerfile v$${version}" >&2; rm -rf "$$tmpdir"; exit 1; }; } && \
 	$(SED_INPLACE) "s|^FROM --platform=\$$BUILDPLATFORM [^ ]* AS builder$$|FROM --platform=\$$BUILDPLATFORM $${golang} AS builder|" images/cilium-operator/Dockerfile && \
-	{ grep -qF "FROM --platform=\$$BUILDPLATFORM $${golang} AS builder" images/cilium-operator/Dockerfile || \
+	{ grep --quiet --fixed-strings "FROM --platform=\$$BUILDPLATFORM $${golang} AS builder" images/cilium-operator/Dockerfile || \
 		{ echo "ERROR: the builder FROM line in images/cilium-operator/Dockerfile was not re-pinned; its shape no longer matches the update recipe" >&2; rm -rf "$$tmpdir"; exit 1; }; } && \
-	rm -rf "$$tmpdir"
-	# Verify the BPF patches still apply to the new upstream tag, so the bump
-	# author learns about drift immediately instead of at image build.
-	version=$$(awk '$$1 == "version:" {print $$2}' charts/cilium/Chart.yaml) && \
-	tmpdir=$$(mktemp -d) && \
-	{ curl --fail --silent --show-error --location \
-		"https://raw.githubusercontent.com/cilium/cilium/v$${version}/bpf/bpf_host.c" \
-		-o "$$tmpdir/bpf_host.c" || { rm -rf "$$tmpdir"; exit 1; }; } && \
-	{ patch --dry-run --batch --forward --fuzz=0 -p1 -d "$$tmpdir" \
-		< images/cilium/patches/pass-ipv6-to-stack-when-ipv6-datapath-disabled.diff || \
-		{ echo "ERROR: images/cilium/patches/pass-ipv6-to-stack-when-ipv6-datapath-disabled.diff no longer applies to upstream bpf/bpf_host.c v$${version}; regenerate it for the new cilium version" >&2; \
-		rm -rf "$$tmpdir"; exit 1; }; } && \
-	mkdir -p "$$tmpdir/lib" && \
-	{ curl --fail --silent --show-error --location \
-		"https://raw.githubusercontent.com/cilium/cilium/v$${version}/bpf/lib/nodeport_egress.h" \
-		-o "$$tmpdir/lib/nodeport_egress.h" || { rm -rf "$$tmpdir"; exit 1; }; } && \
-	{ patch --dry-run --batch --forward --fuzz=0 -p1 -d "$$tmpdir" \
-		< images/cilium/patches/skip-snat-conflict-for-local-destinations.diff || \
-		{ echo "ERROR: images/cilium/patches/skip-snat-conflict-for-local-destinations.diff no longer applies to upstream bpf/lib/nodeport_egress.h v$${version}; regenerate it for the new cilium version" >&2; \
-		rm -rf "$$tmpdir"; exit 1; }; } && \
+	builder=$$(sed --quiet 's/^ARG CILIUM_BUILDER_IMAGE=//p' "$$tmpdir/src/images/cilium/Dockerfile") && \
+	{ [ -n "$$builder" ] || { echo "ERROR: no CILIUM_BUILDER_IMAGE in upstream images/cilium/Dockerfile v$${version}" >&2; rm -rf "$$tmpdir"; exit 1; }; } && \
+	$(SED_INPLACE) "s|^ARG CILIUM_BUILDER_IMAGE=.*|ARG CILIUM_BUILDER_IMAGE=$${builder}|" images/cilium/Dockerfile && \
+	{ grep --quiet --fixed-strings "ARG CILIUM_BUILDER_IMAGE=$${builder}" images/cilium/Dockerfile || \
+		{ echo "ERROR: CILIUM_BUILDER_IMAGE in images/cilium/Dockerfile was not re-pinned" >&2; rm -rf "$$tmpdir"; exit 1; }; } && \
 	rm -rf "$$tmpdir"
 
 .PHONY: image image-cilium image-operator

@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sg-fqdn-denied-e2e
+  labels:
+    app: sg-fqdn-client
+    internal.cozystack.io/managed-by-cozystack: "true"
+    apps.cozystack.io/application.group: apps.cozystack.io
+    apps.cozystack.io/application.kind: Postgres
+    apps.cozystack.io/application.name: sg-fqdn-client-app
+    securitygroup.sdn.cozystack.io/sg-fqdn-e2e: ""
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: curl
+    image: curlimages/curl:8.10.1
+    command:
+    - sh
+    - -c
+    - |
+      curl --fail --silent --show-error --max-time 15 --output /dev/null https://cilium.io
+      rc=$?
+      if [ "${rc}" -eq 0 ]; then
+        echo "FAIL: denied FQDN returned a successful HTTP response"
+        exit 1
+      fi
+      if [ "${rc}" -eq 6 ]; then
+        echo "FAIL: denied FQDN did not resolve; the test did not reach egress enforcement"
+        exit 1
+      fi
+      echo "Denied FQDN failed after DNS resolution with curl exit ${rc}"
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
