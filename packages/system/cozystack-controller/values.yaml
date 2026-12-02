@@ -28,3 +28,14 @@ cozystackController:
     # load balancer forwards through node ports (Hetzner RobotLB), matching
     # the cozy-lib convention the charts follow.
     allocateLoadBalancerNodePorts: false
+  # Tenant volume encryption keys. drivers names the storage drivers that
+  # encrypt volumes under a tenant's key on this cluster; the platform sets
+  # blockstor-csi where blockstor serves the storage API. With any, the
+  # controller counts the volumes under each key, drops earlier passphrases
+  # no volume needs, and destroys a key whose scheduled deletion is due,
+  # asking Velero in veleroNamespace to delete the backups of the tenant's
+  # namespace first. It never creates StorageClasses: a platform
+  # administrator writes tenant-key classes by hand.
+  encryptionKeys:
+    drivers: []
+    veleroNamespace: cozy-velero
