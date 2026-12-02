@@ -87,13 +87,19 @@ func TestCollectPortClaims_MatchesClaimsToNetworks(t *testing.T) {
 	}
 	r := &BackupJobReconciler{Interface: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds(), objs...)}
 
-	got, err := r.collectPortClaims(context.Background(), testVMInstance(ns, "test", "front", "back", "idle"), ns)
+	// The values pin the address of "back" and leave "front" to the network.
+	app := testVMInstance(ns, "test", "front", "back", "idle")
+	nets, _, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
+	nets[1].(map[string]any)["ip"] = "10.1.0.7"
+	_ = unstructured.SetNestedSlice(app.Object, nets, "spec", "networks")
+
+	got, err := r.collectPortClaims(context.Background(), app, ns)
 	if err != nil {
 		t.Fatalf("collectPortClaims: %v", err)
 	}
 	want := []portClaimResource{
 		{Name: release, Network: "front", IP: "10.0.0.5", MAC: "02:00:00:00:00:01"},
-		{Name: "vm-instance-test.0a1b2c3d4e", Network: "back", IP: "10.1.0.7", MAC: "02:00:00:00:00:02"},
+		{Name: "vm-instance-test.0a1b2c3d4e", Network: "back", IP: "10.1.0.7", MAC: "02:00:00:00:00:02", Pinned: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("collectPortClaims = %+v, want %+v", got, want)
@@ -377,5 +383,55 @@ func TestCreateResourceModifiersConfigMap_RestoreOverRestoredClaimsKeepsTheMark(
 		if got := patch.Metadata.Annotations[addressOriginAnnotation]; got != addressOriginRestored {
 			t.Errorf("rule %d %s = %q, want %q kept through the update", i, addressOriginAnnotation, got, addressOriginRestored)
 		}
+	}
+}
+
+// A claim whose address the backed-up values pinned (networks[].ip) is the
+// user's: the restored values name it again and the chart must keep guarding
+// it, so the restore never marks it, whether Velero creates the claim or
+// updates a live one. The unpinned claim next to it is marked either way.
+func TestCreateResourceModifiersConfigMap_PinnedClaimGetsNoMark(t *testing.T) {
+	ns := "tenant-root"
+	pinned := secondaryClaim
+	pinned.Pinned = true
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{{"created", false}, {"updated", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var live []runtime.Object
+			if tc.live {
+				for _, c := range []struct {
+					want    portClaimResource
+					network string
+				}{{primaryClaim, "front"}, {pinned, "back"}} {
+					pc := testPortClaim(ns, c.want.Name, "vm-instance-test", c.network, c.want.IP, c.want.MAC)
+					_ = unstructured.SetNestedField(pc.Object, c.want.IP, "spec", "ip")
+					_ = unstructured.SetNestedField(pc.Object, c.want.MAC, "spec", "mac")
+					live = append(live, pc)
+				}
+			}
+			r := newPortClaimRestoreReconciler(t, live...)
+			cm, err := r.createResourceModifiersConfigMap(context.Background(), makeTestRestoreJob(ns, "rj"),
+				makeTestBackup(ns, "test", vmInstanceKind), makePortClaimUR(primaryClaim, pinned),
+				restoreTarget{Namespace: ns, AppName: "test", AppKind: vmInstanceKind}, RestoreOptions{})
+			if err != nil {
+				t.Fatalf("createResourceModifiersConfigMap: %v", err)
+			}
+			rules := portClaimRules(modifierRules(t, cm))
+			if len(rules) != 2 {
+				t.Fatalf("got %d PortClaim rules, want 2: %+v", len(rules), rules)
+			}
+			if got := portClaimPatch(t, rules[0]).Metadata.Annotations[addressOriginAnnotation]; got != addressOriginRestored {
+				t.Errorf("unpinned claim %s = %q, want %q", addressOriginAnnotation, got, addressOriginRestored)
+			}
+			patch := portClaimPatch(t, rules[1])
+			if patch.Metadata.Annotations != nil {
+				t.Errorf("pinned claim patch sets annotations %v, want none", patch.Metadata.Annotations)
+			}
+			if patch.Spec.IP != pinned.IP || patch.Spec.MAC != pinned.MAC {
+				t.Errorf("pinned claim spec = %+v, want %s/%s", patch.Spec, pinned.IP, pinned.MAC)
+			}
+		})
 	}
 }

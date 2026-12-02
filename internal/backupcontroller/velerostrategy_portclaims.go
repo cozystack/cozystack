@@ -54,27 +54,40 @@ type portClaimResource struct {
 	Network string `json:"network"`
 	IP      string `json:"ip,omitempty"`
 	MAC     string `json:"mac,omitempty"`
+	// Pinned records that the VMInstance values at backup time set
+	// networks[].ip for this network: the address is the user's, and the
+	// restored values name it again. A Backup taken before this was recorded
+	// reads as not pinned.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
-// vmNetworks returns the network names of a VMInstance in order, the first
-// being the primary interface. spec.subnets is the deprecated spelling the
-// chart still falls back to.
-func vmNetworks(app *unstructured.Unstructured) []string {
+// vmNetwork is one entry of a VMInstance's spec.networks.
+type vmNetwork struct {
+	Name string
+	// IP is the address the values pin, empty to let the network assign one.
+	IP string
+}
+
+// vmNetworks returns the networks of a VMInstance in order, the first being
+// the primary interface. spec.subnets is the deprecated spelling the chart
+// still falls back to.
+func vmNetworks(app *unstructured.Unstructured) []vmNetwork {
 	list, found, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
 	if !found || len(list) == 0 {
 		list, _, _ = unstructured.NestedSlice(app.Object, "spec", "subnets")
 	}
-	var names []string
+	var networks []vmNetwork
 	for _, item := range list {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
 		if name, ok := m["name"].(string); ok && name != "" {
-			names = append(names, name)
+			ip, _ := m["ip"].(string)
+			networks = append(networks, vmNetwork{Name: name, IP: ip})
 		}
 	}
-	return names
+	return networks
 }
 
 // isAPIAbsent reports whether err means the PortClaim API is not served, as on
@@ -111,7 +124,7 @@ func (r *BackupJobReconciler) collectPortClaims(ctx context.Context, app *unstru
 	}
 	var claims []portClaimResource
 	for _, network := range networks {
-		pc, ok := byVPC[vpcNamePrefix+network]
+		pc, ok := byVPC[vpcNamePrefix+network.Name]
 		if !ok {
 			continue
 		}
@@ -120,7 +133,7 @@ func (r *BackupJobReconciler) collectPortClaims(ctx context.Context, app *unstru
 		if ip == "" && mac == "" {
 			continue
 		}
-		claims = append(claims, portClaimResource{Name: pc.GetName(), Network: network, IP: ip, MAC: mac})
+		claims = append(claims, portClaimResource{Name: pc.GetName(), Network: network.Name, IP: ip, MAC: mac, Pinned: network.IP != ""})
 	}
 	return claims, nil
 }
@@ -207,7 +220,7 @@ func (r *RestoreJobReconciler) releaseStalePortClaims(ctx context.Context, resto
 // missing claim with that spec, so cozyplane pins the recorded address and MAC,
 // and marks it with addressOriginAnnotation so the vm-instance chart adopts the
 // pinned spec rather than refusing it. A claim that exists still is marked
-// too (see below).
+// too, unless the backed-up values pinned its address (see below).
 // A claim that exists still (it holds the recorded identity, see
 // releaseStalePortClaims) is patched by Velero's existingResourcePolicy=update
 // instead; its immutable spec is given back unchanged so the patch is accepted.
@@ -237,17 +250,20 @@ func (r *RestoreJobReconciler) portClaimModifierRules(ctx context.Context, ns st
 		if len(spec) == 0 {
 			continue
 		}
-		// Every claim the restore writes carries the mark, the one Velero
-		// creates and the one it updates alike: an update applies the
-		// backed-up metadata, which predates any earlier restore, so a claim
-		// marked by that restore would otherwise lose the mark and keep its
-		// spec.ip, and the chart would refuse the VM from then on.
-		patch, err := marshalPatchData(map[string]any{
-			"metadata": map[string]any{
+		data := map[string]any{"spec": spec}
+		// A claim whose address the backed-up values left to the network
+		// carries the mark, whether Velero creates it or updates it: an
+		// update applies the backed-up metadata, which predates any earlier
+		// restore, so a claim marked by that restore would otherwise lose the
+		// mark and keep its spec.ip, and the chart would refuse the VM from
+		// then on. A claim the values pinned gets none: the restored values
+		// name the address again, and the chart keeps guarding it.
+		if !want.Pinned {
+			data["metadata"] = map[string]any{
 				"annotations": map[string]any{addressOriginAnnotation: addressOriginRestored},
-			},
-			"spec": spec,
-		})
+			}
+		}
+		patch, err := marshalPatchData(data)
 		if err != nil {
 			return nil, err
 		}
