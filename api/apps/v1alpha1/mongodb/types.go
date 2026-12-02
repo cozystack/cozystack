@@ -31,6 +31,8 @@ type ConfigSpec struct {
 	Size resource.Quantity `json:"size"`
 	// StorageClass used to store the data.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 	// Enable external access from outside the cluster.
@@ -66,12 +68,14 @@ type ConfigSpec struct {
 type Backup struct {
 	// Destination path for backups (e.g. s3://bucket/path/). Ignored when useSystemBucket is true (the driver injects the platform bucket).
 	// +kubebuilder:default:="s3://bucket/path/to/folder/"
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	DestinationPath string `json:"destinationPath,omitempty"`
 	// Enable regular backups.
 	// +kubebuilder:default:=false
 	Enabled bool `json:"enabled"`
 	// S3 endpoint URL for uploads. Ignored when useSystemBucket is true (the strategy supplies the platform endpoint).
 	// +kubebuilder:default:="http://minio-gateway-service:9000"
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	EndpointURL string `json:"endpointURL,omitempty"`
 	// Skip TLS verification for the S3 endpoint (self-signed, e.g. in-cluster seaweedfs). Ignored when useSystemBucket is true (the platform backupStorage knob applies instead).
 	// +kubebuilder:default:=false
@@ -87,6 +91,7 @@ type Backup struct {
 	S3SecretKey string `json:"s3SecretKey,omitempty"`
 	// Cron schedule for automated backups. Ignored when useSystemBucket is true (scheduling moves to the BackupClass Plan).
 	// +kubebuilder:default:="0 2 * * *"
+	// +kubebuilder:validation:Pattern="^[-0-9A-Za-z*/,@? ._=]*$"
 	Schedule string `json:"schedule,omitempty"`
 	// Opt-in: back up to the platform system bucket without supplying S3 credentials. The cozy-default MongoDB BackupClass injects the storage at BackupJob time; tenants do not set s3AccessKey/s3SecretKey/destinationPath/endpointURL, and backups scope to `<namespace>/<application>`. Scheduling moves to a BackupClass Plan; `schedule`, `retentionPolicy` and PITR are ignored while this is on, and this flow has no retention yet (see https://cozystack.io/docs/v1/operations/services/backup-classes/). Requires `backup.enabled: true` (the pbm agents run on that flag); the chart refuses the combination with `enabled: false` at render time; the schema carries the same rule as a marker for the UI and for the day the apiserver enforces CEL on application schemas (cozystack/cozystack#2657), which it does not yet. A release that has not yet rendered this flag (its cluster still carries the chart's scheduled tasks and PITR) holds a BackupJob until it does, so the tenant's own storage is never injected over.
 	// +kubebuilder:default:=false
@@ -96,12 +101,14 @@ type Backup struct {
 type Bootstrap struct {
 	// Name of backup to restore from.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	BackupName string `json:"backupName"`
 	// Whether to restore from a backup.
 	// +kubebuilder:default:=false
 	Enabled bool `json:"enabled"`
 	// Timestamp for point-in-time recovery; empty means latest.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[0-9TZtz:.+ -]*$"
 	RecoveryTime string `json:"recoveryTime,omitempty"`
 }
 
@@ -126,6 +133,8 @@ type Resources struct {
 
 type Shard struct {
 	// Shard name.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	Name string `json:"name"`
 	// Number of replicas in this shard.
 	Replicas int `json:"replicas"`

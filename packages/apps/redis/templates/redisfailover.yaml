@@ -107,15 +107,15 @@ spec:
     {{- end }}
     resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $sentinelPreset $sentinelResources $) | nindent 6 }}
     {{- with (.Values.affinity).sentinel }}
-    affinity: {{- toYaml . | nindent 6 }}
+    affinity: {{- include "cozy-lib.affinity.toYaml" (list . "affinity.sentinel") | nindent 6 }}
     {{- end }}
   redis:
     image: {{ $redisImage | quote }}
     resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 6 }}
     {{- with (.Values.affinity).redis }}
-    affinity: {{- toYaml . | nindent 6 }}
+    affinity: {{- include "cozy-lib.affinity.toYaml" (list . "affinity.redis") | nindent 6 }}
     {{- end }}
-    replicas: {{ .Values.replicas }}
+    replicas: {{ .Values.replicas | int }}
     {{- if $spreadConstraints }}
     topologySpreadConstraints:
     {{- range $spreadConstraints }}
@@ -145,9 +145,9 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ . }}
+              storage: {{ . | quote }}
           {{- with $.Values.storageClass }}
-          storageClassName: {{ . }}
+          storageClassName: {{ . | quote }}
           {{- end }}
     {{- end }}
     exporter:
@@ -230,7 +230,7 @@ metadata:
     workloads.cozystack.io/resource-preset: {{ .Values.resourcesPreset | quote }}
 spec:
   minReplicas: 1
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   kind: redis
   type: redis
   selector:

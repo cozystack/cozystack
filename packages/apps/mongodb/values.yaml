@@ -68,6 +68,8 @@ resourcesPreset: "t1.small"
 size: 10Gi
 
 ## @param {string} storageClass - StorageClass used to store the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @immutable
 ## @x-cozystack-options {source: storageclass}
 storageClass: ""
@@ -99,6 +101,8 @@ sharding: false
 
 ## @typedef {struct} Shard - Individual shard configuration.
 ## @field {string} name - Shard name.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {int} replicas - Number of replicas in this shard.
 ## @field {quantity} size - PVC size for this shard.
 
@@ -157,9 +161,12 @@ databases: {}
 ## @field {bool} enabled - Enable regular backups.
 ## @field {bool} [useSystemBucket] - Opt-in: back up to the platform system bucket without supplying S3 credentials. The cozy-default MongoDB BackupClass injects the storage at BackupJob time; tenants do not set s3AccessKey/s3SecretKey/destinationPath/endpointURL, and backups scope to `<namespace>/<application>`. Scheduling moves to a BackupClass Plan; `schedule`, `retentionPolicy` and PITR are ignored while this is on, and this flow has no retention yet (see https://cozystack.io/docs/v1/operations/services/backup-classes/). Requires `backup.enabled: true` (the pbm agents run on that flag); the chart refuses the combination with `enabled: false` at render time; the schema carries the same rule as a marker for the UI and for the day the apiserver enforces CEL on application schemas (cozystack/cozystack#2657), which it does not yet. A release that has not yet rendered this flag (its cluster still carries the chart's scheduled tasks and PITR) holds a BackupJob until it does, so the tenant's own storage is never injected over.
 ## @field {string} [schedule] - Cron schedule for automated backups. Ignored when useSystemBucket is true (scheduling moves to the BackupClass Plan).
+## @pattern ^[-0-9A-Za-z*/,@? ._=]*$
 ## @field {string} [retentionPolicy] - Retention policy (e.g. "30d"). Ignored when useSystemBucket is true (no engine-side retention on that flow).
 ## @field {string} [destinationPath] - Destination path for backups (e.g. s3://bucket/path/). Ignored when useSystemBucket is true (the driver injects the platform bucket).
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 ## @field {string} [endpointURL] - S3 endpoint URL for uploads. Ignored when useSystemBucket is true (the strategy supplies the platform endpoint).
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 ## @field {bool} [insecureSkipTLSVerify] - Skip TLS verification for the S3 endpoint (self-signed, e.g. in-cluster seaweedfs). Ignored when useSystemBucket is true (the platform backupStorage knob applies instead).
 ## @field {string} [s3AccessKey] - Access key for S3 authentication. Ignored when useSystemBucket is true (credentials come from the projected cozy-backups-creds).
 ## @field {string} [s3SecretKey] - Secret key for S3 authentication. Ignored when useSystemBucket is true (credentials come from the projected cozy-backups-creds).
@@ -184,7 +191,9 @@ backup:
 ## @typedef {struct} Bootstrap - Bootstrap configuration for restoring a database cluster from a backup.
 ## @field {bool} enabled - Whether to restore from a backup.
 ## @field {string} [recoveryTime] - Timestamp for point-in-time recovery; empty means latest.
+## @pattern ^[0-9TZtz:.+ -]*$
 ## @field {string} backupName - Name of backup to restore from.
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 
 ## @param {Bootstrap} bootstrap - Bootstrap configuration.
 bootstrap:

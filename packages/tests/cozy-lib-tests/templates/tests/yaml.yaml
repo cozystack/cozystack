@@ -1,0 +1,35 @@
+{{- /*
+  The inputs are built here rather than passed in: helm-unittest
+  re-encodes the values it is given, and the round trip folds U+0085 into a
+  space or refuses a "<<" key before the chart sees either.
+*/}}
+{{- $nelKey := dict "a\u0085extra: field" "1" }}
+{{- $delValue := dict "a" "b\u007f" }}
+{{- $case := .Values.case | default "" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-yaml
+data:
+  {{- if eq $case "toYaml" }}
+  out: {{ include "cozy-lib.yaml.toYaml" (list (dict "a" (list 1 "b") "c" dict) "affinity") | quote }}
+  null: {{ include "cozy-lib.yaml.toYaml" (list .Values.nothing "affinity") | quote }}
+  empty: {{ include "cozy-lib.yaml.toYaml" (list "" "affinity") | quote }}
+  {{- else if eq $case "toYaml-nel-key" }}
+  out: {{ include "cozy-lib.yaml.toYaml" (list $nelKey "affinity") | quote }}
+  {{- else if eq $case "toYaml-del-value" }}
+  out: {{ include "cozy-lib.yaml.toYaml" (list $delValue "affinity") | quote }}
+  {{- else if eq $case "fromYaml" }}
+  out: {{ include "cozy-lib.yaml.fromYaml" (list "a: [1, b]\nc: {}" "resources") | fromJson | toJson | quote }}
+  empty: {{ include "cozy-lib.yaml.fromYaml" (list "" "resources") | quote }}
+  {{- else if eq $case "fromYaml-merge-key" }}
+  out: {{ include "cozy-lib.yaml.fromYaml" (list "<<: x" "resources") | quote }}
+  {{- else if eq $case "flatten-nel-key" }}
+  out: {{ include "cozy-lib.resources.flatten" (list (dict "cpu\u0085extra: field" "1") $) | quote }}
+  {{- else if eq $case "flatten-merge-key" }}
+  out: {{ include "cozy-lib.resources.flatten" (list (dict "<<" "1") $) | quote }}
+  {{- else if eq $case "assertNoTemplateKeys" }}
+  out: {{ include "cozy-lib.yaml.assertNoTemplateKeys" (list "valuesOverride" .Values.input) | quote }}
+  {{- else if eq $case "affinity" }}
+  out: {{ include "cozy-lib.affinity.toYaml" (list .Values.input "affinity") | quote }}
+  {{- end }}

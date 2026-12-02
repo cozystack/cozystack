@@ -35,7 +35,7 @@ spec:
   startupProbe:
     failureThreshold: 30
 
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   replicasAllowEvenNumber: true
   affinity:
     podAntiAffinity:
@@ -100,11 +100,11 @@ spec:
     type: LoadBalancer
     {{- end }}
   storage:
-    size: {{ .Values.size }}
+    size: {{ .Values.size | quote }}
     resizeInUseVolumes: true
     waitForVolumeResize: true
     {{- with .Values.storageClass }}
-    storageClassName: {{ . }}
+    storageClassName: {{ . | quote }}
     {{- end }}
 
   {{- if and .Values.external (gt (int .Values.replicas) 1) }}

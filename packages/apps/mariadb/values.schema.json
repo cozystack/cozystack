@@ -112,6 +112,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",
@@ -223,7 +225,8 @@
         "cleanupStrategy": {
           "description": "DEPRECATED: Retention strategy for cleaning up old backups.",
           "type": "string",
-          "default": "--keep-last=3 --keep-daily=3 --keep-within-weekly=1m"
+          "default": "--keep-last=3 --keep-daily=3 --keep-within-weekly=1m",
+          "pattern": "^( *(--keep-(last|hourly|daily|weekly|monthly|yearly|tag|within|within-hourly|within-daily|within-weekly|within-monthly|within-yearly)(=| +)|-[lHdwmy](=| *))[A-Za-z0-9:_,./-]+)* *$"
         },
         "enabled": {
           "description": "DEPRECATED: Enable regular backups (default: false).",
@@ -243,12 +246,14 @@
         "s3Bucket": {
           "description": "DEPRECATED: S3 bucket used for storing backups.",
           "type": "string",
-          "default": "s3.example.org/mariadb-backups"
+          "default": "s3.example.org/mariadb-backups",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "s3Region": {
           "description": "DEPRECATED: AWS S3 region where backups are stored.",
           "type": "string",
-          "default": "us-east-1"
+          "default": "us-east-1",
+          "pattern": "^[A-Za-z0-9_.-]*$"
         },
         "s3SecretKey": {
           "description": "DEPRECATED: Secret key for S3 authentication.",
@@ -258,7 +263,8 @@
         "schedule": {
           "description": "DEPRECATED: Cron schedule for automated backups.",
           "type": "string",
-          "default": "0 2 * * *"
+          "default": "0 2 * * *",
+          "pattern": "^[-0-9A-Za-z*/,@? ]*$"
         }
       }
     },

@@ -68,6 +68,8 @@ resourcesPreset: "t1.nano"
 size: 10Gi
 
 ## @param {string} storageClass - StorageClass used to store the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @immutable
 ## @x-cozystack-options {source: storageclass}
 storageClass: ""
@@ -153,9 +155,13 @@ databases: {}
 ## @typedef {struct} Backup - DEPRECATED: Backup configuration.
 ## @field {bool} enabled - DEPRECATED: Enable regular backups (default: false).
 ## @field {string} s3Region - DEPRECATED: AWS S3 region where backups are stored.
+## @pattern ^[A-Za-z0-9_.-]*$
 ## @field {string} s3Bucket - DEPRECATED: S3 bucket used for storing backups.
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 ## @field {string} schedule - DEPRECATED: Cron schedule for automated backups.
+## @pattern ^[-0-9A-Za-z*/,@? ]*$
 ## @field {string} cleanupStrategy - DEPRECATED: Retention strategy for cleaning up old backups.
+## @pattern ^( *(--keep-(last|hourly|daily|weekly|monthly|yearly|tag|within|within-hourly|within-daily|within-weekly|within-monthly|within-yearly)(=| +)|-[lHdwmy](=| *))[A-Za-z0-9:_,./-]+)* *$
 ## @field {string} s3AccessKey - DEPRECATED: Access key for S3 authentication.
 ## @field {string} s3SecretKey - DEPRECATED: Secret key for S3 authentication.
 ## @field {string} resticPassword - DEPRECATED: Password for Restic backup encryption.

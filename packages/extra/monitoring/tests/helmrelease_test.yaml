@@ -159,3 +159,61 @@ tests:
       - equal:
           path: spec.values.grafana.resources.requests.cpu
           value: 100m
+
+  # Both maps reach the inner chart key by key: a label key becomes a vmagent
+  # label name and an OIDC key a grafana.ini key, so a key that is neither
+  # would reach those configs unchecked.
+  - it: refuses an external label key that is not a label name
+    set:
+      vmagent:
+        externalLabels:
+          $tplYaml: '{{ print "x" }}'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vmagent.externalLabels key "\$tplYaml" must be a label name'
+
+  - it: refuses an OIDC config key that is not a grafana.ini key
+    set:
+      oidc:
+        mode: CustomConfig
+        customConfig:
+          config:
+            "client_id\n[server]\nroot_url": x
+    asserts:
+      - failedTemplate:
+          errorPattern: 'oidc.customConfig.config key ".*" must be a grafana.ini key'
+
+  - it: passes label and OIDC config keys of the right shape through
+    set:
+      vmagent:
+        externalLabels:
+          cluster: tenant-a
+          _region: eu
+      oidc:
+        mode: CustomConfig
+        customConfig:
+          config:
+            client_id: grafana
+            role_attribute_path: role
+    asserts:
+      - equal:
+          path: spec.values.vmagent.externalLabels
+          value:
+            cluster: tenant-a
+            _region: eu
+      - equal:
+          path: spec.values.oidc.customConfig.config
+          value:
+            client_id: grafana
+            role_attribute_path: role
+
+  # A label value may be any UTF-8; the inner chart quotes it.
+  - it: passes a cluster label of any characters through
+    set:
+      vmagent:
+        externalLabels:
+          cluster: "prod: eu/west #1"
+    asserts:
+      - equal:
+          path: spec.values.vmagent.externalLabels.cluster
+          value: "prod: eu/west #1"

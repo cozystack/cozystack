@@ -6,7 +6,7 @@ metadata:
     workloads.cozystack.io/resource-preset: {{ .Values.resourcesPreset | quote }}
 spec:
   minReplicas: 1
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   kind: qdrant
   type: qdrant
   selector:

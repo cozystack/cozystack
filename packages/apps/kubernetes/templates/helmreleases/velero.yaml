@@ -30,7 +30,7 @@ spec:
       retries: -1
   {{- with .Values.addons.velero.valuesOverride }}
   values:
-    {{- toYaml . | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list . "addons.velero.valuesOverride") | nindent 4 }}
   {{- end }}
 
   dependsOn:

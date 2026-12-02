@@ -61,7 +61,7 @@ spec:
   redis:
     image: "valkey/valkey:{{ include "valkey.versionMap" $ }}"
     resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 6 }}
-    replicas: {{ .Values.replicas }}
+    replicas: {{ .Values.replicas | int }}
     {{- if $spreadConstraints }}
     topologySpreadConstraints:
     {{- range $spreadConstraints }}
@@ -91,9 +91,9 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ . }}
+              storage: {{ . | quote }}
           {{- with $.Values.storageClass }}
-          storageClassName: {{ . }}
+          storageClassName: {{ . | quote }}
           {{- end }}
     {{- end }}
     exporter:
@@ -127,7 +127,7 @@ metadata:
     workloads.cozystack.io/resource-preset: {{ .Values.resourcesPreset | quote }}
 spec:
   minReplicas: 1
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   kind: valkey
   type: valkey
   selector:
