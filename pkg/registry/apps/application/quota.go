@@ -174,13 +174,13 @@ var quotaSectionPrefixes = []string{"requests.", "limits."}
 // prefixedQuotaKey reports whether a resourceQuotas key already carries a
 // requests. or limits. section prefix, and returns the shorthand key it names.
 //
-// The tenant chart has a single budget per resource: a shorthand key such as
-// "cpu" is rendered by cozy-lib.resources.flatten as both limits.cpu and
-// requests.cpu (the request scaled by the allocation ratio). A prefixed key is
-// prefixed a second time, so "requests.cpu" renders as requests.requests.cpu and
-// limits.requests.cpu, which the API server rejects along with the whole
-// ResourceQuota. Such a key therefore names no budget of its own, only an alias
-// of the shorthand key that cannot be rendered.
+// resourceQuotas takes shorthand keys only, one budget per resource: the tenant
+// chart adds the section itself, cozy-lib.resources.flatten rendering "cpu" as
+// both limits.cpu and requests.cpu (the request scaled by the allocation
+// ratio). A key that already carries a section is outside that contract. The
+// chart prefixes it a second time, so it never sets the quota the operator
+// meant, yet admission would read it as a budget of its own and compare it
+// apart from the shorthand key it aliases.
 func prefixedQuotaKey(key string) (string, bool) {
 	for _, prefix := range quotaSectionPrefixes {
 		if short, ok := strings.CutPrefix(key, prefix); ok && short != "" {
@@ -264,8 +264,9 @@ func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alph
 		// Unbounded child: shares the parent pool, allowed at declaration time.
 		return allErrs
 	}
-	// A prefixed key renders an invalid ResourceQuota and aliases the shorthand
-	// key, so comparing it verbatim would let it slip past the parent's bound.
+	// resourceQuotas takes shorthand keys only. A prefixed key aliases the
+	// shorthand one, so comparing it verbatim would let it slip past the
+	// parent's bound.
 	for _, res := range sortedQuotaKeys(childQuota) {
 		if short, prefixed := prefixedQuotaKey(res); prefixed {
 			allErrs = append(allErrs, field.Invalid(fldPath.Key(res), res,
