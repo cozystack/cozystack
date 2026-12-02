@@ -1,0 +1,42 @@
+{{- if include "linstor.piraeusExternal" . }}
+{{- /* The node plugin's API access once its token is mounted. It records
+       an Event on a claim when it opens or closes a tenant-key volume,
+       reading the volume's PV for the claim. With a token, linstor-csi's
+       own node code also starts its RWX block validation, which watches
+       PersistentVolumes and lists the pods of a claim's namespace, and its
+       VolumeSnapshotClass handling, which watches the classes; without
+       these the node plugin went without a registered driver until those
+       informers gave up. The VolumeSnapshotClass handling also reads the
+       Secret a class names, which this grant leaves out on purpose: the
+       node's account may read no Secret, tenant keys included. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: blockstor-csi-node-events
+rules:
+- apiGroups: [""]
+  resources: ["persistentvolumes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+- apiGroups: ["snapshot.storage.k8s.io"]
+  resources: ["volumesnapshotclasses"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: blockstor-csi-node-events
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: blockstor-csi-node-events
+subjects:
+- kind: ServiceAccount
+  name: linstor-csi-node
+  namespace: {{ .Release.Namespace }}
+{{- end }}

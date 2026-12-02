@@ -64,8 +64,9 @@ tests:
           value: csi-snapshotter
 
   # The LinstorCluster is one document for both backends, so the CSI controller
-  # half is shared and blockstor gets the same constraint. linstor-csi issues the
-  # same CreateVolume either way; only the API behind it differs.
+  # half is shared and blockstor gets the same constraint. blockstor-csi issues
+  # the same CreateVolume as linstor-csi; its patched provisioner takes two
+  # flags more, which is why the count is 14 here.
   - it: the provisioner is constrained under the blockstor backend too
     template: templates/cluster.yaml
     set:
@@ -76,4 +77,4 @@ tests:
           content: --strict-topology
       - lengthEqual:
           path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
-          count: 12
+          count: 14
