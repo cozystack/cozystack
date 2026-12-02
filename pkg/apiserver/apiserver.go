@@ -45,8 +45,10 @@ import (
 	"github.com/cozystack/cozystack/pkg/apis/sdn"
 	sdninstall "github.com/cozystack/cozystack/pkg/apis/sdn/install"
 	"github.com/cozystack/cozystack/pkg/config"
+	"github.com/cozystack/cozystack/pkg/encryptionkey/driver"
 	cozyregistry "github.com/cozystack/cozystack/pkg/registry"
 	applicationstorage "github.com/cozystack/cozystack/pkg/registry/apps/application"
+	encryptionkeystorage "github.com/cozystack/cozystack/pkg/registry/core/encryptionkey"
 	optionstorage "github.com/cozystack/cozystack/pkg/registry/core/option"
 	tapstorage "github.com/cozystack/cozystack/pkg/registry/core/tap"
 	tenantmodulestorage "github.com/cozystack/cozystack/pkg/registry/core/tenantmodule"
@@ -115,6 +117,9 @@ func init() {
 type Config struct {
 	GenericConfig  *genericapiserver.RecommendedConfig
 	ResourceConfig *config.ResourceConfig
+	// EncryptionKeyDrivers are the storage drivers that encrypt volumes
+	// under a tenant's key on this cluster.
+	EncryptionKeyDrivers []driver.Driver
 }
 
 // CozyServer holds the state for the Kubernetes master/api server.
@@ -125,6 +130,9 @@ type CozyServer struct {
 type completedConfig struct {
 	GenericConfig  genericapiserver.CompletedConfig
 	ResourceConfig *config.ResourceConfig
+	// EncryptionKeyDrivers are the storage drivers that encrypt volumes
+	// under a tenant's key on this cluster.
+	EncryptionKeyDrivers []driver.Driver
 }
 
 // CompletedConfig embeds a private pointer that cannot be created outside of this package.
@@ -137,6 +145,7 @@ func (cfg *Config) Complete() CompletedConfig {
 	c := completedConfig{
 		cfg.GenericConfig.Complete(),
 		cfg.ResourceConfig,
+		cfg.EncryptionKeyDrivers,
 	}
 
 	return CompletedConfig{&c}
@@ -226,13 +235,18 @@ func (c completedConfig) New() (*CozyServer, error) {
 	)
 	coreV1alpha1Storage["options"] = cozyregistry.RESTInPeace(
 		optionstorage.NewRESTWithParams(
-			optionstorage.DefaultProviders(dyn),
+			optionstorage.DefaultProviders(dyn, c.EncryptionKeyDrivers...),
 			optionstorage.DefaultParamProviders(dyn),
 		),
 	)
 	coreV1alpha1Storage["taps"] = cozyregistry.RESTInPeace(
 		tapstorage.NewREST(dyn),
 	)
+	encryptionKeys := encryptionkeystorage.NewREST(watchCli, c.EncryptionKeyDrivers)
+	coreV1alpha1Storage["encryptionkeys"] = cozyregistry.RESTInPeace(encryptionKeys)
+	coreV1alpha1Storage["encryptionkeys/set"] = encryptionkeystorage.NewSetREST(encryptionKeys)
+	coreV1alpha1Storage["encryptionkeys/lock"] = encryptionkeystorage.NewLockREST(encryptionKeys)
+	coreV1alpha1Storage["encryptionkeys/unlock"] = encryptionkeystorage.NewUnlockREST(encryptionKeys)
 
 	coreApiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(core.GroupName, Scheme, metav1.ParameterCodec, Codecs)
 	coreApiGroupInfo.VersionedResourcesStorageMap["v1alpha1"] = coreV1alpha1Storage
