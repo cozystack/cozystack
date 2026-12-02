@@ -175,6 +175,10 @@ bundles:
     # Operators with additional or non-NVIDIA cards extend the defaults via
     # gpu.permittedHostDevices / gpu.mediatedDevicesConfiguration /
     # gpu.replaceDefaults below — read by the two VM variants only.
+    # The two VM variants also turn on the GPUClass status and the vGPU
+    # license copies in tenant namespaces; moving to "container" or
+    # disabling gpu-operator deletes every license copy and clears the free
+    # and maxFreePerNode of every GPUClass.
     gpuOperatorVariant: default
   paas:
     enabled: false
