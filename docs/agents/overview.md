@@ -120,6 +120,7 @@ A chart also declares the limits on its own resource name there, with `## @name 
 - Include upstream charts in `charts/` directory (vendored, not referenced)
 - Override configuration in root `values.yaml`
 - Use `values.schema.json` for input validation and dashboard UI rendering
+- A chart value never reaches YAML, a script or an embedded config unescaped. Write a string into YAML with `quote`, not bare and not with `toJson`, so it stays one scalar; hand data to a hook script in an environment variable it reads as `"$VAR"`, so the script text is static; validate what reaches an embedded config, or a chart that renders it unquoted or through `tpl`, against what that target accepts; write a map or list from values with `cozy-lib.yaml.toYaml`, which fails where `toYaml` would render nothing. `make values-injection-check` (`hack/values-injection`) enforces this; a field multi-line by design goes in `hack/testdata/values-injection/allowlist.txt` with its reason.
 
 ### Go Code
 - Follow standard **Go conventions** and idioms
