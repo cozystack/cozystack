@@ -352,6 +352,15 @@
 {{- $_ := set $apiValues "values" $apiInner -}}
 {{- $_ := set $cozystackEngineComponents "cozystack-api" $apiValues -}}
 {{- end -}}
+{{- /* The DataVolume webhooks for tenant-key volumes need a storage driver
+       that encrypts under a tenant key. blockstor-csi, which the linstor
+       package ships where blockstor serves the storage API, is the one
+       implemented. Told through the same include that gives
+       linstor-scheduler the backend, so the webhooks stay off while a
+       blockstorMigration still keeps CSI on LINSTOR. */ -}}
+{{- if include "cozystack.platform.storage.blockstorServesApi" $ -}}
+{{- $_ := set $cozystackEngineComponents "lineage-controller-webhook" (dict "values" (dict "lineageControllerWebhook" (dict "encryptionKeyDrivers" (list "blockstor-csi")))) -}}
+{{- end -}}
 {{- if .Values.authentication.oidc.enabled }}
 {{include "cozystack.platform.package" (list "cozystack.cozystack-engine" "oidc" $ $cozystackEngineComponents) }}
 {{- if $hasKeycloakTruststores }}
