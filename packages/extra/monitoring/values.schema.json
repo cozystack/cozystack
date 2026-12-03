@@ -5,7 +5,9 @@
     "host": {
       "description": "The hostname used to access Grafana externally (defaults to 'grafana' subdomain for the tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "metricsStorages": {
       "description": "Configuration of metrics storage instances.",
@@ -41,7 +43,9 @@
           },
           "name": {
             "description": "Name of the storage instance.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "retentionPeriod": {
             "description": "Retention period for metrics.",
@@ -50,11 +54,14 @@
           "storage": {
             "description": "Persistent volume size.",
             "type": "string",
-            "default": "10Gi"
+            "default": "10Gi",
+            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
           },
           "storageClassName": {
             "description": "StorageClass used for the data.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           },
           "vminsert": {
             "description": "Configuration for vminsert.",
@@ -303,7 +310,9 @@
         "properties": {
           "name": {
             "description": "Name of the storage instance.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "retentionPeriod": {
             "description": "Retention period for logs.",
@@ -313,12 +322,15 @@
           "storage": {
             "description": "Persistent volume size.",
             "type": "string",
-            "default": "10Gi"
+            "default": "10Gi",
+            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
           },
           "storageClassName": {
             "description": "StorageClass used to store the data.",
             "type": "string",
-            "default": "replicated"
+            "default": "replicated",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           }
         }
       }
@@ -348,7 +360,9 @@
           },
           "name": {
             "description": "Name of the storage instance: a lowercase RFC 1123 label of at most 42 characters. Treat as immutable once a backend exists: the VTCluster/VTSingle, its Services, PVCs and Grafana datasource are all named after it, so renaming an entry deploys a new, empty backend and removes the old one, the same way changing mode does (single mode loses the old PVC, cluster mode leaves the old vtstorage PVCs Bound until the whole Monitoring release is deleted).",
-            "type": "string"
+            "type": "string",
+            "maxLength": 42,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "retentionDiskUsageBytes": {
             "description": "Optional disk-usage cap as a VictoriaMetrics BytesString (e.g. \"8GB\" or \"8GiB\"), bounding disk use on top of the age-based retentionPeriod. Uses byte-suffix grammar (kb/mb/gb/tb, KiB/MiB/GiB/TiB), NOT the Kubernetes-quantity grammar of the sibling storage field, so \"8Gi\" is rejected by the operator. In cluster mode the cap is per vtstorage replica (replicaCount 2), so the effective total is twice the value. Unset, the store drops its oldest day once its filesystem is 80% full instead, so every store is disk-bounded. Either way VictoriaTraces keeps the last two days, so spans arriving faster than the cap allows for two days can still fill the disk.",
@@ -376,7 +390,9 @@
           "storageClassName": {
             "description": "StorageClass used to store the data.",
             "type": "string",
-            "default": "replicated"
+            "default": "replicated",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           }
         }
       }
@@ -588,7 +604,8 @@
                 "url": {
                   "description": "Configuration uri for Slack alerts.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^(https?://[^\\s\"\\\\]*)?$"
                 }
               }
             },
@@ -604,7 +621,8 @@
                 "chatID": {
                   "description": "Telegram chat ID(s), separated by commas.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^[-@A-Za-z0-9_, ]*$"
                 },
                 "disabledSeverity": {
                   "description": "List of severities without alerts (e.g. [\"informational\",\"warning\"]).",
@@ -617,7 +635,8 @@
                 "token": {
                   "description": "Telegram bot token.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^([0-9]+:[A-Za-z0-9_-]+)?$"
                 }
               }
             }
@@ -703,12 +722,15 @@
         "storage": {
           "description": "Persistent volume size for the database.",
           "type": "string",
-          "default": "10Gi"
+          "default": "10Gi",
+          "pattern": "^((\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?)?$"
         },
         "storageClassName": {
           "description": "StorageClass used for the database.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         }
       }
     },
@@ -725,7 +747,8 @@
             "size": {
               "description": "Persistent volume size for the database.",
               "type": "string",
-              "default": "10Gi"
+              "default": "10Gi",
+              "pattern": "^((\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?)?$"
             }
           }
         },
@@ -858,7 +881,9 @@
                 "name": {
                   "description": "Name of an existing Secret in the release namespace whose `auth.ini` key holds a ready-made `[auth.generic_oauth]` block. Mutually exclusive with `customConfig.config`.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "maxLength": 253,
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
                 }
               }
             }

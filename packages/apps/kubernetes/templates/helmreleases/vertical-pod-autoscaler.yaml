@@ -55,7 +55,7 @@ spec:
     remediation:
       retries: -1
   values:
-    {{- toYaml (deepCopy .Values.addons.verticalPodAutoscaler.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultVPAValues" .))) | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list (deepCopy .Values.addons.verticalPodAutoscaler.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultVPAValues" .))) "addons.verticalPodAutoscaler.valuesOverride") | nindent 4 }}
   dependsOn:
   - name: {{ .Release.Name }}-monitoring-agents
     namespace: {{ .Release.Namespace }}

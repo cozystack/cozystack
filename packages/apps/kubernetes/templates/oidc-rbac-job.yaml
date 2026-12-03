@@ -159,9 +159,9 @@ spec:
             - name: KUBECONFIG_TENANT
               value: /etc/kubernetes/kubeconfig/super-admin.svc
             - name: RELEASE
-              value: {{ .Release.Name }}
+              value: {{ .Release.Name | quote }}
             - name: RELEASE_NAMESPACE
-              value: {{ .Release.Namespace }}
+              value: {{ .Release.Namespace | quote }}
             - name: OIDC_MODE
               value: {{ .Values.oidc.mode | quote }}
             - name: OIDC_CLIENT_ID
@@ -172,6 +172,8 @@ spec:
               value: {{ printf "https://%s:443" $externalHost | quote }}
             - name: OIDC_BINDINGS_DIR
               value: /etc/oidc-bindings
+            - name: KCP_PATCH
+              value: {{ dict "spec" (dict "apiServer" (dict "extraArgs" (include "kubernetes.apiServer.keptExtraArgs" . | fromJsonArray) "extraVolumeMounts" (default (list) .Values.controlPlane.apiServer.extraVolumeMounts)) "deployment" (dict "extraVolumes" (concat (list (dict "name" "talos-ca" "secret" (dict "secretName" (printf "%s-talos-ca" .Release.Name))) (dict "name" "talos-tls-cert" "secret" (dict "secretName" (printf "%s-talos-tls-cert" .Release.Name)))) (default (list) .Values.controlPlane.apiServer.extraVolumes)))) | toJson | quote }}
           resources:
             requests:
               cpu: 10m
@@ -200,11 +202,7 @@ spec:
                 # SSA field-owner refuses to release) are stripped.
                 kubectl --namespace "$RELEASE_NAMESPACE" patch kamajicontrolplane "$RELEASE" \
                   --type=merge \
-                  --patch {{ printf "{\"spec\":{\"apiServer\":{\"extraArgs\":%s,\"extraVolumeMounts\":%s},\"deployment\":{\"extraVolumes\":%s}}}"
-                      (include "kubernetes.apiServer.keptExtraArgs" .)
-                      (default (list) .Values.controlPlane.apiServer.extraVolumeMounts | toJson)
-                      (concat (list (dict "name" "talos-ca" "secret" (dict "secretName" (printf "%s-talos-ca" .Release.Name))) (dict "name" "talos-tls-cert" "secret" (dict "secretName" (printf "%s-talos-tls-cert" .Release.Name)))) (default (list) .Values.controlPlane.apiServer.extraVolumes) | toJson)
-                      | quote }}
+                  --patch "$KCP_PATCH"
 
                 # 2. Chart-owned OIDC Secrets — Helm's SSA-based delete-on-absence
                 #    also fails here (same field-ownership pattern). Explicit

@@ -65,18 +65,18 @@ tests:
 
   # The hook creates the broker pool under the render-resolved name
   # (kafka.brokerPoolName): "kafka" for a cluster migrated from ZooKeeper,
-  # "b-<hash>" otherwise. The manifest references the shell var so both resolve here.
+  # "b-<hash>" otherwise.
   - it: creates the broker node pool under the resolved pool name
     release:
       name: test-kafka
       namespace: tenant-test
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'name: \$\{brokerPool\}'
+          path: spec.template.spec.containers[0].env[1].value
+          pattern: 'name: "b-[0-9a-f]{8}"'
         documentIndex: 3
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: spec.template.spec.containers[0].env[1].value
           pattern: "roles:\\n +- broker"
         documentIndex: 3
 
@@ -88,8 +88,8 @@ tests:
       namespace: tenant-test
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'brokerPool="b-[0-9a-f]{8}"'
+          path: spec.template.spec.containers[0].env[0].value
+          pattern: '^b-[0-9a-f]{8}$'
         documentIndex: 3
 
   # The controller pool the hook creates must use the short hashed name
@@ -100,11 +100,11 @@ tests:
       namespace: tenant-test
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'name: c-[0-9a-f]{8}\n'
+          path: spec.template.spec.containers[0].env[2].value
+          pattern: 'name: "c-[0-9a-f]{8}"\n'
         documentIndex: 3
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: spec.template.spec.containers[0].env[2].value
           pattern: "roles:\\n +- controller"
         documentIndex: 3
 
@@ -121,7 +121,7 @@ tests:
         replicas: 3
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: spec.template.spec.containers[0].env[2].value
           pattern: 'strimzi.io/next-node-ids: "\[3-999\]"'
         documentIndex: 3
 
@@ -170,11 +170,11 @@ tests:
       namespace: tenant-test
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: spec.template.spec.containers[0].env[1].value
           pattern: "roles:\\s+- broker[\\s\\S]*?resources:\\s+limits:"
         documentIndex: 3
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: spec.template.spec.containers[0].env[2].value
           pattern: "roles:\\s+- controller[\\s\\S]*?resources:\\s+limits:"
         documentIndex: 3
 
@@ -191,7 +191,7 @@ tests:
           pattern: "kubectl[^|\\n]* apply (-f|--filename|--server-side)"
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: "echo \"\\$broker_manifest\" \\| kubectl apply --openapi-patch=false -f -\\n[\\s\\S]*echo \"\\$controller_manifest\" \\| kubectl apply --openapi-patch=false -f -\\n"
+          pattern: "printf '%s\\\\n' \"\\$BROKER_MANIFEST\" \\| kubectl apply --openapi-patch=false -f -\\n[\\s\\S]*printf '%s\\\\n' \"\\$CONTROLLER_MANIFEST\" \\| kubectl apply --openapi-patch=false -f -\\n"
 
   # The hook only applies the two pools; it needs nothing beyond that.
   - it: grants only what applying the node pools needs
@@ -218,10 +218,16 @@ tests:
       value: Job
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: "apiVersion: kafka.strimzi.io/v1\\n *kind: KafkaNodePool[\\s\\S]*roles:\\n +- broker[\\s\\S]*apiVersion: kafka.strimzi.io/v1\\n *kind: KafkaNodePool[\\s\\S]*roles:\\n +- controller"
+          path: spec.template.spec.containers[0].env[1].value
+          pattern: "apiVersion: kafka.strimzi.io/v1\\nkind: KafkaNodePool[\\s\\S]*roles:\\n +- broker"
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[2].value
+          pattern: "apiVersion: kafka.strimzi.io/v1\\nkind: KafkaNodePool[\\s\\S]*roles:\\n +- controller"
       - notMatchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: spec.template.spec.containers[0].env[1].value
+          pattern: "v1beta2|strimzi.io/kraft|KafkaRebalance"
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[2].value
           pattern: "v1beta2|strimzi.io/kraft|KafkaRebalance"
 
   - it: keeps the kafka broker pool of a cluster migrated from ZooKeeper
@@ -248,9 +254,9 @@ tests:
             labels:
               strimzi.io/cluster: test-kafka
     asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'brokerPool="kafka"'
+      - equal:
+          path: spec.template.spec.containers[0].env[0].value
+          value: kafka
 
   - it: does not take a kafka broker pool that belongs to another cluster
     release:
@@ -277,8 +283,8 @@ tests:
               strimzi.io/cluster: other-kafka
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'brokerPool="b-[0-9a-f]{8}"'
+          path: spec.template.spec.containers[0].env[0].value
+          pattern: '^b-[0-9a-f]{8}$'
 
   # The pools are created by the hook, outside Flux, so they carry the
   # HelmRelease labels themselves: the lineage walk needs them to resolve
@@ -287,16 +293,13 @@ tests:
     release:
       name: test-kafka
       namespace: tenant-test
+    documentSelector:
+      path: kind
+      value: Job
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'name: \$\{brokerPool\}\s+namespace: \$\{ns\}\s+labels:\s+strimzi\.io/cluster: \$\{name\}\s+app\.kubernetes\.io/managed-by: Helm\s+(#[^\n]*\s+)*helm\.toolkit\.fluxcd\.io/name: \$\{name\}\s+helm\.toolkit\.fluxcd\.io/namespace: \$\{ns\}\s+annotations:'
-        documentSelector:
-          path: kind
-          value: Job
+          path: spec.template.spec.containers[0].env[1].value
+          pattern: 'name: "b-[0-9a-f]{8}"\s+namespace: "tenant-test"\s+labels:\s+strimzi\.io/cluster: "test-kafka"\s+app\.kubernetes\.io/managed-by: Helm\s+helm\.toolkit\.fluxcd\.io/name: "test-kafka"\s+helm\.toolkit\.fluxcd\.io/namespace: "tenant-test"\s+annotations:\s+meta\.helm\.sh/release-name: "test-kafka"\s+meta\.helm\.sh/release-namespace: "tenant-test"\n'
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'name: [-a-z0-9]+\s+namespace: \$\{ns\}\s+labels:\s+strimzi\.io/cluster: \$\{name\}\s+app\.kubernetes\.io/managed-by: Helm\s+helm\.toolkit\.fluxcd\.io/name: \$\{name\}\s+helm\.toolkit\.fluxcd\.io/namespace: \$\{ns\}\s+annotations:\s+meta\.helm\.sh/release-name: \$\{name\}\s+meta\.helm\.sh/release-namespace: \$\{ns\}\s+# Controller node IDs'
-        documentSelector:
-          path: kind
-          value: Job
+          path: spec.template.spec.containers[0].env[2].value
+          pattern: 'name: "c-[0-9a-f]{8}"\s+namespace: "tenant-test"\s+labels:\s+strimzi\.io/cluster: "test-kafka"\s+app\.kubernetes\.io/managed-by: Helm\s+helm\.toolkit\.fluxcd\.io/name: "test-kafka"\s+helm\.toolkit\.fluxcd\.io/namespace: "tenant-test"\s+annotations:\s+meta\.helm\.sh/release-name: "test-kafka"\s+meta\.helm\.sh/release-namespace: "tenant-test"\s+strimzi\.io/next-node-ids'

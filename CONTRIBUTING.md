@@ -63,3 +63,13 @@ When raising issues, please specify the following:
 - A scenario where the issue occurred (with details on how to reproduce it)
 - Errors and log messages that are displayed by the involved software
 - Any other detail that might be useful
+
+## Tests and checks in a pull request
+
+Two things reviewers will ask about, so it saves a round to answer them up front.
+
+**Show that a new test can fail.** Before you commit a test that covers a change in behaviour, run it without that change: revert the fix or break the line the test is about. A test that pins behaviour which is not changing, such as a `FIXME(#N)` test for a known bug or a test written before a refactor, has nothing to revert; mutate the behaviour it pins instead. Write what you did and the failure message as one line in the commit message. Please do not add a separate failing commit for this. Pull requests are merged with a merge commit, not squashed, so every commit lands on `main` and has to pass on its own. If the test is an e2e test you cannot run locally, take the failure from a CI run of a temporary commit that you drop before asking for review, or say in the commit message that you could not observe it and why.
+
+**Say what a new check protects.** A test that reads files outside its own package or chart, a lint, a validator, a schema restriction or a CI gate can fail somebody else's change, so it becomes a rule for the whole repository once it merges. In the "New checks" section of the pull request template, name the requirement of the system's behaviour it protects, with a link to where it is stated, and the code that reads the artifact it checks. A test plan, including the Testing section of a design proposal, is not such a requirement. If the only source is a test plan or how the tree looks today, or nothing reads that artifact yet, agree the rule first in an issue or an accepted design proposal, before you open the pull request that adds the check. Approving that pull request is not the discussion.
+
+The full conventions, written for AI agents and equally valid for people, are in [`docs/agents/contributing.md`](docs/agents/contributing.md#new-tests-and-checks).

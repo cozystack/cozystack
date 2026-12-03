@@ -142,9 +142,7 @@ tests:
       - failedTemplate:
           errorPattern: 'routeTable.*does not match pattern'
 
-  # networks[].name has no pattern (the kube-ovn path shares it), so the
-  # annotation is quoted: a newline stays inside the value.
-  - it: keeps a network name with a newline inside the VPC annotation
+  - it: refuses a network name with a newline
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -152,8 +150,5 @@ tests:
       networks:
         - name: "mynet\n---\nkind: ClusterRoleBinding"
     asserts:
-      - hasDocuments:
-          count: 1
-      - equal:
-          path: spec.template.metadata.annotations["sdn.cozystack.io/vpc"]
-          value: "virtualprivatecloud-mynet\n---\nkind: ClusterRoleBinding"
+      - failedTemplate:
+          errorPattern: 'networks/0/name'

@@ -82,7 +82,7 @@ tests:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claim"]
         template: templates/vm.yaml
 
-  - it: keeps a network name with a newline inside the claim's VPC reference
+  - it: refuses a network name with a newline
     template: templates/portclaim.yaml
     capabilities:
       apiVersions:
@@ -91,8 +91,5 @@ tests:
       networks:
         - name: "mynet\n---\nkind: ClusterRoleBinding"
     asserts:
-      - hasDocuments:
-          count: 1
-      - equal:
-          path: spec.vpcRef.name
-          value: "virtualprivatecloud-mynet\n---\nkind: ClusterRoleBinding"
+      - failedTemplate:
+          errorPattern: 'networks/0/name'

@@ -8,5 +8,5 @@ renames the ConfigMap the old and the new one coexist for the length of the
 release, so a selector without this label matches both and the reconcile fails.
 */}}
 {{- define "capi-providers-ipam-in-cluster.version" -}}
-v1.0.3-ipam-in-cluster
+v1.1.1-ipam-in-cluster
 {{- end -}}
