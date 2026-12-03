@@ -1,7 +1,7 @@
 piraeusServer:
   image:
     repository: ghcr.io/cozystack/cozystack/piraeus-server
-    tag: v1.6.8-rc.1@sha256:bbcd714c9a5a576553d530713daed668d2a9e8ce04ebb0870bf22a9bc0413755
+    tag: v1.6.8@sha256:bbcd714c9a5a576553d530713daed668d2a9e8ce04ebb0870bf22a9bc0413755
 # Talos-specific workarounds (disable for generic Linux like Ubuntu/Debian)
 talos:
   enabled: true
@@ -20,7 +20,7 @@ linstor:
 linstorCSI:
   image:
     repository: ghcr.io/cozystack/cozystack/linstor-csi
-    tag: v1.6.8-rc.1@sha256:368aa259ca37c5b01f6315fc13df66b592ddb46a222089922c8b17d712e6eee6
+    tag: v1.6.8@sha256:368aa259ca37c5b01f6315fc13df66b592ddb46a222089922c8b17d712e6eee6
 controller:
   # Resource requests for the linstor-controller JVM. Requests (not limits) are
   # set on purpose: a CPU request guarantees CPU shares so the JVM can answer its

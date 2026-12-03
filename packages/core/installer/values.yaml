@@ -21,7 +21,7 @@ cozystackOperator:
   # well, or the opt-out is partial. Declared here rather than left implicit
   # because the documented opt-out is a `--set` against this key.
   disableTelemetry: false
-  image: ghcr.io/cozystack/cozystack/cozystack-operator:v1.6.8-rc.1@sha256:2562fe9d32e661783f9e30a3ff16fb3ca3f9fce7881081fdd2e0576c68c71d4f
+  image: ghcr.io/cozystack/cozystack/cozystack-operator:v1.6.8@sha256:2562fe9d32e661783f9e30a3ff16fb3ca3f9fce7881081fdd2e0576c68c71d4f
   platformSourceUrl: 'oci://ghcr.io/cozystack/cozystack/cozystack-packages'
   platformSourceRef: 'digest=sha256:4b7504cb3ef041022a8379591e1ef9446ecea79373991d46b1b629d74541c758'
   # When non-empty, overrides the operator's --helmrelease-interval flag

@@ -30,7 +30,7 @@ kamaji:
             topologyKey: kubernetes.io/hostname
   image:
     pullPolicy: IfNotPresent
-    tag: v1.6.8-rc.1@sha256:8a8a8c0b8986ffa4c9430062b967b720d917451b0fd40c87ce6ec9d2122cbf96
+    tag: v1.6.8@sha256:8a8a8c0b8986ffa4c9430062b967b720d917451b0fd40c87ce6ec9d2122cbf96
     repository: ghcr.io/cozystack/cozystack/kamaji
   resources:
     limits:
@@ -63,4 +63,4 @@ kamaji:
     periodSeconds: 10
     timeoutSeconds: 1
   extraArgs:
-    - --migrate-image=ghcr.io/cozystack/cozystack/kamaji:v1.6.8-rc.1@sha256:8a8a8c0b8986ffa4c9430062b967b720d917451b0fd40c87ce6ec9d2122cbf96
+    - --migrate-image=ghcr.io/cozystack/cozystack/kamaji:v1.6.8@sha256:8a8a8c0b8986ffa4c9430062b967b720d917451b0fd40c87ce6ec9d2122cbf96

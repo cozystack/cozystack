@@ -1,5 +1,5 @@
 backupStrategyController:
-  image: "ghcr.io/cozystack/cozystack/backupstrategy-controller:v1.6.8-rc.1@sha256:59e78904cfe193f7bab1de46848689b2b086d0b10334d5221d7ffdd3d8ba9f26"
+  image: "ghcr.io/cozystack/cozystack/backupstrategy-controller:v1.6.8@sha256:59e78904cfe193f7bab1de46848689b2b086d0b10334d5221d7ffdd3d8ba9f26"
   # chBackupClientImage is the image rendered into the Altinity strategy
   # Pod: it drives clickhouse-backup's HTTP API via curl + jq.
   #
@@ -35,7 +35,7 @@ backupStrategyController:
   # retag both to the same stable tag, and the write-once guard in
   # hack/promote-retag.sh fails the release. hack/image-pin-consistency.bats
   # asserts no repository is pinned at more than one digest.
-  chBackupClientImage: "ghcr.io/cozystack/cozystack/platform-migrations:v1.6.8-rc.1@sha256:cee4219e7de9e53b251a5a151b3938b34ca3864a53a38dd6fedd771e0ec7c376"
+  chBackupClientImage: "ghcr.io/cozystack/cozystack/platform-migrations:v1.6.8@sha256:cee4219e7de9e53b251a5a151b3938b34ca3864a53a38dd6fedd771e0ec7c376"
   replicas: 2
   debug: false
   metrics:

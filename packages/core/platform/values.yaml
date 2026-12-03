@@ -13,7 +13,7 @@ migrations:
   # below therefore lags targetVersion in-tree by design; run-migrations.sh
   # refuses to advance past a migration file missing from the image (exit 1), so
   # a stale pin fails loudly rather than silently skipping the etcd adoption.
-  image: ghcr.io/cozystack/cozystack/platform-migrations:v1.6.8-rc.1@sha256:cee4219e7de9e53b251a5a151b3938b34ca3864a53a38dd6fedd771e0ec7c376
+  image: ghcr.io/cozystack/cozystack/platform-migrations:v1.6.8@sha256:cee4219e7de9e53b251a5a151b3938b34ca3864a53a38dd6fedd771e0ec7c376
   targetVersion: 54
   # Adopt legacy etcd clusters onto the v1alpha2 operator WITHOUT the mandatory
   # pre-adoption safety snapshot (migration 50). Leave false unless migration 50
