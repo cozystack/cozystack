@@ -1,0 +1,76 @@
+{{- with .Values.lineageControllerWebhook.encryptionKeyDrivers }}
+{{- /* DataVolumes that copy across tenant keys. A clone of a claim across keys
+       is made a host-assisted copy (cdi.kubevirt.io/cloneType: copy), so each
+       side is opened with its own key; a snapshot restore across keys is
+       refused with the two-step way that works.
+
+       failurePolicy Fail: a clone that slipped past as a block copy would
+       carry the source's encryption into the target, and only the driver's
+       refusal at CreateVolume would stand between it and a stuck volume. To
+       keep an outage from stopping more than it must, the webhooks see only
+       DataVolume creates in tenant namespaces, where tenants' DataVolumes
+       live, and in cozy-public, where golden images are; a namespaceSelector
+       cannot express "or", so each scope is its own entry. Inside, only a
+       DataVolume that copies from a claim or a snapshot under another key is
+       changed or refused; every other one is passed through as it is. */}}
+{{- $scopes := list
+      (dict "suffix" "tenants" "selector" (dict "matchExpressions" (list (dict "key" "tenant.cozystack.io/tenant-root" "operator" "Exists"))))
+      (dict "suffix" "cozy-public" "selector" (dict "matchExpressions" (list (dict "key" "kubernetes.io/metadata.name" "operator" "In" "values" (list "cozy-public"))))) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: tenant-key-datavolume-clone
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $.Release.Namespace }}/lineage-controller-webhook
+  labels:
+    app: cozystack-controller
+webhooks:
+{{- range $scopes }}
+  - name: tenant-key-clone-{{ .suffix }}.cozystack.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    timeoutSeconds: 5
+    clientConfig:
+      service:
+        name: lineage-controller-webhook
+        namespace: {{ $.Release.Namespace }}
+        path: /mutate-tenant-key-clone
+    rules:
+      - operations: ["CREATE"]
+        apiGroups: ["cdi.kubevirt.io"]
+        apiVersions: ["v1beta1"]
+        resources: ["datavolumes"]
+    namespaceSelector:
+      {{- toYaml .selector | nindent 6 }}
+    failurePolicy: Fail
+{{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: tenant-key-datavolume-restore
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $.Release.Namespace }}/lineage-controller-webhook
+  labels:
+    app: cozystack-controller
+webhooks:
+{{- range $scopes }}
+  - name: tenant-key-restore-{{ .suffix }}.cozystack.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    timeoutSeconds: 5
+    clientConfig:
+      service:
+        name: lineage-controller-webhook
+        namespace: {{ $.Release.Namespace }}
+        path: /validate-tenant-key-restore
+    rules:
+      - operations: ["CREATE"]
+        apiGroups: ["cdi.kubevirt.io"]
+        apiVersions: ["v1beta1"]
+        resources: ["datavolumes"]
+    namespaceSelector:
+      {{- toYaml .selector | nindent 6 }}
+    failurePolicy: Fail
+{{- end }}
+{{- end }}
