@@ -20,6 +20,9 @@ setup() {
   export COZY_PROXMOX_NS=tenant-e2eproxmox COZY_PVE_SSH_KEY="$BATS_TEST_TMPDIR/ssh-key"
   export KUBECTL_LOG="$BATS_TEST_TMPDIR/kubectl.log"
   : > "$KUBECTL_LOG"
+  printf 'current-context: stand\n' > "$GITHUB_WORKSPACE/.kubeconfig"
+  printf 'suite-class-uid\n' > "$RUNNER_TEMP/proxmox-e2e-workerclass.uid"
+  printf 'suite-class-uid\n' > "$RUNNER_TEMP/proxmox-e2e-writes-complete.uid"
   # `config view` prints $STUB_SERVER, or fails with $STUB_ERR on stderr when
   # it is empty, the two shapes kubectl answers the guard with. A call matching
   # $STUB_FAIL fails; every other call is only recorded.
@@ -77,18 +80,24 @@ run_step() {
 @test "Tear down deletes through the staged kubeconfig when it resolves" {
   STUB_SERVER=https://192.0.2.10:6443 STAGE_OUTCOME=success run_step "Tear down"
   [ "$status" -eq 0 ]
-  [ "$(grep -c ' delete ' "$KUBECTL_LOG")" -eq 3 ]
+  [ "$(grep -c ' delete ' "$KUBECTL_LOG")" -eq 4 ]
+  grep -q -- '--context stand --kubeconfig .* delete workerclass e2e-proxmox-worker' "$KUBECTL_LOG"
   if grep -v -- "--kubeconfig $GITHUB_WORKSPACE/.kubeconfig " "$KUBECTL_LOG"; then
     echo "FAIL: a kubectl call above does not name the staged kubeconfig"; false
   fi
 }
 
 @test "Tear down runs every delete after one fails, and then fails" {
-  for target in " delete kubernetesnodes" " delete kubernetes.apps" " delete tenant"; do
+  for target in " delete kubernetesnodes" " delete kubernetes.apps" " delete tenant" " delete workerclass"; do
     : > "$KUBECTL_LOG"
     STUB_FAIL="$target" STUB_SERVER=https://192.0.2.10:6443 STAGE_OUTCOME=success run_step "Tear down"
     [ "$status" -eq 1 ]
-    [ "$(grep -c ' delete ' "$KUBECTL_LOG")" -eq 3 ]
+    if [ "$target" = " delete workerclass" ]; then
+      [ "$(grep -c ' delete ' "$KUBECTL_LOG")" -eq 4 ]
+    else
+      [ "$(grep -c ' delete ' "$KUBECTL_LOG")" -eq 3 ]
+      if grep -q 'patch workerclass\|delete workerclass' "$KUBECTL_LOG"; then false; fi
+    fi
   done
 }
 

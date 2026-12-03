@@ -42,6 +42,9 @@ kubernetesProvider:
     "storage.k8s.io/v1/StorageClass":
       gvr: {group: storage.k8s.io, version: v1, resource: storageclasses}
       namespaced: false
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
     "v1/PersistentVolumeClaim":
       gvr: {group: "", version: v1, resource: persistentvolumeclaims}
       namespaced: true
@@ -69,6 +72,19 @@ kubernetesProvider:
       spec:
         storageClassName: replicated
         resources: {requests: {storage: 6Gi}}
+
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: missing-golden}
+      spec:
+        bootstrap: talos
+        talos:
+          version: v1.13.6
+          schematicID: missing
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        substrates:
+          kubevirt: {osImage: {builtin: {schematicID: missing, version: v1.13.6}}}
 
 tests:
   - it: clones a golden that has a PVC and no DataVolume
@@ -114,3 +130,10 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'diskSize 4Gi is smaller than golden image "talos-worker-pvconly-v1\.13\.6" storage 6Gi'
+
+  - it: points a classed pool with a missing golden at a WorkerClass, not at pool fields
+    set:
+      workerClassName: missing-golden
+    asserts:
+      - failedTemplate:
+          errorPattern: 'a WorkerClass with substrates\.kubevirt\.osImage\.factory instead of WorkerClass "missing-golden"'

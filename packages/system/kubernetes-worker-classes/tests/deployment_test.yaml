@@ -1,0 +1,228 @@
+suite: admission deployment
+release:
+  name: kubernetes-worker-classes
+  namespace: cozy-system
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: refuses a default class the controller would reject at startup
+    set:
+      defaultWorkerClass:
+        kubevirt: Bad/Class
+    asserts:
+      - failedTemplate:
+          errorPattern: 'defaultWorkerClass.kubevirt "Bad/Class" must name a WorkerClass'
+  - it: refuses a substrate key the controller would reject at startup
+    set:
+      defaultWorkerClass:
+        Bad.Site: talos
+    asserts:
+      - failedTemplate:
+          errorPattern: 'defaultWorkerClass.Bad.Site: "Bad.Site" is not a substrate name'
+  - it: refuses the string form of the default
+    set:
+      defaultWorkerClass: talos
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/defaultWorkerClass': got string, want object"
+  - it: passes the shipped default, the platform class on KubeVirt only
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--default-worker-classes={"kubevirt":"talos"}'
+  - it: adds a default for another substrate to the shipped one
+    set:
+      defaultWorkerClass:
+        proxmox: acme-proxmox
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--default-worker-classes={"kubevirt":"talos","proxmox":"acme-proxmox"}'
+  - it: leaves a substrate whose class is empty without a default
+    set:
+      defaultWorkerClass:
+        kubevirt: ""
+        proxmox: acme-proxmox
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--default-worker-classes={"proxmox":"acme-proxmox"}'
+  - it: removes the shipped KubeVirt default with null
+    set:
+      defaultWorkerClass:
+        kubevirt: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--default-worker-classes={}'
+  - it: refuses platform Talos settings that are not an object
+    set:
+      platform:
+        talos: v1.13.12
+    asserts:
+      - failedTemplate:
+          errorPattern: platform.talos must be an object
+  - it: refuses a misspelled platform Talos setting, which would stop the controller at start
+    set:
+      platform:
+        talos:
+          imageFactoryUrl: https://factory.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: platform.talos.imageFactoryUrl is not a Talos setting
+  - it: refuses an unquoted platform Talos version
+    set:
+      platform:
+        talos:
+          version: 1.13
+    asserts:
+      - failedTemplate:
+          errorPattern: platform.talos.version must be a string
+  - it: refuses platform Talos sysctls that are not an object
+    set:
+      platform:
+        talos:
+          sysctls: [vm.max_map_count=262144]
+    asserts:
+      - failedTemplate:
+          errorPattern: platform.talos.sysctls must be an object
+  - it: refuses a platform Talos version that is not a full release
+    set:
+      platform:
+        talos:
+          version: v1.13
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.version \"v1.13\" does not match"
+  - it: refuses a platform Talos version without the v prefix
+    set:
+      platform:
+        talos:
+          version: "1.13.6"
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.version \"1.13.6\" does not match"
+  - it: refuses a malformed platform schematic
+    set:
+      platform:
+        talos:
+          schematicID: Not-A-Schematic
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.schematicID"
+  - it: refuses a platform Image Factory URL that is not HTTP
+    set:
+      platform:
+        talos:
+          imageFactoryURL: factory.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.imageFactoryURL"
+  - it: refuses an unquoted platform sysctl value
+    set:
+      platform:
+        talos:
+          sysctls:
+            vm.max_map_count: 262144
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.sysctls.vm.max_map_count must be a string"
+  - it: refuses a platform mirror whose endpoints are not a list
+    set:
+      platform:
+        talos:
+          registryMirrors:
+            docker.io:
+              endpoints: https://mirror.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.registryMirrors.docker.io.endpoints must be a list"
+  - it: refuses an unknown platform mirror setting
+    set:
+      platform:
+        talos:
+          registryMirrors:
+            docker.io:
+              endpoint: [https://mirror.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.registryMirrors.docker.io.endpoint is not a mirror setting"
+  - it: refuses a platform mirror flag that is not a boolean
+    set:
+      platform:
+        talos:
+          registryMirrors:
+            docker.io:
+              overridePath: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "platform.talos.registryMirrors.docker.io.overridePath must be true or false"
+  - it: accepts 64 platform registry mirrors, the CRD limit
+    set: {"platform":{"talos":{"registryMirrors":{"r0.example.com":{"endpoints":["https://mirror.example.com"]},"r1.example.com":{"endpoints":["https://mirror.example.com"]},"r2.example.com":{"endpoints":["https://mirror.example.com"]},"r3.example.com":{"endpoints":["https://mirror.example.com"]},"r4.example.com":{"endpoints":["https://mirror.example.com"]},"r5.example.com":{"endpoints":["https://mirror.example.com"]},"r6.example.com":{"endpoints":["https://mirror.example.com"]},"r7.example.com":{"endpoints":["https://mirror.example.com"]},"r8.example.com":{"endpoints":["https://mirror.example.com"]},"r9.example.com":{"endpoints":["https://mirror.example.com"]},"r10.example.com":{"endpoints":["https://mirror.example.com"]},"r11.example.com":{"endpoints":["https://mirror.example.com"]},"r12.example.com":{"endpoints":["https://mirror.example.com"]},"r13.example.com":{"endpoints":["https://mirror.example.com"]},"r14.example.com":{"endpoints":["https://mirror.example.com"]},"r15.example.com":{"endpoints":["https://mirror.example.com"]},"r16.example.com":{"endpoints":["https://mirror.example.com"]},"r17.example.com":{"endpoints":["https://mirror.example.com"]},"r18.example.com":{"endpoints":["https://mirror.example.com"]},"r19.example.com":{"endpoints":["https://mirror.example.com"]},"r20.example.com":{"endpoints":["https://mirror.example.com"]},"r21.example.com":{"endpoints":["https://mirror.example.com"]},"r22.example.com":{"endpoints":["https://mirror.example.com"]},"r23.example.com":{"endpoints":["https://mirror.example.com"]},"r24.example.com":{"endpoints":["https://mirror.example.com"]},"r25.example.com":{"endpoints":["https://mirror.example.com"]},"r26.example.com":{"endpoints":["https://mirror.example.com"]},"r27.example.com":{"endpoints":["https://mirror.example.com"]},"r28.example.com":{"endpoints":["https://mirror.example.com"]},"r29.example.com":{"endpoints":["https://mirror.example.com"]},"r30.example.com":{"endpoints":["https://mirror.example.com"]},"r31.example.com":{"endpoints":["https://mirror.example.com"]},"r32.example.com":{"endpoints":["https://mirror.example.com"]},"r33.example.com":{"endpoints":["https://mirror.example.com"]},"r34.example.com":{"endpoints":["https://mirror.example.com"]},"r35.example.com":{"endpoints":["https://mirror.example.com"]},"r36.example.com":{"endpoints":["https://mirror.example.com"]},"r37.example.com":{"endpoints":["https://mirror.example.com"]},"r38.example.com":{"endpoints":["https://mirror.example.com"]},"r39.example.com":{"endpoints":["https://mirror.example.com"]},"r40.example.com":{"endpoints":["https://mirror.example.com"]},"r41.example.com":{"endpoints":["https://mirror.example.com"]},"r42.example.com":{"endpoints":["https://mirror.example.com"]},"r43.example.com":{"endpoints":["https://mirror.example.com"]},"r44.example.com":{"endpoints":["https://mirror.example.com"]},"r45.example.com":{"endpoints":["https://mirror.example.com"]},"r46.example.com":{"endpoints":["https://mirror.example.com"]},"r47.example.com":{"endpoints":["https://mirror.example.com"]},"r48.example.com":{"endpoints":["https://mirror.example.com"]},"r49.example.com":{"endpoints":["https://mirror.example.com"]},"r50.example.com":{"endpoints":["https://mirror.example.com"]},"r51.example.com":{"endpoints":["https://mirror.example.com"]},"r52.example.com":{"endpoints":["https://mirror.example.com"]},"r53.example.com":{"endpoints":["https://mirror.example.com"]},"r54.example.com":{"endpoints":["https://mirror.example.com"]},"r55.example.com":{"endpoints":["https://mirror.example.com"]},"r56.example.com":{"endpoints":["https://mirror.example.com"]},"r57.example.com":{"endpoints":["https://mirror.example.com"]},"r58.example.com":{"endpoints":["https://mirror.example.com"]},"r59.example.com":{"endpoints":["https://mirror.example.com"]},"r60.example.com":{"endpoints":["https://mirror.example.com"]},"r61.example.com":{"endpoints":["https://mirror.example.com"]},"r62.example.com":{"endpoints":["https://mirror.example.com"]},"r63.example.com":{"endpoints":["https://mirror.example.com"]}}}}}
+    asserts:
+      - notFailedTemplate: {}
+  - it: refuses 65 platform registry mirrors
+    set: {"platform":{"talos":{"registryMirrors":{"r0.example.com":{"endpoints":["https://mirror.example.com"]},"r1.example.com":{"endpoints":["https://mirror.example.com"]},"r2.example.com":{"endpoints":["https://mirror.example.com"]},"r3.example.com":{"endpoints":["https://mirror.example.com"]},"r4.example.com":{"endpoints":["https://mirror.example.com"]},"r5.example.com":{"endpoints":["https://mirror.example.com"]},"r6.example.com":{"endpoints":["https://mirror.example.com"]},"r7.example.com":{"endpoints":["https://mirror.example.com"]},"r8.example.com":{"endpoints":["https://mirror.example.com"]},"r9.example.com":{"endpoints":["https://mirror.example.com"]},"r10.example.com":{"endpoints":["https://mirror.example.com"]},"r11.example.com":{"endpoints":["https://mirror.example.com"]},"r12.example.com":{"endpoints":["https://mirror.example.com"]},"r13.example.com":{"endpoints":["https://mirror.example.com"]},"r14.example.com":{"endpoints":["https://mirror.example.com"]},"r15.example.com":{"endpoints":["https://mirror.example.com"]},"r16.example.com":{"endpoints":["https://mirror.example.com"]},"r17.example.com":{"endpoints":["https://mirror.example.com"]},"r18.example.com":{"endpoints":["https://mirror.example.com"]},"r19.example.com":{"endpoints":["https://mirror.example.com"]},"r20.example.com":{"endpoints":["https://mirror.example.com"]},"r21.example.com":{"endpoints":["https://mirror.example.com"]},"r22.example.com":{"endpoints":["https://mirror.example.com"]},"r23.example.com":{"endpoints":["https://mirror.example.com"]},"r24.example.com":{"endpoints":["https://mirror.example.com"]},"r25.example.com":{"endpoints":["https://mirror.example.com"]},"r26.example.com":{"endpoints":["https://mirror.example.com"]},"r27.example.com":{"endpoints":["https://mirror.example.com"]},"r28.example.com":{"endpoints":["https://mirror.example.com"]},"r29.example.com":{"endpoints":["https://mirror.example.com"]},"r30.example.com":{"endpoints":["https://mirror.example.com"]},"r31.example.com":{"endpoints":["https://mirror.example.com"]},"r32.example.com":{"endpoints":["https://mirror.example.com"]},"r33.example.com":{"endpoints":["https://mirror.example.com"]},"r34.example.com":{"endpoints":["https://mirror.example.com"]},"r35.example.com":{"endpoints":["https://mirror.example.com"]},"r36.example.com":{"endpoints":["https://mirror.example.com"]},"r37.example.com":{"endpoints":["https://mirror.example.com"]},"r38.example.com":{"endpoints":["https://mirror.example.com"]},"r39.example.com":{"endpoints":["https://mirror.example.com"]},"r40.example.com":{"endpoints":["https://mirror.example.com"]},"r41.example.com":{"endpoints":["https://mirror.example.com"]},"r42.example.com":{"endpoints":["https://mirror.example.com"]},"r43.example.com":{"endpoints":["https://mirror.example.com"]},"r44.example.com":{"endpoints":["https://mirror.example.com"]},"r45.example.com":{"endpoints":["https://mirror.example.com"]},"r46.example.com":{"endpoints":["https://mirror.example.com"]},"r47.example.com":{"endpoints":["https://mirror.example.com"]},"r48.example.com":{"endpoints":["https://mirror.example.com"]},"r49.example.com":{"endpoints":["https://mirror.example.com"]},"r50.example.com":{"endpoints":["https://mirror.example.com"]},"r51.example.com":{"endpoints":["https://mirror.example.com"]},"r52.example.com":{"endpoints":["https://mirror.example.com"]},"r53.example.com":{"endpoints":["https://mirror.example.com"]},"r54.example.com":{"endpoints":["https://mirror.example.com"]},"r55.example.com":{"endpoints":["https://mirror.example.com"]},"r56.example.com":{"endpoints":["https://mirror.example.com"]},"r57.example.com":{"endpoints":["https://mirror.example.com"]},"r58.example.com":{"endpoints":["https://mirror.example.com"]},"r59.example.com":{"endpoints":["https://mirror.example.com"]},"r60.example.com":{"endpoints":["https://mirror.example.com"]},"r61.example.com":{"endpoints":["https://mirror.example.com"]},"r62.example.com":{"endpoints":["https://mirror.example.com"]},"r63.example.com":{"endpoints":["https://mirror.example.com"]},"r64.example.com":{"endpoints":["https://mirror.example.com"]}}}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "registryMirrors takes at most 64 registries"
+  - it: accepts 32 endpoints on a platform mirror, the CRD limit
+    set: {"platform":{"talos":{"registryMirrors":{"docker.io":{"endpoints":["https://m0.example.com","https://m1.example.com","https://m2.example.com","https://m3.example.com","https://m4.example.com","https://m5.example.com","https://m6.example.com","https://m7.example.com","https://m8.example.com","https://m9.example.com","https://m10.example.com","https://m11.example.com","https://m12.example.com","https://m13.example.com","https://m14.example.com","https://m15.example.com","https://m16.example.com","https://m17.example.com","https://m18.example.com","https://m19.example.com","https://m20.example.com","https://m21.example.com","https://m22.example.com","https://m23.example.com","https://m24.example.com","https://m25.example.com","https://m26.example.com","https://m27.example.com","https://m28.example.com","https://m29.example.com","https://m30.example.com","https://m31.example.com"]}}}}}
+    asserts:
+      - notFailedTemplate: {}
+  - it: refuses 33 endpoints on a platform mirror
+    set: {"platform":{"talos":{"registryMirrors":{"docker.io":{"endpoints":["https://m0.example.com","https://m1.example.com","https://m2.example.com","https://m3.example.com","https://m4.example.com","https://m5.example.com","https://m6.example.com","https://m7.example.com","https://m8.example.com","https://m9.example.com","https://m10.example.com","https://m11.example.com","https://m12.example.com","https://m13.example.com","https://m14.example.com","https://m15.example.com","https://m16.example.com","https://m17.example.com","https://m18.example.com","https://m19.example.com","https://m20.example.com","https://m21.example.com","https://m22.example.com","https://m23.example.com","https://m24.example.com","https://m25.example.com","https://m26.example.com","https://m27.example.com","https://m28.example.com","https://m29.example.com","https://m30.example.com","https://m31.example.com","https://m32.example.com"]}}}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "endpoints takes at most 32 URLs"
+  - it: accepts 128 platform sysctls, the CRD limit
+    set: {"platform":{"talos":{"sysctls":{"net.example.k0":"1","net.example.k1":"1","net.example.k2":"1","net.example.k3":"1","net.example.k4":"1","net.example.k5":"1","net.example.k6":"1","net.example.k7":"1","net.example.k8":"1","net.example.k9":"1","net.example.k10":"1","net.example.k11":"1","net.example.k12":"1","net.example.k13":"1","net.example.k14":"1","net.example.k15":"1","net.example.k16":"1","net.example.k17":"1","net.example.k18":"1","net.example.k19":"1","net.example.k20":"1","net.example.k21":"1","net.example.k22":"1","net.example.k23":"1","net.example.k24":"1","net.example.k25":"1","net.example.k26":"1","net.example.k27":"1","net.example.k28":"1","net.example.k29":"1","net.example.k30":"1","net.example.k31":"1","net.example.k32":"1","net.example.k33":"1","net.example.k34":"1","net.example.k35":"1","net.example.k36":"1","net.example.k37":"1","net.example.k38":"1","net.example.k39":"1","net.example.k40":"1","net.example.k41":"1","net.example.k42":"1","net.example.k43":"1","net.example.k44":"1","net.example.k45":"1","net.example.k46":"1","net.example.k47":"1","net.example.k48":"1","net.example.k49":"1","net.example.k50":"1","net.example.k51":"1","net.example.k52":"1","net.example.k53":"1","net.example.k54":"1","net.example.k55":"1","net.example.k56":"1","net.example.k57":"1","net.example.k58":"1","net.example.k59":"1","net.example.k60":"1","net.example.k61":"1","net.example.k62":"1","net.example.k63":"1","net.example.k64":"1","net.example.k65":"1","net.example.k66":"1","net.example.k67":"1","net.example.k68":"1","net.example.k69":"1","net.example.k70":"1","net.example.k71":"1","net.example.k72":"1","net.example.k73":"1","net.example.k74":"1","net.example.k75":"1","net.example.k76":"1","net.example.k77":"1","net.example.k78":"1","net.example.k79":"1","net.example.k80":"1","net.example.k81":"1","net.example.k82":"1","net.example.k83":"1","net.example.k84":"1","net.example.k85":"1","net.example.k86":"1","net.example.k87":"1","net.example.k88":"1","net.example.k89":"1","net.example.k90":"1","net.example.k91":"1","net.example.k92":"1","net.example.k93":"1","net.example.k94":"1","net.example.k95":"1","net.example.k96":"1","net.example.k97":"1","net.example.k98":"1","net.example.k99":"1","net.example.k100":"1","net.example.k101":"1","net.example.k102":"1","net.example.k103":"1","net.example.k104":"1","net.example.k105":"1","net.example.k106":"1","net.example.k107":"1","net.example.k108":"1","net.example.k109":"1","net.example.k110":"1","net.example.k111":"1","net.example.k112":"1","net.example.k113":"1","net.example.k114":"1","net.example.k115":"1","net.example.k116":"1","net.example.k117":"1","net.example.k118":"1","net.example.k119":"1","net.example.k120":"1","net.example.k121":"1","net.example.k122":"1","net.example.k123":"1","net.example.k124":"1","net.example.k125":"1","net.example.k126":"1","net.example.k127":"1"}}}}
+    asserts:
+      - notFailedTemplate: {}
+  - it: refuses 129 platform sysctls
+    set: {"platform":{"talos":{"sysctls":{"net.example.k0":"1","net.example.k1":"1","net.example.k2":"1","net.example.k3":"1","net.example.k4":"1","net.example.k5":"1","net.example.k6":"1","net.example.k7":"1","net.example.k8":"1","net.example.k9":"1","net.example.k10":"1","net.example.k11":"1","net.example.k12":"1","net.example.k13":"1","net.example.k14":"1","net.example.k15":"1","net.example.k16":"1","net.example.k17":"1","net.example.k18":"1","net.example.k19":"1","net.example.k20":"1","net.example.k21":"1","net.example.k22":"1","net.example.k23":"1","net.example.k24":"1","net.example.k25":"1","net.example.k26":"1","net.example.k27":"1","net.example.k28":"1","net.example.k29":"1","net.example.k30":"1","net.example.k31":"1","net.example.k32":"1","net.example.k33":"1","net.example.k34":"1","net.example.k35":"1","net.example.k36":"1","net.example.k37":"1","net.example.k38":"1","net.example.k39":"1","net.example.k40":"1","net.example.k41":"1","net.example.k42":"1","net.example.k43":"1","net.example.k44":"1","net.example.k45":"1","net.example.k46":"1","net.example.k47":"1","net.example.k48":"1","net.example.k49":"1","net.example.k50":"1","net.example.k51":"1","net.example.k52":"1","net.example.k53":"1","net.example.k54":"1","net.example.k55":"1","net.example.k56":"1","net.example.k57":"1","net.example.k58":"1","net.example.k59":"1","net.example.k60":"1","net.example.k61":"1","net.example.k62":"1","net.example.k63":"1","net.example.k64":"1","net.example.k65":"1","net.example.k66":"1","net.example.k67":"1","net.example.k68":"1","net.example.k69":"1","net.example.k70":"1","net.example.k71":"1","net.example.k72":"1","net.example.k73":"1","net.example.k74":"1","net.example.k75":"1","net.example.k76":"1","net.example.k77":"1","net.example.k78":"1","net.example.k79":"1","net.example.k80":"1","net.example.k81":"1","net.example.k82":"1","net.example.k83":"1","net.example.k84":"1","net.example.k85":"1","net.example.k86":"1","net.example.k87":"1","net.example.k88":"1","net.example.k89":"1","net.example.k90":"1","net.example.k91":"1","net.example.k92":"1","net.example.k93":"1","net.example.k94":"1","net.example.k95":"1","net.example.k96":"1","net.example.k97":"1","net.example.k98":"1","net.example.k99":"1","net.example.k100":"1","net.example.k101":"1","net.example.k102":"1","net.example.k103":"1","net.example.k104":"1","net.example.k105":"1","net.example.k106":"1","net.example.k107":"1","net.example.k108":"1","net.example.k109":"1","net.example.k110":"1","net.example.k111":"1","net.example.k112":"1","net.example.k113":"1","net.example.k114":"1","net.example.k115":"1","net.example.k116":"1","net.example.k117":"1","net.example.k118":"1","net.example.k119":"1","net.example.k120":"1","net.example.k121":"1","net.example.k122":"1","net.example.k123":"1","net.example.k124":"1","net.example.k125":"1","net.example.k126":"1","net.example.k127":"1","net.example.k128":"1"}}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "sysctls takes at most 128 entries"
+  - it: spreads the replicas across nodes so one node failure leaves admission serving
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm
+          value:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: kubernetes-worker-classes
+  - it: accepts a default class name of the longest allowed length
+    set:
+      defaultWorkerClass:
+        kubevirt: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--default-worker-classes={"kubevirt":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
+  - it: refuses a default class name longer than Kubernetes allows
+    set:
+      defaultWorkerClass:
+        kubevirt: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab
+    asserts:
+      - failedTemplate:
+          errorPattern: 'must name a WorkerClass'
+  - it: reads the platform settings from the mounted file and rolls when they change
+    set:
+      platform:
+        talos:
+          imageFactoryURL: https://factory.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --platform-talos-file=/etc/worker-platform/talos.json
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: platform-talos
+            configMap:
+              name: kubernetes-worker-classes-platform-talos
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/platform-talos"]
+          value: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a

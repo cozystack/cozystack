@@ -35,8 +35,8 @@ gpu-operator:
 # options, so it only does anything when driver.enabled is true.
 #
 # Tenant Kubernetes clusters run this chart with the driver container off
-# and take module parameters from the worker pool's kernelModules in the
-# KubernetesNodes app (packages/apps/kubernetes-nodes). An operator who
+# and take module parameters from the kernelModules of the worker pool's
+# WorkerClass, rendered by the KubernetesNodes app (packages/apps/kubernetes-nodes). An operator who
 # re-enables the driver container through valuesOverride also has to set
 # create: true here.
 kernelModuleConfig:

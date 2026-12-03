@@ -58,6 +58,7 @@
        two assemblies would agree only by coincidence of that subset, and a key
        dropped on one side alone would point the MachineDeployment at a
        template this Job never creates. */}}
+{{- include "kubernetes-nodes.workerContext" $ }}
 {{- $group := include "kubernetes-nodes.group" $ | fromYaml }}
 {{- $tctArgs := dict "root" $ "group" $group }}
 {{- $tctSpec := include "kubernetes.talosConfigTemplateSpec" $tctArgs }}

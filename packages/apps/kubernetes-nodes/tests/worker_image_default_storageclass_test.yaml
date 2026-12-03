@@ -101,6 +101,36 @@ kubernetesProvider:
       status: {phase: Succeeded}
 
 tests:
+  - it: directs a classed pool to a WorkerClass rather than a forbidden pool OS override
+    set:
+      storageClass: local
+      workerClassName: builtin-worker
+    kubernetesProvider:
+      scheme:
+        "cozystack.io/v1alpha1/WorkerClass":
+          gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+          namespaced: false
+      objects:
+        - kind: WorkerClass
+          apiVersion: cozystack.io/v1alpha1
+          metadata: {name: builtin-worker}
+          spec:
+            bootstrap: talos
+            talos:
+              version: v1.13.12
+              schematicID: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
+              imageFactoryURL: https://factory.talos.dev
+              installerRepository: factory.talos.dev/installer
+            substrates:
+              kubevirt:
+                osImage:
+                  builtin:
+                    schematicID: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
+                    version: v1.13.12
+    asserts:
+      - failedTemplate:
+          errorPattern: 'storageClass "local" differs from golden image .* storageClass "replicated".*Select a WorkerClass with substrates.kubevirt.osImage.builtin pointing to that entry, or with substrates.kubevirt.osImage.factory'
+
   # A cross-class clone, and the case an unresolved empty class waved through:
   # the pool is on an explicit class, the golden is on the cluster default, and
   # the two differ.
@@ -113,7 +143,7 @@ tests:
           version: v1.0.0
     asserts:
       - failedTemplate:
-          errorPattern: 'storageClass "local" differs from golden image "talos-worker-nosc-v1\.0\.0" storageClass "replicated"'
+          errorPattern: 'storageClass "local" differs from golden image "talos-worker-nosc-v1\.0\.0" storageClass "replicated".*point this pool''s osImage.builtin at it.*Switching this pool to osImage.factory also resolves it'
 
   # The same resolution from the other side: an empty POOL class landing on the
   # class the golden already sits on is a clone, not a refusal.

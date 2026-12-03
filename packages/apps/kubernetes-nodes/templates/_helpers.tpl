@@ -59,7 +59,8 @@ this surface necessary: without the modules the driver never initialises, and
 the failure is silent all the way down (the VM has the PCI device, the node
 advertises no GPU, nothing logs an error).
 
-Three-state contract on the pool's `kernelModules`:
+Three-state contract on the effective `kernelModules` (the WorkerClass's, or
+the value a pool without a class stores):
 
   unset      the chart decides. A pool holding at least one `nvidia.com/*`
              GPU gets the NVIDIA set below; anything else gets nothing.
@@ -291,8 +292,8 @@ versions and both reach a worker. `talos.version` is the pool default, and
 AND for the in-guest installer the reconcile Job writes. Checking only the first
 leaves an asymmetry a reader would not expect: a known-bad pairing set through
 `talos.version` is rejected, while the same pairing reached through an
-`image.*.version` override renders clean. The matrix literal lives here, once, so
-the two call sites cannot drift apart.
+`image.*.version` override renders clean. Both call sites read the matrix from
+files/worker-defaults.json, the copy of the table admission checks pools against.
 
 A Talos minor the matrix does not list passes. That is deliberate and unchanged:
 the matrix is a hand-maintained table, and failing closed on it would block every
@@ -300,13 +301,11 @@ operator who moves to a newer Talos before this file is updated. What the guard
 promises is that a pairing it KNOWS to be bad is refused, not that every pairing
 is known.
 
-Arguments: talosVersion, kubernetesVersion, remedy (what the operator should
-change, appended to the message).
+Arguments: root (the chart context), talosVersion, kubernetesVersion, remedy
+(what the operator should change, appended to the message).
 */}}
 {{- define "kubernetes-nodes.assertTalosSupportsKubernetes" -}}
-{{- $talosK8sSupportMatrix := dict
-      "v1.13" (list "v1.31" "v1.32" "v1.33" "v1.34" "v1.35" "v1.36")
--}}
+{{- $talosK8sSupportMatrix := (.root.Files.Get "files/worker-defaults.json" | fromJson).talosKubernetesSupport | default dict -}}
 {{- $talosMinor := regexFind "^v[0-9]+\\.[0-9]+" (.talosVersion | toString) -}}
 {{- with index $talosK8sSupportMatrix $talosMinor -}}
 {{-   if not (has ($.kubernetesVersion | toString) .) -}}
@@ -316,7 +315,9 @@ change, appended to the message).
 {{- end -}}
 
 {{- /*
-kubernetes-nodes.resolveOsImage resolves this pool's `osImage` selection down to
+kubernetes-nodes.resolveOsImage resolves the effective `osImage` selection (the
+WorkerClass's substrates.kubevirt.osImage, or the value a pool without a class
+stores) down to
 the three strings that reach a rendered manifest -- a schematic, a Talos release
 and an Image Factory URL -- plus whether the boot disk is a clone of a golden or
 an HTTP import.
@@ -345,7 +346,7 @@ The patterns accept every form the chart ships and every form a Talos Image
 Factory produces (a 64-character hex schematic, a vN.N.N release, an http(s) URL)
 and reject the bytes that would break out of a YAML scalar.
 
-Arguments: osImage (the pool's .Values.osImage), talos (.Values.talos), out (the
+Arguments: osImage (the effective .Values.osImage), talos (.Values.talos), out (the
 dict the result is written into), groupName (named in every error message).
 */ -}}
 {{- define "kubernetes-nodes.resolveOsImage" -}}
@@ -377,19 +378,10 @@ dict the result is written into), groupName (named in every error message).
 {{- if not (regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9a-z.]+)?$" ($version | toString)) -}}
 {{-   fail (printf "nodeGroup %q: Talos version %q is not a vMAJOR.MINOR.PATCH release. It is interpolated into the worker DataVolume name and the image URL, so it must carry no whitespace or YAML metacharacters." .groupName ($version | toString)) -}}
 {{- end -}}
-{{- /* Only the paths that build an HTTP source URL are held to this. A builtin
-       pool clones a golden PVC: its DataVolume carries source.pvc and no
-       source.http at all, so imageFactoryURL is never interpolated into
-       anything it renders. Validating it there refused a value the pool does
-       not consume, and the operator it refused is the one the feature is for --
-       somebody moving to osImage.builtin to stop depending on the Factory is
-       exactly the person likely to blank imageFactoryURL, and the message they
-       got named a source URL this path never builds. The field is a bare string
-       in values.schema.json and in the cozyrds openAPISchema, so an empty or
-       malformed one reaches the render rather than being rejected at admission.
-       The check itself stays exactly as strict for osImage.factory and for the
-       no-osImage default, which are the two arms that do interpolate it. */ -}}
-{{- if not $clone -}}
+{{- /* Only KubeVirt factory imports consume this URL. A builtin disk clones a
+       golden PVC, and Proxmox boots a template; neither builds an HTTP source
+       from it. */ -}}
+{{- if and (not $clone) (ne (.substrate | default "kubevirt") "proxmox") -}}
 {{-   if not (regexMatch "^https?://[A-Za-z0-9._~:/?#\\[\\]@!&'()*+,;=%-]+$" ($factoryURL | toString)) -}}
 {{-     fail (printf "nodeGroup %q: imageFactoryURL %q is not a plain http(s) URL. It is interpolated into the worker DataVolume source URL, so it must carry no whitespace, backtick, dollar sign or YAML metacharacters." .groupName ($factoryURL | toString)) -}}
 {{-   end -}}

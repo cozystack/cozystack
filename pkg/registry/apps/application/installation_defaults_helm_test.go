@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -123,7 +122,7 @@ func renderStoredNodeDefaults(t *testing.T, values *apiextv1.JSON) nodeDefaultsR
 }
 
 func TestInstallationDefaultsKubernetesNodesPersistedRender(t *testing.T) {
-	r := nodeDefaultsREST(t, defaultsConfig(`{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com","installerRepository":"registry.example.com/installer","registryMirrors":{"ghcr.io":{"endpoints":["https://registry.example.com"]}}}}}`))
+	r := nodeDefaultsREST(t, defaultsConfig(`{"kubernetesnodeses":{"storageClass":"platform-class"}}`))
 	ctx := request.WithNamespace(context.Background(), "tenant-test")
 	app := defaultsApp(`{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"}}`)
 	app.Name = "demo-md0"
@@ -136,16 +135,14 @@ func TestInstallationDefaultsKubernetesNodesPersistedRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := renderStoredNodeDefaults(t, hr.Spec.Values)
-	if !strings.HasPrefix(before.diskURL, "https://factory.example.com/image/") ||
-		!strings.Contains(before.script, "registry.example.com/installer") ||
-		!strings.Contains(before.script, "https://registry.example.com") {
-		t.Fatalf("stored defaults not rendered: %+v", before)
+	if stored := jsonValue(t, hr.Spec.Values.Raw).(map[string]any); stored["storageClass"] != "platform-class" {
+		t.Fatalf("stored defaults not applied: %v", stored)
 	}
 	cm := &corev1.ConfigMap{}
 	if err := r.c.Get(ctx, client.ObjectKeyFromObject(defaultsConfig("")), cm); err != nil {
 		t.Fatal(err)
 	}
-	cm.Data["defaults.json"] = `{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://new-factory.example.com","installerRepository":"new-registry.example.com/installer"}}}`
+	cm.Data["defaults.json"] = `{"kubernetesnodeses":{"storageClass":"new-class"}}`
 	if err := r.c.Update(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
@@ -169,65 +166,8 @@ func TestInstallationDefaultsKubernetesNodesPersistedRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := jsonValue(t, created.(*appsv1alpha1.Application).Spec.Raw).(map[string]any)
-	talos := values["talos"].(map[string]any)
-	if talos["imageFactoryURL"] != "https://new-factory.example.com" {
-		t.Fatalf("new pool did not use new defaults: %v", talos)
-	}
-}
-
-// A pool that declares its own mirrors keeps exactly those. Merging would hand it
-// the platform's other registries and add the platform's fields to its docker.io
-// entry, an entry neither side wrote.
-func TestInstallationDefaultsKubernetesNodesMirrorsReplaceAsAWhole(t *testing.T) {
-	r := nodeDefaultsREST(t, defaultsConfig(`{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com","registryMirrors":{"docker.io":{"endpoints":["https://platform.example.com"],"skipFallback":true},"ghcr.io":{"endpoints":["https://platform.example.com"]}}}}}`))
-	ctx := request.WithNamespace(context.Background(), "tenant-test")
-	app := defaultsApp(`{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"},"talos":{"registryMirrors":{"docker.io":{"endpoints":["https://pool.example.com"]}}}}`)
-	app.Name = "demo-md0"
-	created, err := r.Create(ctx, app, nil, &metav1.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	talos := jsonValue(t, created.(*appsv1alpha1.Application).Spec.Raw).(map[string]any)["talos"].(map[string]any)
-	if talos["imageFactoryURL"] != "https://factory.example.com" {
-		t.Fatalf("the entry was skipped, so this test would pass without the merge rule: %v", talos)
-	}
-	want := jsonValue(t, []byte(`{"docker.io":{"endpoints":["https://pool.example.com"]}}`))
-	if !reflect.DeepEqual(talos["registryMirrors"], want) {
-		t.Fatalf("registryMirrors = %v, want %v", talos["registryMirrors"], want)
-	}
-}
-
-// The chart refuses a pool that sets both osImage.builtin and osImage.factory, and an
-// entry that sets one of them passes validation, so only the atomic marker on the real
-// schema keeps the merge from handing a factory pool the platform's builtin.
-func TestInstallationDefaultsKubernetesNodesOsImageIsAtomic(t *testing.T) {
-	entry := `{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com"},"osImage":{"builtin":{"version":"v1.13.0","schematicID":"376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba"}}}}`
-	create := func(osImage string) *appsv1alpha1.Application {
-		r := nodeDefaultsREST(t, defaultsConfig(entry))
-		app := defaultsApp(`{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"}` + osImage + `}`)
-		app.Name = "demo-md0"
-		created, err := r.Create(request.WithNamespace(context.Background(), "tenant-test"), app, nil, &metav1.CreateOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		stored := created.(*appsv1alpha1.Application)
-		if talos := jsonValue(t, stored.Spec.Raw).(map[string]any)["talos"].(map[string]any); talos["imageFactoryURL"] != "https://factory.example.com" {
-			t.Fatalf("the entry was skipped, so this test would pass without the merge rule: %v", talos)
-		}
-		return stored
-	}
-
-	factory := create(`,"osImage":{"factory":{"version":"v1.13.0"}}`)
-	want := jsonValue(t, []byte(`{"factory":{"version":"v1.13.0"}}`))
-	if got := jsonValue(t, factory.Spec.Raw).(map[string]any)["osImage"]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("osImage = %v, want %v", got, want)
-	}
-	renderStoredNodeDefaults(t, &apiextv1.JSON{Raw: factory.Spec.Raw})
-
-	omitted := create(``)
-	builtin := jsonValue(t, omitted.Spec.Raw).(map[string]any)["osImage"].(map[string]any)
-	if _, ok := builtin["builtin"]; !ok || len(builtin) != 1 {
-		t.Fatalf("a pool without osImage should receive the platform's builtin whole, got %v", builtin)
+	if values["storageClass"] != "new-class" {
+		t.Fatalf("new pool did not use new defaults: %v", values)
 	}
 }
 
@@ -303,7 +243,7 @@ func TestInstallationDefaultsLegacyKubernetesNodesRender(t *testing.T) {
 	}
 	stored := hr.Spec.Values.DeepCopy()
 	before := renderStoredNodeDefaults(t, stored)
-	if err := r.c.Create(ctx, defaultsConfig(`{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com","installerRepository":"registry.example.com/installer","registryMirrors":{"ghcr.io":{"endpoints":["https://registry.example.com"]}}}}}`)); err != nil {
+	if err := r.c.Create(ctx, defaultsConfig(`{"kubernetesnodeses":{"storageClass":"platform-class"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	current, err := r.Get(ctx, app.Name, &metav1.GetOptions{})
