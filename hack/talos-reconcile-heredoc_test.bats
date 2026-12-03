@@ -102,6 +102,8 @@ cluster: myk8s
 _cluster:
   cluster-domain: cozy.local
 version: "v1.35"
+talos:
+  version: v1.13.0
 minReplicas: 0
 maxReplicas: 3
 instanceType: ""
@@ -142,9 +144,9 @@ VALS
     out=$(sh "$work/heredoc.sh" 2>"$work/err") || { echo "kubernetes-nodes heredoc shell exited non-zero" >&2; cat "$work/err" >&2; rm -rf "$work"; exit 1; }
     [ -n "$out" ] || { echo "kubernetes-nodes heredoc emitted no output" >&2; rm -rf "$work"; exit 1; }
     printf '%s' "$out" | grep -qF 'registry.example.com:5000/talos@mirror/installer' || { echo "kubernetes-nodes installerRepository was not preserved literally" >&2; rm -rf "$work"; exit 1; }
-    # The default version still reaches both of its sites, so narrowing this test
+    # The fixture version still reaches both of its sites, so narrowing this test
     # to installerRepository did not quietly drop the two-site assertion.
-    [ "$(printf '%s' "$out" | grep -cF 'v1.13.12')" -ge 2 ] || { echo "kubernetes-nodes talos.version did not reach both sites" >&2; printf '%s\n' "$out" | grep -iE 'talosVersion|image:' >&2; rm -rf "$work"; exit 1; }
+    [ "$(printf '%s' "$out" | grep -cF 'v1.13.0')" -ge 2 ] || { echo "kubernetes-nodes talos.version did not reach both sites" >&2; printf '%s\n' "$out" | grep -iE 'talosVersion|image:' >&2; rm -rf "$work"; exit 1; }
     # A registry given as a bracketed IPv6 address is accepted too, and the
     # machine config still reads the installer image back as one string.
     helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
@@ -160,7 +162,7 @@ VALS
     ' "$work/cmd.sh" > "$work/heredoc.sh"
     image=$(sh "$work/heredoc.sh" | yq '.spec.template.spec.data | from_yaml | .machine.install.image') \
         || { echo "kubernetes-nodes machine config with a bracketed IPv6 registry does not parse" >&2; rm -rf "$work"; exit 1; }
-    [ "$image" = "[fd00::1]:5000/talos/installer/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1.13.12" ] \
+    [ "$image" = "[fd00::1]:5000/talos/installer/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1.13.0" ] \
         || { echo "kubernetes-nodes installer image read back as: $image" >&2; rm -rf "$work"; exit 1; }
     rm -rf "$work"
 }
