@@ -89,6 +89,7 @@ These hold for every task, whichever document the routes above point at.
 - **Go Code**: Controller-runtime patterns, kubebuilder style
 - **Git Commits**: Conventional Commits (`type(scope): description`) with `--signoff`; an agent-assisted commit adds one `Assisted-by: LLM` trailer
 - **Comments and commit bodies**: WHY, not a narration of WHAT; see [Review Blockers](./docs/agents/contributing.md#review-blockers-messages-trailers-comments) in contributing.md
+- **Tests and checks**: a new or changed test is seen to fail without its change, or under a mutation of the behaviour it pins; if an e2e failure cannot be observed locally or in CI, the commit body says so and why, for the reviewer to decide. A check that can fail somebody else's change names the requirement it protects and the code that consumes what it checks; a rule no spec or contract states, or one over an artifact nothing reads yet, is agreed in an issue or an accepted design proposal before the PR that adds the check; see [New Tests and Checks](./docs/agents/contributing.md#new-tests-and-checks)
 - **Prose**: One continuous line per paragraph — see [Prose Formatting](#prose-formatting)
 
 ### What NOT to Do
