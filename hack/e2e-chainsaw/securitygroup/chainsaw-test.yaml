@@ -223,7 +223,7 @@ spec:
 
   - name: create-controlled-fqdn-endpoints
     try:
-    # Selector-less headless Services make CoreDNS return the Compose fixture
+    # Selector-less headless Services make CoreDNS return the external fixture
     # addresses directly: no Service NAT, Pod identity or public service is
     # involved. Direct preflight proves both HTTP servers are alive before the
     # denied client relies on a dropped connection.
