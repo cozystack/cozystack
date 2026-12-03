@@ -327,6 +327,7 @@
 {{- $_ := set $apiInner "cozystackAPI" $apiSpec -}}
 {{- $_ := set $apiValues "values" $apiInner -}}
 {{- $_ := set $cozystackEngineComponents "cozystack-api" $apiValues -}}
+{{- $_ := set $cozystackEngineComponents "lineage-controller-webhook" (dict "values" (dict "lineageControllerWebhook" (dict "encryptionKeyDrivers" $encryptionKeyDrivers))) -}}
 {{- end -}}
 {{- if .Values.authentication.oidc.enabled }}
 {{include "cozystack.platform.package" (list "cozystack.cozystack-engine" "oidc" $ $cozystackEngineComponents) }}
