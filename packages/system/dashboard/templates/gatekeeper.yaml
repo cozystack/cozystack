@@ -70,6 +70,18 @@ spec:
             - --cookie-name=kc-access
             - --cookie-secure=true
             - --cookie-secret=$(OAUTH2_PROXY_COOKIE_SECRET)
+            # After a logout every open console tab starts its own sign-in; with
+            # a single shared CSRF cookie the newest flow overwrites the others
+            # and the callback of any other tab fails with a 403. The limit keeps
+            # abandoned flows from piling up in the request headers.
+            - --cookie-csrf-per-request=true
+            - --cookie-csrf-per-request-limit=10
+            # Keycloak accepts a login page for 30m and then restarts it with the
+            # original state, so the default 15m fails the callback of a login
+            # page left open longer. Keep it finite and below the 168h
+            # --cookie-expire: older CSRF cookies fail signature checks, and
+            # the per-request limit skips them instead of deleting them.
+            - --cookie-csrf-expire=1h
             - --skip-provider-button
             {{- if eq $oidcInsecureSkipVerify "true" }}
             - --ssl-insecure-skip-verify=true

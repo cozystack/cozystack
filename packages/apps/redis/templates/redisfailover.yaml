@@ -22,30 +22,14 @@
   watch it. One Sentinel still lets the operator find the master (its quorum is
   replicas/2+1, so 1). The operator gives the Sentinel Deployment a PDB with
   minAvailable 1 whenever Redis has two replicas or fewer, which on a single
-  Sentinel would block every node drain, so that PDB is dropped with it; the
-  operator does not delete a PDB it stops managing, hence
-  hooks/sentinel-pdb.yaml.
+  Sentinel would block every node drain, so that PDB is dropped with it.
 */}}
-{{- $sentinelReplicas := include "redis.sentinelReplicas" . | int -}}
+{{- $sentinelReplicas := ternary 1 3 (eq (int .Values.replicas) 1) -}}
 {{- $sentinelPreset := $sentinel.resourcesPreset | default .Values.resourcesPreset -}}
 {{- $sentinelResources := .Values.resources -}}
 {{- if or $sentinel.resources $sentinel.resourcesPreset -}}
 {{-   $sentinelResources = $sentinel.resources | default dict -}}
 {{- end -}}
-{{- if .Values.authEnabled }}
-  {{- $existingPassword := lookup "v1" "Secret" .Release.Namespace (printf "%s-auth" .Release.Name) }}
-  {{- $password := randAlphaNum 32 | b64enc }}
-  {{- if $existingPassword }}
-    {{- $password = index $existingPassword.data "password" }}
-  {{- end }}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ .Release.Name }}-auth
-data:
-  password: {{ $password }}
-{{- end }}
 
 ---
 
@@ -216,8 +200,13 @@ spec:
       - min-replicas-max-lag {{ .Values.minReplicasMaxLag | int }}
       {{- end }}
   {{- if .Values.authEnabled }}
+  {{- /* The account Secret of the default CredentialTemplate (credentials.yaml),
+         which cozystack-controller keeps and the credentials API rewrites on a
+         mint. The operator reads its password key on every reconcile and
+         applies a changed one to the running servers with CONFIG SET; nothing
+         else it runs authenticates with it. */}}
   auth:
-    secretPath: {{ .Release.Name }}-auth
+    secretPath: {{ printf "%s.default.account" .Release.Name }}
   {{- end }}
 
 ---

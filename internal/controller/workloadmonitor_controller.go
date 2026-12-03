@@ -19,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -368,6 +370,7 @@ func (r *WorkloadMonitorReconciler) dataVolumesMessage(ctx context.Context, moni
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=objectstorage.k8s.io,resources=bucketclaims,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cdi.kubevirt.io,resources=datavolumes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
 
 // isBucketClaimReady checks if the BucketClaim has been provisioned.
 func (r *WorkloadMonitorReconciler) isBucketClaimReady(bc *cosiv1alpha1.BucketClaim) bool {
@@ -391,6 +394,107 @@ func (r *WorkloadMonitorReconciler) bucketClaimsMessage(claims []cosiv1alpha1.Bu
 	}
 	sort.Strings(pending)
 	return strings.Join(pending, "; ")
+}
+
+// maxFailedJobsInMessage bounds how many failed Jobs a monitor's message names.
+const maxFailedJobsInMessage = 3
+
+// jobFailedCondition returns the Failed=True condition of a Job, or nil.
+func jobFailedCondition(job *batchv1.Job) *batchv1.JobCondition {
+	for i := range job.Status.Conditions {
+		c := &job.Status.Conditions[i]
+		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
+			return c
+		}
+	}
+	return nil
+}
+
+func jobIsNewer(a, b *batchv1.Job) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return b.CreationTimestamp.Before(&a.CreationTimestamp)
+	}
+	return a.Name > b.Name
+}
+
+// failedJobsMessage names the failed Jobs with the reason and message of their
+// Failed condition, and is empty when there is none. Of the Jobs one controller
+// owns, only the newest counts: a CronJob keeps failed runs in its history
+// after a later run succeeds.
+func failedJobsMessage(jobs []batchv1.Job) string {
+	var current []*batchv1.Job
+	newestByOwner := map[types.UID]*batchv1.Job{}
+	for i := range jobs {
+		job := &jobs[i]
+		if job.DeletionTimestamp != nil {
+			continue
+		}
+		owner := metav1.GetControllerOfNoCopy(job)
+		if owner == nil {
+			current = append(current, job)
+			continue
+		}
+		if prev, ok := newestByOwner[owner.UID]; !ok || jobIsNewer(job, prev) {
+			newestByOwner[owner.UID] = job
+		}
+	}
+	for _, job := range newestByOwner {
+		current = append(current, job)
+	}
+	sort.Slice(current, func(i, j int) bool { return current[i].Name < current[j].Name })
+
+	var failed []string
+	for _, job := range current {
+		cond := jobFailedCondition(job)
+		if cond == nil {
+			continue
+		}
+		entry := fmt.Sprintf("Job %s failed", job.Name)
+		if cond.Reason != "" {
+			entry += ": " + cond.Reason
+		}
+		if cond.Message != "" {
+			entry += ": " + cond.Message
+		}
+		failed = append(failed, entry)
+	}
+	if extra := len(failed) - maxFailedJobsInMessage; extra > 0 {
+		failed = append(failed[:maxFailedJobsInMessage], fmt.Sprintf("%d more Jobs failed", extra))
+	}
+	return strings.Join(failed, "; ")
+}
+
+// JobCacheByObject returns the cache options the cozystack-controller manager
+// applies to Jobs. The WorkloadMonitor reconciler, their only reader there,
+// reads only Jobs that opted in with WorkloadMonitorReportFailureLabel, and of
+// them only labels, owners and conditions.
+func JobCacheByObject() cache.ByObject {
+	return cache.ByObject{
+		Label:     labels.SelectorFromSet(labels.Set{cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}),
+		Transform: stripJob,
+	}
+}
+
+func stripJob(obj any) (any, error) {
+	job, ok := obj.(*batchv1.Job)
+	if !ok {
+		return obj, nil
+	}
+	return &batchv1.Job{
+		TypeMeta: job.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              job.Name,
+			Namespace:         job.Namespace,
+			UID:               job.UID,
+			ResourceVersion:   job.ResourceVersion,
+			Generation:        job.Generation,
+			CreationTimestamp: job.CreationTimestamp,
+			DeletionTimestamp: job.DeletionTimestamp,
+			Labels:            job.Labels,
+			OwnerReferences:   job.OwnerReferences,
+		},
+		Status: batchv1.JobStatus{Conditions: job.Status.Conditions},
+	}, nil
 }
 
 // isServiceReady checks if the service has an external IP bound
@@ -816,6 +920,21 @@ func (r *WorkloadMonitorReconciler) reconcileBucketClaimForMonitor(
 	return nil
 }
 
+// allocatedPool names the MetalLB pool a Service's address came from. MetalLB
+// writes the metallb.io key since v0.14.9; the metallb.universe.tf key is read
+// for Services still annotated by an older MetalLB.
+func allocatedPool(annotations map[string]string) string {
+	for _, key := range []string{
+		"metallb.io/ip-allocated-from-pool",
+		"metallb.universe.tf/ip-allocated-from-pool",
+	} {
+		if pool := annotations[key]; pool != "" {
+			return pool
+		}
+	}
+	return "default"
+}
+
 // reconcileServiceForMonitor creates or updates a Workload object for the given Service and WorkloadMonitor.
 func (r *WorkloadMonitorReconciler) reconcileServiceForMonitor(
 	ctx context.Context,
@@ -841,15 +960,7 @@ func (r *WorkloadMonitorReconciler) reconcileServiceForMonitor(
 		}
 	}
 
-	var resourceLabel string
-	if svc.Annotations != nil {
-		var ok bool
-		resourceLabel, ok = svc.Annotations["metallb.universe.tf/ip-allocated-from-pool"]
-		if !ok {
-			resourceLabel = "default"
-		}
-	}
-	resourceLabel = fmt.Sprintf("%s.ipaddresspool.metallb.io/requests.ipaddresses", resourceLabel)
+	resourceLabel := fmt.Sprintf("%s.ipaddresspool.metallb.io/requests.ipaddresses", allocatedPool(svc.Annotations))
 	resources[resourceLabel] = quantity
 
 	monitorLabels := r.getMonitorLabels(monitor)
@@ -1178,6 +1289,22 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	bucketsMessage := r.bucketClaimsMessage(bucketClaimList.Items)
 
+	reportedJobs := client.MatchingLabels{cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	for k, v := range monitor.Spec.Selector {
+		reportedJobs[k] = v
+	}
+	jobList := &batchv1.JobList{}
+	if err := r.List(
+		ctx,
+		jobList,
+		client.InNamespace(monitor.Namespace),
+		reportedJobs,
+	); err != nil {
+		logger.Error(err, "Unable to list Jobs for WorkloadMonitor", "monitor", monitor.Name)
+		return ctrl.Result{}, err
+	}
+	jobsMessage := failedJobsMessage(jobList.Items)
+
 	// Update WorkloadMonitor status based on observed pods
 	monitor.Status.ObservedReplicas = observedReplicas
 	monitor.Status.AvailableReplicas = availableReplicas
@@ -1201,17 +1328,25 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 		// A stored DataVolume verdict is the last one: kept while no reader is
 		// installed yet, so a controller restart does not report a stuck disk as
-		// ready. BucketClaims are listed on every pass, so their verdict is
-		// recomputed and only fills fields no DataVolume verdict holds.
+		// ready. Jobs and BucketClaims are listed on every pass, so their
+		// verdicts are recomputed and only fill fields no DataVolume verdict
+		// holds. A failed Job outranks an unprovisioned BucketClaim: it stays
+		// failed until something replaces it, while a claim is usually still
+		// being provisioned.
 		if dataVolumesRead {
 			fresh.Status.Message = dataVolumesMessage
 			fresh.Status.Reason = ""
 			if dataVolumesMessage != "" {
 				fresh.Status.Reason = cozyv1alpha1.WorkloadMonitorReasonDataVolumeNotReady
 			}
-		} else if fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonBucketClaimNotReady {
+		} else if fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonBucketClaimNotReady ||
+			fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonJobFailed {
 			fresh.Status.Message = ""
 			fresh.Status.Reason = ""
+		}
+		if fresh.Status.Message == "" && jobsMessage != "" {
+			fresh.Status.Message = jobsMessage
+			fresh.Status.Reason = cozyv1alpha1.WorkloadMonitorReasonJobFailed
 		}
 		if fresh.Status.Message == "" && bucketsMessage != "" {
 			fresh.Status.Message = bucketsMessage
@@ -1269,6 +1404,11 @@ func (r *WorkloadMonitorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&cosiv1alpha1.BucketClaim{},
 			handler.EnqueueRequestsFromMapFunc(mapObjectToMonitor(&cosiv1alpha1.BucketClaim{}, r.Client)),
+		).
+		// Cached Jobs carry only what JobCacheByObject keeps.
+		Watches(
+			&batchv1.Job{},
+			handler.EnqueueRequestsFromMapFunc(mapObjectToMonitor(&batchv1.Job{}, r.Client)),
 		).
 		// Watch for changes to Workload objects we create (owned by WorkloadMonitor)
 		Owns(&cozyv1alpha1.Workload{})
