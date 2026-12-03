@@ -7,7 +7,7 @@ release:
 tests:
   # Only blockstor-csi encrypts under a tenant key. Under LINSTOR, and while a
   # blockstorMigration keeps CSI on LINSTOR, the controller writes no key and
-  # has no driver to count with.
+  # has no driver to count with, and the DataVolume webhooks stay off.
   - it: leaves them off under linstor
     set:
       bundles:
@@ -20,6 +20,8 @@ tests:
     asserts:
       - notExists:
           path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys
+      - notExists:
+          path: spec.components.lineage-controller-webhook
 
   - it: turns them on where blockstor serves the API
     set:
@@ -35,6 +37,9 @@ tests:
     asserts:
       - equal:
           path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys.drivers
+          value: [blockstor-csi]
+      - equal:
+          path: spec.components.lineage-controller-webhook.values.lineageControllerWebhook.encryptionKeyDrivers
           value: [blockstor-csi]
 
   - it: leaves them off while a blockstorMigration is in progress
@@ -52,3 +57,5 @@ tests:
     asserts:
       - notExists:
           path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys
+      - notExists:
+          path: spec.components.lineage-controller-webhook
