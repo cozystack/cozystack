@@ -24,6 +24,53 @@
 {{-     fail (printf "Kubernetes %s is not supported by Talos %s. Supported versions: %v. Bump tenant 'version' or set talos.version explicitly." $.Values.version $.Values.talos.version .) }}
 {{-   end }}
 {{- end }}
+{{- /* The worker disk URL below writes talos.imageFactoryURL, schematicID and
+       version as a plain YAML scalar, the talos-reconcile Job writes
+       installerRepository, schematicID and version into an unquoted shell
+       here-document, and the images.* overrides are written into
+       double-quoted scalars. Each is held to the shape it has, which keeps
+       it literal in all of them, here, before the etcd gate below can skip
+       the templates that use them. Quoting the URL would not do: it is part of the content-hashed
+       KubevirtMachineTemplate, and any change to its text rolls every worker. */}}
+{{- if not (regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9a-z.]+)?$" (toString .Values.talos.version)) }}
+{{-   fail (printf "talos.version is %q: it must be a Talos release vMAJOR.MINOR.PATCH, optionally with a pre-release suffix of lowercase letters, digits and \".\"" (toString .Values.talos.version)) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString .Values.talos.schematicID)) }}
+{{-   fail (printf "talos.schematicID is %q: it must be lowercase letters, digits and \"-\", starting and ending with a letter or digit" (toString .Values.talos.schematicID)) }}
+{{- end }}
+{{- if not (regexMatch "^https?://[A-Za-z0-9._~:/?#\\[\\]@!&'()*+,;=%-]+$" (toString .Values.talos.imageFactoryURL)) }}
+{{-   fail (printf "talos.imageFactoryURL is %q: it must be a plain http(s) URL with no whitespace, quotes, backslash, backtick or dollar sign" (toString .Values.talos.imageFactoryURL)) }}
+{{- end }}
+{{- if not (regexMatch "^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$" (toString .Values.talos.installerRepository)) }}
+{{-   fail (printf "talos.installerRepository is %q: it must be a repository of letters, digits, \"-\", \".\", \"_\", \":\", \"/\" and \"@\", starting with a letter, a digit or a bracketed IPv6 address" (toString .Values.talos.installerRepository)) }}
+{{- end }}
+{{- range $key := list "kubectl" "talosCsrSigner" "waitForKubeconfig" }}
+{{-   $image := index ($.Values.images | default dict) $key }}
+{{-   if and $image (not (regexMatch "^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$" (toString $image))) }}
+{{-     fail (printf "images.%s is %q: it must be an image reference of letters, digits, \"-\", \".\", \"_\", \":\", \"/\" and \"@\", starting with a letter, a digit or a bracketed IPv6 address" $key (toString $image)) }}
+{{-   end }}
+{{- end }}
+{{- /* A node group's name ends the names of its MachineDeployment, template
+       and Job after "<release>-" and reaches the TalosConfigTemplate the Job
+       applies; its roles become node-role.kubernetes.io/<role> labels and its
+       GPU names KubeVirt device names. Each is held to the rule of the name it
+       becomes, which also keeps it one YAML scalar and refuses only names the
+       API server rejects anyway. */}}
+{{- range $groupName, $group := .Values.nodeGroups | default dict }}
+{{-   if not (regexMatch "^[-a-z0-9]*[a-z0-9](\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $groupName) }}
+{{-     fail (printf "invalid nodeGroups key %q: a node group name may contain only lowercase letters, digits, \"-\" and \".\", must end with a letter or a digit, and must have a letter or a digit on both sides of every \".\"" $groupName) }}
+{{-   end }}
+{{-   range $i, $role := (dig "roles" (list) ($group | default dict)) | default list }}
+{{-     if not (and (le (len (toString $role)) 63) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString $role))) }}
+{{-       fail (printf "nodeGroups.%s.roles[%d] is %q: a role becomes the label node-role.kubernetes.io/<role>, so it must be at most 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit" $groupName $i (toString $role)) }}
+{{-     end }}
+{{-   end }}
+{{-   range $i, $gpu := (dig "gpus" (list) ($group | default dict)) | default list }}
+{{-     if not (regexMatch "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString (dig "name" "" $gpu))) }}
+{{-       fail (printf "nodeGroups.%s.gpus[%d].name is %q: it must be a resource name such as nvidia.com/AD102GL_L40S" $groupName $i (toString (dig "name" "" $gpu))) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
 {{- $etcd := .Values._namespace.etcd }}
 {{- /*
   When $etcd is empty, the parent Tenant application has not populated
@@ -261,6 +308,18 @@ data:
 {{-   if not (has $mountName $userVolumeNames) }}
 {{-     fail (printf "controlPlane.apiServer.extraVolumeMounts: mount %q references no volume declared in controlPlane.apiServer.extraVolumes — the chart-managed talos volumes cannot be mounted" $mountName) }}
 {{-   end }}
+{{-   range $field, $_ := $mount }}
+{{-     if not (has $field (list "name" "mountPath" "mountPropagation" "readOnly" "recursiveReadOnly" "subPath" "subPathExpr")) }}
+{{-       fail (printf "controlPlane.apiServer.extraVolumeMounts: mount %q sets %q, which is not a field of a volume mount" $mountName $field) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- /* Every addon's valuesOverride becomes the values of another chart, and
+       some charts render the value under a "$tplYaml" key with tpl. */}}
+{{- range $addon, $settings := .Values.addons }}
+{{-   if kindIs "map" $settings }}
+{{-     include "cozy-lib.yaml.assertNoTemplateKeys" (list (printf "addons.%s.valuesOverride" $addon) (get $settings "valuesOverride")) }}
+{{-   end }}
 {{- end }}
 ---
 apiVersion: cluster.x-k8s.io/v1beta1
@@ -372,7 +431,7 @@ spec:
       {{- if not (or .Values.controlPlane.apiServer.extraArgs $oidcEnabled) }} []{{ end }}
     extraVolumeMounts:
       {{- with .Values.controlPlane.apiServer.extraVolumeMounts }}
-      {{- toYaml . | nindent 6 }}
+      {{- include "cozy-lib.yaml.toYaml" (list . "controlPlane.apiServer.extraVolumeMounts") | nindent 6 }}
       {{- end }}
       {{- if $oidcEnabled }}
       - name: authentication-config
@@ -408,7 +467,7 @@ spec:
     ingress:
       extraAnnotations:
         nginx.ingress.kubernetes.io/ssl-passthrough: "true"
-      hostname: {{ .Values.host | default (printf "%s.%s" .Release.Name $host) }}:443
+      hostname: {{ printf "%s:443" (.Values.host | default (printf "%s.%s" .Release.Name $host)) | quote }}
       className: "{{ $ingress }}"
     additionalServicePorts:
       - name: talos-trustd
@@ -473,12 +532,12 @@ spec:
         secret:
           secretName: {{ .Release.Name }}-talos-tls-cert
       {{- with .Values.controlPlane.apiServer.extraVolumes }}
-      {{- toYaml . | nindent 6 }}
+      {{- include "cozy-lib.yaml.toYaml" (list . "controlPlane.apiServer.extraVolumes") | nindent 6 }}
       {{- end }}
       {{- if $oidcEnabled }}
       - name: authentication-config
         secret:
-          secretName: {{ $oidcAuthnSecret }}
+          secretName: {{ $oidcAuthnSecret | quote }}
           items:
           - key: config.yaml
             path: config.yaml
@@ -836,7 +895,7 @@ spec:
   {{- end }}
   {{- $nodeStartupTimeout := $.Values.nodeHealthCheck.nodeStartupTimeout }}
   {{- if hasKey $group "nodeStartupTimeout" }}{{ $nodeStartupTimeout = $group.nodeStartupTimeout }}{{ end }}
-  nodeStartupTimeout: {{ $nodeStartupTimeout }}
+  nodeStartupTimeout: {{ $nodeStartupTimeout | quote }}
   selector:
     matchLabels:
       cluster.x-k8s.io/cluster-name: {{ $.Release.Name }}

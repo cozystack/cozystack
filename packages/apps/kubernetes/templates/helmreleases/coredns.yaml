@@ -34,8 +34,5 @@ spec:
     remediation:
       retries: -1
   values:
-    {{- toYaml (deepCopy .Values.addons.coredns.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultCoreDNSValues" .))) | nindent 4 }}
-  dependsOn:
-  - name: {{ .Release.Name }}-cilium
-    namespace: {{ .Release.Namespace }}
+    {{- include "cozy-lib.yaml.toYaml" (list (deepCopy .Values.addons.coredns.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultCoreDNSValues" .))) "addons.coredns.valuesOverride") | nindent 4 }}
 {{- end }}

@@ -5,7 +5,7 @@ kind: Cluster
 metadata:
   name: {{ .Release.Name }}
 spec:
-  instances: {{ .Values.replicas }}
+  instances: {{ .Values.replicas | int }}
   {{- if and $tlsEnabled .Values.external }}
   # Operator-managed TLS. CNPG auto-generates its own self-signed CA and signs
   # server + client + replication certs from it. The operator's default SAN list
@@ -107,11 +107,9 @@ spec:
     The S3/barman settings live in the barmancloud.cnpg.io/ObjectStore CR
     rendered at the bottom of this file (named after the release); the
     Cluster only references it by name. Native spec.backup.barmanObjectStore
-    is deprecated in CNPG 1.27 and removed in 1.29. The bare (system-flavor)
-    image tags this chart pins still ship the barman-cloud-* binaries the
-    native path needs (unlike the `standard` variant keycloak-db pins), but
-    the system flavor is deprecated upstream, so this chart moves to the
-    plugin as well.
+    is deprecated in CNPG 1.27 and removed in 1.29, and the standard image
+    variant this chart pins does not ship the barman-cloud-* binaries the
+    native path needs; the plugin runs them in a sidecar.
   */}}
   {{- $hasInlineCreds := and (ne (default "" .Values.backup.s3AccessKey) "") (ne (default "" .Values.backup.s3SecretKey) "") }}
   {{- $hasLegacyCreds := or $hasInlineCreds (ne (default "" $credCfg.name) "") }}
@@ -126,7 +124,7 @@ spec:
         # to the Cluster name anyway); the driver preserves it on a live cluster.
         # On restore bootstrap.newServerName overrides it with a fresh prefix, so
         # the re-bootstrapped cluster does not archive onto the recovery source.
-        serverName: {{ .Values.bootstrap.newServerName | default .Release.Name }}
+        serverName: {{ .Values.bootstrap.newServerName | default .Release.Name | quote }}
   {{- end }}
 
   {{/*
@@ -167,13 +165,13 @@ spec:
   {{- if .Values.bootstrap.enabled }}
   bootstrap:
     recovery:
-      source: {{ .Values.bootstrap.oldName }}
+      source: {{ .Values.bootstrap.oldName | quote }}
       {{- if .Values.bootstrap.recoveryTime }}
       recoveryTarget:
-        targetTime: {{ .Values.bootstrap.recoveryTime }}
+        targetTime: {{ .Values.bootstrap.recoveryTime | quote }}
       {{- end }}
   externalClusters:
-    - name: {{ .Values.bootstrap.oldName }}
+    - name: {{ .Values.bootstrap.oldName | quote }}
       plugin:
         name: barman-cloud.cloudnative-pg.io
         parameters:
@@ -185,12 +183,35 @@ spec:
           # cluster's NAME (= oldName), but the plugin defaults it to the NEW
           # cluster's name — which would read the wrong S3 prefix on restore.
           barmanObjectName: {{ .Release.Name }}-recovery
-          serverName: {{ .Values.bootstrap.serverName | default .Values.bootstrap.oldName }}
+          serverName: {{ .Values.bootstrap.serverName | default .Values.bootstrap.oldName | quote }}
+  {{- else if hasKey (.Values.users | default dict) "app" }}
+  {{- /*
+    "app" is the owner CNPG bootstraps, and users.app adopts that role. CNPG's
+    instance manager re-applies the owner's password from the bootstrap secret
+    on every reconcile whose secret version it has not seen, so on every pod
+    restart: left on CNPG's own <release>-app, with its generated password, the
+    role silently loses the password the init-job set from <release>-credentials.
+    Point the bootstrap at the chart-rendered <release>-app-owner, which holds that
+    same password. It goes on the method the live Cluster was bootstrapped with,
+    because CNPG rejects a second one, and a restored Cluster keeps its recovery
+    block. Changing bootstrap on an existing Cluster is accepted, and the
+    remaining fields come from the live object or CNPG's defaults (app/app).
+    A release turning bootstrap.enabled off still drops recovery.source and
+    recoveryTarget: they are read only at bootstrap, and CNPG's webhook
+    rejects a source once its externalClusters entry, rendered only with
+    bootstrap.enabled, is gone.
+  */}}
+  {{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" .Release.Namespace .Release.Name }}
+  {{- $liveBootstrap := dig "spec" "bootstrap" dict ($live | default dict) }}
+  bootstrap:
+    {{ ternary "recovery" "initdb" (hasKey $liveBootstrap "recovery") }}:
+      secret:
+        name: {{ .Release.Name }}-app-owner
   {{- end }}
 
   resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 4 }}
 
-  imageName: ghcr.io/cloudnative-pg/postgresql:{{ include "postgres.versionMap" $ | trimPrefix "v" }}
+  imageName: {{ include "postgres.imageName" $ }}
   enableSuperuserAccess: true
   {{- if .Values._cluster.scheduling }}
   {{- $rawConstraints := get .Values._cluster.scheduling "globalAppTopologySpreadConstraints" }}
@@ -234,23 +255,26 @@ spec:
       {{- /* Security: Block parameters that enable arbitrary code execution (shell commands or .so loading) */ -}}
       {{- $dangerousParams := list "archive_command" "restore_command" "ssl_passphrase_command" "archive_cleanup_command" "recovery_end_command" "dynamic_library_path" "local_preload_libraries" "session_preload_libraries" "shared_preload_libraries" }}
       {{- range $key, $value := $params }}
+      {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_.]*$" $key) }}
+      {{- fail (printf "postgresql.parameters: %q is not a PostgreSQL parameter name; a name may contain only letters, digits, underscores and dots, and must start with a letter or an underscore" $key) }}
+      {{- end }}
       {{- $normalizedKey := lower $key }}
       {{- if has $normalizedKey $dangerousParams }}
       {{- fail (printf "SECURITY: Parameter '%s' is blocked. This parameter can enable arbitrary code execution and must not be set by tenants." $key) }}
       {{- end }}
-      {{ $key }}: {{ $value | toString | quote }}
+      {{ $key | quote }}: {{ $value | toString | quote }}
       {{- end }}
 
-  minSyncReplicas: {{ .Values.quorum.minSyncReplicas }}
-  maxSyncReplicas: {{ .Values.quorum.maxSyncReplicas }}
+  minSyncReplicas: {{ .Values.quorum.minSyncReplicas | int }}
+  maxSyncReplicas: {{ .Values.quorum.maxSyncReplicas | int }}
 
   monitoring:
     enablePodMonitor: true
 
   storage:
-    size: {{ required ".Values.size is required" .Values.size }}
+    size: {{ required ".Values.size is required" .Values.size | quote }}
     {{- with .Values.storageClass }}
-    storageClass: {{ . }}
+    storageClass: {{ . | quote }}
     {{- end }}
 
   inheritedMetadata:
@@ -266,7 +290,7 @@ metadata:
   labels:
     workloads.cozystack.io/resource-preset: {{ .Values.resourcesPreset | quote }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   minReplicas: 1
   kind: postgres
   type: postgres
@@ -294,20 +318,20 @@ spec:
   # cozy-lib.barman.sidecarConfiguration).
   {{- include "cozy-lib.barman.sidecarConfiguration" . | nindent 2 }}
   configuration:
-    destinationPath: {{ $destinationPath }}
-    endpointURL: {{ $endpointURL }}
+    destinationPath: {{ $destinationPath | quote }}
+    endpointURL: {{ $endpointURL | quote }}
     {{- if $caCfg.name }}
     endpointCA:
-      name: {{ $caCfg.name }}
-      key: {{ $caKey }}
+      name: {{ $caCfg.name | quote }}
+      key: {{ $caKey | quote }}
     {{- end }}
     s3Credentials:
       accessKeyId:
-        name: {{ $credSecretName }}
-        key: {{ $credAccessKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credAccessKey | quote }}
       secretAccessKey:
-        name: {{ $credSecretName }}
-        key: {{ $credSecretKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credSecretKey | quote }}
 {{- end }}
 {{- if .Values.bootstrap.enabled }}
 ---
@@ -322,18 +346,18 @@ spec:
   # Same sidecar configuration as the backup ObjectStore above.
   {{- include "cozy-lib.barman.sidecarConfiguration" . | nindent 2 }}
   configuration:
-    destinationPath: {{ $destinationPath }}
-    endpointURL: {{ $endpointURL }}
+    destinationPath: {{ $destinationPath | quote }}
+    endpointURL: {{ $endpointURL | quote }}
     {{- if $caCfg.name }}
     endpointCA:
-      name: {{ $caCfg.name }}
-      key: {{ $caKey }}
+      name: {{ $caCfg.name | quote }}
+      key: {{ $caKey | quote }}
     {{- end }}
     s3Credentials:
       accessKeyId:
-        name: {{ $credSecretName }}
-        key: {{ $credAccessKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credAccessKey | quote }}
       secretAccessKey:
-        name: {{ $credSecretName }}
-        key: {{ $credSecretKey }}
+        name: {{ $credSecretName | quote }}
+        key: {{ $credSecretKey | quote }}
 {{- end }}

@@ -23,6 +23,8 @@ storageClass: replicated
 
 ## @typedef {struct} GPU - GPU configuration.
 ## @field {string} name - Name of GPU, such as "nvidia.com/AD102GL_L40S".
+## @maxLength 317
+## @pattern ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
 ## @x-cozystack-options {source: gpu}
 
 ## @typedef {struct} Kubelet - Kubelet resource reservations for worker nodes.
@@ -62,6 +64,7 @@ kubelet: {}
 maxUnhealthy: "50%"
 
 ## @param {string} nodeStartupTimeout="10m" - Maximum time a Machine is allowed to spend reaching the Ready condition before it is remediated. Raise for slow first boots (Talos image fetch from factory.talos.dev or a busy storage class on the kubevirt-csi PVC populator).
+## @pattern ^(0|([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$
 nodeStartupTimeout: "10m"
 
 ##
@@ -87,6 +90,7 @@ version: "v1.35"
 ## @field {string} schematicID - Talos image-factory schematic ID. Defaults to the cozystack-tested vanilla schematic. Operators using custom schematics (system extensions, kernel args) override here.
 ## @field {string} imageFactoryURL - Base URL of the Talos Image Factory that serves the worker OS disk image (the `openstack-amd64.raw.xz` raw artifact streamed in by CDI over HTTP). Defaults to the public factory. Point at a self-hosted Image Factory, a caching mirror, or an internal HTTP file server for air-gapped, rate-limited, or flaky-egress environments. No trailing slash.
 ## @field {string} installerRepository - OCI repository prefix for the Talos installer image used by the in-guest `talos-reconcile` upgrade Job. Resolved as `<installerRepository>/<schematicID>:<version>`. Defaults to the public factory's installer path. Override for air-gapped or mirrored registries. No trailing slash.
+## @pattern ^([A-Za-z0-9]|\[[0-9A-Fa-f:.]+\])[-A-Za-z0-9._:/@]*$
 
 ## @param {Talos} talos - Talos worker image configuration. Keep in sync with the parent cluster's `talos`.
 talos:

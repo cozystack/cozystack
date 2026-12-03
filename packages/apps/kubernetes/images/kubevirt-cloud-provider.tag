@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/kubevirt-cloud-provider:v1.6.5@sha256:6ceb4fb61ebfdb46cdc6196a26cc9b67ffbbf3e81515f56538c5ae752df0e7dc
+ghcr.io/cozystack/cozystack/kubevirt-cloud-provider:v1.6.7@sha256:01ff4d0f9427d19a40942fd6c8b9848d84eed0e7f97c6196715822da2260f03d

@@ -41,11 +41,18 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+          env:
+            - name: PVC_NAME
+              value: {{ .Release.Name | quote }}
+            - name: STORAGE
+              value: {{ .Values.storage | toString | quote }}
+            - name: PATCH
+              value: {{ dict "spec" (dict "resources" (dict "requests" (dict "storage" (.Values.storage | toString)))) | toJson | quote }}
           command: ["sh", "-xec"]
           args:
             - |
-              echo "Resizing PVC to {{ .Values.storage }}..."
-              kubectl patch pvc {{ .Release.Name }} -p '{"spec":{"resources":{"requests":{"storage":"{{ .Values.storage }}"}}}}'
+              echo "Resizing PVC to $STORAGE..."
+              kubectl patch pvc "$PVC_NAME" -p "$PATCH"
 ---
 apiVersion: v1
 kind: ServiceAccount

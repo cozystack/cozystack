@@ -1,0 +1,153 @@
+suite: MariaDB user names and passwords stay one value each
+
+# A users key and its password are written into the credentials Secret and the
+# User object: the password quoted, the key quoted and held to the rule of the
+# User's object name.
+
+release:
+  name: mariadb-test
+  namespace: tenant-test
+
+tests:
+  - it: keeps a password with a document separator as one Secret value
+    template: templates/secret.yaml
+    set:
+      users:
+        bob:
+          maxUserConnections: 10
+          password: "p\n---\nkey: value"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Secret
+      - equal:
+          path: stringData.bob
+          value: "p\n---\nkey: value"
+
+  - it: keeps a password with double quotes as one Secret value
+    template: templates/secret.yaml
+    set:
+      users:
+        bob:
+          maxUserConnections: 10
+          password: "p\", \"extra\": \"x"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: stringData.bob
+          value: "p\", \"extra\": \"x"
+      - notExists:
+          path: stringData.extra
+
+  - it: renders user names that make a valid User object name
+    templates:
+      - templates/secret.yaml
+      - templates/user.yaml
+    set:
+      users:
+        _app:
+          maxUserConnections: 10
+          password: a
+        john.doe:
+          maxUserConnections: 10
+          password: b
+        app_user-1:
+          maxUserConnections: 10
+          password: c
+    asserts:
+      - equal:
+          path: stringData._app
+          value: a
+        template: templates/secret.yaml
+      - equal:
+          path: stringData["john.doe"]
+          value: b
+        template: templates/secret.yaml
+      - equal:
+          path: metadata.name
+          value: mariadb-test--app
+        template: templates/user.yaml
+        documentIndex: 0
+      - equal:
+          path: spec.name
+          value: _app
+        template: templates/user.yaml
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mariadb-test-app-user-1
+        template: templates/user.yaml
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: mariadb-test-john.doe
+        template: templates/user.yaml
+        documentIndex: 2
+
+  - it: refuses a user name with a line feed
+    template: templates/secret.yaml
+    set:
+      users:
+        "bob\nextra: field":
+          maxUserConnections: 10
+          password: p
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "bob\\nextra: field": a user name may contain only'
+
+  - it: refuses a user name with a colon and a space
+    template: templates/secret.yaml
+    set:
+      users:
+        "bob: x":
+          maxUserConnections: 10
+          password: p
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "bob: x"'
+
+  - it: refuses a user name with a double quote
+    template: templates/secret.yaml
+    set:
+      users:
+        'bob"':
+          maxUserConnections: 10
+          password: p
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "bob\\""'
+
+  - it: refuses a user name with an uppercase letter
+    template: templates/secret.yaml
+    set:
+      users:
+        Bob:
+          maxUserConnections: 10
+          password: p
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "Bob"'
+
+  - it: refuses a user name ending in an underscore
+    template: templates/secret.yaml
+    set:
+      users:
+        bob_:
+          maxUserConnections: 10
+          password: p
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "bob_"'
+
+  - it: refuses a user name with a dot not between letters or digits
+    template: templates/secret.yaml
+    set:
+      users:
+        bob-.x:
+          maxUserConnections: 10
+          password: p
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "bob-\.x"'

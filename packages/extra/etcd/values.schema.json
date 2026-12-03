@@ -5,7 +5,8 @@
     "version": {
       "description": "etcd version (X.Y.Z) to run, set on the EtcdCluster's spec.version; the operator pulls etcd from its own configured image.",
       "type": "string",
-      "default": "3.6.11"
+      "default": "3.6.11",
+      "pattern": "^([0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)?$"
     },
     "size": {
       "description": "Persistent Volume size.",
@@ -24,7 +25,9 @@
     "storageClass": {
       "description": "StorageClass used to store the data.",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "replicas": {
       "description": "Number of etcd replicas.",

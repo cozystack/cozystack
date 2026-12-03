@@ -68,6 +68,8 @@ resourcesPreset: "t1.small"
 size: 10Gi
 
 ## @param {string} storageClass - StorageClass used to store the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @immutable
 ## @x-cozystack-options {source: storageclass}
 storageClass: ""
@@ -99,6 +101,8 @@ sharding: false
 
 ## @typedef {struct} Shard - Individual shard configuration.
 ## @field {string} name - Shard name.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {int} replicas - Number of replicas in this shard.
 ## @field {quantity} size - PVC size for this shard.
 
@@ -156,9 +160,12 @@ databases: {}
 ## @typedef {struct} Backup - Backup configuration.
 ## @field {bool} enabled - Enable regular backups.
 ## @field {string} [schedule] - Cron schedule for automated backups.
+## @pattern ^[-0-9A-Za-z*/,@? ._=]*$
 ## @field {string} [retentionPolicy] - Retention policy (e.g. "30d").
 ## @field {string} [destinationPath] - Destination path for backups (e.g. s3://bucket/path/).
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 ## @field {string} [endpointURL] - S3 endpoint URL for uploads.
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 ## @field {string} [s3AccessKey] - Access key for S3 authentication.
 ## @field {string} [s3SecretKey] - Secret key for S3 authentication.
 
@@ -179,7 +186,9 @@ backup:
 ## @typedef {struct} Bootstrap - Bootstrap configuration for restoring a database cluster from a backup.
 ## @field {bool} enabled - Whether to restore from a backup.
 ## @field {string} [recoveryTime] - Timestamp for point-in-time recovery; empty means latest.
+## @pattern ^[0-9TZtz:.+ -]*$
 ## @field {string} backupName - Name of backup to restore from.
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 
 ## @param {Bootstrap} bootstrap - Bootstrap configuration.
 bootstrap:

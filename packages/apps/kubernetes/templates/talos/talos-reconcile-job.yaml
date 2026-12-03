@@ -418,7 +418,12 @@ spec:
                               memory.available: "256Mi"
                         install:
                           disk: /dev/vda
-                          image: {{ $.Values.talos.installerRepository | trimSuffix "/" }}/{{ $.Values.talos.schematicID }}:{{ .talosVersion }}
+                          {{- $installerImage := printf "%s/%s:%s" ($.Values.talos.installerRepository | trimSuffix "/") $.Values.talos.schematicID .talosVersion }}
+                          {{- /* A plain scalar that opens with "[" is a YAML flow sequence, so a
+                                 registry given as a bracketed IPv6 address is quoted. Every
+                                 other image stays unquoted: this spec is hashed into the Job
+                                 name, and requoting it would re-run the Job on every pool. */}}
+                          image: {{ if hasPrefix "[" $installerImage }}"{{ $installerImage }}"{{ else }}{{ $installerImage }}{{ end }}
                           wipe: false
                         features:
                           rbac: true

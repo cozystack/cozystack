@@ -72,7 +72,7 @@ spec:
     remediation:
       retries: -1
   values:
-    {{- toYaml (deepCopy .Values.addons.cilium.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultCiliumValues" .))) | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list (deepCopy .Values.addons.cilium.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultCiliumValues" .))) "addons.cilium.valuesOverride") | nindent 4 }}
   {{- if $.Values.addons.gatewayAPI.enabled }}
   dependsOn:
   - name: {{ .Release.Name }}-gateway-api-crds

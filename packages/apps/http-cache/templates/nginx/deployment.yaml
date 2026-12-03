@@ -121,9 +121,9 @@ spec:
   accessModes: [ "ReadWriteOnce" ]
   resources:
     requests:
-      storage: "{{ $.Values.size }}"
+      storage: {{ $.Values.size | quote }}
   {{- with $.Values.storageClass }}
-  storageClassName: {{ . }}
+  storageClassName: {{ . | quote }}
   {{- end }}
 ---
 apiVersion: v1

@@ -213,7 +213,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		serverName = clusterName
 	}
 
-	effectiveServerName, err := r.applyClusterPluginBackup(ctx, j.Namespace, clusterName, rendered, serverName)
+	effectiveServerName, imageName, err := r.applyClusterPluginBackup(ctx, j.Namespace, clusterName, rendered, serverName)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// HelmRelease has not yet rendered the Cluster (fresh app, or
@@ -260,7 +260,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		if j.Status.BackupRef != nil {
 			return ctrl.Result{}, nil
 		}
-		artifact, err := r.createCNPGBackupArtifact(ctx, j, resolved, cnpgBackup, clusterName, serverName, rendered, app)
+		artifact, err := r.createCNPGBackupArtifact(ctx, j, resolved, cnpgBackup, clusterName, serverName, imageName, rendered, app)
 		if err != nil {
 			return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to create Backup artifact: %v", err))
 		}
@@ -418,16 +418,19 @@ var cnpgClusterGVR = schema.GroupVersionResource{
 // mid-stream splits the archive across two prefixes — WALs around the flip
 // land under the old prefix while the base backup indexes under the new one,
 // and the eventual restore fails with "WAL not found".
-func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, namespace, clusterName string, t *strategyv1alpha1.CNPGTemplate, serverName string) (string, error) {
+//
+// It also returns the live Cluster's spec.imageName, see
+// cnpgBackupSnapshot.ImageName.
+func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, namespace, clusterName string, t *strategyv1alpha1.CNPGTemplate, serverName string) (string, string, error) {
 	// Live read: the cached Cluster can predate a restore re-render, and both
 	// the serverName and the UID below must come from the current object.
 	existing := &cnpgtypes.Cluster{}
 	live, err := r.Resource(cnpgClusterGVR).Namespace(namespace).Get(ctx, clusterName, metav1.GetOptions{})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, existing); err != nil {
-		return "", fmt.Errorf("decode Cluster %s/%s: %w", namespace, clusterName, err)
+		return "", "", fmt.Errorf("decode Cluster %s/%s: %w", namespace, clusterName, err)
 	}
 	if live := currentBarmanServerName(existing); live != "" {
 		serverName = live
@@ -459,15 +462,15 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 		InstanceSidecarConfiguration: barmanSidecarConfiguration(),
 	}
 	if err := r.Patch(ctx, objStore, client.Apply, client.FieldOwner(cnpgFieldManager), client.ForceOwnership); err != nil {
-		return "", fmt.Errorf("apply ObjectStore %s/%s: %w", namespace, objStoreName, err)
+		return "", "", fmt.Errorf("apply ObjectStore %s/%s: %w", namespace, objStoreName, err)
 	}
 
 	patch := newCNPGClusterPatch(namespace, clusterName)
 	patch.Spec.Plugins = []cnpgtypes.PluginConfiguration{buildBarmanPlugin(objStoreName, serverName)}
 	if err := r.Patch(ctx, patch, client.Apply, client.FieldOwner(cnpgFieldManager), client.ForceOwnership); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return serverName, nil
+	return serverName, existing.Spec.ImageName, nil
 }
 
 // currentBarmanServerName returns the serverName the Cluster's barman-cloud
@@ -552,7 +555,7 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 	j *backupsv1alpha1.BackupJob,
 	resolved *ResolvedBackupConfig,
 	cnpgBackup *cnpgtypes.Backup,
-	clusterName, serverName string,
+	clusterName, serverName, imageName string,
 	rendered *strategyv1alpha1.CNPGTemplate,
 	sourceApp *postgresapp.Postgres,
 ) (*backupsv1alpha1.Backup, error) {
@@ -572,7 +575,7 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 		driverMD[cnpgS3SecretRefKey] = rendered.BarmanObjectStore.S3Credentials.SecretRef.Name
 	}
 
-	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters)
+	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters, imageName)
 	if err != nil {
 		return nil, fmt.Errorf("encode source snapshot for Backup.status.underlyingResources: %w", err)
 	}
@@ -718,13 +721,14 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 	// time. Without this, restore-time rendering with parameters=nil
 	// silently produced `<no value>` and patched the target Postgres app
 	// with broken Secret references.
-	sourceDatabases, sourceUsers, sourceParameters, err := unmarshalCNPGBackupSnapshot(backup)
+	snapshot, err := unmarshalCNPGBackupSnapshot(backup)
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
 			"Backup %s/%s carries no usable source-spec snapshot in status.underlyingResources: %v "+
 				"(re-take the backup with a controller version that persists source spec)",
 			backup.Namespace, backup.Name, err))
 	}
+	sourceDatabases, sourceUsers, sourceParameters := snapshot.Databases, snapshot.Users, snapshot.Parameters
 
 	rendered, err := renderCNPGTemplate(strategy.Spec.Template, targetApp, sourceParameters)
 	if err != nil {
@@ -847,7 +851,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			logger.Info("restored WAL-archive serverName collided with the recovery source",
 				"cluster", clusterName, "serverName", newServerName)
 		}
-		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA, sourceDatabases, sourceUsers); err != nil {
+		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
 			// Resume HR before terminal failure so an operator deleting
 			// the failed RestoreJob does not leave the HR stuck.
 			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false)
@@ -988,8 +992,9 @@ func (r *RestoreJobReconciler) patchPostgresAppForRestore(
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
 	sourceUsers map[string]postgresapp.User,
+	sourceImageName string,
 ) error {
-	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, credsRef, caRef, sourceDatabases, sourceUsers)
+	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, credsRef, caRef, sourceDatabases, sourceUsers, sourceImageName)
 	return r.Patch(ctx, patched, client.MergeFrom(app), client.FieldOwner(cnpgFieldManager))
 }
 
@@ -1024,6 +1029,7 @@ func buildPostgresAppRestorePatch(
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
 	sourceUsers map[string]postgresapp.User,
+	sourceImageName string,
 ) *postgresapp.Postgres {
 	patched := app.DeepCopy()
 	patched.Spec.Bootstrap.Enabled = true
@@ -1033,6 +1039,9 @@ func buildPostgresAppRestorePatch(
 	// in-place restore fails barman-cloud-check-wal-archive ("Expected empty archive").
 	patched.Spec.Bootstrap.NewServerName = newServerName
 	patched.Spec.Bootstrap.RecoveryTime = recoveryTime
+	// Set or cleared on every restore: a value left by an earlier restore of
+	// another backup would name an image this one was not taken on.
+	patched.Spec.Bootstrap.SourceImageName = sourceImageName
 
 	patched.Spec.Backup.DestinationPath = sourceDestinationPath
 	patched.Spec.Backup.EndpointURL = sourceEndpointURL
@@ -1095,12 +1104,17 @@ func buildPostgresAppRestorePatch(
 // names, prefixes, secret references), never cleartext credentials -
 // credentials are always referenced through `secretRef`, not inlined, and
 // the Secret content stays in etcd's encryption-at-rest store.
+//
+// ImageName is the source Cluster's spec.imageName, handed to the chart on
+// restore as bootstrap.sourceImageName: the chart decides whether recovered
+// data has to stay on the image that built it.
 type cnpgBackupSnapshot struct {
 	Kind       string                          `json:"kind"`
 	APIVersion string                          `json:"apiVersion"`
 	Databases  map[string]postgresapp.Database `json:"databases,omitempty"`
 	Users      map[string]postgresapp.User     `json:"users,omitempty"`
 	Parameters map[string]string               `json:"parameters,omitempty"`
+	ImageName  string                          `json:"imageName,omitempty"`
 }
 
 const cnpgBackupSnapshotKind = "CNPGBackupSnapshot"
@@ -1113,7 +1127,7 @@ var cnpgBackupSnapshotAPIVersion = backupsv1alpha1.GroupVersion.String()
 // marshalCNPGBackupSnapshot serializes the source app's spec.databases /
 // spec.users plus the BackupClassStrategy parameters into a
 // runtime.RawExtension suitable for Backup.Status.UnderlyingResources.
-func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]string) (*runtime.RawExtension, error) {
+func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]string, imageName string) (*runtime.RawExtension, error) {
 	if app == nil {
 		return nil, nil
 	}
@@ -1123,6 +1137,7 @@ func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]
 		Databases:  app.Spec.Databases,
 		Users:      app.Spec.Users,
 		Parameters: parameters,
+		ImageName:  imageName,
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -1142,18 +1157,18 @@ func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]
 // by a controller version that pre-dates parameter persistence has no
 // parameters block at all). The caller must treat a nil/empty map the
 // same as "no parameter overrides" rather than failing.
-func unmarshalCNPGBackupSnapshot(backup *backupsv1alpha1.Backup) (map[string]postgresapp.Database, map[string]postgresapp.User, map[string]string, error) {
+func unmarshalCNPGBackupSnapshot(backup *backupsv1alpha1.Backup) (*cnpgBackupSnapshot, error) {
 	if backup == nil || backup.Status.UnderlyingResources == nil || len(backup.Status.UnderlyingResources.Raw) == 0 {
-		return nil, nil, nil, fmt.Errorf("status.underlyingResources is empty")
+		return nil, fmt.Errorf("status.underlyingResources is empty")
 	}
 	var snap cnpgBackupSnapshot
 	if err := json.Unmarshal(backup.Status.UnderlyingResources.Raw, &snap); err != nil {
-		return nil, nil, nil, fmt.Errorf("decode snapshot: %w", err)
+		return nil, fmt.Errorf("decode snapshot: %w", err)
 	}
 	if snap.Kind != cnpgBackupSnapshotKind {
-		return nil, nil, nil, fmt.Errorf("unexpected snapshot kind %q (want %q)", snap.Kind, cnpgBackupSnapshotKind)
+		return nil, fmt.Errorf("unexpected snapshot kind %q (want %q)", snap.Kind, cnpgBackupSnapshotKind)
 	}
-	return snap.Databases, snap.Users, snap.Parameters, nil
+	return &snap, nil
 }
 
 // purgeExistingCluster deletes the live cnpg.io Cluster and its PVCs so the
@@ -1452,9 +1467,12 @@ func buildBarmanPlugin(objectStoreName, serverName string) cnpgtypes.PluginConfi
 // high-water mark on a 38 MB database is 254 MiB, so 128Mi cannot hold it. A
 // tenant that leaves resourceQuotas empty has no LimitRange, and there the
 // sidecar had no requests and no limit at all. 256Mi holds the measured working
-// set and 1Gi is four times the measurement. No CPU limit is set, matching the
-// entityOperator precedent in packages/apps/kafka: a throttled sidecar stalls
-// WAL archiving instead of failing it.
+// set and 1Gi is four times the measurement. The CPU limit is explicit for the
+// same reason: left unset, that LimitRange gives the sidecar its 250m default,
+// so gzip compression of full backups and WAL segments runs on a quarter of a
+// core (a 1.6 GB database took 30 minutes to back up). One core keeps the
+// sidecar from starving the instance while removing that ceiling; it counts
+// against the tenant's limits.cpu budget, one core per instance pod.
 //
 // Checksum: since botocore ~1.36 the default (when_supported) attaches a
 // flexible checksum to every PutObject, which non-AWS S3-compatible backends
@@ -1474,6 +1492,7 @@ func barmanSidecarConfiguration() *cnpgtypes.InstanceSidecarConfiguration {
 				corev1.ResourceMemory: resource.MustParse("256Mi"),
 			},
 			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("1"),
 				corev1.ResourceMemory: resource.MustParse("1Gi"),
 			},
 		},

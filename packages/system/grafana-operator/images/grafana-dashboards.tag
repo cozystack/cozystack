@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/grafana-dashboards:v1.6.5@sha256:8d340f70a91b321249e257c338118157ae5c332912f6989789513e030ecfffed
+ghcr.io/cozystack/cozystack/grafana-dashboards:v1.6.7@sha256:5f840caa9e35fc15f90f24383ed9bdd86ad4d6ac1f984733db209d2090a06b96

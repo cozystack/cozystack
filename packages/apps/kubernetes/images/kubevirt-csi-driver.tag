@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/kubevirt-csi-driver:v1.6.5@sha256:4a9add7d91417385adc7982d3761feedda51c5a2430339f03b47025f17cc45e0
+ghcr.io/cozystack/cozystack/kubevirt-csi-driver:v1.6.7@sha256:794b0afca12f6ec4a6252a73b77690788e40a5964fb245042e3b07ef05e7e369

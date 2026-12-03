@@ -41,6 +41,8 @@
   {{- $merge = mergeOverwrite $merge (dict "accounts" (dict "A" $account)) }}
 {{- end }}
 
+{{- include "nats.assertPlainConfig" (list "config.merge" $merge) }}
+
 {{- if .Values.users }}
 apiVersion: v1
 kind: Secret
@@ -90,9 +92,9 @@ spec:
       config:
         {{- with $merge }}
         merge:
-          {{- toYaml . | nindent 10 }}
+          {{- include "cozy-lib.yaml.toYaml" (list . "config.merge") | nindent 10 }}
         {{- end }}
-        {{- with .Values.config.resolver }}
+        {{- with include "nats.resolver" (.Values.config.resolver | default dict) | fromJson }}
         resolver:
           {{- toYaml . | nindent 10 }}
         {{- end }}
@@ -105,11 +107,11 @@ spec:
         cluster:
           enabled: true
           routeURLs:
-            k8sClusterDomain: {{ $clusterDomain }}
+            k8sClusterDomain: {{ $clusterDomain | quote }}
             {{- if $tlsEnabled }}
             useFQDN: true
             {{- end }}
-          replicas: {{ .Values.replicas }}
+          replicas: {{ int .Values.replicas }}
           {{- if $tlsEnabled }}
           tls:
             enabled: true
@@ -123,9 +125,9 @@ spec:
             enabled: {{ .Values.jetstream.enabled }}
             pvc:
               enabled: true
-              size: {{ .Values.jetstream.size }}
+              size: {{ .Values.jetstream.size | toJson }}
               {{- with .Values.storageClass }}
-              storageClassName: {{ . }}
+              storageClassName: {{ . | quote }}
               {{- end }}
       {{- if .Values.external }}
       service:

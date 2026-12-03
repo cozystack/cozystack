@@ -1,0 +1,211 @@
+suite: init-script takes the user and database names it can use as identifiers
+
+# users and databases keys are written into the SQL and the shell of init.sh,
+# inside its YAML block scalar, so names are limited to what the init script
+# can use as an identifier in each of those.
+
+templates:
+  - templates/init-script.yaml
+
+release:
+  name: pg-test
+  namespace: tenant-test
+
+set:
+  _cluster:
+    scheduling: {}
+
+tests:
+  - it: renders user and database names from the allowed charset
+    set:
+      users:
+        App_User-1.x: {}
+      databases:
+        My.DB_2-x:
+          roles:
+            admin:
+              - App_User-1.x
+    documentSelector:
+      path: metadata.name
+      value: pg-test-init-script
+    asserts:
+      - matchRegex:
+          path: stringData["init.sh"]
+          pattern: 'DEFINED_USERS="App_User-1\.x"'
+      - matchRegex:
+          path: stringData["init.sh"]
+          pattern: 'DEFINED_DBS="My\.DB_2-x"'
+      - matchRegex:
+          path: stringData["init.sh"]
+          pattern: 'GRANT "My\.DB_2-x_admin" TO "App_User-1\.x";'
+
+  - it: refuses a user name with a double quote
+    set:
+      users:
+        'bob"; x':
+          password: p
+    asserts:
+      - failedTemplate:
+          errorPattern: '^.*invalid users key "bob\\"; x": a user name may contain only'
+
+  - it: refuses a user name with a dollar sign
+    set:
+      users:
+        'a$(x)': {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "a\$\(x\)"'
+
+  - it: refuses a user name with a backtick
+    set:
+      users:
+        'a`x`': {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "a`x`"'
+
+  - it: refuses a user name with a single quote
+    set:
+      users:
+        "a'b": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: "invalid users key \"a'b\""
+
+  - it: refuses a user name with a space
+    set:
+      users:
+        "a b": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "a b"'
+
+  - it: refuses a user name with a line feed
+    set:
+      users:
+        "a\nb": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "a\\nb"'
+
+  - it: refuses a user name that is a dot
+    set:
+      users:
+        ".": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "\."'
+
+  - it: refuses a user name starting with two dots
+    set:
+      users:
+        "..a": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "\.\.a"'
+
+  - it: refuses a user name longer than 63 characters
+    set:
+      users:
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'must be at most 63 characters'
+
+  - it: accepts a user name of 63 characters
+    set:
+      users:
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: {}
+    asserts:
+      - notFailedTemplate: {}
+
+  # The init script carries any other database name, so a name in a
+  # non-Latin alphabet or with punctuation it can hold keeps working.
+  - it: renders database names in a non-Latin alphabet or with punctuation
+    set:
+      databases:
+        données: {}
+        app+v2@eu: {}
+    documentSelector:
+      path: metadata.name
+      value: pg-test-init-script
+    asserts:
+      - matchRegex:
+          path: stringData["init.sh"]
+          pattern: 'DEFINED_DBS="app\+v2@eu données"'
+      - matchRegex:
+          path: stringData["init.sh"]
+          pattern: 'psql -v ON_ERROR_STOP=1 --echo-all -d "données"'
+
+  - it: refuses a database name that psql would read as a connection URI
+    set:
+      databases:
+        "postgresql://db.example/db": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid databases key "postgresql://db\.example/db"'
+
+  - it: refuses a database name with a double quote
+    set:
+      databases:
+        'x" OWNER "postgres': {}
+    asserts:
+      - failedTemplate:
+          errorPattern: '^.*invalid databases key "x\\" OWNER \\"postgres": a database name must not contain'
+
+  - it: refuses a database name with a dollar sign
+    set:
+      databases:
+        'db$(x)': {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid databases key "db\$\(x\)"'
+
+  - it: refuses a database name with a single quote
+    set:
+      databases:
+        "db'x": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: "invalid databases key \"db'x\""
+
+  - it: refuses a database name that psql would read as a connection string
+    set:
+      databases:
+        "host=example.org": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid databases key "host=example\.org"'
+
+  - it: refuses a database name with a line feed
+    set:
+      databases:
+        "db\nextra: field": {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid databases key "db\\nextra: field"'
+
+  - it: refuses a database name longer than 54 characters
+    set:
+      databases:
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'must be at most 54 bytes'
+
+  - it: accepts a database name of 54 characters
+    set:
+      databases:
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: {}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an invalid user name while bootstrap skips the init script
+    set:
+      bootstrap:
+        enabled: true
+      users:
+        'a$(x)': {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid users key "a\$\(x\)"'

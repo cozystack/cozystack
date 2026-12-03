@@ -1,0 +1,17 @@
+suite: vmagent external labels
+# A label value may be any UTF-8, and the cluster label comes from the tenant's
+# values, so it is written as a quoted string rather than validated.
+templates:
+  - templates/vmagent.yaml
+tests:
+  - it: writes a cluster label of any characters as one string
+    set:
+      vmagent:
+        externalLabels:
+          cluster: "prod: eu/west #1\nextra: field"
+    asserts:
+      - isKind:
+          of: VMAgent
+      - equal:
+          path: spec.externalLabels.cluster
+          value: "prod: eu/west #1\nextra: field"

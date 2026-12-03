@@ -251,6 +251,125 @@ step_line() {
   [ "$tooling_step" -lt "$verify" ]
 }
 
+# The release page announces the version, so it must not go public before the
+# stable images and chart it points at exist. A step that fails after the draft
+# is undrafted also cannot be re-run: the draft lookup in resolve no longer
+# finds anything to publish. The registry steps and the page read the one
+# `latest` decision resolve made before the first registry write.
+@test "finalize publishes the release page only after the stable images and chart exist" {
+  block="$(job_block finalize "$FINALIZE")"
+  [ -n "$block" ]
+  resolve="$(step_line 'Resolve draft release' "$block")"
+  retag="$(step_line 'Retag rc images to stable' "$block")"
+  chart="$(step_line 'Publish stable cozy-installer chart' "$block")"
+  publish="$(step_line 'Publish draft release' "$block")"
+  [ -n "$resolve" ]
+  [ -n "$retag" ]
+  [ -n "$chart" ]
+  [ -n "$publish" ]
+  [ "$resolve" -lt "$retag" ]
+  [ "$retag" -lt "$chart" ]
+  [ "$chart" -lt "$publish" ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Retag rc images to stable") | .env.MOVE_LATEST' "$FINALIZE")" = "\${{ steps.resolve.outputs.make_latest == 'true' && '1' || '0' }}" ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Publish stable cozy-installer chart") | .env.MAKE_LATEST' "$FINALIZE")" = "\${{ steps.resolve.outputs.make_latest }}" ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Publish draft release") | .env.MAKE_LATEST' "$FINALIZE")" = "\${{ steps.resolve.outputs.make_latest }}" ]
+}
+
+# Order alone does not hold the page back. A registry step allowed to fail, or
+# skipped for a stable tag, or a publish step that runs whatever happened before
+# it, publishes over a missing image or chart all the same; and the chart's
+# `latest` moves only on the decision.
+@test "finalize publishes nothing after a failed registry step" {
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Resolve draft release") | has("continue-on-error")' "$FINALIZE")" = false ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Retag rc images to stable") | has("continue-on-error")' "$FINALIZE")" = false ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Publish stable cozy-installer chart") | has("continue-on-error")' "$FINALIZE")" = false ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Publish draft release") | has("continue-on-error")' "$FINALIZE")" = false ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Publish draft release") | has("if")' "$FINALIZE")" = false ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Retag rc images to stable") | .if' "$FINALIZE")" = "\${{ !contains(steps.get_tag.outputs.tag, '-') }}" ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Publish stable cozy-installer chart") | .if' "$FINALIZE")" = "\${{ !contains(steps.get_tag.outputs.tag, '-') }}" ]
+  [ "$(yq '.jobs.finalize.steps[] | select(.name == "Retag rc images to stable") | .run' "$FINALIZE")" = './hack/promote-retag.sh "${STABLE_TAG}"' ]
+  chart_code="$(yq '.jobs.finalize.steps[] | select(.name == "Publish stable cozy-installer chart") | .run' "$FINALIZE" | code_lines)"
+  [ "$(printf '%s\n' "$chart_code" | head -n 1)" = 'set -eu' ]
+  [ "$(printf '%s\n' "$chart_code" | grep -cF '||')" -eq 0 ]
+  [ "$(printf '%s\n' "$chart_code" | grep -cF 'cozy-installer:latest')" -eq 1 ]
+  printf '%s\n' "$chart_code" | grep -A3 -F 'if [ "${MAKE_LATEST}" = "true" ]; then' | grep -qF 'cozy-installer:latest'
+}
+
+# Finalize decides `latest` minutes before it moves it, so two release PRs
+# merged close together must not finalize at once. The group is built from the
+# job's own condition, so a PR that skips finalize never joins it, and every
+# merged release waits its turn instead of the waiting one being cancelled.
+# Runs finalize's chart step as the workflow carries it, in <tmp>/tree, against
+# the stub skopeo, helm and yq in <tmp>/bin, and prints ok or failed: the
+# runner's translator makes every function here return 0, so the outcome has to
+# travel on stdout.
+#   run_chart_step <tmp> <case> <MAKE_LATEST> <CHART_EXISTS> [<PUSH_FAILS>]
+run_chart_step() {
+  if (cd "$1/tree" && PATH="$1/bin:$PATH" TMP_DIR="$1" CALLS="$1/$2" TAG=v1.2.3 REGISTRY=ghcr.io/example \
+    MAKE_LATEST="$3" CHART_EXISTS="$4" PUSH_FAILS="${5:-}" bash -e "$1/step.sh" > "$1/$2.out" 2>&1); then
+    echo ok
+  else
+    echo failed
+  fi
+}
+
+@test "finalize runs one release at a time, and only release PRs share the queue" {
+  [ "$(yq '.jobs.finalize.concurrency.cancel-in-progress' "$FINALIZE")" = false ]
+  [ "$(yq '.jobs.finalize.concurrency.queue' "$FINALIZE")" = max ]
+  cond="$(yq '.jobs.finalize.if' "$FINALIZE" | tr '\n' ' ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//')"
+  [ -n "$cond" ]
+  [ "$(yq '.jobs.finalize.concurrency.group' "$FINALIZE")" = "\${{ ($cond) && 'release-finalize' || format('release-finalize-skipped-{0}', github.event.pull_request.number) }}" ]
+}
+
+
+# helm package does not give the same bytes twice, so a re-run that pushed the
+# chart again would move cozy-installer:X.Y.Z to another digest.
+@test "finalize pushes the stable chart once, and a re-run keeps the first push" {
+  tmp="$(mktemp -d)"
+  mkdir -p "$tmp/bin" "$tmp/tree"
+  yq '.jobs.finalize.steps[] | select(.name == "Publish stable cozy-installer chart") | .run' "$FINALIZE" > "$tmp/step.sh"
+  cat > "$tmp/bin/helm" <<'EOF'
+#!/bin/sh
+echo "helm $*" >> "$CALLS"
+case "$1" in
+  package) echo "Successfully packaged chart and saved it to: $TMP_DIR/cozy-installer.tgz" ;;
+  push) [ -z "${PUSH_FAILS:-}" ] || exit 1 ;;
+esac
+EOF
+  # CHART_EXISTS: 1 finds the tag, unset answers as GHCR does for a missing tag,
+  # and error answers with any other failure.
+  cat > "$tmp/bin/skopeo" <<'EOF'
+#!/bin/sh
+echo "skopeo $*" >> "$CALLS"
+[ "$1" = inspect ] || exit 0
+case "${CHART_EXISTS:-}" in
+  1) echo '{"schemaVersion":2}' ;;
+  error) echo 'toomanyrequests: retry-after: 60s' >&2; exit 1 ;;
+  *) echo 'reading manifest 1.2.3 in ghcr.io/example/cozy-installer: manifest unknown' >&2; exit 2 ;;
+esac
+EOF
+  printf '#!/bin/sh\necho "yq $*" >> "$CALLS"\n' > "$tmp/bin/yq"
+  chmod +x "$tmp/bin/helm" "$tmp/bin/skopeo" "$tmp/bin/yq"
+
+  [ "$(run_chart_step "$tmp" first true '')" = ok ]
+  grep -qx "helm push $tmp/cozy-installer.tgz oci://ghcr.io/example" "$tmp/first"
+  grep -qF 'docker://ghcr.io/example/cozy-installer:1.2.3 docker://ghcr.io/example/cozy-installer:latest' "$tmp/first"
+
+  [ "$(run_chart_step "$tmp" rerun true 1)" = ok ]
+  if grep -q '^helm ' "$tmp/rerun"; then echo "FAIL: a re-run packaged or pushed the chart again"; false; fi
+  grep -qF 'docker://ghcr.io/example/cozy-installer:1.2.3 docker://ghcr.io/example/cozy-installer:latest' "$tmp/rerun"
+
+  [ "$(run_chart_step "$tmp" older false '')" = ok ]
+  grep -q '^helm push ' "$tmp/older"
+  if grep -qF 'cozy-installer:latest' "$tmp/older"; then echo "FAIL: an older patch moved cozy-installer:latest"; false; fi
+
+  [ "$(run_chart_step "$tmp" failing true '' 1)" = failed ]
+
+  # A lookup that fails for another reason says nothing about the tag.
+  [ "$(run_chart_step "$tmp" lookup-error true error)" = failed ]
+  if grep -q '^helm ' "$tmp/lookup-error"; then echo "FAIL: a failed lookup packaged or pushed the chart"; false; fi
+  rm -rf "$tmp"
+}
 @test "finalize checkout does not persist credentials so the app-token tag push triggers tags.yaml" {
   block="$(job_block finalize "$FINALIZE")"
   [ -n "$block" ]

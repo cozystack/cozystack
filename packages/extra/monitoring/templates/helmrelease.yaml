@@ -57,4 +57,4 @@ spec:
   valuesFrom:
   - kind: Secret
     name: cozystack-values
-  values: {{- .Values | toYaml | nindent 4 }}
+  values: {{- include "cozy-lib.yaml.toYaml" (list (include "monitoring.childValues" . | fromJson) "values") | nindent 4 }}
