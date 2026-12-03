@@ -54,13 +54,13 @@ const (
 // written, "-" standing for no value, because a clone inherits its source's.
 const (
 	// BlockstorOwnerProp is the namespace whose key the volume is under.
-	BlockstorOwnerProp = "Aux/encryption.cozystack.io/owner-namespace"
+	BlockstorOwnerProp = "Aux/tenant-key.cozystack.io/owner-namespace"
 	// BlockstorPhaseProp is the node plugin's phase for the volume.
-	BlockstorPhaseProp = "Aux/encryption.cozystack.io/phase"
+	BlockstorPhaseProp = "Aux/tenant-key.cozystack.io/phase"
 	// BlockstorKeyVersionsProp lists, comma-separated, the key IDs the header
 	// holds keyslots for; BlockstorUnknownVersion in it marks the list as
 	// incomplete, as for a Secret without a key-id data key.
-	BlockstorKeyVersionsProp = "Aux/encryption.cozystack.io/key-versions"
+	BlockstorKeyVersionsProp = "Aux/tenant-key.cozystack.io/key-versions"
 	BlockstorUnknownVersion  = "unknown"
 	blockstorUnset           = "-"
 )
