@@ -20,6 +20,15 @@ GROUP=strategy.backups.cozystack.io
 CLASS=cozy-default
 LEGACY_FRAGMENT=cozy-default-legacy
 
+# fail stops the run from any depth. A read the API server did not answer
+# must not pass for an absent object: the run would report success with a
+# CRD left unprotected, and the next upgrade deletes it with every object of
+# its kind. Callers sit in if conditions, where set -e does not apply.
+fail() {
+  echo "backup strategy handover: $*" >&2
+  exit 1
+}
+
 # release_for prints the release that renders the CRD and the default objects
 # of a strategy resource. The Job strategy stays in the release that had it.
 release_for() {
@@ -45,7 +54,8 @@ release_for() {
 # annotation and is never re-owned.
 owned_by_legacy() {
   owner=$(${KUBECTL} get "$@" --ignore-not-found \
-    --output=jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}')
+    --output=jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}') \
+    || fail "cannot read the release of $*"
   [ "${owner}" = "${LEGACY_RELEASE}" ]
 }
 
@@ -67,7 +77,8 @@ hand_over() {
 # with --strategies is the new base controller and is left alone.
 stop_single_controller() {
   args=$(${KUBECTL} --namespace="${NAMESPACE}" get deployment "${LEGACY_RELEASE}" --ignore-not-found \
-    --output=jsonpath='{.spec.template.spec.containers[0].args}')
+    --output=jsonpath='{.spec.template.spec.containers[0].args}') \
+    || fail "cannot read the ${LEGACY_RELEASE} Deployment"
   [ -n "${args}" ] || return 0
   case "${args}" in
     *--strategies=*) return 0 ;;
@@ -77,7 +88,8 @@ stop_single_controller() {
 }
 
 hand_over_strategies() {
-  crds=$(${KUBECTL} get customresourcedefinitions --output=name | sed -n "s#^customresourcedefinition.apiextensions.k8s.io/\(.*\)\.${GROUP}\$#\1#p")
+  all=$(${KUBECTL} get customresourcedefinitions --output=name) || fail "cannot list the CRDs"
+  crds=$(printf '%s\n' "${all}" | sed -n "s#^customresourcedefinition.apiextensions.k8s.io/\(.*\)\.${GROUP}\$#\1#p")
   for resource in ${crds}; do
     if ! release=$(release_for "${resource}"); then
       echo "leaving ${resource}.${GROUP} alone: no strategy chart renders it"
@@ -89,7 +101,8 @@ hand_over_strategies() {
       echo "handing CRD ${resource}.${GROUP} over to ${release}"
       hand_over "${release}" customresourcedefinition "${resource}.${GROUP}"
     fi
-    for object in $(${KUBECTL} get "${resource}.${GROUP}" --output=name); do
+    objects=$(${KUBECTL} get "${resource}.${GROUP}" --output=name) || fail "cannot list ${resource}.${GROUP}"
+    for object in ${objects}; do
       if owned_by_legacy "${object}"; then
         echo "handing ${object} over to ${release}"
         hand_over "${release}" "${object}"
@@ -99,11 +112,18 @@ hand_over_strategies() {
 }
 
 hand_over_storage_location() {
-  ${KUBECTL} get customresourcedefinition backupstoragelocations.velero.io --ignore-not-found --output=name | grep -q . || return 0
+  crd_exists backupstoragelocations.velero.io || return 0
   if owned_by_legacy --namespace="${VELERO_NAMESPACE}" backupstoragelocations.velero.io "${CLASS}"; then
     echo "handing BackupStorageLocation ${VELERO_NAMESPACE}/${CLASS} over to backup-strategy-velero"
     hand_over backup-strategy-velero --namespace="${VELERO_NAMESPACE}" backupstoragelocations.velero.io "${CLASS}"
   fi
+}
+
+# crd_exists succeeds when the CRD named by the argument is installed.
+crd_exists() {
+  crd=$(${KUBECTL} get customresourcedefinition "$1" --ignore-not-found --output=name) \
+    || fail "cannot read CRD $1"
+  [ -n "${crd}" ]
 }
 
 # The base chart renders the class without bindings and the strategy charts
@@ -111,9 +131,10 @@ hand_over_storage_location() {
 # in between; the base controller deletes it once the other parts of the
 # class provide all of them.
 keep_class_resolving() {
-  ${KUBECTL} get customresourcedefinition backupclasses.backups.cozystack.io --ignore-not-found --output=name | grep -q . || return 0
+  crd_exists backupclasses.backups.cozystack.io || return 0
   owned_by_legacy backupclasses.backups.cozystack.io "${CLASS}" || return 0
-  strategies=$(${KUBECTL} get backupclasses.backups.cozystack.io "${CLASS}" --output=jsonpath='{.spec.strategies}')
+  strategies=$(${KUBECTL} get backupclasses.backups.cozystack.io "${CLASS}" --output=jsonpath='{.spec.strategies}') \
+    || fail "cannot read BackupClass ${CLASS}"
   case "${strategies}" in
     '' | '[]') return 0 ;;
   esac
@@ -132,8 +153,10 @@ keep_class_resolving() {
 EOF
 }
 
-if ! ${KUBECTL} --namespace="${NAMESPACE}" get secrets \
-  --selector="owner=helm,name=${LEGACY_RELEASE}" --output=name | grep -q .; then
+releases=$(${KUBECTL} --namespace="${NAMESPACE}" get secrets \
+  --selector="owner=helm,name=${LEGACY_RELEASE}" --output=name) \
+  || fail "cannot look up the ${LEGACY_RELEASE} release"
+if [ -z "${releases}" ]; then
   echo "no ${LEGACY_RELEASE} release in ${NAMESPACE}: nothing to hand over"
   exit 0
 fi
