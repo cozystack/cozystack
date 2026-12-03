@@ -2,6 +2,6 @@
 # default keeps the chart renderable on its own, outside a cluster.
 _cluster: {}
 console:
-  image: ghcr.io/cozystack/cozystack/cozystack-ui:v1.7.3@sha256:048d084204fe2a0a6aabb9ea861e98f32e5e77962c524aa25c753686a3c361d3
+  image: ghcr.io/cozystack/cozystack/cozystack-ui:v1.7.4-rc.1@sha256:97b41ddabf7c36133de400c9019e629c9c6ecc8dfbfa19dd0013b05c44af0d34
 tokenProxy:
-  image: ghcr.io/cozystack/cozystack/token-proxy:v1.7.3@sha256:3bd2abfe51382ca9473131957aecfcd8fb07b9286ab1b5d0fabb51cda8a9ce46
+  image: ghcr.io/cozystack/cozystack/token-proxy:v1.7.4-rc.1@sha256:8d9a2de0d1edf5a5fe1eb8ec3132cc28f20d132e3ea0e1d788504516580acfa4
