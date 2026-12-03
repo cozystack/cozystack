@@ -1,0 +1,65 @@
+package application
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/endpoints/request"
+
+	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
+)
+
+// The budgets and refusals hack/e2e-chainsaw/gpuclass expects: the tenant's
+// class budgets fit inside its total, and each over-budget write names the
+// budget it hits.
+func TestGPUBudgetsOfTheE2ESuite(t *testing.T) {
+	budgets := map[string]string{
+		"e2e-fake.gpuclass.cozystack.io/devices":   "2",
+		"e2e-shared.gpuclass.cozystack.io/devices": "2",
+		totalGPU: "4",
+	}
+	writes := 0
+	r := gpuProducerREST(t, "Tenant", &writes, tenantHelmRelease(t, "root", rootTenantNamespace, nil))
+	tenant := childApplication(t, "gpu", rootTenantNamespace, budgets)
+	if _, err := r.Create(request.WithNamespace(context.Background(), rootTenantNamespace), tenant, nil, &metav1.CreateOptions{}); err != nil || writes != 1 {
+		t.Fatalf("tenant err=%v writes=%d, want the suite's budgets admitted", err, writes)
+	}
+	const pool = "tenant-gpu"
+	for _, tc := range []struct {
+		name, kind, raw, want string
+	}{
+		{name: "class", kind: vmInstanceKind, raw: `{"runStrategy":"Halted","gpus":[{"className":"e2e-fake","count":1}]}`,
+			want: `GPU budget "e2e-fake.gpuclass.cozystack.io/devices" of tenant pool tenant-gpu is 2 and 2 is already reserved; this application needs 1`},
+		{name: "total", kind: vmInstanceKind, raw: `{"runStrategy":"Halted","gpus":[{"className":"e2e-vgpu","count":1}]}`,
+			want: `GPU budget "gpuclass.cozystack.io/devices" of tenant pool tenant-gpu is 4 and 4 is already reserved; this application needs 1`},
+		{name: "workers", kind: kubernetesNodesKind, raw: `{"cluster":"unused","maxReplicas":3,"gpus":[{"className":"e2e-fake","count":1}]}`,
+			want: `GPU budget "e2e-fake.gpuclass.cozystack.io/devices" of tenant pool tenant-gpu is 2 and 2 is already reserved; this application needs 3`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := 0
+			r := gpuProducerREST(t, tc.kind, &writes,
+				tenantHelmRelease(t, "root", rootTenantNamespace, nil),
+				tenantHelmRelease(t, "gpu", rootTenantNamespace, budgets),
+				gpuReservation(pool, "vm-instance-gpu", vmInstanceKind, `{"runStrategy":"Halted","gpus":[{"className":"e2e-fake","count":2}]}`),
+			)
+			for _, name := range []string{"e2e-fake", "e2e-vgpu"} {
+				mode := cozyv1alpha1.GPUModePassthrough
+				if name == "e2e-vgpu" {
+					mode = cozyv1alpha1.GPUModeVGPU
+				}
+				if err := r.w.Create(context.Background(), &cozyv1alpha1.GPUClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: cozyv1alpha1.GPUClassSpec{Mode: mode}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writes = 0
+			app := gpuApplication(pool, "unused-gpu", tc.raw)
+			_, err := r.Create(request.WithNamespace(context.Background(), pool), app, nil, &metav1.CreateOptions{})
+			if !apierrors.IsInvalid(err) || writes != 0 || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v writes=%d, want %q", err, writes, tc.want)
+			}
+		})
+	}
+}
