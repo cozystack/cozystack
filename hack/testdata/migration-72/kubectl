@@ -10,9 +10,16 @@
 #   objects/<resource>   object names of a strategy resource, one per line
 #   class-strategies     .spec.strategies of the cozy-default BackupClass
 #   fail-annotate        present to make every annotate fail
+#   fail-read            a substring: every call that contains it fails, as a
+#                        read the API server did not answer
 set -eu
 
 args="$*"
+if [ -f "${FAKE_STATE}/fail-read" ]; then
+  case "${args}" in
+    *"$(cat "${FAKE_STATE}/fail-read")"*) echo "Error from server (ServiceUnavailable)" >&2; exit 1 ;;
+  esac
+fi
 owner_of() { cat "${FAKE_STATE}/owner/$(echo "$1" | sed 's#/#__#g')" 2>/dev/null || true; }
 
 case "${args}" in
