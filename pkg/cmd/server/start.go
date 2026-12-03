@@ -25,6 +25,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"strings"
 	"time"
 
 	v1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"

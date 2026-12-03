@@ -235,7 +235,7 @@ func (c completedConfig) New() (*CozyServer, error) {
 	)
 	coreV1alpha1Storage["options"] = cozyregistry.RESTInPeace(
 		optionstorage.NewRESTWithParams(
-			optionstorage.DefaultProviders(dyn, encryptionKeyDrivers...),
+			optionstorage.DefaultProviders(dyn, c.EncryptionKeyDrivers...),
 			optionstorage.DefaultParamProviders(dyn),
 		),
 	)
