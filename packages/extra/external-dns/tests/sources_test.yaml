@@ -1,0 +1,23 @@
+suite: external-dns rendered sources
+templates:
+  - templates/external-dns.yaml
+
+set:
+  provider: inmemory
+
+tests:
+  # The default source must not start a Node informer: the namespaced Role
+  # cannot grant access to nodes.
+  - it: enables only the ingress source by default
+    asserts:
+      - equal:
+          path: spec.values.external-dns.sources
+          value: [ingress]
+
+  - it: adds the Gateway API route sources when gatewayAPI is on
+    set:
+      gatewayAPI: true
+    asserts:
+      - equal:
+          path: spec.values.external-dns.sources
+          value: [ingress, gateway-httproute, gateway-tlsroute]
