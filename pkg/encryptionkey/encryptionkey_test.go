@@ -3,10 +3,12 @@
 package encryptionkey
 
 import (
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -56,7 +58,7 @@ func TestKeyIDsAndSaltsAreRandom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s1) != SaltSize || string(s1) == string(s2) {
+	if raw, err := base64.RawStdEncoding.DecodeString(string(s1)); err != nil || len(raw) != SaltSize || !utf8.Valid(s1) || string(s1) == string(s2) {
 		t.Fatalf("salts of %d bytes, equal: %v", len(s1), string(s1) == string(s2))
 	}
 }

@@ -158,13 +158,18 @@ func NewKeyID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// NewSalt is a fresh salt for a key set for the first time.
+// NewSalt is a fresh salt for a key set for the first time: SaltSize
+// random bytes, base64-encoded. It has to be text because kubelet passes the
+// Secret to the CSI node plugin as a protobuf map<string, string>, which
+// refuses a value that is not valid UTF-8, so a raw binary salt never reaches
+// the driver. The driver derives the key from the bytes of the value as
+// they are, so the encoding is not part of the key format.
 func NewSalt() ([]byte, error) {
 	b := make([]byte, SaltSize)
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	return b, nil
+	return []byte(base64.RawStdEncoding.EncodeToString(b)), nil
 }
 
 // NewVerifierSalt is a fresh salt for the verifiers of a new key, encoded as
