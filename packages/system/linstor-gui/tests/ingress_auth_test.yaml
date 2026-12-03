@@ -366,3 +366,28 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --whitelist-domain=auth.example.org
+
+  # One CSRF cookie per sign-in flow, kept for an hour: a shared cookie fails the
+  # callback of every tab but the last one to start a sign-in ("CSRF token
+  # mismatch"), the default 15m fails a login page Keycloak still accepts, and a
+  # lifetime past the 168h signature lifetime leaves cookies nothing can prune.
+  - it: keeps an hour-long CSRF cookie per sign-in flow
+    template: templates/gatekeeper.yaml
+    set:
+      _cluster:
+        root-host: example.org
+        oidc-enabled: "true"
+        expose-services: "linstor-gui"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-per-request=true
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-per-request-limit=10
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-expire=1h
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-expire=0
