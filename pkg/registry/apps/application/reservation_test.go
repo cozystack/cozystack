@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -420,21 +421,30 @@ func TestReservationKeepsTheStoredFigureOfAKindWhoseDeclarationBroke(t *testing.
 	}
 }
 
-func TestReservationRefusesARetryOverAReleaseThatChanged(t *testing.T) {
+// A conflict on the write replays the whole update against the release
+// it now replaces, so a decision taken against the old one never lands.
+func TestReservationRetryIsAdmittedAgainstTheReleaseItReplaces(t *testing.T) {
 	var f gateFixture
 	conflicted := false
 	f = newGateFixtureWith(t, interceptor.Funcs{
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if !conflicted && obj.GetName() == "vm-instance-web" {
 				conflicted = true
-				// Another writer shrinks the VM between this update's
-				// decision and its write.
+				// Another writer shrinks web to 4Gi and a sibling takes the
+				// 16Gi it freed, between this update's check and its write.
 				live := &helmv2.HelmRelease{}
 				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
 					return err
 				}
 				live.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"instanceType":"u1.small"}`)}
 				if err := c.Update(ctx, live); err != nil {
+					return err
+				}
+				db := &helmv2.HelmRelease{}
+				db.Name, db.Namespace = "vm-instance-db", "tenant-acme"
+				db.Labels = map[string]string{ApplicationKindLabel: "VMInstance", ApplicationGroupLabel: appsv1alpha1.GroupName, ApplicationNameLabel: "db"}
+				db.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"instanceType":"u1.large"}`)}
+				if err := c.Create(ctx, db); err != nil {
 					return err
 				}
 				return apierrors.NewConflict(helmv2.GroupVersion.WithResource("helmreleases").GroupResource(), obj.GetName(), fmt.Errorf("stale"))
@@ -445,9 +455,11 @@ func TestReservationRefusesARetryOverAReleaseThatChanged(t *testing.T) {
 	if err := f.create(t, vmApplication(t, "web", "tenant-acme", map[string]any{"instanceType": "u1.large"})); err != nil {
 		t.Fatal(err)
 	}
+	// Against the 16Gi web it was checked on this edit reserves nothing more;
+	// against the 4Gi web it now replaces, it grows by 12Gi into a full pool.
 	err := f.update(t, vmApplication(t, "web", "tenant-acme", map[string]any{"instanceType": "u1.large", "external": false}))
-	if !apierrors.IsConflict(err) {
-		t.Fatalf("an update decided against values that changed before its write must come back as a conflict, got %v", err)
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "16Gi already reserved by 1 applications") {
+		t.Fatalf("the replayed update grows web next to db's 16Gi in 20Gi; want it refused, got %v", err)
 	}
 }
 
@@ -547,30 +559,11 @@ func TestReservationAStaleBaselineCannotPassAGrowthAsAShrink(t *testing.T) {
 
 	// The next update of web reads the 16Gi copy: 8Gi looks like a shrink.
 	staleReads = 2
+	// The stale copy makes the write conflict, and the replayed update is
+	// checked against the live 4Gi web.
 	err := f.update(t, vmApplication(t, "web", "tenant-acme", map[string]any{"instanceType": "u1.medium"}))
-	if !apierrors.IsConflict(err) {
-		t.Fatalf("an update decided against a stale copy must come back as a conflict, got %v", err)
-	}
-	if err := f.update(t, vmApplication(t, "web", "tenant-acme", map[string]any{"instanceType": "u1.medium"})); !apierrors.IsInvalid(err) {
-		t.Fatalf("sent again against the live release, 4Gi to 8Gi does not fit a full pool; got %v", err)
-	}
-}
-
-func TestReservationStaleSeesAFigureChangedUnderTheSameValues(t *testing.T) {
-	cur := &helmv2.HelmRelease{}
-	cur.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"instanceType":"u1.small"}`)}
-	cur.Annotations = map[string]string{ReservedAnnotation: `{"valuesHash":"h","resources":{"memory":"4Gi"}}`}
-	adm := &reservationAdmission{}
-	if err := adm.base(cur); err != nil {
-		t.Fatal(err)
-	}
-	if adm.stale(cur) {
-		t.Fatal("the release the decision was made against is not stale")
-	}
-	readmitted := cur.DeepCopy()
-	readmitted.Annotations[ReservedAnnotation] = `{"valuesHash":"h","resources":{"memory":"2Gi"}}`
-	if !adm.stale(readmitted) {
-		t.Fatal("the same values readmitted with another figure change what the delta subtracted")
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("4Gi to 8Gi does not fit a full pool, whatever copy the first attempt read; got %v", err)
 	}
 }
 
@@ -1178,24 +1171,28 @@ func conflictOnce(t *testing.T, name string, change func(*helmv2.HelmRelease)) i
 	}
 }
 
-func TestTenantUpdateRetryRefusesAQuotaAddedMeanwhile(t *testing.T) {
+func TestTenantUpdateRetryLocksAPoolGainedMeanwhile(t *testing.T) {
 	f := newGateFixtureWith(t, conflictOnce(t, "tenant-dev", func(hr *helmv2.HelmRelease) {
 		hr.Spec.Values = tenantValuesJSON(t, map[string]string{"memory": "8Gi"})
 	}),
 		tenantHelmRelease(t, "acme", rootTenantNamespace, map[string]string{"memory": "20Gi"}),
 		tenantHelmRelease(t, "dev", "tenant-acme", nil),
 	)
-	ctx := request.WithNamespace(context.Background(), "tenant-acme")
-	_, _, err := gatedTenants(t, f).Update(ctx, "dev", rest.DefaultUpdatedObjectInfo(childApplication(t, "dev", "tenant-acme", nil)), nil, nil, false, &metav1.UpdateOptions{})
-	if !apierrors.IsConflict(err) {
-		t.Fatalf("dev gained a quota while this update was retried, and its pool was never locked; want a conflict, got %v", err)
+	var mu sync.Mutex
+	var asked []string
+	f.gate.waiting = func(root string) {
+		mu.Lock()
+		asked = append(asked, root)
+		mu.Unlock()
 	}
-	hr := &helmv2.HelmRelease{}
-	if err := f.client.Get(context.Background(), client.ObjectKey{Namespace: "tenant-acme", Name: "tenant-dev"}, hr); err != nil {
+	ctx := request.WithNamespace(context.Background(), "tenant-acme")
+	if _, _, err := gatedTenants(t, f).Update(ctx, "dev", rest.DefaultUpdatedObjectInfo(childApplication(t, "dev", "tenant-acme", nil)), nil, nil, false, &metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if quotas, _ := declaredQuotasFromHelmRelease(hr); len(quotas) == 0 {
-		t.Fatal("the retry wrote over the quota added meanwhile")
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(asked, "tenant-acme-dev") {
+		t.Fatalf("dev gained a quota before the replayed update dropped it; that update must hold dev's pool, but it asked only for %v", asked)
 	}
 }
 

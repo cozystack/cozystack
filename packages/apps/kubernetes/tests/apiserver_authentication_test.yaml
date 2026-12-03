@@ -378,3 +378,22 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: 'controlPlane.apiServer.extraVolumeMounts[0]: every mount must set a non-empty name'
+
+  - it: rejects a mount field that a volume mount does not have
+    # The mount is handed to the KamajiControlPlane as written, so a key the
+    # VolumeMount shape lacks would reach it unchecked.
+    release:
+      name: test-k8s
+      namespace: tenant-test
+    set:
+      controlPlane.apiServer.extraVolumes:
+        - name: authn
+          configMap:
+            name: authn
+      controlPlane.apiServer.extraVolumeMounts:
+        - name: authn
+          mountPath: /etc/kubernetes/authn
+          $tplYaml: '{{ print "x" }}'
+    asserts:
+      - failedTemplate:
+          errorMessage: 'controlPlane.apiServer.extraVolumeMounts: mount "authn" sets "$tplYaml", which is not a field of a volume mount'

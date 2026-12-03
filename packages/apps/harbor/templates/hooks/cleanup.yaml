@@ -63,6 +63,8 @@ spec:
           env:
             - name: HOME
               value: /tmp
+            - name: HOST
+              value: {{ $harborHost | quote }}
           command:
             - /bin/sh
             - -c
@@ -138,7 +140,6 @@ spec:
               # challenge solvers. Filtering Challenges by .spec.dnsName and
               # solver Ingresses by .spec.rules[0].host keeps us to objects
               # issued for this release's single Harbor host only.
-              HOST="{{ $harborHost }}"
               echo "Sweeping orphaned ACME http01 solvers for host $HOST..."
               # Each listing is captured before it is iterated. Iterating
               # $(kubectl get ...) directly cannot distinguish a failed listing

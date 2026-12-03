@@ -20,10 +20,10 @@ tests:
         - --enable-admission-plugins=NodeRestriction
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: '\\"extraArgs\\":\[\\"--profiling=false\\"\]'
+          path: 'spec.template.spec.containers[0].env[?(@.name == "KCP_PATCH")].value'
+          pattern: '"extraArgs":\["--profiling=false"\]'
         documentIndex: 3
       - notMatchRegex:
-          path: spec.template.spec.containers[0].command[2]
+          path: 'spec.template.spec.containers[0].env[?(@.name == "KCP_PATCH")].value'
           pattern: 'enable-admission-plugins'
         documentIndex: 3

@@ -60,6 +60,8 @@ type Kafka struct {
 	Size resource.Quantity `json:"size"`
 	// StorageClass used to store the Kafka data.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 }
@@ -80,6 +82,8 @@ type Topic struct {
 	// Topic configuration.
 	Config *k8sRuntime.RawExtension `json:"config,omitempty"`
 	// Topic name.
+	// +kubebuilder:validation:MaxLength=249
+	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9._-]+$"
 	Name string `json:"name"`
 	// Number of partitions.
 	Partitions int `json:"partitions"`

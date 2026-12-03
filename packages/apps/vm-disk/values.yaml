@@ -4,6 +4,8 @@
 
 ## @typedef {struct} SourceImage - Use image by name.
 ## @field {string} name - Name of the image to use.
+## @maxLength 235
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
 ## @x-cozystack-options {source: image}
 
 ## @typedef {struct} SourceUpload - Upload local image.
@@ -13,6 +15,8 @@
 
 ## @typedef {struct} SourceDisk - Clone an existing vm-disk.
 ## @field {string} name - Name of the vm-disk to clone.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 
 ## @typedef {struct} Source - The source image location used to create a disk.
 ## @field {*SourceImage} [image] - Use image by name from default collection.
@@ -33,6 +37,8 @@ storage: 5Gi
 
 ## @param {string} storageClass - StorageClass used to store the data.
 ## @immutable
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: storageclass}
 storageClass: replicated
 

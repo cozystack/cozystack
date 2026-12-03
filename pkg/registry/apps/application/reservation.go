@@ -492,13 +492,12 @@ func (r *REST) reservedIn(ctx context.Context, namespaces []string, exclude clie
 
 // reservationAdmission is the outcome of the gate for one write: the figure
 // to store on the release, the pool lock to give back once it is written,
-// and the stored release the decision was made against.
+// and, for a Tenant, whether it holds the pool its former quota bounded.
 type reservationAdmission struct {
-	gate     *Reservation
-	root     string
-	stored   *storedReservation
-	unlock   func()
-	baseHash string
+	gate   *Reservation
+	root   string
+	stored *storedReservation
+	unlock func()
 	// ownHeld records that a Tenant write holds the pool its former quota
 	// bounded, decided from the copy read before the lock.
 	ownHeld bool
@@ -534,44 +533,6 @@ func (a *reservationAdmission) annotate(hr *helmv2.HelmRelease) error {
 	return nil
 }
 
-// baseOf identifies what a decision subtracted for a stored release: its
-// values and the figure stored on it. The figure is part of it because a
-// release can be admitted again with the same values and another figure, an
-// instance type redefined in between, and the delta taken from the old one
-// would then be wrong.
-func baseOf(hr *helmv2.HelmRelease) (string, error) {
-	h, err := valuesHash(helmReleaseValues(hr))
-	if err != nil {
-		return "", err
-	}
-	return h + "\x00" + hr.Annotations[ReservedAnnotation], nil
-}
-
-// stale reports whether the stored release changed since the decision was
-// made, so that a conflict retry carrying the admitted figure onto a
-// different object would skip the check the change calls for.
-func (a *reservationAdmission) stale(cur *helmv2.HelmRelease) bool {
-	if a == nil || a.baseHash == "" {
-		return false
-	}
-	b, err := baseOf(cur)
-	return err != nil || b != a.baseHash
-}
-
-// base records the stored release a decision taken before it was read was
-// made against, for stale to compare a conflict retry with.
-func (a *reservationAdmission) base(cur *helmv2.HelmRelease) error {
-	if a == nil {
-		return nil
-	}
-	b, err := baseOf(cur)
-	if err != nil {
-		return err
-	}
-	a.baseHash = b
-	return nil
-}
-
 // checkReplaced refuses a Tenant update whose locks were chosen from a copy
 // that declared no quota while the release it replaces declares one: the
 // pool that quota bounds was not locked, and dropping it would merge it into
@@ -587,12 +548,6 @@ func (r *REST) checkReplaced(a *reservationAdmission, app *appsv1alpha1.Applicat
 	return apierrors.NewConflict(r.gvr.GroupResource(), app.Name,
 		fmt.Errorf("the tenant's quota changed while this update was checked; retry it"))
 }
-
-// finalUpdateError carries an error out of a conflict retry loop without
-// being retried as one: it deliberately does not unwrap to its APIStatus.
-type finalUpdateError struct{ err error }
-
-func (e finalUpdateError) Error() string { return e.err.Error() }
 
 // lockTenantPool holds, from the quota check to the Tenant's write, the
 // pool the Tenant's quota is carved out of and, when the Tenant had a quota
@@ -805,11 +760,6 @@ func (r *REST) admit(ctx context.Context, app *appsv1alpha1.Application, old *he
 		return nil, field.ErrorList{field.Invalid(specPath, "", err.Error())}, nil
 	}
 	adm := &reservationAdmission{gate: g, stored: &storedReservation{ValuesHash: hash, Resources: want}}
-	if old != nil {
-		if adm.baseHash, err = baseOf(old); err != nil {
-			return nil, field.ErrorList{field.Invalid(specPath, "", err.Error())}, nil
-		}
-	}
 
 	delta := want.DeepCopy()
 	if old != nil {

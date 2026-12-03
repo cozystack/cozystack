@@ -1,0 +1,111 @@
+# ./tests/yaml_test.yaml
+suite: cozy-lib.yaml helpers fail where Helm's toYaml and fromYaml fall silent
+
+templates:
+  - templates/tests/yaml.yaml
+
+# Helm's toYaml returns "" for a value it cannot marshal and its fromYaml a
+# map holding only "Error", and a template that goes on from either renders
+# the object it was building empty. These helpers fail the render instead.
+
+set:
+  _cluster: {}
+  _namespace: {}
+
+tests:
+  - it: writes a value that marshals, null and the empty string included
+    set:
+      case: toYaml
+    asserts:
+      - equal: {path: data.out, value: "a:\n- 1\n- b\nc: {}"}
+      - equal: {path: data.null, value: "null"}
+      - equal: {path: data.empty, value: '""'}
+
+  - it: fails on a map key holding U+0085
+    set:
+      case: toYaml-nel-key
+    asserts:
+      - failedTemplate:
+          errorPattern: 'affinity cannot be written as YAML: remove control characters from it, and U\+0085 from its keys'
+
+  - it: fails on a value holding a control character
+    set:
+      case: toYaml-del-value
+    asserts:
+      - failedTemplate:
+          errorPattern: 'affinity cannot be written as YAML'
+
+  - it: reads back text that parses, the empty text included
+    set:
+      case: fromYaml
+    asserts:
+      - equal: {path: data.out, value: '{"a":[1,"b"],"c":{}}'}
+      - equal: {path: data.empty, value: '{}'}
+
+  - it: fails on text that does not parse
+    set:
+      case: fromYaml-merge-key
+    asserts:
+      - failedTemplate:
+          errorPattern: 'resources cannot be read back from YAML: error converting YAML to JSON: .*map merge requires map'
+
+  - it: fails a quota whose resource name holds U+0085 instead of rendering it empty
+    set:
+      case: flatten-nel-key
+    asserts:
+      - failedTemplate:
+          errorPattern: 'resources cannot be written as YAML'
+
+  - it: fails a quota whose resource name is a YAML merge key instead of rendering it empty
+    set:
+      case: flatten-merge-key
+    asserts:
+      - failedTemplate:
+          errorPattern: 'resources cannot be read back from YAML'
+
+  - it: lets a map through that holds no $tplYaml key
+    set:
+      case: assertNoTemplateKeys
+      input:
+        controller:
+          extraArgs: [{"tplYaml": "x"}]
+          annotations: {"example.com/$tplYaml": "x"}
+    asserts:
+      - equal: {path: data.out, value: ""}
+
+  - it: fails on a $tplYaml key however deep it sits
+    set:
+      case: assertNoTemplateKeys
+      input:
+        controller:
+          extraArgs:
+            - {"$tplYamlSpread": "{{ print \"x\" }}"}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'valuesOverride.controller.extraArgs\[0\]: key "\$tplYamlSpread" is not allowed'
+
+  - it: writes an affinity holding only the fields of one
+    set:
+      case: affinity
+      input:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution: []
+    asserts:
+      - equal: {path: data.out, value: "podAntiAffinity:\n  preferredDuringSchedulingIgnoredDuringExecution: []"}
+
+  - it: fails on an affinity key that is not a field of one
+    set:
+      case: affinity
+      input:
+        $tplYaml: "x"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'affinity.\$tplYaml is not a field of an affinity: use nodeAffinity, podAffinity or podAntiAffinity'
+
+  - it: fails on an affinity that is not an object
+    set:
+      case: affinity
+      input: "nodeAffinity: {}"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'affinity must be an object holding nodeAffinity, podAffinity or podAntiAffinity'

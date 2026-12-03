@@ -1,4 +1,13 @@
 velero:
+  # Velero 1.18.1, which chart 12.0.3 ships, keeps a volume group snapshot's
+  # members only when their owner reference says
+  # groupsnapshot.storage.k8s.io/v1beta2. snapshot-controller v8.7.0 writes
+  # v1, so a VM backup waited out CSISnapshotTimeout (10 minutes) with the
+  # guest filesystems frozen and then failed. 1.18.5 matches members by kind
+  # and UID and talks to whichever group snapshot version the cluster serves.
+  # No chart release carries 1.18.5 yet; drop this override once one does.
+  image:
+    tag: v1.18.5
   # Disable the upgrade-crds Job: CRD lifecycle is owned by the generated
   # HelmRelease instead (upgradeCRDs: CreateReplace on the velero PackageSource),
   # which applies the chart's crds/ directory on install and on every upgrade,

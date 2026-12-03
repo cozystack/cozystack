@@ -1,20 +1,23 @@
-{{- $host := include "cozy-lib.ns-host-required" . }}
+{{- $bootHost := include "bootbox.host" . }}
 
 {{ range $m := .Values.machines }}
 ---
 apiVersion: tinkerbell.org/v1alpha1
 kind: Hardware
 metadata:
-  name: {{ $m.hostname }}
+  name: {{ $m.hostname | quote }}
   namespace: cozy-bootbox
 spec:
   interfaces:
   {{- range $mac := $m.mac }}
+  {{- if not (regexMatch "^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$" (toString $mac)) }}
+  {{- fail (printf "machines[%s].mac entry %q is not a MAC address." (toString $m.hostname) (toString $mac)) }}
+  {{- end }}
   - dhcp:
-      hostname: {{ $m.hostname }}
-      mac: {{ lower $mac }}
+      hostname: {{ $m.hostname | quote }}
+      mac: {{ lower $mac | quote }}
       {{- with $m.arch }}
-      arch: {{ . }}
+      arch: {{ . | quote }}
       {{- end }}
       {{- with $m.ip }}
       ip:
@@ -37,6 +40,6 @@ spec:
     netboot:
       allowPXE: true
       ipxe:
-        url: "https://{{ printf "bootbox.%s" ($.Values.host | default $host) }}/boot.ipxe"
+        url: {{ printf "https://%s/boot.ipxe" $bootHost | quote }}
   {{- end }}
 {{- end }}
