@@ -11,7 +11,18 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].image
-          value: docker.io/velero/velero:v1.18.1
+          value: docker.io/velero/velero:v1.18.5
+
+  # The data mover runs in node-agent on the same image. Below 1.18.5 a VM
+  # backup that groups its disks never sees its snapshots on a cluster whose
+  # snapshot-controller writes v1 owner references, and times out with the
+  # guest frozen.
+  - it: runs node-agent on the same Velero release as the server
+    template: charts/velero/templates/node-agent-daemonset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="node-agent")].image
+          value: docker.io/velero/velero:v1.18.5
 
   - it: pins the backup-plugin initContainers to velero-1.18-compatible releases
     template: charts/velero/templates/deployment.yaml
