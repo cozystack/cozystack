@@ -1,6 +1,6 @@
 portSecurity: true
 routes: ""
-image: ghcr.io/cozystack/cozystack/kubeovn-webhook:v1.6.7@sha256:aa3f4947f68e81e5753dea032af2929fdee95a7d0f7a5efc4376afb52bc56c11
+image: ghcr.io/cozystack/cozystack/kubeovn-webhook:v1.6.8-rc.1@sha256:faadcac9bf8c6f650904f2aa0e5e9d4c7c549c96548660704e5e120237e11373
 # Restrict who may reach the webhook's serving port.
 #
 # The handler returns namespace-derived annotations to any caller, and only the

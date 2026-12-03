@@ -1,5 +1,5 @@
 lineageControllerWebhook:
-  image: ghcr.io/cozystack/cozystack/lineage-controller-webhook:v1.6.7@sha256:2481077c1c7703748785d7e76468c50fa1df4d39c8e5e92e38d9cbd6f8b0bad3
+  image: ghcr.io/cozystack/cozystack/lineage-controller-webhook:v1.6.8-rc.1@sha256:7dcb0603af792353ab3bccdd14109a39edd7e9f30e799abb4dfd855ea5347785
   debug: false
   replicas: 2
   # DEPRECATED. Injects KUBERNETES_SERVICE_HOST=status.hostIP and

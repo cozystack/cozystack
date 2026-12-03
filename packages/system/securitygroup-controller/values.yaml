@@ -1,5 +1,5 @@
 securityGroupController:
-  image: "ghcr.io/cozystack/cozystack/securitygroup-controller:v1.6.7@sha256:402266cfb45c2fe2c06fc53f1f31fafc2c2b3b7651049b915ac9c0f603c895a6"
+  image: "ghcr.io/cozystack/cozystack/securitygroup-controller:v1.6.8-rc.1@sha256:e67b2d9feeb95d9ec177c8fe0ed1bca79152e8ba5dedffb7c2a45fbdfdacda4d"
   replicas: 2
   debug: false
   resources:
