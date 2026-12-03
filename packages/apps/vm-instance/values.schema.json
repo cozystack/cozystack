@@ -147,12 +147,20 @@
       "default": [],
       "items": {
         "type": "object",
-        "required": [
-          "name"
-        ],
         "properties": {
+          "className": {
+            "description": "GPUClass to take GPUs of.",
+            "type": "string",
+            "x-cozystack-options": {
+              "source": "gpuclass"
+            }
+          },
+          "count": {
+            "description": "GPUs of the class; 1 when unset.",
+            "type": "integer"
+          },
           "name": {
-            "description": "The name of the GPU resource to attach.",
+            "description": "Resource name of the GPU to request directly.",
             "type": "string",
             "maxLength": 317,
             "pattern": "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$",
