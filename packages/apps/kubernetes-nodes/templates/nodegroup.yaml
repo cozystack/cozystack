@@ -34,6 +34,8 @@
 {{-   end }}
 {{- end }}
 {{- range $i, $gpu := .Values.gpus | default list }}
+{{- /* A class entry names no resource; its class is resolved at admission. */}}
+{{-   if and (kindIs "map" $gpu) (not (hasKey $gpu "name")) }}{{ continue }}{{ end }}
 {{-   if not (regexMatch "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString (dig "name" "" $gpu))) }}
 {{-     fail (printf "gpus[%d].name is %q: it must be a resource name such as nvidia.com/AD102GL_L40S" $i (toString (dig "name" "" $gpu))) }}
 {{-   end }}
@@ -628,6 +630,7 @@ spec:
             {{- with $cloneWorkerSC | default .group.storageClass }}
             storageClassName: {{ . | quote }}
             {{- end }}
+      {{- $gpus := include "cozy-lib.gpu.entries" (list .group.gpus .Values._cluster) | fromJson }}
       template:
         metadata:
           annotations:
@@ -637,6 +640,9 @@ spec:
             {{- end }}
             {{- with .Values.routeTable }}
             sdn.cozystack.io/route-table: {{ . | quote }}
+            {{- end }}
+            {{- with $gpus.classes }}
+            cozystack.io/gpus: {{ toJson . | quote }}
             {{- end }}
           labels:
             {{- /* The VM pod is intentionally attributed to the parent Kubernetes
@@ -651,6 +657,9 @@ spec:
             node-role.kubernetes.io/{{ . }}: ""
             {{- end }}
             cluster.x-k8s.io/deployment-name: {{ .clusterName }}-{{ .groupName }}
+            {{- if $gpus.classes }}
+            cozystack.io/gpu-reference: "true"
+            {{- end }}
         spec:
           {{- if .Values._cluster.scheduling }}
           {{- $rawConstraints := get .Values._cluster.scheduling "globalAppTopologySpreadConstraints" }}
@@ -675,11 +684,11 @@ spec:
               sockets: 1
             {{- end }}
             devices:
-              {{- if .group.gpus }}
+              {{- with $gpus.names }}
               gpus:
-              {{- range $i, $gpu := .group.gpus }}
+              {{- range $i, $name := . }}
               - name: gpu{{ add $i 1 }}
-                deviceName: {{ $gpu.name }}
+                deviceName: {{ $name }}
               {{- end }}
               {{- end }}
               disks:
