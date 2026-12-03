@@ -219,6 +219,18 @@ data:
 {{-   if not (has $mountName $userVolumeNames) }}
 {{-     fail (printf "controlPlane.apiServer.extraVolumeMounts: mount %q references no volume declared in controlPlane.apiServer.extraVolumes — the chart-managed talos volumes cannot be mounted" $mountName) }}
 {{-   end }}
+{{-   range $field, $_ := $mount }}
+{{-     if not (has $field (list "name" "mountPath" "mountPropagation" "readOnly" "recursiveReadOnly" "subPath" "subPathExpr")) }}
+{{-       fail (printf "controlPlane.apiServer.extraVolumeMounts: mount %q sets %q, which is not a field of a volume mount" $mountName $field) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- /* Every addon's valuesOverride becomes the values of another chart, and
+       some charts render the value under a "$tplYaml" key with tpl. */}}
+{{- range $addon, $settings := .Values.addons }}
+{{-   if kindIs "map" $settings }}
+{{-     include "cozy-lib.yaml.assertNoTemplateKeys" (list (printf "addons.%s.valuesOverride" $addon) (get $settings "valuesOverride")) }}
+{{-   end }}
 {{- end }}
 {{- /*
   Mirrors the `managed` map of buildKubeAPIServerCommand in Kamaji's
@@ -729,7 +741,7 @@ spec:
       {{- if not (or $keptExtraArgs $oidcEnabled) }} []{{ end }}
     extraVolumeMounts:
       {{- with .Values.controlPlane.apiServer.extraVolumeMounts }}
-      {{- toYaml . | nindent 6 }}
+      {{- include "cozy-lib.yaml.toYaml" (list . "controlPlane.apiServer.extraVolumeMounts") | nindent 6 }}
       {{- end }}
       {{- if $oidcEnabled }}
       - name: authentication-config
@@ -774,7 +786,7 @@ spec:
     ingress:
       extraAnnotations:
         nginx.ingress.kubernetes.io/ssl-passthrough: "true"
-      hostname: {{ .Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .)) }}:443
+      hostname: {{ printf "%s:443" (.Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .))) | quote }}
       className: "{{ $ingress }}"
     additionalServicePorts:
       - name: talos-trustd
@@ -844,12 +856,12 @@ spec:
         secret:
           secretName: {{ .Release.Name }}-talos-tls-cert
       {{- with .Values.controlPlane.apiServer.extraVolumes }}
-      {{- toYaml . | nindent 6 }}
+      {{- include "cozy-lib.yaml.toYaml" (list . "controlPlane.apiServer.extraVolumes") | nindent 6 }}
       {{- end }}
       {{- if $oidcEnabled }}
       - name: authentication-config
         secret:
-          secretName: {{ $oidcAuthnSecret }}
+          secretName: {{ $oidcAuthnSecret | quote }}
           items:
           - key: config.yaml
             path: config.yaml

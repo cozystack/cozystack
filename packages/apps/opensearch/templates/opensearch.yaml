@@ -116,7 +116,7 @@ spec:
   dashboards:
     enable: true
     version: {{ include "opensearch.versionMap" $ }}
-    replicas: {{ .Values.dashboards.replicas | default 1 }}
+    replicas: {{ .Values.dashboards.replicas | default 1 | int }}
     tls:
       enable: true
       {{- if $certManagerIssued }}
@@ -133,14 +133,14 @@ spec:
   {{- end }}
   nodePools:
     - component: nodes
-      replicas: {{ .Values.replicas }}
-      diskSize: {{ .Values.size }}
+      replicas: {{ .Values.replicas | int }}
+      diskSize: {{ .Values.size | quote }}
       persistence:
         pvc:
           accessModes:
             - ReadWriteOnce
           {{- if .Values.storageClass }}
-          storageClass: {{ .Values.storageClass }}
+          storageClass: {{ .Values.storageClass | quote }}
           {{- else if eq (int .Values.replicas) 1 }}
           storageClass: replicated
           {{- else }}
@@ -185,7 +185,7 @@ metadata:
   labels:
     workloads.cozystack.io/resource-preset: {{ .Values.resourcesPreset | quote }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   minReplicas: 1
   kind: opensearch
   type: opensearch

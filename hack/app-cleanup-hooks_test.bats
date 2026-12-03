@@ -32,16 +32,25 @@ QDRANT_CHART=packages/apps/qdrant
 HARBOR_CHART=packages/apps/harbor
 
 # render_hook <chart> <release> <namespace> <job-name> <out> [extra helm args…]
-# Extract the named Job's shell script from the rendered chart into <out>. The
-# non-empty check must be an early `return 1`: hack/cozytest.sh rewrites every
-# line matching ^}$ into `return 0` plus `}`, helpers included, so a check left
-# in last-command position has its status discarded.
+# Extract the named Job's shell script from the rendered chart into <out>,
+# preceded by an export of every literal `env` entry of the same container.
+# The hooks read their data from that env so the script text stays static, and
+# running the script without it tests a hook the Job never runs; taking the
+# exports from the render rather than writing them here keeps a chart that
+# stops setting one from passing. The non-empty check must be an early
+# `return 1`: hack/cozytest.sh rewrites every line matching ^}$ into `return 0`
+# plus `}`, helpers included, so a check left in last-command position has its
+# status discarded.
 render_hook() {
   chart=$1 release=$2 namespace=$3 job=$4 out=$5
   shift 5
-  helm template "$release" "$chart" --namespace "$namespace" "$@" \
-    | yq eval "select(.kind == \"Job\" and .metadata.name == \"$job\") | .spec.template.spec.containers[0].command[2]" - > "$out"
-  [ -s "$out" ] || return 1
+  container="select(.kind == \"Job\" and .metadata.name == \"$job\") | .spec.template.spec.containers[0]"
+  helm template "$release" "$chart" --namespace "$namespace" "$@" > "$out.rendered"
+  yq eval "$container | .command[2]" "$out.rendered" > "$out.script"
+  [ -s "$out.script" ] || return 1
+  yq eval "$container | (.env // [])[] | select(has(\"value\")) | \"export \" + .name + \"=\" + (.value | @sh)" \
+    "$out.rendered" > "$out"
+  cat "$out.script" >> "$out"
 }
 
 # write_fake_kubectl <dir>
@@ -510,6 +519,46 @@ persistentvolumeclaim/db-qdrant-test-0'
   if grep -q 'Cleanup complete' "$tmp/out"; then
     echo "FAIL: hook reported completion after a failed listing"
     cat "$tmp/out"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "harbor hook passes a host holding shell syntax to kubectl verbatim when the schema is skipped" {
+  # The host reaches the script only through HOST, so the script text is
+  # static and shell syntax in the host stays text: none of the markers below
+  # may exist afterwards, and the host reaches kubectl's filters verbatim,
+  # which also proves the script got far enough to use it. The chart's own
+  # host field is held to a DNS name by the schema, so this renders past it.
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  host="h\$(touch $tmp/substituted)\`touch $tmp/backticked\`\"; touch $tmp/unquoted #"
+  render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
+    --set '_namespace.host=example.org' --set '_cluster.solver=http01' \
+    --skip-schema-validation --set-string "host=$host"
+
+  export KLOG="$tmp/calls"
+  export CHALLENGE_LIST=''
+  export SOLVER_LIST=''
+  export EXISTING=''
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  for marker in substituted backticked unquoted; do
+    if [ -e "$tmp/$marker" ]; then
+      echo "FAIL: shell syntax in the host was expanded ($marker)"
+      cat "$tmp/hook.sh"
+      false
+    fi
+  done
+  if ! grep -qF "dnsName=='$host'" "$tmp/calls"; then
+    echo "FAIL: the host did not reach the Challenge filter literally"
+    cat "$tmp/calls" "$tmp/err"
+    false
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc on an already-clean namespace"
+    cat "$tmp/out" "$tmp/err"
     false
   fi
   rm -rf "$tmp"

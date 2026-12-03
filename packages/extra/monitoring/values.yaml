@@ -2,6 +2,8 @@
 ##
 
 ## @param {string} host - The hostname used to access Grafana externally (defaults to 'grafana' subdomain for the tenant host).
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 host: ""
 
 ##
@@ -26,10 +28,15 @@ host: ""
 
 ## @typedef {struct} MetricsStorage - Configuration of metrics storage instance.
 ## @field {string} name - Name of the storage instance.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} retentionPeriod - Retention period for metrics.
 ## @field {string} deduplicationInterval - Deduplication interval for metrics.
 ## @field {string} storage="10Gi" - Persistent volume size.
+## @pattern ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
 ## @field {string} [storageClassName] - StorageClass used for the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @field {VMComponent} [vminsert] - Configuration for vminsert.
 ## @field {VMComponent} [vmselect] - Configuration for vmselect.
 ## @field {VMComponent} [vmstorage] - Configuration for vmstorage.
@@ -81,9 +88,14 @@ metricsStorages:
 
 ## @typedef {struct} LogsStorage - Configuration of logs storage instance.
 ## @field {string} name - Name of the storage instance.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} retentionPeriod="1" - Retention period for logs.
 ## @field {string} storage="10Gi" - Persistent volume size.
+## @pattern ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
 ## @field {string} storageClassName="replicated" - StorageClass used to store the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 
 ## @param {[]LogsStorage} logsStorages - Configuration of logs storage instances.
 logsStorages:
@@ -102,10 +114,14 @@ logsStorages:
 
 ## @typedef {struct} TracingStorage - Configuration of traces storage instance.
 ## @field {string} name - Name of the storage instance: a lowercase RFC 1123 label of at most 42 characters. Treat as immutable once a backend exists: the VTCluster/VTSingle, its Services, PVCs and Grafana datasource are all named after it, so renaming an entry deploys a new, empty backend and removes the old one, the same way changing mode does (single mode loses the old PVC, cluster mode leaves the old vtstorage PVCs Bound until the whole Monitoring release is deleted).
+## @maxLength 42
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {TracingMode} mode="cluster" - Deployment mode: "cluster" renders a VTCluster; "single" renders a single-binary VTSingle for edge/dev/small clusters. Treat as immutable once a backend exists: mode selects which Kind is rendered under the same name, so changing it on a running backend re-identifies the object rather than reconfiguring it. Switching from "single" to "cluster" prunes the VTSingle and the operator garbage-collects its PVC (stored traces are lost); switching from "cluster" to "single" (or removing the entry) leaves the vtstorage PVCs Bound and billed until the whole Monitoring release is deleted. The API cannot guard this (transition rules are not available on an array-item field), so this note is the only guard: migrate deliberately, accepting the loss.
 ## @field {string} retentionPeriod="14d" - Retention period for traces.
 ## @field {quantity} storage="10Gi" - Persistent volume size.
 ## @field {string} storageClassName="replicated" - StorageClass used to store the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @field {string} [retentionDiskUsageBytes] - Optional disk-usage cap as a VictoriaMetrics BytesString (e.g. "8GB" or "8GiB"), bounding disk use on top of the age-based retentionPeriod. Uses byte-suffix grammar (kb/mb/gb/tb, KiB/MiB/GiB/TiB), NOT the Kubernetes-quantity grammar of the sibling storage field, so "8Gi" is rejected by the operator. In cluster mode the cap is per vtstorage replica (replicaCount 2), so the effective total is twice the value. Unset, the store drops its oldest day once its filesystem is 80% full instead, so every store is disk-bounded. Either way VictoriaTraces keeps the last two days, so spans arriving faster than the cap allows for two days can still fill the disk.
 
 ## @param {[]TracingStorage} tracingStorages - Configuration of traces storage instances. Empty by default (tracing off): no backend and no trace collector are rendered. Adding an entry provisions a VictoriaTraces backend and, while tracingCollector.enabled is true, deploys the OTLP collector in front of it. A tenant with shared-central tracing (the Tenant's tracingCentral) gets the collector, while tracingCollector.enabled is true, without an entry, which then exports to the shared store; entries still listed keep their store and datasource, so traces stored before the switch stay readable until the entry is removed.
@@ -148,11 +164,14 @@ tracingCollector:
 
 ## @typedef {struct} TelegramAlerts - Telegram alert configuration.
 ## @field {string} token - Telegram bot token.
+## @pattern ^([0-9]+:[A-Za-z0-9_-]+)?$
 ## @field {string} chatID - Telegram chat ID(s), separated by commas.
+## @pattern ^[-@A-Za-z0-9_, ]*$
 ## @field {[]string} [disabledSeverity] - List of severities without alerts (e.g. ["informational","warning"]).
 
 ## @typedef {struct} SlackAlerts - Slack alert configuration.
 ## @field {string} url - Configuration uri for Slack alerts.
+## @pattern ^(https?://[^\s"\\]*)?$
 ## @field {[]string} [disabledSeverity] - List of severities without alerts (e.g. ["informational","warning"]).
 
 ## @typedef {struct} EmailAlerts - Email alert configuration. When enabled, alerts carrying the label `notify_email="true"` with a severity from `severities` (default `critical` and `major`) are sent by email in addition to Alerta, and alerts listed in `alertnames` are emailed regardless of labels unless matched by an earlier platform route. The label is matched as a string, so a rule must carry `notify_email: "true"` rather than a bare YAML boolean.
@@ -171,7 +190,10 @@ tracingCollector:
 
 ## @typedef {struct} Alerta - Configuration for the Alerta service.
 ## @field {string} [storage] - Persistent volume size for the database.
+## @pattern ^((\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?)?$
 ## @field {string} [storageClassName] - StorageClass used for the database.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @field {Resources} [resources] - Resource configuration.
 ## @field {Alerts} [alerts] - Alert routing configuration.
 
@@ -208,6 +230,7 @@ alerta:
 
 ## @typedef {struct} GrafanaDB - Grafana database configuration.
 ## @field {string} [size] - Persistent volume size for the database.
+## @pattern ^((\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?)?$
 
 ## @typedef {struct} Grafana - Grafana service configuration.
 ## @field {GrafanaDB} [db] - Database configuration.
@@ -262,6 +285,8 @@ vmagent:
 
 ## @typedef {struct} OIDCSecretRef - Reference to a Secret carrying an `[auth.generic_oauth]` ini fragment.
 ## @field {string} [name] - Name of an existing Secret in the release namespace whose `auth.ini` key holds a ready-made `[auth.generic_oauth]` block. Mutually exclusive with `customConfig.config`.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 
 ## @typedef {struct} OIDCCustomConfigInline - Inline map of grafana.ini `[auth.generic_oauth]` keys.
 ## @field {string} [<key>] - Value for the generic_oauth key (e.g. `client_id`, `client_secret`, `auth_url`, `token_url`, `api_url`, `scopes`, `role_attribute_path`).

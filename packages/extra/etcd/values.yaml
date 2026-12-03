@@ -3,12 +3,15 @@
 ##
 
 ## @param {string} [version] - etcd version (X.Y.Z) to run, set on the EtcdCluster's spec.version; the operator pulls etcd from its own configured image.
+## @pattern ^([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)?$
 version: "3.6.11"
 
 ## @param {quantity} [size] - Persistent Volume size.
 size: 4Gi
 
 ## @param {string} [storageClass] - StorageClass used to store the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 storageClass: ""
 
 ## @param {int} [replicas] - Number of etcd replicas.

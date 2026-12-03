@@ -4,7 +4,10 @@
 
 ## @typedef {struct} Subnet - Subnet of a VPC
 ## @field {string} name - Subnet name
+## @maxLength 63
+## @pattern ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
 ## @field {string} [cidr] - IP address range
+## @pattern ^[0-9A-Fa-f.:/,]*$
 ## @field {[]string} [allowSubnets] - Additional source CIDRs admitted into this private subnet, such as remote networks routed in through a gateway VM
 
 ## @param {[]Subnet} subnets - Subnets of a VPC
@@ -20,7 +23,11 @@ subnets: []
 
 ## @typedef {struct} Peer - VPC peering target
 ## @field {string} vpcName - Logical name of the remote VPC (without "virtualprivatecloud-" prefix)
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} tenantNamespace - Namespace of the remote tenant
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 
 ## @param {[]Peer} peers - VPC peering connections (bidirectional declaration required)
 peers: []
@@ -31,7 +38,9 @@ peers: []
 
 ## @typedef {struct} Route - Static route entry
 ## @field {string} cidr - Destination CIDR
+## @pattern ^[0-9A-Fa-f.:/,]*$
 ## @field {string} nextHopIP - Next hop IP address
+## @pattern ^[0-9A-Fa-f.:]*$
 
 ## @param {[]Route} routes - Static routes for the VPC
 routes: []

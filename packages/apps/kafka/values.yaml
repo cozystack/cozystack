@@ -27,6 +27,8 @@ version: "v3.9"
 
 ## @typedef {struct} Topic - Topic configuration.
 ## @field {string} name - Topic name.
+## @maxLength 249
+## @pattern ^[a-zA-Z0-9._-]+$
 ## @field {int} partitions - Number of partitions.
 ## @field {int} replicas - Number of replicas.
 ## @field {*object} [config] - Topic configuration.
@@ -112,6 +114,8 @@ topics: []
 ## @field {ResourcesPreset} resourcesPreset - Default sizing preset used when `resources` is omitted.
 ## @field {quantity} size - Persistent Volume size for Kafka.
 ## @field {string} storageClass - StorageClass used to store the Kafka data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @immutable
 ## @x-cozystack-options {source: storageclass}
 ## @field {quantity} [controllerStorageSize] - Persistent Volume size for KRaft controller metadata (used during ZK-to-KRaft migration).

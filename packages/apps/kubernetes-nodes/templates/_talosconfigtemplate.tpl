@@ -42,6 +42,14 @@
 {{- define "kubernetes.talosConfigTemplateSpec" -}}
 {{- $root := .root }}
 {{- $group := .group }}
+{{- if not (regexMatch "^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$" (toString $root.Values.talos.installerRepository)) }}
+{{- fail (printf "talos.installerRepository %q is not an OCI repository such as factory.talos.dev/installer" (toString $root.Values.talos.installerRepository)) }}
+{{- end }}
+{{- with $root.Values.talos.registryMirrors }}
+{{- if regexMatch `[\r\x{85}\x{2028}\x{2029}]` (toYaml .) }}
+{{- fail "talos.registryMirrors must not contain carriage returns or Unicode line separators" }}
+{{- end }}
+{{- end }}
 {{- $kubeletVersion := include "kubernetes.versionMap" $root | trim }}
 {{- /* Resolve this pool's worker image (schematicID, version) from .Values.osImage
        — the same selection templates/nodegroup.yaml uses for the boot disk — so the
@@ -249,7 +257,13 @@ spec:
                 memory.available: "256Mi"
           install:
             disk: /dev/vda
-            image: {{ $root.Values.talos.installerRepository | trimSuffix "/" | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}/{{ $talosSchematicID | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}:{{ $talosVersion | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
+            {{- $installerImage := printf "%s/%s:%s" ($root.Values.talos.installerRepository | trimSuffix "/" | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`") ($talosSchematicID | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`") ($talosVersion | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`") }}
+            {{- /* A plain scalar that opens with "[" is a YAML flow sequence, so a
+                   registry given as a bracketed IPv6 address is quoted. Every
+                   other image stays unquoted: this spec is hashed into the
+                   TalosConfigTemplate name, and requoting it would roll every
+                   pool. */}}
+            image: {{ if hasPrefix "[" $installerImage }}"{{ $installerImage }}"{{ else }}{{ $installerImage }}{{ end }}
             wipe: false
           features:
             rbac: true

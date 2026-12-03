@@ -5,7 +5,9 @@
     "host": {
       "description": "The hostname used to access tenant services (defaults to using the tenant name as a subdomain for its parent tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "etcd": {
       "description": "Deploy own Etcd cluster.",
@@ -49,7 +51,9 @@
     "schedulingClass": {
       "description": "The name of a SchedulingClass CR to apply scheduling constraints for this tenant's workloads.",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "resourceQuotas": {
       "description": "Define resource quotas for the tenant.",

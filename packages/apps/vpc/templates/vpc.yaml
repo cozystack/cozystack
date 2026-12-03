@@ -53,7 +53,7 @@ metadata:
   name: {{ $subnetId }}
   namespace: {{ $.Release.Namespace }}
   labels:
-    cozystack.io/subnetName: {{ .name }}
+    cozystack.io/subnetName: {{ .name | quote }}
     cozystack.io/vpcId: {{ $vpcId }}
     cozystack.io/vpcName: {{ $.Release.Name }}
     cozystack.io/tenantName: {{ $.Release.Namespace }}
@@ -70,13 +70,13 @@ kind: Subnet
 metadata:
   name: {{ $subnetId }}
   labels:
-    cozystack.io/subnetName: {{ .name }}
+    cozystack.io/subnetName: {{ .name | quote }}
     cozystack.io/vpcId: {{ $vpcId }}
     cozystack.io/vpcName: {{ $.Release.Name }}
     cozystack.io/tenantName: {{ $.Release.Namespace }}
 spec:
   vpc: {{ $vpcId  }}
-  cidrBlock: {{ .cidr }}
+  cidrBlock: {{ .cidr | quote }}
   provider: "{{ $subnetId }}.{{ $.Release.Namespace }}.ovn"
   protocol: IPv4
   enableLb: false
@@ -101,14 +101,14 @@ metadata:
     cozystack.io/tenantName: {{ $.Release.Namespace }}
 data:
   {{- range .Values.subnets }}
-  {{ .name }}.ID: {{ print "subnet-" (print $.Release.Namespace "/" $vpcId "/" .name | sha256sum | trunc 8) }}
-  {{ .name }}.CIDR: {{ .cidr }}
+  {{ printf "%s.ID" .name | quote }}: {{ print "subnet-" (print $.Release.Namespace "/" $vpcId "/" .name | sha256sum | trunc 8) }}
+  {{ printf "%s.CIDR" .name | quote }}: {{ .cidr | quote }}
   {{- end }}
   {{- range .Values.peers }}
   {{- $remoteRelease := printf "virtualprivatecloud-%s" .vpcName }}
   {{- $remoteVpcId := printf "vpc-%s" (printf "%s/%s" .tenantNamespace $remoteRelease | sha256sum | trunc 6) }}
-  peer.{{ .tenantNamespace }}.{{ .vpcName }}.vpcId: {{ $remoteVpcId | quote }}
-  peer.{{ .tenantNamespace }}.{{ .vpcName }}.tenantNamespace: {{ .tenantNamespace | quote }}
+  {{ printf "peer.%s.%s.vpcId" .tenantNamespace .vpcName | quote }}: {{ $remoteVpcId | quote }}
+  {{ printf "peer.%s.%s.tenantNamespace" .tenantNamespace .vpcName | quote }}: {{ .tenantNamespace | quote }}
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

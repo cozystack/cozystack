@@ -29,6 +29,16 @@
 {{- include "kubernetes-nodes.assertParentVersion" . }}
 {{- include "kubernetes-nodes.assertSubstrateMatches" . }}
 {{- $kubevirtmachinetemplateNames := list }}
+{{- range $i, $role := .Values.roles | default list }}
+{{-   if not (and (le (len (toString $role)) 63) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString $role))) }}
+{{-     fail (printf "roles[%d] is %q: a role becomes the label node-role.kubernetes.io/<role>, so it must be at most 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit" $i (toString $role)) }}
+{{-   end }}
+{{- end }}
+{{- range $i, $gpu := .Values.gpus | default list }}
+{{-   if not (regexMatch "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString (dig "name" "" $gpu))) }}
+{{-     fail (printf "gpus[%d].name is %q: it must be a resource name such as nvidia.com/AD102GL_L40S" $i (toString (dig "name" "" $gpu))) }}
+{{-   end }}
+{{- end }}
 {{- /* Substrate selects which infrastructure provider renders this pool's
        machine template. Everything downstream of the template — autoscaler
        capacity annotations, kubelet reservations, MachineDeployment,
@@ -1071,7 +1081,7 @@ spec:
   {{- else }}
   {{-   fail (printf "%s must be a bare integer (e.g. 0, 1) or an integer percentage (e.g. 50%%), got %q" $muSource $maxUnhealthy) }}
   {{- end }}
-  nodeStartupTimeout: {{ $.Values.nodeStartupTimeout }}
+  nodeStartupTimeout: {{ $.Values.nodeStartupTimeout | quote }}
   selector:
     matchLabels:
       cluster.x-k8s.io/cluster-name: {{ $clusterName }}

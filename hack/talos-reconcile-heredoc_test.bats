@@ -25,15 +25,19 @@
 #
 #   escaped     the value reaches the heredoc and is escaped for backslash,
 #               dollar and backtick. Assert it survives a real shell as a
-#               LITERAL. This covers talos.installerRepository and
-#               talos.registryMirrors, both genuinely free-form.
+#               LITERAL. This covers talos.registryMirrors, which is genuinely
+#               free-form.
 #   validated   the value is refused at render before it can reach the heredoc.
 #               Assert the refusal. This covers talos.schematicID and
 #               talos.version, which also land in the worker DataVolume name and
 #               the image URL, where an unquoted YAML scalar makes escaping the
 #               wrong tool. templates/nodegroup.yaml pattern-checks them. It also
 #               covers kernelModules, whose names and parameters
-#               templates/_helpers.tpl checks before rebuilding the list.
+#               templates/_helpers.tpl checks before rebuilding the list, and
+#               talos.installerRepository, which the schema and
+#               templates/_talosconfigtemplate.tpl both hold to an OCI
+#               repository; its escape stays behind that check, so a legal
+#               value is still asserted to come through LITERAL.
 #
 # A field that is in neither arm is the regression this file exists to catch.
 #
@@ -74,7 +78,7 @@ VALS
     rm -rf "$work"
 }
 
-@test "kubernetes-nodes worker TalosConfigTemplate heredoc keeps a hostile installerRepository literal" {
+@test "kubernetes-nodes refuses an installerRepository holding shell syntax, with or without the schema" {
     work=$(mktemp -d)
     cat > "$work/vals.yaml" <<'VALS'
 cluster: myk8s
@@ -89,11 +93,48 @@ storageClass: replicated
 roles: [ingress-nginx]
 resources: {cpu: "2", memory: 4Gi}
 VALS
-    # installerRepository is an OCI repository prefix and stays free-form: it is
-    # not part of the DataVolume name, so escaping is the right tool and this is
-    # the assertion that proves it still works.
-    helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
+    # Two layers refuse it and each is asserted on its own message, so losing
+    # either one fails here even while the other still stops the render.
+    # helm 3 and helm 4 word the schema error differently; both name the field.
+    if helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
         --set 'talos.installerRepository=reg$(id)`x`y/installer' \
+        --show-only templates/talos-reconcile-job.yaml >/dev/null 2>"$work/err"; then
+        echo "render accepted an installerRepository holding shell syntax" >&2
+        rm -rf "$work"; exit 1
+    fi
+    grep -qE 'installerRepository.*[Dd]oes not match pattern' "$work/err" \
+        || { echo "the schema did not refuse talos.installerRepository:" >&2; cat "$work/err" >&2; rm -rf "$work"; exit 1; }
+    if helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
+        --skip-schema-validation \
+        --set 'talos.installerRepository=reg$(id)`x`y/installer' \
+        --show-only templates/talos-reconcile-job.yaml >/dev/null 2>"$work/err"; then
+        echo "render without the schema accepted an installerRepository holding shell syntax" >&2
+        rm -rf "$work"; exit 1
+    fi
+    grep -qF 'is not an OCI repository' "$work/err" \
+        || { echo "render without the schema failed on talos.installerRepository for some other reason:" >&2; cat "$work/err" >&2; rm -rf "$work"; exit 1; }
+    rm -rf "$work"
+}
+
+@test "kubernetes-nodes worker TalosConfigTemplate heredoc keeps an installerRepository literal" {
+    work=$(mktemp -d)
+    cat > "$work/vals.yaml" <<'VALS'
+cluster: myk8s
+_cluster:
+  cluster-domain: cozy.local
+version: "v1.35"
+minReplicas: 0
+maxReplicas: 3
+instanceType: ""
+diskSize: 20Gi
+storageClass: replicated
+roles: [ingress-nginx]
+resources: {cpu: "2", memory: 4Gi}
+VALS
+    # Every punctuation byte the validation admits, so the escaping that still
+    # sits behind it cannot start rewriting a repository it is meant to pass.
+    helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
+        --set 'talos.installerRepository=reg-1.example.com:5000/mirror_a/talos@x/installer' \
         --show-only templates/talos-reconcile-job.yaml \
         | yq 'select(.kind == "Job") | .spec.template.spec.containers[0].command[2]' \
         > "$work/cmd.sh"
@@ -106,10 +147,27 @@ VALS
     grep -q '^cat <<EOF$' "$work/heredoc.sh" || { echo "could not extract the kubernetes-nodes heredoc" >&2; rm -rf "$work"; exit 1; }
     out=$(sh "$work/heredoc.sh" 2>"$work/err") || { echo "kubernetes-nodes heredoc shell exited non-zero" >&2; cat "$work/err" >&2; rm -rf "$work"; exit 1; }
     [ -n "$out" ] || { echo "kubernetes-nodes heredoc emitted no output" >&2; rm -rf "$work"; exit 1; }
-    printf '%s' "$out" | grep -qF 'reg$(id)`x`y/installer' || { echo "kubernetes-nodes installerRepository was not preserved literally" >&2; rm -rf "$work"; exit 1; }
+    printf '%s' "$out" | grep -qF 'image: reg-1.example.com:5000/mirror_a/talos@x/installer/' || { echo "kubernetes-nodes installerRepository was not preserved literally" >&2; printf '%s\n' "$out" | grep -F 'image:' >&2; rm -rf "$work"; exit 1; }
     # The default version still reaches both of its sites, so narrowing this test
     # to installerRepository did not quietly drop the two-site assertion.
     [ "$(printf '%s' "$out" | grep -cF 'v1.13.6')" -ge 2 ] || { echo "kubernetes-nodes talos.version did not reach both sites" >&2; printf '%s\n' "$out" | grep -iE 'talosVersion|image:' >&2; rm -rf "$work"; exit 1; }
+    # A registry given as a bracketed IPv6 address is accepted too, and the
+    # machine config still reads the installer image back as one string.
+    helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
+        --set 'talos.installerRepository=[fd00::1]:5000/talos/installer' \
+        --show-only templates/talos-reconcile-job.yaml \
+        | yq 'select(.kind == "Job") | .spec.template.spec.containers[0].command[2]' \
+        > "$work/cmd.sh"
+    [ -s "$work/cmd.sh" ] || { echo "kubernetes-nodes render refused a bracketed IPv6 installerRepository" >&2; rm -rf "$work"; exit 1; }
+    awk '
+      /(^|=\"?\$\()cat <<EOF/ { print "cat <<EOF"; inblock=1; next }
+      inblock && /^EOF$/            { print "EOF"; inblock=0; next }
+      inblock                       { print }
+    ' "$work/cmd.sh" > "$work/heredoc.sh"
+    image=$(sh "$work/heredoc.sh" | yq '.spec.template.spec.data | from_yaml | .machine.install.image') \
+        || { echo "kubernetes-nodes machine config with a bracketed IPv6 registry does not parse" >&2; rm -rf "$work"; exit 1; }
+    [ "$image" = "[fd00::1]:5000/talos/installer/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1.13.6" ] \
+        || { echo "kubernetes-nodes installer image read back as: $image" >&2; rm -rf "$work"; exit 1; }
     rm -rf "$work"
 }
 
