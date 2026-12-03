@@ -108,6 +108,9 @@ func (r *REST) List(ctx context.Context, _ *metainternal.ListOptions) (runtime.O
 	for _, name := range names {
 		items, err := r.providers[name](ctx, ns)
 		if err != nil {
+			if gpuClassFailure(err) {
+				return nil, apierrors.NewInternalError(err)
+			}
 			// Tolerate a single failing source (e.g. an optional CRD that is
 			// not installed) so the rest of the dropdowns keep working.
 			logProviderError(name, err)
@@ -165,7 +168,9 @@ func (r *REST) makeOption(name, namespace string, items []corev1alpha1.OptionIte
 // Watcher (one-shot): emit the current state once, then block until the client
 // or server cancels. There is no upstream object to relay; closing the channel
 // early would make the apiserver treat the watch as ended and trigger a
-// reconnect storm.
+// reconnect storm. A failed computation is the exception: it sends one Error
+// event and ends the stream, since an open stream would claim the state is
+// known.
 // -----------------------------------------------------------------------------
 
 func (r *REST) Watch(ctx context.Context, opts *metainternal.ListOptions) (watch.Interface, error) {
@@ -173,6 +178,7 @@ func (r *REST) Watch(ctx context.Context, opts *metainternal.ListOptions) (watch
 	pw := watch.NewProxyWatcher(events)
 
 	go func() {
+		defer close(events)
 		defer pw.Stop()
 		listObj, err := r.List(ctx, opts)
 		if err == nil {
@@ -182,15 +188,27 @@ func (r *REST) Watch(ctx context.Context, opts *metainternal.ListOptions) (watch
 				case events <- watch.Event{Type: watch.Added, Object: &list.Items[i]}:
 				case <-ctx.Done():
 					return
+				case <-pw.StopChan():
+					return
 				}
 			}
 		} else {
-			// One-shot watch: log so an operator can tell "no options" apart
-			// from "every provider failed" (e.g. broken RBAC) instead of seeing
-			// a silently empty stream.
 			logProviderError("watch", err)
+			status := apierrors.NewInternalError(fmt.Errorf("option computation failed")).ErrStatus
+			if apiStatus, ok := err.(apierrors.APIStatus); ok {
+				status = apiStatus.Status()
+			}
+			select {
+			case events <- watch.Event{Type: watch.Error, Object: &status}:
+			case <-ctx.Done():
+			case <-pw.StopChan():
+			}
+			return
 		}
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-pw.StopChan():
+		}
 	}()
 
 	return pw, nil
