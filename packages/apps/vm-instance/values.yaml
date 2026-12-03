@@ -8,15 +8,23 @@
 
 ## @typedef {struct} Disk - Disk configuration.
 ## @field {string} name - Disk name.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @x-cozystack-options {source: vmdisk}
 ## @field {string} [bus] - Disk bus type (e.g. "sata").
+## @maxLength 16
+## @pattern ^[a-z0-9]*$
 
 ## @typedef {struct} Network - Network to attach the VM to.
 ## @field {string} [name] - Network attachment name.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: network}
 
 ## @typedef {struct} GPU - GPU device configuration.
 ## @field {string} name - The name of the GPU resource to attach.
+## @maxLength 317
+## @pattern ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
 ## @x-cozystack-options {source: gpu}
 
 ## @typedef {struct} Resources - Resource configuration for the virtual machine.
@@ -48,10 +56,14 @@ externalAllowICMP: true
 runStrategy: Always
 
 ## @param {string} instanceType - Virtual Machine instance type.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: instancetype}
 instanceType: "u1.medium"
 
 ## @param {string} instanceProfile - Virtual Machine preferences profile.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: instanceprofile}
 instanceProfile: ubuntu
 
@@ -80,6 +92,8 @@ gpus: []
 ## - name: nvidia.com/GA102GL_A10
 
 ## @param {string} cpuModel - Model specifies the CPU model inside the VMI. List of available models https://github.com/libvirt/libvirt/tree/master/src/cpu_map
+## @maxLength 128
+## @pattern ^([A-Za-z0-9][-A-Za-z0-9_.+]*)?$
 cpuModel: ""
 
 ## @param {Resources} [resources] - Resource configuration for the virtual machine.

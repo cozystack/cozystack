@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests rd-presets-check migrations-target-check test-controllers preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests rd-presets-check migrations-target-check values-injection-check test-controllers preflight
 
 include hack/common-envs.mk
 
@@ -41,6 +41,15 @@ build: build-deps
 	make -C packages/core/testing image
 	make -C packages/core/talos image
 	make -C packages/core/platform image
+	make -C packages/core/installer image
+	make manifests
+
+# The same images as `build`, with the units in hack/build-matrix.sh built
+# BUILD_JOBS at a time. The installer goes last because it packs the tree every
+# other unit stamps.
+build-parallel: build-deps
+	hack/build-units.sh
+	make -C packages/core/talos image
 	make -C packages/core/installer image
 	make manifests
 
@@ -110,7 +119,7 @@ test:
 	make -C packages/core/testing apply
 	make -C packages/core/testing e2e
 
-unit-tests: helm-unit-tests bats-unit-tests go-unit-tests rd-presets-check test-check-readiness migrations-target-check
+unit-tests: helm-unit-tests bats-unit-tests go-unit-tests rd-presets-check test-check-readiness migrations-target-check values-injection-check
 
 helm-unit-tests:
 	hack/helm-unit-tests.sh
@@ -129,6 +138,15 @@ rd-presets-check:
 migrations-target-check:
 	hack/check-migrations-target.sh
 
+# Render every chart in packages/apps and packages/extra with generated values
+# in each field its schema allows, and fail when one changes the structure of
+# the output rather than only its content. Fields multi-line by design are
+# listed in hack/testdata/values-injection/allowlist.txt. The check is a module
+# of its own under hack/values-injection; go-unit-tests runs its unit tests.
+values-injection-check:
+	go -C hack/values-injection build -o $(CURDIR)/_out/bin/values-injection .
+	_out/bin/values-injection
+
 # Scoped go test over the cozystack-api surface that this repo owns. Kept
 # narrow intentionally - running `go test ./...` pulls in generated code
 # round-trip suites whose behavior depends on tool versions outside this
@@ -136,6 +154,7 @@ migrations-target-check:
 # from their generator workflows.
 go-unit-tests:
 	go test ./pkg/registry/... ./pkg/config/... ./pkg/cmd/server/...
+	go -C hack/values-injection test ./...
 
 # Go tests for the controllers and supporting packages under ./internal.
 # Excludes ./pkg/... and ./cmd/... — those are run separately by
@@ -153,9 +172,15 @@ test-controllers:
 test-check-readiness:
 	go test ./test/check-readiness/ -count=1
 
-# Discover every hack/*.bats file that is NOT an e2e test and run it
-# through cozytest.sh. Drop a new *.bats file in hack/ and it is picked
-# up automatically on the next `make unit-tests` run.
+# Discover every hack/*.bats file that is NOT an e2e test. Drop a new
+# *.bats file in hack/ and it is picked up automatically on the next
+# `make unit-tests` run.
+#
+# Suites that load hack/test_helper.bash were written for bats-core on main
+# (#3849) and reach this line through backports: they need its setup() hook
+# and BATS_TEST_TMPDIR, which cozytest.sh does not provide, so they run under
+# bats. Every other suite keeps running through cozytest.sh, under /bin/sh
+# and nounset, as it always has here.
 #
 # Caveat: $(wildcard ...) returns space-separated names, so a filename
 # containing a literal space would split into multiple tokens here. All
@@ -163,16 +188,26 @@ test-check-readiness:
 # introduces whitespace-bearing filenames this recipe must be rewritten
 # (e.g. to use `find ... -print0 | xargs -0`).
 BATS_UNIT_FILES := $(filter-out hack/e2e-%.bats,$(wildcard hack/*.bats))
+BATS_NATIVE_FILES := $(if $(BATS_UNIT_FILES),$(shell grep -l '^[[:space:]]*load[[:space:]][[:space:]]*test_helper[[:space:]]*$$' $(BATS_UNIT_FILES)))
+BATS_COZYTEST_FILES := $(filter-out $(BATS_NATIVE_FILES),$(BATS_UNIT_FILES))
 
 bats-unit-tests:
 	@if [ -z "$(BATS_UNIT_FILES)" ]; then \
 		echo "ERROR: no hack/*.bats unit test files found"; \
 		exit 1; \
 	fi
-	@for f in $(BATS_UNIT_FILES); do \
+	@for f in $(BATS_COZYTEST_FILES); do \
 		echo "--- running $$f ---"; \
 		hack/cozytest.sh "$$f" || exit 1; \
 	done
+	@if [ -n "$(BATS_NATIVE_FILES)" ]; then \
+		command -v bats >/dev/null 2>&1 || { \
+			echo "ERROR: bats not found. Install bats-core >= 1.5 — https://bats-core.readthedocs.io"; \
+			exit 1; \
+		}; \
+		echo "--- running under bats: $(BATS_NATIVE_FILES) ---"; \
+		bats $(BATS_NATIVE_FILES); \
+	fi
 
 # Operator-facing host preflight check. Warns about a standalone
 # containerd.service or docker.service running alongside the embedded

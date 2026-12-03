@@ -20,6 +20,22 @@ metadata:
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
+  {{- /*
+    This Job is a post-install,post-upgrade Helm hook Helm blocks on. Bound it under
+    the 10m hook budget so its own DeadlineExceeded surfaces first, instead of Helm's
+    generic 10m timeout that says nothing about why. On UPGRADE the Cluster is already
+    up and the readiness loop answers in seconds, so 540s leaves the grant pass ~9m.
+    On INSTALL the same release is still provisioning the Cluster (PVC, image pull,
+    initdb) and Helm's wait does not cover a CR, so the cold start gets 570s. run.sh
+    reads the value back as JOB_DEADLINE and stops rerunning the script after a lost
+    connection a minute before it. The collation repair runs in a Job of its own, see
+    collation-repair.yaml. Do not retry the pod either way: run.sh already reruns the
+    script after a lost connection, and a retried pod would start its $SECONDS from
+    zero against a deadline that counts from the Job's start.
+  */}}
+  {{- $deadline := ternary 570 540 .Release.IsInstall }}
+  activeDeadlineSeconds: {{ $deadline }}
+  backoffLimit: 0
   ttlSecondsAfterFinished: 3600
   template:
     metadata:
@@ -30,9 +46,10 @@ spec:
       restartPolicy: Never
       containers:
       - name: postgres
-        image: ghcr.io/cloudnative-pg/postgresql:{{ include "postgres.versionMap" $ | trimPrefix "v" }}
+        image: {{ include "postgres.imageName" $ }}
         command:
         - bash
+        - /scripts/run.sh
         - /scripts/init.sh
         env:
         - name: PGUSER
@@ -51,6 +68,8 @@ spec:
           value: "5432"
         - name: PGDATABASE
           value: postgres
+        - name: JOB_DEADLINE
+          value: {{ $deadline | quote }}
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

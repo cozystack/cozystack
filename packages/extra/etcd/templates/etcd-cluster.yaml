@@ -14,11 +14,11 @@ metadata:
   name: etcd
 spec:
   version: {{ .Values.version | quote }}
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   storage:
-    size: {{ .Values.size }}
+    size: {{ .Values.size | quote }}
     {{- with .Values.storageClass }}
-    storageClassName: {{ . }}
+    storageClassName: {{ . | quote }}
     {{- end }}
   options:
     # quotaBackendBytes/snapshotCount are typed integers in v1alpha2 (no quotes).
@@ -266,7 +266,7 @@ metadata:
   name: {{ $.Release.Name }}
   namespace: {{ $.Release.Namespace }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: {{ .Values.replicas | int }}
   minReplicas: {{ div .Values.replicas 2 | add1 }}
   kind: etcd
   type: etcd

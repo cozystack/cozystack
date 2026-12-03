@@ -698,6 +698,69 @@ tests:
           value: "0 4 * * *"
         documentIndex: 0
 
+  # The Percona scheduler reads the schedule, which may carry a time zone or an
+  # interval; the schema refuses only characters a schedule never holds.
+  - it: sets a backup schedule with a time zone or an interval
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      backup:
+        enabled: true
+        schedule: "CRON_TZ=Europe/Berlin 0 4 * * *"
+        retentionPolicy: 7d
+        destinationPath: "s3://bucket/path/"
+        endpointURL: "http://minio:9000"
+        s3AccessKey: "access"
+        s3SecretKey: "secret"
+    asserts:
+      - equal:
+          path: spec.backup.tasks[0].schedule
+          value: "CRON_TZ=Europe/Berlin 0 4 * * *"
+        documentIndex: 0
+
+  - it: sets a backup schedule given as an interval
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      backup:
+        enabled: true
+        schedule: "@every 1.5h"
+        retentionPolicy: 7d
+        destinationPath: "s3://bucket/path/"
+        endpointURL: "http://minio:9000"
+        s3AccessKey: "access"
+        s3SecretKey: "secret"
+    asserts:
+      - equal:
+          path: spec.backup.tasks[0].schedule
+          value: "@every 1.5h"
+        documentIndex: 0
+
+  - it: refuses a backup schedule with a line break
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      backup:
+        enabled: true
+        schedule: "0 4 * * *\n  - name: x"
+        retentionPolicy: 7d
+        destinationPath: "s3://bucket/path/"
+        endpointURL: "http://minio:9000"
+        s3AccessKey: "access"
+        s3SecretKey: "secret"
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/backup/schedule'.*does not match pattern"
+
   - it: enables PITR when backup enabled
     release:
       name: test-mongodb

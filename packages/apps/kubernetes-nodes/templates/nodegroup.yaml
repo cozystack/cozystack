@@ -27,10 +27,35 @@
 {{-     fail (printf "Kubernetes %s is not supported by Talos %s. Supported versions: %v. Bump 'version' or set talos.version explicitly." $.Values.version $.Values.talos.version .) }}
 {{-   end }}
 {{- end }}
+{{- /* The worker disk URL below writes talos.imageFactoryURL, schematicID and
+       version as a plain YAML scalar, and the talos-reconcile Job writes
+       schematicID and version into an unquoted shell here-document. Each is
+       held to the shape it has, which both keep literal. Quoting the URL
+       would not do: it is part of the content-hashed KubevirtMachineTemplate,
+       and any change to its text rolls every worker. */}}
+{{- if not (regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9a-z.]+)?$" (toString .Values.talos.version)) }}
+{{-   fail (printf "talos.version is %q: it must be a Talos release vMAJOR.MINOR.PATCH, optionally with a pre-release suffix of lowercase letters, digits and \".\"" (toString .Values.talos.version)) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString .Values.talos.schematicID)) }}
+{{-   fail (printf "talos.schematicID is %q: it must be lowercase letters, digits and \"-\", starting and ending with a letter or digit" (toString .Values.talos.schematicID)) }}
+{{- end }}
+{{- if not (regexMatch "^https?://[A-Za-z0-9._~:/?#\\[\\]@!&'()*+,;=%-]+$" (toString .Values.talos.imageFactoryURL)) }}
+{{-   fail (printf "talos.imageFactoryURL is %q: it must be a plain http(s) URL with no whitespace, quotes, backslash, backtick or dollar sign" (toString .Values.talos.imageFactoryURL)) }}
+{{- end }}
 {{- $clusterName := include "kubernetes-nodes.clusterName" . }}
 {{- $groupName := include "kubernetes-nodes.groupName" . }}
 {{- include "kubernetes-nodes.assertNoForeignPool" . }}
 {{- $kubevirtmachinetemplateNames := list }}
+{{- range $i, $role := .Values.roles | default list }}
+{{-   if not (and (le (len (toString $role)) 63) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString $role))) }}
+{{-     fail (printf "roles[%d] is %q: a role becomes the label node-role.kubernetes.io/<role>, so it must be at most 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit" $i (toString $role)) }}
+{{-   end }}
+{{- end }}
+{{- range $i, $gpu := .Values.gpus | default list }}
+{{-   if not (regexMatch "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString (dig "name" "" $gpu))) }}
+{{-     fail (printf "gpus[%d].name is %q: it must be a resource name such as nvidia.com/AD102GL_L40S" $i (toString (dig "name" "" $gpu))) }}
+{{-   end }}
+{{- end }}
 {{- $group := dict
       "minReplicas" .Values.minReplicas
       "maxReplicas" .Values.maxReplicas
@@ -490,7 +515,7 @@ spec:
   {{- else }}
   {{-   fail (printf "%s must be a bare integer (e.g. 0, 1) or an integer percentage (e.g. 50%%), got %q" $muSource $maxUnhealthy) }}
   {{- end }}
-  nodeStartupTimeout: {{ $.Values.nodeStartupTimeout }}
+  nodeStartupTimeout: {{ $.Values.nodeStartupTimeout | quote }}
   selector:
     matchLabels:
       cluster.x-k8s.io/cluster-name: {{ $clusterName }}

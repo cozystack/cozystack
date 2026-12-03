@@ -66,7 +66,7 @@ spec:
       retries: -1
   {{- with .Values.addons.fluxcd.valuesOverride }}
   values:
-    {{- toYaml . | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list . "addons.fluxcd.valuesOverride") | nindent 4 }}
   {{- end }}
   dependsOn:
   - name: {{ .Release.Name }}-cilium

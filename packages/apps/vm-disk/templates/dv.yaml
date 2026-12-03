@@ -26,7 +26,7 @@ spec:
       namespace: cozy-public
     {{- else if hasKey .Values.source "http" }}
     http:
-      url: {{ required "A valid .Values.source.http.url entry required!" .Values.source.http.url }}
+      url: {{ required "A valid .Values.source.http.url entry required!" .Values.source.http.url | quote }}
     {{- else if hasKey .Values.source "upload" }}
     upload: {}
     {{- else if hasKey .Values.source "disk" }}
@@ -41,8 +41,8 @@ spec:
   storage:
     resources:
       requests:
-        storage: {{ .Values.storage }}
+        storage: {{ .Values.storage | quote }}
     {{- with .Values.storageClass }}
-    storageClassName: {{ . }}
+    storageClassName: {{ . | quote }}
     {{- end }}
   {{- end }}

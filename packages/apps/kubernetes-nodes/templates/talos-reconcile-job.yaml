@@ -327,7 +327,12 @@ spec:
                               memory.available: "256Mi"
                         install:
                           disk: /dev/vda
-                          image: {{ $.Values.talos.installerRepository | trimSuffix "/" }}/{{ $.Values.talos.schematicID }}:{{ .talosVersion }}
+                          {{- $installerImage := printf "%s/%s:%s" ($.Values.talos.installerRepository | trimSuffix "/") $.Values.talos.schematicID .talosVersion }}
+                          {{- /* A plain scalar that opens with "[" is a YAML flow sequence, so a
+                                 registry given as a bracketed IPv6 address is quoted. Every
+                                 other image stays unquoted: this spec is hashed into the Job
+                                 name, and requoting it would re-run the Job on every pool. */}}
+                          image: {{ if hasPrefix "[" $installerImage }}"{{ $installerImage }}"{{ else }}{{ $installerImage }}{{ end }}
                           wipe: false
                         features:
                           rbac: true
@@ -442,6 +447,12 @@ spec:
 {{- $_ := set $jobContext "kubeReservedMemory" $kubeReservedMemory }}
 {{- $_ := set $jobContext "evictionHardMemory" $evictionHardMemory }}
 {{- $_ := set $jobContext "evictionSoftMemory" $evictionSoftMemory }}
+{{- /* images.kubectl is written into a double-quoted YAML scalar. */}}
+{{- with $.Values.images.kubectl }}
+{{-   if not (regexMatch "^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$" (toString .)) }}
+{{-     fail (printf "images.kubectl is %q: it must be an image reference of letters, digits, \"-\", \".\", \"_\", \":\", \"/\" and \"@\", starting with a letter, a digit or a bracketed IPv6 address" (toString .)) }}
+{{-   end }}
+{{- end }}
 {{- $_ := set $jobContext "kubectlImage" (default ($.Files.Get "images/kubectl.tag" | trim) $.Values.images.kubectl) }}
 {{- $jobSpec := include "kubernetes-nodes.talos-reconcile-job-spec" $jobContext }}
 {{- $jobHash := $jobSpec | sha256sum | trunc 6 }}

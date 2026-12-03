@@ -69,6 +69,7 @@ Root targets (run from the repo root):
 
 ```bash
 make build          # Build all Docker images (needs: docker, skopeo, jq, gh, helm, yq, GNU tar/sed/awk)
+make build-parallel # The same images, BUILD_JOBS units at a time (hack/build-units.sh); what CI runs for release lines
 make unit-tests     # Run all unit tests (Helm, BATS, Go, etc.)
 make generate       # Code generation (hack/update-codegen.sh) — CRDs, DeepCopy, clients, RBAC
 make manifests      # Generate CRD manifests and operator YAML variants
@@ -93,6 +94,8 @@ Build environment variables:
 - `REGISTRY` — Docker registry (default `ghcr.io/cozystack/cozystack`).
 - `PUSH=1` / `LOAD=0` — control buildx push/load behaviour.
 - `LOAD=1 PUSH=0` — load images locally instead of pushing.
+- `CACHE_FROM_TAGS` — every cache a build imports; defaults to `CACHE_TAG` (`buildcache`), the one it writes under `WRITE_CACHE=1`. A release line imports its own `buildcache-release-X.Y`, which `build-release.yaml` writes on every push to the line, and main's `buildcache`, since main's Dockerfiles drift away from the line's.
+- `BUILD_JOBS` — how many units `make build-parallel` builds at a time. Defaults to 4. `packages/core/platform` waits for the others, because it writes `packages/system/backupstrategy-controller/values.yaml`, which the backupstrategy-controller build rewrites too.
 
 ### Values schema generation
 
@@ -111,6 +114,7 @@ Package `values.yaml` files carry annotations (`@param`, `@typedef`, `@field`, `
 - Include upstream charts in `charts/` directory (vendored, not referenced)
 - Override configuration in root `values.yaml`
 - Use `values.schema.json` for input validation and dashboard UI rendering
+- A chart value never reaches YAML, a script or an embedded config unescaped. Write a string into YAML with `quote`, not bare and not with `toJson`, so it stays one scalar; hand data to a hook script in an environment variable it reads as `"$VAR"`, so the script text is static; validate what reaches an embedded config, or a chart that renders it unquoted or through `tpl`, against what that target accepts; write a map or list from values with `cozy-lib.yaml.toYaml`, which fails where `toYaml` would render nothing. `make values-injection-check` (`hack/values-injection`) enforces this; a field multi-line by design goes in `hack/testdata/values-injection/allowlist.txt` with its reason.
 
 ### Go Code
 - Follow standard **Go conventions** and idioms

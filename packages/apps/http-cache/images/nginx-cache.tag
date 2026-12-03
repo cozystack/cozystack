@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/nginx-cache:v1.6.5@sha256:4378285ac5d47f327105fd5615d1fbed90f758617e42e867d1c5c82f33962b4e
+ghcr.io/cozystack/cozystack/nginx-cache:v1.6.7@sha256:b5e1666aacc113e5973acd558c2b19d0d00433c62dd98a89b27d6014bf58cdd4

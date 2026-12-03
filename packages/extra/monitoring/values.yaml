@@ -2,6 +2,8 @@
 ##
 
 ## @param {string} host - The hostname used to access Grafana externally (defaults to 'grafana' subdomain for the tenant host).
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 host: ""
 
 ##
@@ -26,10 +28,15 @@ host: ""
 
 ## @typedef {struct} MetricsStorage - Configuration of metrics storage instance.
 ## @field {string} name - Name of the storage instance.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} retentionPeriod - Retention period for metrics.
 ## @field {string} deduplicationInterval - Deduplication interval for metrics.
 ## @field {string} storage="10Gi" - Persistent volume size.
+## @pattern ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
 ## @field {string} [storageClassName] - StorageClass used for the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @field {VMComponent} [vminsert] - Configuration for vminsert.
 ## @field {VMComponent} [vmselect] - Configuration for vmselect.
 ## @field {VMComponent} [vmstorage] - Configuration for vmstorage.
@@ -81,9 +88,14 @@ metricsStorages:
 
 ## @typedef {struct} LogsStorage - Configuration of logs storage instance.
 ## @field {string} name - Name of the storage instance.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} retentionPeriod="1" - Retention period for logs.
 ## @field {string} storage="10Gi" - Persistent volume size.
+## @pattern ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
 ## @field {string} storageClassName="replicated" - StorageClass used to store the data.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 
 ## @param {[]LogsStorage} logsStorages - Configuration of logs storage instances.
 logsStorages:
@@ -98,11 +110,14 @@ logsStorages:
 
 ## @typedef {struct} TelegramAlerts - Telegram alert configuration.
 ## @field {string} token - Telegram bot token.
+## @pattern ^([0-9]+:[A-Za-z0-9_-]+)?$
 ## @field {string} chatID - Telegram chat ID(s), separated by commas.
+## @pattern ^[-@A-Za-z0-9_, ]*$
 ## @field {[]string} [disabledSeverity] - List of severities without alerts (e.g. ["informational","warning"]).
 
 ## @typedef {struct} SlackAlerts - Slack alert configuration.
 ## @field {string} url - Configuration uri for Slack alerts.
+## @pattern ^(https?://[^\s"\\]*)?$
 ## @field {[]string} [disabledSeverity] - List of severities without alerts (e.g. ["informational","warning"]).
 
 ## @typedef {struct} EmailAlerts - Email alert configuration. When enabled, alerts carrying the label `notify_email="true"` with a severity from `severities` (default `critical` and `major`) are sent by email in addition to Alerta, and alerts listed in `alertnames` are emailed regardless of labels unless matched by an earlier platform route. The label is matched as a string, so a rule must carry `notify_email: "true"` rather than a bare YAML boolean.
@@ -121,7 +136,10 @@ logsStorages:
 
 ## @typedef {struct} Alerta - Configuration for the Alerta service.
 ## @field {string} [storage] - Persistent volume size for the database.
+## @pattern ^((\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?)?$
 ## @field {string} [storageClassName] - StorageClass used for the database.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @field {Resources} [resources] - Resource configuration.
 ## @field {Alerts} [alerts] - Alert routing configuration.
 
@@ -158,6 +176,7 @@ alerta:
 
 ## @typedef {struct} GrafanaDB - Grafana database configuration.
 ## @field {string} [size] - Persistent volume size for the database.
+## @pattern ^((\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?)?$
 
 ## @typedef {struct} Grafana - Grafana service configuration.
 ## @field {GrafanaDB} [db] - Database configuration.
@@ -212,6 +231,8 @@ vmagent:
 
 ## @typedef {struct} OIDCSecretRef - Reference to a Secret carrying an `[auth.generic_oauth]` ini fragment.
 ## @field {string} [name] - Name of an existing Secret in the release namespace whose `auth.ini` key holds a ready-made `[auth.generic_oauth]` block. Mutually exclusive with `customConfig.config`.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 
 ## @typedef {struct} OIDCCustomConfigInline - Inline map of grafana.ini `[auth.generic_oauth]` keys.
 ## @field {string} [<key>] - Value for the generic_oauth key (e.g. `client_id`, `client_secret`, `auth_url`, `token_url`, `api_url`, `scopes`, `role_attribute_path`).

@@ -56,6 +56,7 @@ type ConfigSpec struct {
 	MaxUnhealthy string `json:"maxUnhealthy"`
 	// Maximum time a Machine is allowed to spend reaching the Ready condition before it is remediated. Raise for slow first boots (Talos image fetch from factory.talos.dev or a busy storage class on the kubevirt-csi PVC populator).
 	// +kubebuilder:default:="10m"
+	// +kubebuilder:validation:Pattern="^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
 	NodeStartupTimeout string `json:"nodeStartupTimeout"`
 	// Kubernetes major.minor version the pool joins. Must match the parent cluster's version and satisfy the Talos<->Kubernetes support matrix against `talos.version`.
 	// +kubebuilder:default:="v1.35"
@@ -70,6 +71,8 @@ type ConfigSpec struct {
 
 type GPU struct {
 	// Name of GPU, such as "nvidia.com/AD102GL_L40S".
+	// +kubebuilder:validation:MaxLength=317
+	// +kubebuilder:validation:Pattern="^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
 	Name string `json:"name"`
 }
 
@@ -109,6 +112,7 @@ type Talos struct {
 	ImageFactoryURL string `json:"imageFactoryURL"`
 	// OCI repository prefix for the Talos installer image used by the in-guest `talos-reconcile` upgrade Job. Resolved as `<installerRepository>/<schematicID>:<version>`. Defaults to the public factory's installer path. Override for air-gapped or mirrored registries. No trailing slash.
 	// +kubebuilder:default:="factory.talos.dev/installer"
+	// +kubebuilder:validation:Pattern="^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$"
 	InstallerRepository string `json:"installerRepository"`
 	// Talos image-factory schematic ID. Defaults to the cozystack-tested vanilla schematic. Operators using custom schematics (system extensions, kernel args) override here.
 	// +kubebuilder:default:="ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515"

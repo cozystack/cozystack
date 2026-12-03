@@ -11,6 +11,21 @@ default-server observe layer4 error-limit 10 on-error mark-down check send-proxy
 {{- fail (printf "mode %s is not supported" .) }}
 {{- end }}
 {{- end }}
+{{- range $i, $net := .Values.whitelist }}
+{{-   if not (regexMatch "^[0-9A-Fa-f.:]+(/([0-9]+|[0-9]{1,3}(\\.[0-9]{1,3}){3}))?$" (toString $net)) }}
+{{-     fail (printf "whitelist[%d] is %q: entries must be IPv4 or IPv6 addresses or networks, with a prefix length or an IPv4 netmask" $i (toString $net)) }}
+{{-   end }}
+{{- end }}
+{{- range $section := list "httpAndHttps" "kubernetesAndTalos" }}
+{{-   range $i, $ep := (dig "endpoints" list (get $.Values $section | default dict)) }}
+{{-     if not (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.:]*[A-Za-z0-9])?$|^\\[[0-9A-Fa-f:.]+\\]$" (toString $ep)) }}
+{{-       fail (printf "%s.endpoints[%d] is %q: entries must be IP addresses or host names" $section $i (toString $ep)) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- $resources := include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | fromYaml }}
+{{- $memoryMi := div (include "cozy-lib.resources.toFloat" $resources.limits.memory | float64 | int64) 1048576 }}
+{{- $cpu := include "cozy-lib.resources.toFloat" $resources.limits.cpu | float64 }}
 
 apiVersion: v1
 kind: ConfigMap
@@ -21,6 +36,10 @@ metadata:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 data:
   haproxy.cfg: |
+    global
+        fd-hard-limit {{ mul $memoryMi 32 }}
+        thread-hard-limit {{ max (ceil $cpu | int64) 1 }}
+
     defaults
         mode    tcp
         option  dontlognull

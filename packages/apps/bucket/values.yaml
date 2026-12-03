@@ -2,6 +2,8 @@
 locking: false
 
 ## @param {string} [storagePool] - Selects a specific BucketClass by storage pool name.
+## @maxLength 63
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
 ## @x-cozystack-options {source: storagepool}
 storagePool: ""
 

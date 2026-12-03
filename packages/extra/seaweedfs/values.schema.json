@@ -5,7 +5,9 @@
     "host": {
       "description": "The hostname used to access SeaweedFS externally (defaults to 's3' subdomain for the tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "topology": {
       "description": "The topology of the SeaweedFS cluster.",
@@ -136,7 +138,9 @@
         "storageClass": {
           "description": "StorageClass used to store the data.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         }
       }
     },
@@ -247,7 +251,9 @@
         "grpcHost": {
           "description": "The hostname used to expose or access the filer service externally.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "grpcPort": {
           "description": "The port used to access the filer service externally.",
@@ -484,7 +490,9 @@
               },
               "storageClass": {
                 "description": "Kubernetes StorageClass for the pool. Defaults to volume.storageClass.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
               }
             }
           }
@@ -598,7 +606,9 @@
         "storageClass": {
           "description": "StorageClass used to store the data.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "zones": {
           "description": "A map of zones for MultiZone topology. Each zone can have its own number of replicas and size.",
@@ -609,7 +619,9 @@
             "properties": {
               "dataCenter": {
                 "description": "SeaweedFS data center name for this zone. Defaults to the zone name.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
               },
               "nodeSelector": {
                 "description": "YAML nodeSelector for this zone (default: topology.kubernetes.io/zone: \u003czoneName\u003e).",
@@ -732,7 +744,9 @@
                     },
                     "storageClass": {
                       "description": "Kubernetes StorageClass for the pool. Defaults to volume.storageClass.",
-                      "type": "string"
+                      "type": "string",
+                      "maxLength": 253,
+                      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
                     }
                   }
                 }
@@ -756,7 +770,9 @@
               },
               "storageClass": {
                 "description": "StorageClass used to store zone data. Defaults to volume.storageClass.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
               }
             }
           }
@@ -858,6 +874,23 @@
             "large",
             "xlarge",
             "2xlarge"
+          ]
+        }
+      }
+    },
+    "cosi": {
+      "description": "Bucket provisioning configuration.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "orphanIdentities": {
+          "description": "What installs and upgrades do with S3 identities left behind by deleted BucketAccesses: `delete` removes them, `report` only lists them in an Event, `auto` reports when `filer.grpcHost` is set (other clusters may use this filer) and removes them otherwise. Set `report` if the filer is reachable from other clusters some other way. Ignored with the Client topology, whose identities live on the filer of the instance it connects to.",
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "report",
+            "delete"
           ]
         }
       }

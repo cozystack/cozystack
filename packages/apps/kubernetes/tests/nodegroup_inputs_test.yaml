@@ -1,0 +1,152 @@
+suite: node group names, roles and GPU names follow the rules of the names they become
+
+# A node group's name ends the names of the objects rendered for it and reaches
+# the TalosConfigTemplate the reconcile Job applies; its roles become node
+# labels and its GPU names KubeVirt device names. Each is written unquoted, so
+# it is held to the rule of the name it becomes.
+
+templates:
+  - templates/cluster.yaml
+
+values:
+  - values/common.yaml
+
+release:
+  name: test-k8s
+  namespace: tenant-test
+
+tests:
+  - it: renders node group names, roles and GPU names that form valid objects
+    set:
+      nodeGroups:
+        gpu-pool.a:
+          minReplicas: 0
+          maxReplicas: 1
+          instanceType: ""
+          diskSize: 20Gi
+          roles:
+            - ingress-nginx
+            - Worker_1.x
+          resources:
+            cpu: 4
+            memory: 8Gi
+          gpus:
+            - name: nvidia.com/AD102GL_L40S
+    asserts:
+      - containsDocument:
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          name: test-k8s-gpu-pool.a
+          any: true
+      - equal:
+          path: metadata.name
+          value: test-k8s-gpu-pool.a
+        documentSelector:
+          path: spec.template.metadata.labels["node-role.kubernetes.io/Worker_1.x"]
+          value: ""
+      - isKind:
+          of: KubevirtMachineTemplate
+        documentSelector:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.domain.devices.gpus[0].deviceName
+          value: nvidia.com/AD102GL_L40S
+
+  - it: refuses a node group name with a line feed
+    set:
+      nodeGroups:
+        "md1\nextra: field":
+          minReplicas: 0
+          maxReplicas: 1
+          instanceType: ""
+          diskSize: 20Gi
+          resources:
+            cpu: 2
+            memory: 4Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid nodeGroups key "md1\\nextra: field": a node group name may contain only'
+
+  - it: refuses a node group name with a colon and a space
+    set:
+      nodeGroups:
+        "md1: x":
+          minReplicas: 0
+          maxReplicas: 1
+          instanceType: ""
+          diskSize: 20Gi
+          resources:
+            cpu: 2
+            memory: 4Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid nodeGroups key "md1: x"'
+
+  - it: refuses a node group name with an uppercase letter
+    set:
+      nodeGroups:
+        Md1:
+          minReplicas: 0
+          maxReplicas: 1
+          instanceType: ""
+          diskSize: 20Gi
+          resources:
+            cpu: 2
+            memory: 4Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid nodeGroups key "Md1"'
+
+  - it: refuses a role with a double quote
+    set:
+      nodeGroups:
+        md0:
+          roles:
+            - 'worker": "x'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'nodeGroups\.md0\.roles\[0\] is "worker\\": \\"x": a role becomes the label'
+
+  - it: refuses a role with a line feed
+    set:
+      nodeGroups:
+        md0:
+          roles:
+            - "worker\nextra: field"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'nodeGroups\.md0\.roles\[0\] is "worker\\nextra: field"'
+
+  - it: refuses a role longer than 63 characters
+    set:
+      nodeGroups:
+        md0:
+          roles:
+            - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate:
+          errorPattern: 'nodeGroups\.md0\.roles\[0\] is "a{64}"'
+
+  - it: refuses a GPU name with a line feed
+    set:
+      nodeGroups:
+        md0:
+          resources:
+            cpu: 4
+            memory: 8Gi
+          gpus:
+            - name: "nvidia.com/x\nextra: field"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'nodeGroups\.md0\.gpus\[0\]\.name is "nvidia\.com/x\\nextra: field": it must be a resource name'
+
+  - it: refuses a GPU name with a colon and a space
+    set:
+      nodeGroups:
+        md0:
+          resources:
+            cpu: 4
+            memory: 8Gi
+          gpus:
+            - name: "nvidia.com/x: y"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'nodeGroups\.md0\.gpus\[0\]\.name is "nvidia\.com/x: y"'

@@ -4,9 +4,9 @@
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: Database
 metadata:
-  name: {{ $.Release.Name }}-{{ $dbDNSName }}
+  name: {{ printf "%s-%s" $.Release.Name $dbDNSName | quote }}
 spec:
-  name: {{ $name }}
+  name: {{ $name | quote }}
   mariaDbRef:
     name: {{ $.Release.Name }}
   characterSet: utf8
@@ -17,14 +17,14 @@ spec:
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: Grant
 metadata:
-  name: {{ $.Release.Name }}-{{ $dbDNSName }}-{{ $userDNSName }}
+  name: {{ printf "%s-%s-%s" $.Release.Name $dbDNSName $userDNSName | quote }}
 spec:
   mariaDbRef:
     name: {{ $.Release.Name }}
   privileges: ['ALL']
-  database: {{ $name }}
+  database: {{ $name | quote }}
   table: "*"
-  username: {{ $user }}
+  username: {{ $user | quote }}
   grantOption: true
 {{- end }}
 {{- range $user := $db.roles.readonly }}
@@ -33,14 +33,14 @@ spec:
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: Grant
 metadata:
-  name: {{ $.Release.Name }}-{{ $dbDNSName }}-{{ $userDNSName }}
+  name: {{ printf "%s-%s-%s" $.Release.Name $dbDNSName $userDNSName | quote }}
 spec:
   mariaDbRef:
     name: {{ $.Release.Name }}
   privileges: ['SELECT']
-  database: {{ $name }}
+  database: {{ $name | quote }}
   table: "*"
-  username: {{ $user }}
+  username: {{ $user | quote }}
   grantOption: true
 {{- end }}
 

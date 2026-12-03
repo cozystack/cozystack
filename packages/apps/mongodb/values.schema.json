@@ -112,6 +112,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",
@@ -196,7 +198,9 @@
             "properties": {
               "name": {
                 "description": "Shard name.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
               },
               "replicas": {
                 "description": "Number of replicas in this shard.",
@@ -275,7 +279,8 @@
         "destinationPath": {
           "description": "Destination path for backups (e.g. s3://bucket/path/).",
           "type": "string",
-          "default": "s3://bucket/path/to/folder/"
+          "default": "s3://bucket/path/to/folder/",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "enabled": {
           "description": "Enable regular backups.",
@@ -285,7 +290,8 @@
         "endpointURL": {
           "description": "S3 endpoint URL for uploads.",
           "type": "string",
-          "default": "http://minio-gateway-service:9000"
+          "default": "http://minio-gateway-service:9000",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "retentionPolicy": {
           "description": "Retention policy (e.g. \"30d\").",
@@ -305,7 +311,8 @@
         "schedule": {
           "description": "Cron schedule for automated backups.",
           "type": "string",
-          "default": "0 2 * * *"
+          "default": "0 2 * * *",
+          "pattern": "^[-0-9A-Za-z*/,@? ._=]*$"
         }
       }
     },
@@ -321,7 +328,8 @@
         "backupName": {
           "description": "Name of backup to restore from.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "enabled": {
           "description": "Whether to restore from a backup.",
@@ -331,7 +339,8 @@
         "recoveryTime": {
           "description": "Timestamp for point-in-time recovery; empty means latest.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[0-9TZtz:.+ -]*$"
         }
       }
     }

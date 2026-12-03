@@ -29,21 +29,30 @@ type ConfigSpec struct {
 
 type Peer struct {
 	// Namespace of the remote tenant
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	TenantNamespace string `json:"tenantNamespace"`
 	// Logical name of the remote VPC (without "virtualprivatecloud-" prefix)
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	VpcName string `json:"vpcName"`
 }
 
 type Route struct {
 	// Destination CIDR
+	// +kubebuilder:validation:Pattern="^[0-9A-Fa-f.:/,]*$"
 	Cidr string `json:"cidr"`
 	// Next hop IP address
+	// +kubebuilder:validation:Pattern="^[0-9A-Fa-f.:]*$"
 	NextHopIP string `json:"nextHopIP"`
 }
 
 type Subnet struct {
 	// IP address range
+	// +kubebuilder:validation:Pattern="^[0-9A-Fa-f.:/,]*$"
 	Cidr string `json:"cidr,omitempty"`
 	// Subnet name
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
 	Name string `json:"name"`
 }

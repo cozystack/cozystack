@@ -21,6 +21,8 @@ type ConfigSpec struct {
 	Locking bool `json:"locking"`
 	// Selects a specific BucketClass by storage pool name.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
 	StoragePool string `json:"storagePool,omitempty"`
 	// Users configuration map.
 	// +kubebuilder:default:={}
