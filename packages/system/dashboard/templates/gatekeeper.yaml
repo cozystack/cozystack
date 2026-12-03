@@ -70,6 +70,12 @@ spec:
             - --cookie-name=kc-access
             - --cookie-secure=true
             - --cookie-secret=$(OAUTH2_PROXY_COOKIE_SECRET)
+            # After a logout every open console tab starts its own sign-in; with
+            # a single shared CSRF cookie the newest flow overwrites the others
+            # and the callback of any other tab fails with a 403. The limit keeps
+            # abandoned flows from piling up in the request headers.
+            - --cookie-csrf-per-request=true
+            - --cookie-csrf-per-request-limit=10
             - --skip-provider-button
             {{- if eq $oidcInsecureSkipVerify "true" }}
             - --ssl-insecure-skip-verify=true
