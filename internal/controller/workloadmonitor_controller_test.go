@@ -13,6 +13,7 @@ import (
 	"time"
 
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -41,6 +42,7 @@ func TestReconcile_OperationalStatusPersisted(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	minReplicas := int32(2)
@@ -107,6 +109,7 @@ func TestReconcile_OperationalTrue_WhenEnoughReplicas(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	minReplicas := int32(1)
@@ -236,6 +239,7 @@ func TestReconcile_MonitorLabelsPropagatedToPodWorkload(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	monitor := &cozyv1alpha1.WorkloadMonitor{
@@ -308,6 +312,7 @@ func TestReconcile_BackwardCompat_NoMonitorLabels(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	monitor := &cozyv1alpha1.WorkloadMonitor{
@@ -360,6 +365,7 @@ func TestReconcile_OperationalTrue_WhenNoMinReplicas(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	monitor := &cozyv1alpha1.WorkloadMonitor{
@@ -404,6 +410,7 @@ func newTestScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(s)
 	_ = corev1.AddToScheme(s)
+	_ = batchv1.AddToScheme(s)
 	_ = cosiv1alpha1.AddToScheme(s)
 	return s
 }
@@ -1513,6 +1520,74 @@ func TestReconcile_PVCStorageClassResourceKey(t *testing.T) {
 			}
 			if _, ok := workload.Status.Resources[tc.wantKey]; !ok {
 				t.Errorf("expected resource key %q, got %v", tc.wantKey, workload.Status.Resources)
+			}
+		})
+	}
+}
+
+func TestReconcile_ServiceIPPoolResourceKey(t *testing.T) {
+	const (
+		current    = "metallb.io/ip-allocated-from-pool"
+		deprecated = "metallb.universe.tf/ip-allocated-from-pool"
+	)
+	cases := []struct {
+		name        string
+		annotations map[string]string
+		wantKey     string
+	}{
+		{"current key", map[string]string{current: "public"}, "public.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"deprecated key", map[string]string{deprecated: "legacy"}, "legacy.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"current key wins", map[string]string{current: "public", deprecated: "legacy"}, "public.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"no annotations fall back to default", nil, "default.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"empty value falls back to default", map[string]string{current: ""}, "default.ipaddresspool.metallb.io/requests.ipaddresses"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := newTestScheme()
+			monitor := &cozyv1alpha1.WorkloadMonitor{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-monitor", Namespace: "default"},
+				Spec: cozyv1alpha1.WorkloadMonitorSpec{
+					Selector: map[string]string{"app": "test"},
+					Kind:     "ingress",
+					Type:     "controller",
+				},
+			}
+			svc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "lb",
+					Namespace:   "default",
+					Labels:      map[string]string{"app": "test"},
+					Annotations: tc.annotations,
+				},
+				Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+				Status: corev1.ServiceStatus{
+					LoadBalancer: corev1.LoadBalancerStatus{
+						Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.10"}},
+					},
+				},
+			}
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(monitor, svc).
+				WithStatusSubresource(monitor).
+				Build()
+
+			reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: scheme}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-monitor", Namespace: "default"}}
+			if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
+				t.Fatalf("Reconcile returned error: %v", err)
+			}
+
+			workload := &cozyv1alpha1.Workload{}
+			if err := fakeClient.Get(context.TODO(), types.NamespacedName{Name: "svc-lb", Namespace: "default"}, workload); err != nil {
+				t.Fatalf("Failed to get Workload: %v", err)
+			}
+			got, ok := workload.Status.Resources[tc.wantKey]
+			if !ok || len(workload.Status.Resources) != 1 {
+				t.Fatalf("expected only resource key %q, got %v", tc.wantKey, workload.Status.Resources)
+			}
+			if got.Cmp(resource.MustParse("1")) != 0 {
+				t.Errorf("expected one address, got %s", got.String())
 			}
 		})
 	}
@@ -3105,5 +3180,252 @@ func TestReconcile_DataVolumeVerdictOutranksBucketClaim(t *testing.T) {
 	}
 	if got.Status.Message != "DataVolume my-bucket is ImportInProgress" {
 		t.Errorf("Message = %q", got.Status.Message)
+	}
+}
+
+func newJob(name string, labels map[string]string, conditions ...batchv1.JobCondition) *batchv1.Job {
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: labels},
+		Status:     batchv1.JobStatus{Conditions: conditions},
+	}
+}
+
+func jobFailed(reason, message string) batchv1.JobCondition {
+	return batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: reason, Message: message}
+}
+
+func newJobMonitorClient(s *runtime.Scheme, minReplicas int32, objs ...client.Object) client.Client {
+	monitor := &cozyv1alpha1.WorkloadMonitor{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default"},
+		Spec: cozyv1alpha1.WorkloadMonitorSpec{
+			Selector:    map[string]string{"app.kubernetes.io/instance": "db"},
+			MinReplicas: ptr.To(minReplicas),
+		},
+	}
+	return fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(append([]client.Object{monitor}, objs...)...).
+		WithStatusSubresource(monitor).
+		Build()
+}
+
+func reconcileJobMonitor(t *testing.T, c client.Client, s *runtime.Scheme) *cozyv1alpha1.WorkloadMonitor {
+	t.Helper()
+	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s, DataVolumeReader: c}
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "db", Namespace: "default"}}
+	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
+		t.Fatalf("Reconcile returned error: %v", err)
+	}
+	updated := &cozyv1alpha1.WorkloadMonitor{}
+	if err := c.Get(context.TODO(), req.NamespacedName, updated); err != nil {
+		t.Fatalf("Failed to get updated WorkloadMonitor: %v", err)
+	}
+	if updated.Status.Operational == nil {
+		t.Fatal("Expected Operational to be set, got nil")
+	}
+	return updated
+}
+
+func TestReconcile_FailedJobDecidesOperational(t *testing.T) {
+	selected := map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	cases := []struct {
+		name    string
+		job     *batchv1.Job
+		message string
+	}{
+		{
+			"failed",
+			newJob("db-repair", selected, jobFailed("BackoffLimitExceeded", "Job has reached the specified backoff limit")),
+			"Job db-repair failed: BackoffLimitExceeded: Job has reached the specified backoff limit",
+		},
+		{"failed without a message", newJob("db-repair", selected, jobFailed("DeadlineExceeded", "")), "Job db-repair failed: DeadlineExceeded"},
+		{"failed without a reason", newJob("db-repair", selected, jobFailed("", "")), "Job db-repair failed"},
+		{"succeeded", newJob("db-repair", selected, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}), ""},
+		{"running", newJob("db-repair", selected), ""},
+		{"Failed condition not true", newJob("db-repair", selected, batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionFalse}), ""},
+		{"outside the selector", newJob("other", map[string]string{"app.kubernetes.io/instance": "other", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}, jobFailed("BackoffLimitExceeded", "")), ""},
+		{"not opted in", newJob("db-1-initdb", map[string]string{"app.kubernetes.io/instance": "db"}, jobFailed("BackoffLimitExceeded", "")), ""},
+		{"opted out", newJob("db-repair", map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "false"}, jobFailed("BackoffLimitExceeded", "")), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestScheme()
+			got := reconcileJobMonitor(t, newJobMonitorClient(s, 0, tc.job), s)
+			if *got.Status.Operational != (tc.message == "") {
+				t.Errorf("Operational = %v, want %v", *got.Status.Operational, tc.message == "")
+			}
+			if got.Status.Message != tc.message {
+				t.Errorf("Message = %q, want %q", got.Status.Message, tc.message)
+			}
+			wantReason := ""
+			if tc.message != "" {
+				wantReason = cozyv1alpha1.WorkloadMonitorReasonJobFailed
+			}
+			if got.Status.Reason != wantReason {
+				t.Errorf("Reason = %q, want %q", got.Status.Reason, wantReason)
+			}
+		})
+	}
+}
+
+func TestReconcile_FailedJobVerdictClears(t *testing.T) {
+	selected := map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	for _, tc := range []struct {
+		name  string
+		clear func(c client.Client, job *batchv1.Job) error
+	}{
+		{"deleted", func(c client.Client, job *batchv1.Job) error { return c.Delete(context.TODO(), job) }},
+		{"replaced by a run that succeeded", func(c client.Client, job *batchv1.Job) error {
+			if err := c.Delete(context.TODO(), job); err != nil {
+				return err
+			}
+			return c.Create(context.TODO(), newJob("db-repair", selected, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestScheme()
+			job := newJob("db-repair", selected, jobFailed("BackoffLimitExceeded", ""))
+			c := newJobMonitorClient(s, 0, job)
+			got := reconcileJobMonitor(t, c, s)
+			if *got.Status.Operational || got.Status.Reason != cozyv1alpha1.WorkloadMonitorReasonJobFailed {
+				t.Fatalf("before: Operational = %v, Reason = %q", *got.Status.Operational, got.Status.Reason)
+			}
+			if err := tc.clear(c, job); err != nil {
+				t.Fatal(err)
+			}
+			got = reconcileJobMonitor(t, c, s)
+			if !*got.Status.Operational || got.Status.Message != "" || got.Status.Reason != "" {
+				t.Errorf("after: Operational = %v, Message = %q, Reason = %q", *got.Status.Operational, got.Status.Message, got.Status.Reason)
+			}
+		})
+	}
+}
+
+func TestReconcile_StaleFailedJobVerdictClearsWithoutDataVolumeReader(t *testing.T) {
+	s := newTestScheme()
+	monitor := &cozyv1alpha1.WorkloadMonitor{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default"},
+		Spec:       cozyv1alpha1.WorkloadMonitorSpec{Selector: map[string]string{"app.kubernetes.io/instance": "db"}},
+		Status: cozyv1alpha1.WorkloadMonitorStatus{
+			Operational: ptr.To(false),
+			Message:     "Job db-repair failed: BackoffLimitExceeded",
+			Reason:      cozyv1alpha1.WorkloadMonitorReasonJobFailed,
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(monitor).WithStatusSubresource(monitor).Build()
+	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s}
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "db", Namespace: "default"}}
+	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
+		t.Fatalf("Reconcile returned error: %v", err)
+	}
+	got := &cozyv1alpha1.WorkloadMonitor{}
+	if err := c.Get(context.TODO(), req.NamespacedName, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Operational == nil || !*got.Status.Operational || got.Status.Message != "" || got.Status.Reason != "" {
+		t.Errorf("Operational = %v, Message = %q, Reason = %q, want true and both cleared", got.Status.Operational, got.Status.Message, got.Status.Reason)
+	}
+}
+
+func TestReconcile_FailedJobPrecedence(t *testing.T) {
+	selected := map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	failed := newJob("db-repair", selected, jobFailed("BackoffLimitExceeded", ""))
+	importing := "ImportInProgress"
+	cases := []struct {
+		name        string
+		minReplicas int32
+		objs        []client.Object
+		reason      string
+		message     string
+	}{
+		{"below minReplicas", 1, []client.Object{failed}, cozyv1alpha1.WorkloadMonitorReasonJobFailed, "Job db-repair failed: BackoffLimitExceeded"},
+		{"outranks an unprovisioned BucketClaim", 0, []client.Object{failed, newBucketClaim("db", selected, "", false)}, cozyv1alpha1.WorkloadMonitorReasonJobFailed, "Job db-repair failed: BackoffLimitExceeded"},
+		{"outranked by a DataVolume verdict", 0, []client.Object{failed, newDataVolume("db", selected, &importing)}, cozyv1alpha1.WorkloadMonitorReasonDataVolumeNotReady, "DataVolume db is ImportInProgress"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestScheme()
+			got := reconcileJobMonitor(t, newJobMonitorClient(s, tc.minReplicas, tc.objs...), s)
+			if *got.Status.Operational {
+				t.Error("Operational = true, want false")
+			}
+			if got.Status.Reason != tc.reason || got.Status.Message != tc.message {
+				t.Errorf("Reason = %q, Message = %q, want %q, %q", got.Status.Reason, got.Status.Message, tc.reason, tc.message)
+			}
+		})
+	}
+}
+
+func TestFailedJobsMessage(t *testing.T) {
+	failed := jobFailed("BackoffLimitExceeded", "")
+	complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+	ownedBy := func(job *batchv1.Job, uid types.UID, created time.Time) batchv1.Job {
+		job.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "CronJob", Name: "backup", UID: uid, Controller: ptr.To(true)}}
+		job.CreationTimestamp = metav1.NewTime(created)
+		return *job
+	}
+	now := time.Now()
+	cases := []struct {
+		name string
+		jobs []batchv1.Job
+		want string
+	}{
+		{
+			"sorted by name",
+			[]batchv1.Job{*newJob("b", nil, failed), *newJob("a", nil, failed)},
+			"Job a failed: BackoffLimitExceeded; Job b failed: BackoffLimitExceeded",
+		},
+		{
+			"bounded",
+			[]batchv1.Job{*newJob("e", nil, failed), *newJob("d", nil, failed), *newJob("c", nil, failed), *newJob("b", nil, failed), *newJob("a", nil, failed)},
+			"Job a failed: BackoffLimitExceeded; Job b failed: BackoffLimitExceeded; Job c failed: BackoffLimitExceeded; 2 more Jobs failed",
+		},
+		{
+			"a later run of the same controller succeeded",
+			[]batchv1.Job{ownedBy(newJob("backup-1", nil, failed), "cron", now.Add(-time.Hour)), ownedBy(newJob("backup-2", nil, complete), "cron", now)},
+			"",
+		},
+		{
+			"the latest run of the controller failed",
+			[]batchv1.Job{ownedBy(newJob("backup-1", nil, complete), "cron", now.Add(-time.Hour)), ownedBy(newJob("backup-2", nil, failed), "cron", now)},
+			"Job backup-2 failed: BackoffLimitExceeded",
+		},
+		{
+			"being deleted",
+			[]batchv1.Job{func() batchv1.Job {
+				j := newJob("a", nil, failed)
+				j.DeletionTimestamp = ptr.To(metav1.NewTime(now))
+				return *j
+			}()},
+			"",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := failedJobsMessage(tc.jobs); got != tc.want {
+				t.Errorf("failedJobsMessage = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStripJobKeepsWhatTheMonitorReads(t *testing.T) {
+	job := newJob("db-repair", map[string]string{"app.kubernetes.io/instance": "db"}, jobFailed("BackoffLimitExceeded", "limit"))
+	job.OwnerReferences = []metav1.OwnerReference{{Name: "owner", UID: "u", Controller: ptr.To(true)}}
+	job.ResourceVersion = "7"
+	job.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "kube-controller-manager"}}
+	job.Spec.Template.Spec.Containers = []corev1.Container{{Name: "repair", Image: "postgres"}}
+
+	out, err := stripJob(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.(*batchv1.Job)
+	if got.Name != job.Name || got.Namespace != job.Namespace || got.ResourceVersion != "7" ||
+		len(got.Labels) != 1 || len(got.OwnerReferences) != 1 || failedJobsMessage([]batchv1.Job{*got}) != "Job db-repair failed: BackoffLimitExceeded: limit" {
+		t.Errorf("stripped Job lost what the monitor reads: %+v", got)
+	}
+	if len(got.ManagedFields) != 0 || len(got.Spec.Template.Spec.Containers) != 0 {
+		t.Errorf("stripped Job kept its spec or managed fields: %+v", got)
 	}
 }
