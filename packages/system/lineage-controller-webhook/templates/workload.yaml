@@ -52,6 +52,9 @@ spec:
         {{- else }}
         - --zap-log-level=info
         {{- end }}
+        {{- with .Values.lineageControllerWebhook.encryptionKeyDrivers }}
+        - --encryption-key-drivers={{ join "," . }}
+        {{- end }}
         ports:
         - name: webhook
           containerPort: 9443

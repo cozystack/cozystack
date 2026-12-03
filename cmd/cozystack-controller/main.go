@@ -398,6 +398,15 @@ func main() {
 			setupLog.Error(err, "unable to create controller", "controller", "EncryptionKey")
 			os.Exit(1)
 		}
+		if err = (&encryptionkey.DataVolumeReconciler{
+			Client:   mgr.GetClient(),
+			Reader:   mgr.GetAPIReader(),
+			Drivers:  drivers,
+			Recorder: mgr.GetEventRecorderFor("encryptionkey-controller"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "EncryptionKeyDataVolume")
+			os.Exit(1)
+		}
 	}
 	if err = (&controller.CredentialValuesReconciler{
 		Client: mgr.GetClient(),
