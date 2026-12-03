@@ -41,6 +41,9 @@ tests:
       - equal:
           path: spec.components.cozystack-api.values.cozystackAPI.encryptionKeyDrivers
           value: [blockstor-csi]
+      - equal:
+          path: spec.components.lineage-controller-webhook.values.lineageControllerWebhook.encryptionKeyDrivers
+          value: [blockstor-csi]
 
   - it: keeps the generic variant's cozystack-api nodeSelector beside it
     set:
@@ -78,3 +81,5 @@ tests:
           path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys
       - notExists:
           path: spec.components.cozystack-api.values.cozystackAPI.encryptionKeyDrivers
+      - notExists:
+          path: spec.components.lineage-controller-webhook
