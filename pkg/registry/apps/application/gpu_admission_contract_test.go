@@ -90,7 +90,7 @@ func TestGPUCreateCrossKeyClosureAndChargeOnce(t *testing.T) {
 				objects = append(objects, gpuReservation("tenant-child", "vm-instance-existing", vmInstanceKind, tc.existing))
 			}
 			writes := 0
-			r := gpuProducerREST(t, vmInstanceKind, &writes, objects...)
+			r := gpuProducerREST(t, vmInstanceKind, &writes, append(objects, gpuClass("a"), gpuClass("b"))...)
 			app := gpuApplication(tc.namespace, "example", `{"gpus":[{"className":"`+tc.class+`","count":`+tc.count+`}]}`)
 			_, err := r.Create(request.WithNamespace(context.Background(), tc.namespace), app, nil, &metav1.CreateOptions{})
 			if tc.denied {
@@ -121,7 +121,7 @@ func TestGPURelevantUnavailableIsSanitizedBeforeWrite(t *testing.T) {
 				root.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"resourceQuotas":{"cpu":"invalid-quantity","gpuclass.cozystack.io/devices":"2"}}`)}
 			}
 			writes, lists := 0, 0
-			r := gpuProducerREST(t, vmInstanceKind, &writes, objects...)
+			r := gpuProducerREST(t, vmInstanceKind, &writes, append(objects, gpuClass("a"))...)
 			wrapped := interceptor.NewClient(r.w, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, out client.ObjectList, opts ...client.ListOption) error {
 				list, ok := out.(*helmv2.HelmReleaseList)
 				if !ok {

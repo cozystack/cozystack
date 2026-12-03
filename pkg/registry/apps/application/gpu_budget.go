@@ -184,22 +184,23 @@ func gpuDemand(kind string, raw []byte) (map[string]resource.Quantity, error) {
 	return out, nil
 }
 
-func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Application, oldValues []byte, saved ...*helmv2.HelmRelease) (field.ErrorList, error) {
+func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Application, oldValues []byte, saved ...*helmv2.HelmRelease) (field.ErrorList, map[string]storedGPUClass, error) {
 	var snapshot *helmv2.HelmRelease
 	if len(saved) > 0 {
 		snapshot = saved[0]
 	}
 	if r.kindName == "Tenant" {
-		return r.validateTenantGPUBudget(ctx, app, oldValues, snapshot)
+		errs, err := r.validateTenantGPUBudget(ctx, app, oldValues, snapshot)
+		return errs, nil, err
 	}
 	if r.kindName != vmInstanceKind && r.kindName != kubernetesNodesKind {
-		return nil, nil
+		return nil, nil, nil
 	}
 	demand, err := gpuDemand(r.kindName, specRaw(app))
 	if err != nil && sameGPUEntries(oldValues, specRaw(app)) && rawGPUEntriesOnly(oldValues) {
 		// Raw names stored before these rules stay as they are until edited;
 		// no GPU budget counts them, whatever else the write changes.
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
 		path := field.NewPath("spec", "gpus")
@@ -207,20 +208,25 @@ func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Applicat
 		if errors.As(err, &fieldErr) {
 			path = field.NewPath("spec", fieldErr.field)
 		}
-		return field.ErrorList{field.Invalid(path, "", "invalid GPU reservation")}, nil
+		return field.ErrorList{field.Invalid(path, "", "invalid GPU reservation")}, nil, nil
 	}
 	if r.kindName == kubernetesNodesKind && len(demand) > 0 {
 		if errs := workerReplicaBounds(specRaw(app)); len(errs) > 0 {
-			return errs, nil
+			return errs, nil, nil
 		}
 	}
 	previous, oldErr := gpuDemand(r.kindName, oldValues)
+	errs, vendors, err := r.validateGPUClasses(ctx, demand, previous, oldValues)
+	if len(errs) > 0 || err != nil {
+		return errs, nil, err
+	}
 	if len(demand) == 0 && len(previous) == 0 && oldErr == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	write := gpuQuotaWrite{kind: r.kindName, key: client.ObjectKey{Namespace: app.Namespace, Name: r.releaseConfig.Prefix + app.Name}, namespace: app.Namespace, raw: specRaw(app), oldRaw: oldValues}
 	write.saved = snapshot
-	return r.checkGPUWrite(ctx, write, field.NewPath("spec", "gpus"))
+	errs, err = r.checkGPUWrite(ctx, write, field.NewPath("spec", "gpus"))
+	return errs, vendors, err
 }
 
 // workerReplicaBounds refuses minReplicas above maxReplicas on a pool with

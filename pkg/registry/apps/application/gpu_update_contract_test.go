@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"testing"
 
-	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -42,13 +41,7 @@ func TestGPUOwnSourceChangeRechecksTheWholeAttempt(t *testing.T) {
 					own := gpuReservation(rootTenantNamespace, prefix+"example", kind, gpuUpdateValues(kind, 2))
 					own.UID, own.ResourceVersion = "original", "7"
 					creates := 0
-					r := gpuProducerREST(t, kind, &creates, root, own)
-					if kind == kubernetesNodesKind {
-						class := &cozyv1alpha1.GPUClass{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: cozyv1alpha1.GPUClassSpec{Mode: cozyv1alpha1.GPUModePassthrough}}
-						if err := r.w.Create(context.Background(), class); err != nil {
-							t.Fatal(err)
-						}
-					}
+					r := gpuProducerREST(t, kind, &creates, root, own, gpuClass("a"))
 					fresh := false
 					writes, callbacks, admissions := 0, 0, 0
 					freshUID := change == "UID at the same version"
@@ -201,7 +194,7 @@ func TestGPUUpdateKeepsUnchangedLegacyEntries(t *testing.T) {
 		{name: "the legacy entry is edited", next: `{"gpus":[{"name":"nvidia.com/Y","count":2}],"running":false}`, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", tc.next), []byte(legacy))
+			errs, _, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", tc.next), []byte(legacy))
 			if refused := err != nil || len(errs) > 0; refused != tc.refused {
 				t.Fatalf("errs=%v err=%v, want refused=%v", errs, err, tc.refused)
 			}
@@ -223,7 +216,7 @@ func TestGPUUpdateChecksUnreadableClassEntries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := gpuProducerREST(t, tc.kind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{"gpuclass.cozystack.io/devices": "1"}))
-			errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", tc.next), []byte(tc.old))
+			errs, _, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", tc.next), []byte(tc.old))
 			if refused := err != nil || len(errs) > 0; refused != tc.refused {
 				t.Fatalf("errs=%v err=%v, want refused=%v", errs, err, tc.refused)
 			}
@@ -251,7 +244,7 @@ func TestGPUSnapshotSkipsLegacyRawNeighbours(t *testing.T) {
 					gpuReservation("tenant-a", "vm-instance-legacy", vmInstanceKind, tc.neighbour),
 				}
 				creates := 0
-				r := gpuProducerREST(t, kind, &creates, objects...)
+				r := gpuProducerREST(t, kind, &creates, append(objects, gpuClass("a"))...)
 				app := gpuApplication("tenant-b", "example", `{"gpus":[{"className":"a","count":1}]}`)
 				namespace := "tenant-b"
 				if kind == "Tenant" {

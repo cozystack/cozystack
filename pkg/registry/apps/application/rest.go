@@ -238,7 +238,7 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 	r.warnRemovedKubernetesFields(ctx, app)
 	r.warnRemovedUserPasswords(ctx, app)
 
-	gErrs, gErr := r.validateGPUBudget(ctx, app, nil)
+	gErrs, gpuClasses, gErr := r.validateGPUBudget(ctx, app, nil)
 	if gErr != nil {
 		return nil, gErr
 	}
@@ -264,6 +264,9 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 	helmRelease, err := r.ConvertApplicationToHelmRelease(app)
 	if err != nil {
 		klog.Errorf("Conversion error: %v", err)
+		return nil, fmt.Errorf("conversion error: %v", err)
+	}
+	if err := stampGPUClasses(helmRelease, gpuClasses); err != nil {
 		return nil, fmt.Errorf("conversion error: %v", err)
 	}
 
@@ -658,7 +661,7 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 	if snapshot.Spec.Values != nil {
 		oldGPUValues = snapshot.Spec.Values.Raw
 	}
-	gErrs, gErr := r.validateGPUBudget(ctx, app, oldGPUValues, snapshot)
+	gErrs, gpuClasses, gErr := r.validateGPUBudget(ctx, app, oldGPUValues, snapshot)
 	if gErr != nil {
 		return nil, apierrors.IsConflict(gErr), gErr
 	}
@@ -675,6 +678,9 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 	helmRelease, err := r.ConvertApplicationToHelmRelease(app)
 	if err != nil {
 		klog.Errorf("Conversion error: %v", err)
+		return nil, false, fmt.Errorf("conversion error: %v", err)
+	}
+	if err := stampGPUClasses(helmRelease, gpuClasses); err != nil {
 		return nil, false, fmt.Errorf("conversion error: %v", err)
 	}
 

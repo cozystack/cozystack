@@ -28,7 +28,7 @@ func TestGPUEntryNamesExactlyOneSelector(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writes := 0
-			r := gpuProducerREST(t, vmInstanceKind, &writes, tenantHelmRelease(t, "root", rootTenantNamespace, nil))
+			r := gpuProducerREST(t, vmInstanceKind, &writes, tenantHelmRelease(t, "root", rootTenantNamespace, nil), gpuClass("a"))
 			app := gpuApplication(rootTenantNamespace, "example", `{"gpus":`+tc.gpus+`}`)
 			_, err := r.Create(request.WithNamespace(context.Background(), rootTenantNamespace), app, nil, &metav1.CreateOptions{})
 			if tc.denied {

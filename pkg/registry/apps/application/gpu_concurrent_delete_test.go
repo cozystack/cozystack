@@ -21,7 +21,7 @@ func TestGPUUpdateOfAConcurrentlyDeletedReleaseIsNotFound(t *testing.T) {
 	own := gpuReservation(rootTenantNamespace, "vm-instance-example", vmInstanceKind, `{"gpus":[{"className":"a"}]}`)
 	own.UID, own.ResourceVersion = "original", "7"
 	creates := 0
-	r := gpuProducerREST(t, vmInstanceKind, &creates, root, own)
+	r := gpuProducerREST(t, vmInstanceKind, &creates, root, own, gpuClass("a"))
 	deleted, writes := false, 0
 	wrapped := interceptor.NewClient(r.w, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, obj client.ObjectList, opts ...client.ListOption) error {

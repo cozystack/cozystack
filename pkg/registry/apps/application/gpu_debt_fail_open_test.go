@@ -56,7 +56,7 @@ func TestGPUUnsupportedDebtIsForbiddenWithoutWriteOrRetry(t *testing.T) {
 	root := tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{"gpuclass.cozystack.io/devices": "0"})
 	own := gpuReservation(rootTenantNamespace, "vm-instance-example", vmInstanceKind, `{"gpus":[{"className":"a","count":2}]}`)
 	creates := 0
-	r := gpuProducerREST(t, vmInstanceKind, &creates, root, own)
+	r := gpuProducerREST(t, vmInstanceKind, &creates, root, own, gpuClass("b"))
 	writes, callbacks := 0, 0
 	wrapped := interceptor.NewClient(r.w, interceptor.Funcs{Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
 		writes++
@@ -339,7 +339,7 @@ func TestGPUValidOldClassSwitchIsBudgetDenied(t *testing.T) {
 	child := tenantHelmRelease(t, "child", rootTenantNamespace, map[string]string{"gpuclass.cozystack.io/devices": "1", "b.gpuclass.cozystack.io/devices": "0"})
 	own := gpuReservation(rootTenantNamespace, "vm-instance-example", vmInstanceKind, `{"gpus":[{"className":"b"}]}`)
 	creates := 0
-	r := gpuProducerREST(t, vmInstanceKind, &creates, root, child, own)
+	r := gpuProducerREST(t, vmInstanceKind, &creates, root, child, own, gpuClass("a"))
 	writes := 0
 	wrapped := interceptor.NewClient(r.w, interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 		writes++

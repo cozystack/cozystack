@@ -100,6 +100,7 @@ func TestGPUBudgetRefusalStaysRefusedWhenItCannotBeExplained(t *testing.T) {
 	r := gpuProducerREST(t, vmInstanceKind, &writes,
 		tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "2"}),
 		gpuReservation(rootTenantNamespace, "vm-instance-held", vmInstanceKind, `{"gpus":[{"className":"a","count":2}]}`),
+		gpuClass("a"),
 	)
 	app := gpuApplication(rootTenantNamespace, "example", `{"gpus":[{"className":"a","count":1}]}`)
 	_, err := r.Create(request.WithNamespace(context.Background(), rootTenantNamespace), app, nil, &metav1.CreateOptions{})

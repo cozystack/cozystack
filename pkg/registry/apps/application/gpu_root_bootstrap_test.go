@@ -22,6 +22,7 @@ func TestGPURootWithoutReleaseFollowsOwnerEvidence(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			writes := 0
 			base := newTenantRESTExact(t)
+			storeGPUClasses(t, base.w, gpuClass("a"))
 			counted := interceptor.NewClient(base.w, interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				writes++
 				return c.Create(ctx, obj, opts...)

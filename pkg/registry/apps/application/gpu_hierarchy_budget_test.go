@@ -59,7 +59,7 @@ func TestGPUBudgetOfAnAncestorBoundsEverySubTenant(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writes := 0
-			r := gpuProducerREST(t, vmInstanceKind, &writes, tc.tenants...)
+			r := gpuProducerREST(t, vmInstanceKind, &writes, append(tc.tenants, gpuClass("a"))...)
 			app := gpuApplication(tc.namespace, "example", `{"gpus":[{"className":"a","count":`+tc.count+`}]}`)
 			_, err := r.Create(request.WithNamespace(context.Background(), tc.namespace), app, nil, &metav1.CreateOptions{})
 			if tc.denied {
