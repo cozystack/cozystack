@@ -31,6 +31,8 @@ type ConfigSpec struct {
 	Size resource.Quantity `json:"size"`
 	// StorageClass used to store the data.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 	// Enable external access from outside the cluster.
@@ -56,6 +58,7 @@ type ConfigSpec struct {
 type Backup struct {
 	// DEPRECATED: Retention strategy for cleaning up old backups.
 	// +kubebuilder:default:="--keep-last=3 --keep-daily=3 --keep-within-weekly=1m"
+	// +kubebuilder:validation:Pattern="^( *(--keep-(last|hourly|daily|weekly|monthly|yearly|tag|within|within-hourly|within-daily|within-weekly|within-monthly|within-yearly)(=| +)|-[lHdwmy](=| *))[A-Za-z0-9:_,./-]+)* *$"
 	CleanupStrategy string `json:"cleanupStrategy"`
 	// DEPRECATED: Enable regular backups (default: false).
 	// +kubebuilder:default:=false
@@ -68,15 +71,18 @@ type Backup struct {
 	S3AccessKey string `json:"s3AccessKey"`
 	// DEPRECATED: S3 bucket used for storing backups.
 	// +kubebuilder:default:="s3.example.org/mariadb-backups"
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	S3Bucket string `json:"s3Bucket"`
 	// DEPRECATED: AWS S3 region where backups are stored.
 	// +kubebuilder:default:="us-east-1"
+	// +kubebuilder:validation:Pattern="^[A-Za-z0-9_.-]*$"
 	S3Region string `json:"s3Region"`
 	// DEPRECATED: Secret key for S3 authentication.
 	// +kubebuilder:default:="<your-secret-key>"
 	S3SecretKey string `json:"s3SecretKey"`
 	// DEPRECATED: Cron schedule for automated backups.
 	// +kubebuilder:default:="0 2 * * *"
+	// +kubebuilder:validation:Pattern="^[-0-9A-Za-z*/,@? ]*$"
 	Schedule string `json:"schedule"`
 }
 

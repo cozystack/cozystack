@@ -21,6 +21,8 @@ type ConfigSpec struct {
 	Locking bool `json:"locking"`
 	// Selects a specific BucketClass by storage pool name.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
 	StoragePool string `json:"storagePool,omitempty"`
 	// Deploys the web UI (s3manager) with its Service and its Ingress or HTTPRoute at `<bucket>.<tenant host>`. Set to `false` to run the bucket without them.
 	// +kubebuilder:default:=true

@@ -14,6 +14,29 @@
       byte-for-byte what it rendered before Proxmox existed. */}}
 {{- if eq (.Values.substrate | default "kubevirt") "proxmox" }}
 {{- if and .Values._namespace.etcd .Values.proxmox.csi.enabled }}
+{{- /* The vendored chart writes each storage class field into its StorageClass
+      unquoted, so every one is held to what Kubernetes and Proxmox accept
+      there before it is handed on. */}}
+{{- range $i, $sc := .Values.proxmox.csi.storageClasses }}
+{{-   $name := toString (dig "name" "" $sc) }}
+{{-   if not (and (le (len $name) 253) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)) }}
+{{-     fail (printf "proxmox.csi.storageClasses[%d].name is %q: a StorageClass name must be a DNS subdomain such as fast-ssd" $i $name) }}
+{{-   end }}
+{{-   $storage := toString (dig "storage" "" $sc) }}
+{{-   if not (regexMatch "^[A-Za-z]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" $storage) }}
+{{-     fail (printf "proxmox.csi.storageClasses[%d].storage is %q: a Proxmox storage id starts with a letter and holds letters, digits, '-', '_' and '.'" $i $storage) }}
+{{-   end }}
+{{-   with dig "fstype" "" $sc }}
+{{-     if not (has (toString .) (list "ext4" "xfs")) }}
+{{-       fail (printf "proxmox.csi.storageClasses[%d].fstype is %q: use ext4 or xfs" $i (toString .)) }}
+{{-     end }}
+{{-   end }}
+{{-   with dig "reclaimPolicy" "" $sc }}
+{{-     if not (has (toString .) (list "Delete" "Retain")) }}
+{{-       fail (printf "proxmox.csi.storageClasses[%d].reclaimPolicy is %q: use Delete or Retain" $i (toString .)) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

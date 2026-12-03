@@ -46,6 +46,37 @@
 {{-   end }}
 {{-   $_ := set $allPools $poolName $pool.diskType }}
 {{- end }}
+{{- $zoneNodeSelectors := dict }}
+{{- range $zoneName, $zone := ternary .Values.volume.zones dict (eq .Values.topology "MultiZone") }}
+{{-   if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $zoneName) }}
+{{-     fail (printf "volume.zones key %q must be a valid DNS label (lowercase alphanumeric and hyphens, no dots)." $zoneName) }}
+{{-   end }}
+{{-   with $zone.dataCenter }}
+{{-     if not (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" .) }}
+{{-       fail (printf "volume.zones.%s.dataCenter %q must be letters, digits, '-', '_' or '.', starting and ending with a letter or digit." $zoneName .) }}
+{{-     end }}
+{{-   end }}
+{{-   $selector := dict "topology.kubernetes.io/zone" $zoneName }}
+{{-   with $zone.nodeSelector }}
+{{-     $selector = fromYaml . }}
+{{- /* fromYaml reports a parse error as the one key "Error", holding a
+       message that starts with "error ". A selector on a label named Error
+       never looks like that, as a label value holds no space. The test is
+       cozy-lib.yaml.fromYaml's, inline to keep this field's message. */}}
+{{-     if and (eq (len $selector) 1) (hasPrefix "error " (toString (get $selector "Error"))) }}
+{{-       fail (printf "volume.zones.%s.nodeSelector must be a YAML map of node labels: %s" $zoneName (get $selector "Error")) }}
+{{-     end }}
+{{-     range $key, $value := $selector }}
+{{-       if not (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" $key) }}
+{{-         fail (printf "volume.zones.%s.nodeSelector key %q is not a valid label key." $zoneName $key) }}
+{{-       end }}
+{{-       if not (and (kindIs "string" $value) (regexMatch "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$" $value) (le (len $value) 63)) }}
+{{-         fail (printf "volume.zones.%s.nodeSelector value of %q must be a label value string." $zoneName $key) }}
+{{-       end }}
+{{-     end }}
+{{-   end }}
+{{-   $_ := set $zoneNodeSelectors $zoneName (printf "%s\n" (toYaml $selector)) }}
+{{- end }}
 {{- if eq .Values.topology "MultiZone" }}
 {{-   range $zoneName, $zone := .Values.volume.zones }}
 {{-     range $poolName, $pool := (dig "pools" dict $zone) }}
@@ -214,10 +245,21 @@ spec:
     namespace: cozy-system
   interval: 30s
   timeout: 10m
+  {{- /* Flux remediates a failed install by uninstalling and a failed upgrade
+         by rolling back, and with retries: -1 it does so on every attempt. A
+         release waiting on tenant quota for the admin volume would then roll
+         the s3 pods back and forth with the [grpc.s3] restart annotation.
+         RetryOnFailure keeps what was applied and retries it. */}}
   install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 30s
     remediation:
       retries: -1
   upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 30s
     remediation:
       retries: -1
   valuesFrom:
@@ -237,19 +279,25 @@ spec:
         {{- /* An explicit null is dropped before schema validation, so neither
                bound sees it, and the master exits on the empty flag it renders. */}}
         volumeSizeLimitMB: {{ required "master.volumeSizeLimitMB must be set" .Values.master.volumeSizeLimitMB }}
-        resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.master.resourcesPreset .Values.master.resources $) | nindent 10 }}
+{{- $masterResources := include "cozy-lib.resources.defaultingSanitize" (list .Values.master.resourcesPreset .Values.master.resources $) | fromYaml }}
+        resources: {{- toYaml $masterResources | nindent 10 }}
+        extraEnvironmentVars:
+          GOMEMLIMIT: {{ include "cozy-lib.resources.goMemLimit" $masterResources | quote }}
       volume:
         {{ if eq .Values.topology "MultiZone" }}
         enabled: false
         {{- end }}
         replicas: {{ .Values.volume.replicas }}
-        resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.volume.resourcesPreset .Values.volume.resources $) | nindent 10 }}
+{{- $volumeResources := include "cozy-lib.resources.defaultingSanitize" (list .Values.volume.resourcesPreset .Values.volume.resources $) | fromYaml }}
+        resources: {{- toYaml $volumeResources | nindent 10 }}
+        extraEnvironmentVars:
+          GOMEMLIMIT: {{ include "cozy-lib.resources.goMemLimit" $volumeResources | quote }}
         dataDirs:
         - name: data1
           type: "persistentVolumeClaim"
           size: "{{ .Values.volume.size }}"
           {{- with .Values.volume.storageClass }}
-          storageClass: {{ . }}
+          storageClass: {{ . | quote }}
           {{- end }}
           maxVolumes: 0
         {{- if .Values.volume.diskType }}
@@ -260,15 +308,21 @@ spec:
       volumes:
         {{- if eq .Values.topology "Simple" }}
         {{- range $poolName, $pool := .Values.volume.pools }}
-        {{ $poolName }}:
+        {{ $poolName | quote }}:
           replicas: {{ ternary $pool.replicas $.Values.volume.replicas (hasKey $pool "replicas") }}
-          resources: {{- include "cozy-lib.resources.defaultingSanitize" (list ($pool.resourcesPreset | default $.Values.volume.resourcesPreset) (default dict $pool.resources) $) | nindent 12 }}
+{{- $poolResources := include "cozy-lib.resources.defaultingSanitize" (list ($pool.resourcesPreset | default $.Values.volume.resourcesPreset) (default dict $pool.resources) $) | fromYaml }}
+          resources: {{- toYaml $poolResources | nindent 12 }}
+          {{- /* The subchart merges volume into every entry of volumes, so a
+                 pool that does not set its own value runs on the default
+                 volume's, sized for a different limit. */}}
+          extraEnvironmentVars:
+            GOMEMLIMIT: {{ include "cozy-lib.resources.goMemLimit" $poolResources | quote }}
           dataDirs:
           - name: data1
             type: "persistentVolumeClaim"
             size: "{{ $pool.size | default $.Values.volume.size }}"
             {{- with ($pool.storageClass | default $.Values.volume.storageClass) }}
-            storageClass: "{{ . }}"
+            storageClass: {{ . | quote }}
             {{- end }}
             maxVolumes: 0
           extraArgs:
@@ -276,24 +330,21 @@ spec:
         {{- end }}
         {{- else if eq .Values.topology "MultiZone" }}
         {{- range $zoneName, $zone := .Values.volume.zones }}
-        {{ $zoneName }}:
+        {{ $zoneName | quote }}:
           replicas: {{ ternary $zone.replicas $.Values.volume.replicas (hasKey $zone "replicas") }}
-          resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $.Values.volume.resourcesPreset $.Values.volume.resources $) | nindent 12 }}
+          resources: {{- toYaml $volumeResources | nindent 12 }}
+          extraEnvironmentVars:
+            GOMEMLIMIT: {{ include "cozy-lib.resources.goMemLimit" $volumeResources | quote }}
           dataDirs:
           - name: data1
             type: "persistentVolumeClaim"
             size: "{{ $zone.size | default $.Values.volume.size }}"
             {{- with ($zone.storageClass | default $.Values.volume.storageClass) }}
-            storageClass: "{{ . }}"
+            storageClass: {{ . | quote }}
             {{- end }}
             maxVolumes: 0
-          nodeSelector: |
-            {{- with $zone.nodeSelector }}
-{{ . | indent 12 }}
-            {{- else }}
-            topology.kubernetes.io/zone: {{ $zoneName }}
-            {{- end }}
-          dataCenter: {{ $zone.dataCenter | default $zoneName }}
+          nodeSelector: {{ get $zoneNodeSelectors $zoneName | quote }}
+          dataCenter: {{ $zone.dataCenter | default $zoneName | quote }}
           {{- if $.Values.volume.diskType }}
           extraArgs:
           - "-disk={{ $.Values.volume.diskType }}"
@@ -301,24 +352,25 @@ spec:
         {{- end }}
         {{- range $zoneName, $zone := .Values.volume.zones }}
         {{- range $poolName, $pool := (dig "pools" dict $zone) }}
-        {{ $zoneName }}-{{ $poolName }}:
+        {{ printf "%s-%s" $zoneName $poolName | quote }}:
           replicas: {{ ternary $pool.replicas (ternary $zone.replicas $.Values.volume.replicas (hasKey $zone "replicas")) (hasKey $pool "replicas") }}
-          resources: {{- include "cozy-lib.resources.defaultingSanitize" (list ($pool.resourcesPreset | default $.Values.volume.resourcesPreset) (default dict $pool.resources) $) | nindent 12 }}
+{{- $poolResources := include "cozy-lib.resources.defaultingSanitize" (list ($pool.resourcesPreset | default $.Values.volume.resourcesPreset) (default dict $pool.resources) $) | fromYaml }}
+          resources: {{- toYaml $poolResources | nindent 12 }}
+          {{- /* The subchart merges volume into every entry of volumes, so a
+                 pool that does not set its own value runs on the default
+                 volume's, sized for a different limit. */}}
+          extraEnvironmentVars:
+            GOMEMLIMIT: {{ include "cozy-lib.resources.goMemLimit" $poolResources | quote }}
           dataDirs:
           - name: data1
             type: "persistentVolumeClaim"
             size: "{{ $pool.size | default $zone.size | default $.Values.volume.size }}"
             {{- with ($pool.storageClass | default $zone.storageClass | default $.Values.volume.storageClass) }}
-            storageClass: "{{ . }}"
+            storageClass: {{ . | quote }}
             {{- end }}
             maxVolumes: 0
-          nodeSelector: |
-            {{- with $zone.nodeSelector }}
-{{ . | indent 12 }}
-            {{- else }}
-            topology.kubernetes.io/zone: {{ $zoneName }}
-            {{- end }}
-          dataCenter: {{ $zone.dataCenter | default $zoneName }}
+          nodeSelector: {{ get $zoneNodeSelectors $zoneName | quote }}
+          dataCenter: {{ $zone.dataCenter | default $zoneName | quote }}
           extraArgs:
           - "-disk={{ $pool.diskType }}"
         {{- end }}
@@ -333,13 +385,17 @@ spec:
         {{- end }}
         replicas: {{ .Values.filer.replicas }}
         s3:
-          domainName: {{ .Values.host | default (printf "s3.%s" $host) }}
-        resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.filer.resourcesPreset .Values.filer.resources $) | nindent 10 }}
+          domainName: {{ .Values.host | default (printf "s3.%s" $host) | quote }}
+{{- $filerResources := include "cozy-lib.resources.defaultingSanitize" (list .Values.filer.resourcesPreset .Values.filer.resources $) | fromYaml }}
+        resources: {{- toYaml $filerResources | nindent 10 }}
+        extraEnvironmentVars:
+          GOMEMLIMIT: {{ include "cozy-lib.resources.goMemLimit" $filerResources | quote }}
       s3:
         replicas: {{ .Values.s3.replicas }}
         ingress:
+          enabled: {{ not (empty $ingress) }}
           className: {{ $ingress }}
-          host: {{ .Values.host | default (printf "s3.%s" $host) }}
+          host: {{ .Values.host | default (printf "s3.%s" $host) | quote }}
           annotations:
             # Limit single PUT request to 5GB to enforce multipart uploads for large files.
             # This prevents issues with large file uploads and reduces support load.
@@ -362,17 +418,38 @@ spec:
             {{- end }}
           tls:
             - hosts:
-              - {{ .Values.host | default (printf "s3.%s" $host) }}
+              - {{ .Values.host | default (printf "s3.%s" $host) | quote }}
               {{- /* Operator wildcard mode: no per-host secret — ingress-nginx
                      falls back to the default SSL certificate while the tls
                      section keeps the HTTP-to-HTTPS redirect enforced. */}}
               {{- if not $wildcardSecret }}
               secretName: {{ .Release.Name }}-s3-ingress-tls
               {{- end }}
-        resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.s3.resourcesPreset .Values.s3.resources $) | nindent 10 }}
+{{- $s3Resources := include "cozy-lib.resources.defaultingSanitize" (list .Values.s3.resourcesPreset .Values.s3.resources $) | fromYaml }}
+        resources: {{- toYaml $s3Resources | nindent 10 }}
+        extraEnvironmentVars:
+          GOMEMLIMIT: {{ include "cozy-lib.resources.goMemLimit" $s3Resources | quote }}
+      admin:
+        enabled: {{ .Values.lifecycle.enabled }}
+        secret:
+          existingSecret: {{ .Release.Name }}-admin-credentials
+        {{- with .Values.lifecycle.storageClass }}
+        data:
+          storageClass: {{ . | quote }}
+        {{- end }}
+      worker:
+        enabled: {{ .Values.lifecycle.enabled }}
       cosi:
         driverName: "{{ .Release.Namespace }}.seaweedfs.objectstorage.k8s.io"
         bucketClassName: "{{ .Release.Namespace }}"
+        orphanIdentities:
+          {{- $orphans := dig "orphanIdentities" "auto" (.Values.cosi | default dict) }}
+          {{- if eq $orphans "auto" }}
+          {{- /* A filer published for Client-topology clusters (ingress.yaml)
+                 holds identities of BucketAccesses in those clusters. */}}
+          {{- $orphans = ternary "report" "delete" (not (empty .Values.filer.grpcHost)) }}
+          {{- end }}
+          mode: {{ $orphans | quote }}
         resources:
           requests:
             cpu: "100m"
@@ -502,4 +579,22 @@ spec:
     app.kubernetes.io/component: s3
     app.kubernetes.io/name: seaweedfs
   version: {{ $.Chart.Version }}
+{{- if .Values.lifecycle.enabled }}
+{{- range $component := list "admin" "worker" }}
+---
+apiVersion: cozystack.io/v1alpha1
+kind: WorkloadMonitor
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+spec:
+  replicas: 1
+  minReplicas: 1
+  kind: seaweedfs
+  type: {{ $component }}
+  selector:
+    app.kubernetes.io/component: {{ $component }}
+    app.kubernetes.io/name: seaweedfs
+  version: {{ $.Chart.Version }}
+{{- end }}
+{{- end }}
 {{- end }}

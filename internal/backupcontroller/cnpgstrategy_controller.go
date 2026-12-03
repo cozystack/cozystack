@@ -175,13 +175,11 @@ const (
 	// against an unreachable target reproduces the same FATAL.
 	cnpgRecoveryMaxInspectPods = 5
 
-	// Cap on the wall-clock time a BackupJob can spend observing a
-	// cnpg.io/Backup stuck in phase=failed before the driver gives up and
-	// marks the BackupJob Failed. CNPG can transition out of "failed" on
-	// internal retries (e.g. transient instance-manager restart), so we
-	// don't fail on the first observation. But without this cap, a
-	// permanently-broken Backup would pin the BackupJob in Running forever,
-	// blocking later runs and wedging the Plan-controller queue.
+	// Cap on the wall-clock time a BackupJob waits for the barman-cloud
+	// plugin rollout before the cnpg.io/Backup exists. A Backup that exists
+	// is not capped: CloudNativePG keeps a healthy one pending while another
+	// backup of the same Cluster runs, or while it restarts one on another
+	// instance, so no fixed deadline tells those apart from a stuck one.
 	cnpgDefaultBackupDeadline = 30 * time.Minute
 
 	cnpgClusterHealthyPhase = "Cluster in healthy state"
@@ -433,7 +431,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		if j.Status.BackupRef != nil {
 			return ctrl.Result{}, nil
 		}
-		artifact, err := r.createCNPGBackupArtifact(ctx, j, resolved, cnpgBackup, clusterName, serverName, attachment.flavor, rendered, app)
+		artifact, err := r.createCNPGBackupArtifact(ctx, j, resolved, cnpgBackup, clusterName, serverName, attachment.flavor, attachment.imageName, rendered, app)
 		if err != nil {
 			return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to create Backup artifact: %v", err))
 		}
@@ -453,44 +451,46 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		return ctrl.Result{}, nil
 
 	case cnpgBackupPhaseFailed:
-		// CNPG can transition the same Backup CR back out of "failed" when it
-		// retries internally (e.g., after a transient instance-manager
-		// restart), so we don't fail the BackupJob on the first observation.
-		// But without a cap a permanently-broken Backup would pin the
-		// BackupJob in Running forever; once StartedAt + cnpgDefaultBackupDeadline
-		// has elapsed and the cnpg.io/Backup is still failed, we give up.
-		if cnpgBackupDeadlineExceeded(j.Status.StartedAt) {
-			final := message
-			if final == "" {
-				final = fmt.Sprintf(
-					"cnpg.io Backup remained in phase=failed past %s deadline",
-					cnpgDefaultBackupDeadline)
-			}
-			return r.markBackupJobFailed(ctx, j, final)
-		}
-		if message == "" {
-			message = "cnpg.io Backup reported phase=failed; awaiting recovery or retry"
-		}
-		apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "CNPGBackupTransientFailure",
-			Message: message,
-		})
-		if err := r.Status().Update(ctx, j); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+		// CloudNativePG does not reconcile a Backup out of a terminal phase,
+		// so waiting on a failed one cannot change the outcome.
+		return r.markBackupJobFailed(ctx, j, cnpgBackupFailedMessage(cnpgBackup, message))
 
 	default:
+		waiting := fmt.Sprintf("waiting for cnpg.io/Backup %s/%s, phase %q",
+			cnpgBackup.Namespace, cnpgBackup.Name, phase)
+		if apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  "WaitingForCNPGBackup",
+			Message: waiting,
+		}) {
+			if err := r.Status().Update(ctx, j); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
 	}
 }
 
+// cnpgBackupFailedMessage carries the error CloudNativePG recorded. When the
+// plugin run itself failed that is only its exit status, and the storage
+// error behind it is logged by the plugin-barman-cloud sidecar.
+func cnpgBackupFailedMessage(b *cnpgtypes.Backup, errText string) string {
+	if errText == "" {
+		errText = "no error recorded"
+	}
+	message := fmt.Sprintf("cnpg.io/Backup %s/%s failed: %s", b.Namespace, b.Name, errText)
+	if strings.Contains(errText, "exit status") {
+		message += "; the cause is in the log of the plugin-barman-cloud sidecar of the instance that ran it"
+	}
+	return message
+}
+
 // cnpgBackupDeadlineExceeded reports whether enough wall-clock time has
-// elapsed since the BackupJob started that we should stop polling a stuck
-// cnpg.io/Backup and fail the run. Returns false when StartedAt is nil so
-// the very first reconcile (which sets StartedAt) does not trip the gate.
+// elapsed since the BackupJob started that we should stop waiting for the
+// barman-cloud plugin rollout and fail the run. Returns false when
+// StartedAt is nil so the very first reconcile (which sets StartedAt) does
+// not trip the gate.
 func cnpgBackupDeadlineExceeded(startedAt *metav1.Time) bool {
 	if startedAt == nil {
 		return false
@@ -616,6 +616,7 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 	attachment := cnpgPluginAttachment{
 		serverName:    serverName,
 		flavor:        cnpgImageFlavor(existing.Spec.ImageName),
+		imageName:     existing.Spec.ImageName,
 		clusterStatus: existing.Status,
 	}
 	if live := currentBarmanServerName(existing); live != "" {
@@ -672,6 +673,9 @@ type cnpgPluginAttachment struct {
 	serverName string
 	// flavor is the image flavor the live Cluster runs.
 	flavor string
+	// imageName is the live Cluster's spec.imageName, see
+	// cnpgBackupSnapshot.ImageName.
+	imageName string
 	// missing reports a Cluster that carried no barman-cloud plugin.
 	missing       bool
 	clusterStatus cnpgtypes.ClusterStatus
@@ -811,7 +815,7 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 	j *backupsv1alpha1.BackupJob,
 	resolved *ResolvedBackupConfig,
 	cnpgBackup *cnpgtypes.Backup,
-	clusterName, serverName, flavor string,
+	clusterName, serverName, flavor, imageName string,
 	rendered *strategyv1alpha1.CNPGTemplate,
 	sourceApp *postgresapp.Postgres,
 ) (*backupsv1alpha1.Backup, error) {
@@ -836,7 +840,7 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 		driverMD[cnpgMajorVersionKey] = strconv.Itoa(cnpgBackup.Status.MajorVersion)
 	}
 
-	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters, flavor)
+	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters, flavor, imageName)
 	if err != nil {
 		return nil, fmt.Errorf("encode source snapshot for Backup.status.underlyingResources: %w", err)
 	}
@@ -1050,6 +1054,12 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		if backupMajor == 0 {
+			// The chart restores a backup taken on a held bullseye image onto
+			// that image and refuses one of another major than spec.version,
+			// which would wedge the restore after the purge.
+			backupMajor = cnpgImageMajor(snapshot.ImageName)
+		}
 		targetMajor := postgresAppMajorVersion(targetApp.Spec.Version)
 		switch {
 		case backupMajor == 0 || targetMajor == 0:
@@ -1158,7 +1168,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			logger.Info("restored WAL-archive serverName collided with the recovery source",
 				"cluster", clusterName, "serverName", newServerName)
 		}
-		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA, sourceDatabases, sourceUsers); err != nil {
+		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
 			// Resume HR before terminal failure so an operator deleting
 			// the failed RestoreJob does not leave the HR stuck.
 			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false)
@@ -1469,8 +1479,9 @@ func (r *RestoreJobReconciler) patchPostgresAppForRestore(
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
 	sourceUsers map[string]postgresapp.User,
+	sourceImageName string,
 ) error {
-	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID, credsRef, caRef, sourceDatabases, sourceUsers)
+	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID, credsRef, caRef, sourceDatabases, sourceUsers, sourceImageName)
 	return r.Patch(ctx, patched, client.MergeFrom(app), client.FieldOwner(cnpgFieldManager))
 }
 
@@ -1497,6 +1508,9 @@ func (r *RestoreJobReconciler) disablePostgresAppBootstrap(ctx context.Context, 
 	}
 	patched := app.DeepCopy()
 	patched.Spec.Bootstrap.Enabled = false
+	// The restored Cluster runs that image from here on; left in the spec, the
+	// value would outlive the Cluster's own image once it moves.
+	patched.Spec.Bootstrap.SourceImageName = ""
 	return r.Patch(ctx, patched, client.MergeFrom(app), client.FieldOwner(cnpgFieldManager))
 }
 
@@ -1531,6 +1545,7 @@ func buildPostgresAppRestorePatch(
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
 	sourceUsers map[string]postgresapp.User,
+	sourceImageName string,
 ) *postgresapp.Postgres {
 	patched := app.DeepCopy()
 	patched.Spec.Bootstrap.Enabled = true
@@ -1541,6 +1556,9 @@ func buildPostgresAppRestorePatch(
 	patched.Spec.Bootstrap.NewServerName = newServerName
 	patched.Spec.Bootstrap.RecoveryTime = recoveryTime
 	patched.Spec.Bootstrap.BackupID = backupID
+	// Set or cleared on every restore: a value left by an earlier restore of
+	// another backup would name an image this one was not taken on.
+	patched.Spec.Bootstrap.SourceImageName = sourceImageName
 
 	patched.Spec.Backup.DestinationPath = sourceDestinationPath
 	patched.Spec.Backup.EndpointURL = sourceEndpointURL
@@ -1608,6 +1626,10 @@ func buildPostgresAppRestorePatch(
 // safely onto the same family: the two ship different glibc versions, which
 // invalidates collatable indexes, and postgis objects need the postgis
 // libraries.
+//
+// ImageName is the source Cluster's spec.imageName, handed to the chart on
+// restore as bootstrap.sourceImageName: the chart decides whether recovered
+// data has to stay on the image that built it.
 type cnpgBackupSnapshot struct {
 	Kind       string                          `json:"kind"`
 	APIVersion string                          `json:"apiVersion"`
@@ -1615,6 +1637,31 @@ type cnpgBackupSnapshot struct {
 	Users      map[string]postgresapp.User     `json:"users,omitempty"`
 	Parameters map[string]string               `json:"parameters,omitempty"`
 	Flavor     string                          `json:"flavor,omitempty"`
+	ImageName  string                          `json:"imageName,omitempty"`
+}
+
+// cnpgImageMajor reads the PostgreSQL major from a CloudNativePG operand
+// image, whose tags all start with it (17.7, 17.12-standard-trixie,
+// 17-3.6.1-standard-trixie); 0 when the tag does not.
+func cnpgImageMajor(image string) int {
+	name := image[strings.LastIndex(image, "/")+1:]
+	if i := strings.Index(name, "@"); i >= 0 {
+		name = name[:i]
+	}
+	i := strings.Index(name, ":")
+	if i < 0 {
+		return 0
+	}
+	tag := name[i+1:]
+	end := strings.IndexFunc(tag, func(r rune) bool { return r < '0' || r > '9' })
+	if end < 0 {
+		end = len(tag)
+	}
+	major, err := strconv.Atoi(tag[:end])
+	if err != nil {
+		return 0
+	}
+	return major
 }
 
 const cnpgBackupSnapshotKind = "CNPGBackupSnapshot"
@@ -1629,7 +1676,7 @@ var cnpgBackupSnapshotAPIVersion = backupsv1alpha1.GroupVersion.String()
 // runtime.RawExtension suitable for Backup.Status.UnderlyingResources.
 // flavor is the live Cluster's, not app.Spec.Flavor: the chart refuses a
 // flavor change, but the app keeps the refused value.
-func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]string, flavor string) (*runtime.RawExtension, error) {
+func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]string, flavor, imageName string) (*runtime.RawExtension, error) {
 	if app == nil {
 		return nil, nil
 	}
@@ -1640,6 +1687,7 @@ func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]
 		Users:      app.Spec.Users,
 		Parameters: parameters,
 		Flavor:     flavor,
+		ImageName:  imageName,
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -2210,16 +2258,20 @@ func buildBarmanPlugin(objectStoreName, serverName string) cnpgtypes.PluginConfi
 // cannot get right on its own.
 //
 // Resources: the plugin injects the sidecar with no resources. This ObjectStore
-// lands in the application's namespace, and a tenant with resourceQuotas set
-// carries a LimitRange (packages/apps/tenant/templates/quota.yaml) that defaults
-// every container to 128Mi; the sidecar is OOMKilled mid-backup under it,
-// leaving the ObjectStore healthy and the backup failed. Measured cgroup
+// lands in the application's namespace, and a tenant whose resourceQuotas bound
+// memory carries a LimitRange (packages/apps/tenant/templates/quota.yaml) that
+// defaults every container to 128Mi; the sidecar is OOMKilled mid-backup under
+// it, leaving the ObjectStore healthy and the backup failed. Measured cgroup
 // high-water mark on a 38 MB database is 254 MiB, so 128Mi cannot hold it. A
-// tenant that leaves resourceQuotas empty has no LimitRange, and there the
-// sidecar had no requests and no limit at all. 256Mi holds the measured working
-// set and 1Gi is four times the measurement. No CPU limit is set, matching the
-// entityOperator precedent in packages/apps/kafka: a throttled sidecar stalls
-// WAL archiving instead of failing it.
+// tenant whose resourceQuotas bound none of cpu, memory or ephemeral-storage has
+// no LimitRange, and there the sidecar had no requests and no limit at all.
+// 256Mi holds the measured working set and 1Gi is four times the measurement.
+// The CPU limit is explicit for the same reason: left unset, a LimitRange under
+// a cpu quota gives the sidecar its 250m default,
+// so gzip compression of full backups and WAL segments runs on a quarter of a
+// core (a 1.6 GB database took 30 minutes to back up). One core keeps the
+// sidecar from starving the instance while removing that ceiling; it counts
+// against the tenant's limits.cpu budget, one core per instance pod.
 //
 // Checksum: since botocore ~1.36 the default (when_supported) attaches a
 // flexible checksum to every PutObject, which non-AWS S3-compatible backends
@@ -2239,6 +2291,7 @@ func barmanSidecarConfiguration() *cnpgtypes.InstanceSidecarConfiguration {
 				corev1.ResourceMemory: resource.MustParse("256Mi"),
 			},
 			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("1"),
 				corev1.ResourceMemory: resource.MustParse("1Gi"),
 			},
 		},

@@ -31,11 +31,14 @@
         "properties": {
           "arch": {
             "description": "Architecture.",
-            "type": "string"
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]*$"
           },
           "hostname": {
-            "description": "Hostname.",
-            "type": "string"
+            "description": "Hostname, a DNS subdomain such as `node1` or `node1.rack2.example.com`.",
+            "type": "string",
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
           },
           "ip": {
             "description": "IP address configuration.",

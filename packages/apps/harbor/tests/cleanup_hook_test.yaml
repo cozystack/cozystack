@@ -84,9 +84,11 @@ tests:
       # The solver sweep must be scoped to this release's host, not a
       # namespace-wide label sweep, so sibling apps' in-flight challenges in
       # the shared tenant namespace are never touched.
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: HOST="harbor-test\.example\.org"
+      - equal:
+          path: spec.template.spec.containers[0].env[1]
+          value:
+            name: HOST
+            value: harbor-test.example.org
       # Challenges are filtered by .spec.dnsName == $HOST.
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
@@ -288,3 +290,24 @@ tests:
       - equal:
           path: subjects[0].name
           value: harbor-test-cleanup
+
+  - it: refuses a host that is not a DNS name
+    set:
+      host: 'x"; $(id) #'
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/host'.*does not match pattern"
+
+  - it: keeps the host out of the script text
+    set:
+      host: registry.example.com
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[1].value
+          value: registry.example.com
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: registry\.example\.com

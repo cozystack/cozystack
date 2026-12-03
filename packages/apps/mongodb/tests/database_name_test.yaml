@@ -1,0 +1,59 @@
+suite: mongodb database names
+# A database name reaches the PerconaServerMongoDB user roles quoted, and is
+# held to MongoDB's own rule for one, no narrower.
+templates:
+  - templates/mongodb.yaml
+release:
+  name: test-mongodb
+  namespace: tenant-test
+set:
+  _cluster:
+    cluster-domain: cozy.local
+  users:
+    app: {}
+tests:
+  - it: accepts a name with + and @
+    set:
+      databases:
+        orders+eu@prod:
+          roles:
+            admin: [app]
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - contains:
+          path: spec.users[0].roles
+          content:
+            name: readWrite
+            db: orders+eu@prod
+
+  - it: refuses a name with a character MongoDB does not allow
+    set:
+      databases:
+        "orders.eu":
+          roles:
+            admin: [app]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid database name "orders.eu": a database name must be 1 to 63 characters and must not contain'
+
+  - it: refuses a name with a line break
+    set:
+      databases:
+        "orders\n- name: x":
+          roles:
+            admin: [app]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid database name .*: a database name must be 1 to 63 characters'
+
+  - it: refuses a name of 64 characters
+    set:
+      databases:
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:
+          roles:
+            admin: [app]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'a database name must be 1 to 63 characters'

@@ -46,6 +46,19 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'release') &&
       github.event.pull_request.user.login == 'cozystack-ci[bot]'
 
+    # One finalize at a time across release PRs. Each decides `latest` from the
+    # releases already published, then moves it on the release page, the image
+    # :latest aliases and cozy-installer:latest minutes later, so two
+    # overlapping runs could both decide they are the newest and leave `latest`
+    # on the older line. The group repeats the `if:` above so a PR that skips
+    # finalize never joins it, and `queue: max` lets every merged release wait
+    # its turn: by default GitHub keeps one pending job per group and cancels
+    # the older one when a third arrives.
+    concurrency:
+      group: ${{ (github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'release') && github.event.pull_request.user.login == 'cozystack-ci[bot]') && 'release-finalize' || format('release-finalize-skipped-{0}', github.event.pull_request.number) }}
+      cancel-in-progress: false
+      queue: max
+
     env:
       # The registry promotion writes to: component images and the cozy-installer
       # chart. GHCR — the release registry tags.yaml builds rc images into — NOT
@@ -305,9 +318,12 @@ jobs:
               }
             }
 
-      # Publish draft release and ensure correct latest flag
-      - name: Publish draft release
-        id: publish
+      # Pick the draft this run publishes and decide whether it becomes `latest`,
+      # before any registry write: a missing draft then fails the job while no
+      # stable image name exists yet, and the retag, the chart and the release
+      # page all act on this one decision.
+      - name: Resolve draft release
+        id: resolve
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           github-token: ${{ steps.app-token.outputs.token }}
@@ -390,10 +406,16 @@ jobs:
             const isOutdated = maxRelease && compareSemver(currentSemver, maxRelease.semver) < 0;
             const makeLatest = (isRc || isOutdated) ? 'false' : 'true';
 
-            // The image retag step below reuses this exact decision to gate
+            // The retag and chart steps below reuse this exact decision to gate
             // whether :latest moves — the release's `latest` and the images'
             // :latest must agree (a patch on an old line moves neither).
             core.setOutput('make_latest', makeLatest);
+            core.setOutput('prerelease', String(isRc));
+            core.setOutput('draft_id', String(draft.id));
+            if (isOutdated && maxRelease) {
+              core.setOutput('restore_latest_id', String(maxRelease.id));
+              core.setOutput('restore_latest_tag', maxRelease.tag);
+            }
 
             if (isRc) {
               console.log(`🏷️  ${tag} is a prerelease, make_latest: false`);
@@ -401,66 +423,6 @@ jobs:
               console.log(`🏷️  ${tag} < ${maxRelease.tag} (max semver), make_latest: false`);
             } else {
               console.log(`🏷️  ${tag} is the highest version, make_latest: true`);
-            }
-
-            // Release body comes from the changelog that merged with THIS PR
-            // (promote-rc.yaml commits it onto the release-X.Y.Z branch), read
-            // from the merge commit already checked out here.
-            //
-            // Deliberately not left to update-releasenotes.yaml: that workflow
-            // triggers on pushes to main touching docs/changelogs/v*.md, and it
-            // only watches main. Since the rc freeze every promote PR targets
-            // release-X.Y, so no such push exists at promote time and it would
-            // sync no release at all — that used to be the patch-release corner
-            // case and is now every release. Back when the promote PR did merge
-            // into main it was worse than useless: it raced this job on that very
-            // push, and if it won it found no published release yet, skipped, and
-            // never fired again, leaving the release body permanently empty.
-            // Reading the file here is both race-free and branch-agnostic;
-            // update-releasenotes.yaml remains for later maintainer edits and
-            // manual re-syncs.
-            const fs = require('fs');
-            const changelogPath = `docs/changelogs/${tag}.md`;
-            let body;
-            if (fs.existsSync(changelogPath)) {
-              const raw = fs.readFileSync(changelogPath, 'utf8');
-              // Last line of defence before the body becomes public and
-              // immutable-by-convention. promote-rc.yaml validates the changelog
-              // structurally, but it can also arrive by hand-commit, and an
-              // empty or whitespace-only file here would blank the release notes
-              // more thoroughly than publishing the draft's body would.
-              if (raw.trim().length === 0) {
-                console.log(`::warning::${changelogPath} is empty or whitespace-only — refusing to use it as the release body for ${tag}. Publishing with the draft's existing body instead.`);
-              } else {
-                body = raw;
-                console.log(`📝 Release body from ${changelogPath} (${body.length} bytes)`);
-              }
-            } else {
-              console.log(`::warning::${changelogPath} not found in the merge commit — publishing ${tag} with the draft's existing body. Add the changelog and re-run 'Update Release Notes' to backfill it.`);
-            }
-
-            // Publish the release
-            await github.rest.repos.updateRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              release_id: draft.id,
-              draft: false,
-              prerelease: isRc,
-              make_latest: makeLatest,
-              ...(body ? { body } : {})
-            });
-            console.log(`🚀 Published release ${tag}`);
-
-            // If this is a backport/outdated release, ensure the correct release is marked as latest
-            if (isOutdated && maxRelease) {
-              console.log(`🔧 Ensuring ${maxRelease.tag} remains the latest release...`);
-              await github.rest.repos.updateRelease({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                release_id: maxRelease.id,
-                make_latest: 'true'
-              });
-              console.log(`✅ Restored ${maxRelease.tag} as latest release`);
             }
 
       # ── Transactional promotion: consumer-visible registry side effects run
@@ -481,7 +443,7 @@ jobs:
         if: ${{ !contains(steps.get_tag.outputs.tag, '-') }}
         env:
           STABLE_TAG:  ${{ steps.get_tag.outputs.tag }}
-          MOVE_LATEST: ${{ steps.publish.outputs.make_latest == 'true' && '1' || '0' }}
+          MOVE_LATEST: ${{ steps.resolve.outputs.make_latest == 'true' && '1' || '0' }}
         run: ./hack/promote-retag.sh "${STABLE_TAG}"
 
       # Publish the stable cozy-installer OCI chart — the documented install path
@@ -496,24 +458,36 @@ jobs:
         if: ${{ !contains(steps.get_tag.outputs.tag, '-') }}
         env:
           TAG:         ${{ steps.get_tag.outputs.tag }}
-          MAKE_LATEST: ${{ steps.publish.outputs.make_latest }}
+          MAKE_LATEST: ${{ steps.resolve.outputs.make_latest }}
         run: |
           set -eu
           STABLE_VERSION="${TAG#v}"
-          # Bake the correct platform version into the chart's DEFAULT values so
-          # the primary `helm --install --version X.Y.Z` path reports the stable
-          # version in telemetry — the operator image itself still carries the rc
-          # version baked at build time, and this env override is what corrects
-          # it. Done on the working tree only (never committed): committing it
-          # would leak platformVersion=vX.Y.Z onto main/the release line when the
-          # promote PR merges, mis-stamping the next rc built from that branch.
-          export STABLE_VERSION
-          yq -i '.cozystackOperator.platformVersion = "v" + strenv(STABLE_VERSION)' \
-            packages/core/installer/values.yaml
-          PKG="$(helm package packages/core/installer \
-            --version "${STABLE_VERSION}" --app-version "${STABLE_VERSION}" | awk '{print $NF}')"
-          helm push "$PKG" "oci://${REGISTRY}"
-          rm -f "$PKG"
+          # helm package does not give the same bytes twice, so pushing again on
+          # a re-run of this job would move cozy-installer:X.Y.Z to another
+          # digest. The first push stays, and only a registry that says the tag
+          # is missing gets one: any other lookup error stops the step. Absence
+          # is read as manifest_digest in hack/promote-retag.sh reads it.
+          if lookup="$(skopeo inspect --raw "docker://${REGISTRY}/cozy-installer:${STABLE_VERSION}" 2>&1)"; then
+            echo "cozy-installer:${STABLE_VERSION} is already in the registry, keeping it."
+          elif ! printf '%s\n' "$lookup" | grep -qiE 'manifest unknown|manifest not known|manifest for [^ ]* not found|not found|404'; then
+            echo "::error::cannot tell whether cozy-installer:${STABLE_VERSION} is in the registry: $lookup"
+            exit 1
+          else
+            # Bake the correct platform version into the chart's DEFAULT values so
+            # the primary `helm --install --version X.Y.Z` path reports the stable
+            # version in telemetry — the operator image itself still carries the rc
+            # version baked at build time, and this env override is what corrects
+            # it. Done on the working tree only (never committed): committing it
+            # would leak platformVersion=vX.Y.Z onto main/the release line when the
+            # promote PR merges, mis-stamping the next rc built from that branch.
+            export STABLE_VERSION
+            yq -i '.cozystackOperator.platformVersion = "v" + strenv(STABLE_VERSION)' \
+              packages/core/installer/values.yaml
+            PKG="$(helm package packages/core/installer \
+              --version "${STABLE_VERSION}" --app-version "${STABLE_VERSION}" | awk '{print $NF}')"
+            helm push "$PKG" "oci://${REGISTRY}"
+            rm -f "$PKG"
+          fi
           # cozy-installer:latest tracks the newest stable, matching the image
           # :latest and the release's `latest` flag — never moved by a patch on
           # an older line.
@@ -522,3 +496,109 @@ jobs:
               "docker://${REGISTRY}/cozy-installer:${STABLE_VERSION}" \
               "docker://${REGISTRY}/cozy-installer:latest"
           fi
+
+      # Last on purpose: the release page is what announces this version, so it
+      # goes public only once the stable images and chart it points at exist. A
+      # failed retag leaves the draft in place, where a re-run finds it again.
+      - name: Publish draft release
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PRERELEASE:         ${{ steps.resolve.outputs.prerelease }}
+          MAKE_LATEST:        ${{ steps.resolve.outputs.make_latest }}
+          DRAFT_ID:           ${{ steps.resolve.outputs.draft_id }}
+          RESTORE_LATEST_ID:  ${{ steps.resolve.outputs.restore_latest_id }}
+          RESTORE_LATEST_TAG: ${{ steps.resolve.outputs.restore_latest_tag }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const tag = '${{ steps.get_tag.outputs.tag }}';
+            const isRc = process.env.PRERELEASE === 'true';
+            const makeLatest = process.env.MAKE_LATEST;
+
+            // Release body comes from the changelog that merged with THIS PR
+            // (promote-rc.yaml commits it onto the release-X.Y.Z branch), read
+            // from the merge commit already checked out here.
+            //
+            // Deliberately not left to update-releasenotes.yaml: that workflow
+            // triggers on pushes to main touching docs/changelogs/v*.md, and it
+            // only watches main. Since the rc freeze every promote PR targets
+            // release-X.Y, so no such push exists at promote time and it would
+            // sync no release at all — that used to be the patch-release corner
+            // case and is now every release. Back when the promote PR did merge
+            // into main it was worse than useless: it raced this job on that very
+            // push, and if it won it found no published release yet, skipped, and
+            // never fired again, leaving the release body permanently empty.
+            // Reading the file here is both race-free and branch-agnostic;
+            // update-releasenotes.yaml remains for later maintainer edits and
+            // manual re-syncs.
+            //
+            // docs/releasenotes/${tag}.md, a short hand-written summary for a
+            // release whose changelog is too long to read on the release page,
+            // is the body when it has content; the changelog otherwise.
+            //
+            // The tags above already exist, so a body GitHub refuses would
+            // strand a half-promoted release. GitHub's web UI cut the
+            // v1.7.0-rc.2 changelog at about 125000 characters. MAX_BODY_BYTES
+            // counts bytes, which are never fewer than characters, and sits 25
+            // percent under that figure, so neither the difference nor an
+            // imprecise limit matters, and GitHub's answer to an oversized
+            // body is never relied on. update-releasenotes.yaml uses the same
+            // constant.
+            const fs = require('fs');
+            const MAX_BODY_BYTES = 100000;
+            const changelogPath = `docs/changelogs/${tag}.md`;
+            let sourcePath;
+            let raw;
+            for (const candidate of [`docs/releasenotes/${tag}.md`, changelogPath]) {
+              if (!fs.existsSync(candidate)) continue;
+              raw = fs.readFileSync(candidate, 'utf8');
+              // Last line of defence before the body becomes public and
+              // immutable-by-convention. promote-rc.yaml validates the changelog
+              // structurally, but it can also arrive by hand-commit, and an
+              // empty or whitespace-only file here would blank the release notes
+              // more thoroughly than publishing the draft's body would.
+              if (raw.trim().length === 0) {
+                console.log(`::warning::${candidate} is empty or whitespace-only — not using it as the release body for ${tag}.`);
+                continue;
+              }
+              sourcePath = candidate;
+              break;
+            }
+            let body;
+            if (!sourcePath) {
+              console.log(`::warning::No usable docs/releasenotes/${tag}.md or ${changelogPath} in the merge commit — publishing ${tag} with the draft's existing body. Add the changelog and re-run 'Update Release Notes' to backfill it.`);
+            } else {
+              const bytes = Buffer.byteLength(raw, 'utf8');
+              if (bytes > MAX_BODY_BYTES) {
+                body = `The release notes for ${tag} are too long for a GitHub release description; the full changelog is [${changelogPath}](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/${tag}/${changelogPath}).`;
+                console.log(`::warning::${sourcePath} is ${bytes} bytes, over MAX_BODY_BYTES (${MAX_BODY_BYTES}) — publishing ${tag} with a link to ${changelogPath} instead.`);
+              } else {
+                body = raw;
+                console.log(`📝 Release body from ${sourcePath} (${bytes} bytes)`);
+              }
+            }
+
+            // Publish the release
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: Number(process.env.DRAFT_ID),
+              draft: false,
+              prerelease: isRc,
+              make_latest: makeLatest,
+              ...(body ? { body } : {})
+            });
+            console.log(`🚀 Published release ${tag}`);
+
+            // If this is a backport/outdated release, ensure the correct release is marked as latest
+            if (process.env.RESTORE_LATEST_ID) {
+              const restoreTag = process.env.RESTORE_LATEST_TAG;
+              console.log(`🔧 Ensuring ${restoreTag} remains the latest release...`);
+              await github.rest.repos.updateRelease({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                release_id: Number(process.env.RESTORE_LATEST_ID),
+                make_latest: 'true'
+              });
+              console.log(`✅ Restored ${restoreTag} as latest release`);
+            }

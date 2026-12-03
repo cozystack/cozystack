@@ -1,5 +1,6 @@
 {{- $vmName := include "virtual-machine.fullname" . -}}
 {{- $namespace := .Release.Namespace -}}
+{{- $jobName := printf "%s-update-hook" .Release.Name | trunc 63 | trimSuffix "-" -}}
 
 {{- $existingVM := lookup "kubevirt.io/v1" "VirtualMachine" $namespace $vmName -}}
 {{- $existingService := lookup "v1" "Service" $namespace $vmName -}}
@@ -48,7 +49,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: "{{ $.Release.Name }}-update-hook"
+  name: "{{ $jobName }}"
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "0"
@@ -57,7 +58,7 @@ spec:
   template:
     metadata:
       labels:
-        app: "{{ $.Release.Name }}-update-hook"
+        app: "{{ $jobName }}"
         policy.cozystack.io/allow-to-apiserver: "true"
     spec:
       serviceAccountName: {{ $.Release.Name }}-update-hook
@@ -81,40 +82,57 @@ spec:
             limits:
               memory: "128Mi"
               cpu: "100m"
+          env:
+            - name: VM_NAME
+              value: {{ $vmName | quote }}
+            - name: NAMESPACE
+              value: {{ $namespace | quote }}
+            {{- if $needUpdateType }}
+            - name: PATCH_INSTANCETYPE
+              value: {{ dict "spec" (dict "instancetype" (dict "name" $instanceType "revisionName" nil)) | toJson | quote }}
+            {{- end }}
+            {{- if $needUpdateProfile }}
+            - name: PATCH_PREFERENCE
+              value: {{ dict "spec" (dict "preference" (dict "name" $instanceProfile "revisionName" nil)) | toJson | quote }}
+            {{- end }}
+            {{- if $needRemoveInstanceType }}
+            {{- $spec := dict "instancetype" nil "template" (dict "spec" (dict "domain" (include "virtual-machine.domainResources" . | fromJson))) }}
+            {{- if not $instanceProfile }}
+            {{- $_ := set $spec "preference" nil }}
+            {{- end }}
+            - name: PATCH_REMOVE_INSTANCETYPE
+              value: {{ dict "spec" $spec | toJson | quote }}
+            {{- end }}
+            {{- if $needRemoveCustomResources }}
+            - name: PATCH_REMOVE_RESOURCES
+              value: {{ dict "spec" (dict "instancetype" (dict "name" $instanceType "revisionName" nil) "template" (dict "spec" (dict "domain" (dict "cpu" nil "resources" nil)))) | toJson | quote }}
+            {{- end }}
           command: ["sh", "-exc"]
           args:
             - |
               {{- if $needUpdateType }}
               echo "Patching VirtualMachine for instancetype update..."
-              kubectl patch virtualmachines.kubevirt.io {{ $vmName }} -n {{ $namespace }} \
-                --type merge \
-                -p '{"spec":{"instancetype":{"name": "{{ $instanceType }}", "revisionName": null}}}'
+              kubectl patch virtualmachines.kubevirt.io "$VM_NAME" -n "$NAMESPACE" --type merge -p "$PATCH_INSTANCETYPE"
               {{- end }}
 
               {{- if $needUpdateProfile }}
               echo "Patching VirtualMachine for preference update..."
-              kubectl patch virtualmachines.kubevirt.io {{ $vmName }} -n {{ $namespace }} \
-                --type merge \
-                -p '{"spec":{"preference":{"name": "{{ $instanceProfile }}", "revisionName": null}}}'
+              kubectl patch virtualmachines.kubevirt.io "$VM_NAME" -n "$NAMESPACE" --type merge -p "$PATCH_PREFERENCE"
               {{- end }}
 
               {{- if $needRemoveInstanceType }}
               echo "Removing instancetype from VM (switching to custom resources)..."
-              kubectl patch virtualmachines.kubevirt.io {{ $vmName }} -n {{ $namespace }} \
-                --type merge \
-                -p '{"spec":{"instancetype":null{{- if not $instanceProfile }},"preference":null{{- end }},"template":{"spec":{"domain":{{ include "virtual-machine.domainResources" . }}}}}}'
+              kubectl patch virtualmachines.kubevirt.io "$VM_NAME" -n "$NAMESPACE" --type merge -p "$PATCH_REMOVE_INSTANCETYPE"
               {{- end }}
 
               {{- if $needRemoveCustomResources }}
               echo "Removing custom CPU/memory from domain (switching to instancetype)..."
-              kubectl patch virtualmachines.kubevirt.io {{ $vmName }} -n {{ $namespace }} \
-                --type merge \
-                -p '{"spec":{"instancetype":{"name":"{{ $instanceType }}","revisionName":null},"template":{"spec":{"domain":{"cpu":null,"resources":null}}}}}'
+              kubectl patch virtualmachines.kubevirt.io "$VM_NAME" -n "$NAMESPACE" --type merge -p "$PATCH_REMOVE_RESOURCES"
               {{- end }}
 
               {{- if $needRecreateService }}
               echo "Removing Service..."
-              kubectl delete service --cascade=orphan -n {{ $namespace }} {{ $vmName }}
+              kubectl delete service --cascade=orphan -n "$NAMESPACE" "$VM_NAME"
               {{- end }}
 ---
 apiVersion: v1
@@ -140,7 +158,7 @@ rules:
     verbs: ["patch", "get", "list", "watch"]
   - apiGroups: [""]
     resources: ["services"]
-    resourceNames: ["{{ $vmName }}"]
+    resourceNames: [{{ $vmName | quote }}]
     verbs: ["delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

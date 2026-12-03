@@ -11,6 +11,8 @@
       "description": "Selects a specific BucketClass by storage pool name.",
       "type": "string",
       "default": "",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
       "x-cozystack-options": {
         "source": "storagepool"
       }

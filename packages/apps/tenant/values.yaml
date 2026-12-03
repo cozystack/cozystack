@@ -3,6 +3,8 @@
 ##
 
 ## @param {string} [host] - The hostname used to access tenant services (defaults to using the tenant name as a subdomain for its parent tenant host).
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 host: ""
 
 ## @param {bool} etcd - Deploy own Etcd cluster.
@@ -29,6 +31,8 @@ seaweedfs: false
 computeplane: false
 
 ## @param {string} [schedulingClass] - The name of a SchedulingClass CR to apply scheduling constraints for this tenant's workloads.
+## @maxLength 63
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 schedulingClass: ""
 
 ## @param {map[string]quantity} resourceQuotas - Define resource quotas for the tenant.

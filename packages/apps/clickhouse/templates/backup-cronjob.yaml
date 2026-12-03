@@ -18,13 +18,21 @@
 */}}
 {{- if and .Values.backup.enabled .Values.backup.schedule (not .Values.backup.useSystemBucket) }}
 {{ $image := .Files.Get "images/backup.json" | fromJson }}
+{{- /* The CronJob controller starts each Job as <name>-<timestamp>, so the API
+       refuses a CronJob name over 52 characters. Cutting the release name to
+       fit could give two releases one CronJob, so a name that does not fit
+       keeps a hash of the full release name instead. */}}
+{{- $cronJobName := printf "%s-backup" .Release.Name }}
+{{- if gt (len $cronJobName) 52 }}
+{{- $cronJobName = printf "%s-%s-backup" (.Release.Name | trunc 38 | trimSuffix "-") (.Release.Name | sha256sum | trunc 6) }}
+{{- end }}
 
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ .Release.Name }}-backup
+  name: {{ $cronJobName }}
 spec:
-  schedule: "{{ .Values.backup.schedule }}"
+  schedule: {{ .Values.backup.schedule | quote }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -72,7 +80,7 @@ spec:
                   name: {{ .Release.Name }}-backup
                   key: s3SecretKey
             - name: AWS_DEFAULT_REGION
-              value: {{ .Values.backup.s3Region }}
+              value: {{ .Values.backup.s3Region | quote }}
             - name: RESTIC_PASSWORD
               valueFrom:
                 secretKeyRef:

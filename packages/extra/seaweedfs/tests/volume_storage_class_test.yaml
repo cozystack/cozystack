@@ -1,0 +1,80 @@
+suite: seaweedfs volume storage class reaches the data plane as a string
+
+templates:
+  - templates/seaweedfs.yaml
+
+release:
+  name: seaweedfs
+  namespace: tenant-root
+
+set: &platform
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+  _cluster:
+    issuer-name: letsencrypt-prod
+    solver: http01
+
+tests:
+  - it: hands a numeric storage class name on as a string
+    set:
+      <<: *platform
+      volume:
+        storageClass: "123"
+    documentSelector:
+      path: metadata.name
+      value: seaweedfs-system
+    asserts:
+      - equal:
+          path: spec.values.seaweedfs.volume.dataDirs[0].storageClass
+          value: "123"
+
+  - it: refuses a storage class with a line break
+    set:
+      <<: *platform
+      volume:
+        storageClass: "local\n          image: example/other"
+    asserts:
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"
+
+  - it: refuses a pool storage class with a quote
+    set:
+      <<: *platform
+      volume:
+        pools:
+          fast:
+            diskType: ssd
+            storageClass: 'local"x'
+    asserts:
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"
+
+  - it: refuses a zone storage class with a quote
+    set:
+      <<: *platform
+      topology: MultiZone
+      replicationFactor: 1
+      volume:
+        zones:
+          a:
+            storageClass: 'local"x'
+    asserts:
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"
+
+  - it: refuses a zone pool storage class with a quote
+    set:
+      <<: *platform
+      topology: MultiZone
+      replicationFactor: 1
+      volume:
+        zones:
+          a:
+            pools:
+              fast:
+                diskType: ssd
+                storageClass: 'local"x'
+    asserts:
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"

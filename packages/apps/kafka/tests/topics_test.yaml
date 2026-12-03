@@ -96,3 +96,20 @@ tests:
           value: test-topic
       - notExists:
           path: spec.config
+
+  # The config map is written into the KafkaTopic as it is, so a key that is
+  # not a config name would reach it unchecked.
+  - it: refuses a config key that is not a Kafka topic config name
+    release:
+      name: test-kafka
+      namespace: tenant-test
+    set:
+      topics:
+        - name: orders
+          partitions: 3
+          replicas: 1
+          config:
+            $tplYaml: '{{ print "x" }}'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'topic "orders" config key "\$tplYaml" is not a Kafka topic config name'

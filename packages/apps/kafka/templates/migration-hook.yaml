@@ -79,7 +79,7 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-kafka-migration
+  name: {{ printf "%s-kafka-migration" .Release.Name | trunc 63 | trimSuffix "-" }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "2"
@@ -149,10 +149,10 @@ spec:
                   meta.helm.sh/release-name: ${name}
                   meta.helm.sh/release-namespace: ${ns}
               spec:
-                replicas: {{ .Values.kafka.replicas }}
+                replicas: {{ .Values.kafka.replicas | int }}
                 roles:
                   - broker
-                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | nindent 18 }}
+                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" | nindent 18 }}
                 # A pool template replaces spec.kafka.template whole, for every
                 # pool here: nothing set on the Kafka CR's template reaches these
                 # pods (KafkaPool.java at 0.45.1-rc1: https://github.com/strimzi/strimzi-kafka-operator/blob/0.45.1-rc1/cluster-operator/src/main/java/io/strimzi/operator/cluster/model/KafkaPool.java#L196-L218).
@@ -167,10 +167,10 @@ spec:
                   - id: 0
                     type: persistent-claim
                     {{- with .Values.kafka.size }}
-                    size: {{ . }}
+                    size: {{ . | quote | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
                     {{- end }}
                     {{- with .Values.kafka.storageClass }}
-                    class: {{ . }}
+                    class: {{ . | quote | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
                     {{- end }}
                     # deleteClaim:false is load-bearing here. Strimzi's PvcReconciler
                     # deletes a pool's PVCs when the pool is removed, so with
@@ -199,12 +199,12 @@ spec:
                   # Without this Strimzi hands the controller pool the lowest free
                   # IDs — the broker IDs — recreating brokers empty and orphaning
                   # the tenant's data.
-                  strimzi.io/next-node-ids: "[{{ .Values.kafka.replicas }}-999]"
+                  strimzi.io/next-node-ids: "[{{ .Values.kafka.replicas | int }}-999]"
               spec:
-                replicas: {{ $controllerReplicas }}
+                replicas: {{ $controllerReplicas | int }}
                 roles:
                   - controller
-                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | nindent 18 }}
+                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" | nindent 18 }}
                 template:
                   kafkaContainer:
                     env:
@@ -215,9 +215,9 @@ spec:
                   volumes:
                   - id: 0
                     type: persistent-claim
-                    size: {{ .Values.kafka.controllerStorageSize | default "5Gi" }}
+                    size: {{ .Values.kafka.controllerStorageSize | default "5Gi" | quote | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
                     {{- with .Values.kafka.storageClass }}
-                    class: {{ . }}
+                    class: {{ . | quote | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
                     {{- end }}
                     kraftMetadata: shared
                     deleteClaim: false
@@ -407,10 +407,10 @@ spec:
                   meta.helm.sh/release-namespace: ${ns}
                   strimzi.io/next-node-ids: "[1000-1099]"
               spec:
-                replicas: {{ .Values.kafka.replicas }}
+                replicas: {{ .Values.kafka.replicas | int }}
                 roles:
                   - broker
-                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | nindent 18 }}
+                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" | nindent 18 }}
                 template:
                   kafkaContainer:
                     env:
@@ -422,10 +422,10 @@ spec:
                   - id: 0
                     type: persistent-claim
                     {{- with .Values.kafka.size }}
-                    size: {{ . }}
+                    size: {{ . | quote | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
                     {{- end }}
                     {{- with .Values.kafka.storageClass }}
-                    class: {{ . }}
+                    class: {{ . | quote | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
                     {{- end }}
                     deleteClaim: false
               POOL

@@ -112,6 +112,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",
@@ -148,6 +150,11 @@
         "postgresql",
         "postgis"
       ]
+    },
+    "allowCollationChange": {
+      "description": "Allow a cluster created on a Debian bullseye image (before the move to standard-trixie) to move to the new image without a clean locale check. Such a cluster is checked before each upgrade, except while `bootstrap.enabled` is set (set it back to false once a restore set up by hand has finished), and stays on its current image until the check finds nothing that depends on a collation other than C, POSIX or builtin: while this is false, a cluster the check found affected (an ICU or libc locale, or C.UTF-8) or could not finish on stays put, because glibc and ICU on the new image sort text differently and every index on such text must be rebuilt. A held cluster runs the bare bullseye tag it has, gets no further PostgreSQL minors and so none of their security fixes, and refuses a change of `version`, since new majors are built only on the new images. To leave that state, either remove the dependency (move such columns and indexes to C, or to the builtin `pg_c_utf8` on PostgreSQL 17 and later) and let the next upgrade check again, or set this to true in a maintenance window: the cluster moves on the next upgrade, replicas restart on the new image first and can return wrong results through `-ro`, and unique indexes can accept duplicates, until the indexes are rebuilt on the primary. The collation repair Job, which a post-upgrade hook starts once the init Job is done, rebuilds the indexes on such text after the rollout, those on C.UTF-8 and other C.* locales included, and its log reports a rebuild that failed; check range partitions, CHECK constraints and materialized views on it, which a rebuild does not fix. A held cluster shows the hold only as an unchanged image; the result and the objects found are in the `postgres.cozystack.io/locale-data` and `postgres.cozystack.io/locale-data-objects` annotations of the cnpg.io Cluster, which an administrator can read. A restore of a backup taken on one of those bullseye images comes back on that image and is checked by the next upgrade.",
+      "type": "boolean",
+      "default": false
     },
     "tls": {
       "description": "TLS configuration for server connections.",
@@ -313,7 +320,7 @@
       }
     },
     "databases": {
-      "description": "Databases configuration map.",
+      "description": "Databases configuration map. The PostgreSQL system databases `postgres`, `template0` and `template1` are refused.",
       "type": "object",
       "default": {},
       "additionalProperties": {
@@ -360,7 +367,8 @@
         "destinationPath": {
           "description": "DEPRECATED. Per-tenant S3 configuration is superseded by the platform-managed `cozy-default` BackupClass and the `cozy-backups` system bucket. Leave empty for new installations; the BackupClass driver picks up the system-managed coordinates. Kept for in-place upgrade compatibility.",
           "type": "string",
-          "default": "s3://bucket/path/to/folder/"
+          "default": "s3://bucket/path/to/folder/",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "enabled": {
           "description": "Enable regular backups.",
@@ -375,24 +383,30 @@
             "key": {
               "description": "Key within the Secret containing the CA bundle. Defaults to `ca.crt`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             },
             "name": {
               "description": "Name of the Secret in the application namespace. Empty means no endpointCA is emitted (the plugin uses the system trust store).",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
             }
           }
         },
         "endpointURL": {
           "description": "DEPRECATED. See `destinationPath`.",
           "type": "string",
-          "default": "http://minio-gateway-service:9000"
+          "default": "http://minio-gateway-service:9000",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "retentionPolicy": {
           "description": "Retention policy (e.g. \"30d\").",
           "type": "string",
-          "default": "30d"
+          "default": "30d",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "s3AccessKey": {
           "description": "DEPRECATED. Tenants no longer supply S3 keys; the system Bucket Secret is projected into the tenant namespace by the backup controller. Ignored when `s3CredentialsSecret.name` is set or `useSystemBucket` is true. The chart skips materialising `\u003crelease\u003e-s3-creds` whenever this field is empty so a default install does not leak placeholder credentials into the tenant namespace.",
@@ -407,17 +421,23 @@
             "accessKeyIDKey": {
               "description": "Key in the Secret holding the access key ID. Defaults to `AWS_ACCESS_KEY_ID`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             },
             "name": {
               "description": "Name of the Secret in the application namespace. Empty means the chart materialises `\u003crelease\u003e-s3-creds` from `s3AccessKey`/`s3SecretKey`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
             },
             "secretAccessKeyKey": {
               "description": "Key in the Secret holding the secret access key. Defaults to `AWS_SECRET_ACCESS_KEY`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             }
           }
         },
@@ -427,7 +447,7 @@
           "default": ""
         },
         "schedule": {
-          "description": "Legacy. Cron schedule (CNPG 6-field format) for the chart-emitted ScheduledBackup. Empty means no chart-managed schedule, which is the recommended setup when a `BackupClass` from `backups.cozystack.io` already drives backup orchestration. In the legacy chart-managed flow `spec.plugins` plus the barman-cloud ObjectStore is rendered when `backup.enabled=true` AND `useSystemBucket=false` AND `destinationPath` is non-empty AND inline-or-external creds are supplied; in the platform `useSystemBucket=true` flow the chart skips emitting `spec.plugins` and the CNPG driver SSA-applies the ObjectStore and patches `spec.plugins` onto the live Cluster at first BackupJob time.",
+          "description": "Legacy. Cron schedule for the chart-emitted ScheduledBackup, either a standard five-field cron such as `0 2 * * *` for every day at 02:00, or six fields with leading seconds such as `0 0 2 * * *` for the same time. Empty means no chart-managed schedule, which is the recommended setup when a `BackupClass` from `backups.cozystack.io` already drives backup orchestration. In the legacy chart-managed flow `spec.plugins` plus the barman-cloud ObjectStore is rendered when `backup.enabled=true` AND `useSystemBucket=false` AND `destinationPath` is non-empty AND inline-or-external creds are supplied; in the platform `useSystemBucket=true` flow the chart skips emitting `spec.plugins` and the CNPG driver SSA-applies the ObjectStore and patches `spec.plugins` onto the live Cluster at first BackupJob time.",
           "type": "string",
           "default": ""
         },
@@ -450,7 +470,8 @@
         "backupID": {
           "description": "Barman ID of the base backup to recover from, passed as `recoveryTarget.backupID`. Empty lets the barman-cloud plugin pick one: the newest backup when `recoveryTime` is empty, otherwise the newest one ending at or before it, on any timeline. The CNPG backup driver sets this on restore.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "enabled": {
           "description": "Whether to restore from a backup.",
@@ -460,20 +481,30 @@
         "newServerName": {
           "description": "WAL-archive server name (S3 path prefix) the RESTORED cluster writes to. Must differ from `serverName` (the recovery source) so a restored cluster archives to a fresh, empty prefix and barman-cloud-check-wal-archive passes while it recovers from the source's prefix. The CNPG backup driver sets this on restore; empty means the cluster archives under its own name.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "oldName": {
           "description": "Previous cluster name before deletion.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "recoveryTime": {
           "description": "Timestamp (RFC3339) for point-in-time recovery; empty means latest.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[0-9TZtz:.+ -]*$"
         },
         "serverName": {
           "description": "Server name (S3 path prefix) used by the original cluster when writing backups; passed to the barman-cloud plugin via `externalClusters[].plugin.parameters.serverName`. Defaults to `bootstrap.oldName`. Set this only when the original cluster wrote backups under an explicit server name that differed from its Kubernetes resource name.",
+          "type": "string",
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
+        },
+        "sourceImageName": {
+          "description": "Image of the cluster the backup was taken from. A restore of a backup taken on one of the bare Debian bullseye tags the chart used before standard-trixie comes back on that image (see `allowCollationChange`); any other value is ignored. The CNPG backup driver sets this on restore and clears it with `enabled`.",
           "type": "string",
           "default": ""
         }

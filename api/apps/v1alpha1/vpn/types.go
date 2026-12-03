@@ -29,8 +29,10 @@ type ConfigSpec struct {
 	// Enable external access from outside the cluster.
 	// +kubebuilder:default:=false
 	External bool `json:"external"`
-	// Host used to substitute into generated URLs.
+	// Host used to substitute into generated URLs: a DNS name, an IPv4 address or an IPv6 address.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^(([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*)|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)?$"
 	Host string `json:"host"`
 	// Users configuration map.
 	// +kubebuilder:default:={}

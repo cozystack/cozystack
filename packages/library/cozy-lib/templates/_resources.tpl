@@ -143,7 +143,7 @@
 {{-       $_ := set $output.limits $k $v }}
 {{-     end }}
 {{-   end }}
-{{-   $output | toYaml }}
+{{-   include "cozy-lib.yaml.toYaml" (list $output "resources") }}
 {{- end  }}
 
 {{- /*
@@ -202,9 +202,29 @@
 {{-   printf `-Xms%dm -Xmx%dm` $xmsMi $xmxMi }}
 {{- end }}
 
+{{- /*
+    goMemLimit takes a sanitized .Values.resources and returns a GOMEMLIMIT
+    value set to 75% of the memory limit. Without it the Go runtime collects
+    on a relative target (GOGC) with no absolute ceiling, so a burst of
+    allocation grows the heap past the cgroup limit and the kernel kills the
+    container. The 25% headroom covers what GOMEMLIMIT does not account for:
+    goroutine stacks and any mmap'd region. Accepts only sanitized resource
+    maps.
+*/}}
+{{- define "cozy-lib.resources.goMemLimit" }}
+{{-   $memoryLimitInt := include "cozy-lib.resources.toFloat" .limits.memory | float64 | int64 }}
+{{- /* 4194304 is 4Mi */}}
+{{-   $limitMiB := div (mul $memoryLimitInt 3) 4194304 }}
+{{- /* Go accepts 0, and then collects almost without pause. */}}
+{{-   if lt $limitMiB 1 }}
+{{-     fail (printf "ERROR: a memory limit of %s leaves no room for a Go heap; GOMEMLIMIT needs a limit of at least 1398102 bytes (4/3 Mi) to come out at 1MiB." .limits.memory) }}
+{{-   end }}
+{{-   printf `%dMiB` $limitMiB }}
+{{- end }}
+
 {{- define "cozy-lib.resources.flatten" -}}
 {{-   $out := dict -}}
-{{-   $res := include "cozy-lib.resources.sanitize" . | fromYaml -}}
+{{-   $res := include "cozy-lib.yaml.fromYaml" (list (include "cozy-lib.resources.sanitize" .) "resources") | fromJson -}}
 {{-   range $section, $values := $res }}
 {{-     range $k, $v := $values }}
 {{-       with include "cozy-lib.resources.flattenResource" (list $section $k) }}
@@ -212,7 +232,7 @@
 {{-       end }}
 {{-     end }}
 {{-   end }}
-{{-   $out | toYaml }}
+{{-   include "cozy-lib.yaml.toYaml" (list $out "resources") }}
 {{- end }}
 
 {{/*
@@ -238,6 +258,12 @@
 {{-   $type := index . 1 }}
 {{-   $out := "" }}
 {{-   if and (eq $section "limits") (eq $type "storage") }}
+{{-     $out = "" }}
+{{- /*
+      A ResourceQuota accepts hugepages only as requests.hugepages-<size>,
+      limits.hugepages-<size> is rejected and the whole quota with it.
+*/}}
+{{-   else if and (eq $section "limits") (hasPrefix "hugepages-" $type) }}
 {{-     $out = "" }}
 {{-   else if and (eq $section "limits") (has $type $rawQuotaKeys) }}
 {{-     $out = $type }}

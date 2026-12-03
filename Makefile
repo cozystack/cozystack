@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-unit-files-check bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check migrations-target-check test test-controllers test-controllers-envtest test-backport-audit preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-unit-files-check bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest test-backport-audit preflight
 
 include hack/common-envs.mk
 
@@ -50,6 +50,15 @@ build: build-deps
 	make -C packages/core/testing image
 	make -C packages/core/talos image
 	make -C packages/core/platform image
+	make -C packages/core/installer image
+	make manifests
+
+# The same images as `build`, with the units in hack/build-matrix.sh built
+# BUILD_JOBS at a time. The installer goes last because it packs the tree every
+# other unit stamps.
+build-parallel: build-deps
+	hack/build-units.sh
+	make -C packages/core/talos image
 	make -C packages/core/installer image
 	make manifests
 
@@ -119,7 +128,7 @@ test:
 	make -C packages/core/testing apply
 	make -C packages/core/testing e2e
 
-unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check test-check-readiness test-backport-audit migrations-target-check
+unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check test-check-readiness test-backport-audit migrations-target-check values-injection-check
 
 helm-unit-tests:
 	hack/helm-unit-tests.sh
@@ -137,6 +146,15 @@ rd-presets-check:
 # so the new migration is silently skipped on every cluster upgrade.
 migrations-target-check:
 	hack/check-migrations-target.sh
+
+# Render every chart in packages/apps and packages/extra with generated values
+# in each field its schema allows, and fail when one changes the structure of
+# the output rather than only its content. Fields multi-line by design are
+# listed in hack/testdata/values-injection/allowlist.txt. The check is a module
+# of its own under hack/values-injection; go-module-tests runs its unit tests.
+values-injection-check:
+	go -C hack/values-injection build -o $(CURDIR)/_out/bin/values-injection .
+	_out/bin/values-injection
 
 # Scoped go test over the cozystack-api surface that this repo owns. Kept
 # narrow intentionally - running `go test ./...` pulls in generated code
@@ -294,7 +312,7 @@ bats-posix-compat-tests:
 # own too; hack/unit-lane-no-cluster.bats fails when one is missing.
 NO_CLUSTER_TARGETS := unit-tests test-controllers helm-unit-tests bats-unit-tests \
 	bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check \
-	test-check-readiness test-backport-audit migrations-target-check
+	test-check-readiness test-backport-audit migrations-target-check values-injection-check
 $(NO_CLUSTER_TARGETS): export KUBECONFIG := /dev/null
 $(NO_CLUSTER_TARGETS): export KUBERNETES_SERVICE_HOST :=
 

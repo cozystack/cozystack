@@ -24,14 +24,17 @@ load test_helper
 
 CHART=packages/apps/kafka
 
+# render_script <out> [extra helm args…]
 render_script() {
+  out=$1
+  shift
   helm template test-kafka "$CHART" \
     --namespace tenant-test \
-    --show-only templates/migration-hook.yaml 2>"$1.err" |
-    yq 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' - > "$1"
-  if [ ! -s "$1" ]; then
+    --show-only templates/migration-hook.yaml "$@" 2>"$out.err" |
+    yq 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' - > "$out"
+  if [ ! -s "$out" ]; then
     echo "FAIL: the chart rendered no migration Job script" >&2
-    grep -v 'found symbolic link in path' "$1.err" >&2 || true
+    grep -v 'found symbolic link in path' "$out.err" >&2 || true
     return 1
   fi
   }
@@ -61,7 +64,8 @@ case "$args" in
     exit 0
     ;;
   *"apply "*"-f -"*)
-    cat >> "${KUBECTL_LOG:-/dev/null}"
+    tee -a "${APPLY_LOG:-/dev/null}" >> "${KUBECTL_LOG:-/dev/null}"
+    [ -n "${APPLY_LOG:-}" ] && echo "---" >> "$APPLY_LOG"
     exit 0
     ;;
   *"range .items"*)
@@ -132,6 +136,7 @@ run_hook() {
   : > "$tmp/rebalance.counter"
   KUBECONFIG=/dev/null \
   KUBECTL_LOG="$tmp/kubectl.log" \
+  APPLY_LOG="${APPLY_LOG:-}" \
   STATE_COUNTER="$tmp/state.counter" \
   REBALANCE_COUNTER="$tmp/rebalance.counter" \
   STUB_FOUND="${STUB_FOUND:-}" \
@@ -161,6 +166,52 @@ run_hook() {
   if grep -qE 'kraft=(migration|enabled)|node-pools=enabled' "$tmp/kubectl.log"; then
     echo "FAIL: the fresh-install path drove the migration state machine"
     cat "$tmp/kubectl.log"
+    return 1
+  fi
+
+  rm -rf "$tmp"
+}
+
+@test "a storage class holding shell syntax and a line break reaches both pools as one quoted value" {
+  # The schema refuses this storageClass. The render after that skips the
+  # schema to show that the hook carries the value as data on its own: the
+  # heredoc gets it quoted and escaped, so the shell expands nothing, and it
+  # stays one value, the class of each pool, rather than a field of its own.
+  tmp=$(mktemp -d)
+  value="x\$(touch $tmp/marker)\`touch $tmp/marker\`
+deleteClaim: true"
+  if helm template test-kafka "$CHART" --namespace tenant-test \
+      --set-string "kafka.storageClass=$value" > /dev/null 2> "$tmp/schema"; then
+    echo "FAIL: the schema accepted a storageClass that is not a DNS name"
+    return 1
+  fi
+  if ! grep -q "/kafka/storageClass" "$tmp/schema"; then
+    echo "FAIL: the storageClass was refused for some other reason"
+    cat "$tmp/schema"
+    return 1
+  fi
+
+  render_script "$tmp/s.sh" --skip-schema-validation --set-string "kafka.storageClass=$value"
+  make_bin "$tmp/bin"
+  STUB_FOUND="" APPLY_LOG="$tmp/applied.yaml" run_hook
+
+  [ "$rc" = 0 ]
+  if [ -e "$tmp/marker" ]; then
+    echo "FAIL: the substitution in the storageClass was expanded in the hook"
+    return 1
+  fi
+  # Read as YAML, not as text: the pools are applied with echo, which in dash
+  # turns the quoted \n into a line break the YAML parser folds into a space.
+  pools=$(yq ea '[select(.kind == "KafkaNodePool")] | length' "$tmp/applied.yaml")
+  classes=$(yq ea '[select(.kind == "KafkaNodePool") | .spec.storage.volumes[0].class | select(test("^x\\$\\(touch [^)]*/marker\\)`touch [^`]*/marker`\\s+deleteClaim: true$"))] | length' "$tmp/applied.yaml")
+  if [ "$pools" != 2 ] || [ "$classes" != 2 ]; then
+    echo "FAIL: the storageClass did not reach both pools as one quoted value ($classes of $pools)"
+    cat "$tmp/applied.yaml"
+    return 1
+  fi
+  if [ "$(yq ea '[select(.kind == "KafkaNodePool") | .spec.storage.volumes[0].deleteClaim] | unique | .[]' "$tmp/applied.yaml")" != false ]; then
+    echo "FAIL: the storageClass added a field of its own to a pool"
+    cat "$tmp/applied.yaml"
     return 1
   fi
 

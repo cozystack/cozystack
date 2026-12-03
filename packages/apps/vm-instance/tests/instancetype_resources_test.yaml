@@ -387,13 +387,13 @@ tests:
       value: Job
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_INSTANCETYPE")].value'
           pattern: '"instancetype":null'
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_INSTANCETYPE")].value'
           pattern: '"cores":4'
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_INSTANCETYPE")].value'
           pattern: '"memory":"8Gi"'
 
   # The third branch of the hook's selector, and the upgrade path for any VM
@@ -452,10 +452,10 @@ tests:
       value: Job
     asserts:
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_RESOURCES")].value'
           pattern: '"instancetype":\{"name":"u1.medium"'
       - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_RESOURCES")].value'
           pattern: '"cpu":null,"resources":null'
 
   - it: renames the instance type on a live VM that already carries a different one
@@ -483,7 +483,10 @@ tests:
           pattern: 'Patching VirtualMachine for instancetype update'
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: '"name": "u1.medium", "revisionName": null'
+          pattern: '"\$PATCH_INSTANCETYPE"'
+      - equal:
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_INSTANCETYPE")].value'
+          value: '{"spec":{"instancetype":{"name":"u1.medium","revisionName":null}}}'
 
   - it: leaves a live VM alone when its instance type still sizes it
     templates:

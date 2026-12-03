@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/matchbox:v1.6.0@sha256:7805917462ad1288272a6324c0f32a4f9a250e1723a2759f7afebce181400f96
+ghcr.io/cozystack/cozystack/matchbox:v1.7.3@sha256:a40afc093fafc5c3a8edfd5badee0c9eb3e8847bdfb25b2afd19956be2fa5415

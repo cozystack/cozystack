@@ -101,6 +101,9 @@ jobs:
         with:
           driver: docker-container
           buildkitd-config: hack/buildkitd.toml
+          # The runner is thrown away after the job; removing the builder only
+          # costs time.
+          cleanup: false
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
 
@@ -108,24 +111,20 @@ jobs:
         if: steps.check_release.outputs.release_exists == 'false'
         run: |
           set -euo pipefail
-          # Assigned and checked before the loop: a build-matrix.sh failure
-          # inside `for unit in $(...)` would run no iteration and leave a
-          # green job that built nothing.
-          units="$(MATRIX_ARCH=arm64 hack/build-matrix.sh | jq -r '.[]')"
-          [ -n "$units" ]
-          for unit in $units; do
-            make -C "$unit" image
-          done
+          # The rc builds are the only arm64 builds a release line has, so they
+          # keep the line's arm64 cache themselves. They import main's nightly
+          # cache too, which is all the first rc of a line has.
+          line="release-$(echo "${GITHUB_REF_NAME#v}" | cut --delimiter=. --fields=1-2)"
+          export CACHE_TAG="buildcache-arm64-$line"
+          export CACHE_FROM_TAGS="buildcache-arm64-$line buildcache-arm64"
+          MATRIX_ARCH=arm64 hack/build-units.sh
           make -C packages/core/installer image-operator
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
           BUILDER: ${{ steps.buildx.outputs.name }}
           PLATFORM: linux/arm64
           CACHE_REGISTRY: iad.ocir.io/idyksih5sir9/cozystack
-          # Read the arm64 cache build-arm64-nightly.yaml keeps warm; a release
-          # build never writes one.
-          CACHE_TAG: buildcache-arm64
-          WRITE_CACHE: '0'
+          WRITE_CACHE: '1'
           IMAGE_TAG: ${{ github.ref_name }}-arm64
           PUBLISH_VERSIONED: '0'
           PUBLISH_FLOATING: '0'
@@ -141,8 +140,8 @@ jobs:
   build-amd64:
     name: Build amd64 images and assets
     # Ephemeral pool, not the dedicated self-hosted runner (#2937 decommission).
-    # Serial `make build` + `make assets` is CPU-bound, so use the large shape —
-    # same as the main cache warmer (build-main.yaml).
+    # `make build-parallel` runs several image builds at once, so use the large
+    # shape, as the main cache warmer (build-main.yaml) does.
     runs-on: oracle-vm-24cpu-96gb-x86-64
     # The budget prepare-release had while it also built; the stitch and the
     # uploads it no longer runs moved to prepare-release with their own.
@@ -300,6 +299,9 @@ jobs:
           driver: docker-container
           buildkitd-config: hack/buildkitd.toml
           use: false
+          # The runner is thrown away after the job; removing the builder only
+          # costs time.
+          cleanup: false
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
 
@@ -308,7 +310,7 @@ jobs:
         if: steps.check_release.outputs.release_exists == 'false'
         run: |
           mkdir -p "${PUSHED_TAGS_LOG%/*}"
-          make build
+          make build-parallel
           # The arm64 assets published below install this image, and building
           # its arm64 half needs no QEMU, so it is pushed again as both arches.
           make -C packages/core/talos image-talos PLATFORM=linux/amd64,linux/arm64
@@ -323,6 +325,9 @@ jobs:
           # them from OCIR while pushing images to GHCR. A missing :buildcache
           # ref 404s harmlessly into a cold build.
           CACHE_REGISTRY: iad.ocir.io/idyksih5sir9/cozystack
+          # The line's own cache, which build-release.yaml writes on every push
+          # to the line, and main's.
+          CACHE_FROM_TAGS: buildcache-release-${{ steps.tag.outputs.line }} buildcache
           # amd64 here; build-arm64 builds arm64 natively. This job also
           # builds on the default docker driver, which handles a
           # multi-platform image only on the containerd image store.
@@ -635,8 +640,8 @@ jobs:
   # release-X.Y.Z branch so it rides the promote PR and is on the base branch the
   # moment finalize publishes the release. That is the whole point of
   # generating it there: at the time THIS job runs the stable tag has already been
-  # pushed by finalize, which means the release is already public — too late for a
-  # changelog PR to be of any use to a reader.
+  # pushed by finalize, whose run publishes the release once the retag and the chart
+  # are done — too late for a changelog PR to be of any use to a reader.
   #
   # What the freeze changed: promote-rc.yaml bases its promote PR on release-X.Y
   # whenever that branch exists, and cutting vX.Y.0-rc.1 now creates it. So EVERY
@@ -669,8 +674,8 @@ jobs:
     # !cancelled(): this job runs on stable tags only, which skip build-arm64,
     # and a skipped ancestor makes the implicit success() false.
     if: ${{ !cancelled() && needs.prepare-release.result == 'success' && !contains(github.ref_name, '-') }}
-    # Non-blocking: this is a best-effort backfill of an already-published
-    # release, never a gate on one.
+    # Non-blocking: this is a best-effort backfill for the release finalize
+    # publishes, never a gate on one.
     continue-on-error: true
     steps:
       - name: Generate GitHub App token
@@ -737,8 +742,8 @@ jobs:
       # promote flow it normally is, because the promote PR carried it onto
       # release-X.Y and the stable tag sits on that merge commit. Since the freeze
       # that PR always targets the line, so this is the usual state on arrival:
-      # `exists` false, `at_tag` true, a reviewed and already-published changelog
-      # sitting right here — port it rather than regenerate.
+      # `exists` false, `at_tag` true, the reviewed changelog finalize publishes as
+      # the release body sitting right here — port it rather than regenerate.
       #
       # Only when both are false is there genuinely no changelog to publish, and
       # only then does the AI run.
@@ -761,7 +766,7 @@ jobs:
           # it reaches the tag via the merge commit. That PR targets the maintenance
           # line for every release since the freeze, so the file lands on
           # release-X.Y and never reaches main — `exists` above is false even though
-          # a reviewed, already-PUBLISHED changelog exists right here.
+          # the reviewed changelog finalize publishes as the body exists right here.
           #
           # Regenerating in that case would spend a second AI run and, once the
           # backstop PR merged, update-releasenotes.yaml would overwrite the
@@ -808,7 +813,7 @@ jobs:
           CHANGELOG_BRANCH="changelog-v${VERSION}"
 
           # Two ways the file can be here: ported verbatim from the tag commit
-          # (at_tag=true — the reviewed, already-published changelog reaching main
+          # (at_tag=true — the reviewed changelog finalize publishes, reaching main
           # for the first time), or freshly generated above. Either is valid.
           if [ ! -f "$CHANGELOG_FILE" ]; then
             echo "::error::Changelog file $CHANGELOG_FILE is absent — it was neither present at the tag nor produced by the Generate changelog using AI step"

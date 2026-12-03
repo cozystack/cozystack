@@ -19,6 +19,8 @@ type Config struct {
 type ConfigSpec struct {
 	// The hostname used to access tenant services (defaults to using the tenant name as a subdomain for its parent tenant host).
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Host string `json:"host,omitempty"`
 	// Deploy own Etcd cluster.
 	// +kubebuilder:default:=false
@@ -45,6 +47,8 @@ type ConfigSpec struct {
 	Computeplane bool `json:"computeplane"`
 	// The name of a SchedulingClass CR to apply scheduling constraints for this tenant's workloads.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	SchedulingClass string `json:"schedulingClass,omitempty"`
 	// Define resource quotas for the tenant.
 	// +kubebuilder:default:={}

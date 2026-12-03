@@ -72,7 +72,7 @@ spec:
           {
             echo "clusters:"
             echo "  - url: $(cat /proxmox-credentials/url)"
-            echo "    insecure: {{ .Values.proxmox.insecure }}"
+            echo "    insecure: {{ eq (toString .Values.proxmox.insecure) "true" }}"
             echo "    token_id: $(cat /proxmox-credentials/token_id)"
             echo "    token_secret: $(cat /proxmox-credentials/token_secret)"
             echo "    region: $(cat /proxmox-credentials/region)"
@@ -101,7 +101,7 @@ spec:
           readOnlyRootFilesystem: true
       containers:
         - name: cloud-controller-manager
-          image: ghcr.io/sergelogvinov/proxmox-cloud-controller-manager:v0.15.0
+          image: "{{ $.Files.Get "images/proxmox-cloud-controller-manager.tag" | trim }}"
           args:
             - --v=4
             - --cloud-provider=proxmox
