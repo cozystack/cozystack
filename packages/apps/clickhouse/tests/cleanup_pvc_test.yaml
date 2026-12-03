@@ -101,3 +101,12 @@ tests:
       - equal:
           path: subjects[0].name
           value: ch-test-cleanup
+
+  - it: "reaps the finished cleanup Job after a day"
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 86400
