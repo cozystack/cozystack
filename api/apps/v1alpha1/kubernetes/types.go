@@ -27,7 +27,7 @@ type ConfigSpec struct {
 	// Kubernetes major.minor version to deploy
 	// +kubebuilder:default:="v1.35"
 	Version Version `json:"version"`
-	// External hostname for Kubernetes cluster. Defaults to `kubernetes-<cluster-name>.<tenant-host>` if empty.
+	// External hostname of the Kubernetes API. With `controlPlane.exposeMethod: Proxied` it is the ingress hostname, and defaults to `kubernetes-<cluster-name>.<tenant-host>` if empty. With `None` it has no default; when set, it is added to the apiserver certificate and is the endpoint the OIDC kubeconfig names, on port 6443, so that a DNS record pointing at an address attached to the apiserver Service can be used.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
@@ -64,6 +64,9 @@ type APIServer struct {
 	// Admission plugins the tenant kube-apiserver enables, passed through to KamajiControlPlane `spec.admissionControllers`, which the control plane renders as `--enable-admission-plugins`. A non-empty list replaces the control plane's default set instead of adding to it. The kube-apiserver enables these plugins in addition to its own default ones, so leaving a plugin out does not turn it off; to turn one off, name it in `--disable-admission-plugins` in `controlPlane.apiServer.extraArgs` and keep it out of this list, since the apiserver refuses to start with a plugin in both, and the control plane's default set names several. Empty by default, which keeps that default set, taken from the TenantControlPlane CRD: CertificateApproval, CertificateSigning, CertificateSubjectRestriction, DefaultIngressClass, DefaultStorageClass, DefaultTolerationSeconds, LimitRanger, MutatingAdmissionWebhook, NamespaceLifecycle, PersistentVolumeClaimResize, Priority, ResourceQuota, RuntimeClass, ServiceAccount, StorageObjectInUseProtection, TaintNodesByCondition, ValidatingAdmissionWebhook. `NodeRestriction` is not in it.
 	// +kubebuilder:default:={}
 	AdmissionControllers []AdmissionController `json:"admissionControllers,omitempty"`
+	// Extra DNS names and IP addresses added to the tenant apiserver certificate, for a client that reaches the API through a name or an address the chart does not know, such as an address attached to the apiserver Service with an EndpointAttachment. An entry with a port is refused. Empty by default.
+	// +kubebuilder:default:={}
+	CertSANs []string `json:"certSANs,omitempty"`
 	// Extra command-line flags appended to the tenant kube-apiserver, passed through to KamajiControlPlane `spec.apiServer.extraArgs`. For OIDC use `spec.oidc.mode` — this passthrough is the escape hatch for unrelated apiserver flags. The tenant control plane sets each of the following flags itself and drops an entry naming one before the apiserver sees it. The chart moves an `--enable-admission-plugins=` entry into `controlPlane.apiServer.admissionControllers` and a `--kubelet-preferred-address-types=` entry into `controlPlane.kubelet.preferredAddressTypes` while that field is empty, and refuses any other entry naming one of them: `--advertise-address`, `--client-ca-file`, `--enable-admission-plugins`, `--service-cluster-ip-range`, `--kubelet-client-certificate`, `--kubelet-client-key`, `--kubelet-preferred-address-types`, `--proxy-client-cert-file`, `--proxy-client-key-file`, `--requestheader-allowed-names`, `--requestheader-client-ca-file`, `--secure-port`, `--service-account-key-file`, `--service-account-signing-key-file`, `--tls-cert-file`, `--tls-private-key-file`, `--etcd-servers`, `--etcd-cafile`, `--etcd-certfile`, `--etcd-keyfile`, `--etcd-prefix`, `--etcd-compaction-interval`, `--egress-selector-config-file`. When `spec.oidc.mode` is not `None` the chart also renders OIDC flags here, reads what you have written on them, and refuses some combinations outright; the Aggregated API servers section of the Kubernetes OIDC guide on cozystack.io carries which flags, which combinations, and why. Do NOT add legacy `--oidc-*` flags here when `spec.oidc.mode` is not `None`; the chart injects `--authentication-config` and the apiserver refuses to boot with both. Empty by default.
 	// +kubebuilder:default:={}
 	ExtraArgs []string `json:"extraArgs,omitempty"`
@@ -139,6 +142,9 @@ type ControlPlane struct {
 	// Controller Manager configuration.
 	// +kubebuilder:default:={}
 	ControllerManager ControllerManager `json:"controllerManager"`
+	// How the tenant kube-apiserver is published outside its in-cluster Service. `Proxied` routes it through the tenant's ingress controller with TLS passthrough, on `host`. `None` creates no Ingress and leaves the apiserver reachable on its Service only; a dedicated address, public or private, is an EndpointAttachment on the apiserver Service, with its address or name listed in `controlPlane.apiServer.certSANs`. The worker nodes and the platform's own components dial the in-cluster Service name with either value. `substrate: proxmox` accepts only `Proxied`.
+	// +kubebuilder:default:="Proxied"
+	ExposeMethod ControlPlaneExposeMethod `json:"exposeMethod,omitempty"`
 	// Konnectivity configuration.
 	// +kubebuilder:default:={}
 	Konnectivity Konnectivity `json:"konnectivity"`
@@ -398,6 +404,9 @@ type VerticalPodAutoscalerAddon struct {
 
 // +kubebuilder:validation:Enum="AlwaysAdmit";"AlwaysDeny";"AlwaysPullImages";"CertificateApproval";"CertificateSigning";"CertificateSubjectRestriction";"DefaultIngressClass";"DefaultStorageClass";"DefaultTolerationSeconds";"DenyEscalatingExec";"DenyExecOnPrivileged";"DenyServiceExternalIPs";"EventRateLimit";"ExtendedResourceToleration";"ImagePolicyWebhook";"LimitPodHardAntiAffinityTopology";"LimitRanger";"MutatingAdmissionWebhook";"NamespaceAutoProvision";"NamespaceExists";"NamespaceLifecycle";"NodeRestriction";"OwnerReferencesPermissionEnforcement";"PersistentVolumeClaimResize";"PersistentVolumeLabel";"PodNodeSelector";"PodSecurity";"PodSecurityPolicy";"PodTolerationRestriction";"Priority";"ResourceQuota";"RuntimeClass";"SecurityContextDeny";"ServiceAccount";"StorageObjectInUseProtection";"TaintNodesByCondition";"ValidatingAdmissionWebhook"
 type AdmissionController string
+
+// +kubebuilder:validation:Enum="Proxied";"None"
+type ControlPlaneExposeMethod string
 
 // +kubebuilder:validation:Enum="Proxied";"LoadBalancer"
 type IngressNginxExposeMethod string

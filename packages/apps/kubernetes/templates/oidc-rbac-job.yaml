@@ -49,7 +49,18 @@
 */}}
 {{- $clientId := include "kubernetes.oidc.clientId" . | trim }}
 {{- $issuer := include "kubernetes.oidc.systemIssuerURL" . | trim }}
-{{- $externalHost := .Values.host | default (printf "%s.%s" .Release.Name (.Values._namespace.host)) }}
+{{- /* The OIDC kubeconfig is written once, by this hook, so it names the
+       apiserver by an address known at render time: the ingress hostname, else
+       host, else the in-cluster Service name of a cluster that publishes
+       nothing. An address read back from the cluster (Kamaji's admin.conf, an
+       attached load-balancer address) can still change after the hook has run,
+       and nothing would rewrite the kubeconfig. */}}
+{{- $oidcServerURL := printf "https://%s.%s.svc:6443" .Release.Name .Release.Namespace }}
+{{- if eq (.Values.controlPlane.exposeMethod | default "Proxied") "Proxied" }}
+{{- $oidcServerURL = printf "https://%s:443" (.Values.host | default (printf "%s.%s" .Release.Name (.Values._namespace.host))) }}
+{{- else if .Values.host }}
+{{- $oidcServerURL = printf "https://%s:6443" .Values.host }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -169,7 +180,7 @@ spec:
             - name: OIDC_ISSUER_URL
               value: {{ $issuer | quote }}
             - name: OIDC_SERVER_URL
-              value: {{ printf "https://%s:443" $externalHost | quote }}
+              value: {{ $oidcServerURL | quote }}
             - name: OIDC_BINDINGS_DIR
               value: /etc/oidc-bindings
             - name: KCP_PATCH
