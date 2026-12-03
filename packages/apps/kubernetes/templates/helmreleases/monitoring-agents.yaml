@@ -116,5 +116,5 @@ spec:
   - name: {{ .Release.Name }}-metrics-server
     namespace: {{ .Release.Namespace }}
   values:
-    {{- toYaml $values | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list $values "addons.monitoringAgents.valuesOverride") | nindent 4 }}
 {{- end }}

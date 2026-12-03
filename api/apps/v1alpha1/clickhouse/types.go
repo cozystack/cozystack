@@ -63,12 +63,14 @@ type ConfigSpec struct {
 type Backup struct {
 	// Legacy. Restic retention policy passed to the legacy CronJob (`restic forget …`). Unused by the Altinity strategy.
 	// +kubebuilder:default:="--keep-last=3 --keep-daily=3 --keep-within-weekly=1m"
+	// +kubebuilder:validation:Pattern="^( *(--keep-(last|hourly|daily|weekly|monthly|yearly|tag|within|within-hourly|within-daily|within-weekly|within-monthly|within-yearly)(=| +)|-[lHdwmy](=| *))[A-Za-z0-9:_,./-]+)* *$"
 	CleanupStrategy string `json:"cleanupStrategy,omitempty"`
 	// Enable backup integration. Materialises the chart-emitted `<release>-backup-s3` Secret consumed by the Altinity backup strategy and, when `schedule` is non-empty, also renders the legacy chart-managed CronJob.
 	// +kubebuilder:default:=false
 	Enabled bool `json:"enabled"`
 	// DEPRECATED. S3 endpoint URL for the legacy chart-emitted sidecar.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	Endpoint string `json:"endpoint,omitempty"`
 	// CA bundle the sidecar trusts when the S3 endpoint's certificate is signed by a private CA (e.g. Cozystack's in-cluster SeaweedFS). Applies to both the per-tenant and the `useSystemBucket` flow, and to the `clickhouse-backup` sidecar only — the legacy `schedule` CronJob writes to S3 through restic and does not consume it, so a private-CA endpoint combined with `schedule` still fails TLS. Use the BackupClass flow for such an endpoint.
 	// +kubebuilder:default:={}
@@ -81,21 +83,25 @@ type Backup struct {
 	S3AccessKey string `json:"s3AccessKey,omitempty"`
 	// DEPRECATED. Optional; see `s3Region`.
 	// +kubebuilder:default:="s3.example.org/clickhouse-backups"
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	S3Bucket string `json:"s3Bucket,omitempty"`
 	// DEPRECATED. Pre-existing Secret reference for the legacy chart-emitted sidecar. The platform flow projects `cozy-backups-creds` instead.
 	// +kubebuilder:default:={}
 	S3CredentialsSecret S3CredentialsSecret `json:"s3CredentialsSecret,omitempty"`
 	// DEPRECATED. Object-key prefix inside the legacy `s3Bucket`; the new platform flow scopes by namespace automatically.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	S3PathOverride string `json:"s3PathOverride,omitempty"`
 	// DEPRECATED. Per-tenant S3 configuration is being phased out in favour of the platform-managed `cozy-default` BackupClass. Optional now so tenants on `useSystemBucket: true` can omit it.
 	// +kubebuilder:default:="us-east-1"
+	// +kubebuilder:validation:Pattern="^[A-Za-z0-9_.-]*$"
 	S3Region string `json:"s3Region,omitempty"`
 	// DEPRECATED. Optional; see `s3AccessKey`.
 	// +kubebuilder:default:="<your-secret-key>"
 	S3SecretKey string `json:"s3SecretKey,omitempty"`
 	// Legacy. Cron schedule for the chart-emitted CronJob that runs the dump+restic backup. Empty (default) skips the legacy CronJob; recommended when a `BackupClass` + `Plan` from `backups.cozystack.io` already drives backup orchestration via the Altinity strategy.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[-0-9A-Za-z*/,@? ]*$"
 	Schedule string `json:"schedule,omitempty"`
 	// Opt-in: when true, the chart-emitted `<release>-backup-s3` Secret is skipped and the `clickhouse-backup` sidecar reads bucket coordinates + S3 credentials from the platform-projected `cozy-backups-creds` Secret. `S3_PATH` is set to `<namespace>/<release>` for cross-tenant isolation. Use together with the platform `cozy-default` BackupClass — tenants do not need to fill any `s3*` field below.
 	// +kubebuilder:default:=false
@@ -120,9 +126,13 @@ type ClickHouseKeeper struct {
 type EndpointCA struct {
 	// Key inside the Secret holding the PEM CA bundle. Defaults to `ca.crt`.
 	// +kubebuilder:default:="ca.crt"
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[-._a-zA-Z0-9]*$"
 	Key string `json:"key,omitempty"`
 	// Name of the Secret in the application namespace. Empty (default) mounts nothing and leaves the sidecar on the system trust store only.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Name string `json:"name,omitempty"`
 }
 
@@ -136,21 +146,33 @@ type Resources struct {
 type S3CredentialsSecret struct {
 	// Key in the Secret holding the access key ID. Defaults to `accessKey`.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[-._a-zA-Z0-9]*$"
 	AccessKeyIDKey string `json:"accessKeyIDKey,omitempty"`
 	// Key in the Secret holding the bucket name. Defaults to `bucketName`.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[-._a-zA-Z0-9]*$"
 	BucketKey string `json:"bucketKey,omitempty"`
 	// Key in the Secret holding the S3 endpoint URL. Defaults to `endpoint`.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[-._a-zA-Z0-9]*$"
 	EndpointKey string `json:"endpointKey,omitempty"`
 	// Name of the Secret in the application namespace. Empty means the chart materialises `<release>-backup-s3` from the legacy `s3*` fields.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Name string `json:"name,omitempty"`
 	// Key in the Secret holding the S3 region. Defaults to `region`.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[-._a-zA-Z0-9]*$"
 	RegionKey string `json:"regionKey,omitempty"`
 	// Key in the Secret holding the secret access key. Defaults to `secretKey`.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[-._a-zA-Z0-9]*$"
 	SecretAccessKeyKey string `json:"secretAccessKeyKey,omitempty"`
 }
 

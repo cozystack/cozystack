@@ -1,0 +1,75 @@
+suite: backup.cleanupStrategy
+# The strategy is word-split into the arguments of `restic forget` in the
+# backup script, so the schema holds it to restic's keep flags, long or short,
+# each with a value.
+release:
+  name: my-db
+  namespace: tenant-test
+set:
+  _cluster:
+    cluster-domain: cozy.local
+  _namespace:
+    host: example.com
+  backup:
+    enabled: true
+    schedule: "0 2 * * *"
+    s3Bucket: s3.example.org/test
+tests:
+  - it: accepts restic's short keep flags
+    templates:
+      - templates/backup-cronjob.yaml
+    set:
+      backup:
+        cleanupStrategy: "-l 3 -d 7 -w=4 -m12 -H 24 -y 1"
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: CLEANUP_STRATEGY
+            value: "-l 3 -d 7 -w=4 -m12 -H 24 -y 1"
+
+  - it: accepts restic's long keep flags
+    templates:
+      - templates/backup-cronjob.yaml
+    set:
+      backup:
+        cleanupStrategy: "--keep-last=3 --keep-daily 3 --keep-within-weekly=1m"
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: CLEANUP_STRATEGY
+            value: "--keep-last=3 --keep-daily 3 --keep-within-weekly=1m"
+
+  - it: accepts a keep-tag value holding a slash
+    templates:
+      - templates/backup-cronjob.yaml
+    set:
+      backup:
+        cleanupStrategy: "--keep-last=3 --keep-tag=nightly/weekly"
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: CLEANUP_STRATEGY
+            value: "--keep-last=3 --keep-tag=nightly/weekly"
+
+  - it: refuses a short flag that is not a keep flag
+    templates:
+      - templates/backup-cronjob.yaml
+    set:
+      backup:
+        cleanupStrategy: "-r /tmp"
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/backup/cleanupStrategy'.*does not match pattern"
+
+  - it: refuses a shell metacharacter
+    templates:
+      - templates/backup-cronjob.yaml
+    set:
+      backup:
+        cleanupStrategy: "-l 3; echo x"
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/backup/cleanupStrategy'.*does not match pattern"

@@ -29,26 +29,16 @@ tests:
           path: spec.values.seaweedfs.volume.dataDirs[0].storageClass
           value: "123"
 
-  # The value is written into the values of another release; a line break in
-  # it must not open new keys there.
-  - it: keeps a storage class with a line break inside its own field
+  - it: refuses a storage class with a line break
     set:
       <<: *platform
       volume:
         storageClass: "local\n          image: example/other"
-    documentSelector:
-      path: metadata.name
-      value: seaweedfs-system
     asserts:
-      - equal:
-          path: spec.values.seaweedfs.volume.dataDirs[0].storageClass
-          value: "local\n          image: example/other"
-      - notExists:
-          path: spec.values.seaweedfs.volume.dataDirs[0].image
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"
 
-  # A pool or zone class is quoted by hand around the value, which a quote
-  # character inside it closes early, breaking the release values.
-  - it: keeps a pool storage class with a quote inside its own field
+  - it: refuses a pool storage class with a quote
     set:
       <<: *platform
       volume:
@@ -56,15 +46,11 @@ tests:
           fast:
             diskType: ssd
             storageClass: 'local"x'
-    documentSelector:
-      path: metadata.name
-      value: seaweedfs-system
     asserts:
-      - equal:
-          path: spec.values.seaweedfs.volumes.fast.dataDirs[0].storageClass
-          value: 'local"x'
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"
 
-  - it: keeps a zone storage class with a quote inside its own field
+  - it: refuses a zone storage class with a quote
     set:
       <<: *platform
       topology: MultiZone
@@ -73,15 +59,11 @@ tests:
         zones:
           a:
             storageClass: 'local"x'
-    documentSelector:
-      path: metadata.name
-      value: seaweedfs-system
     asserts:
-      - equal:
-          path: spec.values.seaweedfs.volumes.a.dataDirs[0].storageClass
-          value: 'local"x'
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"
 
-  - it: keeps a zone pool storage class with a quote inside its own field
+  - it: refuses a zone pool storage class with a quote
     set:
       <<: *platform
       topology: MultiZone
@@ -93,10 +75,6 @@ tests:
               fast:
                 diskType: ssd
                 storageClass: 'local"x'
-    documentSelector:
-      path: metadata.name
-      value: seaweedfs-system
     asserts:
-      - equal:
-          path: spec.values.seaweedfs.volumes.a-fast.dataDirs[0].storageClass
-          value: 'local"x'
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"

@@ -19,6 +19,8 @@ type Config struct {
 type ConfigSpec struct {
 	// The hostname used to access tenant services (defaults to using the tenant name as a subdomain for its parent tenant host).
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Host string `json:"host,omitempty"`
 	// Deploy own Etcd cluster.
 	// +kubebuilder:default:=false
@@ -46,6 +48,8 @@ type ConfigSpec struct {
 	Computeplane bool `json:"computeplane"`
 	// The name of a SchedulingClass CR to apply scheduling constraints for this tenant's workloads.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	SchedulingClass string `json:"schedulingClass,omitempty"`
 	// SchedulingClasses an application in this tenant may select through its own `schedulingClass`, in place of the tenant's. Empty allows none, so every application runs under the tenant's class. Inherited from the parent tenant, and not settable here, when the parent has a `schedulingClass` or a non-empty list.
 	// +kubebuilder:default:={}

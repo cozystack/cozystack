@@ -5,7 +5,9 @@
     "host": {
       "description": "The hostname used to access SeaweedFS externally (defaults to 's3' subdomain for the tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "topology": {
       "description": "The topology of the SeaweedFS cluster.",
@@ -136,7 +138,9 @@
         "storageClass": {
           "description": "StorageClass used to store the data.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         }
       }
     },
@@ -263,7 +267,9 @@
         "grpcHost": {
           "description": "The hostname used to expose or access the filer service externally.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "grpcPort": {
           "description": "The port used to access the filer service externally.",
@@ -500,7 +506,9 @@
               },
               "storageClass": {
                 "description": "Kubernetes StorageClass for the pool. Defaults to volume.storageClass.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
               }
             }
           }
@@ -614,7 +622,9 @@
         "storageClass": {
           "description": "StorageClass used to store the data.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "zones": {
           "description": "A map of zones for MultiZone topology. Each zone can have its own number of replicas and size.",
@@ -625,7 +635,9 @@
             "properties": {
               "dataCenter": {
                 "description": "SeaweedFS data center name for this zone. Defaults to the zone name.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
               },
               "nodeSelector": {
                 "description": "YAML nodeSelector for this zone (default: topology.kubernetes.io/zone: \u003czoneName\u003e).",
@@ -748,7 +760,9 @@
                     },
                     "storageClass": {
                       "description": "Kubernetes StorageClass for the pool. Defaults to volume.storageClass.",
-                      "type": "string"
+                      "type": "string",
+                      "maxLength": 253,
+                      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
                     }
                   }
                 }
@@ -772,7 +786,9 @@
               },
               "storageClass": {
                 "description": "StorageClass used to store zone data. Defaults to volume.storageClass.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
               }
             }
           }

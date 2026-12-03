@@ -22,5 +22,5 @@ spec:
     name: cozystack-values
   values:
     bucketName: {{ .Release.Name }}
-    users: {{ .Values.users | toJson }}
+    users: {{- include "cozy-lib.yaml.toYaml" (list .Values.users "users") | nindent 6 }}
     ui: {{ .Values.ui }}

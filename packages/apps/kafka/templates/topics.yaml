@@ -9,6 +9,11 @@
 {{- $segmentBytesMin := 1048576 }}
 {{- range $topic := .Values.topics }}
 {{- $config := $topic.config | default dict }}
+{{- range $key, $_ := $config }}
+{{- if not (regexMatch "^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$" $key) }}
+{{- fail (printf "topic %q config key %q is not a Kafka topic config name such as retention.ms" $topic.name $key) }}
+{{- end }}
+{{- end }}
 {{- range $key := list "message.downconversion.enable" "message.format.version" "message.timestamp.difference.max.ms" }}
 {{- if hasKey $config $key }}
 {{- fail (printf "topic %q sets %s, which Kafka 4 removed: delete it from the topic's config" $topic.name $key) }}
@@ -36,19 +41,19 @@
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
-  name: "{{ $.Release.Name }}-{{ kebabcase $topic.name }}"
+  name: {{ printf "%s-%s" $.Release.Name (kebabcase $topic.name) | quote }}
   labels:
-    strimzi.io/cluster: "{{ $.Release.Name }}"
+    strimzi.io/cluster: {{ $.Release.Name | quote }}
 spec:
-  topicName: "{{ $topic.name }}"
+  topicName: {{ $topic.name | quote }}
   {{- with $topic.partitions }}
-  partitions: {{ . }}
+  partitions: {{ int . }}
   {{- end }}
   {{- with $topic.replicas }}
-  replicas: {{ . }}
+  replicas: {{ int . }}
   {{- end }}
   {{- with $topic.config }}
   config:
-    {{- toYaml . | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list . (printf "topic %q config" $topic.name)) | nindent 4 }}
   {{- end }}
 {{- end }}
