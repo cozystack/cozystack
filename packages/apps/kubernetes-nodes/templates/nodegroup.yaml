@@ -1109,6 +1109,16 @@ spec:
   # action until the autoscaler notices unschedulable Pods and
   # scales back up — a real disruption window on every routine
   # platform bump.
+  #
+  # The one exception is a pool capped at zero: maxReplicas 0 pauses the
+  # pool, the update-time clamp above did not bring a running pool down to
+  # it, and the autoscaler only removes nodes it finds unneeded. So a paused
+  # pool renders `replicas: 0` explicitly. Raising maxReplicas again drops
+  # the field, CAPI keeps the live 0 and the autoscaler brings the pool
+  # back up to min-size.
+  {{- if eq (int $group.maxReplicas) 0 }}
+  replicas: 0
+  {{- end }}
   {{- /* maxUnavailable 0 makes a rollout (instance type, image, version)
          wait for each replacement Machine to be up before draining an old
          one; with 1, a one-node pool lost its only node until the new one
