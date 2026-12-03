@@ -62,7 +62,8 @@ advertises no GPU, nothing logs an error).
 Three-state contract on the pool's `kernelModules`:
 
   unset      the chart decides. A pool holding at least one `nvidia.com/*`
-             GPU gets the NVIDIA set below; anything else gets nothing.
+             GPU, or any className entry, gets the NVIDIA set below;
+             anything else gets nothing.
   non-empty  taken verbatim, replacing whatever the chart would have picked.
   []         explicit opt-out — emit no `kernel` block even on a GPU pool.
 
@@ -148,7 +149,9 @@ the open-kernel-modules extension, since the proprietary one loads, creates
 {{-   end -}}
 {{- else -}}
 {{-   range $group.gpus | default list -}}
-{{-     if hasPrefix "nvidia.com/" (.name | default "") -}}
+{{- /* A class entry loads them whatever its class: the chart reads no
+               GPUClass. */ -}}
+{{-     if or (hasPrefix "nvidia.com/" (.name | default "")) .className -}}
 {{-       $modules = list (dict "name" "nvidia" "parameters" (list "NVreg_NvLinkDisable=1")) (dict "name" "nvidia_uvm") (dict "name" "nvidia_drm") (dict "name" "nvidia_modeset") -}}
 {{-     end -}}
 {{-   end -}}
