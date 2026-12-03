@@ -246,7 +246,7 @@ escalate_to_full_suite() {
 # this list read as longer than the set of real exceptions.
 src_to_suites() {
   case "$1" in
-    vm-instance-application) echo vminstance ;;
+    vm-instance-application) echo "vminstance gpuclass" ;;
     # The vminstance suite creates a VMDisk and asserts the DataVolume behind it
     # (hack/e2e-chainsaw/vminstance/vmdisk.yaml, vmdisk-vmi.yaml), so it is the
     # suite that covers this source and everything reaching it, kubevirt-cdi
@@ -267,8 +267,8 @@ src_to_suites() {
     # apps/kubernetes-nodes also belongs to computeplane-application, which has
     # a suite; without this entry an edit there selects computeplane alone,
     # whose pools go through the module allowlist, and drops the suites that
-    # create KubernetesNodes natively.
-    kubernetes-nodes-application) echo "kubernetes-latest kubernetes-previous computeplane" ;;
+    # create KubernetesNodes natively. gpuclass checks its GPU budget admission.
+    kubernetes-nodes-application) echo "kubernetes-latest kubernetes-previous computeplane gpuclass" ;;
     securitygroup-controller) echo securitygroup ;;
     # endpointattachment is the only suite that installs the address
     # substrate, so it is the one that covers both packages.
