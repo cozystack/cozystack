@@ -62,3 +62,18 @@ cluster() {
     false
   fi
 }
+
+@test "migration 72 does not stamp when a read of the cluster fails" {
+  for read in "get secrets" "get customresourcedefinitions --output=name" "release-name}"; do
+    cluster
+    printf '%s' "$read" > "$FAKE_STATE/fail-read"
+    if sh "$MIG"; then
+      echo "FAIL: a failed '$read' ended the migration with success"
+      false
+    fi
+    if grep -q stamp "$FAKE_STATE/calls"; then
+      echo "FAIL: the version was stamped past a failed '$read'"
+      false
+    fi
+  done
+}
