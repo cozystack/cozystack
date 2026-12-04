@@ -47,6 +47,21 @@ spec:
         - --metrics-shortterm-retention={{ .Values.observabilityProxy.metrics.shorttermRetention }}
         - --metrics-app-lookback={{ .Values.observabilityProxy.metrics.appLookback }}
         - --metrics-platform-namespace-prefix={{ .Values.observabilityProxy.metrics.platformNamespacePrefix }}
+        {{- /* Values hold numbers as floats, which render a large integer
+               in exponent form that the proxy's integer flags refuse. */}}
+        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "logs-default-limit" "logs-max-limit" }}
+        {{- $others := list "request-timeout" "rate-limit-per-user" "metrics-max-range" "metrics-max-timeout" "logs-max-range" }}
+        {{- $limits := .Values.observabilityProxy.limits | default dict }}
+        {{- range $flag := keys $limits | sortAlpha }}
+        {{- $value := index $limits $flag }}
+        {{- if has $flag $integers }}
+        - --{{ $flag }}={{ int64 $value }}
+        {{- else if has $flag $others }}
+        - --{{ $flag }}={{ $value }}
+        {{- else }}
+        {{- fail (printf "observabilityProxy.limits: unknown limit %q" $flag) }}
+        {{- end }}
+        {{- end }}
         ports:
         - name: http
           containerPort: 8080

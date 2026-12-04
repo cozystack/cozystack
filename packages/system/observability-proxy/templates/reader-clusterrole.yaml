@@ -1,0 +1,18 @@
+# Exactly the access the proxy reviews on every root, for a subject that only
+# reads telemetry: a RoleBinding to it in a tenant namespace grants that
+# namespace's logs and metrics and those of every application in it, and
+# nothing else. Binding an existing ClusterRole needs no escalate or bind
+# permission, which a namespaced Role with these rules would. Not aggregated
+# anywhere. No API server serves these resources; see
+# tenant-clusterroles.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cozy:observability:reader
+rules:
+- apiGroups: ["cozystack.io"]
+  resources: ["logs", "metrics"]
+  verbs: ["list"]
+- apiGroups: ["apps.cozystack.io"]
+  resources: ["*/log", "*/metrics"]
+  verbs: ["get"]
