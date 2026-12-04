@@ -101,6 +101,44 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --metrics-platform-namespace-prefix=cozy-
 
+  - it: leaves every limit at the proxy's default when none is set
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=200
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[-1]
+          pattern: ^--metrics-platform-namespace-prefix=
+
+  - it: passes the limits that are set, integers without an exponent
+    set:
+      observabilityProxy.limits:
+        max-tails: 1000000
+        rate-limit-per-user: 2.5
+        request-timeout: 2m
+        metrics-max-points: "500"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rate-limit-per-user=2.5
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --request-timeout=2m
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-points=500
+
+  - it: refuses a limit the proxy does not have
+    set:
+      observabilityProxy.limits:
+        root-tenant: tenant-x
+    asserts:
+      - failedTemplate:
+          errorMessage: 'observabilityProxy.limits: unknown limit "root-tenant"'
+
   - it: falls back to cozy.local when the platform passes no cluster domain
     asserts:
       - contains:
