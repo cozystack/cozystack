@@ -79,8 +79,9 @@ type WorkloadMonitorReconciler struct {
 	// SeaweedfsMetricsEndpoint, when non-empty, is the base URL of the
 	// Prometheus-compatible query API to fetch SeaweedFS bucket size metrics
 	// from, instead of discovering the monitoring stack via the
-	// namespace.cozystack.io/monitoring label. Used when SeaweedFS and the
-	// stack that scrapes it run outside this cluster.
+	// namespace.cozystack.io/monitoring label: the platform's own store, or
+	// one outside this cluster where SeaweedFS and the stack that scrapes it
+	// run.
 	SeaweedfsMetricsEndpoint string
 	// DataVolumeReader reads CDI DataVolumes. Nil until the DataVolume informer
 	// has synced; until then a monitor keeps its stored DataVolume verdict.
