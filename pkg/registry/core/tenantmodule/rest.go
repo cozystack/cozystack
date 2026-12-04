@@ -367,6 +367,7 @@ func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptio
 	}
 
 	initialEventsEnd := registry.InitialEventsEndBookmarkRequested(options)
+	sendInitialEvents := options.SendInitialEvents != nil && *options.SendInitialEvents
 
 	// Start watch on HelmRelease with label selector only
 	// Field selectors are not supported by controller-runtime cache
@@ -475,9 +476,12 @@ func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptio
 					continue
 				}
 
-				// Skip ADDED events based on resourceVersion comparison
-				// Only skip when client provided resourceVersion (they already have objects from List)
-				if event.Type == watch.Added && startingRV > 0 {
+				// Skip ADDED events a client resuming a plain watch from a
+				// resourceVersion already has. Never during a sendInitialEvents
+				// replay: the initial-events-end bookmark tells a watch-list client
+				// the state it holds is complete, so an object left out reads as
+				// deleted and the garbage collector removes its dependents.
+				if !sendInitialEvents && event.Type == watch.Added && startingRV > 0 {
 					objRV, parseErr := strconv.ParseUint(module.ResourceVersion, 10, 64)
 					// Skip objects client already has (objRV <= startingRV)
 					if parseErr == nil && objRV <= startingRV {
