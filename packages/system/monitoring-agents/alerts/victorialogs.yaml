@@ -1,0 +1,24 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: alerts-victorialogs
+spec:
+  groups:
+  - name: victorialogs
+    params: {}
+    rules:
+    - alert: VictoriaLogsStorageReadOnly
+      expr: vl_storage_is_read_only == 1
+      for: 5m
+      labels:
+        severity: critical
+        exported_instance: '{{ $labels.namespace }}/{{ $labels.pod }}'
+        service: victorialogs
+      annotations:
+        summary: A VictoriaLogs storage node is read-only and refuses new logs.
+        description: >-
+          vlstorage {{ $labels.namespace }}/{{ $labels.pod }} in cluster {{ $labels.cluster }} has less free space at
+          {{ $labels.path }} than -storage.minFreeDiskSpaceBytes and refuses every new log row,
+          while its pod, the VLCluster and the Monitoring release stay healthy. The logs the
+          tenant sends meanwhile are lost. Free space by raising the storage size of this logs
+          store in the tenant's Monitoring, or by shortening its retentionPeriod.
