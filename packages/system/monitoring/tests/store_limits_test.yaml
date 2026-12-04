@@ -1,0 +1,35 @@
+suite: store limits
+templates:
+  - templates/vm/vmcluster.yaml
+  - templates/vlogs/vlogs.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+  _namespace:
+    host: tenant-root.example.org
+    ingress: tenant-root
+
+tests:
+  - it: deduplicates samples on disk with each store's interval
+    template: templates/vm/vmcluster.yaml
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.vmstorage.extraArgs["dedup.minScrapeInterval"]
+          value: 15s
+      - documentIndex: 1
+        equal:
+          path: spec.vmstorage.extraArgs["dedup.minScrapeInterval"]
+          value: 5m
+
+  - it: caps the logs store's disk use
+    template: templates/vlogs/vlogs.yaml
+    asserts:
+      - equal:
+          path: spec.vlstorage.extraArgs["retention.maxDiskUsagePercent"]
+          value: "80"

@@ -1,0 +1,39 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: alerts-monitoring-stores
+spec:
+  groups:
+  - name: monitoring-stores
+    params: {}
+    rules:
+    # A tenant's metrics store goes read-only once its volumes are full, and
+    # VictoriaMetrics has no size-based retention to make room, so the volume
+    # has to grow (or the retention shrink) well before then. Logs stores drop
+    # their oldest days on their own and are not covered.
+    - alert: MonitoringMetricsStoreFillingUp
+      annotations:
+        description: The metrics store volume {{ $labels.persistentvolumeclaim }} in Namespace {{ $labels.namespace }} is {{ $value | humanizePercentage }} full. The store stops accepting samples when it is full; grow the volume or shorten the retention.
+        summary: Metrics store volume is filling up.
+      expr: |-
+        (
+          kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", persistentvolumeclaim=~"vmstorage-db-vmstorage-.+"}
+            /
+          kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics", persistentvolumeclaim=~"vmstorage-db-vmstorage-.+"}
+        ) > 0.8
+      for: 15m
+      labels:
+        severity: warning
+    - alert: MonitoringMetricsStoreFull
+      annotations:
+        description: The metrics store volume {{ $labels.persistentvolumeclaim }} in Namespace {{ $labels.namespace }} is {{ $value | humanizePercentage }} full; its vmstorage node is read-only or about to be.
+        summary: Metrics store volume is full.
+      expr: |-
+        (
+          kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", persistentvolumeclaim=~"vmstorage-db-vmstorage-.+"}
+            /
+          kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics", persistentvolumeclaim=~"vmstorage-db-vmstorage-.+"}
+        ) > 0.95
+      for: 5m
+      labels:
+        severity: critical
