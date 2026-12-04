@@ -1,7 +1,7 @@
 redis-operator:
   image:
     repository: ghcr.io/cozystack/cozystack/redis-operator
-    tag: v3.3.5@sha256:551f39340bee3d6ea8e1da973cfc64092b769526c4a7aea0427070cbf6702ddd
+    tag: v1.8.0-rc.2@sha256:e84fca9a5134651d54ba61797efbbb71cfd4d60ef922d2d1995751cb88da6a86
   # The freshworks-oss fork requires a non-empty operator group id at startup
   # (fatal "operator_group_id environment variable is required" otherwise); the
   # archived spotahome operator had no such knob. A single cluster-wide operator

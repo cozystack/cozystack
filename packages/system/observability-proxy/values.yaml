@@ -1,9 +1,8 @@
 # Injected by the platform from the cozystack-values Secret. The empty
 # default keeps the chart renderable on its own, outside a cluster.
 _cluster: {}
-
 observabilityProxy:
-  image: "ghcr.io/cozystack/cozystack/observability-proxy:v0.0.0"
+  image: "ghcr.io/cozystack/cozystack/observability-proxy:v1.8.0-rc.2@sha256:d53f9b03285cb061f6fa68cb760877230723fe8dd87786cd097b127e3e8dcafc"
   replicas: 2
   rootTenant: tenant-root
   authCacheTTL: 10s

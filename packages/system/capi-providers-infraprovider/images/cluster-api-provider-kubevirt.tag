@@ -1,1 +1,1 @@
-quay.io/capk/capk-manager:v0.1.10@sha256:87c2a80413a0f64f65326d379f4905d3f3f2eaf9dab8a6a67a7f7973ca85aef6
+ghcr.io/cozystack/cozystack/cluster-api-provider-kubevirt:v1.8.0-rc.2@sha256:e9c01f5a49b2a6a16edd0b9643dd17b30ed8d965b700f25062782155756bc856

@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/vector:0.56.0-alpine@sha256:0eb66216f5f9322264e2ba83f4606428ef77a2cd4dea619a5bea610ac80ccc43
+ghcr.io/cozystack/cozystack/vector:v1.8.0-rc.2@sha256:b44f356e7baf8e03c1450975d4b072f17f18b385dfd28609dbad7e6a14477621
