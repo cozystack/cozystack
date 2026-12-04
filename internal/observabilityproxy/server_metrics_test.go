@@ -17,6 +17,7 @@ limitations under the License.
 package observabilityproxy
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -203,9 +204,103 @@ func TestServerMetricsConcurrency(t *testing.T) {
 	}
 }
 
+func TestServerMetricsTenantStores(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		tenantStores bool
+		want         string
+	}{
+		{"root tenant stores", false, "tenant-root"},
+		{"store of the monitoring label", true, "tenant-a-store"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, Config{Metrics: MetricsConfig{RootTenant: "tenant-root", TenantStores: tt.tenantStores}}, promUpstream)
+			if got := h.status(http.MethodGet, metricsRoot+"api/v1/query?query=up", "good"); got != http.StatusOK {
+				t.Fatalf("query answered %d", got)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if len(h.tenants) != 1 || h.tenants[0] != tt.want || h.stores[0] != "shortterm" {
+				t.Fatalf("read tenants %v, stores %v; want %s/shortterm", h.tenants, h.stores, tt.want)
+			}
+		})
+		// An application root looks its pods and PVCs up before the query;
+		// a lookup in another store would find none and narrow the query
+		// to nothing.
+		t.Run(tt.name+", application root", func(t *testing.T) {
+			cfg := Config{Metrics: MetricsConfig{RootTenant: "tenant-root", TenantStores: tt.tenantStores}}
+			h := newPolicyHarness(t, cfg, appMetricsUpstream([]string{"db-1"}, []string{"data-db-1"}, http.StatusOK), appPolicy, nil)
+			if got := h.status(http.MethodGet, appRoot+"db.main/metrics/api/v1/query?query=up", "good"); got != http.StatusOK {
+				t.Fatalf("query answered %d", got)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if len(h.tenants) != 3 {
+				t.Fatalf("store calls %d, want the pod lookup, the PVC lookup and the query", len(h.tenants))
+			}
+			for _, tenant := range h.tenants {
+				if tenant != tt.want {
+					t.Fatalf("read tenants %v; want every call in %s", h.tenants, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestServerMetricsTenantStoreUnresolved(t *testing.T) {
+	h := newHarness(t, Config{Metrics: MetricsConfig{TenantStores: true}}, promUpstream)
+	h.server.stores = failingStores{}
+	if got := h.status(http.MethodGet, metricsRoot+"api/v1/query?query=up", "good"); got != http.StatusServiceUnavailable {
+		t.Fatalf("unresolved store answered %d, want 503", got)
+	}
+	if n := len(h.requests()); n != 0 {
+		t.Fatalf("upstream saw %d requests", n)
+	}
+}
+
+// TestServerNoStore: a project without a telemetry store is told so, for
+// logs and metrics alike and whether or not metrics come from tenant
+// stores, and nothing is read from the root tenant's stores in its stead.
+func TestServerNoStore(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		tenantStores bool
+		path         string
+	}{
+		{"logs", false, logsRoot + "query?query=*"},
+		{"metrics from the root stores", false, metricsRoot + "api/v1/query?query=up"},
+		{"metrics from tenant stores", true, metricsRoot + "api/v1/query?query=up"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Config{Metrics: MetricsConfig{RootTenant: "tenant-root", TenantStores: tc.tenantStores}}, promUpstream)
+			h.server.stores = noStores{}
+			resp := h.do(http.MethodGet, tc.path, "good", nil, nil)
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			code, body := resp.StatusCode, string(raw)
+			if code != http.StatusConflict || body != "project has no telemetry store\n" {
+				t.Fatalf("answered %d %q, want 409 %q", code, body, "project has no telemetry store\n")
+			}
+			if n := len(h.requests()); n != 0 {
+				t.Fatalf("upstream saw %d requests", n)
+			}
+		})
+	}
+}
+
+type noStores struct{}
+
+func (noStores) Resolve(string) (string, error) { return "", ErrNoStore }
+
+type failingStores struct{}
+
+func (failingStores) Resolve(string) (string, error) {
+	return "", errors.New("namespace cache not synced")
+}
+
 func TestDefaultMetricsUpstreamURL(t *testing.T) {
-	s := NewServer(Config{ClusterDomain: "cozy.local", Metrics: MetricsConfig{RootTenant: "tenant-root"}}, nil, nil, nil, nil)
-	if got, want := s.cfg.Metrics.UpstreamURL("shortterm"), "http://vmselect-shortterm.tenant-root.svc.cozy.local:8481/select/0/prometheus"; got != want {
+	s := NewServer(Config{ClusterDomain: "cozy.local"}, nil, nil, nil, nil)
+	if got, want := s.cfg.Metrics.UpstreamURL("tenant-a", "shortterm"), "http://vmselect-shortterm.tenant-a.svc.cozy.local:8481/select/0/prometheus"; got != want {
 		t.Fatalf("upstream = %s, want %s", got, want)
 	}
 }
