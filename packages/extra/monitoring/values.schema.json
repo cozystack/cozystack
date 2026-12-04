@@ -314,6 +314,11 @@
             "maxLength": 63,
             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
+          "retentionDiskUsageBytes": {
+            "description": "Optional disk-usage cap as a VictoriaMetrics BytesString (e.g. \"8GB\" or \"8GiB\"), on top of the age-based retentionPeriod: once the stored logs exceed it, the oldest days are dropped even inside retentionPeriod. Uses byte-suffix grammar (KB/MB/GB/TB, KiB/MiB/GiB/TiB), not the Kubernetes-quantity grammar of the sibling storage field, so \"8Gi\" is rejected. The cap applies to each vlstorage replica (replicaCount 2). Unset, the store has no disk cap and stops accepting logs once its volume is full. Setting it on a store that already holds more than the cap drops the excess oldest days as soon as vlstorage restarts. VictoriaLogs always keeps the last two days, so logs arriving faster than the cap holds for two days can still fill the volume.",
+            "type": "string",
+            "pattern": "^[0-9]+(kb|mb|gb|tb|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?$"
+          },
           "retentionPeriod": {
             "description": "Retention period for logs. A number without a unit counts months, so the default keeps one month; give h, d, w or y for other periods (for example \"7d\").",
             "type": "string",

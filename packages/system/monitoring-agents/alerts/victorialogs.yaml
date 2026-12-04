@@ -22,3 +22,24 @@ spec:
           while its pod, the VLCluster and the Monitoring release stay healthy. The logs the
           tenant sends meanwhile are lost. Free space by raising the storage size of this logs
           store in the tenant's Monitoring, or by shortening its retentionPeriod.
+    - alert: VictoriaLogsStorageAtDiskCap
+      expr: |-
+        sum by (cluster, namespace, job, pod) (vl_data_size_bytes)
+          /
+        max by (cluster, namespace, job, pod) (vl_max_disk_space_usage_bytes)
+          > 0.9
+      for: 15m
+      labels:
+        severity: warning
+        exported_instance: '{{ $labels.namespace }}/{{ $labels.pod }}'
+        service: victorialogs
+      annotations:
+        summary: A VictoriaLogs storage node is close to its disk cap.
+        description: >-
+          vlstorage {{ $labels.namespace }}/{{ $labels.pod }} in cluster {{ $labels.cluster }} holds more than 90% of
+          the retentionDiskUsageBytes cap of its logs store. Once its data exceeds the cap,
+          VictoriaLogs drops its oldest days of logs, even inside retentionPeriod, and the
+          store keeps less history than its retentionPeriod says. It never drops the last two
+          days, so a store whose last two days alone exceed the cap stays above it. Raise the
+          storage size and the cap of this logs store in the tenant's Monitoring, or shorten
+          its retentionPeriod.

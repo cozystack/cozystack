@@ -22,7 +22,7 @@
 {{- dict
     "host" "*"
     "metricsStorages" (list (dict "name" "*" "retentionPeriod" "*" "deduplicationInterval" "*" "storage" "*" "storageClassName" "*" "vminsert" $bounds "vmselect" $bounds "vmstorage" $bounds))
-    "logsStorages" (list (dict "name" "*" "retentionPeriod" "*" "storage" "*" "storageClassName" "*"))
+    "logsStorages" (list (dict "name" "*" "retentionPeriod" "*" "storage" "*" "storageClassName" "*" "retentionDiskUsageBytes" "*"))
     "tracingStorages" (list (dict "name" "*" "mode" "*" "retentionPeriod" "*" "storage" "*" "storageClassName" "*" "retentionDiskUsageBytes" "*"))
     "tracingCentralHost" "*"
     "tracingCollector" (dict "enabled" "*" "replicas" "*" "samplingPercentage" "*" "redactAttributes" "*" "resources" $resources)

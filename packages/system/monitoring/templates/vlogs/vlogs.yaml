@@ -9,6 +9,10 @@
 {{- fail "monitoring: logsStorages must define at least one entry; an empty list renders no VLCluster and fluent-bit silently drops logs to a non-existent vlinsert-generic (issue #3181)" }}
 {{- end }}
 {{- range .Values.logsStorages }}
+{{- $diskCap := .retentionDiskUsageBytes | default "" | toString }}
+{{- if and $diskCap (not (regexMatch "^[0-9]+(kb|mb|gb|tb|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?$" $diskCap)) }}
+{{-   fail (printf "monitoring: logsStorages[%s].retentionDiskUsageBytes %q is not a valid VictoriaMetrics BytesString (^[0-9]+(kb|mb|gb|tb|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?$). Its units differ from the sibling `storage` field (a Kubernetes quantity like 10Gi): write 8GB or 8GiB, not 8Gi." .name $diskCap) }}
+{{- end }}
 ---
 apiVersion: operator.victoriametrics.com/v1
 kind: VLCluster
@@ -30,6 +34,9 @@ spec:
     resources: {}
   vlstorage:
     retentionPeriod: {{ .retentionPeriod | quote }}
+    {{- with $diskCap }}
+    retentionMaxDiskSpaceUsageBytes: {{ . | quote }}
+    {{- end }}
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vlstorage" .name "DoNotSchedule") | nindent 4 }}
     resources: {}
