@@ -51,6 +51,73 @@ Starting the migration again after a way back begins at step 1 with a fresh dump
 5. Remove `blockstorMigration`. `LinstorCluster` goes to external mode; the operator deletes linstor-controller, repoints linstor-csi at blockstor-apiserver and rolls its satellite pods. linstor-scheduler and linstor-gui are repointed at blockstor-apiserver in the same change, and each shows one `UpgradeFailed` (`the LinstorCluster has no spec.externalController.url yet`) before the `linstor` release has written the external controller. That is expected: they retry on their own and are Ready about 30 seconds later. Back: none is documented or tested from here on. The linstor-controller Deployment is gone and CSI already talks to blockstor, so treat this step as the point of no return and do it only once step 4 has converged.
 6. Scale `linstor-csi-controller` back by hand to the count from step 1: the operator repoints it in step 5 but keeps the 0 it found, and nothing in the release sets it. Then run the runbook's verification. Back: none. From here new volumes exist in blockstor only, and LINSTOR knows nothing of them.
 
+## Tenant-key StorageClasses
+
+Where blockstor serves the storage API, this package ships blockstor-csi in place of linstor-csi. It keeps the provisioner name `linstor.csi.linbit.com`, so existing classes and volumes move over unchanged, and a class without the option below behaves as before.
+
+A tenant-key class encrypts each volume under the key of the namespace its PersistentVolumeClaim lives in: the tenant sets the key through the Cozystack API (`encryptionkeys/default/set` in `core.cozystack.io`), kubelet hands the key's Secret to the CSI node plugin on the node where the volume is attached, and the node plugin opens LUKS above DRBD with it. DRBD replicates ciphertext, and blockstor never sees a tenant key. Cozystack ships no such class; a platform administrator writes one, the same way as `replicated`. One class serves every tenant:
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: replicated-tenant-key
+provisioner: linstor.csi.linbit.com
+parameters:
+  linstor.csi.linbit.com/storagePool: "data"
+  linstor.csi.linbit.com/autoPlace: "3"
+  linstor.csi.linbit.com/layerList: "drbd storage"
+  linstor.csi.linbit.com/allowRemoteVolumeAccess: "true"
+  linstor.csi.linbit.com/encryption: "tenant-key"
+  csi.storage.k8s.io/node-stage-secret-name: default.encryption-key
+  csi.storage.k8s.io/node-stage-secret-namespace: ${pvc.namespace}
+  csi.storage.k8s.io/node-expand-secret-name: default.encryption-key
+  csi.storage.k8s.io/node-expand-secret-namespace: ${pvc.namespace}
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
+```
+
+The node-stage Secret has to be `default.encryption-key` in `${pvc.namespace}`, and the layer list must not hold `luks`. A class with a fixed Secret namespace would put every tenant on it under one key; cozystack-controller does not treat such a class as a tenant-key class and records a `TenantKeyOptionRefused` Warning Event on it. A tenant that picks the class before setting its key gets a volume whose pod waits in `ContainerCreating` until the key is set; nothing is formatted without it.
+
+Rolling back to linstor-csi once a tenant-key volume exists is not supported: linstor-csi would stage the LUKS device as if it were the volume.
+
+A DataVolume that clones a claim under another key, such as a golden image from `cozy-public` into a tenant-key class or a tenant-key disk into a plain class, is made a CDI host-assisted copy: lineage-controller-webhook sets `cdi.kubevirt.io/cloneType: copy` on it, so kubelet opens each side with its own key and the copy reads and writes plaintext through them. A clone under one key stays a CSI clone. A DataVolume that restores a snapshot under another key is refused, because CDI restores such a snapshot into a temporary volume of a class it picks itself; restore it under the snapshot's key first, in a DataVolume of the source's class in the source's namespace, and clone that.
+
+Velero restores into a tenant-key class are created in `cozy-velero` and rebound to the tenant's claim afterwards. The CSI controller resolves the tenant namespace from the Velero objects behind such a claim, and the patched external-provisioner this package ships writes the PV with that namespace's Secret (`blockstorCSI.platformNamespaces`, which also lists `cozy-public` for CDI's own temporary claims).
+
+### Backups of tenant-key volumes
+
+The DRBD device of a tenant-key volume is ciphertext, so backups can stay ciphertext too: the backup then holds the LUKS header and data, is useless without the tenant's passphrase and salt, and goes with the key when the key is destroyed. For that, Velero's data mover has to read the backup copy without opening LUKS. Create a second class in `raw-ciphertext` mode with the same pool and placement:
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: replicated-tenant-key-raw
+provisioner: linstor.csi.linbit.com
+parameters:
+  linstor.csi.linbit.com/storagePool: "data"
+  linstor.csi.linbit.com/autoPlace: "3"
+  linstor.csi.linbit.com/layerList: "drbd storage"
+  linstor.csi.linbit.com/allowRemoteVolumeAccess: "true"
+  linstor.csi.linbit.com/encryption: "raw-ciphertext"
+volumeBindingMode: Immediate
+```
+
+and map the tenant-key class to it in the Velero node-agent configuration, the ConfigMap the node-agent reads through `--node-agent-configmap`:
+
+```json
+{
+  "backupPVC": {
+    "replicated-tenant-key": {"storageClass": "replicated-tenant-key-raw"}
+  }
+}
+```
+
+The default BackupClass `cozy-default` needs no change: VMDisk and VMInstance go through the Velero strategy with `snapshotMoveData`, and the mapping above decides which class the backup copy uses. Only block volumes can be backed up this way, which VM disks are; a filesystem volume in a tenant-key class has no such path. A restore into a tenant-key class writes the ciphertext back as it was, and the volume opens with the tenant's key once the restore is done. Without the mapping, the backup copy in `cozy-velero` is staged as a tenant-key volume, finds no key there, and the backup fails.
+
+When a tenant's key is destroyed after its scheduled deletion, cozystack-controller asks Velero to delete every backup of the tenant's namespace, so nothing restorable is left behind, even of applications outside the key.
+
 ## Upgrading the blockstor satellites
 
 The `blockstor-satellite` DaemonSet replaces its pods one node at a time and holds the rollout on each node for `blockstorSatellite.minReadySeconds` (180 by default) after the new pod turns Ready. Ready only means the satellite's caches have synced, which takes seconds; its first pass, which re-renders and adjusts every DRBD resource on the node, ended 1.5 to 2.7 minutes after Ready on a test cluster with about 110 resources per node. The default covers that, so first passes on two nodes do not overlap; a node with more resources needs a longer pause. `maxUnavailable` is always 1 and `maxSurge` always 0, and the chart refuses other values: a wider rollout would run several first passes at once, and a second satellite on the node would drive the same DRBD resources.

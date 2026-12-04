@@ -45,9 +45,11 @@ import (
 	"github.com/cozystack/cozystack/pkg/apis/sdn"
 	sdninstall "github.com/cozystack/cozystack/pkg/apis/sdn/install"
 	"github.com/cozystack/cozystack/pkg/config"
+	"github.com/cozystack/cozystack/pkg/encryptionkey/driver"
 	cozyregistry "github.com/cozystack/cozystack/pkg/registry"
 	applicationstorage "github.com/cozystack/cozystack/pkg/registry/apps/application"
 	credentialstorage "github.com/cozystack/cozystack/pkg/registry/core/credential"
+	encryptionkeystorage "github.com/cozystack/cozystack/pkg/registry/core/encryptionkey"
 	optionstorage "github.com/cozystack/cozystack/pkg/registry/core/option"
 	tapstorage "github.com/cozystack/cozystack/pkg/registry/core/tap"
 	tenantmodulestorage "github.com/cozystack/cozystack/pkg/registry/core/tenantmodule"
@@ -120,6 +122,9 @@ type Config struct {
 	// CredentialsCOSIWait bounds the wait of a mint or a revoke on an
 	// engine-issued credential; zero keeps the default.
 	CredentialsCOSIWait time.Duration
+	// EncryptionKeyDrivers are the storage drivers that encrypt volumes
+	// under a tenant's key on this cluster.
+	EncryptionKeyDrivers []driver.Driver
 }
 
 // CozyServer holds the state for the Kubernetes master/api server.
@@ -132,6 +137,9 @@ type completedConfig struct {
 	ResourceConfig      *config.ResourceConfig
 	ServeSDN            bool
 	CredentialsCOSIWait time.Duration
+	// EncryptionKeyDrivers are the storage drivers that encrypt volumes
+	// under a tenant's key on this cluster.
+	EncryptionKeyDrivers []driver.Driver
 }
 
 // CompletedConfig embeds a private pointer that cannot be created outside of this package.
@@ -146,6 +154,7 @@ func (cfg *Config) Complete() CompletedConfig {
 		cfg.ResourceConfig,
 		cfg.ServeSDN,
 		cfg.CredentialsCOSIWait,
+		cfg.EncryptionKeyDrivers,
 	}
 
 	return CompletedConfig{&c}
@@ -244,7 +253,7 @@ func (c completedConfig) New() (*CozyServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to build dynamic client: %w", err)
 	}
-	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.CredentialsCOSIWait); err != nil {
+	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.CredentialsCOSIWait, c.EncryptionKeyDrivers); err != nil {
 		return nil, err
 	}
 
@@ -268,7 +277,10 @@ func (c completedConfig) New() (*CozyServer, error) {
 // OpenAPI fails on a redirect whenever the two disagree on the hash.
 // credentialsCOSIWait bounds the wait of a mint or a revoke on an
 // engine-issued credential; zero keeps the default.
-func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, credentialsCOSIWait time.Duration) error {
+// encryptionkeys is served on every cluster, so the group looks the same
+// everywhere; encryptionKeyDrivers, the storage drivers that can encrypt
+// under a tenant key, decide only whether one can be set.
+func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, credentialsCOSIWait time.Duration, encryptionKeyDrivers []driver.Driver) error {
 	// --- static, cluster-scoped resource for core group ---
 	coreV1alpha1Storage := map[string]rest.Storage{}
 	coreV1alpha1Storage["tenantnamespaces"] = cozyregistry.RESTInPeace(
@@ -282,7 +294,7 @@ func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli clien
 	)
 	coreV1alpha1Storage["options"] = cozyregistry.RESTInPeace(
 		optionstorage.NewRESTWithParams(
-			optionstorage.DefaultProviders(dyn),
+			optionstorage.DefaultProviders(dyn, encryptionKeyDrivers...),
 			optionstorage.DefaultParamProviders(dyn),
 		),
 	)
@@ -296,6 +308,11 @@ func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli clien
 	coreV1alpha1Storage["credentials"] = cozyregistry.RESTInPeace(credentials)
 	coreV1alpha1Storage["credentials/mint"] = credentialstorage.NewMintREST(credentials)
 	coreV1alpha1Storage["credentials/revoke"] = credentialstorage.NewRevokeREST(credentials)
+	encryptionKeys := encryptionkeystorage.NewREST(watchCli, encryptionKeyDrivers)
+	coreV1alpha1Storage["encryptionkeys"] = cozyregistry.RESTInPeace(encryptionKeys)
+	coreV1alpha1Storage["encryptionkeys/set"] = encryptionkeystorage.NewSetREST(encryptionKeys)
+	coreV1alpha1Storage["encryptionkeys/lock"] = encryptionkeystorage.NewLockREST(encryptionKeys)
+	coreV1alpha1Storage["encryptionkeys/unlock"] = encryptionkeystorage.NewUnlockREST(encryptionKeys)
 
 	coreApiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(core.GroupName, Scheme, metav1.ParameterCodec, Codecs)
 	coreApiGroupInfo.VersionedResourcesStorageMap["v1alpha1"] = coreV1alpha1Storage

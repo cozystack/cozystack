@@ -19,6 +19,7 @@ package tenantgateway
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -72,7 +73,7 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 		t.Fatalf("read ClusterRole: %v", err)
 	}
 	var role rbacv1.ClusterRole
-	if err := yaml.Unmarshal(raw, &role); err != nil {
+	if err := yaml.Unmarshal(dropTemplateDirectives(raw), &role); err != nil {
 		t.Fatalf("unmarshal ClusterRole: %v", err)
 	}
 	if len(role.Rules) == 0 {
@@ -106,4 +107,21 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 			t.Errorf("no rule names apiGroup %q resource %q with get/list/watch; the controller reaches it only through the read-everything rule, and narrowing that breaks the informer with Forbidden", want.group, want.resource)
 		}
 	}
+}
+
+// dropTemplateDirectives removes the lines of the chart template that are
+// only a Helm action, such as the `if` around an optional group of rules,
+// so the rest parses as the ClusterRole with every optional rule in. The
+// test asks whether a rule exists, so the superset is what it reads.
+func dropTemplateDirectives(raw []byte) []byte {
+	lines := strings.Split(string(raw), "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return []byte(strings.Join(kept, "\n"))
 }

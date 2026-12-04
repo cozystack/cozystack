@@ -122,10 +122,10 @@ spec:
       spec:
         initContainers:
         - name: linstor-wait-api-online
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
         containers:
         - name: linstor-csi
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
         {{- /* piraeus-operator probes groupsnapshot.storage.k8s.io/v1
                once, when it starts, and only for VolumeGroupSnapshot. Its
                answer goes stale when the CRDs change after it started, so the
@@ -134,7 +134,7 @@ spec:
           env:
           - name: FEATURE_GATE_CSI_VOLUME_GROUP_SNAPSHOT
             value: {{ include "linstor.groupSnapshotAPIServed" . | default "false" | quote }}
-        {{- if .Values.linstorCSI.strictTopology }}
+        {{- if or .Values.linstorCSI.strictTopology $external }}
         {{- /* A `#` comment in a rendered template is part of the output: it
                is applied to the live LinstorCluster and read back on every
                `kubectl get`. Explanations therefore live in a template comment,
@@ -149,7 +149,14 @@ spec:
                the suite can observe that, see tests/csi-topology_test.yaml. The
                $(VAR) references are resolved from the container's env by
                Kubernetes and are stable across versions. */}}
+        {{- /* blockstor-csi ships its own external-provisioner, patched so
+               that a claim CDI or Velero creates in a platform namespace gets a
+               PV naming the Secret of the tenant namespace the driver resolves,
+               not the platform namespace's. The two flags are that patch's. */}}
         - name: csi-provisioner
+          {{- if $external }}
+          image: {{ .Values.blockstorCSI.provisionerImage.repository }}:{{ .Values.blockstorCSI.provisionerImage.tag }}
+          {{- end }}
           args:
           - --v=$(VERBOSE)
           - --csi-address=$(ADDRESS)
@@ -162,20 +169,26 @@ spec:
           - --enable-capacity=$(ENABLE_CAPACITY)
           - --extra-create-metadata=$(EXTRA_CREATE_METADATA)
           - --capacity-ownerref-level=$(CAPACITY_OWNERREF_LEVEL)
+          {{- if .Values.linstorCSI.strictTopology }}
           - --strict-topology
+          {{- end }}
+          {{- if $external }}
+          - --driver-resolved-secret-namespaces={{ join "," .Values.blockstorCSI.platformNamespaces }}
+          - --driver-resolved-secret-namespace-key=linstor.csi.linbit.com/secret-namespace
+          {{- end }}
         {{- end }}
   csiNode:
     podTemplate:
       spec:
         initContainers:
         - name: linstor-wait-node-online
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
         containers:
         - name: linstor-csi
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
   {{- /* The NFS server DaemonSet runs one init container on the CSI image.
          Left unset it follows the operator's default image and tag, not
-         linstorCSI.image. An absent nfsServer means enabled to the operator,
+         linstor.csiImage. An absent nfsServer means enabled to the operator,
          so enabled is stated explicitly to keep that unchanged. */}}
   nfsServer:
     enabled: true
@@ -183,7 +196,7 @@ spec:
       spec:
         initContainers:
         - name: linstor-wait-node-online
-          image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+          image: {{ include "linstor.csiImage" . }}
   patches:
     {{- if not $external }}
     - target:

@@ -1,0 +1,75 @@
+suite: cozystack-controller tenant encryption keys
+templates:
+  - templates/deployment.yaml
+  - templates/rbac.yaml
+
+release:
+  name: cozystack-controller
+  namespace: cozy-system
+
+# Off by default: the platform names a driver only where one can encrypt
+# under a tenant key, and only then may the controller ask Velero to delete
+# the backups of a namespace whose key was destroyed.
+tests:
+  - it: renders no flag by default
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --encryption-key-drivers=blockstor-csi
+
+  - it: grants no Velero deletion by default
+    template: templates/rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["deletebackuprequests"]
+            verbs: ["create"]
+
+  - it: passes the drivers and Velero's namespace when a driver is named
+    template: templates/deployment.yaml
+    set:
+      cozystackController.encryptionKeys.drivers: [blockstor-csi]
+      cozystackController.encryptionKeys.veleroNamespace: backups
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --encryption-key-drivers=blockstor-csi
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --encryption-key-velero-namespace=backups
+
+  - it: grants Velero deletion requests when a driver is named
+    template: templates/rbac.yaml
+    set:
+      cozystackController.encryptionKeys.drivers: [blockstor-csi]
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["deletebackuprequests"]
+            verbs: ["create"]
+
+  - it: never lets the controller write StorageClasses
+    template: templates/rbac.yaml
+    set:
+      cozystackController.encryptionKeys.drivers: [blockstor-csi]
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["storage.k8s.io"]
+            resources: ["storageclasses"]
+            verbs: ["create", "delete"]

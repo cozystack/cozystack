@@ -1,0 +1,38 @@
+{{- if include "linstor.piraeusExternal" . }}
+{{- /* blockstor-csi's controller resolves which namespace's key a volume is
+       under: from the claim and its class for an ordinary volume, and for a
+       claim CDI or Velero creates in a platform namespace, from the target
+       claim and its VolumeCloneSource or from the owning DataUpload or
+       DataDownload. It only reads them; linstor-csi's own ClusterRole, which
+       piraeus-operator ships, covers the rest. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: blockstor-csi-controller-resolve
+rules:
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get"]
+- apiGroups: ["storage.k8s.io"]
+  resources: ["storageclasses"]
+  verbs: ["get"]
+- apiGroups: ["cdi.kubevirt.io"]
+  resources: ["volumeclonesources"]
+  verbs: ["get"]
+- apiGroups: ["velero.io"]
+  resources: ["datauploads", "datadownloads"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: blockstor-csi-controller-resolve
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: blockstor-csi-controller-resolve
+subjects:
+- kind: ServiceAccount
+  name: linstor-csi-controller
+  namespace: {{ .Release.Namespace }}
+{{- end }}
