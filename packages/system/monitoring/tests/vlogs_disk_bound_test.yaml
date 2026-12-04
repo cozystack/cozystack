@@ -1,0 +1,44 @@
+suite: VLCluster storage is bounded by disk usage
+templates:
+  - templates/vlogs/vlogs.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+# retentionPeriod bounds a log store by age only, so a store whose daily volume
+# outgrows its PVC fills up and VictoriaLogs stops accepting rows once free space
+# drops under -storage.minFreeDiskSpaceBytes. The percentage cap drops the
+# oldest per-day partitions first. It is mutually exclusive with
+# retentionMaxDiskSpaceUsageBytes: VictoriaLogs refuses to start with both.
+tests:
+  - it: bounds every logs store at 80% of its filesystem
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "7d"
+          storage: 10Gi
+        - name: audit
+          retentionPeriod: "7d"
+          storage: 10Gi
+    asserts:
+      - equal:
+          path: spec.vlstorage.extraArgs["retention.maxDiskUsagePercent"]
+          value: "80"
+        documentIndex: 0
+      - equal:
+          path: spec.vlstorage.extraArgs["retention.maxDiskUsagePercent"]
+          value: "80"
+        documentIndex: 1
+
+  - it: sets no byte cap alongside the percentage cap
+    asserts:
+      - notExists:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+
+  # VictoriaLogs reads a retentionPeriod without a unit as months.
+  - it: keeps logs for seven days by default
+    asserts:
+      - equal:
+          path: spec.vlstorage.retentionPeriod
+          value: 7d

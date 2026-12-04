@@ -47,7 +47,7 @@ metricsStorages:
 
 logsStorages:
 - name: generic
-  retentionPeriod: "1"
+  retentionPeriod: "7d"
   storage: 10Gi
   storageClassName: ""
 
