@@ -101,6 +101,29 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --metrics-platform-namespace-prefix=cozy-
 
+  - it: reads metrics from the root tenant's stores by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-tenant-stores=false
+
+  - it: reads metrics from the stores the monitoring label names when asked
+    set:
+      observabilityProxy.metrics.tenantStores: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-tenant-stores=true
+
+  - it: reads metrics from the stores the monitoring label names when the platform routes tenant metrics
+    set:
+      _cluster:
+        monitoring-tenant-routing: "true"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-tenant-stores=true
+
   - it: leaves every limit at the proxy's default when none is set
     asserts:
       - notContains:
@@ -108,7 +131,7 @@ tests:
           content: --max-tails=200
       - matchRegex:
           path: spec.template.spec.containers[0].args[-1]
-          pattern: ^--metrics-platform-namespace-prefix=
+          pattern: ^--metrics-tenant-stores=
 
   - it: passes the limits that are set, integers without an exponent
     set:

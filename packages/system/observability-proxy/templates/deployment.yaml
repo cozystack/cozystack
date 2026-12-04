@@ -47,6 +47,7 @@ spec:
         - --metrics-shortterm-retention={{ .Values.observabilityProxy.metrics.shorttermRetention }}
         - --metrics-app-lookback={{ .Values.observabilityProxy.metrics.appLookback }}
         - --metrics-platform-namespace-prefix={{ .Values.observabilityProxy.metrics.platformNamespacePrefix }}
+        - --metrics-tenant-stores={{ or .Values.observabilityProxy.metrics.tenantStores (eq (index (.Values._cluster | default dict) "monitoring-tenant-routing" | default "" | toString) "true") }}
         {{- /* Values hold numbers as floats, which render a large integer
                in exponent form that the proxy's integer flags refuse. */}}
         {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "logs-default-limit" "logs-max-limit" }}
