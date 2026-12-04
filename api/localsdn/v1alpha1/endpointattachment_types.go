@@ -45,6 +45,18 @@ type EndpointReference struct {
 	// attachment's namespace.
 	// +kubebuilder:validation:MinLength=1
 	ServiceName string `json:"serviceName"`
+
+	// Network selects which of a VM's networks the address is bound to, by
+	// the name the VMInstance lists it under in networks. Empty binds the
+	// VM's primary interface. It applies only to method WholeIP on a backend
+	// in a cozyplane VPC, where the network's VPC is the VirtualPrivateCloud
+	// application's release, virtualprivatecloud-<network>, in this
+	// namespace; the controller reports NetworkUnsupported anywhere else.
+	// Changing it re-points the binding without releasing the address.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +optional
+	Network string `json:"network,omitempty"`
 }
 
 // AddressFamily is the IP family an address claim requests.
@@ -193,6 +205,13 @@ const (
 	ReasonWaitingForVPCAddress      = "WaitingForVPCAddress"
 	ReasonFloatingIPNotReady        = "FloatingIPNotReady"
 	ReasonDualStackUnsupportedInVPC = "DualStackUnsupportedInVPC"
+	// ReasonNetworkUnsupported: endpoint.network is set where it cannot
+	// select an interface, a method other than WholeIP or a backend outside
+	// a cozyplane VPC.
+	ReasonNetworkUnsupported = "NetworkUnsupported"
+	// ReasonNetworkNotAttached: a backend pod has no interface in the
+	// network endpoint.network names.
+	ReasonNetworkNotAttached = "NetworkNotAttached"
 )
 
 // EndpointAttachmentStatus defines the observed state of EndpointAttachment.

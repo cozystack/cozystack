@@ -205,16 +205,34 @@ func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAtt
 			fmt.Sprintf("Service %s has no selector: its endpoints are managed by hand, and a mirror carries the selector, not the endpoints", endpoint.Name))
 		return ctrl.Result{}, r.withdrawAll(ctx, ea)
 	}
+	// endpoint.network picks one VPC interface of a VM, which only a
+	// FloatingIP can bind: cozy-proxy and a mirrored Service reach the pod's
+	// primary address alone.
+	network := ea.Spec.Endpoint.Network
+	if network != "" && lb.Method != cozyv1alpha1.ExposureMethodWholeIP {
+		method := string(lb.Method)
+		if method == "" {
+			method = "unset"
+		}
+		setUnprovisioned(ea, cozyv1alpha1.ReasonNetworkUnsupported,
+			fmt.Sprintf("endpoint.network %s selects one of a VM's VPC interfaces, which only method WholeIP binds; method is %s", network, method))
+		return ctrl.Result{}, r.withdrawAll(ctx, ea)
+	}
 	var vb vpcBackends
 	vpcPath := false
 	if lb.Method != "" {
 		if vb, err = r.resolveVPCBackends(ctx, ea, endpoint); err != nil {
 			return ctrl.Result{}, err
 		}
+		if network != "" && vb.Pods > 0 && !vb.InVPC {
+			setUnprovisioned(ea, cozyv1alpha1.ReasonNetworkUnsupported,
+				fmt.Sprintf("endpoint.network %s selects a cozyplane VPC interface, and the backends of Service %s are not in a cozyplane VPC; clear endpoint.network", network, endpoint.Name))
+			return ctrl.Result{}, r.withdrawAll(ctx, ea)
+		}
 		// A stopped VM has no backend pod to read; a binding it already has
 		// for this endpoint stays, rather than flipping to a cozy-proxy
 		// Service until it starts.
-		vpcPath = vb.InVPC || (vb.Pods == 0 && fip != nil && bindsEndpoint(fip, endpoint.Name))
+		vpcPath = vb.InVPC || (vb.Pods == 0 && fip != nil && bindsEndpoint(fip, endpoint.Name, network))
 		if !vpcPath && !r.CozyProxyContractImplemented {
 			setUnprovisioned(ea, cozyv1alpha1.ReasonDatapathUnavailable,
 				fmt.Sprintf("method %s needs a datapath implementing the %s Service contract, which this platform does not declare; no Service is rendered so the address is not attracted", lb.Method, ServiceProxyName))
@@ -850,8 +868,9 @@ func kindServed(m meta.RESTMapper, gvk schema.GroupVersionKind) (bool, error) {
 	return true, nil
 }
 
-// mapPod enqueues the whole-IP attachments in a pod's namespace when the VPC
-// address cozyplane stamps on the pod appears or changes. The EndpointSlice
+// mapPod enqueues the whole-IP attachments in a pod's namespace when a VPC
+// address cozyplane stamps on the pod, or the pod's set of secondary
+// networks, appears or changes. The EndpointSlice
 // does not change with it, so nothing else would carry the new target to the
 // FloatingIP.
 func (r *Reconciler) mapPod(ctx context.Context, o client.Object) []reconcile.Request {
@@ -869,7 +888,12 @@ func vpcAnnotationsChanged() predicate.Predicate {
 		GenericFunc: func(event.GenericEvent) bool { return false },
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			oldA, newA := e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()
-			return oldA[vpcAnnotation] != newA[vpcAnnotation] || oldA[vpcIPAnnotation] != newA[vpcIPAnnotation]
+			for _, k := range []string{vpcAnnotation, vpcIPAnnotation, vpcIPsAnnotation, multusNetworksAnnotation} {
+				if oldA[k] != newA[k] {
+					return true
+				}
+			}
+			return false
 		},
 	}
 }
