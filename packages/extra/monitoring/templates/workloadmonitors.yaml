@@ -1,3 +1,4 @@
+{{- $components := include "monitoring.components" . | fromJson }}
 {{- range .Values.metricsStorages }}
 ---
 apiVersion: cozystack.io/v1alpha1
@@ -45,6 +46,7 @@ spec:
     app.kubernetes.io/name: vminsert
   version: {{ $.Chart.Version }}
 {{- end }}
+{{- if $components.alerting }}
 {{- range .Values.metricsStorages }}
 ---
 apiVersion: cozystack.io/v1alpha1
@@ -61,6 +63,7 @@ spec:
     app.kubernetes.io/name: vmalert
   version: {{ $.Chart.Version }}
 {{- break }}
+{{- end }}
 {{- end }}
 {{- range .Values.logsStorages }}
 ---
@@ -109,6 +112,7 @@ spec:
     app.kubernetes.io/name: vlinsert
   version: {{ $.Chart.Version }}
 {{- end }}
+{{- if $components.grafana }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
@@ -136,6 +140,8 @@ spec:
     cnpg.io/cluster: grafana-db
     cnpg.io/podRole: instance
   version: {{ $.Chart.Version }}
+{{- end }}
+{{- if $components.alerta }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
@@ -164,6 +170,8 @@ spec:
     app: alerta
     release: alerta
   version: {{ $.Chart.Version }}
+{{- end }}
+{{- if $components.alerting }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
@@ -178,6 +186,7 @@ spec:
     app.kubernetes.io/instance: alertmanager
     app.kubernetes.io/name: vmalertmanager
   version: {{ $.Chart.Version }}
+{{- end }}
 {{- /* The OTLP trace collector renders under the same gate as the collector
        itself (tracingCollector.enabled AND either a local tracingStorages backend
        or central mode), so tenant workload accounting covers it like every other

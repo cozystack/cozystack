@@ -1,0 +1,166 @@
+suite: Monitoring components
+templates:
+  - templates/alerta/alerta.yaml
+  - templates/alerta/alerta-db.yaml
+  - templates/alertmanager/alertmanager.yaml
+  - templates/vm/vmalert.yaml
+  - templates/vm/vmalert-scrape.yaml
+  - templates/vm/vmcluster.yaml
+  - templates/vm/grafana-datasource.yaml
+  - templates/grafana/grafana.yaml
+  - templates/dashboards.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+  _namespace:
+    host: tenant-root.example.org
+    ingress: tenant-root
+
+tests:
+  - it: routes Alertmanager to Alerta by default
+    template: templates/alertmanager/alertmanager.yaml
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "receiver: \"alerta\"\n"
+
+  - it: drops the Alerta receivers when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      components.alerta: false
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "receiver: \"blackhole\"\n"
+      - notMatchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: alerta
+
+  - it: drops the Alerta receivers from the email routes when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      components.alerta: false
+      alerta:
+        alerts:
+          email:
+            to: "oncall@example.org"
+            from: "alerts@example.org"
+            smarthost: "smtp.example.org:465"
+            alertnames:
+              - KubePodCrashLooping
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - notMatchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: alerta
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "- receiver: email\n"
+
+  - it: renders no Alerta when Alerta is off
+    template: templates/alerta/alerta.yaml
+    set:
+      components.alerta: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Alerta database when Alerta is off
+    template: templates/alerta/alerta-db.yaml
+    set:
+      components.alerta: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses Alerta without alerting
+    template: templates/alerta/alerta.yaml
+    set:
+      components.alerting: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "components.alerta requires components.alerting: Alerta receives alerts only from Alertmanager"
+
+  - it: renders no Alertmanager when alerting is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      components.alerting: false
+      components.alerta: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no VMAlert when alerting is off
+    template: templates/vm/vmalert.yaml
+    set:
+      components.alerting: false
+      components.alerta: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no VMAlert scrape when alerting is off
+    template: templates/vm/vmalert-scrape.yaml
+    set:
+      components.alerting: false
+      components.alerta: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: points vmselect at VMAlert on the first store only
+    template: templates/vm/vmcluster.yaml
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.vmselect.extraArgs["vmalert.proxyURL"]
+          value: http://vmalert-shortterm.tenant-root.svc:8080
+      - documentIndex: 1
+        notExists:
+          path: spec.vmselect.extraArgs["vmalert.proxyURL"]
+
+  - it: points vmselect at no VMAlert when alerting is off
+    template: templates/vm/vmcluster.yaml
+    set:
+      components.alerting: false
+      components.alerta: false
+    asserts:
+      - notExists:
+          path: spec.vmselect.extraArgs["vmalert.proxyURL"]
+
+  - it: renders no Grafana when Grafana is off
+    template: templates/grafana/grafana.yaml
+    set:
+      components.grafana: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana datasources when Grafana is off
+    template: templates/vm/grafana-datasource.yaml
+    set:
+      components.grafana: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana dashboards when Grafana is off
+    template: templates/dashboards.yaml
+    set:
+      components.grafana: false
+    asserts:
+      - hasDocuments:
+          count: 0
