@@ -83,7 +83,7 @@ tests:
     asserts:
       - equal:
           path: metadata.name
-          value: test-k8s-bootstrap-token-tenant-fc314f
+          value: test-k8s-bootstrap-token-tenant-e4f912
         documentSelector:
           path: kind
           value: Job
@@ -129,13 +129,13 @@ tests:
             bootstrapTokenId: YWJjZGVm
             bootstrapTokenSecret: MDEyMzQ1Njc4OWFiY2RlZg==
     asserts:
-      # A different exact hash from the render above (fc314f): the token reaches
+      # A different exact hash from the render above (e4f912): the token reaches
       # the Job only through secretKeyRef, so without folding it into the hash a
       # rotated token would leave Helm no-oping the completed Job. Pinned exactly
       # rather than by regex, so a hash drift on either render is caught.
       - equal:
           path: metadata.name
-          value: test-k8s-bootstrap-token-tenant-bd8f15
+          value: test-k8s-bootstrap-token-tenant-55a813
         documentSelector:
           path: kind
           value: Job
@@ -152,7 +152,7 @@ tests:
     asserts:
       - equal:
           path: metadata.name
-          value: test-k8s-bootstrap-token-tenant-fc314f
+          value: test-k8s-bootstrap-token-tenant-e4f912
         documentSelector:
           path: kind
           value: Job
