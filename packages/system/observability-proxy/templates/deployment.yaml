@@ -53,7 +53,7 @@ spec:
                turns anything it cannot parse into 0, which switches several
                caps off, so only a whole number or a string of digits gets
                that far. */}}
-        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "logs-default-limit" "logs-max-limit" }}
+        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "metrics-export-max-series" "logs-default-limit" "logs-max-limit" }}
         {{- $others := list "request-timeout" "rate-limit-per-user" "metrics-max-range" "metrics-max-timeout" "logs-default-range" "logs-max-range" }}
         {{- $limits := .Values.observabilityProxy.limits | default dict }}
         {{- range $flag := keys $limits | sortAlpha }}

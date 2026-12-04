@@ -37,7 +37,13 @@ type MetricsLimits struct {
 	MaxRange   time.Duration
 	MaxPoints  int
 	MaxTimeout time.Duration
+	// MaxExportSeries bounds the series one export may return: unlike a
+	// query, an export sends every raw sample of every series it matches.
+	MaxExportSeries int
 }
+
+// exportEndpoint streams raw samples as JSON lines, one series per line.
+const exportEndpoint = "api/v1/export"
 
 // MetricsConfig names the vmselect stores and the retention that decides
 // between them.
@@ -242,8 +248,13 @@ func BuildMetricsParams(endpoint string, in url.Values, scope []string, now time
 		if !labelName.MatchString(name) {
 			return req, errorf(http.StatusBadRequest, "invalid label name %q", name)
 		}
-	} else if endpoint != "api/v1/series" && endpoint != "api/v1/labels" {
+	} else if endpoint != "api/v1/series" && endpoint != "api/v1/labels" && endpoint != exportEndpoint {
 		return req, errorf(http.StatusNotFound, "not found")
+	}
+	// Without start vmselect exports from the beginning of time; the
+	// labels default of five minutes would silently return a sliver.
+	if endpoint == exportEndpoint && in.Get("start") == "" {
+		return req, errorf(http.StatusBadRequest, "start is required")
 	}
 	start, end, herr := metricsWindow(in, now, lim)
 	if herr != nil {
@@ -264,7 +275,7 @@ func BuildMetricsParams(endpoint string, in url.Values, scope []string, now time
 		out.Add("match[]", m)
 	}
 	if len(matchers) == 0 {
-		if endpoint == "api/v1/series" {
+		if endpoint == "api/v1/series" || endpoint == exportEndpoint {
 			return req, errorf(http.StatusBadRequest, "match[] is required")
 		}
 		// vmselect started with -search.ignoreExtraFiltersAtLabelsAPI drops
