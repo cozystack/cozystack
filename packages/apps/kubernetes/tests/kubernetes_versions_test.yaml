@@ -1,0 +1,79 @@
+suite: Kubernetes minor releases resolve to control-plane patches
+
+templates:
+  - templates/cluster.yaml
+set:
+  _cluster: {}
+  _namespace:
+    etcd: cozy-etcd
+    ingress: nginx
+    host: example.com
+release:
+  name: test-k8s
+  namespace: tenant-test
+
+tests:
+  - it: resolves v1.31 to a v1.31 patch release
+    set:
+      version: v1.31
+    documentSelector: {path: kind, value: KamajiControlPlane}
+    asserts:
+      - matchRegex:
+          path: spec.version
+          pattern: '^v1\.31\.[0-9]+$'
+  - it: resolves v1.32 to a v1.32 patch release
+    set:
+      version: v1.32
+    documentSelector: {path: kind, value: KamajiControlPlane}
+    asserts:
+      - matchRegex:
+          path: spec.version
+          pattern: '^v1\.32\.[0-9]+$'
+  - it: resolves v1.33 to a v1.33 patch release
+    set:
+      version: v1.33
+    documentSelector: {path: kind, value: KamajiControlPlane}
+    asserts:
+      - matchRegex:
+          path: spec.version
+          pattern: '^v1\.33\.[0-9]+$'
+  - it: resolves v1.34 to a v1.34 patch release
+    set:
+      version: v1.34
+    documentSelector: {path: kind, value: KamajiControlPlane}
+    asserts:
+      - matchRegex:
+          path: spec.version
+          pattern: '^v1\.34\.[0-9]+$'
+  - it: resolves v1.35 to a v1.35 patch release
+    set:
+      version: v1.35
+    documentSelector: {path: kind, value: KamajiControlPlane}
+    asserts:
+      - matchRegex:
+          path: spec.version
+          pattern: '^v1\.35\.[0-9]+$'
+  - it: resolves v1.36 to a v1.36 patch release
+    set:
+      version: v1.36
+    documentSelector: {path: kind, value: KamajiControlPlane}
+    asserts:
+      - matchRegex:
+          path: spec.version
+          pattern: '^v1\.36\.[0-9]+$'
+      - notExists:
+          path: spec.addons.konnectivity.agent.version
+      - notExists:
+          path: spec.addons.konnectivity.server.version
+  - it: resolves v1.37 to a v1.37 patch release
+    set:
+      version: v1.37
+    documentSelector: {path: kind, value: KamajiControlPlane}
+    asserts:
+      - matchRegex:
+          path: spec.version
+          pattern: '^v1\.37\.[0-9]+$'
+      - notExists:
+          path: spec.addons.konnectivity.agent.version
+      - notExists:
+          path: spec.addons.konnectivity.server.version

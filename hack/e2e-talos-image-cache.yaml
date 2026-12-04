@@ -11,24 +11,26 @@
 # `kubernetes-*` e2e tests fail (and, even when they pass, take 18-22 minutes
 # each dominated by these downloads). See cozystack/cozystack#3231.
 #
-# This Deployment fetches the image ONCE at e2e-install time with an aggressive
-# curl retry loop (decoupling the one flaky external fetch from the many
-# per-worker imports), then serves it locally over plain HTTP with range support.
-# Tenant `KubernetesNodes` CRs point `spec.talos.imageFactoryURL` at this Service
-# (see hack/e2e-chainsaw/_lib/run-kubernetes.sh) so every worker imports from the
-# warm local copy instead of the public internet. Tenant namespaces run under a
-# default-deny Cilium egress installed by the tenant chart, whose allow rules cover
-# same-namespace endpoints, the tenant tree and the `world` entity (which is why the
-# public factory works) but NOT an arbitrary kube-system Service, so a worker's CDI
-# importer would resolve this Service yet have its TCP connect to the ClusterIP
-# silently dropped. The CiliumClusterwideNetworkPolicy at the end of this file punches a
-# single tightly-scoped hole for that path. The e2e harness only points tenants
-# here after a tenant-scoped probe confirms the importer path actually reaches the
-# ClusterIP with a 206; otherwise it falls back to the public factory, so the
-# mirror can only help, never make CI worse.
+# This Deployment fetches each image once at e2e-install time -- the chart's
+# default release with an aggressive curl retry loop, then the release a suite
+# pins with a bounded budget -- decoupling those few flaky external fetches from
+# the many per-worker imports, and serves them locally over plain HTTP with range
+# support. Tenant `KubernetesNodes` CRs point `spec.talos.imageFactoryURL` at this
+# Service (see hack/e2e-chainsaw/_lib/run-kubernetes.sh) so workers import from
+# the warm local copy instead of the public internet; a worker pinned to a release
+# the mirror failed to seed imports from the public factory. Tenant namespaces run
+# under a default-deny Cilium egress installed by the tenant chart, whose allow
+# rules cover same-namespace endpoints, the tenant tree and the `world` entity
+# (which is why the public factory works) but NOT an arbitrary kube-system
+# Service, so a worker's CDI importer would resolve this Service yet have its TCP
+# connect to the ClusterIP silently dropped. The CiliumClusterwideNetworkPolicy at
+# the end of this file punches a single tightly-scoped hole for that path. The e2e
+# harness only points tenants here after a tenant-scoped probe confirms the
+# importer path actually reaches the ClusterIP with a 206; otherwise it falls back
+# to the public factory, so the mirror can only help, never make CI worse.
 #
-# The __SCHEMATIC_ID__ / __TALOS_VERSION__ placeholders are substituted at apply
-# time by hack/e2e-install-cozystack.bats from packages/apps/kubernetes-nodes/values.yaml.
+# The __SCHEMATIC_ID__ / __TALOS_VERSIONS__ placeholders are substituted at apply
+# time by talos_image_cache_manifest in hack/e2e-chainsaw/_lib/talos-image-cache.sh.
 #
 # CI band-aid, not a product artifact. The durable fix is the overridable
 # `talos.imageFactoryURL` chart value this manifest exercises; a self-hosted
@@ -60,6 +62,8 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: talos-image-cache
+  # Not RollingUpdate: with maxUnavailable >= 1 the Available condition that
+  # hack/e2e-chainsaw/_lib/talos-image-cache.sh waits on holds with no ready pod.
   strategy:
     type: Recreate
   template:
@@ -70,10 +74,11 @@ spec:
       # The seed fetch and static serving use ordinary pod networking — the same
       # egress path the CDI importer pods already use to reach factory.talos.dev.
       initContainers:
-        # Fetch the compressed raw disk image ONCE, retrying hard against the
-        # flaky upstream. The Deployment only becomes Available after this
-        # succeeds, so "Available" is the e2e harness's signal that the mirror is
-        # warm and safe to point tenants at.
+        # Fetch each compressed raw disk image once, retrying the default release
+        # hard against the flaky upstream. The Deployment only becomes Available
+        # after the default release is seeded and the loop ends, so "Available"
+        # is the e2e harness's signal that the mirror is warm and safe to point
+        # tenants at.
         - name: seed
           # Reuse the in-tree, digest-pinned image already shipped by the
           # installer and pre-pulled for the cilium-leak-healer watchdog, so this
@@ -82,8 +87,16 @@ spec:
           command: [/bin/sh, -ec]
           args:
             - |
-              dest="/data/image/__SCHEMATIC_ID__/__TALOS_VERSION__/openstack-amd64.raw.xz"
-              url="https://factory.talos.dev/image/__SCHEMATIC_ID__/__TALOS_VERSION__/openstack-amd64.raw.xz"
+              # The first release is the chart default and must seed; a later one
+              # that fails is skipped, and pools pinned to it import from the
+              # public factory, because the harness reads which files exist.
+              # A later release gets a bounded budget: the Deployment stays
+              # unavailable, and the default release unserved, until the loop ends.
+              first=1
+              budget="--retry 30 --retry-delay 15"
+              for version in __TALOS_VERSIONS__; do
+              dest="/data/image/__SCHEMATIC_ID__/${version}/openstack-amd64.raw.xz"
+              url="https://factory.talos.dev/image/__SCHEMATIC_ID__/${version}/openstack-amd64.raw.xz"
               mkdir -p "$(dirname "$dest")"
               echo "seeding $dest from $url"
               # --retry-all-errors + a long retry budget rides out the mid-transfer
@@ -93,19 +106,28 @@ spec:
               # not an "error", so --retry-all-errors alone would let it hang out
               # the whole rollout budget; the abort is then retried like any other
               # failure.
-              curl --fail --location --show-error \
-                   --retry 30 --retry-all-errors --retry-delay 15 \
+              if curl --fail --location --show-error \
+                   $budget --retry-all-errors \
                    --connect-timeout 30 --speed-time 60 --speed-limit 1024 \
                    --output "$dest" \
-                   "$url"
-              ls -la "$dest"
+                   "$url"; then
+                ls -la "$dest"
+              elif [ "$first" = 1 ]; then
+                exit 1
+              else
+                rm -f "$dest"
+                echo "WARNING: could not seed ${version}; pools pinned to it import from the public factory"
+              fi
+              first=0
+              budget="--retry 2 --retry-delay 10 --retry-max-time 120 --max-time 300"
+              done
           volumeMounts:
             - name: data
               mountPath: /data
       containers:
         - name: serve
           image: docker.io/alpine/k8s:1.36.2@sha256:44ef4942e171939b9c665a4a84beb80e2dcdb9a24330d4651cfdfd2e9deecc47
-          # Serve the seeded image over HTTP with byte-range (206) support so CDI
+          # Serve the seeded images over HTTP with byte-range (206) support so CDI
           # can use its fast range import instead of the copy-to-scratch fallback
           # the range-less public factory forces. The pinned image ships neither a
           # `busybox httpd` applet nor a standalone httpd/nginx, and stock

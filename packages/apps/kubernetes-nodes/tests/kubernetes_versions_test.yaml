@@ -1,0 +1,159 @@
+suite: Kubernetes minor releases resolve to worker and kubelet patches
+
+templates:
+  - templates/nodegroup.yaml
+  - templates/talos-reconcile-job.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  instanceType: ""
+  resources:
+    cpu: "2"
+    memory: 4Gi
+
+tests:
+  - it: resolves v1.31 to a MachineDeployment v1.31 patch release
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.31
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.31\.[0-9]+$'
+
+  - it: resolves v1.31 to a kubelet v1.31 patch release
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.31
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: \S+/kubelet:v1\.31\.[0-9]+(\s|$)'
+
+  - it: resolves v1.32 to a MachineDeployment v1.32 patch release
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.32
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.32\.[0-9]+$'
+
+  - it: resolves v1.32 to a kubelet v1.32 patch release
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.32
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: \S+/kubelet:v1\.32\.[0-9]+(\s|$)'
+
+  - it: resolves v1.33 to a MachineDeployment v1.33 patch release
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.33
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.33\.[0-9]+$'
+
+  - it: resolves v1.33 to a kubelet v1.33 patch release
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.33
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: \S+/kubelet:v1\.33\.[0-9]+(\s|$)'
+
+  - it: resolves v1.34 to a MachineDeployment v1.34 patch release
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.34
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.34\.[0-9]+$'
+
+  - it: resolves v1.34 to a kubelet v1.34 patch release
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.34
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: \S+/kubelet:v1\.34\.[0-9]+(\s|$)'
+
+  - it: resolves v1.35 to a MachineDeployment v1.35 patch release
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.35
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.35\.[0-9]+$'
+
+  - it: resolves v1.35 to a kubelet v1.35 patch release
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.35
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: \S+/kubelet:v1\.35\.[0-9]+(\s|$)'
+
+  - it: resolves v1.36 to a MachineDeployment v1.36 patch release
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.36
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.36\.[0-9]+$'
+
+  - it: resolves v1.36 to a kubelet v1.36 patch release
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.36
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: \S+/kubelet:v1\.36\.[0-9]+(\s|$)'
+
+  - it: resolves v1.37 to a MachineDeployment v1.37 patch release
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.37
+      talos.version: v1.14.2
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.37\.[0-9]+$'
+
+  - it: resolves v1.37 to a kubelet v1.37 patch release
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.37
+      talos.version: v1.14.2
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: \S+/kubelet:v1\.37\.[0-9]+(\s|$)'
