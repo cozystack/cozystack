@@ -101,7 +101,7 @@ func applicationSelectors(ns, kind, name string, pods, pvcs []string) []string {
 // sample is unknown, a failed lookup, and a list over its cap all fail the
 // request, because a successful answer would silently miss the
 // application's series.
-func (s *Server) applicationScope(ctx context.Context, r *http.Request, store string, req metricsRequest, ns, kind, name string) ([]string, *HTTPError) {
+func (s *Server) applicationScope(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, ns, kind, name string) ([]string, *HTTPError) {
 	if req.last.IsZero() {
 		return nil, errorf(http.StatusUnprocessableEntity, "the query reads samples at a time the application scope cannot cover (an @ anywhere in the query, a backslash or a comment outside a string, rollup_candlestick, WITH with a negative offset, an offset that is not a plain duration, or a subquery step that is not one); use the namespace root")
 	}
@@ -139,14 +139,14 @@ func (s *Server) applicationScope(ctx context.Context, r *http.Request, store st
 
 // lookupNames asks for at most limit+1 values, enough to tell a list over
 // the cap without reading all of it.
-func (s *Server) lookupNames(ctx context.Context, r *http.Request, store, label, match, ns string, start, end time.Time, limit int) ([]string, error) {
+func (s *Server) lookupNames(ctx context.Context, r *http.Request, store metricsStore, label, match, ns string, start, end time.Time, limit int) ([]string, error) {
 	params := url.Values{}
 	params.Set("match[]", match)
 	params.Set("extra_filters[]", namespaceSelector(ns))
 	params.Set("start", formatTime(start))
 	params.Set("end", formatTime(end))
 	params.Set("limit", strconv.Itoa(limit+1))
-	resp, herr := s.post(ctx, r, s.cfg.Metrics.UpstreamURL(store)+"/api/v1/label/"+label+"/values", params, "metrics store", nil)
+	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/api/v1/label/"+label+"/values", params, "metrics store", nil)
 	if herr != nil {
 		return nil, herr
 	}
