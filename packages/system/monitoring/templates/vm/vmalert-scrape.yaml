@@ -1,3 +1,4 @@
+{{- if .Values.components.alerting }}
 {{- with first .Values.metricsStorages }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
@@ -16,4 +17,5 @@ spec:
       app.kubernetes.io/component: monitoring
       app.kubernetes.io/instance: vmalert-{{ .name }}
       app.kubernetes.io/name: vmalert
+{{- end }}
 {{- end }}

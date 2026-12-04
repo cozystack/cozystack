@@ -1,3 +1,4 @@
+{{- if .Values.components.grafana }}
 {{- $first := true }}
 {{- range .Values.metricsStorages }}
 ---
@@ -19,4 +20,5 @@ spec:
       'tlsSkipVerify': true
       'timeInterval': "30s"
     editable: true
+{{- end }}
 {{- end }}

@@ -1,3 +1,4 @@
+{{- if .Values.components.grafana }}
 {{- range (split "\n" (.Files.Get "dashboards.list")) }}
 {{- $parts := split "/" . }}
 {{- if eq (len $parts) 2 }}
@@ -29,6 +30,7 @@ spec:
     matchLabels:
       dashboards: grafana
   url: http://grafana-dashboards.cozy-grafana-operator.svc/{{ . }}.json
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

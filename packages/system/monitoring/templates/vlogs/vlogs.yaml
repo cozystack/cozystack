@@ -30,6 +30,10 @@ spec:
     resources: {}
   vlstorage:
     retentionPeriod: {{ .retentionPeriod | quote }}
+    {{- /* Without a disk limit a full volume stops ingestion; with it the
+           store drops its oldest days instead, as the traces stores do. */}}
+    extraArgs:
+      retention.maxDiskUsagePercent: "80"
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vlstorage" .name "DoNotSchedule") | nindent 4 }}
     resources: {}

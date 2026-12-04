@@ -1,3 +1,4 @@
+{{- if .Values.components.grafana }}
 {{- /*
   Phase 1 — System mode: render one per-instance Keycloak client and a
   per-instance audience client scope inside the platform `cozy` realm.
@@ -107,4 +108,5 @@ spec:
     - {{ $scopeName }}
   attributes:
     "post.logout.redirect.uris": "+"
+{{- end }}
 {{- end }}

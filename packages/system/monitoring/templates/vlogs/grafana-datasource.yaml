@@ -1,3 +1,4 @@
+{{- if .Values.components.grafana }}
 {{- range .Values.logsStorages }}
 ---
 apiVersion: grafana.integreatly.org/v1beta1
@@ -13,4 +14,5 @@ spec:
   instanceSelector:
     matchLabels:
       dashboards: grafana
+{{- end }}
 {{- end }}

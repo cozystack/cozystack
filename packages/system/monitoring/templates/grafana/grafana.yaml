@@ -1,3 +1,4 @@
+{{- if .Values.components.grafana }}
 {{- $solver := (index .Values._cluster "solver") | default "http01" }}
 {{- $clusterIssuer := (index .Values._cluster "issuer-name") | default "letsencrypt-prod" }}
 {{- $ingress := .Values._namespace.ingress }}
@@ -314,3 +315,4 @@ spec:
         secretName: grafana-ingress-tls
         {{- end }}
   {{- end }}
+{{- end }}
