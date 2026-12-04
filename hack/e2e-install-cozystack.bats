@@ -48,10 +48,11 @@
   # becomes Available, so this can only help.
   # Best-effort: never fail the suite on the band-aid. Remove once tenant workers
   # no longer bulk-pull the OS image from the public internet in CI.
-  local sid ver
+  local sid releases
+  . hack/e2e-chainsaw/_lib/talos-image-cache.sh
   sid=$(yq '.talos.schematicID' packages/apps/kubernetes-nodes/values.yaml 2>/dev/null)
-  ver=$(yq '.talos.version' packages/apps/kubernetes-nodes/values.yaml 2>/dev/null)
-  if [ -z "$sid" ] || [ "$sid" = "null" ] || [ -z "$ver" ] || [ "$ver" = "null" ]; then
+  releases=$(talos_image_cache_releases 2>/dev/null | tr '\n' ' ')
+  if [ -z "$sid" ] || [ "$sid" = "null" ] || [ -z "$releases" ] || [ "${releases#null}" != "$releases" ]; then
     echo "WARNING: could not read talos.schematicID/version from packages/apps/kubernetes-nodes/values.yaml — skipping mirror (fallback to public factory)"
     return 0
   fi
@@ -59,11 +60,11 @@
   # here: Cilium's CRDs do not exist until Cozystack is installed (below), so
   # applying it now would error. It is applied at point-of-use by
   # hack/e2e-chainsaw/_lib/talos-image-cache.sh once Cilium is up.
-  sed -e "s|__SCHEMATIC_ID__|${sid}|g" -e "s|__TALOS_VERSION__|${ver}|g" hack/e2e-talos-image-cache.yaml \
+  talos_image_cache_manifest "$sid" \
     | yq 'select(.kind != "CiliumClusterwideNetworkPolicy")' \
     | kubectl apply -f - || echo "WARNING: failed to apply talos-image-cache (fallback to public factory)"
   if kubectl -n kube-system get deploy talos-image-cache >/dev/null 2>&1; then
-    echo "talos-image-cache Deployment created (seeding ${sid}/${ver} in background)"
+    echo "talos-image-cache Deployment created (seeding ${sid}: ${releases% } in background)"
   else
     echo "WARNING: talos-image-cache Deployment NOT created — tenant workers will use public factory.talos.dev"
   fi

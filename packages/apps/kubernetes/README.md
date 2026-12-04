@@ -116,7 +116,7 @@ A storage shared between tenants cannot be scoped: `Datastore.Allocate` on it is
 
 | Name      | Description                                                                                               | Type     | Value   |
 | --------- | --------------------------------------------------------------------------------------------------------- | -------- | ------- |
-| `version` | Kubernetes major.minor version to deploy                                                                  | `string` | `v1.35` |
+| `version` | Kubernetes major.minor version to deploy. Worker pools for v1.37 need an explicit Talos 1.14 release.     | `string` | `v1.35` |
 | `host`    | External hostname for Kubernetes cluster. Defaults to `kubernetes-<cluster-name>.<tenant-host>` if empty. | `string` | `""`    |
 
 
