@@ -192,6 +192,7 @@ tracingCollector:
 ## @field {EmailAlerts} [email] - Configuration for email alerts. Alerts carrying the label notify_email with the string value true are emailed when their severity is in the severities list (default critical and major). A bare YAML boolean does not match. Alerts listed in alertnames are emailed unless matched by an earlier platform route.
 
 ## @typedef {struct} Alerta - Configuration for the Alerta service.
+## @field {bool} enabled=true - Deploy Alerta with its PostgreSQL database. VMAlert and Alertmanager run either way. Off, Alertmanager still sends email, alerts that no other receiver takes are discarded, and the telegram and slack settings under alerts are refused, since only Alerta sends to them. Turning it off deletes the database, with the alert history in it; turning it on again starts empty.
 ## @field {string} [storage] - Persistent volume size for the database.
 ## @pattern ^((\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?)?$
 ## @field {string} [storageClassName] - StorageClass used for the database.
@@ -202,6 +203,7 @@ tracingCollector:
 
 ## @param {Alerta} alerta - Configuration for the Alerta service.
 alerta:
+  enabled: true
   storage: 10Gi
   storageClassName: ""
   resources:
@@ -237,11 +239,13 @@ alerta:
 ## @pattern ^((\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?)?$
 
 ## @typedef {struct} Grafana - Grafana service configuration.
+## @field {bool} enabled=true - Deploy Grafana with its PostgreSQL database, datasources and dashboards. Turning it off deletes the database, with the users and dashboards in it; turning it on again starts empty.
 ## @field {GrafanaDB} [db] - Database configuration.
 ## @field {Resources} [resources] - Resource configuration.
 
 ## @param {Grafana} grafana - Configuration for Grafana.
 grafana:
+  enabled: true
   db:
     size: 10Gi
   resources:

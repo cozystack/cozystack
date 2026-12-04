@@ -526,6 +526,9 @@
       "description": "Configuration for the Alerta service.",
       "type": "object",
       "default": {},
+      "required": [
+        "enabled"
+      ],
       "properties": {
         "alerts": {
           "description": "Alert routing configuration.",
@@ -647,6 +650,11 @@
             }
           }
         },
+        "enabled": {
+          "description": "Deploy Alerta with its PostgreSQL database. VMAlert and Alertmanager run either way. Off, Alertmanager still sends email, alerts that no other receiver takes are discarded, and the telegram and slack settings under alerts are refused, since only Alerta sends to them. Turning it off deletes the database, with the alert history in it; turning it on again starts empty.",
+          "type": "boolean",
+          "default": true
+        },
         "resources": {
           "description": "Resource configuration.",
           "type": "object",
@@ -743,6 +751,9 @@
       "description": "Configuration for Grafana.",
       "type": "object",
       "default": {},
+      "required": [
+        "enabled"
+      ],
       "properties": {
         "db": {
           "description": "Database configuration.",
@@ -756,6 +767,11 @@
               "pattern": "^((\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?)?$"
             }
           }
+        },
+        "enabled": {
+          "description": "Deploy Grafana with its PostgreSQL database, datasources and dashboards. Turning it off deletes the database, with the users and dashboards in it; turning it on again starts empty.",
+          "type": "boolean",
+          "default": true
         },
         "resources": {
           "description": "Resource configuration.",

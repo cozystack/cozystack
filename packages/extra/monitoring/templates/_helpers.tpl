@@ -26,11 +26,11 @@
     "tracingStorages" (list (dict "name" "*" "mode" "*" "retentionPeriod" "*" "storage" "*" "storageClassName" "*" "retentionDiskUsageBytes" "*"))
     "tracingCentralHost" "*"
     "tracingCollector" (dict "enabled" "*" "replicas" "*" "samplingPercentage" "*" "redactAttributes" "*" "resources" $resources)
-    "alerta" (dict "storage" "*" "storageClassName" "*" "resources" $resources "alerts" (dict
+    "alerta" (dict "enabled" "*" "storage" "*" "storageClassName" "*" "resources" $resources "alerts" (dict
         "telegram" (dict "token" "*" "chatID" "*" "disabledSeverity" "*")
         "slack" (dict "url" "*" "disabledSeverity" "*" "dashboardUrl" "*" "summaryFmt" "*")
         "email" (dict "to" "*" "from" "*" "smarthost" "*" "authUsername" "*" "repeatInterval" "*" "alertnames" "*" "severities" "*" "template" "*")))
-    "grafana" (dict "db" (dict "size" "*") "resources" $resources)
+    "grafana" (dict "enabled" "*" "db" (dict "size" "*") "resources" $resources)
     "vmagent" (dict "externalLabels" "*" "remoteWrite" (dict "urls" "*") "inlineScrapeConfig" "*")
     "oidc" (dict "mode" "*" "customConfig" (dict "config" "*" "secretRef" (dict "name" "*")) "users" (list (dict "email" "*" "role" "*")))
     "schedulingClass" "*"
