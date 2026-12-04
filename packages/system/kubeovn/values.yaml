@@ -79,4 +79,4 @@ global:
   images:
     kubeovn:
       repository: kubeovn
-      tag: v1.7.4-rc.1@sha256:02a279ff2a4a0e1becdf40dab465db6af4287133a12d71cce438c7e2a02e067c
+      tag: v1.7.4@sha256:02a279ff2a4a0e1becdf40dab465db6af4287133a12d71cce438c7e2a02e067c

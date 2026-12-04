@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/s3manager:v1.7.4-rc.1@sha256:74ebdb64ae09f9cf373f95e86b57f8e5a59fa8696a7e2eb3ad730609fdf2866e
+ghcr.io/cozystack/cozystack/s3manager:v1.7.4@sha256:74ebdb64ae09f9cf373f95e86b57f8e5a59fa8696a7e2eb3ad730609fdf2866e

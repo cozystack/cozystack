@@ -4,7 +4,7 @@ keycloak-operator:
     # cannot reach a build registry whose `registry` key holds only part of it.
     registry: ""
     repository: ghcr.io/cozystack/cozystack/keycloak-operator
-    tag: "v1.7.4-rc.1@sha256:69927d08ba06503083292360407ebb832c911ba30272f4489fb26fa4d3eb04a5"
+    tag: "v1.7.4@sha256:69927d08ba06503083292360407ebb832c911ba30272f4489fb26fa4d3eb04a5"
   clusterReconciliationEnabled: true
   resources:
     limits:

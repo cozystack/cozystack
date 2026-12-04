@@ -28,7 +28,7 @@ routes: ""
 # and this key pointed at the mounted path. Until then the flag exists so the
 # observation above can run, not so it can be switched on.
 clientCAFile: ""
-image: ghcr.io/cozystack/cozystack/kubeovn-webhook:v1.7.4-rc.1@sha256:321404fc339052c33d44ff7064b4935b35309b798e12d23216133372bf7759ea
+image: ghcr.io/cozystack/cozystack/kubeovn-webhook:v1.7.4@sha256:321404fc339052c33d44ff7064b4935b35309b798e12d23216133372bf7759ea
 # Restrict who may reach the webhook's serving port.
 #
 # The handler returns namespace-derived annotations to any caller, and only the
