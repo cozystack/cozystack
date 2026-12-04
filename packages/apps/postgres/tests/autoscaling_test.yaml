@@ -164,9 +164,9 @@ tests:
       - equal:
           path: spec.triggers[0].metadata.ignoreNullValues
           value: "false"
-      - matchRegex:
+      - equal:
           path: spec.triggers[0].metadata.serverAddress
-          pattern: ^http://vmselect-.*:8481/select/0/prometheus$
+          value: http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
       # the query is scoped to the tenant namespace and folds the target in as +150
       - matchRegex:
           path: spec.triggers[0].metadata.query
@@ -221,10 +221,9 @@ tests:
       quorum:
         maxSyncReplicas: 2
     asserts:
-      # A tenant whose derived vmselect lacks kube_pod_labels (monitoring: true) points
-      # serverAddress at one that holds both series; the override wins over the derived
-      # per-tenant address. The namespace must be within the tenant's own subtree
-      # (here its own namespace, tenant-acme) — the SSRF namespace-pin allows own/parent/root.
+      # The override wins over the platform store. The namespace must be within the
+      # tenant's own subtree (here its own namespace, tenant-acme) — the SSRF
+      # namespace-pin allows own/parent/root.
       - equal:
           path: spec.triggers[0].metadata.serverAddress
           value: http://custom-vmselect.tenant-acme.svc:8481/select/0/prometheus
@@ -586,7 +585,25 @@ tests:
           path: spec.triggers[0].metadata.query
           pattern: kube_pod_labels\{job="kube-state-metrics",namespace="tenant-acme",label_cnpg_io_cluster="postgres-db"\}
 
-  - it: fails closed when the monitoring namespace is not set
+  - it: queries the platform store even when the tenant runs its own Monitoring
+    templates:
+      - templates/scaledobject.yaml
+    set:
+      _namespace:
+        monitoring: tenant-acme
+      autoscaling:
+        enabled: true
+        minReplicas: 2
+        maxReplicas: 6
+        target: 150
+      quorum:
+        maxSyncReplicas: 0
+    asserts:
+      - equal:
+          path: spec.triggers[0].metadata.serverAddress
+          value: http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
+
+  - it: renders without a monitoring namespace
     templates:
       - templates/scaledobject.yaml
     set:
@@ -600,8 +617,44 @@ tests:
       quorum:
         maxSyncReplicas: 0
     asserts:
+      - isKind:
+          of: ScaledObject
+
+  - it: fails closed when tenant-root runs no platform monitoring and no address is set
+    templates:
+      - templates/scaledobject.yaml
+    set:
+      _cluster:
+        monitoring-enabled: "false"
+      autoscaling:
+        enabled: true
+        minReplicas: 2
+        maxReplicas: 6
+        target: 150
+      quorum:
+        maxSyncReplicas: 0
+    asserts:
       - failedTemplate:
-          errorMessage: "postgres: autoscaling requires a monitoring namespace to reach vmselect, but none is set (_namespace.monitoring is empty). The platform normally injects it; ensure the tenant has monitoring enabled."
+          errorMessage: "postgres: autoscaling reads its metrics from the platform monitoring stack in tenant-root, which this cluster does not run (monitoring.rootEnabled is false); set autoscaling.serverAddress to a vmselect that holds both cnpg_backends_total and kube_pod_labels."
+
+  - it: takes an explicit address where tenant-root runs no platform monitoring
+    templates:
+      - templates/scaledobject.yaml
+    set:
+      _cluster:
+        monitoring-enabled: "false"
+      autoscaling:
+        enabled: true
+        serverAddress: http://custom-vmselect.tenant-acme.svc:8481/select/0/prometheus
+        minReplicas: 2
+        maxReplicas: 6
+        target: 150
+      quorum:
+        maxSyncReplicas: 0
+    asserts:
+      - equal:
+          path: spec.triggers[0].metadata.serverAddress
+          value: http://custom-vmselect.tenant-acme.svc:8481/select/0/prometheus
 
   - it: omits the replication-lag brake when maxReplicationLagSeconds is 0
     templates:
