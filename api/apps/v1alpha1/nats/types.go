@@ -18,7 +18,7 @@ type Config struct {
 }
 
 type ConfigSpec struct {
-	// Number of replicas.
+	// Number of replicas. One replica runs a standalone server and two or more run a cluster. A running instance keeps its mode, because neither reads the JetStream streams of the other, so scaling between 1 and 2 or more replicas is refused.
 	// +kubebuilder:default:=2
 	Replicas int `json:"replicas"`
 	// Explicit CPU and memory configuration for each NATS replica. When omitted, the preset defined in `resourcesPreset` is applied.

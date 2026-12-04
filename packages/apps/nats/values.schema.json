@@ -3,7 +3,7 @@
   "type": "object",
   "properties": {
     "replicas": {
-      "description": "Number of replicas.",
+      "description": "Number of replicas. One replica runs a standalone server and two or more run a cluster. A running instance keeps its mode, because neither reads the JetStream streams of the other, so scaling between 1 and 2 or more replicas is refused.",
       "type": "integer",
       "default": 2
     },

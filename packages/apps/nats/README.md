@@ -9,17 +9,17 @@ It provides a data layer for cloud native applications, IoT messaging, and micro
 
 ### Common parameters
 
-| Name               | Description                                                                                                                    | Type       | Value     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ---------- | --------- |
-| `replicas`         | Number of replicas.                                                                                                            | `int`      | `2`       |
-| `resources`        | Explicit CPU and memory configuration for each NATS replica. When omitted, the preset defined in `resourcesPreset` is applied. | `object`   | `{}`      |
-| `resources.cpu`    | CPU available to each replica.                                                                                                 | `quantity` | `""`      |
-| `resources.memory` | Memory (RAM) available to each replica.                                                                                        | `quantity` | `""`      |
-| `resourcesPreset`  | Default sizing preset used when `resources` is omitted.                                                                        | `string`   | `t1.nano` |
-| `storageClass`     | StorageClass used to store the data.                                                                                           | `string`   | `""`      |
-| `external`         | Enable external access from outside the cluster.                                                                               | `bool`     | `false`   |
-| `tls`              | TLS configuration. When omitted, TLS follows the `external` flag.                                                              | `object`   | `{}`      |
-| `tls.enabled`      | Enable TLS. When omitted, TLS is enabled automatically when `external` is true.                                                | `*bool`    | `null`    |
+| Name               | Description                                                                                                                                                                                                                                  | Type       | Value     |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | --------- |
+| `replicas`         | Number of replicas. One replica runs a standalone server and two or more run a cluster. A running instance keeps its mode, because neither reads the JetStream streams of the other, so scaling between 1 and 2 or more replicas is refused. | `int`      | `2`       |
+| `resources`        | Explicit CPU and memory configuration for each NATS replica. When omitted, the preset defined in `resourcesPreset` is applied.                                                                                                               | `object`   | `{}`      |
+| `resources.cpu`    | CPU available to each replica.                                                                                                                                                                                                               | `quantity` | `""`      |
+| `resources.memory` | Memory (RAM) available to each replica.                                                                                                                                                                                                      | `quantity` | `""`      |
+| `resourcesPreset`  | Default sizing preset used when `resources` is omitted.                                                                                                                                                                                      | `string`   | `t1.nano` |
+| `storageClass`     | StorageClass used to store the data.                                                                                                                                                                                                         | `string`   | `""`      |
+| `external`         | Enable external access from outside the cluster.                                                                                                                                                                                             | `bool`     | `false`   |
+| `tls`              | TLS configuration. When omitted, TLS follows the `external` flag.                                                                                                                                                                            | `object`   | `{}`      |
+| `tls.enabled`      | Enable TLS. When omitted, TLS is enabled automatically when `external` is true.                                                                                                                                                              | `*bool`    | `null`    |
 
 
 ### Application-specific parameters
