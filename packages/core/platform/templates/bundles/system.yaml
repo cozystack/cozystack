@@ -491,7 +491,11 @@ variants and opt-in on the slim ones. */}}
 {{include "cozystack.platform.package.full.default" (list "cozystack.velero" $) }}
 {{include "cozystack.platform.package.full.default" (list "cozystack.vertical-pod-autoscaler" $) }}
 {{include "cozystack.platform.package.full.default" (list "cozystack.metrics-server" $) }}
-{{- $monitoringAgentsComponents := dict "monitoring-agents" (dict "values" (dict "global" (dict "target" "tenant-root"))) -}}
+{{- $monitoringAgentsGlobal := dict "target" "tenant-root" -}}
+{{- if dig "tenantRouting" false (.Values.monitoring | default dict) -}}
+{{-   $_ := set $monitoringAgentsGlobal "tenantRouting" true -}}
+{{- end -}}
+{{- $monitoringAgentsComponents := dict "monitoring-agents" (dict "values" (dict "global" $monitoringAgentsGlobal)) -}}
 {{include "cozystack.platform.package.full" (list "cozystack.monitoring-agents" "default" $ $monitoringAgentsComponents) }}
 {{include "cozystack.platform.package.full.default" (list "cozystack.observability-proxy" $) }}
 {{include "cozystack.platform.package.full.default" (list "cozystack.goldpinger" $) }}

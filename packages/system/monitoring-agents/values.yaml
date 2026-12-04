@@ -1,5 +1,30 @@
 global:
   target: cozy-monitoring
+  # Set by the platform (monitoring.tenantRouting). On, the series and logs of
+  # a namespace whose namespace.cozystack.io/monitoring label names a tenant
+  # other than target go to that tenant's stores, and target keeps only
+  # platformSeries and platformLogs of them, and only platformSeries of a
+  # namespace whose Tenant drops its data.
+  tenantRouting: false
+
+# The series of tenant namespaces that target keeps when those namespaces are
+# routed to their own tenant or dropped, as regular expressions over the metric
+# name: what the platform's alert rules, autoscalers, controllers and cost
+# accounting read. A family that is missing here disappears from target for
+# those namespaces.
+platformSeries:
+  - up
+  - kube_.*
+  - kubelet_volume_stats_.*
+  - container_.*
+  - etcd_.*
+  - grpc_server_.*
+  - cnpg_.*
+  - kafka_.*
+  - strimzi_.*
+  - SeaweedFS_.*
+  - kubevirt_.*
+  - DCGM_.*
 
 kube-state-metrics:
   # Sized from a measured 14d peak of 307Mi working set on a 3-node cluster with
@@ -326,6 +351,11 @@ vmagent:
   # this release's namespace.
   extraRemoteWrite: []
   extraArgs: {}
+  # The disk queue for remote writes while global.tenantRouting is on: two
+  # URLs per tenant store, each capped at maxDiskUsagePerURL.
+  tenantRouting:
+    storage: 20Gi
+    maxDiskUsagePerURL: 500MB
   # Replaces the global promscrape.maxScrapeSize (32MB) for the kube-apiserver
   # job only. Its /metrics grows with the number of CRDs and outgrows 32MB on a
   # full install. vmagent buffers the whole uncompressed response even with
@@ -380,7 +410,41 @@ fluent-bit:
     - name: varlibdockercontainers
       mountPath: /var/lib/docker/containers
       readOnly: true
+  # Pods in tenant namespaces whose logs tenant-root keeps even when the
+  # namespace's logs go to its own tenant or are dropped: the control planes
+  # and modules the platform runs there. Each entry is a set of pod labels
+  # that must all match; the lineage webhook sets
+  # apps.cozystack.io/application.kind, so a tenant cannot claim it.
+  platformLogs:
+    - apps.cozystack.io/application.kind: Kubernetes
+      kamaji.clastix.io/component: deployment
+    - apps.cozystack.io/application.kind: Etcd
+    - apps.cozystack.io/application.kind: Ingress
+  # The on-disk buffer used while global.tenantRouting is on. Each tenant store
+  # is an output of its own, so with buffers in memory one unreachable store
+  # would pause the container log input for every namespace on the node. On
+  # disk, each output holds at most totalLimitSizePerOutput and drops its
+  # oldest chunks past it. The path lies in the /var/log host mount.
+  tenantRoutingBuffer:
+    path: /var/log/flb-storage/
+    totalLimitSizePerOutput: 1G
+    retryLimit: no_limits
   config:
+    service: |
+      [SERVICE]
+          Daemon Off
+          Flush {{ .Values.flush }}
+          Log_Level {{ .Values.logLevel }}
+          Parsers_File /fluent-bit/etc/parsers.conf
+          Parsers_File /fluent-bit/etc/conf/custom_parsers.conf
+          HTTP_Server On
+          HTTP_Listen 0.0.0.0
+          HTTP_Port {{ .Values.metricsPort }}
+          Health_Check On
+          {{- if .Values.global.tenantRouting }}
+          storage.path {{ .Values.tenantRoutingBuffer.path }}
+          storage.sync normal
+          {{- end }}
     inputs: |
       [INPUT]
           Name tail
@@ -389,6 +453,9 @@ fluent-bit:
           Tag kube.*
           Mem_Buf_Limit 5MB
           Skip_Long_Lines On
+          {{- if .Values.global.tenantRouting }}
+          storage.type filesystem
+          {{- end }}
       [INPUT]
           Name kubernetes_events
           Tag events.*
@@ -429,6 +496,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       [OUTPUT]
           Name http
           Match events.*
@@ -440,6 +508,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       [OUTPUT]
           Name http
           Match audit.*
@@ -451,6 +520,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       {{- range $target, $_ := include "monitoring-agents.tenantLogRoutes" . | fromJson }}
       [OUTPUT]
           Name http
@@ -463,6 +533,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       {{- end }}
       {{- with .Values.config.extraOutputs }}
       {{ . }}
@@ -536,6 +607,30 @@ fluent-bit:
           Name modify
           Match *
           Add cluster root-cluster
+      {{- /*
+        Records of the namespaces tenant-root keeps only in part are marked
+        here, while the pod labels are still on them, and unmarked when the pod
+        matches a platformLogs entry. The mark drops them from the default
+        outputs after rewrite_tag has copied them to their tenant.
+      */}}
+      {{- $platformOnly := include "monitoring-agents.platformOnlyNamespaces" . | fromJsonArray }}
+      {{- if $platformOnly }}
+      [FILTER]
+          Name modify
+          Match kube.*
+          Condition Key_value_matches kubernetes_namespace_name ^({{ $platformOnly | join "|" }})$
+          Set cozy_platform_only true
+      {{- range .Values.platformLogs }}
+      [FILTER]
+          Name modify
+          Match kube.*
+          Condition Key_value_equals cozy_platform_only true
+          {{- range $label, $value := . }}
+          Condition Key_value_equals kubernetes_labels_{{ $label }} {{ $value }}
+          {{- end }}
+          Remove cozy_platform_only
+      {{- end }}
+      {{- end }}
       [FILTER]
           Name modify
           Match kube.*
@@ -556,27 +651,39 @@ fluent-bit:
           Rename keep_kubernetes_namespace_name kubernetes_namespace_name
           Rename keep_kubernetes_container_name kubernetes_container_name
       {{- /*
-        Routed records are re-tagged with keep false: they leave the default
-        outputs, so a tenant that runs its own monitoring holds its logs and the
-        root store no longer does. rewrite_tag sits last so the re-tagged record
-        already carries the kube.* processing above; the record then re-enters
-        the chain under its new tag, where the Match * "Add tenant" is a no-op
-        (Add never overwrites), hence the per-target Set.
+        Routed records are re-tagged: a tenant that runs its own monitoring
+        holds its logs. Without tenant routing they move (keep false) and the
+        root store no longer has them; with it they are copied, and the mark
+        above drops all but the platform's own from the default outputs.
+        rewrite_tag sits last so the re-tagged record already carries the
+        kube.* processing above; the record then re-enters the chain under its
+        new tag, where the Match * "Add tenant" is a no-op (Add never
+        overwrites), hence the per-target Set.
       */}}
       {{- $routes := include "monitoring-agents.tenantLogRoutes" . | fromJson }}
       {{- if $routes }}
       [FILTER]
           Name rewrite_tag
           Match kube.*
+          {{- if .Values.global.tenantRouting }}
+          Emitter_Storage.type filesystem
+          {{- end }}
       {{- range $target, $namespaces := $routes }}
-          Rule $kubernetes_namespace_name ^({{ $namespaces | sortAlpha | join "|" }})$ tenant.{{ $target }}.$TAG false
+          Rule $kubernetes_namespace_name ^({{ $namespaces | sortAlpha | join "|" }})$ tenant.{{ $target }}.$TAG {{ $.Values.global.tenantRouting | default false }}
       {{- end }}
       {{- range $target, $_ := $routes }}
       [FILTER]
           Name modify
           Match tenant.{{ $target }}.*
           Set tenant {{ $target }}
+          Remove cozy_platform_only
       {{- end }}
+      {{- end }}
+      {{- if $platformOnly }}
+      [FILTER]
+          Name grep
+          Match kube.*
+          Exclude cozy_platform_only ^true$
       {{- end }}
 scrapeRules:
   etcd:

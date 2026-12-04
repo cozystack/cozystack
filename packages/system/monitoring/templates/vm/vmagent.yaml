@@ -1,4 +1,7 @@
-{{- if and (ne .Release.Namespace "tenant-root") (ne .Release.Namespace "cozy-monitoring") }}
+{{- /* With tenant routing on, the platform vmagent (monitoring-agents)
+       writes this tenant's series into its stores instead. */}}
+{{- $routed := eq (index (.Values._cluster | default dict) "monitoring-tenant-routing" | default "" | toString) "true" }}
+{{- if and (ne .Release.Namespace "tenant-root") (ne .Release.Namespace "cozy-monitoring") (not $routed) }}
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMAgent
 metadata:

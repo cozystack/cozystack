@@ -1,0 +1,56 @@
+suite: monitoring.tenantRouting wiring
+templates:
+  - templates/apps.yaml
+  - templates/bundles/system.yaml
+
+release:
+  name: cozy-platform
+  namespace: cozy-system
+
+set:
+  bundles:
+    system:
+      enabled: true
+      variant: isp-full
+
+tests:
+  - it: leaves the key out of _cluster when off
+    template: templates/apps.yaml
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: monitoring-tenant-routing
+
+  - it: writes the key into _cluster when on
+    template: templates/apps.yaml
+    set:
+      monitoring.tenantRouting: true
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*monitoring-tenant-routing:\s*"true"'
+
+  - it: gives monitoring-agents only its target when off
+    template: templates/bundles/system.yaml
+    documentSelector:
+      path: metadata.name
+      value: cozystack.monitoring-agents
+    asserts:
+      - equal:
+          path: spec.components.monitoring-agents.values.global
+          value:
+            target: tenant-root
+
+  - it: turns routing on in monitoring-agents when on
+    template: templates/bundles/system.yaml
+    set:
+      monitoring.tenantRouting: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.monitoring-agents
+    asserts:
+      - equal:
+          path: spec.components.monitoring-agents.values.global
+          value:
+            target: tenant-root
+            tenantRouting: true
