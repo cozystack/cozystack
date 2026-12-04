@@ -50,6 +50,7 @@ bundles:
     - cozystack.opencost
     - cozystack.opensearch-application
     - cozystack.opensearch-operator
+    - cozystack.proxmox-vm
     - cozystack.qdrant-application
     - cozystack.rabbitmq-application
     - cozystack.rabbitmq-operator
