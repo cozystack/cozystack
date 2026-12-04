@@ -1,0 +1,37 @@
+suite: external-dns pod labels
+templates:
+  - templates/external-dns.yaml
+
+set:
+  provider: inmemory
+
+tests:
+  # The tenant allow-to-apiserver policy admits only pods carrying this label.
+  - it: labels the pods for the tenant API server policy
+    asserts:
+      - equal:
+          path: spec.values.external-dns.podLabels["policy.cozystack.io/allow-to-apiserver"]
+          value: "true"
+
+  - it: keeps the label with Gateway API sources
+    set:
+      provider: cloudflare
+      cloudflare:
+        apiToken: token
+      gatewayAPI: true
+    asserts:
+      - equal:
+          path: spec.values.external-dns.podLabels["policy.cozystack.io/allow-to-apiserver"]
+          value: "true"
+
+  - it: keeps the label when a credentials Secret is rendered first
+    set:
+      provider: godaddy
+      godaddy:
+        apiKey: key
+        apiSecret: secret
+    asserts:
+      - equal:
+          path: spec.values.external-dns.podLabels["policy.cozystack.io/allow-to-apiserver"]
+          value: "true"
+        documentIndex: 1
