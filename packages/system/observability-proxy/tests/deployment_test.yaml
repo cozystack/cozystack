@@ -140,6 +140,7 @@ tests:
         rate-limit-per-user: 2.5
         request-timeout: 2m
         metrics-max-points: "500"
+        metrics-export-max-series: 20000
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
@@ -153,6 +154,9 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --metrics-max-points=500
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-export-max-series=20000
 
   - it: refuses a limit the proxy does not have
     set:

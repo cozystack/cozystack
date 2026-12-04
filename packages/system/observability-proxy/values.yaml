@@ -39,6 +39,7 @@ observabilityProxy:
   #   rate-limit-burst: 20          logs-max-range: 168h
   #   max-tails-per-user: 5         logs-default-limit: 1000
   #   max-tails: 200                logs-max-limit: 10000
+  #   metrics-export-max-series: 10000
   limits: {}
   resources:
     requests:

@@ -18,7 +18,9 @@ package observabilityproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -326,6 +328,13 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		}
 		req.setScope(selectors)
 	}
+	maxSeries := 0
+	if req.path == exportEndpoint {
+		maxSeries = s.cfg.Metrics.Limits.MaxExportSeries
+		if herr := s.checkExportSeries(ctx, r, store, req, maxSeries); herr != nil {
+			return herr
+		}
+	}
 	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/"+req.path, req.params, "metrics store", nil)
 	if herr != nil {
 		return herr
@@ -340,11 +349,105 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		_ = http.NewResponseController(w).SetWriteDeadline(deadline)
 	}
 	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	var out io.Writer = w
+	if maxSeries > 0 && resp.StatusCode == http.StatusOK {
+		out = &lineCap{w: w, left: maxSeries}
+	}
+	if _, err := io.Copy(out, resp.Body); err != nil {
 		slog.Debug("copying upstream response", "error", err)
 		return errAborted
 	}
 	return nil
+}
+
+// checkExportSeries refuses an export that matches more than limit series
+// before any of it is sent, so the client gets a status it can act on
+// instead of a cut stream. vmselect cuts the series list at limit, which
+// is enough to tell an export over the cap without listing all of it.
+func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, limit int) *HTTPError {
+	params := url.Values{}
+	for _, k := range []string{"match[]", "extra_filters[]", "start", "end", "timeout"} {
+		params[k] = req.params[k]
+	}
+	params.Set("limit", strconv.Itoa(limit+1))
+	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/api/v1/series", params, "metrics store", nil)
+	if herr != nil {
+		return herr
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		// The store's own refusal, a bad selector among them, reaches the
+		// client as the export itself would have answered it.
+		return errorf(resp.StatusCode, "%s", readErrorMessage(resp.Body))
+	}
+	var body struct {
+		Status    string            `json:"status"`
+		IsPartial bool              `json:"isPartial"`
+		Data      []json.RawMessage `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLookupBytes)).Decode(&body); err != nil {
+		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			return errorf(http.StatusGatewayTimeout, "metrics store did not answer in time")
+		}
+		return errorf(http.StatusBadGateway, "reading the export's series count: %v", err)
+	}
+	switch {
+	case body.Status != "success":
+		return errorf(http.StatusBadGateway, "metrics store answered status %q", body.Status)
+	case len(body.Data) > limit:
+		return errorf(http.StatusUnprocessableEntity, "the export matches more than %d series; narrow match[] or the window", limit)
+	case body.IsPartial:
+		return errorf(http.StatusBadGateway, "metrics store answered a partial series list")
+	}
+	return nil
+}
+
+// readErrorMessage takes the error of a Prometheus API answer, or its
+// first bytes when it is not one.
+func readErrorMessage(body io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, 64<<10))
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &answer) == nil && answer.Error != "" {
+		return answer.Error
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// lineCap fails the write that would start line left+1, so an export that
+// grew past the cap after checkExportSeries counted it is cut, not sent
+// in full.
+type lineCap struct {
+	w    io.Writer
+	left int
+	// open is set inside a line, after its first byte.
+	open bool
+}
+
+func (c *lineCap) Write(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		if !c.open {
+			if c.left == 0 {
+				return n, errors.New("export exceeded its series cap")
+			}
+			c.left--
+			c.open = true
+		}
+		i := bytes.IndexByte(p, '\n')
+		chunk := p
+		if i >= 0 {
+			chunk, c.open = p[:i+1], false
+		}
+		m, err := c.w.Write(chunk)
+		n += m
+		if err != nil {
+			return n, err
+		}
+		p = p[len(chunk):]
+	}
+	return n, nil
 }
 
 func (s *Server) applicationKind(plural string) (string, *HTTPError) {

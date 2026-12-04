@@ -50,7 +50,7 @@ spec:
         - --metrics-tenant-stores={{ or .Values.observabilityProxy.metrics.tenantStores (eq (index (.Values._cluster | default dict) "monitoring-tenant-routing" | default "" | toString) "true") }}
         {{- /* Values hold numbers as floats, which render a large integer
                in exponent form that the proxy's integer flags refuse. */}}
-        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "logs-default-limit" "logs-max-limit" }}
+        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "metrics-export-max-series" "logs-default-limit" "logs-max-limit" }}
         {{- $others := list "request-timeout" "rate-limit-per-user" "metrics-max-range" "metrics-max-timeout" "logs-max-range" }}
         {{- $limits := .Values.observabilityProxy.limits | default dict }}
         {{- range $flag := keys $limits | sortAlpha }}
