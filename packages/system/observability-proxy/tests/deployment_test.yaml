@@ -101,6 +101,129 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --metrics-platform-namespace-prefix=cozy-
 
+  - it: leaves every limit at the proxy's default when none is set
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=200
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[-1]
+          pattern: ^--metrics-platform-namespace-prefix=
+
+  # Every limit with a value that renders differently, or fails, in the
+  # other list: a large whole number keeps no exponent only as an integer,
+  # and a duration or a fraction is refused as one.
+  - it: passes every limit that is set, integers without an exponent
+    set:
+      observabilityProxy.limits:
+        logs-default-limit: 1000000
+        logs-max-limit: 1000000
+        max-concurrent-per-user: 1000000
+        max-tails: 1000000
+        max-tails-per-user: 1000000
+        metrics-max-points: 1000000
+        rate-limit-burst: 1000000
+        logs-default-range: 1h
+        logs-max-range: 168h
+        metrics-max-range: 720h
+        metrics-max-timeout: 30s
+        rate-limit-per-user: 2.5
+        request-timeout: 2m
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --logs-default-limit=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --logs-max-limit=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --max-concurrent-per-user=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails-per-user=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-points=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rate-limit-burst=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --logs-default-range=1h
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --logs-max-range=168h
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-range=720h
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-timeout=30s
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rate-limit-per-user=2.5
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --request-timeout=2m
+
+  - it: takes a whole number written as a string of digits
+    set:
+      observabilityProxy.limits:
+        max-tails: "500"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=500
+
+  # int64 would render each of these as 0, which switches max-tails off.
+  - it: refuses a fraction for an integer limit
+    set:
+      observabilityProxy.limits:
+        max-tails: 0.5
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got 0.5"
+
+  - it: refuses an integer limit in exponent notation as a string
+    set:
+      observabilityProxy.limits:
+        max-tails: "1e6"
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got 1e6"
+
+  - it: refuses an empty integer limit
+    set:
+      observabilityProxy.limits:
+        max-tails: null
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got <nil>"
+
+  - it: keeps a limit that would break the argument list inside one argument
+    set:
+      observabilityProxy.limits:
+        request-timeout: "1m\n- --max-tails=0"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--request-timeout=1m\n- --max-tails=0"
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=0
+
+  - it: refuses a limit the proxy does not have
+    set:
+      observabilityProxy.limits:
+        root-tenant: tenant-x
+    asserts:
+      - failedTemplate:
+          errorMessage: 'observabilityProxy.limits: unknown limit "root-tenant"'
+
   - it: falls back to cozy.local when the platform passes no cluster domain
     asserts:
       - contains:
