@@ -197,6 +197,8 @@ func TestServerApplicationMetricsScope(t *testing.T) {
 		wantIdentityBranch,
 		`{namespace="tenant-a",pod=~"^(db-main-0|db\\.main-1)$"}`,
 		`{namespace="tenant-a",persistentvolumeclaim=~"^(data-db-main-0)$"}`,
+		`{namespace=~"cozy-.*",exported_namespace="tenant-a",exported_pod=~"^(db-main-0|db\\.main-1)$"}`,
+		`{namespace=~"cozy-.*",exported_namespace="tenant-a",persistentvolumeclaim=~"^(data-db-main-0)$"}`,
 	}
 	if main.path != "/api/v1/query_range" || !slices.Equal(main.form["extra_filters[]"], wantBranches) {
 		t.Fatalf("query %s extra_filters[] = %q, want %q", main.path, main.form["extra_filters[]"], wantBranches)
@@ -244,6 +246,7 @@ func TestServerApplicationExportScope(t *testing.T) {
 
 func TestServerApplicationMetricsBranches(t *testing.T) {
 	podBranch := `{namespace="tenant-a",pod=~"^(p)$"}`
+	exportedPodBranch := `{namespace=~"cozy-.*",exported_namespace="tenant-a",exported_pod=~"^(p)$"}`
 	tests := []struct {
 		name       string
 		pods, pvcs []string
@@ -265,11 +268,11 @@ func TestServerApplicationMetricsBranches(t *testing.T) {
 			path: "api/v1/query?query=up", wantCode: http.StatusUnprocessableEntity},
 		{name: "pvcs over the cap", pods: []string{"p"}, pvcs: []string{"v", "w"}, cfg: Config{Metrics: MetricsConfig{App: AppScopeLimits{Lookback: time.Hour, MaxPods: 1, MaxPVCs: 1}}},
 			path: "api/v1/query?query=up", wantCode: http.StatusUnprocessableEntity},
-		{name: "labels get the branches as match[]", pods: []string{"p"}, path: "api/v1/labels", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch}},
+		{name: "labels get the branches as match[]", pods: []string{"p"}, path: "api/v1/labels", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch, exportedPodBranch}},
 		{name: "series needs match[]", path: "api/v1/series", wantCode: http.StatusBadRequest},
 		// An empty name would make pod=~"^(|p)$", which matches every
 		// series without a pod label.
-		{name: "empty pod name dropped", pods: []string{"", "p"}, path: "api/v1/query?query=up", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch}},
+		{name: "empty pod name dropped", pods: []string{"", "p"}, path: "api/v1/query?query=up", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch, exportedPodBranch}},
 		{name: "only empty pod names", pods: []string{""}, path: "api/v1/query?query=up", wantCode: http.StatusOK, want: []string{wantIdentityBranch}},
 		{name: "lookup status error", podBody: `{"status":"error","data":["p"]}`, path: "api/v1/query?query=up", wantCode: http.StatusBadGateway},
 		{name: "truncated lookup answer", podBody: `{"status":"success","data":["p"`, path: "api/v1/query?query=up", wantCode: http.StatusBadGateway},

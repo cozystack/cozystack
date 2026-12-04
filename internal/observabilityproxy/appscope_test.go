@@ -52,10 +52,60 @@ func TestApplicationSelectors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := applicationSelectors("tenant-a", "Postgres", "db.main", tt.pods, tt.pvcs); !slices.Equal(got, tt.want) {
+			if got := (MetricsConfig{}).applicationSelectors("tenant-a", "Postgres", "db.main", tt.pods, tt.pvcs); !slices.Equal(got, tt.want) {
 				t.Fatalf("got  %q\nwant %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestApplicationSelectorsExporterBranch(t *testing.T) {
+	got := MetricsConfig{PlatformNamespacePrefix: "cozy-"}.applicationSelectors("tenant-a", "Postgres", "db.main", []string{"p"}, []string{"v"})
+	want := []string{
+		wantIdentityBranch,
+		`{namespace="tenant-a",pod=~"^(p)$"}`,
+		`{namespace="tenant-a",persistentvolumeclaim=~"^(v)$"}`,
+		`{namespace=~"cozy-.*",exported_namespace="tenant-a",exported_pod=~"^(p)$"}`,
+		`{namespace=~"cozy-.*",exported_namespace="tenant-a",persistentvolumeclaim=~"^(v)$"}`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	// Without pods or PVCs the exporter has nothing to match by.
+	if got := (MetricsConfig{PlatformNamespacePrefix: "cozy-"}).applicationSelectors("tenant-a", "Postgres", "db.main", nil, nil); !slices.Equal(got, []string{wantIdentityBranch}) {
+		t.Fatalf("no pods or PVCs: %q", got)
+	}
+}
+
+// TestApplicationScopeSelects runs the application scope through the model
+// of vmselect's selection: the application's series, its pods' and PVCs'
+// own, and those a platform exporter reports for them, but nothing of
+// another application or another namespace.
+func TestApplicationScopeSelects(t *testing.T) {
+	req := buildMetrics(t, "api/v1/query", url.Values{"query": {"up"}})
+	req.setScope(MetricsConfig{PlatformNamespacePrefix: "cozy-"}.applicationSelectors("tenant-a", "Postgres", "db.main", []string{"db-1"}, []string{"data-db-1"}))
+	for _, s := range []struct {
+		labels  map[string]string
+		visible bool
+	}{
+		{map[string]string{"namespace": "tenant-a", seriesKindLabel: "Postgres", seriesNameLabel: "db.main"}, true},
+		{map[string]string{"namespace": "tenant-a", "pod": "db-1"}, true},
+		{map[string]string{"namespace": "tenant-a", "persistentvolumeclaim": "data-db-1"}, true},
+		{map[string]string{"namespace": "cozy-x", "pod": "exporter-0", "exported_namespace": "tenant-a", "exported_pod": "db-1"}, true},
+		{map[string]string{"namespace": "cozy-x", "exported_namespace": "tenant-a", "persistentvolumeclaim": "data-db-1"}, true},
+		// The exporter's other series of the namespace belong to the
+		// namespace root only.
+		{map[string]string{"namespace": "cozy-x", "exported_namespace": "tenant-a", "exported_pod": "other-1"}, false},
+		{map[string]string{"namespace": "cozy-x", "exported_namespace": "tenant-a"}, false},
+		{map[string]string{"namespace": "cozy-x", "exported_namespace": "tenant-b", "exported_pod": "db-1"}, false},
+		// A tenant pod naming the application's pod is not an exporter.
+		{map[string]string{"namespace": "tenant-y", "exported_namespace": "tenant-a", "exported_pod": "db-1"}, false},
+		{map[string]string{"namespace": "tenant-a", "pod": "other-1"}, false},
+		{map[string]string{"namespace": "tenant-b", "pod": "db-1"}, false},
+	} {
+		if got := vmselectSelects(t, req.params, s.labels); got != s.visible {
+			t.Errorf("series %v visible = %v, want %v", s.labels, got, s.visible)
+		}
 	}
 }
 
@@ -63,7 +113,7 @@ func TestApplicationSelectors(t *testing.T) {
 // back from the store, so the encoder must not rely on that.
 func TestNameBranchEscapes(t *testing.T) {
 	names := []string{`a.b`, `x|.*`, `)|(.*`, `q"} or {namespace=~".+`, `back\slash`, `$^+?[]{}`}
-	sel := nameBranch("tenant-a", "pod", names)
+	sel := nameBranch(`namespace="tenant-a"`, "pod", names)
 	m := regexp.MustCompile(`^\{namespace="tenant-a",pod=~(".*")\}$`).FindStringSubmatch(sel)
 	if m == nil {
 		t.Fatalf("selector %s is not one namespace and one pod matcher", sel)
@@ -83,7 +133,7 @@ func TestNameBranchEscapes(t *testing.T) {
 			t.Errorf("branch matches %q", other)
 		}
 	}
-	if nameBranch("tenant-a", "pod", nil) != "" {
+	if nameBranch(`namespace="tenant-a"`, "pod", nil) != "" {
 		t.Error("an empty list produced a branch, which would match series without the label")
 	}
 }
