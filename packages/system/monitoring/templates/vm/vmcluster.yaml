@@ -1,4 +1,4 @@
-{{- range .Values.metricsStorages }}
+{{- range $i, $_ := .Values.metricsStorages }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMCluster
@@ -26,7 +26,10 @@ spec:
     resources: {}
     extraArgs:
       search.maxUniqueTimeseries: "600000"
+      {{- /* VMAlert runs for the first store only (vm/vmalert.yaml). */}}
+      {{- if and $.Values.components.alerting (eq $i 0) }}
       vmalert.proxyURL: http://vmalert-{{ .name }}.{{ $.Release.Namespace }}.svc:8080
+      {{- end }}
       dedup.minScrapeInterval: {{ .deduplicationInterval | quote}}
     cacheMountPath: /select-cache
     storage:
@@ -50,6 +53,11 @@ spec:
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vmstorage" .name "DoNotSchedule") | nindent 4 }}
     resources: {}
+    {{- /* On vmselect alone the interval only thins query results: every
+           scraped sample is still kept on disk. vmstorage drops the extra
+           samples in background merges. */}}
+    extraArgs:
+      dedup.minScrapeInterval: {{ .deduplicationInterval | quote }}
     storage:
       volumeClaimTemplate:
         metadata:
