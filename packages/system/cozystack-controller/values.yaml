@@ -4,8 +4,10 @@ cozystackController:
   disableTelemetry: false
   # Base URL of a Prometheus-compatible query API to fetch SeaweedFS bucket
   # size metrics from, for deployments where SeaweedFS and the monitoring
-  # stack that scrapes it run in a separate cluster. Empty keeps discovery
-  # via the namespace.cozystack.io/monitoring label.
+  # stack that scrapes it run in a separate cluster. Empty uses the platform
+  # store in tenant-root where the platform runs one
+  # (_cluster.monitoring-enabled), and otherwise discovery via the
+  # namespace.cozystack.io/monitoring label.
   seaweedfsMetricsEndpoint: ""
   # Raising this gives the reconciliation loop a standby, not a second writer:
   # the chart always passes --leader-elect, so exactly one manager holds the
