@@ -4113,19 +4113,20 @@ func TestReconcileCNPG_AttachRecordSlightlyAheadWaits(t *testing.T) {
 
 // A job that attached nothing itself still finds the plugin another backup
 // job attached a moment ago, while CNPG rolls the instances for it; a Backup
-// created then fails for good. It waits for that rollout as long as the
-// attach is recent enough for it to be running, and an attach record it
-// cannot read is not its own to fail on.
+// created then fails for good. It waits for that rollout only until the
+// deadline, then fails rather than backing up against an unrolled instance.
+// An attach record it cannot read is not its own to fail on.
 func TestReconcileCNPG_JobWithoutLatchWaitsForAnotherJobsRollout(t *testing.T) {
 	cases := []struct {
 		name       string
 		record     string
 		podCreated time.Time
 		wantBackup bool
+		wantFailed bool
 	}{
 		{name: "recent attach, instance not rolled yet", record: time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339), podCreated: time.Now().Add(-10 * time.Minute), wantBackup: false},
 		{name: "recent attach, instance rolled", record: time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339), podCreated: time.Now().Add(-time.Minute), wantBackup: true},
-		{name: "attach older than the rollout deadline", record: time.Now().Add(-2 * cnpgDefaultBackupDeadline).UTC().Format(time.RFC3339), podCreated: time.Now().Add(-3 * cnpgDefaultBackupDeadline), wantBackup: true},
+		{name: "expired attach with an unrolled instance fails safely", record: time.Now().Add(-2 * cnpgDefaultBackupDeadline).UTC().Format(time.RFC3339), podCreated: time.Now().Add(-3 * cnpgDefaultBackupDeadline), wantFailed: true},
 		{name: "unreadable record", record: "yesterday", podCreated: time.Now().Add(-time.Hour), wantBackup: true},
 		{name: "record further ahead than clocks drift", record: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), podCreated: time.Now().Add(-time.Hour), wantBackup: true},
 		{name: "record ahead within clock drift", record: time.Now().Add(time.Minute).UTC().Format(time.RFC3339), podCreated: time.Now().Add(-time.Hour), wantBackup: false},
@@ -4138,6 +4139,15 @@ func TestReconcileCNPG_JobWithoutLatchWaitsForAnotherJobsRollout(t *testing.T) {
 				newRolloutInstancePod(tc.podCreated.Truncate(time.Second)))
 
 			j, backups, res := f.passResult()
+			if tc.wantFailed {
+				if len(backups) != 0 {
+					t.Fatalf("created a Backup although the rollout is still pending past its deadline: %+v", backups)
+				}
+				if j.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(j.Status.Message, "rollout did not finish") {
+					t.Fatalf("phase = %q (%s), want Failed for an expired pending rollout", j.Status.Phase, j.Status.Message)
+				}
+				return
+			}
 			if j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
 				t.Fatalf("the job failed: %s", j.Status.Message)
 			}

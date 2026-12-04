@@ -635,30 +635,32 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		apimeta.RemoveStatusCondition(&j.Status.Conditions, "Ready")
 		rolledOut = true
 	} else if existingBackup == nil && attachment.attachedAt != "" {
-		// Another backup job attached the plugin, and its rollout can still
-		// be running while the attach is recent; past the rollout deadline
-		// this job stops waiting. The record is that job's: one this job
-		// cannot use does not fail it.
+		// Another backup job or the chart attached the plugin, so this job
+		// cannot refresh the rollout start. It still must not create a Backup
+		// against an instance that predates that rollout.
 		recorded, _, err := cnpgRecordedTime(attachment.attachedAt)
 		if err != nil {
 			logger.Info("ignoring an unusable attach record another backup job left",
 				"cluster", clusterName, "annotation", cnpgPluginAttachedAtAnnotation, "error", err)
-		} else if time.Since(recorded) < cnpgDefaultBackupDeadline {
+		} else {
+			recordedAt := metav1.NewTime(recorded)
 			var pending string
 			if attachment.fenced {
 				// A fenced Cluster is neither healthy nor ready until the
 				// fence is lifted, however far the rollout got, so only an
 				// instance pod older than the attach shows it unfinished.
-				// Past that the Backup is created, and the bound on a
-				// stalled Backup applies to it.
-				pending, err = r.cnpgInstancePodsPending(ctx, j.Namespace, clusterName, metav1.NewTime(recorded), false)
+				pending, err = r.cnpgInstancePodsPending(ctx, j.Namespace, clusterName, recordedAt, false)
 			} else {
-				pending, err = r.cnpgPluginRolloutPending(ctx, j.Namespace, clusterName, attachment, metav1.NewTime(recorded))
+				pending, err = r.cnpgPluginRolloutPending(ctx, j.Namespace, clusterName, attachment, recordedAt)
 			}
 			if err != nil {
 				return ctrl.Result{}, err
 			}
 			if pending != "" {
+				if cnpgBackupDeadlineExceeded(&recordedAt) {
+					return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
+						"barman-cloud plugin rollout did not finish within %s: %s", cnpgDefaultBackupDeadline, pending))
+				}
 				return r.waitCNPGBackupJob(ctx, j, "WaitingForPluginRollout", pending)
 			}
 		}
