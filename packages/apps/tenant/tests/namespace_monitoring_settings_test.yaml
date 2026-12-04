@@ -1,0 +1,83 @@
+suite: tenant monitoring settings
+# The tenant's Monitoring reads its store and component settings from
+# _namespace in the tenant's cozystack-values, and the node collectors read
+# the fallback from the namespace label. All three are the tenant's own and
+# never come from the parent's _namespace.
+templates:
+  - templates/namespace.yaml
+set:
+  _cluster:
+    root-host: example.com
+release:
+  name: tenant-child
+  namespace: tenant-parent
+tests:
+  - it: writes the defaults
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Namespace
+        equal:
+          path: metadata.labels["namespace.cozystack.io/monitoring-fallback"]
+          value: ancestor
+      - documentSelector:
+          path: kind
+          value: Secret
+        matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^  monitoringStorage: \{\}\n  monitoringComponents: \{"alerta":true,"alerting":true,"grafana":true\}\n  monitoringFallback: "ancestor"$'
+
+  - it: writes the tenant's own settings
+    set:
+      monitoring: true
+      monitoringFallback: drop
+      monitoringStorage:
+        longterm: {size: 6Gi, retention: 30d}
+        logs: {size: 10Gi, retention: 14d}
+      monitoringComponents: {grafana: false, alerta: false, alerting: false}
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Namespace
+        equal:
+          path: metadata.labels["namespace.cozystack.io/monitoring-fallback"]
+          value: drop
+      - documentSelector:
+          path: kind
+          value: Secret
+        matchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'monitoringStorage: \{"logs":\{"retention":"14d","size":"10Gi"\},"longterm":\{"retention":"30d","size":"6Gi"\}\}'
+      - documentSelector:
+          path: kind
+          value: Secret
+        matchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'monitoringComponents: \{"alerta":false,"alerting":false,"grafana":false\}'
+      - documentSelector:
+          path: kind
+          value: Secret
+        matchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'monitoringFallback: "drop"'
+
+  - it: does not inherit the parent's settings
+    set:
+      _namespace:
+        monitoring: tenant-parent
+        monitoringStorage: {longterm: {size: 99Gi}}
+        monitoringComponents: {grafana: false}
+        monitoringFallback: drop
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Namespace
+        equal:
+          path: metadata.labels["namespace.cozystack.io/monitoring-fallback"]
+          value: ancestor
+      - documentSelector:
+          path: kind
+          value: Secret
+        notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: '99Gi|"grafana":false|"drop"'
