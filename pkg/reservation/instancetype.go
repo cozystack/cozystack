@@ -18,6 +18,7 @@ package reservation
 
 import (
 	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -92,6 +93,12 @@ func ClassifyInstancetype(obj map[string]any) (ResourceList, error) {
 		if pageSize == "" {
 			return nil, fmt.Errorf("instance type %q: spec.memory.hugepages.pageSize is empty", name)
 		}
+		if !slices.Contains(countedHugepageSizes, pageSize) {
+			// No declaration reads any other hugepages-<size> class, so the
+			// memory would count as zero; fail closed instead.
+			return nil, fmt.Errorf("instance type %q: hugepages page size %q is not counted, use one of %v",
+				name, pageSize, countedHugepageSizes)
+		}
 		out[KeyHugepagesPrefix+pageSize] = guestMemory
 	case overcommitted:
 		// The launcher requests less than the guest here, but the tenant
@@ -103,6 +110,10 @@ func ClassifyInstancetype(obj map[string]any) (ResourceList, error) {
 	}
 	return out, nil
 }
+
+// countedHugepageSizes are the page sizes whose hugepages-<size> class the
+// consumption declarations read.
+var countedHugepageSizes = []string{"2Mi", "1Gi"}
 
 func nestedInt(obj map[string]any, fields ...string) (int64, error) {
 	v, found, err := unstructured.NestedFieldNoCopy(obj, fields...)
