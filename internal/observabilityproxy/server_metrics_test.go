@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -249,4 +251,100 @@ func TestDefaultMetricsUpstreamURL(t *testing.T) {
 	if got, want := s.cfg.Metrics.UpstreamURL("tenant-a", "shortterm"), "http://vmselect-shortterm.tenant-a.svc.cozy.local:8481/select/0/prometheus"; got != want {
 		t.Fatalf("upstream = %s, want %s", got, want)
 	}
+}
+
+// exportUpstream answers the series count with n series and the export
+// with lines series.
+func exportUpstream(n, lines int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/series":
+			data := make([]string, min(n, mustAtoi(r.PostForm.Get("limit"))))
+			for i := range data {
+				data[i] = `{"__name__":"up","i":"` + strconv.Itoa(i) + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"success","data":[`+strings.Join(data, ",")+`]}`)
+		case "/api/v1/export":
+			w.Header().Set("Content-Type", "application/stream+json")
+			for i := range lines {
+				_, _ = io.WriteString(w, `{"metric":{"__name__":"up","i":"`+strconv.Itoa(i)+`"},"values":[1],"timestamps":[1]}`+"\n")
+			}
+		}
+	}
+}
+
+func mustAtoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		panic(err)
+	}
+	return n
+}
+
+func TestServerMetricsExport(t *testing.T) {
+	path := metricsRoot + "api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+
+	h := newHarness(t, Config{}, exportUpstream(3, 3))
+	resp := h.do(http.MethodGet, path, "good", nil, nil)
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Count(string(body), "\n") != 3 {
+		t.Fatalf("export at the cap answered %d with %q", resp.StatusCode, body)
+	}
+	reqs := h.requests()
+	if len(reqs) != 2 || reqs[0].path != "/api/v1/series" || reqs[1].path != "/api/v1/export" {
+		t.Fatalf("upstream requests = %+v", reqs)
+	}
+	if got := reqs[0].form.Get("limit"); got != "4" {
+		t.Errorf("series count limit = %s, want the cap plus one", got)
+	}
+	for _, r := range reqs {
+		if !slices.Equal(r.form["extra_filters[]"], wantMetricsScope) || !slices.Equal(r.form["match[]"], []string{"up"}) {
+			t.Errorf("%s: scope %q, match %q", r.path, r.form["extra_filters[]"], r.form["match[]"])
+		}
+	}
+
+	h = newHarness(t, Config{}, exportUpstream(4, 4))
+	if got := h.status(http.MethodGet, path, "good"); got != http.StatusUnprocessableEntity {
+		t.Errorf("export over the cap answered %d, want 422", got)
+	}
+	if reqs := h.requests(); len(reqs) != 1 {
+		t.Errorf("export over the cap reached the store: %+v", reqs)
+	}
+}
+
+// A series created between the count and the export must not lift the
+// cap: the stream is cut rather than completed.
+func TestServerMetricsExportCutPastCap(t *testing.T) {
+	h := newHarness(t, Config{}, exportUpstream(3, 5))
+	req, _ := http.NewRequest(http.MethodGet, h.proxy.URL+metricsRoot+"api/v1/export?match[]=up&start="+unix(testNow.Add(-time.Hour)), nil)
+	req.Header.Set("Authorization", "Bearer good")
+	// The cut can come before the headers are flushed or after.
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err == nil {
+		t.Fatalf("stream past the cap completed with %d lines", strings.Count(string(body), "\n"))
+	}
+	if n := strings.Count(string(body), "\n"); n > 3 {
+		t.Fatalf("%d lines sent past a cap of 3", n)
+	}
+}
+
+func TestLineCap(t *testing.T) {
+	var out strings.Builder
+	c := &lineCap{w: &out, left: 2}
+	for _, chunk := range []string{"a", "b\nc", "\n", "d"} {
+		if _, err := c.Write([]byte(chunk)); err != nil {
+			if out.String() != "ab\nc\n" {
+				t.Fatalf("wrote %q before refusing", out.String())
+			}
+			return
+		}
+	}
+	t.Fatalf("third line accepted: %q", out.String())
 }
