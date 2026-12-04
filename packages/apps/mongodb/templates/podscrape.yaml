@@ -1,0 +1,43 @@
+{{- /* Scrapes the metrics-exporter sidecar on every pod of this release:
+     replica set or shard members, config servers and mongos routers alike.
+     Pods carry no metrics port until the sidecar is in their template, so
+     nothing else in the release becomes a target.
+
+     job is the same for every release, as for the other managed services;
+     service names the release. The raw getDiagnosticData passthrough
+     (mongodb_ss_*, mongodb_sys_*, mongodb_config_*, mongodb_oplog_stats_*)
+     is several thousand series per mongod and no dashboard reads it, so it
+     is dropped before it reaches the tenant's storage. */}}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: percona-server-mongodb
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  podMetricsEndpoints:
+    - port: metrics
+      scheme: http
+      relabelConfigs:
+        - replacement: mongodb
+          targetLabel: job
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+        - targetLabel: service
+          replacement: {{ .Release.Name }}
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+          targetLabel: component
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_replset]
+          targetLabel: replset
+      metricRelabelConfigs:
+        - sourceLabels: [__name__]
+          regex: mongodb_(ss|sys|config|oplog_stats)_.+
+          action: drop
