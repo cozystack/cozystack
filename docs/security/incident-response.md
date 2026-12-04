@@ -74,7 +74,19 @@ The advisory offers a *Merge pull request(s)* button for its temporary private f
 
 ### Embargo or not
 
-A critical or high severity fix is developed under embargo, as the rest of this page describes. For a medium severity issue the incident lead decides whether the fix can be developed in the open instead, and a low severity issue is fixed in the open by default, as is one in code that no release carries yet. In the open means an ordinary pull request in `cozystack/cozystack` with a `fix` title and a description that say what the change does and not what it protects against, while the security discussion stays in the advisory. Such a fix reaches the release lines the way any fix does, by the rules of [`docs/release/backports.md`](../release/backports.md), with a maintainer override when those rules keep it out. Its release notes list it as an ordinary fix, and the advisory is published once patch releases carry it, after the delay that `SECURITY.md` → *Disclosure timeline* sets. An advisory about code that no release carries has no affected version to publish, and is closed instead.
+A critical or high severity fix is developed under embargo, as the rest of this page describes. For a medium severity issue the incident lead decides whether the fix can be developed in the open instead, and a low severity issue is fixed in the open by default, as is one in code that no release carries yet. In the open means an ordinary pull request in `cozystack/cozystack`, written as [What a fix says in public](#what-a-fix-says-in-public) describes, while the security discussion stays in the advisory. Such a fix reaches the release lines the way any fix does, by the rules of [`docs/release/backports.md`](../release/backports.md), with a maintainer override when those rules keep it out. Its release notes list it as an ordinary fix, and the advisory is published once patch releases carry it, after the delay that `SECURITY.md` → *Disclosure timeline* sets. An advisory about code that no release carries has no affected version to publish, and is closed instead.
+
+### What a fix says in public
+
+Everything a fix brings into `cozystack/cozystack` is public from the moment it is pushed, and stays public: its commits, pull requests, branch names, tests and CI logs. A fix is public before its release for as long as the lines take to cut, test and promote it, a day or more, and before its advisory for longer still, so none of it may tell a reader how to use the vulnerability. The diff cannot be hidden, but the text around it can. It is written for the public from the first commit, in the mirror too, because the release day pull requests reuse the mirror's titles and descriptions and the commits keep their messages.
+
+- The title takes the `fix` type, like any other correction of wrong behaviour, so that nothing marks the fix as security-related before its release notes do.
+- A commit message, a pull request description and a code comment say what the code does now and why it is built that way, and not what was possible before: no attacker, entry point or impact, no "anyone can", no exploit input and no default secret, no severity, affected version, advisory or CVE identifier, and no reporter credit. Those belong to the advisory and the tracking issue.
+- A test pins the rule with the smallest input that exercises it, and its name says what the code does, not what it stops. A test that reproduces the exploit, such as the proof of concept from the report, stays in the mirror; if the repository needs it, it lands in a pull request of its own after the advisory is published.
+- A branch name says what the change does, with no `ghsa`, `cve` or `security` in it.
+- The commits do not name the advisory, because a link to an unpublished advisory marks the fix as clearly as a title would. The advisory links to the commits and pull requests in its references when it is published.
+
+A fix developed in the open follows the same rules, and so does a fix from the reporter, whose own commits keep their author as [A fix from the reporter](#a-fix-from-the-reporter) describes.
 
 ### Syncing the mirror
 
@@ -94,7 +106,7 @@ Every job of a workflow that a push or a schedule starts is guarded to run only 
 
 ### The pull requests in the mirror
 
-The fix owners branch from the mirror's `main` and open a pull request against it with the title the fix will carry on `main`, of the `security` type. Review follows the repository's usual rules.
+The fix owners branch from the mirror's `main` and open a pull request against it with the title and description the fix will carry on `main`, written as [What a fix says in public](#what-a-fix-says-in-public) describes. Review follows the repository's usual rules.
 
 For each line the fix has to reach, they branch from the mirror's `release-X.Y`, pick every commit of the fix with `git cherry-pick -x`, and open a pull request against that line titled `[Backport release-X.Y] <title of the fix>`. A port that needed changes says in its description which commits differ from the commits they were picked from, and why, as a batch pull request does.
 
@@ -127,8 +139,8 @@ The incident lead agrees the day with the release managers, on a weekday other t
 3. Push the fix branch and every port branch from the mirror to `cozystack/cozystack`, and open their pull requests together, with the titles and descriptions they had in the mirror: one against `main` and one against each line. Label the one against `main` `backport/skip`. The lines get the fix through their own pull requests, and the label keeps the backport batch from picking it again and `backport-batch check` from asking for it ([`docs/release/backports.md`](../release/backports.md#maintainer-overrides)).
 4. Merge each line's pull request once it is approved, without waiting for its E2E: the next release candidate cut from the line runs E2E in its `rc-e2e` gate before anything is promoted.
 5. Merge the pull request against `main` with a merge commit once its required checks pass. A squash or a rebase merge gives the commits new hashes, and the `(cherry picked from commit …)` lines of the ports would then name commits `main` does not have.
-6. Cut a patch release from each line that has a stable release, as [`docs/release/patch-releases.md`](../release/patch-releases.md) describes. A line still in its rc window has none to patch: its next rc carries the fix ([`docs/release/release-candidates.md`](../release/release-candidates.md)). The release notes name the component and the severity of the fix and ask users to upgrade, with no details of the vulnerability.
-7. Once the releases are out, set the patched versions on the advisory, comment on it the date it will be published, after the delay that `SECURITY.md` → *Disclosure timeline* sets, and close the pull requests in the mirror, and in the temporary private fork if there is one, with links to the public ones. Fix owners from outside the security response team lose their access to the mirror.
+6. Cut a patch release from each line that has a stable release, as [`docs/release/patch-releases.md`](../release/patch-releases.md) describes. A line still in its rc window has none to patch: its next rc carries the fix ([`docs/release/release-candidates.md`](../release/release-candidates.md)). The release notes name the component and the severity of the fix and ask users to upgrade, with no details of the vulnerability. The fix carries a `fix` title like any other, so the incident lead gives the release managers that entry for the *Security* section.
+7. Once the releases are out, set the patched versions on the advisory and add the public pull requests to its references, comment on it the date it will be published, after the delay that `SECURITY.md` → *Disclosure timeline* sets, and close the pull requests in the mirror, and in the temporary private fork if there is one, with links to the public ones. Fix owners from outside the security response team lose their access to the mirror.
 8. Publish the advisory on that date.
 
 ## Tracking an advisory
