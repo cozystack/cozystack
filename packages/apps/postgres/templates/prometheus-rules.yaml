@@ -1,0 +1,117 @@
+{{- $job := printf "%s/%s" .Release.Namespace .Release.Name }}
+{{- /* The tenant VMAlert evaluates these on the tenant's own metrics. Each
+       expression is scoped to this cluster's pods, so a tenant with several
+       databases gets one alert per database, and the label keeps platform
+       monitoring, which runs the operator's cluster-wide copy, from
+       evaluating them twice. */}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-cnpg-rules
+  labels:
+    monitoring.cozystack.io/scope: tenant
+spec:
+  groups:
+  - name: {{ .Release.Name }}-cnpg
+    rules:
+    - alert: LongRunningTransaction
+      annotations:
+        description: "Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}} is taking more than 5 minutes (300 seconds) for a query."
+        summary: "A query is taking longer than 5 minutes."
+      expr: |-
+        cnpg_backends_max_tx_duration_seconds{job="{{ $job }}"} > 300
+      for: 1m
+      labels:
+        severity: "warning"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: BackendsWaiting
+      annotations:
+        description: "Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}} has been waiting for longer than 5 minutes"
+        summary: "If a backend is waiting for longer than 5 minutes"
+      expr: |-
+        cnpg_backends_waiting_total{job="{{ $job }}"} > 300
+      for: 1m
+      labels:
+        severity: "warning"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: PGDatabaseXidAge
+      annotations:
+        description: "Over 300,000,000 transactions from frozen xid on Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}}"
+        summary: "Number of transactions from the frozen XID to the current one"
+      expr: |-
+        cnpg_pg_database_xid_age{job="{{ $job }}"} > 300000000
+      for: 1m
+      labels:
+        severity: "warning"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: PGReplication
+      annotations:
+        description: "Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}} Standby is lagging behind by over 300 seconds (5 minutes)"
+        summary: "The standby is lagging behind the primary"
+      expr: |-
+        cnpg_pg_replication_lag{job="{{ $job }}"} > 300
+      for: 1m
+      labels:
+        severity: "warning"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: LastFailedArchiveTime
+      annotations:
+        description: "Archiving failed for Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}}"
+        summary: "Checks the last time archiving failed. Will be < 0 when it has not failed."
+      expr: |-
+        sum by (namespace, job) (cnpg_pg_stat_archiver_last_failed_time{job="{{ $job }}"}) - sum by (namespace, job) (cnpg_pg_stat_archiver_last_archived_time{job="{{ $job }}"}) > 1
+      for: 1m
+      labels:
+        severity: "warning"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: CNPGWALArchiveBacklog
+      annotations:
+        description: "Pod {{`{{ $labels.pod }}`}} in Namespace {{`{{ $labels.namespace }}`}} has had at least {{`{{ $value }}`}} WAL segments waiting to be archived without the queue emptying once in the last 30 minutes, or since the pod first appeared if that is more recent. Point-in-time recovery stops at the last archived segment, and the waiting segments stay on the Postgres volume until it is full."
+        summary: "WAL archiving is not keeping up."
+      expr: |-
+        min by (namespace, job, pod) (min_over_time(cnpg_collector_pg_wal_archive_status{job="{{ $job }}",value="ready"}[30m])) > 0
+      for: 10m
+      labels:
+        severity: "critical"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: DatabaseDeadlockConflicts
+      annotations:
+        description: "There are over 10 deadlock conflicts in Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}}"
+        summary: "Checks the number of database conflicts"
+      expr: |-
+        cnpg_pg_stat_database_deadlocks{job="{{ $job }}"} > 10
+      for: 1m
+      labels:
+        severity: "warning"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: ReplicaFailingReplication
+      annotations:
+        description: "Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}} Replica is failing to replicate"
+        summary: "Checks if the replica is failing to replicate"
+      expr: |-
+        sum by (namespace, job) (cnpg_pg_replication_in_recovery{job="{{ $job }}"}) - sum by (namespace, job) (cnpg_pg_replication_is_wal_receiver_up{job="{{ $job }}"}) > 0
+      for: 1m
+      labels:
+        severity: "warning"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+    - alert: CNPGClusterOffline
+      annotations:
+        summary: "CNPG Cluster has no running instances!"
+        description: "CloudNativePG Cluster Namespace: {{`{{ $labels.namespace }}`}} Job: {{`{{ $labels.job }}`}} Pod: {{`{{ $labels.pod }}`}} has no ready instances.\nHaving an offline cluster means your applications will not be able to access the database, leading to\npotential service disruption and/or data loss."
+        runbook_url: "https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md"
+      expr: |-
+        (sum by (namespace, pod) (cnpg_collector_up{job="{{ $job }}"}) OR on() vector(0)) == 0
+      for: 5m
+      labels:
+        severity: "critical"
+        namespace: {{ .Release.Namespace | quote }}
+        job: {{ $job | quote }}
+        pod: "{{`{{ $labels.pod }}`}}"

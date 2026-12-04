@@ -1,0 +1,46 @@
+suite: postgres alert rules for the tenant VMAlert
+
+release:
+  name: pg-test
+  namespace: tenant-test
+
+set:
+  _cluster:
+    scheduling: {}
+    cluster-domain: cozy.local
+
+templates:
+  - templates/prometheus-rules.yaml
+
+tests:
+  - it: marks the rules for the tenant VMAlert only
+    asserts:
+      - isKind:
+          of: PrometheusRule
+      - equal:
+          path: metadata.labels["monitoring.cozystack.io/scope"]
+          value: tenant
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 9
+
+  - it: scopes every rule to this cluster
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[*].expr
+          pattern: 'job="tenant-test/pg-test"'
+      - equal:
+          path: spec.groups[0].rules[*].labels.namespace
+          value: tenant-test
+      - equal:
+          path: spec.groups[0].rules[*].labels.job
+          value: tenant-test/pg-test
+
+  - it: alerts when the cluster has no collector left
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[8].alert
+          value: CNPGClusterOffline
+      - equal:
+          path: spec.groups[0].rules[8].expr
+          value: (sum by (namespace, pod) (cnpg_collector_up{job="tenant-test/pg-test"}) OR on() vector(0)) == 0
