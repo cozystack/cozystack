@@ -48,14 +48,17 @@ spec:
     namespace.yaml and inherited through _namespace.monitoring, so this reaches
     the real owner at any depth (including tenant-root), unlike a namespace
     prefix walk, which never reaches tenant-root from below the first level.
-    Skipped when this tenant owns its monitoring (writes stay in-namespace) or
-    when no ancestor does.
+    Skipped when this tenant owns its monitoring (writes stay in-namespace),
+    when no ancestor does, when the owner is tenant-root, and when its
+    monitoringFallback is drop: in the last two cases nothing of it goes to the
+    ancestor, so nothing in it may write to that store. tenant-root holds only
+    what the platform scrapes itself, which its own readers act on.
   */}}
   {{- $monitoringOwner := (.Values._namespace | default dict).monitoring | default "" }}
   {{- if .Values.monitoring }}
   {{- $monitoringOwner = include "tenant.name" . }}
   {{- end }}
-  {{- if and $monitoringOwner (ne $monitoringOwner (include "tenant.name" .)) }}
+  {{- if and $monitoringOwner (ne $monitoringOwner (include "tenant.name" .)) (ne $monitoringOwner "tenant-root") (ne (.Values.monitoringFallback | default "ancestor") "drop") }}
   - toEndpoints:
     - matchLabels:
         "k8s:io.kubernetes.pod.namespace": {{ $monitoringOwner }}

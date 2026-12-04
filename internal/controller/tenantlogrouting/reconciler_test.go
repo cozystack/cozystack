@@ -169,3 +169,26 @@ func TestDigest_DependsOnValueNotOrder(t *testing.T) {
 		t.Errorf("emptying a label did not move the digest")
 	}
 }
+
+func TestDigest_FollowsTheFallbackLabel(t *testing.T) {
+	ancestor := *namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "ancestor"})
+	drop := *namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "drop"})
+	unset := *namespace("tenant-a", monitoredBy("tenant-root"))
+	if Digest([]corev1.Namespace{ancestor}) == Digest([]corev1.Namespace{drop}) {
+		t.Errorf("changing the fallback did not move the digest")
+	}
+	if Digest([]corev1.Namespace{ancestor}) == Digest([]corev1.Namespace{unset}) {
+		t.Errorf("adding the fallback label did not move the digest")
+	}
+	onlyFallback := *namespace("tenant-a", map[string]string{FallbackLabel: "drop"})
+	if Digest([]corev1.Namespace{onlyFallback}) == Digest(nil) {
+		t.Errorf("a namespace with only the fallback label is not digested")
+	}
+}
+
+func TestReconcile_ForcesUpgradeWhenATenantDropsItsFallback(t *testing.T) {
+	before := *namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "ancestor"})
+	nsA := namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "drop"})
+	hr := reconcileOnce(t, newReconciler(t, nsA, release(map[string]string{DigestAnnotation: Digest([]corev1.Namespace{before})})))
+	assertForced(t, hr, Digest([]corev1.Namespace{*nsA}))
+}

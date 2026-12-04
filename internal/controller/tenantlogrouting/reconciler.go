@@ -14,20 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package tenantlogrouting keeps the node fluent-bit's tenant log routes in
-// step with the namespaces that declare them.
+// Package tenantlogrouting keeps the node agents' tenant routes in step with
+// the namespaces that declare them.
 //
 // The monitoring-agents chart builds its routes with a Helm lookup of every
-// Namespace's namespace.cozystack.io/monitoring label (see
+// Namespace's namespace.cozystack.io/monitoring and
+// namespace.cozystack.io/monitoring-fallback labels (see
 // packages/system/monitoring-agents/templates/_tenant-log-routes.tpl).
 // helm-controller only upgrades a release when its chart or values digest
 // changes, and lookup results are part of neither, so a tenant that turns
 // monitoring on would get no route, and a removed one would keep its route,
 // until some unrelated change upgraded the release. This reconciler closes
-// that gap: it digests the label across all namespaces and, when the digest
+// that gap: it digests the labels across all namespaces and, when the digest
 // moves, requests a forced upgrade of the release, which re-runs the lookup.
 //
-// The digest covers every namespace carrying the label, whatever its value,
+// The digest covers every namespace carrying either label, whatever its value,
 // rather than repeating the chart's selection (non-empty and not
 // global.target). A superset can only cost an upgrade that renders the same
 // config, while a copy of the rule could drift from the chart and miss one.
@@ -61,6 +62,11 @@ const (
 	// MonitoringLabel is written by the apps/tenant chart and names the tenant
 	// whose monitoring stack a namespace reports to.
 	MonitoringLabel = "namespace.cozystack.io/monitoring"
+
+	// FallbackLabel is written by the apps/tenant chart and says whether a
+	// namespace without its own monitoring stack reports to its ancestor's or
+	// keeps only what the platform reads.
+	FallbackLabel = "namespace.cozystack.io/monitoring-fallback"
 
 	// DigestAnnotation records, on the HelmRelease, the digest the last forced
 	// upgrade was requested for. It is compared instead of requestedAt, which
@@ -113,18 +119,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	if err := r.Patch(ctx, hr, patch); err != nil {
 		return ctrl.Result{}, err
 	}
-	logger.Info("namespace monitoring labels changed, forcing an upgrade of the node agents", "release", Release.String(), "digest", digest)
+	logger.Info("namespace routing labels changed, forcing an upgrade of the node agents", "release", Release.String(), "digest", digest)
 	return ctrl.Result{}, nil
 }
 
-// Digest hashes the monitoring label of every namespace that carries it, in
-// namespace order, so it moves exactly when a namespace gains the label,
-// loses it, changes its value, or is deleted.
+// routingLabels are the namespace labels the chart's routes are built from.
+var routingLabels = []string{MonitoringLabel, FallbackLabel}
+
+// Digest hashes the routing labels of every namespace that carries one, in
+// namespace order, so it moves exactly when a namespace gains one, loses
+// it, changes its value, or is deleted.
 func Digest(namespaces []corev1.Namespace) string {
 	pairs := make([]string, 0, len(namespaces))
 	for i := range namespaces {
-		if target, ok := namespaces[i].Labels[MonitoringLabel]; ok {
-			pairs = append(pairs, namespaces[i].Name+"="+target)
+		// A label value holds neither a tab nor a NUL, so the tab
+		// separates the values and NUL marks a label that is absent.
+		var values []string
+		labelled := false
+		for _, l := range routingLabels {
+			v, ok := namespaces[i].Labels[l]
+			if !ok {
+				v = "\x00"
+			}
+			labelled = labelled || ok
+			values = append(values, v)
+		}
+		if labelled {
+			pairs = append(pairs, namespaces[i].Name+"="+strings.Join(values, "\t"))
 		}
 	}
 	sort.Strings(pairs)
@@ -141,16 +162,25 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{sweep}
 	})
 	labelled := func(o client.Object) bool {
-		_, ok := o.GetLabels()[MonitoringLabel]
-		return ok
+		for _, l := range routingLabels {
+			if _, ok := o.GetLabels()[l]; ok {
+				return true
+			}
+		}
+		return false
 	}
 	monitoringLabelChanged := predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return labelled(e.Object) },
 		DeleteFunc: func(e event.DeleteEvent) bool { return labelled(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			oldValue, oldOK := e.ObjectOld.GetLabels()[MonitoringLabel]
-			newValue, newOK := e.ObjectNew.GetLabels()[MonitoringLabel]
-			return oldOK != newOK || oldValue != newValue
+			for _, l := range routingLabels {
+				oldValue, oldOK := e.ObjectOld.GetLabels()[l]
+				newValue, newOK := e.ObjectNew.GetLabels()[l]
+				if oldOK != newOK || oldValue != newValue {
+					return true
+				}
+			}
+			return false
 		},
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
