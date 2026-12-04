@@ -537,6 +537,7 @@ variants and opt-in on the slim ones. */}}
 {{- else }}
 {{include "cozystack.platform.package.optional.default" (list "cozystack.linstor-gui" $) }}
 {{- end }}
+{{include "cozystack.platform.package.optional.default" (list "cozystack.opencost" $) }}
 {{- if has "cozystack.bootbox" (default (list) .Values.bundles.enabledPackages) }}
 {{include "cozystack.platform.package.default" (list "cozystack.bootbox-application" $) }}
 {{include "cozystack.platform.package.default" (list "cozystack.bootbox" $) }}
