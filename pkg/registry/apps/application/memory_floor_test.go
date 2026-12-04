@@ -50,6 +50,10 @@ func TestWorkloadMemoryAdmission(t *testing.T) {
 		{"nested component", "kubernetes", "", `{"controlPlane":{"apiServer":{"resources":{"memory":"1023Ki"}}}}`, false, true},
 		{"quota zero", "tenant", "", `{"resourceQuotas":{"memory":0}}`, false, false},
 		{"free form config", "nats", "", `{"config":{"merge":{"resourcesPreset":"example","resources":{"memory":8}}}}`, false, false},
+		{"vm below minimum", "vm-instance", "", `{"resources":{"cpu":1,"memory":"500Ki"}}`, false, true},
+		{"vm minimum", "vm-instance", "", `{"resources":{"cpu":1,"memory":"1Mi"}}`, false, false},
+		{"node pool below minimum", "kubernetes-nodes", "", `{"resources":{"cpu":2,"memory":"500Ki"}}`, false, true},
+		{"node pool unchanged", "kubernetes-nodes", `{"resources":{"cpu":2,"memory":"500Ki"}}`, `{"resources":{"cpu":2,"memory":"500Ki"},"other":true}`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := &appsv1alpha1.Application{
