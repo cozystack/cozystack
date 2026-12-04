@@ -1,5 +1,33 @@
 global:
   target: cozy-monitoring
+  # Set by the platform (monitoring.tenantRouting). On, the series and logs of
+  # a namespace whose namespace.cozystack.io/monitoring label names a tenant
+  # other than target go to that tenant's stores, and target keeps only
+  # platformSeries and platformLogs of them, and only platformSeries of a
+  # namespace whose Tenant drops its data.
+  tenantRouting: false
+
+# The series of tenant namespaces that target keeps when those namespaces are
+# routed to their own tenant or dropped, as regular expressions over the metric
+# name: what the platform's alert rules, autoscalers, controllers and cost
+# accounting read. A family that is missing here disappears from target for
+# those namespaces.
+platformSeries:
+  - up
+  - kube_.*
+  - kubelet_volume_stats_.*
+  - container_.*
+  - etcd_.*
+  - grpc_server_.*
+  - cnpg_.*
+  - kafka_.*
+  - strimzi_.*
+  - SeaweedFS_.*
+  - kubevirt_.*
+  - DCGM_.*
+  - gotk_resource_info
+  - vl_storage_is_read_only
+  - vm_promscrape_max_scrape_size_exceeded_errors_total
 
 victoria-metrics-operator:
   enabled: false
@@ -349,6 +377,11 @@ vmagent:
   # this release's namespace.
   extraRemoteWrite: []
   extraArgs: {}
+  # The disk queue for remote writes while global.tenantRouting is on: two
+  # URLs per tenant store, each capped at maxDiskUsagePerURL.
+  tenantRouting:
+    storage: 20Gi
+    maxDiskUsagePerURL: 500MB
   # Replaces the global promscrape.maxScrapeSize (32MB) for the kube-apiserver
   # job only. Its /metrics grows with the number of CRDs and outgrows 32MB on a
   # full install. vmagent buffers the whole uncompressed response even with
@@ -403,25 +436,71 @@ fluent-bit:
     - name: varlibdockercontainers
       mountPath: /var/lib/docker/containers
       readOnly: true
+  # Pods in tenant namespaces whose logs tenant-root keeps even when the
+  # namespace's logs go to its own tenant or are dropped: the control planes
+  # and modules the platform runs there. Each entry is a set of pod labels
+  # that must all match; the lineage webhook sets
+  # apps.cozystack.io/application.kind, so a tenant cannot claim it.
+  platformLogs:
+    - apps.cozystack.io/application.kind: Kubernetes
+      kamaji.clastix.io/component: deployment
+    - apps.cozystack.io/application.kind: Kubernetes
+      cozystack.io/service: kubernetes-etcd
+    - apps.cozystack.io/application.kind: Etcd
+    - apps.cozystack.io/application.kind: Ingress
+  # Records wait on disk until their store takes them, and the inputs keep
+  # their read offsets there, so neither an unreachable store nor a restart
+  # loses logs. In memory, one unreachable store would pause the container log
+  # input for every namespace on the node and drop what it held after a single
+  # retry. Each output holds at most totalLimitSizePerOutput and drops its
+  # oldest chunks past it. The path, and the inputs' offset databases beside
+  # it, lie in the /var/log host mount; the databases sit directly in
+  # /var/log because SQLite does not create a missing directory.
+  buffer:
+    path: /var/log/flb-storage/
+    totalLimitSizePerOutput: 1G
+    retryLimit: no_limits
   config:
+    service: |
+      [SERVICE]
+          Daemon Off
+          Flush {{ .Values.flush }}
+          Log_Level {{ .Values.logLevel }}
+          Parsers_File /fluent-bit/etc/parsers.conf
+          Parsers_File /fluent-bit/etc/conf/custom_parsers.conf
+          HTTP_Server On
+          HTTP_Listen 0.0.0.0
+          HTTP_Port {{ .Values.metricsPort }}
+          Health_Check On
+          storage.path {{ .Values.buffer.path }}
+          storage.sync normal
     inputs: |
       [INPUT]
           Name tail
           Path /var/log/containers/*.log
           multiline.parser docker, cri
           Tag kube.*
+          Path_Key cozy_log_file
           Mem_Buf_Limit 5MB
           Skip_Long_Lines On
+          DB /var/log/flb-tail-containers.db
+          DB.locking true
+          storage.type filesystem
       [INPUT]
           Name kubernetes_events
           Tag events.*
           Kube_url https://kubernetes.default.svc
+          DB /var/log/flb-kubernetes-events.db
+          storage.type filesystem
       [INPUT]
           Name tail
           Alias audit
           Path /var/log/audit/kube/*.log
           Parser audit
           Tag audit.*
+          DB /var/log/flb-tail-audit.db
+          DB.locking true
+          storage.type filesystem
     customParsers: |
       [PARSER]
           Name docker_no_time
@@ -434,6 +513,10 @@ fluent-bit:
           Format        json
           Time_Key      requestReceivedTimestamp
           Time_Format   %Y-%m-%dT%H:%M:%S.%L%z
+      [PARSER]
+          Name          cozy_container_log_path
+          Format        regex
+          Regex         ^/var/log/containers/(?<cozy_path_pod>[^_]+)_(?<cozy_path_namespace>[^_]+)_(?<cozy_path_container>.+)-[0-9a-f]{64}\.log$
       [PARSER]
           Name          containerd
           Format        regex
@@ -452,6 +535,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       [OUTPUT]
           Name http
           Match events.*
@@ -463,6 +547,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       [OUTPUT]
           Name http
           Match audit.*
@@ -474,6 +559,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       {{- range $target, $_ := include "monitoring-agents.tenantLogRoutes" . | fromJson }}
       [OUTPUT]
           Name http
@@ -486,6 +572,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
       {{- end }}
       {{- with .Values.config.extraOutputs }}
       {{ . }}
@@ -497,9 +584,15 @@ fluent-bit:
     # when extraOutputs is set and outputs lacks it.
     extraOutputs: ""
     filters: |
+      {{- /*
+        Buffer_Size 0 lets the metadata answer grow as needed: a Kamaji
+        control plane pod, with a checksum label per certificate, is larger
+        than the 32k default, and its records would lose their metadata.
+      */}}
       [FILTER]
           Name kubernetes
           Match kube.*
+          Buffer_Size 0
           Merge_Log On
           Merge_Log_Key log_processed
           Keep_Log On
@@ -512,6 +605,30 @@ fluent-bit:
           Operation lift
           Nested_under kubernetes
           Add_prefix   kubernetes_
+      {{- /*
+        A record whose metadata lookup failed, such as one of a pod deleted
+        before the lookup, still names its namespace, pod and container in
+        the file it was read from. Copy adds them only where the lookup did
+        not, so the record is routed by its namespace like any other instead
+        of falling to the default outputs.
+      */}}
+      [FILTER]
+          Name parser
+          Match kube.*
+          Key_Name cozy_log_file
+          Parser cozy_container_log_path
+          Reserve_Data On
+      [FILTER]
+          Name modify
+          Match kube.*
+          Copy cozy_path_namespace kubernetes_namespace_name
+          Copy cozy_path_pod kubernetes_pod_name
+          Copy cozy_path_container kubernetes_container_name
+      [FILTER]
+          Name modify
+          Match kube.*
+          Remove_wildcard cozy_path_
+          Remove cozy_log_file
       {{- /*
         The pod's lineage labels name the application it belongs to. lift
         cannot pick keys, so every label comes up; all but these three keep
@@ -559,6 +676,30 @@ fluent-bit:
           Name modify
           Match *
           Add cluster root-cluster
+      {{- /*
+        Records of the namespaces tenant-root keeps only in part are marked
+        here, while the pod labels are still on them, and unmarked when the pod
+        matches a platformLogs entry. The mark drops them from the default
+        outputs after rewrite_tag has copied them to their tenant.
+      */}}
+      {{- $platformOnly := include "monitoring-agents.platformOnlyNamespaces" . | fromJsonArray }}
+      {{- if $platformOnly }}
+      [FILTER]
+          Name modify
+          Match kube.*
+          Condition Key_value_matches kubernetes_namespace_name ^({{ $platformOnly | join "|" }})$
+          Set cozy_platform_only true
+      {{- range .Values.platformLogs }}
+      [FILTER]
+          Name modify
+          Match kube.*
+          Condition Key_value_equals cozy_platform_only true
+          {{- range $label, $value := . }}
+          Condition Key_value_equals kubernetes_labels_{{ $label }} {{ $value }}
+          {{- end }}
+          Remove cozy_platform_only
+      {{- end }}
+      {{- end }}
       [FILTER]
           Name modify
           Match kube.*
@@ -579,27 +720,37 @@ fluent-bit:
           Rename keep_kubernetes_namespace_name kubernetes_namespace_name
           Rename keep_kubernetes_container_name kubernetes_container_name
       {{- /*
-        Routed records are re-tagged with keep false: they leave the default
-        outputs, so a tenant that runs its own monitoring holds its logs and the
-        root store no longer does. rewrite_tag sits last so the re-tagged record
-        already carries the kube.* processing above; the record then re-enters
-        the chain under its new tag, where the Match * "Add tenant" is a no-op
-        (Add never overwrites), hence the per-target Set.
+        Routed records are re-tagged: a tenant that runs its own monitoring
+        holds its logs. Without tenant routing they move (keep false) and the
+        root store no longer has them; with it they are copied, and the mark
+        above drops all but the platform's own from the default outputs.
+        rewrite_tag sits last so the re-tagged record already carries the
+        kube.* processing above; the record then re-enters the chain under its
+        new tag, where the Match * "Add tenant" is a no-op (Add never
+        overwrites), hence the per-target Set.
       */}}
       {{- $routes := include "monitoring-agents.tenantLogRoutes" . | fromJson }}
       {{- if $routes }}
       [FILTER]
           Name rewrite_tag
           Match kube.*
+          Emitter_Storage.type filesystem
       {{- range $target, $namespaces := $routes }}
-          Rule $kubernetes_namespace_name ^({{ $namespaces | sortAlpha | join "|" }})$ tenant.{{ $target }}.$TAG false
+          Rule $kubernetes_namespace_name ^({{ $namespaces | sortAlpha | join "|" }})$ tenant.{{ $target }}.$TAG {{ $.Values.global.tenantRouting | default false }}
       {{- end }}
       {{- range $target, $_ := $routes }}
       [FILTER]
           Name modify
           Match tenant.{{ $target }}.*
           Set tenant {{ $target }}
+          Remove cozy_platform_only
       {{- end }}
+      {{- end }}
+      {{- if $platformOnly }}
+      [FILTER]
+          Name grep
+          Match kube.*
+          Exclude cozy_platform_only ^true$
       {{- end }}
 scrapeRules:
   etcd:
