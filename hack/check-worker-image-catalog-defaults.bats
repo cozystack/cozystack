@@ -82,12 +82,11 @@ CATALOG_VALUES="$REPO_ROOT/packages/system/kubernetes-worker-image/values.yaml"
 # `osImage.builtin.version` / `osImage.factory.version`, and the table in
 # templates/_helpers.tpl has to be consulted for whichever one the pool boots.
 #
-# The matrix ships one row (`v1.13`) whose Kubernetes list is a superset of
-# `values.schema.json`'s `version` enum, so no schema-valid pairing makes either
-# call site fail today. hack/kubernetes-nodes-talos-matrix.bats renders the
-# refusals with the schema skipped; these two guards cover what it does not: that
-# both call sites stay wired, and that the table still means something for the
-# defaults the chart ships.
+# A kubevirt pool is checked against the release osImage resolves to, and a
+# proxmox pool, which refuses osImage, against talos.version.
+# hack/kubernetes-nodes-talos-matrix.bats renders the refusals; these two guards
+# cover what it does not: that both call sites stay wired, and that every version
+# the schema offers is one some known Talos row can accept.
 
 NODES_TEMPLATE="$REPO_ROOT/packages/apps/kubernetes-nodes/templates/nodegroup.yaml"
 NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
@@ -95,39 +94,41 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
 @test "the support matrix is consulted for the image-resolved Talos version, not only talos.version" {
   calls=$(grep -c 'include "kubernetes-nodes.assertTalosSupportsKubernetes"' "$NODES_TEMPLATE" || true)
   if [ "$calls" -lt 2 ]; then
-    echo "nodegroup.yaml calls the Talos support-matrix guard $calls time(s); it needs one for talos.version and one for the version osImage.builtin/osImage.factory resolves to" >&2
-    echo "without the second call a pool keeps a supported talos.version and still boots an unsupported Talos minor through its image override, with no render failure" >&2
+    echo "nodegroup.yaml calls the Talos support-matrix guard $calls time(s); it needs one for talos.version on proxmox and one for the release a kubevirt pool's osImage resolves to" >&2
+    echo "without the second call a kubevirt pool boots an unsupported Talos minor with no render failure" >&2
     return 1
   fi
-  # And the second call must be fed the RESOLVED version. Passing talos.version
-  # twice would satisfy the count above while checking nothing new.
+  # And the kubevirt call must be fed the RESOLVED version: passing talos.version
+  # there would satisfy the count above while ignoring the pool's osImage override.
   if ! grep -q '"talosVersion" \$reqVersion' "$NODES_TEMPLATE"; then
-    echo "the second support-matrix call does not pass \$reqVersion, so it re-checks the value the first call already checked" >&2
+    echo "the kubevirt call does not pass \$reqVersion, so a pool's osImage override is never checked against the matrix" >&2
     return 1
   fi
 }
 
-@test "the support matrix covers every Kubernetes version the schema offers, for the default Talos" {
+# A version the schema offers but no matrix row lists would be accepted with every
+# Talos release the chart knows, so the guard could never refuse a bad pairing for
+# it. A version outside the default row is legitimate when another row lists it:
+# such a pool needs an explicit talos.version, and the guard says so at render.
+@test "every Kubernetes version the schema offers is listed by a known Talos row, the default row first" {
   ver=$(yq '.talos.version' "$APP_VALUES")
   minor=$(printf '%s\n' "$ver" | grep -oE '^v[0-9]+\.[0-9]+')
   [ -n "$minor" ]
 
   helpers="$REPO_ROOT/packages/apps/kubernetes-nodes/templates/_helpers.tpl"
-  # The row is a Helm dict literal: `"v1.13" (list "v1.31" "v1.32" ...)`.
-  row=$(grep -oE "\"${minor}\" \(list [^)]*\)" "$helpers" || true)
+  # Each row is a Helm dict literal: `"v1.13" (list "v1.31" "v1.32" ...)`.
+  rows=$(grep -oE '"v[0-9]+\.[0-9]+" \(list [^)]*\)' "$helpers" || true)
+  row=$(printf '%s\n' "$rows" | grep -E "^\"${minor}\" " || true)
   if [ -z "$row" ]; then
     echo "the Talos support matrix in $helpers has no row for ${minor}, the default talos.version ($ver)" >&2
     echo "an unlisted Talos minor passes the guard unchecked, so the guard means nothing on the shipped defaults" >&2
     return 1
   fi
 
-  # Every version the schema lets an operator pick must be in that row, or the
-  # guard rejects a combination the API advertises as valid. Capture the enum
-  # first and refuse an empty read: iterating straight over the command
-  # substitution cannot tell "no versions" from "that query found nothing", so a
-  # renamed or relocated property would run the loop zero times and report
-  # success -- the drift this test exists to catch would be the change that
-  # disarms it.
+  # Capture the enum first and refuse an empty read: iterating straight over the
+  # command substitution cannot tell "no versions" from "that query found nothing",
+  # so a renamed or relocated property would run the loop zero times and report
+  # success.
   enum=$(yq -r '.properties.version.enum[]' "$NODES_SCHEMA" || true)
   if [ -z "$enum" ]; then
     echo "could not read .properties.version.enum from $NODES_SCHEMA" >&2
@@ -136,11 +137,14 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
   fi
   for k in $enum; do
     case "$row" in
+      *"\"$k\""*) continue ;;
+    esac
+    case "$rows" in
       *"\"$k\""*) ;;
       *)
-        echo "values.schema.json offers version $k, but the Talos ${minor} matrix row does not list it:" >&2
-        echo "  $row" >&2
-        echo "either the row is stale or the enum gained a version Talos ${minor} does not support" >&2
+        echo "values.schema.json offers version $k, but no Talos row in the support matrix lists it:" >&2
+        printf '%s\n' "$rows" | sed 's/^/  /' >&2
+        echo "either a row is stale or the enum gained a version no known Talos release supports" >&2
         return 1 ;;
     esac
   done

@@ -71,13 +71,15 @@ storageClass: replicated
 
 ##
 ## @enum {string} Version
+## @value v1.37
+## @value v1.36
 ## @value v1.35
 ## @value v1.34
 ## @value v1.33
 ## @value v1.32
 ## @value v1.31
 
-## @param {Version} version - Kubernetes major.minor version to deploy
+## @param {Version} version - Kubernetes major.minor version to deploy. Worker pools for v1.37 need an explicit Talos 1.14 release.
 version: "v1.35"
 
 

@@ -1,0 +1,167 @@
+suite: Kubernetes minor releases resolve to worker and kubelet patches
+
+templates:
+  - templates/nodegroup.yaml
+  - templates/talos-reconcile-job.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  instanceType: ""
+  resources:
+    cpu: "2"
+    memory: 4Gi
+
+tests:
+  - it: resolves v1.31 to MachineDeployment v1.31.14
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.31
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.31.14
+
+  - it: resolves v1.31 to kubelet v1.31.14
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.31
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.31\.14(\s|$)'
+
+  - it: resolves v1.32 to MachineDeployment v1.32.13
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.32
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.32.13
+
+  - it: resolves v1.32 to kubelet v1.32.13
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.32
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.32\.13(\s|$)'
+
+  - it: resolves v1.33 to MachineDeployment v1.33.13
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.33
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.33.13
+
+  - it: resolves v1.33 to kubelet v1.33.13
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.33
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.33\.13(\s|$)'
+
+  - it: resolves v1.34 to MachineDeployment v1.34.9
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.34
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.34.9
+
+  - it: resolves v1.34 to kubelet v1.34.9
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.34
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.34\.9(\s|$)'
+
+  - it: resolves v1.35 to MachineDeployment v1.35.6
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.35
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.35.6
+
+  - it: resolves v1.35 to kubelet v1.35.6
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.35
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.35\.6(\s|$)'
+
+  - it: resolves v1.36 to MachineDeployment v1.36.7
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.36
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.36.7
+
+  - it: resolves v1.36 to kubelet v1.36.7
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.36
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.36\.7(\s|$)'
+
+  - it: resolves v1.37 to MachineDeployment v1.37.3
+    template: templates/nodegroup.yaml
+    set:
+      version: v1.37
+      talos.version: v1.14.2
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.37.3
+
+  - it: resolves v1.37 to kubelet v1.37.3
+    template: templates/talos-reconcile-job.yaml
+    set:
+      version: v1.37
+      talos.version: v1.14.2
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.37\.3(\s|$)'
+
+  - it: keeps the shipped default on Kubernetes v1.35.6
+    template: templates/nodegroup.yaml
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.version
+          value: v1.35.6
