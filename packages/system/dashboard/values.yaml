@@ -1,4 +1,4 @@
 console:
-  image: ghcr.io/cozystack/cozystack/cozystack-ui:v1.6.7@sha256:f1602173f2e8ada2054a178058ba09a35f672ca92251fdda695f60088fc4cedc
+  image: ghcr.io/cozystack/cozystack/cozystack-ui:v1.6.8@sha256:73188c643cff3615e81e2f17cde46b80817073a0b05f8c16c83829cf65851e36
 tokenProxy:
-  image: ghcr.io/cozystack/cozystack/token-proxy:v1.6.7@sha256:c0a281f421e4bcc56d98b80fa83aafaa41001b6a8f5e5bc3056d71fb952daf54
+  image: ghcr.io/cozystack/cozystack/token-proxy:v1.6.8@sha256:7aa608f2e419bfd18fdf3133d6217c4c0ef2fc8de8c5962992a22526734f9db1

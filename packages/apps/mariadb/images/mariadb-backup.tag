@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/mariadb-backup:v1.6.7@sha256:5b4b15226fa9df6f43e3d240d4992745c767ef22ca2d4f43940ebfc9f5db8e4c
+ghcr.io/cozystack/cozystack/mariadb-backup:v1.6.8@sha256:a7b5b0856994077789da53f842b335b7907cf37070b82187947dee41dc953560
