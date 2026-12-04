@@ -39,7 +39,7 @@ One person may hold more than one role on a small incident.
    adopters under embargo.
 4. **Private fix development.** The fix owners develop, review and test the fix in the embargo mirror, a private repository of the project, as [Developing a fix](#developing-a-fix) describes. The advisory carries the conversation with the reporter. Its temporary private fork is opened only when the reporter or another outside collaborator brings a fix of their own, as [A fix from the reporter](#a-fix-from-the-reporter) describes, and nothing is ever merged from it.
 5. **Coordinated release.** On the release day the fix lands in `cozystack/cozystack` through ordinary pull requests to `main` and to every line it affects among the supported lines and any line in its rc window, carrying the commits reviewed in the mirror unchanged, and patch releases are cut from the released lines among them, as [Release day](#release-day) describes. The supported lines are those of the *Supported Versions* table in `SECURITY.md`.
-6. **Disclosure.** Once the patch releases are out, the advisory is published with the patched versions and, when applicable, a CVE. If the coordinated-disclosure window committed in `SECURITY.md` ends first, the advisory is published then, with the mitigations available, unless the reporter agrees to extend the window. Public disclosure follows the outbound channels: GitHub Releases and release notes, the changelog, and the advisory itself. The reporter is credited unless anonymity is requested.
+6. **Disclosure.** Once the patch releases are out, the patched versions are set on the advisory, and the advisory is published with them and, when applicable, a CVE, after the delay that `SECURITY.md` → *Disclosure timeline* sets, or earlier when the vulnerability is already public or is being exploited. Until then the release notes of a fix developed under embargo say only which component has a security fix, how severe it is, and that users should upgrade. If the coordinated-disclosure window committed in `SECURITY.md` ends first, the advisory is published then, with the mitigations available, unless the reporter agrees to extend the window. Public disclosure follows the outbound channels: GitHub Releases and release notes, the changelog, and the advisory itself. The reporter is credited unless anonymity is requested.
 7. **Access and credential hygiene.** If the incident involved a compromised or
    departing maintainer or leaked credential, the access-revocation and
    credential-rotation steps in `CONTRIBUTOR_LADDER.md` are executed (GitHub team
@@ -62,6 +62,10 @@ The process follows the [security release process of the Kubernetes Security Res
 
 Access to the mirror is repository-wide, so a fix owner sees every advisory in it, not only their own. Fix owners are maintainers for that reason, and those from outside the security response team lose that access after their release day.
 
+### Where this differs from Kubernetes
+
+Kubernetes gives its Private Distributors List each vulnerability that gets a CVE at least 7 days before public disclosure, with patches, mitigations and a proof of concept where it has them, and announces the vulnerability on the day of the patch release. Cozystack does neither. It has no list of its adopters to notify and is not large enough to keep one, so nobody can patch or mitigate before the release, and the release is the first time users can upgrade. The advisory therefore follows the release after the delay that `SECURITY.md` → *Disclosure timeline* sets rather than on the same day, and in between the release notes say that a security fix is in and how severe it is, without the details.
+
 ### The advisory's merge button
 
 The advisory offers a *Merge pull request(s)* button for its temporary private fork. It is not used. It merges every open pull request of the fork at once with no CI behind any of them, since none runs in the fork, and GitHub documents neither an API for it nor that the merges land all together or not at all. Each merge lands as a `Merge commit from fork` that names no pull request, a commit the backport batch never takes ([`docs/release/backports.md`](../release/backports.md#what-the-batch-takes)), so nothing ties a line's copy of the fix to the one on `main`. Publishing the advisory then deletes the fork together with its pull requests and their review.
@@ -70,7 +74,7 @@ The advisory offers a *Merge pull request(s)* button for its temporary private f
 
 ### Embargo or not
 
-A critical or high severity fix is developed under embargo, as the rest of this page describes. For a medium severity issue the incident lead decides whether the fix can be developed in the open instead, and a low severity issue is fixed in the open by default, as is one in code that no release carries yet. In the open means an ordinary pull request in `cozystack/cozystack` with a `fix` title and a description that say what the change does and not what it protects against, while the security discussion stays in the advisory. Such a fix reaches the release lines the way any fix does, by the rules of [`docs/release/backports.md`](../release/backports.md), with a maintainer override when those rules keep it out, and the advisory is published once a patch release carries it. An advisory about code that no release carries has no affected version to publish, and is closed instead.
+A critical or high severity fix is developed under embargo, as the rest of this page describes. For a medium severity issue the incident lead decides whether the fix can be developed in the open instead, and a low severity issue is fixed in the open by default, as is one in code that no release carries yet. In the open means an ordinary pull request in `cozystack/cozystack` with a `fix` title and a description that say what the change does and not what it protects against, while the security discussion stays in the advisory. Such a fix reaches the release lines the way any fix does, by the rules of [`docs/release/backports.md`](../release/backports.md), with a maintainer override when those rules keep it out. Its release notes list it as an ordinary fix, and the advisory is published once patch releases carry it, after the delay that `SECURITY.md` → *Disclosure timeline* sets. An advisory about code that no release carries has no affected version to publish, and is closed instead.
 
 ### Syncing the mirror
 
@@ -123,8 +127,9 @@ The incident lead agrees the day with the release managers, on a weekday other t
 3. Push the fix branch and every port branch from the mirror to `cozystack/cozystack`, and open their pull requests together, with the titles and descriptions they had in the mirror: one against `main` and one against each line. Label the one against `main` `backport/skip`. The lines get the fix through their own pull requests, and the label keeps the backport batch from picking it again and `backport-batch check` from asking for it ([`docs/release/backports.md`](../release/backports.md#maintainer-overrides)).
 4. Merge each line's pull request once it is approved, without waiting for its E2E: the next release candidate cut from the line runs E2E in its `rc-e2e` gate before anything is promoted.
 5. Merge the pull request against `main` with a merge commit once its required checks pass. A squash or a rebase merge gives the commits new hashes, and the `(cherry picked from commit …)` lines of the ports would then name commits `main` does not have.
-6. Cut a patch release from each line that has a stable release, as [`docs/release/patch-releases.md`](../release/patch-releases.md) describes. A line still in its rc window has none to patch: its next rc carries the fix ([`docs/release/release-candidates.md`](../release/release-candidates.md)).
-7. Once the releases are out, set the patched versions on the advisory, close the pull requests in the mirror, and in the temporary private fork if there is one, with links to the public ones, and publish the advisory. Fix owners from outside the security response team lose their access to the mirror.
+6. Cut a patch release from each line that has a stable release, as [`docs/release/patch-releases.md`](../release/patch-releases.md) describes. A line still in its rc window has none to patch: its next rc carries the fix ([`docs/release/release-candidates.md`](../release/release-candidates.md)). The release notes name the component and the severity of the fix and ask users to upgrade, with no details of the vulnerability.
+7. Once the releases are out, set the patched versions on the advisory, comment on it the date it will be published, after the delay that `SECURITY.md` → *Disclosure timeline* sets, and close the pull requests in the mirror, and in the temporary private fork if there is one, with links to the public ones. Fix owners from outside the security response team lose their access to the mirror.
+8. Publish the advisory on that date.
 
 ## Tracking an advisory
 
@@ -133,12 +138,20 @@ Each advisory has a tracking issue in the embargo mirror, which the incident lea
 - the advisory, its severity, and its CVE once requested;
 - the acknowledgement date and the end of the disclosure window that follows from it in `SECURITY.md`;
 - the release day, once agreed;
+- the publication date, once the releases are out;
 - the lines the fix has to reach;
 - each pull request in the mirror, with its last run and the commit it ran on;
 - the public pull requests and the releases that carry the fix;
 - the state: `triage`, `fixing`, `ready`, `landed`, `released`, `published` or `closed`.
 
 The issue is closed once the advisory is published and the pull request against `main` has merged.
+
+Besides the issue, the advisory itself shows one state: a draft whose patched versions are set for every affected range has its fix released and waits for publication, the `released` state above. These drafts are listed with:
+
+```bash
+gh api --paginate 'repos/cozystack/cozystack/security-advisories?state=draft&per_page=100' \
+  --jq '.[] | select((.vulnerabilities | length) > 0 and all(.vulnerabilities[]; (.patched_versions // "") != "")) | .ghsa_id'
+```
 
 ## Severity and timelines
 
