@@ -18,7 +18,8 @@ limitations under the License.
 // the Cozystack tenant tree. A tenant's declared quota is the budget for its
 // whole sub-tree: a child tenant that declares its own quota carves a fixed
 // slice out of its parent's budget, while a child without a quota shares the
-// parent's remaining pool.
+// parent's remaining pool. This holds per resource: declaring one resource does
+// not take a tenant out of its ancestors' pools of the others.
 //
 // The model and the "a label-selector spans many namespaces whose usage is
 // aggregated for a shared budget" mechanism are adapted from OpenShift's
@@ -35,6 +36,7 @@ limitations under the License.
 package tenantquota
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -51,8 +53,8 @@ const rootTenantNamespace = "tenant-root"
 const tenantNamespacePrefix = "tenant-"
 
 // Tenant is a snapshot of one tenant in the hierarchy: the namespace it owns
-// and its declared resourceQuotas. A nil/empty Declared marks an unbounded
-// tenant, which draws from the pool of its nearest bounded ancestor.
+// and its declared resourceQuotas. It draws each resource it does not declare
+// from the pool of its nearest ancestor that declares that resource.
 type Tenant struct {
 	Namespace string
 	Declared  corev1.ResourceList
@@ -77,33 +79,35 @@ func parentNamespace(ns string) string {
 }
 
 // poolRootOf returns the namespace of the nearest ancestor tenant (inclusive of
-// ns itself) that declares a quota — the "pool root" whose budget governs ns.
-// It returns "" when no ancestor is bounded, meaning ns is governed by no pool.
-func poolRootOf(ns string, declaredByNS map[string]corev1.ResourceList) string {
+// ns itself) that declares resource name — the "pool root" whose budget of it
+// governs ns. It returns "" when no ancestor declares name.
+func poolRootOf(ns string, name corev1.ResourceName, declaredByNS map[string]corev1.ResourceList) string {
 	for cur := ns; cur != ""; cur = parentNamespace(cur) {
-		if len(declaredByNS[cur]) > 0 {
+		if _, ok := declaredByNS[cur][name]; ok {
 			return cur
 		}
 	}
 	return ""
 }
 
-// Pool is a budget shared by a set of namespaces: the pool root's own namespace
-// plus every unbounded descendant whose nearest bounded ancestor is the root.
-// Bounded sub-tenants are not members — they form their own pools — but their
-// declared quota is carved out of this pool's budget.
+// Pool is a budget shared by a set of namespaces: for each resource, the pool
+// root's own namespace plus every descendant whose nearest ancestor declaring
+// that resource is the root. A sub-tenant declaring the resource is not a member
+// for it, but its declared amount is carved out of this pool's budget.
 type Pool struct {
 	Root      string
 	Budget    corev1.ResourceList // the root tenant's declared quota
 	CarvedOut corev1.ResourceList // sum of bounded sub-tenant reservations charged here
 	Available corev1.ResourceList // max(Budget-CarvedOut, 0), shared by Members
 	Members   []string            // namespaces that draw from Available
+
+	members map[corev1.ResourceName][]string // Members per resource
 }
 
 // ComputePools derives the pool structure for a snapshot of tenants. Each
-// bounded tenant becomes a pool root; every namespace is assigned to its
-// nearest bounded ancestor's pool; each bounded sub-tenant's declared quota is
-// charged as a carve-out against its parent pool.
+// bounded tenant becomes a pool root; every namespace is assigned, per resource,
+// to the pool of its nearest ancestor declaring it; each sub-tenant's declared
+// amount is charged as a carve-out against the pool its parent draws it from.
 func ComputePools(tenants []Tenant) map[string]*Pool {
 	declaredByNS := make(map[string]corev1.ResourceList, len(tenants))
 	allNS := make([]string, 0, len(tenants))
@@ -121,22 +125,35 @@ func ComputePools(tenants []Tenant) map[string]*Pool {
 			Root:      ns,
 			Budget:    declared.DeepCopy(),
 			CarvedOut: corev1.ResourceList{},
+			members:   map[corev1.ResourceName][]string{},
 		}
 	}
 
-	// Membership: every namespace draws from its nearest bounded ancestor's
-	// pool (a bounded tenant's own namespace draws from its own pool).
+	// Membership: every namespace draws each resource from its nearest ancestor
+	// declaring it (a bounded tenant's own namespace from its own pool).
 	for _, ns := range allNS {
-		if root := poolRootOf(ns, declaredByNS); root != "" {
-			pools[root].Members = append(pools[root].Members, ns)
+		drawn := map[corev1.ResourceName]bool{}
+		for cur := ns; cur != ""; cur = parentNamespace(cur) {
+			member := false
+			for name := range declaredByNS[cur] {
+				if !drawn[name] {
+					drawn[name], member = true, true
+					pools[cur].members[name] = append(pools[cur].members[name], ns)
+				}
+			}
+			if member {
+				pools[cur].Members = append(pools[cur].Members, ns)
+			}
 		}
 	}
 
-	// Carve-outs: a bounded sub-tenant reserves its declared budget out of the
-	// pool of its parent's nearest bounded ancestor.
+	// Carve-outs: a bounded sub-tenant reserves each declared amount out of the
+	// pool its parent draws that resource from.
 	for ns, declared := range declaredByNS {
-		if parentPool := poolRootOf(parentNamespace(ns), declaredByNS); parentPool != "" {
-			pools[parentPool].CarvedOut = quota.Add(pools[parentPool].CarvedOut, declared)
+		for name, amount := range declared {
+			if parentPool := poolRootOf(parentNamespace(ns), name, declaredByNS); parentPool != "" {
+				pools[parentPool].CarvedOut = quota.Add(pools[parentPool].CarvedOut, corev1.ResourceList{name: amount})
+			}
 		}
 	}
 
@@ -187,14 +204,20 @@ func (p *Pool) Overcommitted() corev1.ResourceList {
 // OpenShift's reconciler has and closes with its admission plugin.
 func (p *Pool) EnforcedHard(ns string, usedByNS map[string]corev1.ResourceList) corev1.ResourceList {
 	othersUsed := corev1.ResourceList{}
-	for _, member := range p.Members {
-		if member == ns {
+	var drawn []corev1.ResourceName
+	for name, members := range p.members {
+		if !slices.Contains(members, ns) {
 			continue
 		}
-		othersUsed = quota.Add(othersUsed, usedByNS[member])
+		drawn = append(drawn, name)
+		for _, member := range members {
+			if used, ok := usedByNS[member][name]; ok && member != ns {
+				othersUsed = quota.Add(othersUsed, corev1.ResourceList{name: used})
+			}
+		}
 	}
 	hard := quota.SubtractWithNonNegativeResult(p.Available, othersUsed)
-	return quota.Mask(hard, quota.ResourceNames(p.Available))
+	return quota.Mask(hard, drawn)
 }
 
 // ScaleResourceList returns rl scaled by percent (e.g. percent=120 grows every

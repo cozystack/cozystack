@@ -396,3 +396,51 @@ func TestReconcile_NoLimitRangeWithoutComputeLimitQuota(t *testing.T) {
 		t.Fatalf("tenant-foo-bar's quota bounds no compute limit; it must carry no LimitRange copy")
 	}
 }
+
+// TestReconcile_ChildWithUnrelatedKeyStaysInParentPool: a child that declares
+// only services.loadbalancers must still be held to its parent's cpu.
+func TestReconcile_ChildWithUnrelatedKeyStaysInParentPool(t *testing.T) {
+	r, c := newReconciler(t,
+		tenantHR("foo", "tenant-root"),
+		tenantHR("bar", "tenant-foo"),
+		ns("tenant-foo"), ns("tenant-foo-bar"),
+		chartQuota("tenant-foo", map[string]string{"limits.cpu": "1", "requests.cpu": "100m"}, nil),
+		chartLimitRange("tenant-foo", "250m"),
+		chartQuota("tenant-foo-bar", map[string]string{"services.loadbalancers": "1"}, nil),
+	)
+	if _, err := r.Reconcile(context.Background(), sweepKey); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if got, ok := allocatedHard(t, c, "tenant-foo-bar", "limits.cpu"); !ok || got != "1" {
+		t.Fatalf("tenant-foo-bar allocated limits.cpu = %q (present %v), want 1 from the parent pool", got, ok)
+	}
+	if got, ok := allocatedHard(t, c, "tenant-foo-bar", "requests.cpu"); !ok || got != "100m" {
+		t.Fatalf("tenant-foo-bar allocated requests.cpu = %q (present %v), want 100m from the parent pool", got, ok)
+	}
+	if _, ok := getLimitRange(c, "tenant-foo-bar", allocatedLimitRangeName); !ok {
+		t.Fatalf("tenant-foo-bar is bounded on limits.cpu by its parent and needs the parent's defaults")
+	}
+}
+
+// TestReconcile_LimitRangeFromEveryOwner: baz draws limits.cpu from bar and
+// limits.memory from foo, so it needs the container defaults of both.
+func TestReconcile_LimitRangeFromEveryOwner(t *testing.T) {
+	fooDefaults := chartLimitRange("tenant-foo", "250m")
+	delete(fooDefaults.Spec.Limits[0].Default, corev1.ResourceCPU)
+	r, c := newReconciler(t,
+		tenantHR("foo", "tenant-root"), tenantHR("bar", "tenant-foo"), tenantHR("baz", "tenant-foo-bar"),
+		ns("tenant-foo"), ns("tenant-foo-bar"), ns("tenant-foo-bar-baz"),
+		chartQuota("tenant-foo", map[string]string{"limits.memory": "4Gi"}, nil), fooDefaults,
+		chartQuota("tenant-foo-bar", map[string]string{"limits.cpu": "2"}, nil), chartLimitRange("tenant-foo-bar", "500m"),
+	)
+	if _, err := r.Reconcile(context.Background(), sweepKey); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	lr, ok := getLimitRange(c, "tenant-foo-bar-baz", allocatedLimitRangeName)
+	if !ok || len(lr.Spec.Limits) != 2 {
+		t.Fatalf("tenant-foo-bar-baz LimitRange = %v, want the items of both tenant-foo and tenant-foo-bar", lr)
+	}
+	if got := lr.Spec.Limits[1].Default[corev1.ResourceCPU]; got.String() != "500m" {
+		t.Fatalf("tenant-foo-bar-baz default cpu = %q, want 500m from the nearer tenant-foo-bar last", got.String())
+	}
+}
