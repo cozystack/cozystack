@@ -21,6 +21,14 @@ observabilityProxy:
     # tenant namespace through exported_namespace, and the series is then
     # part of that namespace's metrics. Empty disables it.
     platformNamespacePrefix: cozy-
+    # Read a namespace's metrics from the stores of the tenant its
+    # namespace.cozystack.io/monitoring label names, as logs are read.
+    # Off, every namespace is read from the root tenant's stores. Turn it
+    # on only where the cluster vmagent routes tenant series to those
+    # stores. Every tenant's stores must carry the names and short-term
+    # retention above. The platform's monitoring.tenantRouting turns it on
+    # along with that routing.
+    tenantStores: false
   # Request limits, by the proxy's own flag names. An unset key keeps the
   # proxy's default, listed here. The per-user limits apply to each
   # authenticated user, so a ServiceAccount token shared by many readers

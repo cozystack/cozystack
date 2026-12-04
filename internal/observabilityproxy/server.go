@@ -63,7 +63,9 @@ type Config struct {
 	TailIdleTimeout time.Duration
 }
 
-// StoreLookup resolves a request namespace to the namespace of its store.
+// StoreLookup resolves a request namespace to the tenant namespace whose
+// stores hold its logs, and its metrics where MetricsConfig.TenantStores is
+// set.
 type StoreLookup interface {
 	Resolve(namespace string) (string, error)
 }
@@ -88,9 +90,9 @@ func NewServer(cfg Config, auth *Authorizer, stores StoreLookup, kinds KindLooku
 		}
 	}
 	if cfg.Metrics.UpstreamURL == nil {
-		domain, root := cfg.ClusterDomain, cfg.Metrics.RootTenant
-		cfg.Metrics.UpstreamURL = func(store string) string {
-			return fmt.Sprintf("http://vmselect-%s.%s.svc.%s:8481/select/0/prometheus", store, root, domain)
+		domain := cfg.ClusterDomain
+		cfg.Metrics.UpstreamURL = func(tenant, store string) string {
+			return fmt.Sprintf("http://vmselect-%s.%s.svc.%s:8481/select/0/prometheus", store, tenant, domain)
 		}
 	}
 	s := &Server{
@@ -308,7 +310,15 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		ctx, cancel = context.WithTimeout(ctx, s.cfg.RequestTimeout)
 		defer cancel()
 	}
-	store := s.cfg.Metrics.store(req.start, now)
+	store := metricsStore{tenant: s.cfg.Metrics.RootTenant, name: s.cfg.Metrics.store(req.start, now)}
+	if s.cfg.Metrics.TenantStores {
+		tenant, err := s.stores.Resolve(route.Namespace)
+		if err != nil {
+			slog.Error("resolving metrics store", "namespace", route.Namespace, "error", err)
+			return errorf(http.StatusServiceUnavailable, "cannot resolve the metrics store")
+		}
+		store.tenant = tenant
+	}
 	if kind != "" {
 		selectors, herr := s.applicationScope(ctx, r, store, req, route.Namespace, kind, route.Name)
 		if herr != nil {
@@ -316,7 +326,7 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		}
 		req.setScope(selectors)
 	}
-	resp, herr := s.post(ctx, r, s.cfg.Metrics.UpstreamURL(store)+"/"+req.path, req.params, "metrics store", nil)
+	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/"+req.path, req.params, "metrics store", nil)
 	if herr != nil {
 		return herr
 	}

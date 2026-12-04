@@ -31,8 +31,9 @@ import (
 // (packages/system/monitoring-agents/templates/_tenant-log-routes.tpl).
 const monitoringLabel = "namespace.cozystack.io/monitoring"
 
-// StoreResolver maps a namespace to the tenant namespace whose store holds
-// its logs, by the same rule the collector writes with.
+// StoreResolver maps a namespace to the tenant namespace whose stores hold
+// its logs, and its metrics where those are routed by the same label, by
+// the same rule the collectors write with.
 type StoreResolver struct {
 	namespaces corev1listers.NamespaceLister
 	synced     func() bool
