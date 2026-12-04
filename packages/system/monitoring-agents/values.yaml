@@ -40,7 +40,13 @@ kube-state-metrics:
     # on kube_configmap_labels and fires until the conversion is finished, not
     # only for the Job's TTL. Only the one key is named, so this adds a single
     # series per credentials-migration ConfigMap, not one per ConfigMap label.
-    - --metric-labels-allowlist=pods=[*],deployments=[*],persistentvolumeclaims=[*],configmaps=[credentials.cozystack.io/incomplete]
+    #
+    # services names the cluster a tenant Kubernetes cluster's cloud
+    # controller manager writes on each LoadBalancer Service it creates
+    # (cluster.x-k8s.io/cluster-name), the Service inside that cluster it
+    # realises, and the lineage labels, so the LoadBalancers of one cluster or
+    # one application can be told apart in kube_service_labels.
+    - --metric-labels-allowlist=pods=[*],deployments=[*],persistentvolumeclaims=[*],configmaps=[credentials.cozystack.io/incomplete],services=[cluster.x-k8s.io/cluster-name,cluster.x-k8s.io/tenant-service-name,apps.cozystack.io/application.group,apps.cozystack.io/application.kind,apps.cozystack.io/application.name]
   rbac:
     extraRules:
       - apiGroups:
@@ -64,11 +70,57 @@ kube-state-metrics:
           - imagepolicies
           - imageupdateautomations
         verbs: [ "list", "watch" ]
+      - apiGroups:
+          - cluster.x-k8s.io
+        resources:
+          - machines
+        verbs: [ "list", "watch" ]
   customResourceState:
     enabled: true
     config:
       spec:
         resources:
+          # The nodes of tenant Kubernetes clusters, in the namespace of the
+          # tenant that owns them, so that tenant can count its nodes and see
+          # which are not ready. CAPI v1.14 stores v1beta2.
+          - groupVersionKind:
+              group: cluster.x-k8s.io
+              version: v1beta2
+              kind: Machine
+            metricNamePrefix: capi_machine
+            labelsFromPath:
+              name: [ metadata, name ]
+              namespace: [ metadata, namespace ]
+              cluster: [ metadata, labels, cluster.x-k8s.io/cluster-name ]
+              deployment: [ metadata, labels, cluster.x-k8s.io/deployment-name ]
+            metrics:
+              - name: "info"
+                help: "Information about a CAPI Machine."
+                each:
+                  type: Info
+                  info:
+                    labelsFromPath:
+                      node: [ status, nodeRef, name ]
+                      version: [ spec, version ]
+              - name: "status_phase"
+                help: "The phase of a CAPI Machine."
+                each:
+                  type: StateSet
+                  stateSet:
+                    labelName: phase
+                    path: [ status, phase ]
+                    list: [ Pending, Provisioning, Provisioned, Running, Updating, Deleting, Deleted, Failed, Unknown ]
+              - name: "status_condition"
+                help: "The conditions of a CAPI Machine, NodeHealthy among them."
+                each:
+                  type: StateSet
+                  stateSet:
+                    labelName: status
+                    labelsFromPath:
+                      type: [ type ]
+                    path: [ status, conditions ]
+                    valueFrom: [ status ]
+                    list: [ "True", "False", "Unknown" ]
           - groupVersionKind:
               group: kustomize.toolkit.fluxcd.io
               version: v1
