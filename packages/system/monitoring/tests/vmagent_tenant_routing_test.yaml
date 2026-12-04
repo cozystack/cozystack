@@ -1,0 +1,18 @@
+suite: tenant vmagent under platform tenant routing
+templates:
+  - templates/vm/vmagent.yaml
+release:
+  namespace: tenant-test
+tests:
+  - it: runs the tenant's vmagent when routing is off
+    asserts:
+      - isKind:
+          of: VMAgent
+
+  - it: runs no vmagent when the platform routes tenant metrics
+    set:
+      _cluster:
+        monitoring-tenant-routing: "true"
+    asserts:
+      - hasDocuments:
+          count: 0
