@@ -24,13 +24,44 @@
 # the Chainsaw layout (hack/e2e-chainsaw/_lib/).
 
 TALOS_IMAGE_CACHE_SVC_URL="${TALOS_IMAGE_CACHE_SVC_URL:-http://talos-image-cache.kube-system.svc}"
+# Talos release the kubernetes-latest suite pins its workers to: its Kubernetes
+# minor is outside the window of the chart's default Talos release.
+COZY_E2E_LATEST_TALOS_RELEASE=v1.14.7
 _TALOS_IMAGE_FACTORY_DECISION_FILE="${_TALOS_IMAGE_FACTORY_DECISION_FILE:-/tmp/e2e-talos-image-factory-url}"
+# Talos releases the mirror actually holds, one per line, written by the probe
+# that decides whether tenants use the mirror at all.
+_TALOS_IMAGE_CACHE_RELEASES_FILE="${_TALOS_IMAGE_CACHE_RELEASES_FILE:-${_TALOS_IMAGE_FACTORY_DECISION_FILE}.releases}"
 TALOS_IMAGE_CACHE_MANIFEST="${TALOS_IMAGE_CACHE_MANIFEST:-hack/e2e-talos-image-cache.yaml}"
 # Tenant namespace the kubernetes-* CRs are created in (run-kubernetes.sh and the
 # oidc suites all target tenant-test); the reachability probe runs here so it
 # inherits that namespace's default-deny egress, exactly as a worker importer does.
 TALOS_IMAGE_CACHE_PROBE_NS="${TALOS_IMAGE_CACHE_PROBE_NS:-tenant-test}"
 TALOS_IMAGE_CACHE_PROBE_POD="${TALOS_IMAGE_CACHE_PROBE_POD:-talos-image-cache-probe}"
+
+# talos_image_cache_releases: the Talos releases the mirror seeds, one per
+# line: the chart's default and the release the kubernetes-latest suite pins.
+talos_image_cache_releases() {
+  local default
+  default=$(yq '.talos.version' packages/apps/kubernetes-nodes/values.yaml) || return 1
+  # Once the default reaches the pinned release, seeding it twice would let the
+  # bounded second attempt delete the image the first one fetched.
+  printf '%s\n%s\n' "$default" "$COZY_E2E_LATEST_TALOS_RELEASE" | awk '!seen[$0]++'
+}
+
+# talos_image_cache_manifest: print the mirror manifest for schematic $1, seeding
+# every release talos_image_cache_releases names.
+talos_image_cache_manifest() {
+  local releases
+  releases=$(talos_image_cache_releases) || return 1
+  releases=$(printf '%s\n' "$releases" | tr '\n' ' ')
+  sed --expression "s|__SCHEMATIC_ID__|$1|g" --expression "s|__TALOS_VERSIONS__|${releases% }|g" "$TALOS_IMAGE_CACHE_MANIFEST"
+}
+
+# talos_image_cache_seeded_releases: print the Talos release of each seeded image
+# path read on stdin (/data/image/<schematic>/<release>/openstack-amd64.raw.xz).
+talos_image_cache_seeded_releases() {
+  sed --quiet 's|^/data/image/[^/]*/\([^/]*\)/openstack-amd64\.raw\.xz$|\1|p'
+}
 
 # _apply_talos_image_cache_egress_policy: install the CiliumClusterwideNetworkPolicy
 # that lets tenant CDI importer Pods egress to the mirror. It lives in the mirror
@@ -79,7 +110,7 @@ _talos_image_cache_probe_succeeded() {
 # reach the mirror. It runs a throwaway Pod in the tenant namespace, labelled
 # cdi.kubevirt.io=importer (so the tenant egress default-deny plus the allow
 # policy above apply to it just as they do to a real importer), and has it curl
-# the ClusterIP Service for the seeded image with a Range header — exercising DNS,
+# the ClusterIP Service for a seeded image with a Range header — exercising DNS,
 # the egress policy, ClusterIP translation, and range support together, not merely
 # that the server answers on localhost.
 #
@@ -89,18 +120,21 @@ _talos_image_cache_probe_succeeded() {
 # would pass while real importers stayed blocked. It is correct as of the CDI
 # version this platform ships (packages/system/kubevirt-cdi-operator).
 _talos_image_cache_reachable_from_tenant() {
-  local pod rel img curl_cmd overrides out
+  local pod seeded rel img curl_cmd overrides out
   pod=$(kubectl -n kube-system get pod \
     -l app.kubernetes.io/name=talos-image-cache \
     --field-selector=status.phase=Running \
     -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || return 1
   [ -n "$pod" ] || return 1
-  # Discover the seeded file (its presence also confirms the seed finished) and
-  # probe that exact path, so the probe requests what a worker actually requests.
-  rel=$(kubectl -n kube-system exec "$pod" -c serve -- sh -ec \
-    'f=$(find /data -name "*.raw.xz" 2>/dev/null | head -n1); [ -n "$f" ] || exit 1; printf "%s" "${f#/data/}"' \
+  # Discover the seeded files (their presence also confirms the seed finished),
+  # record which releases they hold, and probe the first one, so the probe
+  # requests what a worker actually requests.
+  seeded=$(kubectl --namespace kube-system exec "$pod" --container serve -- sh -ec \
+    'for f in /data/image/*/*/openstack-amd64.raw.xz; do [ -s "$f" ] && printf "%s\n" "$f"; done; true' \
     2>/dev/null) || return 1
+  rel=$(printf '%s\n' "$seeded" | sed --quiet '1s|^/data/||p')
   [ -n "$rel" ] || return 1
+  printf '%s\n' "$seeded" | talos_image_cache_seeded_releases > "$_TALOS_IMAGE_CACHE_RELEASES_FILE"
   # Reuse the mirror's own digest-pinned image for the probe Pod. It is the same
   # image many CI hooks share, so by this late stage of the suite it is usually
   # already cached on whatever node the probe lands on and no pull is needed; if
@@ -263,8 +297,10 @@ resolve_talos_image_factory_url() {
   fi
   if [ "$state" = present ]; then
     # Available only after the seed initContainer has fully fetched the image, so
-    # this is the signal that the mirror is warm.
-    if kubectl -n kube-system rollout status deploy/talos-image-cache --timeout=12m >/dev/null 2>&1; then
+    # this is the signal that the mirror is warm. Not `rollout status`: it gives up
+    # on ProgressDeadlineExceeded, whose clock starts when the Deployment last
+    # progressed, at install time, long before this wait begins.
+    if kubectl --namespace kube-system wait --for=condition=Available deploy/talos-image-cache --timeout=12m >/dev/null 2>&1; then
       # Available proves only that the seed finished and the server answers on
       # localhost — NOT that a worker's importer, penned in by the tenant egress
       # default-deny, can reach the ClusterIP. Install the allow policy (Cilium is

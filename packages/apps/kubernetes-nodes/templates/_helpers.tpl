@@ -283,16 +283,11 @@ release is paired with a Kubernetes minor outside that Talos minor's support
 window. Each Talos minor supports a bounded window of Kubernetes minors; running
 a kubelet outside it produces a silently broken Talos+kubelet combination that no
 HelmRelease condition can detect, so the render is where it has to be caught.
-Source: https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix
+Sources: https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix
+https://docs.siderolabs.com/talos/v1.14/getting-started/support-matrix
 
-A named template rather than an inline block because the pool resolves TWO Talos
-versions and both reach a worker. `talos.version` is the pool default, and
-`image.builtin.version` / `image.factory.version` override it for the boot disk
-AND for the in-guest installer the reconcile Job writes. Checking only the first
-leaves an asymmetry a reader would not expect: a known-bad pairing set through
-`talos.version` is rejected, while the same pairing reached through an
-`image.*.version` override renders clean. The matrix literal lives here, once, so
-the two call sites cannot drift apart.
+A named template because two call sites share the matrix: the effective release
+of a kubevirt pool, which osImage may override, and talos.version on proxmox.
 
 A Talos minor the matrix does not list passes. That is deliberate and unchanged:
 the matrix is a hand-maintained table, and failing closed on it would block every
@@ -306,6 +301,7 @@ change, appended to the message).
 {{- define "kubernetes-nodes.assertTalosSupportsKubernetes" -}}
 {{- $talosK8sSupportMatrix := dict
       "v1.13" (list "v1.31" "v1.32" "v1.33" "v1.34" "v1.35" "v1.36")
+      "v1.14" (list "v1.33" "v1.34" "v1.35" "v1.36" "v1.37")
 -}}
 {{- $talosMinor := regexFind "^v[0-9]+\\.[0-9]+" (.talosVersion | toString) -}}
 {{- with index $talosK8sSupportMatrix $talosMinor -}}
@@ -319,19 +315,20 @@ change, appended to the message).
 kubernetes-nodes.resolveOsImage resolves this pool's `osImage` selection down to
 the three strings that reach a rendered manifest -- a schematic, a Talos release
 and an Image Factory URL -- plus whether the boot disk is a clone of a golden or
-an HTTP import.
+an HTTP import, and whether osImage pinned the Talos release itself rather than
+inheriting talos.version, which decides the field a support-matrix refusal names.
 
-Two templates need that answer: nodegroup.yaml builds the worker disk source from
-it, and talos-reconcile-job.yaml builds the in-guest installer reference from it.
-They must agree, because a disk booted from one Talos flavor and an installer
-pinned to another is exactly the silently-broken pairing this chart's support
-matrix was factored out to prevent, and it would surface only as a node that
-upgrades itself onto the wrong OS. So the resolution lives here once rather than
-being mirrored by hand in both files.
+Every template that renders the worker's OS needs that answer, such as
+nodegroup.yaml for the worker disk source and talos-reconcile-job.yaml for the
+in-guest installer reference. They must agree, because a disk booted from one
+Talos flavor and an installer pinned to another is exactly the silently-broken
+pairing this chart's support matrix was factored out to prevent, and it would
+surface only as a node that upgrades itself onto the wrong OS. So the resolution
+lives here once rather than being mirrored by hand in each of them.
 
 The result comes back through the caller's `out` dict rather than as text,
-because four values have to return and a delimited string would need parsing at
-both call sites.
+because several values have to return and a delimited string would need parsing
+at every call site.
 
 The three format checks live here too, for the same reason. The values are
 tenant-controlled strings that land unquoted in a KubevirtMachineTemplate and in
@@ -360,15 +357,18 @@ dict the result is written into), groupName (named in every error message).
 {{- $version := .talos.version -}}
 {{- $factoryURL := .talos.imageFactoryURL -}}
 {{- $clone := false -}}
+{{- $versionFromOsImage := false -}}
 {{- if hasKey $img "builtin" -}}
 {{-   $builtin := $img.builtin | default dict -}}
 {{-   $clone = true -}}
 {{-   $schematicID = $builtin.schematicID | default .talos.schematicID -}}
 {{-   $version = $builtin.version | default .talos.version -}}
+{{-   $versionFromOsImage = not (empty $builtin.version) -}}
 {{- else if hasKey $img "factory" -}}
 {{-   $factory := $img.factory | default dict -}}
 {{-   $schematicID = $factory.schematicID | default .talos.schematicID -}}
 {{-   $version = $factory.version | default .talos.version -}}
+{{-   $versionFromOsImage = not (empty $factory.version) -}}
 {{-   $factoryURL = $factory.imageFactoryURL | default .talos.imageFactoryURL -}}
 {{- end -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($schematicID | toString)) -}}
@@ -398,6 +398,7 @@ dict the result is written into), groupName (named in every error message).
 {{- $_ := set .out "version" $version -}}
 {{- $_ := set .out "imageFactoryURL" $factoryURL -}}
 {{- $_ := set .out "clone" $clone -}}
+{{- $_ := set .out "versionFromOsImage" $versionFromOsImage -}}
 {{- end -}}
 
 {{/*

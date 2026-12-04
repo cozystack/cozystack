@@ -59,3 +59,29 @@ tests:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'image: factory\.talos\.dev/installer/cafebabe:v1\.15\.0'
         documentSelector: {path: kind, value: Job}
+
+  - it: installs the Talos v1.14 factory OS selected for Kubernetes v1.37
+    set:
+      version: v1.37
+      osImage:
+        factory:
+          schematicID: deadbeef
+          version: v1.14.2
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: factory\.talos\.dev/installer/deadbeef:v1\.14\.2'
+
+  - it: installs the Talos v1.14 builtin OS selected for Kubernetes v1.37
+    set:
+      version: v1.37
+      osImage:
+        builtin:
+          schematicID: cafebabe
+          version: v1.14.2
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: factory\.talos\.dev/installer/cafebabe:v1\.14\.2'

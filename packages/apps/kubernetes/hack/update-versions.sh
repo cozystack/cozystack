@@ -195,7 +195,7 @@ for ver in "${VERSIONS[@]}"; do
 done
 NEW_VERSION_SECTION="${NEW_VERSION_SECTION}
 
-## @param {Version} version - Kubernetes major.minor version to deploy
+## @param {Version} version - Kubernetes major.minor version to deploy. Worker pools on a version the default Talos release does not support must set a Talos release that does.
 version: \"${VERSIONS[0]}\""
 
 # Check if version section already exists

@@ -51,6 +51,11 @@ timeout_fail_match=
 timeout_fail_rc=124
 importer_pod_names=
 kubectl_gate_output=
+# The mirror pod the cache re-probe finds, the seeded file its exec lists, and what
+# its probe Pod prints through `logs`; empty, the re-probe stops at the pod lookup.
+cache_pod_name=
+cache_seeded_path=
+cache_probe_logs=
 # Fixed clock. `date +%s` decides whether the phase still has budget, so the
 # tests that are about that decision have to own the clock rather than race it.
 date_now=
@@ -89,6 +94,18 @@ kubectl() {
       ;;
     *"get pods -o name"*)
       [ -z "${importer_pod_names}" ] || printf '%s\n' ${importer_pod_names}
+      return 0
+      ;;
+    *"get pod -l app.kubernetes.io/name=talos-image-cache"*)
+      [ -z "${cache_pod_name}" ] || printf '%s' "${cache_pod_name}"
+      return 0
+      ;;
+    *" exec ${cache_pod_name:-no-cache-pod} "*)
+      [ -z "${cache_seeded_path}" ] || printf '%s\n' "${cache_seeded_path}"
+      return 0
+      ;;
+    *"logs talos-image-cache-probe"*)
+      [ -z "${cache_probe_logs}" ] || printf '%s\n' "${cache_probe_logs}"
       return 0
       ;;
     *"get deploy talos-image-cache"*)
@@ -827,12 +844,19 @@ read_cost_inputs() {
   unbounded_calls="$tmp/unbounded.calls"
   timeout_calls="$tmp/timeout.calls"
   # Created up front: the mock only appends, so this file exists today solely because
-  # the re-probe's seven calls are unbounded. Once cozystack/cozystack#3666 bounds
+  # the re-probe's calls are unbounded. Once cozystack/cozystack#3666 bounds
   # them the walk below would read a file that was never written and die under set -e
   # -- a test that fails when the thing it tolerates gets fixed.
   : >"$unbounded_calls"
   # The gate has to answer "deployed" or the dumps below it never run.
   kubectl_gate_output='deployment.apps/talos-image-cache'
+  # A re-probe that finds the pod, lists a seeded file and reads its result from
+  # `logs` issues every one of its unbounded calls, so each allowlist entry below
+  # is matched against a call it really makes rather than kept alive unread.
+  cache_pod_name=talos-image-cache-0
+  cache_seeded_path=/data/image/abc/v1.13.12/openstack-amd64.raw.xz
+  cache_probe_logs=code=206
+  _TALOS_IMAGE_CACHE_RELEASES_FILE="$tmp/releases"
 
   ( set +x; talos_image_cache_diagnose ) >"$tmp/out" 2>&1
 
@@ -844,7 +868,7 @@ read_cost_inputs() {
   # And nothing here escaped a bound. Asserting the three positively proves some
   # reads are bounded, never that none escaped -- the distinction this suite's mock
   # pair exists for, and the one test that checks unbounded_calls stubs this
-  # collector out entirely. The re-probe's seven calls are the documented residual,
+  # collector out entirely. The re-probe's calls are the documented residual,
   # so they are named rather than tolerated by an empty-file check that would also
   # pass on an unbounded dump.
   while read -r call; do
@@ -853,7 +877,7 @@ read_cost_inputs() {
       # _talos_image_cache_reachable_from_tenant, unbounded on purpose (see the
       # comment in talos-image-cache.sh) and tracked in its own issue.
       *"get pod -l app.kubernetes.io/name=talos-image-cache"*) continue ;;
-      *"exec "*"-c serve"*) continue ;;
+      *"exec "*"--container serve"*) continue ;;
       *"get deploy talos-image-cache -o jsonpath"*) continue ;;
       *"delete pod talos-image-cache-probe"*) continue ;;
       *"run talos-image-cache-probe"*) continue ;;
