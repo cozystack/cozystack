@@ -58,10 +58,10 @@ func identitySelector(ns, kindLabel, nameLabel, kind, name string) string {
 	return "{namespace=" + strconv.Quote(ns) + "," + kindLabel + "=" + strconv.Quote(kind) + "," + nameLabel + "=" + strconv.Quote(name) + "}"
 }
 
-// nameBranch matches label against any of names within ns. With no names
-// it is "": a branch of pod=~"^()$" would match every series without a pod
-// label.
-func nameBranch(ns, label string, names []string) string {
+// nameBranch matches label against any of names within scope, the
+// matchers of one namespace scope branch. With no names it is "": a branch
+// of pod=~"^()$" would match every series without a pod label.
+func nameBranch(scope, label string, names []string) string {
 	if len(names) == 0 {
 		return ""
 	}
@@ -69,13 +69,18 @@ func nameBranch(ns, label string, names []string) string {
 	for i, n := range names {
 		quoted[i] = regexp.QuoteMeta(n)
 	}
-	return "{namespace=" + strconv.Quote(ns) + "," + label + "=~" + strconv.Quote("^("+strings.Join(quoted, "|")+")$") + "}"
+	return "{" + scope + "," + label + "=~" + strconv.Quote("^("+strings.Join(quoted, "|")+")$") + "}"
 }
 
 // applicationSelectors is the application scope: series stamped with the
 // application's identity, plus series of its pods and PVCs for those not
-// stamped (cAdvisor, kubelet volume stats). Every branch carries the
-// namespace, so their OR stays inside it.
+// stamped (cAdvisor, kubelet volume stats). Each pod and PVC branch is
+// taken in both branches of the namespace scope: a platform exporter
+// scraped without honorLabels reports the tenant pod and PVC it describes
+// as exported_pod and exported_persistentvolumeclaim, since pod and
+// namespace name the exporter itself. The identity branch is not, since
+// the scrape class stamps the exporter's own lineage. Every branch carries
+// the namespace scope, so their OR stays inside it.
 //
 // Within the namespace this narrows, it does not isolate: the identity and
 // the pod and PVC lists come from lineage labels that the lineage webhook
@@ -83,9 +88,14 @@ func nameBranch(ns, label string, names []string) string {
 // branches match by name, so a name another application held within the
 // lookup window pulls that application's series in. Route.Reviews makes
 // the application roots require read access to the namespace root too.
-func applicationSelectors(ns, kind, name string, pods, pvcs []string) []string {
+func (c MetricsConfig) applicationSelectors(ns, kind, name string, pods, pvcs []string) []string {
 	out := []string{identitySelector(ns, seriesKindLabel, seriesNameLabel, kind, name)}
-	for _, b := range []string{nameBranch(ns, "pod", pods), nameBranch(ns, "persistentvolumeclaim", pvcs)} {
+	own := "namespace=" + strconv.Quote(ns)
+	branches := []string{nameBranch(own, "pod", pods), nameBranch(own, "persistentvolumeclaim", pvcs)}
+	if exporter := c.exporterMatchers(ns); exporter != "" {
+		branches = append(branches, nameBranch(exporter, "exported_pod", pods), nameBranch(exporter, "exported_persistentvolumeclaim", pvcs))
+	}
+	for _, b := range branches {
 		if b != "" {
 			out = append(out, b)
 		}
@@ -134,7 +144,7 @@ func (s *Server) applicationScope(ctx context.Context, r *http.Request, store me
 		}
 		lists[i] = names
 	}
-	return applicationSelectors(ns, kind, name, lists[0], lists[1]), nil
+	return s.cfg.Metrics.applicationSelectors(ns, kind, name, lists[0], lists[1]), nil
 }
 
 // lookupNames asks for at most limit+1 values, enough to tell a list over
