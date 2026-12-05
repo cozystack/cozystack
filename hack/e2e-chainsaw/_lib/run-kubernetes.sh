@@ -99,12 +99,17 @@ cozy_wait_helmrelease_upgrade() {
   local name="$2"
   local previous_generation="$3"
   local timeout_seconds="${4:-600}"
+  if [ "$#" -gt 4 ]; then
+    shift 4
+  else
+    shift "$#"
+  fi
   local deadline=$(( $(date +%s) + timeout_seconds ))
   local state generation observed ready stalled
 
   while [ "$(date +%s)" -lt "${deadline}" ]; do
-    state=$(kubectl -n "${namespace}" get helmrelease "${name}" \
-      -o 'jsonpath={.metadata.generation}{"|"}{.status.observedGeneration}{"|"}{.status.conditions[?(@.type=="Ready")].status}{"|"}{.status.conditions[?(@.type=="Stalled")].status}' \
+    state=$(kubectl "$@" --namespace "${namespace}" get helmrelease "${name}" \
+      --output 'jsonpath={.metadata.generation}{"|"}{.status.observedGeneration}{"|"}{.status.conditions[?(@.type=="Ready")].status}{"|"}{.status.conditions[?(@.type=="Stalled")].status}' \
       2>/dev/null) || state=
     IFS='|' read -r generation observed ready stalled <<EOF
 ${state}
@@ -112,7 +117,7 @@ EOF
 
     if [ "${stalled}" = True ]; then
       echo "HelmRelease ${namespace}/${name} stalled while applying generation ${generation:-<unknown>}" >&2
-      if ! kubectl -n "${namespace}" describe helmrelease "${name}" >&2; then
+      if ! kubectl "$@" --namespace "${namespace}" describe helmrelease "${name}" >&2; then
         echo "The HelmRelease failure diagnostic could not be collected" >&2
       fi
       return 1
@@ -132,7 +137,7 @@ EOF
   done
 
   echo "HelmRelease ${namespace}/${name} did not reconcile a generation newer than ${previous_generation} within ${timeout_seconds}s" >&2
-  if ! kubectl -n "${namespace}" describe helmrelease "${name}" >&2; then
+  if ! kubectl "$@" --namespace "${namespace}" describe helmrelease "${name}" >&2; then
     echo "The HelmRelease timeout diagnostic could not be collected" >&2
   fi
   return 1
@@ -327,6 +332,74 @@ cozy_switch_and_assert_oidc_custom_config() {
   fi
   if [ -n "${probe}" ]; then
     echo "System-mode OIDC kubeconfig survived the CustomConfig upgrade" >&2
+    return 1
+  fi
+}
+
+# The VMAgent finalizer must release generated RBAC while the combined
+# monitoring release's operator is still running.
+cozy_assert_monitoring_agents_removal() {
+  local test_name="$1"
+  local release="kubernetes-${test_name}"
+  local kc="tenantkubeconfig-${test_name}"
+  local management_kc="${KUBECONFIG:?KUBECONFIG must name the management kubeconfig}"
+  local management_context tenant_context
+  local agents="${release}-monitoring-agents"
+  # Named by the operator after the VMAgent and deleted only by its finalizer.
+  local rbac="monitoring:cozy-monitoring:vmagent-vmagent"
+  local previous_generation vmagent_left rbac_left operator_left
+
+  management_context=$(yq --exit-status --unwrapScalar '."current-context"' "${management_kc}") || return 1
+  tenant_context=$(yq --exit-status --unwrapScalar '."current-context"' "${kc}") || return 1
+  [ -n "${management_context}" ] && [ -n "${tenant_context}" ] || return 1
+
+  previous_generation=$(kubectl --kubeconfig "${management_kc}" --context "${management_context}" \
+    --namespace tenant-test get helmrelease "${release}" --output jsonpath='{.metadata.generation}') || return 1
+  kubectl --kubeconfig "${management_kc}" --context "${management_context}" --namespace tenant-test \
+    patch kuberneteses.apps.cozystack.io "${test_name}" \
+    --type=merge --patch '{"spec":{"addons":{"monitoringAgents":{"enabled":true}}}}' || return 1
+  cozy_wait_helmrelease_upgrade tenant-test "${release}" "${previous_generation}" 600 \
+    --kubeconfig "${management_kc}" --context "${management_context}" || return 1
+  # The combined release carries a 10m install timeout.
+  kubectl --kubeconfig "${management_kc}" --context "${management_context}" --namespace tenant-test \
+    wait "helmrelease/${agents}" --for=create --timeout=11m || return 1
+  kubectl --kubeconfig "${management_kc}" --context "${management_context}" --namespace tenant-test \
+    wait "helmrelease/${agents}" --for=condition=ready --timeout=11m || return 1
+  # Positive controls keep teardown from passing without a reconciled agent.
+  kubectl --kubeconfig "${kc}" --context "${tenant_context}" --namespace cozy-monitoring \
+    wait vmagent/vmagent --for=create --timeout=2m || return 1
+  kubectl --kubeconfig "${kc}" --context "${tenant_context}" \
+    wait "clusterrole/${rbac}" "clusterrolebinding/${rbac}" --for=create --timeout=2m || return 1
+  kubectl --kubeconfig "${kc}" --context "${tenant_context}" --namespace cozy-victoria-metrics-operator \
+    wait deployment/victoria-metrics-operator --for=create --timeout=2m || return 1
+  kubectl --kubeconfig "${kc}" --context "${tenant_context}" --namespace cozy-victoria-metrics-operator \
+    wait deployment/victoria-metrics-operator --for=condition=Available --timeout=2m || return 1
+
+  cozy_guard_helmrelease tenant-test "${agents}" "" \
+    --kubeconfig "${management_kc}" --context "${management_context}" || return 1
+
+  previous_generation=$(kubectl --kubeconfig "${management_kc}" --context "${management_context}" \
+    --namespace tenant-test get helmrelease "${release}" --output jsonpath='{.metadata.generation}') || return 1
+  kubectl --kubeconfig "${management_kc}" --context "${management_context}" --namespace tenant-test \
+    patch kuberneteses.apps.cozystack.io "${test_name}" \
+    --type=merge --patch '{"spec":{"addons":{"monitoringAgents":{"enabled":false}}}}' || return 1
+  cozy_wait_helmrelease_upgrade tenant-test "${release}" "${previous_generation}" 600 \
+    --kubeconfig "${management_kc}" --context "${management_context}" || return 1
+  # Stay below the 10m uninstall timeout so a stuck finalizer is observed.
+  kubectl --kubeconfig "${management_kc}" --context "${management_context}" --namespace tenant-test \
+    wait "helmrelease/${agents}" --for=delete --timeout=5m || return 1
+
+  kubectl --kubeconfig "${kc}" --context "${tenant_context}" \
+    get customresourcedefinition vmagents.operator.victoriametrics.com --output name || return 1
+  vmagent_left=$(kubectl --kubeconfig "${kc}" --context "${tenant_context}" --namespace cozy-monitoring \
+    get vmagent/vmagent --ignore-not-found --output name) || return 1
+  rbac_left=$(kubectl --kubeconfig "${kc}" --context "${tenant_context}" \
+    get "clusterrole/${rbac}" "clusterrolebinding/${rbac}" --ignore-not-found --output name) || return 1
+  operator_left=$(kubectl --kubeconfig "${kc}" --context "${tenant_context}" --namespace cozy-victoria-metrics-operator \
+    get deployment/victoria-metrics-operator --ignore-not-found --output name) || return 1
+  if [ -n "${vmagent_left}${rbac_left}${operator_left}" ]; then
+    printf 'turning Monitoring Agents off left objects in the tenant cluster:\n%s\n%s\n%s\n' \
+      "${vmagent_left}" "${rbac_left}" "${operator_left}" >&2
     return 1
   fi
 }
@@ -5363,6 +5436,11 @@ cozy_guard_helmrelease() {
   # cannot be applied to the addons.
   local _strategy_required="${3:-}"
   local _probe _strategy _history _ready _read_rc
+  if [ "$#" -gt 3 ]; then
+    shift 3
+  else
+    shift "$#"
+  fi
   _cozy_guard_read_bounds
   # Readiness rides in the same get as the strategy, and both are read before
   # the history, because the opposite order observes the two in the order that
@@ -5386,8 +5464,8 @@ cozy_guard_helmrelease() {
   # below fails the run on with the wrong explanation. One round-trip wide, and
   # nothing here can close it - what the order buys is the truncation half.
   _read_rc=0
-  _probe=$(_cozy_guard_kubectl get hr -n "$_ns" "${_hr}" \
-    -o jsonpath='{.spec.install.strategy.name}@{.status.conditions[?(@.type=="Ready")].status}') || _read_rc=$?
+  _probe=$(_cozy_guard_kubectl "$@" get hr --namespace "$_ns" "${_hr}" \
+    --output jsonpath='{.spec.install.strategy.name}@{.status.conditions[?(@.type=="Ready")].status}') || _read_rc=$?
   if [ "${_read_rc}" -ne 0 ]; then
     echo "Reading .spec.install.strategy.name and the Ready condition of ${_hr} failed - $(_cozy_guard_read_failure "${_read_rc}")." >&2
     return 1
@@ -5398,8 +5476,8 @@ cozy_guard_helmrelease() {
   # the value internal/fluxcontract runs against the upstream Flux type; a
   # literal written out here would not be covered by it.
   _read_rc=0
-  _history=$(_cozy_guard_kubectl get hr -n "$_ns" "${_hr}" \
-    -o"jsonpath=${HELMRELEASE_HISTORY_JSONPATH}") || _read_rc=$?
+  _history=$(_cozy_guard_kubectl "$@" get hr --namespace "$_ns" "${_hr}" \
+    --output "jsonpath=${HELMRELEASE_HISTORY_JSONPATH}") || _read_rc=$?
   if [ "${_read_rc}" -ne 0 ]; then
     echo "Reading .status.history of ${_hr} failed - $(_cozy_guard_read_failure "${_read_rc}")." >&2
     return 1
@@ -5421,7 +5499,7 @@ cozy_guard_helmrelease() {
   # same rename empties the field on every release at once.
   if [ -n "${_strategy_required}" ] && [ -z "${_strategy}" ]; then
     echo "spec.install.strategy.name of ${_hr} came back empty, and this release always carries one: the aggregated apiserver stamps RetryOnFailure on the HelmRelease of every Application it serves. An empty value is therefore the read rather than the object, and it is the lenient reading - every footprint below would be reported as a note instead of failing the run. Check the field against the helm-controller version in go.mod before looking at the release." >&2
-    _cozy_guard_kubectl -n "$_ns" describe hr "${_hr}" >&2
+    _cozy_guard_kubectl "$@" --namespace "$_ns" describe hr "${_hr}" >&2
     return 1
   fi
   # A value that is not empty but not RetryOnFailure is the other way into the
@@ -5429,7 +5507,7 @@ cozy_guard_helmrelease() {
   # is a NOTE, and on the parent that cycle is what this guard exists to fail.
   if [ -n "${_strategy_required}" ] && [ "${_strategy}" != "RetryOnFailure" ]; then
     echo "spec.install.strategy.name of ${_hr} is ${_strategy}, and this release always carries RetryOnFailure: the aggregated apiserver stamps it on the HelmRelease of every Application it serves. Any other strategy means the stamp is gone, and every footprint below would be reported as a note instead of failing the run." >&2
-    _cozy_guard_kubectl -n "$_ns" describe hr "${_hr}" >&2
+    _cozy_guard_kubectl "$@" --namespace "$_ns" describe hr "${_hr}" >&2
     return 1
   fi
   # An empty history is read against this release's own readiness. A Ready
@@ -5444,7 +5522,7 @@ cozy_guard_helmrelease() {
   if [ -z "${_history}" ]; then
     if [ "${_ready}" = "True" ]; then
       echo "Unexpected empty .status.history on Ready HelmRelease ${_hr} - Flux API shape may have changed." >&2
-      _cozy_guard_kubectl -n "$_ns" describe hr "${_hr}" >&2
+      _cozy_guard_kubectl "$@" --namespace "$_ns" describe hr "${_hr}" >&2
       return 1
     fi
     echo "» ${_hr} is not Ready and has no release history - no completed helm action to judge, not inspected"
@@ -5465,7 +5543,7 @@ cozy_guard_helmrelease() {
   # the strategy too and is pinned by csi_proxmox_install_retry_test.yaml.
   if [ "${_strategy}" = "RetryOnFailure" ]; then
     echo "HelmRelease ${_hr} carries a failed or uninstalled Snapshot, and its install strategy is RetryOnFailure, which retries a failed action in place instead of remediating it. An action on this release failed during the run; the release may have recovered on a retry since, and the failure is still the finding. On the tenant cilium the cause can sit outside the chart: its operator Deployment cannot schedule before a worker registers, so workers arriving more than two 10m install timeouts after the install started leave this Snapshot while still inside the node-join deadline. Compare the Snapshot times below with when the first node turned Ready before looking at the release." >&2
-    _cozy_guard_kubectl -n "$_ns" describe hr "${_hr}" >&2
+    _cozy_guard_kubectl "$@" --namespace "$_ns" describe hr "${_hr}" >&2
     return 1
   fi
   # Readiness decides the tense: a release that is not Ready carries its
@@ -5740,6 +5818,7 @@ run_kubernetes_test() {
     # The previous-version suite leaves it empty because OIDC is feature
     # coverage, not a compatibility matrix that justifies another upgrade.
     local enable_oidc="${5:-}"
+    local toggle_monitoring_agents="${6:-}"
     # The previous suite's baseline must not survive into this suite's cleanup
     # when this run fails before recording its own.
     rm -f -- "$(_cozy_linstor_pool_baseline_file)" || return 1
@@ -6782,6 +6861,11 @@ EOF
     cozy_assert_oidc_system "${test_name}"
     echo "Switching the running tenant cluster to OIDC CustomConfig mode..."
     cozy_switch_and_assert_oidc_custom_config "${test_name}"
+  fi
+
+  if [ "${toggle_monitoring_agents}" = "true" ]; then
+    echo "Turning Monitoring Agents on and off on the running tenant cluster..."
+    cozy_assert_monitoring_agents_removal "${test_name}"
   fi
 
   # Guard: neither the parent HelmRelease nor the addon releases it installs that
