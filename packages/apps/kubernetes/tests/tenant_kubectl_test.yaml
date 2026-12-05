@@ -1,0 +1,144 @@
+suite: tenant kubectl selection and management isolation
+values:
+  - values-ci.yaml
+release:
+  name: test
+  namespace: tenant-test
+tests:
+  - it: uses the default tenant minor rather than the management client
+    template: templates/talos/bootstrap-token-tenant-job.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^docker.io/alpine/k8s:1\.35\.11@sha256:'
+  - it: keeps management kubectl while installing an isolated tenant binary
+    template: templates/oidc-rbac-job.yaml
+    documentIndex: 3
+    set:
+      version: v1.31
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^docker.io/alpine/k8s:1\.33\.4@sha256:'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].image
+          pattern: '^docker.io/alpine/k8s:1\.31\.13@sha256:'
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: [/bin/sh, -ec, 'cp /usr/bin/kubectl /tenant-bin/kubectl']
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: tenant-bin
+            mountPath: /tenant-bin
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tenant-bin
+            mountPath: /tenant-bin
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tenant-bin
+            emptyDir: {}
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '/tenant-bin/kubectl --kubeconfig "\$KUBECONFIG_TENANT" apply --filename'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'EXISTING=\$\(/tenant-bin/kubectl --kubeconfig'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '/tenant-bin/kubectl --kubeconfig "\$KUBECONFIG_TENANT" delete clusterrolebinding'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '(?m)^  kubectl --namespace "\$RELEASE_NAMESPACE" patch secret'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '/tenant-bin/kubectl --namespace|PATH='
+  - it: uses the matching client for the tenant-only cleanup hook
+    template: templates/oidc-rbac-job.yaml
+    documentIndex: 4
+    values:
+      - values/oidc-system.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^docker.io/alpine/k8s:1\.35\.11@sha256:'
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-delete
+      - notExists:
+          path: spec.template.spec.initContainers
+  - it: does not render tenant cleanup with OIDC disabled
+    template: templates/oidc-rbac-job.yaml
+    asserts:
+      - hasDocuments:
+          count: 4
+  - it: applies the registry override to the tenant client
+    template: templates/talos/bootstrap-token-tenant-job.yaml
+    documentIndex: 1
+    set:
+      version: v1.34
+      _cluster.images-registry: registry.example.test
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^registry.example.test/docker.io/alpine/k8s:1\.34\.13@sha256:'
+  - it: installs the tenant client in the pre-delete Job on proxmox, keeping the management image
+    template: templates/delete.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      version: v1.31
+      substrate: proxmox
+      _namespace:
+        etcd: etcd-test
+      proxmox:
+        dnsServers: ["192.0.2.53"]
+        ipv4Config:
+          addresses: ["192.0.2.160-192.0.2.170"]
+          gateway: "192.0.2.1"
+          prefix: 24
+        ccm:
+          credentialsSecretName: proxmox-ccm-creds
+        csi:
+          enabled: true
+          credentialsSecretName: proxmox-csi-creds
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: docker.io/clastix/kubectl:v1.32
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].image
+          pattern: '^docker.io/alpine/k8s:1\.31\.13@sha256:'
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: [/bin/sh, -ec, 'cp /usr/bin/kubectl /tenant-bin/kubectl']
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tenant-bin
+            mountPath: /tenant-bin
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tenant-bin
+            emptyDir: {}
+  - it: leaves the kubevirt pre-delete Job without a tenant client, since it never calls the tenant API
+    template: templates/delete.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: tenant-bin
+            emptyDir: {}

@@ -50,6 +50,11 @@ VALS
         grab && /^[ ]*done[ ]*$/ && match($0, /[^ ]/) == indent { exit }
     ' "$work/script.sh" > "$work/loop.sh"
     [ -s "$work/loop.sh" ] || { echo "could not cut the Pod loop out of the hook" >&2; exit 1; }
+    # The loop calls the tenant API through the tenant client the Job's init
+    # container installs; point that path at the stub below.
+    grep -q -F '/tenant-bin/kubectl --kubeconfig' "$work/loop.sh" || { echo "the Pod loop does not use the tenant client" >&2; exit 1; }
+    sed "s|/tenant-bin/kubectl|$work/bin/kubectl|g" "$work/loop.sh" > "$work/loop.sandbox.sh"
+    mv "$work/loop.sandbox.sh" "$work/loop.sh"
 
     mkdir -p "$work/bin"
     # Stub kubectl, faithful to client-go's JSONPath for the two forms the loop
