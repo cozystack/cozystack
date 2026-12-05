@@ -48,3 +48,11 @@ bindImmediately: true
 ## @param {string} schedulingClass - Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.
 ## @maxLength 63
 schedulingClass: ""
+## @section Proxmox
+
+## @typedef {struct} Proxmox - Proxmox substrate settings. Read only when the platform runs virtual machines on Proxmox VE (`vmSubstrate: proxmox` in the platform values).
+## @field {string} [node] - Proxmox node the volume is created on. A VM can only attach disks that live on its own node. Empty takes the catalog's default node.
+
+## @param {Proxmox} proxmox - Proxmox substrate settings.
+proxmox:
+  node: ""
