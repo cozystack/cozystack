@@ -175,8 +175,9 @@ write_tree_file() {
 @test "an empty context or kubeconfig value is still caught" {
   write_tree_file packages/x/y/files/hook.sh "$(printf '%s\n' \
     'kubectl --context "" get pods --request-timeout=10s' \
+    "kubectl --context '' get pods --request-timeout=10s" \
     'kubectl --kubeconfig= get pods --request-timeout=10s' \
     'kubectl --context= get pods --request-timeout=10s')"
   run scan_tree
-  [ "${#lines[@]}" -eq 4 ]
+  [ "${#lines[@]}" -eq 5 ]
 }
