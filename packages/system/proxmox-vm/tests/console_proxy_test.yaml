@@ -86,25 +86,33 @@ tests:
   - it: lets the proxy read machines and connections, patch power state and delegate authorization
     template: templates/console-proxy-rbac.yaml
     asserts:
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ClusterRole
         equal:
           path: kind
           value: ClusterRole
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ClusterRole
         contains:
           path: rules
           content:
             apiGroups: ["proxmox.alperen.cloud"]
             resources: ["virtualmachines", "virtualmachinevolumes", "proxmoxconnections"]
             verbs: ["get", "list", "watch"]
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ClusterRole
         contains:
           path: rules
           content:
             apiGroups: ["proxmox.alperen.cloud"]
             resources: ["virtualmachines"]
             verbs: ["patch"]
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ClusterRole
         contains:
           path: rules
           content:
