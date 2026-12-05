@@ -1,0 +1,101 @@
+--- /dev/null
++++ b/cluster-autoscaler/cloudprovider/clusterapi/scale_bounds_test.go
+@@ -0,0 +1,98 @@
++package clusterapi
++
++import (
++	"encoding/json"
++	"errors"
++	"strings"
++	"testing"
++
++	autoscalingv1 "k8s.io/api/autoscaling/v1"
++	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
++	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apimachinery/pkg/runtime/schema"
++	scalefake "k8s.io/client-go/scale/fake"
++	clienttesting "k8s.io/client-go/testing"
++)
++
++func TestSetSizeDirectionalBounds(t *testing.T) {
++	for _, kind := range []string{machineSetKind, machineDeploymentKind} {
++		for _, tc := range []struct {
++			name      string
++			initial   int
++			desired   int
++			min       int
++			max       int
++			readError bool
++			wantError string
++		}{
++			{name: "decrease above max", initial: 4, desired: 3, min: 1, max: 2},
++			{name: "increase below min", initial: 1, desired: 2, min: 3, max: 10},
++			{name: "decrease below min", initial: 4, desired: 2, min: 3, max: 10, wantError: "size decrease too large"},
++			{name: "decrease while below min", initial: 2, desired: 1, min: 3, max: 10, wantError: "size decrease too large"},
++			{name: "decrease to min", initial: 4, desired: 3, min: 3, max: 10},
++			{name: "read failure below min", initial: 1, desired: 2, min: 3, max: 10, readError: true, wantError: "scale unavailable"},
++		} {
++			t.Run(kind+"/"+tc.name, func(t *testing.T) {
++				client := &scalefake.FakeScaleClient{}
++				stored := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: int32(tc.initial)}}
++				writes := 0
++				client.AddReactor("get", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
++					if tc.readError {
++						return true, nil, errors.New("scale unavailable")
++					}
++					return true, stored.DeepCopy(), nil
++				})
++				client.AddReactor("update", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
++					stored = action.(clienttesting.UpdateAction).GetObject().(*autoscalingv1.Scale).DeepCopy()
++					writes++
++					return true, stored.DeepCopy(), nil
++				})
++				client.AddReactor("patch", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
++					var patch autoscalingv1.Scale
++					if err := json.Unmarshal(action.(clienttesting.PatchAction).GetPatch(), &patch); err != nil {
++						return true, nil, err
++					}
++					stored.Spec.Replicas = patch.Spec.Replicas
++					writes++
++					return true, stored.DeepCopy(), nil
++				})
++				gvr := schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: "v1beta1", Resource: "machinesets"}
++				resource := &unstructured.Unstructured{Object: map[string]interface{}{
++					"kind":     kind,
++					"metadata": map[string]interface{}{"name": "pool", "namespace": "tenant-test"},
++					"spec":     map[string]interface{}{"replicas": int64(tc.initial)},
++				}}
++				sr := unstructuredScalableResource{
++					controller: &machineController{
++						managementScaleClient:     client,
++						machineSetResource:        gvr,
++						machineDeploymentResource: gvr,
++					},
++					unstructured: resource,
++					minSize:      tc.min,
++					maxSize:      tc.max,
++				}
++				err := sr.SetSize(tc.desired)
++				if tc.wantError != "" {
++					if err == nil || !strings.Contains(err.Error(), tc.wantError) {
++						t.Fatalf("expected %q, got %v", tc.wantError, err)
++					}
++					if writes != 0 || stored.Spec.Replicas != int32(tc.initial) {
++						t.Fatal("rejected scale request changed replicas")
++					}
++					return
++				}
++				if err != nil {
++					t.Fatal(err)
++				}
++				if writes != 1 || stored.Spec.Replicas != int32(tc.desired) {
++					t.Fatalf("expected one write of %d replicas, got %d writes and %d replicas", tc.desired, writes, stored.Spec.Replicas)
++				}
++				cached, found, err := unstructured.NestedInt64(resource.Object, "spec", "replicas")
++				if err != nil || !found || cached != int64(tc.desired) {
++					t.Fatalf("cached replicas = %d, found = %v, error = %v", cached, found, err)
++				}
++			})
++		}
++	}
++}
