@@ -99,12 +99,16 @@ tests:
         hasDocuments:
           count: 2
       - template: templates/proxmox-vm.yaml
-        documentIndex: 1
+        documentSelector:
+          path: kind
+          value: VirtualMachine
         equal:
           path: spec.vmSpec.network[0].bridge
           value: vmbr70
       - template: templates/proxmox-vm.yaml
-        documentIndex: 1
+        documentSelector:
+          path: kind
+          value: VirtualMachine
         equal:
           path: spec.vmSpec.memory
           value: 4096
@@ -146,12 +150,16 @@ tests:
         hasDocuments:
           count: 4
       - template: templates/proxmox-vm.yaml
-        documentIndex: 3
+        documentSelector:
+          path: kind
+          value: VirtualMachine
         equal:
           path: spec.vmSpec.network[1].vlan
           value: 101
       - template: templates/proxmox-vm.yaml
-        documentIndex: 3
+        documentSelector:
+          path: kind
+          value: VirtualMachine
         equal:
           path: spec.additionalConfig.cpu
           value: EPYC-Rome
@@ -171,7 +179,9 @@ tests:
         memory: 2Gi
     asserts:
       - template: templates/proxmox-vm.yaml
-        documentIndex: 1
+        documentSelector:
+          path: kind
+          value: VirtualMachine
         equal:
           path: spec.vmSpec.cores
           value: 2

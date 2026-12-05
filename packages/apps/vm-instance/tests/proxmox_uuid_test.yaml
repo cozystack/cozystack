@@ -74,7 +74,9 @@ kubernetesProvider:
           smbiosUUID: 11111111-2222-4333-9444-555555555555
 tests:
   - it: keeps the existing UUID with no seed
-    documentIndex: 1
+    documentSelector:
+      path: kind
+      value: VirtualMachine
     asserts:
       - equal:
           path: spec.vmSpec.smbiosUUID
@@ -82,7 +84,9 @@ tests:
   - it: takes the hash once a seed is set
     set:
       cloudInitSeed: rerun-1
-    documentIndex: 1
+    documentSelector:
+      path: kind
+      value: VirtualMachine
     asserts:
       - notEqual:
           path: spec.vmSpec.smbiosUUID
