@@ -26,7 +26,7 @@ spec:
       initContainers:
       {{- include "kubernetes.waitForAdminKubeconfig" $ | nindent 6 }}
       containers:
-      - image: "{{ $.Files.Get "images/cluster-autoscaler.tag" | trim }}"
+      - image: {{ include "kubernetes.clusterAutoscalerImage" $ | quote }}
         name: cluster-autoscaler
         resources:
           limits:
@@ -37,10 +37,11 @@ spec:
             memory: 128Mi
         {{- /* Without CAPI_VERSION the autoscaler reads the newest Cluster API
               version the management cluster serves, which is v1beta2 from
-              Cluster API v1.11. The 1.32 build lacks the fixes for reading
-              v1beta2 (kubernetes/autoscaler#8410 for scale from zero, #9458
-              for infrastructure references), so it stays on v1beta1, served
-              until Cluster API v1.16, until the image moves past them. */}}
+              Cluster API v1.11. The builds for the older minors lack the
+              fixes for reading v1beta2 (kubernetes/autoscaler#8410 for scale
+              from zero, #9458 for infrastructure references), so every image
+              stays on v1beta1, served until Cluster API v1.16, until the
+              oldest shipped minor carries them. */}}
         env:
         - name: CAPI_VERSION
           value: v1beta1
@@ -107,6 +108,12 @@ rules:
     - list
     - update
     - watch
+  - apiGroups:
+    - cluster.x-k8s.io
+    resources:
+    - machinedeployments/scale
+    verbs:
+    - patch
   - apiGroups:
     - infrastructure.cluster.x-k8s.io
     resources:

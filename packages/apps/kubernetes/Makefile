@@ -52,13 +52,21 @@ image-kubevirt-csi-driver:
 	rm -f images/kubevirt-csi-driver.json
 
 
-image-cluster-autoscaler:
+CLUSTER_AUTOSCALER_VERSIONS := 1.31.5 1.32.7 1.33.6 1.34.6 1.35.3 1.36.2 1.37.0
+CLUSTER_AUTOSCALER_MINORS := $(sort $(basename $(CLUSTER_AUTOSCALER_VERSIONS)))
+AUTOSCALER_IMAGE = $(if $(filter 1.32,$*),cluster-autoscaler,cluster-autoscaler-v$*)
+
+.PHONY: image-cluster-autoscaler
+image-cluster-autoscaler: $(addprefix image-cluster-autoscaler-,$(CLUSTER_AUTOSCALER_MINORS))
+
+image-cluster-autoscaler-%:
 	docker buildx build images/cluster-autoscaler \
-		$(call image-tags,cluster-autoscaler,$(KUBERNETES_PKG_TAG)) \
-		$(call cache-args,cluster-autoscaler) \
-		--metadata-file images/cluster-autoscaler.json \
+		--build-arg AUTOSCALER_VERSION=$(filter $*.%,$(CLUSTER_AUTOSCALER_VERSIONS)) \
+		$(call image-tags,$(AUTOSCALER_IMAGE),$(KUBERNETES_PKG_TAG)) \
+		$(call cache-args,$(AUTOSCALER_IMAGE)) \
+		--metadata-file images/$(AUTOSCALER_IMAGE).json \
 		$(BUILDX_ARGS)
-	echo "$(REGISTRY)/cluster-autoscaler:$(IMAGE_TAG)@$$(yq e '."containerimage.digest"' images/cluster-autoscaler.json -o json -r)" \
-		> images/cluster-autoscaler.tag
-	rm -f images/cluster-autoscaler.json
+	digest=$$(yq --exit-status --unwrapScalar '."containerimage.digest"' images/$(AUTOSCALER_IMAGE).json) && \
+		printf '%s\n' "$(REGISTRY)/$(AUTOSCALER_IMAGE):$(IMAGE_TAG)@$${digest}" > images/$(AUTOSCALER_IMAGE).tag
+	rm -f images/$(AUTOSCALER_IMAGE).json
 
