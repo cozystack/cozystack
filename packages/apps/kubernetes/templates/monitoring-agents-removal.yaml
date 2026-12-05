@@ -1,0 +1,127 @@
+{{- /* The legacy release is the migration checkpoint; no live values enter the new release. */}}
+{{- if lookup "helm.toolkit.fluxcd.io/v2" "HelmRelease" .Release.Namespace (printf "%s-cozy-victoria-metrics-operator" .Release.Name) }}
+{{- $name := printf "%s-ma-removal" .Release.Name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups:
+      - helm.toolkit.fluxcd.io
+    resources:
+      - helmreleases
+    resourceNames:
+      - {{ .Release.Name }}-monitoring-agents
+      - {{ .Release.Name }}-cozy-victoria-metrics-operator
+    verbs:
+      - get
+      - patch
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  labels:
+    {{- include "kubernetes.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "kubernetes.selectorLabels" . | nindent 8 }}
+        policy.cozystack.io/allow-to-apiserver: "true"
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remove
+          image: {{ include "cozy-lib.image" (list (.Files.Get "images/kubectl.tag" | trim) $) | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: {{ .Release.Namespace }}
+            - name: HELMRELEASE
+              value: {{ .Release.Name }}-monitoring-agents
+            - name: OPERATOR_HELMRELEASE
+              value: {{ .Release.Name }}-cozy-victoria-metrics-operator
+            - name: DEADLINE_SECONDS
+              value: "840"
+            - name: TENANT_KUBECONFIG
+              value: /tenant/kubeconfig
+          command:
+            - /bin/sh
+            - -c
+            - {{ .Files.Get "files/remove-monitoring-agents.sh" | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: tenant-kubeconfig
+              mountPath: /tenant
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: tenant-kubeconfig
+          secret:
+            secretName: {{ .Release.Name }}-admin-kubeconfig
+            items:
+              - key: super-admin.svc
+                path: kubeconfig
+{{- end }}
