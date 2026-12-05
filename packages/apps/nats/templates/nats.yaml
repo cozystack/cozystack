@@ -43,6 +43,65 @@
 
 {{- include "nats.assertPlainConfig" (list "config.merge" $merge) }}
 
+{{- /* One replica runs a standalone server: the upstream chart requires 2 or
+       more cluster replicas with JetStream, and a one-server cluster never
+       elects a meta leader. With clustering off the upstream chart always
+       runs one pod, so 0 stays a cluster scaled to zero.
+
+       The two modes cannot read each other's JetStream store on the same
+       volume: a cluster deletes the streams a standalone server left as
+       orphans, and a standalone server does not load replicated streams. So
+       a running StatefulSet keeps its mode. A one-server cluster from before
+       this mode existed never ran JetStream and may become standalone, unless
+       its servers were scaled down by hand from the replicas its HelmRelease
+       still asks for, or that HelmRelease is gone and cannot tell.
+
+       A StatefulSet at zero replicas does not tell which mode wrote the
+       volumes it still has: whenScaled: Delete removes them only after the
+       pods are gone. Volumes left without a StatefulSet tell as little. So
+       no server starts while a volume it would reuse is still there. */}}
+{{- $replicas := int .Values.replicas }}
+{{- $standalone := eq $replicas 1 }}
+{{- if $standalone }}
+  {{- range $section, $block := $merge }}
+    {{- if and (has (lower $section) (list "cluster" "gateway")) (kindIs "map" $block) }}
+      {{- range $key, $value := $block }}
+        {{- if and (has (lower $key) (list "listen" "port")) $value }}
+          {{- fail (printf "nats: config.merge sets %s.%s, which makes the single server run JetStream as a cluster, and with no routes it does not start. Remove it, or run 2 or more replicas." $section $key) }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- $live := lookup "apps/v1" "StatefulSet" .Release.Namespace .Release.Name }}
+{{- $liveReplicas := int (dig "spec" "replicas" 0 $live) }}
+{{- if gt $liveReplicas 0 }}
+  {{- $clustered := false }}
+  {{- range $live.spec.template.spec.containers }}
+    {{- range .ports }}
+      {{- if eq .name "cluster" }}
+        {{- $clustered = true }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+  {{- $system := lookup "helm.toolkit.fluxcd.io/v2" "HelmRelease" .Release.Namespace (printf "%s-system" .Release.Name) }}
+  {{- $asked := int (dig "spec" "values" "nats" "config" "cluster" "replicas" 0 $system) }}
+  {{- if and (not $clustered) (gt $replicas 1) }}
+    {{- fail (printf "nats: %s runs a standalone server, and %d replicas would make it a cluster that deletes the streams stored by the standalone server. Keep replicas at 1, or create a new NATS with %d replicas and move the streams to it." .Release.Name $replicas $replicas) }}
+  {{- end }}
+  {{- if and $clustered $standalone (or (gt $liveReplicas 1) (not $system) (gt $asked 1)) }}
+    {{- fail (printf "nats: %s runs a cluster, and 1 replica would make it a standalone server that does not load the cluster's replicated streams. Keep 2 or more replicas, or create a new NATS with 1 replica and move the streams to it." .Release.Name) }}
+  {{- end }}
+{{- else if gt $replicas 0 }}
+  {{- $claim := printf "%s-js-%s-" .Release.Name .Release.Name }}
+  {{- range (lookup "v1" "PersistentVolumeClaim" .Release.Namespace "").items | default list }}
+    {{- $ordinal := trimPrefix $claim .metadata.name }}
+    {{- if and (hasPrefix $claim .metadata.name) (regexMatch "^[0-9]+$" $ordinal) (lt (int $ordinal) $replicas) }}
+      {{- fail (printf "nats: %s runs no server, and its volume %s, which may hold the JetStream store of the other mode, is not deleted yet. Start the servers once it is gone." $.Release.Name .metadata.name) }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
 {{- if .Values.users }}
 apiVersion: v1
 kind: Secret
@@ -105,7 +164,7 @@ spec:
             secretName: {{ .Release.Name }}-tls
         {{- end }}
         cluster:
-          enabled: true
+          enabled: {{ not $standalone }}
           routeURLs:
             k8sClusterDomain: {{ $clusterDomain | quote }}
             {{- if $tlsEnabled }}

@@ -55,7 +55,7 @@
 ## @value xlarge
 ## @value 2xlarge
 
-## @param {int} replicas - Number of replicas.
+## @param {int} replicas - Number of replicas. One replica runs a standalone server and two or more run a cluster. A running instance keeps its mode, because neither reads the JetStream streams of the other, so scaling between 1 and 2 or more replicas is refused.
 replicas: 2
 
 ## @param {Resources} [resources] - Explicit CPU and memory configuration for each NATS replica. When omitted, the preset defined in `resourcesPreset` is applied.
