@@ -1,16 +1,6 @@
 #!/usr/bin/env bats
-# Unit test: the refusals of the Talos to Kubernetes support-matrix guard in
-# packages/apps/kubernetes-nodes (kubernetes-nodes.assertTalosSupportsKubernetes,
-# called from templates/nodegroup.yaml for talos.version and again for the
-# release osImage resolves to).
-#
-# On the shipped chart a refusal is unreachable: the values schema offers only
-# Kubernetes versions the v1.13 row lists, and files/versions.yaml, which another
-# template fails on first, holds the same set. The guard is there for the day a
-# Talos row stops listing a version the chart still offers. So this renders a
-# copy of the chart with --skip-schema-validation and one extra versions.yaml row
-# for a version the matrix does not list. The pairings the guard lets through
-# are in the chart's own tests/talos_k8s_support_matrix_test.yaml.
+# Kubernetes v1.30 is added only to this chart copy so the matrix refusal is
+# exercised independently of the shipped schema and version-map bounds.
 
 load test_helper
 
@@ -46,7 +36,7 @@ render_pool() {
     echo "render succeeded with Kubernetes v1.30 on Talos v1.13.6" >&2
     return 1
   fi
-  printf '%s\n' "$out" | grep -qF "Kubernetes v1.30 is not supported by Talos v1.13.6. Supported versions: [v1.31 v1.32 v1.33 v1.34 v1.35 v1.36]. Bump 'version' or set talos.version explicitly." \
+  printf '%s\n' "$out" | grep -qF "Kubernetes v1.30 is not supported by Talos v1.13.6. Supported versions: [v1.31 v1.32 v1.33 v1.34 v1.35 v1.36]. Choose a Kubernetes version this Talos release supports, or set talos.version to a Talos release that supports it." \
     || { echo "$out" >&2; return 1; }
 }
 
@@ -59,8 +49,6 @@ render_pool() {
     || { echo "$out" >&2; return 1; }
 }
 
-# talos.version names a minor the matrix does not list, so the first call lets the
-# pool through and only the call fed the osImage release can refuse it.
 @test "a Kubernetes version outside the row of osImage.factory.version is refused" {
   if out=$(render_pool --set version=v1.30 --set talos.version=v1.12.0 --set osImage.factory.version=v1.13.0); then
     echo "render succeeded with Kubernetes v1.30 on Talos v1.13.0 reached through osImage.factory" >&2

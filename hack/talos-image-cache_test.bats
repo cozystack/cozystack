@@ -81,6 +81,102 @@ load test_helper
     [ "$kinds" = "CiliumClusterwideNetworkPolicy" ]
 }
 
+@test "the mirror seeds the chart default and the release the latest suite pins" {
+    . hack/e2e-chainsaw/_lib/talos-image-cache.sh
+    work=$(mktemp -d)
+    default=$(yq '.talos.version' packages/apps/kubernetes-nodes/values.yaml)
+    talos_image_cache_manifest deadbeef > "$work/manifest.yaml"
+    if grep -q '__[A-Z_]*__' "$work/manifest.yaml"; then echo "unsubstituted placeholder left in the manifest" >&2; exit 1; fi
+    script=$(yq 'select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]' "$work/manifest.yaml")
+    printf '%s\n' "$script" | grep -qxF "for version in $default $COZY_E2E_LATEST_TALOS_RELEASE; do"
+    printf '%s\n' "$script" | grep -qF 'dest="/data/image/deadbeef/${version}/openstack-amd64.raw.xz"'
+    printf '%s\n' "$script" | sh -n
+    rm -rf "$work"
+}
+
+@test "a failed seed of the pinned release keeps the default release seeded" {
+    . hack/e2e-chainsaw/_lib/talos-image-cache.sh
+    work=$(mktemp -d)
+    default=$(yq '.talos.version' packages/apps/kubernetes-nodes/values.yaml)
+    talos_image_cache_manifest deadbeef > "$work/manifest.yaml"
+    yq 'select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]' "$work/manifest.yaml" \
+        | sed "s|/data/|$work/data/|g" > "$work/seed.sh"
+    mkdir "$work/bin"
+    printf '%s\n' '#!/bin/sh' \
+        'for a in "$@"; do case "$a" in */'"$COZY_E2E_LATEST_TALOS_RELEASE"'/*) exit 22 ;; esac; done' \
+        'while [ $# -gt 0 ]; do [ "$1" = --output ] && printf image > "$2"; shift; done' > "$work/bin/curl"
+    chmod +x "$work/bin/curl"
+    PATH="$work/bin:$PATH" sh -ec "$(cat "$work/seed.sh")" > "$work/seed.log" 2>&1 || { cat "$work/seed.log" >&2; exit 1; }
+    [ -s "$work/data/image/deadbeef/$default/openstack-amd64.raw.xz" ]
+    [ ! -e "$work/data/image/deadbeef/$COZY_E2E_LATEST_TALOS_RELEASE/openstack-amd64.raw.xz" ]
+    grep -qF "WARNING: could not seed $COZY_E2E_LATEST_TALOS_RELEASE" "$work/seed.log"
+    rm -rf "$work"
+}
+
+@test "the pinned release download is bounded so the default release is served promptly" {
+    . hack/e2e-chainsaw/_lib/talos-image-cache.sh
+    work=$(mktemp -d)
+    default=$(yq '.talos.version' packages/apps/kubernetes-nodes/values.yaml)
+    talos_image_cache_manifest deadbeef > "$work/manifest.yaml"
+    yq 'select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]' "$work/manifest.yaml" \
+        | sed "s|/data/|$work/data/|g" > "$work/seed.sh"
+    mkdir "$work/bin"
+    printf '%s\n' '#!/bin/sh' \
+        'printf "%s\n" "$*" >> "'"$work"'/calls"' \
+        'while [ $# -gt 0 ]; do [ "$1" = --output ] && printf image > "$2"; shift; done' > "$work/bin/curl"
+    chmod +x "$work/bin/curl"
+    PATH="$work/bin:$PATH" sh -ec "$(cat "$work/seed.sh")" > "$work/seed.log" 2>&1 || { cat "$work/seed.log" >&2; exit 1; }
+    pinned=$(grep -F "/$COZY_E2E_LATEST_TALOS_RELEASE/" "$work/calls")
+    printf '%s\n' "$pinned" | grep -qF -- '--max-time 300'
+    printf '%s\n' "$pinned" | grep -qF -- '--retry-max-time 120'
+    if grep -F "/$default/" "$work/calls" | grep -qF -- '--max-time'; then
+        echo "FAIL: the mandatory default release download got the short budget" >&2; false
+    fi
+    rm -rf "$work"
+}
+
+@test "a pinned release equal to the default is seeded once with the full budget" {
+    . hack/e2e-chainsaw/_lib/talos-image-cache.sh
+    work=$(mktemp -d)
+    COZY_E2E_LATEST_TALOS_RELEASE=$(yq '.talos.version' packages/apps/kubernetes-nodes/values.yaml)
+    talos_image_cache_manifest deadbeef > "$work/manifest.yaml"
+    yq 'select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]' "$work/manifest.yaml" \
+        | sed "s|/data/|$work/data/|g" > "$work/seed.sh"
+    mkdir "$work/bin"
+    printf '%s\n' '#!/bin/sh' \
+        'printf "%s\n" "$*" >> "'"$work"'/calls"' \
+        'while [ $# -gt 0 ]; do [ "$1" = --output ] && printf image > "$2"; shift; done' > "$work/bin/curl"
+    chmod +x "$work/bin/curl"
+    PATH="$work/bin:$PATH" sh -ec "$(cat "$work/seed.sh")" > "$work/seed.log" 2>&1 || { cat "$work/seed.log" >&2; exit 1; }
+    [ "$(wc -l < "$work/calls" | tr -d ' ')" -eq 1 ]
+    grep -qF -- '--retry 30' "$work/calls"
+    rm -rf "$work"
+}
+
+@test "a failed seed of the default release still fails the mirror" {
+    . hack/e2e-chainsaw/_lib/talos-image-cache.sh
+    work=$(mktemp -d)
+    default=$(yq '.talos.version' packages/apps/kubernetes-nodes/values.yaml)
+    talos_image_cache_manifest deadbeef > "$work/manifest.yaml"
+    yq 'select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]' "$work/manifest.yaml" \
+        | sed "s|/data/|$work/data/|g" > "$work/seed.sh"
+    mkdir "$work/bin"
+    printf '%s\n' '#!/bin/sh' \
+        'for a in "$@"; do case "$a" in */'"$default"'/*) exit 22 ;; esac; done' \
+        'while [ $# -gt 0 ]; do [ "$1" = --output ] && printf image > "$2"; shift; done' > "$work/bin/curl"
+    chmod +x "$work/bin/curl"
+    if PATH="$work/bin:$PATH" sh -ec "$(cat "$work/seed.sh")" > "$work/seed.log" 2>&1; then
+        echo "FAIL: the seed succeeded without the default release" >&2; false
+    fi
+    rm -rf "$work"
+}
+
+@test "seeded image paths map to their Talos releases" {
+    . hack/e2e-chainsaw/_lib/talos-image-cache.sh
+    got=$(printf '%s\n' /data/image/abc/v1.13.12/openstack-amd64.raw.xz /data/image/abc/v1.14.7/openstack-amd64.raw.xz /data/other | talos_image_cache_seeded_releases | tr '\n' ' ')
+    [ "$got" = "v1.13.12 v1.14.7 " ]
+}
+
 @test "range server records transfer outcome, bytes and duration" {
     script=$(yq 'select(.kind == "ConfigMap") | .data."serve.py"' hack/e2e-talos-image-cache.yaml)
 

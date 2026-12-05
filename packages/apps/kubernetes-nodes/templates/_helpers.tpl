@@ -283,16 +283,11 @@ release is paired with a Kubernetes minor outside that Talos minor's support
 window. Each Talos minor supports a bounded window of Kubernetes minors; running
 a kubelet outside it produces a silently broken Talos+kubelet combination that no
 HelmRelease condition can detect, so the render is where it has to be caught.
-Source: https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix
+Sources: https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix
+https://docs.siderolabs.com/talos/v1.14/getting-started/support-matrix
 
-A named template rather than an inline block because the pool resolves TWO Talos
-versions and both reach a worker. `talos.version` is the pool default, and
-`image.builtin.version` / `image.factory.version` override it for the boot disk
-AND for the in-guest installer the reconcile Job writes. Checking only the first
-leaves an asymmetry a reader would not expect: a known-bad pairing set through
-`talos.version` is rejected, while the same pairing reached through an
-`image.*.version` override renders clean. The matrix literal lives here, once, so
-the two call sites cannot drift apart.
+A named template because two call sites share the matrix: the effective release
+of a kubevirt pool, which osImage may override, and talos.version on proxmox.
 
 A Talos minor the matrix does not list passes. That is deliberate and unchanged:
 the matrix is a hand-maintained table, and failing closed on it would block every
@@ -306,6 +301,7 @@ change, appended to the message).
 {{- define "kubernetes-nodes.assertTalosSupportsKubernetes" -}}
 {{- $talosK8sSupportMatrix := dict
       "v1.13" (list "v1.31" "v1.32" "v1.33" "v1.34" "v1.35" "v1.36")
+      "v1.14" (list "v1.33" "v1.34" "v1.35" "v1.36" "v1.37")
 -}}
 {{- $talosMinor := regexFind "^v[0-9]+\\.[0-9]+" (.talosVersion | toString) -}}
 {{- with index $talosK8sSupportMatrix $talosMinor -}}
