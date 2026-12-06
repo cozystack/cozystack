@@ -52,6 +52,19 @@ kubernetesProvider:
       gvr: {group: storage.k8s.io, version: v1, resource: storageclasses}
       namespaced: false
   objects:
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata:
+        name: talos-worker-ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515-v1.14.2
+        namespace: cozy-public
+      spec:
+        storage:
+          resources:
+            requests:
+              storage: 6Gi
+          storageClassName: replicated
+      status:
+        phase: Succeeded
     - kind: VirtualMachineClusterInstancetype
       apiVersion: instancetype.kubevirt.io/v1beta1
       metadata: {name: u1.medium}
@@ -559,3 +572,19 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'is not a plain http\(s\) URL'
+
+  - it: clones the explicitly selected Talos v1.14 golden for Kubernetes v1.37
+    set:
+      version: v1.37
+      instanceType: ""
+      resources:
+        cpu: "2"
+        memory: 4Gi
+      osImage:
+        builtin:
+          version: v1.14.2
+    documentSelector: {path: kind, value: KubevirtMachineTemplate}
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.pvc.name
+          value: talos-worker-ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515-v1.14.2

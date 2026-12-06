@@ -27,8 +27,8 @@
 # ClusterIP with a 206; otherwise it falls back to the public factory, so the
 # mirror can only help, never make CI worse.
 #
-# The __SCHEMATIC_ID__ / __TALOS_VERSION__ placeholders are substituted at apply
-# time by hack/e2e-install-cozystack.bats from packages/apps/kubernetes-nodes/values.yaml.
+# The __SCHEMATIC_ID__ / __TALOS_VERSIONS__ placeholders are substituted at apply
+# time by talos_image_cache_manifest in hack/e2e-chainsaw/_lib/talos-image-cache.sh.
 #
 # CI band-aid, not a product artifact. The durable fix is the overridable
 # `talos.imageFactoryURL` chart value this manifest exercises; a self-hosted
@@ -82,8 +82,16 @@ spec:
           command: [/bin/sh, -ec]
           args:
             - |
-              dest="/data/image/__SCHEMATIC_ID__/__TALOS_VERSION__/openstack-amd64.raw.xz"
-              url="https://factory.talos.dev/image/__SCHEMATIC_ID__/__TALOS_VERSION__/openstack-amd64.raw.xz"
+              # The first release is the chart default and must seed; a later one
+              # that fails is skipped, and pools pinned to it import from the
+              # public factory, because the harness reads which files exist.
+              # A later release gets a bounded budget: the Deployment stays
+              # unavailable, and the default release unserved, until the loop ends.
+              first=1
+              budget="--retry 30 --retry-delay 15"
+              for version in __TALOS_VERSIONS__; do
+              dest="/data/image/__SCHEMATIC_ID__/${version}/openstack-amd64.raw.xz"
+              url="https://factory.talos.dev/image/__SCHEMATIC_ID__/${version}/openstack-amd64.raw.xz"
               mkdir -p "$(dirname "$dest")"
               echo "seeding $dest from $url"
               # --retry-all-errors + a long retry budget rides out the mid-transfer
@@ -93,12 +101,21 @@ spec:
               # not an "error", so --retry-all-errors alone would let it hang out
               # the whole rollout budget; the abort is then retried like any other
               # failure.
-              curl --fail --location --show-error \
-                   --retry 30 --retry-all-errors --retry-delay 15 \
+              if curl --fail --location --show-error \
+                   $budget --retry-all-errors \
                    --connect-timeout 30 --speed-time 60 --speed-limit 1024 \
                    --output "$dest" \
-                   "$url"
-              ls -la "$dest"
+                   "$url"; then
+                ls -la "$dest"
+              elif [ "$first" = 1 ]; then
+                exit 1
+              else
+                rm -f "$dest"
+                echo "WARNING: could not seed ${version}; pools pinned to it import from the public factory"
+              fi
+              first=0
+              budget="--retry 2 --retry-delay 10 --retry-max-time 120 --max-time 300"
+              done
           volumeMounts:
             - name: data
               mountPath: /data

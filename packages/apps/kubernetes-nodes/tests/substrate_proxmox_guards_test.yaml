@@ -45,3 +45,22 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "substrate proxmox requires proxmox.dnsServers: an off-cluster worker cannot resolve through the management cluster's CoreDNS"
+
+  - it: refuses a Kubernetes version the default Talos release does not support
+    set:
+      version: v1.37
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Kubernetes v1.37 is not supported by Talos v1.13.12\.'
+
+  - it: accepts that Kubernetes version with a Talos release that supports it
+    set:
+      version: v1.37
+      talos:
+        version: v1.14.7
+      proxmox:
+        dnsServers: ["8.8.8.8"]
+        network:
+          bridge: vmbr0
+    asserts:
+      - notFailedTemplate: {}

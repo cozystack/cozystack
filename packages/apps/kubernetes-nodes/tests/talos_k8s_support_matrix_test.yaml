@@ -1,15 +1,5 @@
 suite: Talos to Kubernetes support-matrix guard (assertTalosSupportsKubernetes)
 
-# The guard is keyed by Talos minor and consulted twice in nodegroup.yaml: once
-# for talos.version and once for the release osImage resolves to. These cases
-# pin the pairings it has to let through: each one fails if the matrix row loses
-# the Kubernetes version under test.
-#
-# The refusals are in hack/kubernetes-nodes-talos-matrix.bats. The values schema
-# offers only Kubernetes versions the v1.13 row lists, so no schema-valid input
-# reaches a refusal, and helm-unittest always validates the schema; the bats file
-# renders with --skip-schema-validation instead.
-
 templates:
   - templates/nodegroup.yaml
 
@@ -40,7 +30,7 @@ tests:
       - hasDocuments:
           count: 4
 
-  - it: renders the newest Kubernetes version the schema offers against the default Talos
+  - it: renders Kubernetes v1.35 against the default Talos
     set:
       version: "v1.35"
     asserts:
@@ -60,3 +50,59 @@ tests:
           path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
           value: https://factory.talos.dev/image/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515/v1.13.0/openstack-amd64.raw.xz
         documentSelector: {path: kind, value: KubevirtMachineTemplate}
+
+  - it: renders Kubernetes v1.37 with an explicit Talos v1.14 release
+    set:
+      version: v1.37
+      talos.version: v1.14.2
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: renders Kubernetes v1.37 with a Talos v1.14 factory override instead of the default OS
+    set:
+      version: v1.37
+      osImage.factory.version: v1.14.2
+    documentSelector: {path: kind, value: KubevirtMachineTemplate}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          pattern: '/v1\.14\.2/openstack-amd64\.raw\.xz$'
+
+  - it: refuses Kubernetes v1.37 on the shipped Talos v1.13 default
+    set:
+      version: v1.37
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Kubernetes v1.37 is not supported by Talos v1.13.12\..*set talos\.version to a Talos release that supports it\.'
+
+  - it: refuses Kubernetes v1.31 on Talos v1.14
+    set:
+      version: v1.31
+      talos.version: v1.14.2
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Kubernetes v1.31 is not supported by Talos v1.14.2\.'
+
+  - it: refuses Kubernetes v1.32 on Talos v1.14
+    set:
+      version: v1.32
+      talos.version: v1.14.2
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Kubernetes v1.32 is not supported by Talos v1.14.2\.'
+
+  - it: refuses an unsupported factory OS even when the pool default supports Kubernetes v1.32
+    set:
+      version: v1.32
+      osImage.factory.version: v1.14.2
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Kubernetes v1.32 is not supported by Talos v1.14.2\..*through its osImage override.*set the osImage version to a Talos release that supports it\.'
+
+  - it: accepts the effective Talos v1.13 override when an unused default would reject Kubernetes v1.31
+    set:
+      version: v1.31
+      talos.version: v1.14.2
+      osImage.factory.version: v1.13.12
+    asserts:
+      - notFailedTemplate: {}
