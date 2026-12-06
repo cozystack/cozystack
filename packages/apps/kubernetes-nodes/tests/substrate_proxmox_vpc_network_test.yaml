@@ -21,7 +21,7 @@ set:
     memory: 4Gi
   substrate: proxmox
   proxmox:
-    templateTags: [capmox-template, cozystack, talos, talos-v1.13.6]
+    templateTags: [capmox-template, cozystack, talos, talos-v1.13.12]
     network:
       vpc: net
       subnet: private
