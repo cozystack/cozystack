@@ -1628,6 +1628,8 @@ func (r *Reconciler) renderGateway(tgw *gatewayv1alpha1.TenantGateway, dynHostna
 		})
 	}
 
+	applyTLSOptions(listeners, tgw.Spec.TLSOptions)
+
 	className := gatewayClassName(tgw)
 
 	// Gateway API caps spec.listeners at 64 and rejects the object
@@ -1823,4 +1825,23 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.mapGatewayClassToTenantGateways),
 		).
 		Complete(r)
+}
+
+// applyTLSOptions copies opts into tls.options of every TLS-terminate
+// listener. Passthrough listeners are skipped: the Gateway does not
+// terminate TLS there, so termination options have nothing to apply to.
+func applyTLSOptions(listeners []gatewayv1.Listener, opts map[string]string) {
+	if len(opts) == 0 {
+		return
+	}
+	for i := range listeners {
+		tls := listeners[i].TLS
+		if tls == nil || tls.Mode == nil || *tls.Mode != gatewayv1.TLSModeTerminate {
+			continue
+		}
+		tls.Options = make(map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue, len(opts))
+		for k, v := range opts {
+			tls.Options[gatewayv1.AnnotationKey(k)] = gatewayv1.AnnotationValue(v)
+		}
+	}
 }

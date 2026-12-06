@@ -216,6 +216,17 @@ spec:
       {{- end }}
     {{- end }}
   {{- end }}
+  {{- if and (ne $tlsTermination "edge") .Values.tlsOptions }}
+  tlsOptions:
+    {{- range $k, $v := .Values.tlsOptions }}
+    {{- /* Gateway API AnnotationKey form. A key is written as a YAML key, so
+           anything outside it could reshape the document. */}}
+    {{- if not (and (le (len $k) 253) (regexMatch "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]/)?([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9]$" $k)) }}
+      {{- fail (printf "packages/extra/gateway: tlsOptions key %q is not a Gateway API annotation key (domain/name)" $k) }}
+    {{- end }}
+    {{ $k | quote }}: {{ $v | quote }}
+    {{- end }}
+  {{- end }}
   {{- with $passthrough }}
   tlsPassthroughServices:
     {{- range . }}
