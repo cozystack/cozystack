@@ -76,7 +76,7 @@ tests:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.33\.13(\s|$)'
 
-  - it: resolves v1.34 to MachineDeployment v1.34.9
+  - it: resolves v1.34 to MachineDeployment v1.34.13
     template: templates/nodegroup.yaml
     set:
       version: v1.34
@@ -84,9 +84,9 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.version
-          value: v1.34.9
+          value: v1.34.13
 
-  - it: resolves v1.34 to kubelet v1.34.9
+  - it: resolves v1.34 to kubelet v1.34.13
     template: templates/talos-reconcile-job.yaml
     set:
       version: v1.34
@@ -94,9 +94,9 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.34\.9(\s|$)'
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.34\.13(\s|$)'
 
-  - it: resolves v1.35 to MachineDeployment v1.35.6
+  - it: resolves v1.35 to MachineDeployment v1.35.11
     template: templates/nodegroup.yaml
     set:
       version: v1.35
@@ -104,9 +104,9 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.version
-          value: v1.35.6
+          value: v1.35.11
 
-  - it: resolves v1.35 to kubelet v1.35.6
+  - it: resolves v1.35 to kubelet v1.35.11
     template: templates/talos-reconcile-job.yaml
     set:
       version: v1.35
@@ -114,7 +114,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.35\.6(\s|$)'
+          pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.35\.11(\s|$)'
 
   - it: resolves v1.36 to MachineDeployment v1.36.7
     template: templates/nodegroup.yaml
@@ -158,10 +158,10 @@ tests:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'image: ghcr\.io/siderolabs/kubelet:v1\.37\.3(\s|$)'
 
-  - it: keeps the shipped default on Kubernetes v1.35.6
+  - it: keeps the shipped default on Kubernetes v1.35.11
     template: templates/nodegroup.yaml
     documentSelector: {path: kind, value: MachineDeployment}
     asserts:
       - equal:
           path: spec.template.spec.version
-          value: v1.35.6
+          value: v1.35.11

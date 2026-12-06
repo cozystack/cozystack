@@ -255,7 +255,7 @@ tests:
           value: KubevirtMachineTemplate
       - equal:
           path: spec.template.spec.bootstrap.configRef.name
-          value: kubernetes-myk8s-md0-b2eebb
+          value: kubernetes-myk8s-md0-501abd
         documentSelector:
           path: kind
           value: MachineDeployment

@@ -37,22 +37,22 @@ tests:
       - equal:
           path: spec.version
           value: v1.33.13
-  - it: resolves v1.34 to v1.34.9
+  - it: resolves v1.34 to v1.34.13
     set:
       version: v1.34
     documentSelector: {path: kind, value: KamajiControlPlane}
     asserts:
       - equal:
           path: spec.version
-          value: v1.34.9
-  - it: resolves v1.35 to v1.35.6
+          value: v1.34.13
+  - it: resolves v1.35 to v1.35.11
     set:
       version: v1.35
     documentSelector: {path: kind, value: KamajiControlPlane}
     asserts:
       - equal:
           path: spec.version
-          value: v1.35.6
+          value: v1.35.11
   - it: resolves v1.36 to v1.36.7
     set:
       version: v1.36
@@ -78,9 +78,9 @@ tests:
       - notExists:
           path: spec.addons.konnectivity.server.version
 
-  - it: keeps the shipped default on Kubernetes v1.35.6
+  - it: keeps the shipped default on Kubernetes v1.35.11
     documentSelector: {path: kind, value: KamajiControlPlane}
     asserts:
       - equal:
           path: spec.version
-          value: v1.35.6
+          value: v1.35.11
