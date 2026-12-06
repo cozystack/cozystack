@@ -630,14 +630,11 @@ the two.
     | toYaml -}}
 {{- end -}}
 
-{{- /* Every variant but the isp-hosted ones installs Cilium itself, so the
-       policies render unconditionally there: a CRD missing at render time
-       must fail the install. isp-hosted runs on the host's CNI, which may or
-       may not be Cilium, so it renders them only when the API is served. */ -}}
+{{- /* The policies are Cilium objects, so they render only when the cluster
+       serves the cilium.io/v2 CiliumNetworkPolicy API. The platform variant
+       does not say which CNI is installed, so the check is on the API. */ -}}
 {{- define "kubernetes-nodes.ciliumPolicies" -}}
-{{- if not (has (include "cozy-lib.bundle-name" .) (list "isp-hosted" "isp-hosted-slim")) -}}
-true
-{{- else if .Capabilities.APIVersions.Has "cilium.io/v2/CiliumNetworkPolicy" -}}
+{{- if .Capabilities.APIVersions.Has "cilium.io/v2/CiliumNetworkPolicy" -}}
 true
 {{- end -}}
 {{- end -}}

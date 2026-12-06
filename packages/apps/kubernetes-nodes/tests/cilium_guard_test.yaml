@@ -21,6 +21,23 @@ set:
     cpu: "2"
     memory: 4Gi
 tests:
+  - it: renders no CiliumNetworkPolicy when the cilium.io API is not served
+    asserts:
+      - template: templates/talos-reconcile-job.yaml
+        documentSelector:
+          path: kind
+          value: CiliumNetworkPolicy
+          skipEmptyTemplates: true
+        hasDocuments:
+          count: 0
+      - template: templates/pre-delete-unpin.yaml
+        documentSelector:
+          path: kind
+          value: CiliumNetworkPolicy
+          skipEmptyTemplates: true
+        hasDocuments:
+          count: 0
+
   - it: renders no CiliumNetworkPolicy on isp-hosted without the cilium.io API
     set:
       _cluster:
@@ -41,10 +58,7 @@ tests:
         hasDocuments:
           count: 0
 
-  - it: still renders the reconcile and unpin Jobs on isp-hosted-slim without the cilium.io API
-    set:
-      _cluster:
-        bundle-name: isp-hosted-slim
+  - it: still renders the reconcile and unpin Jobs without the cilium.io API
     asserts:
       - template: templates/talos-reconcile-job.yaml
         documentSelector:
@@ -59,10 +73,7 @@ tests:
         isKind:
           of: Job
 
-  - it: renders the CiliumNetworkPolicies on isp-hosted when the host runs Cilium
-    set:
-      _cluster:
-        bundle-name: isp-hosted
+  - it: renders the CiliumNetworkPolicies when the cilium.io API is served
     capabilities:
       apiVersions:
         - cilium.io/v2/CiliumNetworkPolicy
@@ -82,11 +93,11 @@ tests:
           path: metadata.name
           value: kubernetes-nodes-myk8s-md0-unpin
 
-  - it: renders the CiliumNetworkPolicies on a Cilium variant even when the API is not discoverable
+  - it: renders the CiliumNetworkPolicies on isp-hosted when the host runs Cilium
     set:
       _cluster:
-        bundle-name: isp-full
-    asserts: *policiesRendered
-
-  - it: renders the CiliumNetworkPolicies when the platform injected no bundle name
+        bundle-name: isp-hosted
+    capabilities:
+      apiVersions:
+        - cilium.io/v2/CiliumNetworkPolicy
     asserts: *policiesRendered
