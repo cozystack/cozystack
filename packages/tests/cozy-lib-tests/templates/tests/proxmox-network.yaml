@@ -3,4 +3,4 @@ kind: ConfigMap
 metadata:
   name: proxmox-network
 data:
-  {{- include "cozy-lib.proxmox.network" (dict "namespace" .Release.Namespace "name" .Values.network "field" "proxmox.network") | nindent 2 }}
+  {{- include "cozy-lib.proxmox.network" (dict "values" .Values "namespace" .Release.Namespace "name" .Values.network "field" "proxmox.network") | nindent 2 }}

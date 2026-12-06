@@ -103,15 +103,12 @@ ${storage_values}        # Must match Tenant/root spec.monitoring, which the ins
         bundles:
           enabledPackages:
             - cozystack.external-dns-application
-<<<<<<< HEAD
             - cozystack.address-controller
             - cozystack.metallb-iad
-=======
             # Opt-in in the iaas bundle; the proxmox-network suite needs it.
             # A run that does not select that suite gets it in
             # COZY_DISABLED_PACKAGES from hack/select-install.sh, which wins.
             - cozystack.proxmox-network
->>>>>>> 8c748459d (test(e2e): exercise the Proxmox tenant network package without a hypervisor)
 EOF
 
 if [ -n "$disabled" ]; then
