@@ -151,3 +151,31 @@ load test_helper
     fi
     rm --recursive --force "$tmp"
 }
+
+@test "an etcd reclamation timeout still names the leftovers found before the deadline" {
+    . hack/e2e-chainsaw/_lib/run-kubernetes.sh
+    tmp=$(mktemp --directory)
+    now=1000
+    date() { echo "$now"; }
+    sleep() { now=$(( now + $1 )); }
+    # Reads succeed until the last seconds, then fail as a read does once the
+    # deadline has passed.
+    _cozy_etcd_reaped_read() {
+        [ "$now" -lt 1178 ] || return 124
+        case "$*" in
+            *etcdclusters*) echo "etcdcluster.etcd-operator.cozystack.io/kubernetes-test-etcd" ;;
+        esac
+    }
+    rc=0
+    cozy_wait_etcd_reaped test 180 >/dev/null 2>"$tmp/err" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "expected the wait to fail after its deadline, got $rc" >&2
+        exit 1
+    fi
+    if ! grep -q 'etcd-leftover: etcdcluster.etcd-operator.cozystack.io/kubernetes-test-etcd' "$tmp/err"; then
+        echo "the timeout message does not name the leftover:" >&2
+        cat "$tmp/err" >&2
+        exit 1
+    fi
+    rm --recursive --force "$tmp"
+}
