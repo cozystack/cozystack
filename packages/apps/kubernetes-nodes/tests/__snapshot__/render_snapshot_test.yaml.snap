@@ -112,7 +112,7 @@ matches the golden render of a GPU pool:
             configRef:
               apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
               kind: TalosConfigTemplate
-              name: kubernetes-myk8s-md0-eec4f5
+              name: kubernetes-myk8s-md0-31d8c1
               namespace: tenant-test
           clusterName: kubernetes-myk8s
           infrastructureRef:
@@ -120,7 +120,7 @@ matches the golden render of a GPU pool:
             kind: KubevirtMachineTemplate
             name: kubernetes-myk8s-md0-fd6695
             namespace: tenant-test
-          version: v1.35.6
+          version: v1.35.11
   3: |
     apiVersion: cluster.x-k8s.io/v1beta1
     kind: MachineHealthCheck
@@ -267,7 +267,7 @@ matches the golden render of a kubelet-override pool:
             configRef:
               apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
               kind: TalosConfigTemplate
-              name: kubernetes-myk8s-md0-1ca9b7
+              name: kubernetes-myk8s-md0-538c96
               namespace: tenant-test
           clusterName: kubernetes-myk8s
           infrastructureRef:
@@ -275,7 +275,7 @@ matches the golden render of a kubelet-override pool:
             kind: KubevirtMachineTemplate
             name: kubernetes-myk8s-md0-9375f9
             namespace: tenant-test
-          version: v1.35.6
+          version: v1.35.11
   3: |
     apiVersion: cluster.x-k8s.io/v1beta1
     kind: MachineHealthCheck
@@ -425,7 +425,7 @@ matches the golden render of the pool objects:
             configRef:
               apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
               kind: TalosConfigTemplate
-              name: kubernetes-myk8s-md0-a9467e
+              name: kubernetes-myk8s-md0-3e6987
               namespace: tenant-test
           clusterName: kubernetes-myk8s
           infrastructureRef:
@@ -433,7 +433,7 @@ matches the golden render of the pool objects:
             kind: KubevirtMachineTemplate
             name: kubernetes-myk8s-md0-0a98fc
             namespace: tenant-test
-          version: v1.35.6
+          version: v1.35.11
   3: |
     apiVersion: cluster.x-k8s.io/v1beta1
     kind: MachineHealthCheck
