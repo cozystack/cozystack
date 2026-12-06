@@ -1,11 +1,6 @@
 {
   "title": "Chart Values",
   "type": "object",
-  "x-cozystack-name": {
-    "type": "string",
-    "description": "Cluster name. Each worker pool is a KubernetesNodes release named `kubernetes-nodes-\u003cname\u003e-\u003cpool\u003e`, which has to fit the 53-character Helm release name limit, so a cluster name of at most 32 characters leaves at least three characters for the pool name.",
-    "maxLength": 32
-  },
   "properties": {
     "storageClass": {
       "description": "Default StorageClass inside the tenant cluster. Remote-accessible LINSTOR classes are auto-propagated to the tenant under the same name.",
@@ -170,7 +165,7 @@
           "default": false
         },
         "ipv4Config": {
-          "description": "Address pool for workers. capmox assigns static addresses and has no DHCP mode, so this is required rather than optional.",
+          "description": "Address pool for workers. capmox assigns static addresses and has no DHCP mode, so this is required unless `network.subnet` is set.",
           "type": "object",
           "default": {},
           "required": [
@@ -195,6 +190,23 @@
               "description": "Netmask prefix length.",
               "type": "integer",
               "default": 24
+            }
+          }
+        },
+        "network": {
+          "description": "Place the workers on a Proxmox-backed VPC subnet instead of a raw address range.",
+          "type": "object",
+          "default": {},
+          "properties": {
+            "subnet": {
+              "description": "Name of a Proxmox-backed subnet of `vpc`. Worker addresses then come from that subnet's IP pool, and `ipv4Config` must stay empty. Point every KubernetesNodes pool of the cluster at a subnet of the same VPC with `proxmox.network.vpc`/`subnet`.",
+              "type": "string",
+              "default": ""
+            },
+            "vpc": {
+              "description": "Name of a VirtualPrivateCloud application in this namespace.",
+              "type": "string",
+              "default": ""
             }
           }
         }
