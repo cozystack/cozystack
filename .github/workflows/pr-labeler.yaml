@@ -24,7 +24,7 @@ jobs:
         with:
           script: |
             // Conventional Commits types accepted by Cozystack (per docs/agents/contributing.md):
-            //   feat, fix, security, docs, style, refactor, perf, test, build, ci, chore, revert
+            //   feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert
             // Mapping below maps a subset to kind/* — types not listed do not produce a kind/*.
             const typeToKind = {
               feat:     'kind/feature',
@@ -32,7 +32,7 @@ jobs:
               docs:     'kind/documentation',
               chore:    'kind/cleanup',
               refactor: 'kind/cleanup',
-              // security, style, perf, test, build, ci, revert — no kind mapping
+              // style, perf, test, build, ci, revert — no kind mapping
             };
 
             // scope -> area/* mapping. Keys are the scopes observed in cozystack issues
