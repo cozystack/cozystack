@@ -44,13 +44,6 @@ const rootTenantNamespace = "tenant-root"
 // in sync with packages/apps/tenant/values.yaml (`resourceQuotas`).
 const resourceQuotasField = "resourceQuotas"
 
-// tenantValues is the minimal projection of a tenant's Helm values needed to
-// reason about hierarchical quotas. Only resourceQuotas is decoded; everything
-// else in the values blob is ignored.
-type tenantValues struct {
-	ResourceQuotas map[string]resource.Quantity `json:"resourceQuotas"`
-}
-
 // parseDeclaredQuotas extracts spec.resourceQuotas from a tenant values JSON
 // blob. The quota keys are kept verbatim as the operator writes them (e.g.
 // "cpu", "memory", "requests.storage", "count/services") — the same vocabulary
@@ -62,17 +55,25 @@ func parseDeclaredQuotas(raw []byte) (map[string]resource.Quantity, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	var values tenantValues
+	// Only the exact key counts, as in the chart: decoding into a struct field
+	// would also match a key differing only in case and merge it in.
+	var values map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &values); err != nil {
 		return nil, fmt.Errorf("decode tenant values: %w", err)
 	}
+	var quotas map[string]resource.Quantity
+	if declared, ok := values[resourceQuotasField]; ok {
+		if err := json.Unmarshal(declared, &quotas); err != nil {
+			return nil, fmt.Errorf("decode tenant values: %w", err)
+		}
+	}
 	// A negative amount would add to the budget its owner has left.
-	for key, amount := range values.ResourceQuotas {
+	for key, amount := range quotas {
 		if amount.Sign() < 0 {
 			return nil, fmt.Errorf("resourceQuotas[%s]: %s is negative", key, amount.String())
 		}
 	}
-	return values.ResourceQuotas, nil
+	return quotas, nil
 }
 
 // declaredQuotasFromHelmRelease reads resourceQuotas from a tenant HelmRelease's

@@ -447,3 +447,20 @@ func TestValidateTenantResourceQuotas_NegativeAmount(t *testing.T) {
 		t.Fatalf("a stored negative cpu amount must not raise the parent's remaining 4")
 	}
 }
+
+// TestValidateTenantResourceQuotas_ExactKey: the chart reads only the exact
+// resourceQuotas key, so admission must check the same object, whatever a key
+// differing only in case carries next to it.
+func TestValidateTenantResourceQuotas_ExactKey(t *testing.T) {
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
+	child := childApplication(t, "bar", "tenant-foo", nil)
+	child.Spec.Raw = []byte(`{"resourceQuotas":{"cpu":"100"},"resourcequotas":{"cpu":"1"}}`)
+	if errs := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), child); len(errs) == 0 {
+		t.Fatalf("a child rendering cpu=100 under a parent with cpu=4 must be refused")
+	}
+	sibling := tenantHelmRelease(t, "qux", "tenant-foo", nil)
+	sibling.Spec.Values.Raw = []byte(`{"resourceQuotas":{"cpu":"3"},"ResourceQuotas":{"cpu":"0"}}`)
+	if errs := newTenantREST(t, parent, sibling).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"})); len(errs) == 0 {
+		t.Fatalf("a sibling rendering cpu=3 leaves 1 of the parent's 4; cpu=2 must be refused")
+	}
+}
