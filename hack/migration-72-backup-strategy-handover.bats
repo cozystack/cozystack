@@ -77,3 +77,17 @@ cluster() {
     fi
   done
 }
+
+# A cluster that already ran this handover, under an earlier number of the
+# migration, runs it again when its counter is reset to pick up the migrations
+# numbered before it.
+@test "migration 72 changes nothing on a cluster the handover already ran on" {
+  cluster
+  echo '["--leader-elect","--strategies=Job"]' > "$FAKE_STATE/deployment-args"
+  echo backup-strategy-cnpg > "$FAKE_STATE/owner/customresourcedefinition__cnpgs.$GROUP"
+  echo cozy-default-cnpg > "$FAKE_STATE/objects/cnpgs.$GROUP"
+  echo backup-strategy-cnpg > "$FAKE_STATE/owner/cnpgs.${GROUP}__cozy-default-cnpg"
+  echo '[]' > "$FAKE_STATE/class-strategies"
+  sh "$MIG"
+  [ "$(cat "$FAKE_STATE/calls")" = stamp ]
+}
