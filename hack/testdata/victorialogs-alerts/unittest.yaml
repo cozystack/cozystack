@@ -33,9 +33,11 @@ tests:
               description: >-
                 vlstorage tenant-a/vlstorage-generic-0 in cluster cozystack has less free space at
                 /vlstorage-data than -storage.minFreeDiskSpaceBytes and refuses every new log row,
-                while its pod, the VLCluster and the Monitoring release stay healthy. The logs the
-                tenant sends meanwhile are lost. Free space by raising the storage size of this logs
-                store in the tenant's Monitoring, or by shortening its retentionPeriod.
+                while its pod, the VLCluster and the Monitoring release stay healthy. vlinsert sends
+                the rows to the other storage nodes of the store; once every node is read-only,
+                nothing is stored and the log shippers back up. Free space by raising the storage
+                size of this logs store in the tenant's Monitoring, or by shortening its
+                retentionPeriod.
 
   - name: a logs store with room left
     interval: 1m
