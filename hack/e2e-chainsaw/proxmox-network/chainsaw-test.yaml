@@ -299,22 +299,19 @@ spec:
           A=tenant-e2epxa B=tenant-e2epxb
           Z=proxmox-network-zone-binding R=proxmox-network-raw-networks C=pxnet-e2e-cluster-pools
 
-          nic() { # bridge [vlan] [pool]
-            printf '        bridge: %s\n        model: virtio\n' "$1"
+          nic() { # bridge [vlan] [pool] [device name]
+            printf '      - name: %s\n        bridge: %s\n        model: virtio\n' "${4:-net0}" "$1"
             [ -z "${2:-}" ] || printf '        vlan: %s\n' "$2"
-            [ -z "${3:-}" ] || printf '        ipv4PoolRef: {apiGroup: ipam.cluster.x-k8s.io, kind: InClusterIPPool, name: %s}\n' "$3"
+            [ -z "${3:-}" ] || printf '        ipPoolRef: [{apiGroup: ipam.cluster.x-k8s.io, kind: InClusterIPPool, name: %s}]\n' "$3"
           }
           # capmox's CRD refuses a ProxmoxMachine with neither a templateSelector
           # nor sourceNode+templateID before any admission policy runs, so every
           # probe carries a selector; nothing is cloned in a dry run.
-          machine() { # namespace, then nic blocks on stdin (default first, more as additionalDevices)
-            printf 'apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1\nkind: ProxmoxMachine\nmetadata:\n  name: pxnet-e2e-probe\n  namespace: %s\nspec:\n  templateSelector:\n    matchTags: [pxnet-e2e-probe]\n  network:\n    default:\n' "$1"; cat
-          }
-          bare() { # namespace: a machine with no network at all
-            printf 'apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1\nkind: ProxmoxMachine\nmetadata:\n  name: pxnet-e2e-probe\n  namespace: %s\nspec:\n  templateSelector:\n    matchTags: [pxnet-e2e-probe]\n  numCores: 1\n' "$1"
+          machine() { # namespace, then nic blocks on stdin
+            printf 'apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2\nkind: ProxmoxMachine\nmetadata:\n  name: pxnet-e2e-probe\n  namespace: %s\nspec:\n  templateSelector:\n    matchTags: [pxnet-e2e-probe]\n  network:\n      networkDevices:\n' "$1"; cat
           }
           cluster() { # namespace, addresses (yaml list)
-            printf 'apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1\nkind: ProxmoxCluster\nmetadata:\n  name: pxnet-e2e-probe\n  namespace: %s\nspec:\n  externalManagedControlPlane: true\n  dnsServers: [198.18.0.53]\n  ipv4Config:\n    addresses: %s\n    gateway: 198.18.1.1\n    prefix: 24\n' "$1" "$2"
+            printf 'apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2\nkind: ProxmoxCluster\nmetadata:\n  name: pxnet-e2e-probe\n  namespace: %s\nspec:\n  externalManagedControlPlane: true\n  dnsServers: [198.18.0.53]\n  ipv4Config:\n    addresses: %s\n    gateway: 198.18.1.1\n    prefix: 24\n' "$1" "$2"
           }
           admitted() {
             echo "$1" >> "$RAN"
@@ -351,11 +348,11 @@ spec:
           nic vmbr70 201 pxnet-workers | machine $B | refused  "B's worker on A's VLAN and pool" $Z
           nic vmbr70 201               | machine $A | refused  "A's worker on its VLAN without the platform pool" $Z
           nic vmbr70                   | machine $A | refused  "a worker untagged on the zone bridge" $Z
-          bare $A                                   | refused  "a machine in an owning namespace without network.default" $Z
+          nic vmbr71 301 pxnet-storage net1 | machine $A | refused "a machine in an owning namespace without net0" $Z
           # Two zones compose: each binding judges its own bridge.
-          { nic vmbr70 201 pxnet-workers; printf '    additionalDevices:\n    - name: net1\n'; nic vmbr71 301 pxnet-storage | sed 's/^      /    /'; } \
+          { nic vmbr70 201 pxnet-workers; nic vmbr71 301 pxnet-storage net1; } \
             | machine $A | admitted "A's worker on both of its networks"
-          { nic vmbr70 201 pxnet-workers; printf '    additionalDevices:\n    - name: net1\n'; nic vmbr71 202 pxnet-workers | sed 's/^      /    /'; } \
+          { nic vmbr70 201 pxnet-workers; nic vmbr71 202 pxnet-workers net1; } \
             | machine $A | refused "A's worker with a second NIC on B's VLAN in the other zone" $Z
           # The uplink VLAN and the uplink bridges, from the zone object.
           nic vmbr1 70                 | machine $A | refused  "a NIC on another bridge tagged with the uplink VLAN" $Z
@@ -370,14 +367,14 @@ spec:
           # UPDATE: the network of an existing template may not move; other
           # fields may change.
           tmpl=$(mktemp)
-          { printf 'apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1\nkind: ProxmoxMachineTemplate\nmetadata:\n  name: pxnet-e2e-tmpl\n  namespace: %s\nspec:\n  template:\n    spec:\n      numCores: 1\n      network:\n        default:\n' "$A"; nic vmbr70 201 pxnet-workers | sed 's/^/  /'; } > "$tmpl"
+          { printf 'apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2\nkind: ProxmoxMachineTemplate\nmetadata:\n  name: pxnet-e2e-tmpl\n  namespace: %s\nspec:\n  template:\n    spec:\n      templateSelector:\n        matchTags: [pxnet-e2e-probe]\n      numCores: 1\n      network:\n        networkDevices:\n' "$A"; nic vmbr70 201 pxnet-workers | sed 's/^/  /'; } > "$tmpl"
           echo "template create" >> "$RAN"
           if ! out=$(k apply -f "$tmpl" 2>&1); then echo "FAIL: creating the template: $out" >&2; echo create >> "$FAILS"; fi
           echo "template update outside the network" >> "$RAN"
           if ! out=$(k -n $A patch proxmoxmachinetemplate pxnet-e2e-tmpl --type merge -p '{"spec":{"template":{"spec":{"numCores":2}}}}' 2>&1); then
             echo "FAIL: a change outside the network: refused: $out" >&2; echo outside >> "$FAILS"; fi
           echo "template moved to another VLAN" >> "$RAN"
-          if out=$(k -n $A patch proxmoxmachinetemplate pxnet-e2e-tmpl --type merge -p '{"spec":{"template":{"spec":{"network":{"default":{"bridge":"vmbr70","model":"virtio","vlan":202,"ipv4PoolRef":{"apiGroup":"ipam.cluster.x-k8s.io","kind":"InClusterIPPool","name":"pxnet-workers"}}}}}}}' 2>&1); then
+          if out=$(k -n $A patch proxmoxmachinetemplate pxnet-e2e-tmpl --type merge -p '{"spec":{"template":{"spec":{"network":{"networkDevices":[{"name":"net0","bridge":"vmbr70","model":"virtio","vlan":202,"ipPoolRef":[{"apiGroup":"ipam.cluster.x-k8s.io","kind":"InClusterIPPool","name":"pxnet-workers"}]}]}}}}}' 2>&1); then
             echo "FAIL: moving the template to B's VLAN: admitted" >&2; echo move >> "$FAILS"
           elif ! printf '%s' "$out" | grep -q "$Z"; then echo "FAIL: moving the template: refused, but not by $Z: $out" >&2; echo move >> "$FAILS"; fi
           k -n $A delete proxmoxmachinetemplate pxnet-e2e-tmpl --ignore-not-found >/dev/null 2>&1 || true

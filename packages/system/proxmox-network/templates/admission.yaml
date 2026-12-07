@@ -7,7 +7,7 @@ from tenant values; tenants have no write access to these kinds themselves.
   its parameter (paramKind). It covers the zone's own bridge: a NIC on it must
   be a (bridge, VLAN, pool) triple of a network the namespace owns in that
   zone, and in a namespace that owns such a network a machine must declare
-  network.default, or the VM keeps the template's NIC. It also keeps the
+  a net0 network device, or the VM keeps the template's NIC. It also keeps the
   zone's uplink VLAN off every other bridge and every NIC off the zone's
   uplink bridges. Every binding judges only its zone's bridge, so a namespace
   with networks in two zones passes both. With the zone object gone, its
@@ -30,9 +30,11 @@ UPDATE is judged only when the network part of the spec changes: capmox
 keeps updating its machines, and the capmox webhook does not refuse a changed
 network on an existing ProxmoxMachine. Objects being deleted are skipped.
 
-Every CEL expression reads capmox's own fields: ProxmoxMachine and
-ProxmoxMachineTemplate spec.network.default and .additionalDevices (bridge,
-vlan, ipv4PoolRef), ProxmoxCluster spec.ipv4Config.addresses.
+Every CEL expression reads capmox's v1alpha2 fields, the storage version:
+ProxmoxMachine and ProxmoxMachineTemplate spec.network.networkDevices (name,
+bridge, vlan, ipPoolRef list), ProxmoxCluster spec.ipv4Config.addresses and
+spec.zoneConfig. The rules match v1alpha2 only, so the apiserver converts a
+v1alpha1 request before judging it.
 */}}
 {{- define "proxmox-network.specVariables" -}}
 - name: isMachine
@@ -54,23 +56,25 @@ vlan, ipv4PoolRef), ProxmoxCluster spec.ipv4Config.addresses.
       ? (has(variables.oldSpec.network) ? variables.oldSpec.network : {})
       : (has(variables.oldSpec.ipv4Config) ? variables.oldSpec.ipv4Config : {})
 - name: changed
-  expression: "oldObject == null || variables.current != variables.previous"
+  expression: >-
+    oldObject == null || variables.current != variables.previous ||
+    has(variables.spec.zoneConfig) != has(variables.oldSpec.zoneConfig) ||
+    (has(variables.spec.zoneConfig) && variables.spec.zoneConfig != variables.oldSpec.zoneConfig)
 - name: nics
   expression: >-
-    !variables.isMachine || !has(variables.spec.network) ? [] :
-    (has(variables.spec.network.default) ? [variables.spec.network.default] : []) +
-    (has(variables.spec.network.additionalDevices) ? variables.spec.network.additionalDevices : [])
+    !variables.isMachine || !has(variables.spec.network) || !has(variables.spec.network.networkDevices)
+      ? [] : variables.spec.network.networkDevices
 - name: triples
   expression: >-
     variables.nics.map(n,
-      has(n.vlan) && has(n.ipv4PoolRef) && n.ipv4PoolRef.kind == 'InClusterIPPool'
-        ? n.bridge + '/' + string(n.vlan) + '/' + n.ipv4PoolRef.name
+      has(n.vlan) && has(n.ipPoolRef) && size(n.ipPoolRef) == 1 && n.ipPoolRef[0].kind == 'InClusterIPPool'
+        ? n.bridge + '/' + string(n.vlan) + '/' + n.ipPoolRef[0].name
         : (has(n.vlan) ? n.bridge + '/' + string(n.vlan) : n.bridge))
 {{- end }}
 {{- define "proxmox-network.resourceRules" -}}
 resourceRules:
 - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-  apiVersions: ["*"]
+  apiVersions: ["v1alpha2"]
   operations: ["CREATE", "UPDATE"]
   resources: ["proxmoxmachines", "proxmoxmachinetemplates", "proxmoxclusters"]
 {{- end }}
@@ -116,14 +120,14 @@ spec:
   validations:
   - expression: >-
       !variables.changed || !variables.isMachine || !variables.owns ||
-      (has(variables.spec.network) && has(variables.spec.network.default))
+      variables.nics.exists(n, n.name == 'net0')
     messageExpression: >-
       'namespace ' + request.namespace + ' owns Proxmox networks in zone ' + params.metadata.name +
-      ', so a machine must declare network.default; without it the VM keeps the template NIC, which may sit on an infrastructure bridge'
+      ', so a machine must declare network device net0; without it the VM keeps the template NIC, which may sit on an infrastructure bridge'
   - expression: >-
       !variables.changed || variables.nics.all(n, n.bridge != params.spec.bridge ||
-        (has(n.vlan) && has(n.ipv4PoolRef) && n.ipv4PoolRef.kind == 'InClusterIPPool' &&
-         (n.bridge + '/' + string(n.vlan) + '/' + n.ipv4PoolRef.name) in variables.allowed))
+        (has(n.vlan) && has(n.ipPoolRef) && size(n.ipPoolRef) == 1 && n.ipPoolRef[0].kind == 'InClusterIPPool' &&
+         (n.bridge + '/' + string(n.vlan) + '/' + n.ipPoolRef[0].name) in variables.allowed))
     messageExpression: >-
       'a NIC on ' + params.spec.bridge + ' (Proxmox network zone ' + params.metadata.name +
       ') must use a network of namespace ' + request.namespace + ' (bridge/vlan/pool one of: ' +
@@ -171,7 +175,7 @@ spec:
   matchConstraints:
     resourceRules:
     - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-      apiVersions: ["*"]
+      apiVersions: ["v1alpha2"]
       operations: ["CREATE", "UPDATE"]
       resources: ["proxmoxclusters"]
   matchConditions:
@@ -185,11 +189,11 @@ spec:
   validations:
   - expression: >-
       !variables.changed || !variables.owns ||
-      (has(variables.spec.ipv4Config) && has(variables.spec.ipv4Config.addresses) &&
+      (!has(variables.spec.zoneConfig) && has(variables.spec.ipv4Config) && has(variables.spec.ipv4Config.addresses) &&
        variables.spec.ipv4Config.addresses.all(a, a in variables.gateways[request.namespace]))
     messageExpression: >-
       'namespace ' + request.namespace + ' owns Proxmox networks, so the ProxmoxCluster ipv4Config may list only their gateways (' +
-      variables.gateways[request.namespace].join(', ') + '): capmox hands out every other address to machines without a pool reference'
+      variables.gateways[request.namespace].join(', ') + '): capmox hands out every other address to machines without a pool reference; zoneConfig is not allowed'
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -215,7 +219,7 @@ spec:
   matchConstraints:
     resourceRules:
     - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-      apiVersions: ["*"]
+      apiVersions: ["v1alpha2"]
       operations: ["CREATE", "UPDATE"]
       resources: ["proxmoxmachines", "proxmoxmachinetemplates"]
   matchConditions:
@@ -230,7 +234,7 @@ spec:
   validations:
   - expression: >-
       !variables.changed || variables.nics.all(n, n.bridge in variables.zoneBridges &&
-        has(n.vlan) && has(n.ipv4PoolRef) && n.ipv4PoolRef.kind == 'InClusterIPPool')
+        has(n.vlan) && has(n.ipPoolRef) && size(n.ipPoolRef) == 1 && n.ipPoolRef[0].kind == 'InClusterIPPool')
     messageExpression: >-
       'every machine NIC must be on a Proxmox network zone bridge (' + variables.zoneBridges.join(', ') +
       ') with a platform IP pool: set proxmox.network.name instead of bridge/vlan; got ' +

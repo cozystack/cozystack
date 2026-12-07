@@ -309,7 +309,10 @@ tests:
           path: spec.variables
           content:
             name: changed
-            expression: "oldObject == null || variables.current != variables.previous"
+            expression: >-
+              oldObject == null || variables.current != variables.previous ||
+              has(variables.spec.zoneConfig) != has(variables.oldSpec.zoneConfig) ||
+              (has(variables.spec.zoneConfig) && variables.spec.zoneConfig != variables.oldSpec.zoneConfig)
         documentSelector:
           path: metadata.name
           value: proxmox-network-zone-binding
