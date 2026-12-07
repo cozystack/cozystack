@@ -434,3 +434,16 @@ func TestValidateTenantResourceQuotas_PerResourceOwner(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateTenantResourceQuotas_NegativeAmount: a negative amount must not
+// pass admission, and one already stored must not free budget for others.
+func TestValidateTenantResourceQuotas_NegativeAmount(t *testing.T) {
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
+	if errs := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "-1000"})); len(errs) == 0 {
+		t.Fatalf("a negative cpu amount must be refused")
+	}
+	stored := tenantHelmRelease(t, "qux", "tenant-foo", map[string]string{"cpu": "-1000"})
+	if errs := newTenantREST(t, parent, stored).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "5"})); len(errs) == 0 {
+		t.Fatalf("a stored negative cpu amount must not raise the parent's remaining 4")
+	}
+}
