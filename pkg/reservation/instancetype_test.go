@@ -141,6 +141,10 @@ func TestClassifyRejectsIncompleteTypes(t *testing.T) {
 			"cpu":    map[string]any{"guest": int64(1)},
 			"memory": map[string]any{"guest": "1Gi", "overcommitPercent": int64(50), "hugepages": map[string]any{"pageSize": "2Mi"}},
 		}},
+		"hugepages page size no declaration counts (#5449)": {"spec": map[string]any{
+			"cpu":    map[string]any{"guest": int64(1)},
+			"memory": map[string]any{"guest": "8Gi", "hugepages": map[string]any{"pageSize": "32Mi"}},
+		}},
 		"supplementalPool without a count": {"spec": map[string]any{
 			"cpu":             map[string]any{"guest": int64(1), "dedicatedCPUPlacement": true},
 			"ioThreadsPolicy": "supplementalPool",
