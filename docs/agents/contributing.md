@@ -56,9 +56,9 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/) with `--sign
 git commit --signoff --message "type(scope): brief description"
 ```
 
-**Types:** `feat`, `fix`, `security`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`
+**Types:** `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`
 
-`security` is the type of a fix that comes through a security advisory ([`SECURITY.md`](../../SECURITY.md)); any other correction of wrong behaviour is `fix`. An advisory fix developed in the open takes a `fix` title too, so that it does not point at the vulnerability before the advisory is published ([incident response](../security/incident-response.md#embargo-or-not)). A `fix` reaches the release lines through the [backport batch](../release/backports.md); a `security` fix, developed under embargo, lands on them through pull requests of its own on its release day ([incident response](../security/incident-response.md#release-day)).
+A fix that comes through a security advisory ([`SECURITY.md`](../../SECURITY.md)) is a `fix` like any other correction of wrong behaviour, under embargo and in the open alike, so that its title does not point at the vulnerability before the advisory is published. Its commit messages, pull request description, code comments, tests and branch name follow [What a fix says in public](../security/incident-response.md#what-a-fix-says-in-public). A fix developed in the open reaches the release lines through the [backport batch](../release/backports.md); one developed under embargo lands on them through pull requests of its own on its release day ([incident response](../security/incident-response.md#release-day)).
 
 **Scopes** (examples — not an exhaustive list; pick the most specific scope that describes the change, and introduce a new one if a genuinely new area needs its own):
 
@@ -134,7 +134,7 @@ Editing the title does not re-run it. The `edited` trigger was dropped in #3211 
 | docs | kind/documentation |
 | chore | kind/cleanup |
 | refactor | kind/cleanup |
-| security, style, perf, test, build, ci, revert | (no kind label) |
+| style, perf, test, build, ci, revert | (no kind label) |
 
 **Scope → `area/*`** (full mapping in `.github/workflows/pr-labeler.yaml`):
 
@@ -196,7 +196,7 @@ gh pr create --draft --title "type(scope): brief description" --body-file /tmp/p
 
 ### What Goes in the Commit, What Goes in the PR Body
 
-The commit message is the permanent record: a reader of `git log` or `git blame` years later has it and nothing else. It carries what broke or was missing and for whom, the exact error string verbatim when there is one, so that `git log --grep` finds it, why this design and not the obvious alternative, why it is safe where the diff does not show that, and one line on how it was tested, including the failure path when the change adds one.
+The commit message is the permanent record: a reader of `git log` or `git blame` years later has it and nothing else. It carries what broke or was missing and for whom, the exact error string verbatim when there is one, so that `git log --grep` finds it, why this design and not the obvious alternative, why it is safe where the diff does not show that, and one line on how it was tested, including the failure path when the change adds one. A fix that comes through a security advisory is the exception: what broke and for whom is the vulnerability itself, so its message keeps to what the code does now and why, as [What a fix says in public](../security/incident-response.md#what-a-fix-says-in-public) describes.
 
 The PR body is read once, next to those commits, so it does not repeat them. Its first screen says what is broken or missing, where, and what that costs. After that come one sentence per commit and only what no single commit can carry: results that need the whole series, the environment they came from, decisions the reviewer has to make across commits. Questions to reviewers and open doubts belong in the PR body and never in a commit, where they go stale the day it merges. A fact that fits both goes in the commit.
 
