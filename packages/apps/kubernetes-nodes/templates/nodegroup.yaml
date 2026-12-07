@@ -1154,6 +1154,17 @@ spec:
         {{- range $group.roles }}
         node-role.kubernetes.io/{{ . }}: ""
         {{- end }}
+        {{- /* CAPI copies these from the Machine to the Node without rolling the
+               pool: node.cluster.x-k8s.io/ by default, instance-type only
+               because capi-providers-core lists it in
+               --additional-sync-machine-labels. The instancetype exists (looked
+               up above), so its name is a valid object name, and one too long
+               for a label value is left off rather than making the
+               MachineDeployment invalid. */}}
+        node.cluster.x-k8s.io/node-group: {{ $groupName }}
+        {{- if and $instanceType (le (len $group.instanceType) 63) }}
+        node.kubernetes.io/instance-type: {{ $group.instanceType }}
+        {{- end }}
     spec:
       bootstrap:
         configRef:
