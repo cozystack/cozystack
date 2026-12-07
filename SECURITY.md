@@ -64,6 +64,8 @@ Resolution timelines depend on severity, complexity, release branch applicabilit
 
 The project follows a coordinated-disclosure window of **up to 90 days** from acknowledgement. If a fix or mitigation is not available within that window, the maintainers may publish the advisory (via GitHub Security Advisories) with the available details and any known workarounds, so that users are not left uninformed indefinitely. The window may be extended only by mutual agreement with the reporter, typically for issues that require coordination with upstream projects.
 
+When a fix is ready within the window, it is released before its advisory is published. The release notes of each patch release that carries it name the affected component and the severity and ask users to upgrade, and say nothing more about the vulnerability; a medium or low severity fix made in the open is listed there as an ordinary fix instead. The advisory follows **14 days** after the last of those patch releases, so that users have time to upgrade before the details are public. It is published earlier when the vulnerability is already public or is being exploited, and never later than the end of the 90-day window, even when that leaves less than 14 days after the patch release. When no fix is released by the end of the window, the advisory may be published without one, as the paragraph above describes.
+
 Target remediation timelines are guided by CVSS v3.1 severity:
 
 | Severity (CVSS v3.1) | Target time to fix or mitigation |
@@ -79,7 +81,7 @@ These are targets, not guarantees; complex or upstream-coordinated issues may ta
 
 The Cozystack project follows a coordinated disclosure model.
 
-- We ask reporters to keep details private until a fix or mitigation is available and users have had a reasonable opportunity to upgrade.
+- We ask reporters to keep details private until a fix or mitigation is available and users have had a reasonable opportunity to upgrade, which the *Disclosure timeline* above sets at 14 days after the patch release, or less when the 90-day window ends sooner.
 - When appropriate, maintainers may use GitHub Security Advisories or equivalent coordinated disclosure tooling to manage remediation and public disclosure.
 - If appropriate, the project may request or publish a GHSA and/or CVE as part of the disclosure process.
 - Fixes will normally be released in the supported version lines affected by the issue, subject to severity and feasibility.
