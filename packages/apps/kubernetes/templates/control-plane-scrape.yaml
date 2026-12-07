@@ -1,0 +1,121 @@
+{{- /*
+  Scrapes the control plane Kamaji runs for this cluster: one pod per replica
+  holding kube-apiserver, kube-controller-manager, kube-scheduler and
+  konnectivity-server. The first three serve /metrics only to a client the
+  cluster's own apiserver authorizes, so the scrape presents a certificate
+  from the cluster CA in the group system:monitoring, which the apiserver's
+  bootstrap RBAC binds to the ClusterRole of that name (get on /metrics). The
+  CA key already sits in this namespace, so the certificate adds no trust the
+  namespace does not hold.
+
+  Every endpoint drops kubernetes_build_info: the platform vmagent writes
+  these series with the management cluster's cluster label, and
+  KubeVersionMismatch counts the versions of that label's components, so a
+  tenant control plane on another minor would fire it for good.
+
+  None of the three containers declares a port, so each endpoint keeps the
+  port-free target the pod role creates for its container and sets the port.
+  The controller-manager and the scheduler serve a self-signed certificate
+  generated at startup, which no CA can verify.
+*/}}
+{{- if and (.Capabilities.APIVersions.Has "operator.victoriametrics.com/v1beta1/VMPodScrape") (.Capabilities.APIVersions.Has "cert-manager.io/v1/Issuer") }}
+{{- $client := printf "%s-monitoring-client" .Release.Name }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ .Release.Name }}-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubernetes.labels" . | nindent 4 }}
+spec:
+  ca:
+    {{- /* Kamaji's CA Secret; it mirrors ca.crt and ca.key into tls.crt and
+           tls.key, the keys a CA Issuer reads. */}}
+    secretName: {{ .Release.Name }}-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $client }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubernetes.labels" . | nindent 4 }}
+spec:
+  secretName: {{ $client }}
+  commonName: cozystack-monitoring
+  subject:
+    organizations:
+      - system:monitoring
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - client auth
+  issuerRef:
+    name: {{ .Release.Name }}-ca
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ .Release.Name }}-control-plane
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubernetes.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      kamaji.clastix.io/name: {{ .Release.Name }}
+      kamaji.clastix.io/component: deployment
+  podMetricsEndpoints:
+  {{- range $container, $port := dict "kube-apiserver" 6443 "kube-controller-manager" 10257 "kube-scheduler" 10259 }}
+    - scheme: https
+      path: /metrics
+      relabelConfigs:
+        - action: keep
+          sourceLabels: [__meta_kubernetes_pod_container_name]
+          regex: {{ $container }}
+        - sourceLabels: [__meta_kubernetes_pod_ip]
+          targetLabel: __address__
+          replacement: "$1:{{ $port }}"
+      tlsConfig:
+        {{- if eq $container "kube-apiserver" }}
+        ca:
+          secret:
+            name: {{ $.Release.Name }}-ca
+            key: ca.crt
+        serverName: kubernetes
+        {{- else }}
+        insecureSkipVerify: true
+        {{- end }}
+        cert:
+          secret:
+            name: {{ $client }}
+            key: tls.crt
+        keySecret:
+          name: {{ $client }}
+          key: tls.key
+      metricRelabelConfigs:
+        - action: drop
+          sourceLabels: [__name__]
+          regex: kubernetes_build_info
+  {{- end }}
+  {{- /* proxy-server serves /metrics on its health port, without
+         authentication, from v0.34.0. Earlier releases serve it only on the
+         admin port, which binds to localhost, so their clusters go without.
+         Kamaji runs v0.<minor>.0 unless the version file overrides it. */}}
+  {{- $konnectivity := include "kubernetes.konnectivityVersion" . | trim | default (printf "v0.%s.0" (trimPrefix "v1." .Values.version)) }}
+  {{- if semverCompare ">=0.34.0" $konnectivity }}
+    - port: healthport
+      scheme: http
+      path: /metrics
+      metricRelabelConfigs:
+        - action: drop
+          sourceLabels: [__name__]
+          regex: kubernetes_build_info
+  {{- end }}
+{{- end }}

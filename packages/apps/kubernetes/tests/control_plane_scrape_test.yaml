@@ -1,0 +1,188 @@
+suite: the control plane is scraped with a client certificate from the cluster CA
+
+release:
+  name: kubernetes-alpha
+  namespace: tenant-test
+
+values:
+  - values-ci.yaml
+
+templates:
+  - templates/control-plane-scrape.yaml
+
+tests:
+  - it: renders nothing without the VictoriaMetrics operator
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1/Issuer
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: issues from the CA Secret Kamaji keeps for the cluster
+    capabilities: &capabilities
+      apiVersions:
+        - operator.victoriametrics.com/v1beta1/VMPodScrape
+        - cert-manager.io/v1/Issuer
+    documentSelector:
+      path: kind
+      value: Issuer
+    asserts:
+      - equal:
+          path: spec.ca.secretName
+          value: kubernetes-alpha-ca
+
+  - it: puts the client in the group the apiserver lets read /metrics
+    capabilities: *capabilities
+    documentSelector:
+      path: kind
+      value: Certificate
+    asserts:
+      - equal:
+          path: spec.subject.organizations
+          value: [system:monitoring]
+      - equal:
+          path: spec.usages
+          value: [digital signature, client auth]
+      - equal:
+          path: spec.secretName
+          value: kubernetes-alpha-monitoring-client
+      - equal:
+          path: spec.issuerRef.name
+          value: kubernetes-alpha-ca
+
+  - it: selects this cluster's control plane pods
+    capabilities: *capabilities
+    documentSelector:
+      path: kind
+      value: VMPodScrape
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            kamaji.clastix.io/name: kubernetes-alpha
+            kamaji.clastix.io/component: deployment
+      - lengthEqual:
+          path: spec.podMetricsEndpoints
+          count: 4
+
+  - it: verifies the apiserver against the cluster CA and authenticates to it
+    capabilities: *capabilities
+    documentSelector:
+      path: kind
+      value: VMPodScrape
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].relabelConfigs
+          value:
+            - action: keep
+              sourceLabels: [__meta_kubernetes_pod_container_name]
+              regex: kube-apiserver
+            - sourceLabels: [__meta_kubernetes_pod_ip]
+              targetLabel: __address__
+              replacement: "$1:6443"
+      - equal:
+          path: spec.podMetricsEndpoints[0].tlsConfig
+          value:
+            ca:
+              secret:
+                name: kubernetes-alpha-ca
+                key: ca.crt
+            serverName: kubernetes
+            cert:
+              secret:
+                name: kubernetes-alpha-monitoring-client
+                key: tls.crt
+            keySecret:
+              name: kubernetes-alpha-monitoring-client
+              key: tls.key
+
+  - it: authenticates to the controller-manager and the scheduler on their secure ports
+    capabilities: *capabilities
+    documentSelector:
+      path: kind
+      value: VMPodScrape
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[1].relabelConfigs[0].regex
+          value: kube-controller-manager
+      - equal:
+          path: spec.podMetricsEndpoints[1].relabelConfigs[1].replacement
+          value: "$1:10257"
+      - equal:
+          path: spec.podMetricsEndpoints[2].relabelConfigs[0].regex
+          value: kube-scheduler
+      - equal:
+          path: spec.podMetricsEndpoints[2].relabelConfigs[1].replacement
+          value: "$1:10259"
+      - equal:
+          path: spec.podMetricsEndpoints[2].tlsConfig.cert.secret.name
+          value: kubernetes-alpha-monitoring-client
+      - equal:
+          path: spec.podMetricsEndpoints[2].tlsConfig.insecureSkipVerify
+          value: true
+
+  - it: drops the build info that would count as another Kubernetes version of the management cluster
+    capabilities: *capabilities
+    documentSelector:
+      path: kind
+      value: VMPodScrape
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].metricRelabelConfigs
+          value: &dropBuildInfo
+            - action: drop
+              sourceLabels: [__name__]
+              regex: kubernetes_build_info
+      - equal:
+          path: spec.podMetricsEndpoints[1].metricRelabelConfigs
+          value: *dropBuildInfo
+      - equal:
+          path: spec.podMetricsEndpoints[2].metricRelabelConfigs
+          value: *dropBuildInfo
+
+  - it: reads konnectivity-server from its health port
+    capabilities: *capabilities
+    documentSelector:
+      path: kind
+      value: VMPodScrape
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[3]
+          value:
+            port: healthport
+            scheme: http
+            path: /metrics
+            metricRelabelConfigs:
+              - action: drop
+                sourceLabels: [__name__]
+                regex: kubernetes_build_info
+
+  - it: leaves konnectivity-server out where it serves /metrics only on localhost
+    capabilities: *capabilities
+    set:
+      version: v1.33
+    documentSelector:
+      path: kind
+      value: VMPodScrape
+    asserts:
+      - lengthEqual:
+          path: spec.podMetricsEndpoints
+          count: 3
+      - notContains:
+          path: spec.podMetricsEndpoints
+          any: true
+          content:
+            port: healthport
+
+  - it: reads konnectivity-server from Kubernetes v1.34, whose proxy-server serves /metrics on the health port
+    capabilities: *capabilities
+    set:
+      version: v1.34
+    documentSelector:
+      path: kind
+      value: VMPodScrape
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[3].port
+          value: healthport
