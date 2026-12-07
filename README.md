@@ -37,7 +37,7 @@ You can install only the Cozystack components you need on an existing Kubernetes
 
 The documentation is located on the [cozystack.io](https://cozystack.io) website.
 
-Read the [Getting Started](https://cozystack.io/docs/v1.6/getting-started/) section for a quick start.
+Read the [Getting Started](https://cozystack.io/docs/v1.6/getting-started/) section for a quick start. The `cozy-installer` Helm chart is registered on [Artifact Hub](https://artifacthub.io/packages/helm/cozystack/cozy-installer).
 
 If you encounter any difficulties, start with the [troubleshooting guide](https://cozystack.io/docs/v1.6/operations/troubleshooting/) and work your way through the process that we've outlined.
 

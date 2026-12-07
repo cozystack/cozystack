@@ -209,10 +209,12 @@ func conditionOf(t *testing.T, s *reservation.PoolStatus, condType string) *meta
 	return c
 }
 
-// TestReservation_PoolFigures: a pool's reserved figure sums what the
-// applications in all its member namespaces reserve, its budget is the
-// root's resourceQuotas values, and a bounded sub-tenant's quota is carved
-// out of it instead of being a member.
+// TestReservation_PoolFigures: a pool's reserved figure sums, per resource,
+// what the applications reserve in the namespaces that draw that resource from
+// it; its budget is the root's resourceQuotas values; and a sub-tenant's
+// declared amount of a resource is carved out of it instead of being counted
+// as a member for that resource. A sub-tenant still draws from it every
+// resource it does not declare itself.
 func TestReservation_PoolFigures(t *testing.T) {
 	r, c, _ := newReservationReconciler(t,
 		tenantWithQuotas(t, "foo", "tenant-root", map[string]string{"cpu": "10", "memory": "64Gi"}),
@@ -220,7 +222,8 @@ func TestReservation_PoolFigures(t *testing.T) {
 		tenantWithQuotas(t, "baz", "tenant-foo", map[string]string{"cpu": "2"}),
 		vm(t, "a", "tenant-foo", "u1.small"),
 		vm(t, "b", "tenant-foo-bar", "u1.large"),
-		// baz is its own pool: its VM is not foo's.
+		// baz declares cpu, so its VM's cpu is its own pool's, but it
+		// draws memory from foo's.
 		vm(t, "c", "tenant-foo-baz", "u1.small"),
 	)
 	sweep(t, r)
@@ -229,7 +232,7 @@ func TestReservation_PoolFigures(t *testing.T) {
 	if foo == nil {
 		t.Fatal("tenant foo roots a pool but carries no pool status")
 	}
-	assertFigure(t, "reserved", foo.Reserved, map[string]string{"cpu": "5", "memory": "20Gi"})
+	assertFigure(t, "reserved", foo.Reserved, map[string]string{"cpu": "5", "memory": "24Gi"})
 	assertFigure(t, "carvedOut", foo.CarvedOut, map[string]string{"cpu": "2"})
 	assertFigure(t, "budget", foo.Budget, map[string]string{"cpu": "10", "memory": "64Gi"})
 	if cond := conditionOf(t, foo, reservation.ConditionOvercommitted); cond.Status != metav1.ConditionFalse {
@@ -243,7 +246,8 @@ func TestReservation_PoolFigures(t *testing.T) {
 	if baz == nil {
 		t.Fatal("tenant baz roots a pool but carries no pool status")
 	}
-	assertFigure(t, "baz reserved", baz.Reserved, map[string]string{"cpu": "1", "memory": "4Gi"})
+	// baz budgets only cpu, so its pool holds no memory figure.
+	assertFigure(t, "baz reserved", baz.Reserved, map[string]string{"cpu": "1"})
 
 	if s := poolStatusOf(t, c, "tenant-foo", "tenant-bar"); s != nil {
 		t.Errorf("unbounded tenant bar roots no pool, yet carries %+v", s)
@@ -283,7 +287,8 @@ func TestReservation_TrustsAStoredFigureOnlyWhileItMatches(t *testing.T) {
 	sweep(t, r)
 
 	foo := poolStatusOf(t, c, "tenant-root", "tenant-foo")
-	assertFigure(t, "reserved", foo.Reserved, map[string]string{"cpu": "8", "memory": "4Gi"})
+	// foo budgets only cpu, so memory is no pool's figure here.
+	assertFigure(t, "reserved", foo.Reserved, map[string]string{"cpu": "8"})
 
 	s, err := reservation.ReadStored(getRelease(t, c, "tenant-foo", "vm-instance-stale").Annotations)
 	if err != nil {

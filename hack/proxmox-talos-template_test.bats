@@ -159,10 +159,10 @@ EOF
 @test "a template already carrying the same tag set stops the program before the download" {
   stub="$(mktemp -d)"
   stub_pve "$stub"
-  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"talos-v1.13.12;Talos;schematic-%s;cozystack"}]' \
+  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"talos-v1.13.0;Talos;schematic-%s;cozystack"}]' \
     "$(chart schematicID | cut -c1-8)" > "$stub/resources.json"
   rc=0
-  out="$("$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh 2>&1)" || rc=$?
+  out="$(COZY_TALOS_VERSION=v1.13.0 "$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh 2>&1)" || rc=$?
   calls="$(cat "$stub/calls")"
   [ "$rc" -ne 0 ]
   case "$out" in *"already carries"*"9000 (old) on pve1"*) ;; *) echo "$out" >&2; exit 1 ;; esac
@@ -173,9 +173,9 @@ EOF
 @test "a template whose tags are a superset does not count, and the template is built" {
   stub="$(mktemp -d)"
   stub_pve "$stub"
-  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"cozystack;schematic-%s;talos;talos-v1.13.12;zfs"},{"vmid":101,"name":"vm","node":"pve1","template":0}]' \
+  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"cozystack;schematic-%s;talos;talos-v1.13.0;zfs"},{"vmid":101,"name":"vm","node":"pve1","template":0}]' \
     "$(chart schematicID | cut -c1-8)" > "$stub/resources.json"
-  "$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh >/dev/null
+  COZY_TALOS_VERSION=v1.13.0 "$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh >/dev/null
   calls="$(cat "$stub/calls")"
   printf '%s\n' "$calls" | grep -q '^curl .*/nocloud-amd64.raw.xz$'
   printf '%s\n' "$calls" | grep -qE '^qm create 9002 .*--scsi0 main-pool:0,import-from=[^ ]*/disk.raw,'

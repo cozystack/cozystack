@@ -328,10 +328,19 @@ func (r *Reconciler) collectLegacyEnforcement(ctx context.Context) {
 // tenant's release is hr. A condition keeps its transition time while its
 // status does not change.
 func (r *Reconciler) poolStatus(hr *helmv2.HelmRelease, p *Pool, snap *reservationSnapshot) *reservation.PoolStatus {
+	// Pools are kept per resource: a member counts here only for the
+	// resources it draws from this pool, not for those a nearer tenant
+	// declares.
 	reserved := corev1.ResourceList{}
+	for name, members := range p.members {
+		for _, m := range members {
+			if q, ok := snap.usedByNS[m][name]; ok {
+				reserved = addResourceList(reserved, corev1.ResourceList{name: q})
+			}
+		}
+	}
 	var incomplete []string
 	for _, m := range p.Members {
-		reserved = addResourceList(reserved, snap.usedByNS[m])
 		incomplete = append(incomplete, snap.incompleteByNS[m]...)
 	}
 	status := &reservation.PoolStatus{

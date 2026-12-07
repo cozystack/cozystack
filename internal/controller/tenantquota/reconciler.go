@@ -19,6 +19,7 @@ package tenantquota
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,10 +128,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 
 	pools := ComputePools(tenants)
 
+	// desired merges, per namespace, what each pool it draws from enforces.
 	desired := map[string]corev1.ResourceList{}
-	// limitRangeSource maps each unbounded pool member whose quota bounds a
-	// compute limit to the pool root whose chart LimitRange it must inherit.
-	limitRangeSource := map[string]string{}
+	// limitRangeSources maps each pool member that draws a compute limit from
+	// an ancestor to the pool roots whose chart LimitRanges it must inherit.
+	limitRangeSources := map[string][]string{}
 	for _, p := range pools {
 		if over := p.Overcommitted(); len(over) > 0 {
 			logger.Info("tenant quota pool is overcommitted by sub-tenant carve-outs", "pool", p.Root, "overcommit", over)
@@ -146,12 +148,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 			Root:      p.Root,
 			Available: ScaleResourceList(p.Available, r.bufferPercent()),
 			Members:   p.Members,
+			members:   p.members,
 		}
 		for _, ns := range p.Members {
 			if existing[ns] {
-				desired[ns] = buffered.EnforcedHard(ns, usedByNS)
-				if ns != p.Root && boundsComputeLimits(desired[ns]) {
-					limitRangeSource[ns] = p.Root
+				hard := buffered.EnforcedHard(ns, usedByNS)
+				if desired[ns] == nil {
+					desired[ns] = corev1.ResourceList{}
+				}
+				for name, qty := range hard {
+					desired[ns][name] = qty
+				}
+				if ns != p.Root && boundsComputeLimits(hard) {
+					limitRangeSources[ns] = append(limitRangeSources[ns], p.Root)
 				}
 			}
 		}
@@ -168,10 +177,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	}
 
 	written := map[string]bool{}
-	for ns, root := range limitRangeSource {
-		ok, err := r.upsertAllocatedLimitRange(ctx, ns, root)
+	for ns, roots := range limitRangeSources {
+		ok, err := r.upsertAllocatedLimitRange(ctx, ns, roots)
 		if err != nil {
-			logger.Error(err, "failed to apply allocated limit range", "namespace", ns, "poolRoot", root)
+			logger.Error(err, "failed to apply allocated limit range", "namespace", ns, "poolRoots", roots)
 		}
 		// Keep the existing copy on a transient error rather than dropping the
 		// defaults the namespace's pods rely on.
@@ -276,16 +285,26 @@ func (r *Reconciler) gcAllocatedQuotas(ctx context.Context, desired map[string]c
 	return nil
 }
 
-// upsertAllocatedLimitRange copies the pool root's chart LimitRange into an
-// unbounded member namespace. It reports false, without error, when the root
-// has no chart LimitRange to copy.
-func (r *Reconciler) upsertAllocatedLimitRange(ctx context.Context, namespace, poolRoot string) (bool, error) {
-	source := &corev1.LimitRange{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: poolRoot, Name: chartLimitRangeName}, source); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
+// upsertAllocatedLimitRange copies the chart LimitRanges of the pool roots a
+// member namespace draws compute limits from into one LimitRange there. It
+// reports false, without error, when no root has a chart LimitRange to copy.
+func (r *Reconciler) upsertAllocatedLimitRange(ctx context.Context, namespace string, poolRoots []string) (bool, error) {
+	// The LimitRanger applies a later item's default over an earlier one, so
+	// the nearest root, which has the longest namespace name, goes last.
+	slices.SortFunc(poolRoots, func(a, b string) int { return len(a) - len(b) })
+	var limits []corev1.LimitRangeItem
+	for _, root := range poolRoots {
+		source := &corev1.LimitRange{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: root, Name: chartLimitRangeName}, source); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return false, err
 		}
-		return false, err
+		limits = append(limits, source.Spec.DeepCopy().Limits...)
+	}
+	if limits == nil {
+		return false, nil
 	}
 	lr := &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: allocatedLimitRangeName, Namespace: namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, lr, func() error {
@@ -294,7 +313,7 @@ func (r *Reconciler) upsertAllocatedLimitRange(ctx context.Context, namespace, p
 		}
 		lr.Labels[managedByLabel] = managedByValue
 		lr.Labels["internal.cozystack.io/managed-by-cozystack"] = ""
-		lr.Spec = *source.Spec.DeepCopy()
+		lr.Spec = corev1.LimitRangeSpec{Limits: limits}
 		return nil
 	})
 	return err == nil, err
