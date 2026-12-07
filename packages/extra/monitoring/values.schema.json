@@ -320,7 +320,7 @@
             "pattern": "^[0-9]+(kb|mb|gb|tb|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?$"
           },
           "retentionPeriod": {
-            "description": "Retention period for logs. A number without a unit counts months, so the default keeps one month; give h, d, w or y for other periods (for example \"7d\").",
+            "description": "Retention period for logs. A number without a unit counts months, so the default keeps one month; give h, d, w or y for other periods (for example \"7d\"). The minimum is one day (\"24h\" or \"1d\"): vlstorage does not start with a shorter period.",
             "type": "string",
             "default": "1"
           },

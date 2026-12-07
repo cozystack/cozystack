@@ -90,7 +90,7 @@ metricsStorages:
 ## @field {string} name - Name of the storage instance.
 ## @maxLength 63
 ## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-## @field {string} retentionPeriod="1" - Retention period for logs. A number without a unit counts months, so the default keeps one month; give h, d, w or y for other periods (for example "7d").
+## @field {string} retentionPeriod="1" - Retention period for logs. A number without a unit counts months, so the default keeps one month; give h, d, w or y for other periods (for example "7d"). The minimum is one day ("24h" or "1d"): vlstorage does not start with a shorter period.
 ## @field {string} storage="10Gi" - Persistent volume size.
 ## @pattern ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
 ## @field {string} storageClassName="replicated" - StorageClass used to store the data.
