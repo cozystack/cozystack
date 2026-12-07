@@ -66,6 +66,12 @@ func parseDeclaredQuotas(raw []byte) (map[string]resource.Quantity, error) {
 	if err := json.Unmarshal(raw, &values); err != nil {
 		return nil, fmt.Errorf("decode tenant values: %w", err)
 	}
+	// A negative amount would add to the budget its owner has left.
+	for key, amount := range values.ResourceQuotas {
+		if amount.Sign() < 0 {
+			return nil, fmt.Errorf("resourceQuotas[%s]: %s is negative", key, amount.String())
+		}
+	}
 	return values.ResourceQuotas, nil
 }
 
