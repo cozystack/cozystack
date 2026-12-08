@@ -750,6 +750,12 @@ gateway:
   # missing source Secret postpones the deletion rather than forcing it.
   # Reaches the per-tenant gateway chart as _cluster.gateway-edge-classes.
   edgeTerminatedClasses: []
+  # Listener TLS options for the Gateways on className above, copied into
+  # tls.options of their TLS-terminate listeners. Keys (domain/name) and
+  # values belong to that class's implementation. A tenant that sets its own
+  # tlsOptions replaces these; Gateways on another class do not get them.
+  # Reaches the per-tenant gateway chart as _cluster.gateway-tls-options.
+  tlsOptions: {}
   # GatewayClasses a tenant may select for its own Gateway through
   # `tenant.spec.gatewayClass`, on top of className above (which every
   # tenant may always end up on, since it is the default). A tenant asking

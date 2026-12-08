@@ -845,3 +845,51 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "not a Gateway API annotation key"
+
+  - it: the platform tlsOptions apply to a Gateway on the default class
+    set:
+      _cluster:
+        solver: http01
+        expose-ingress: tenant-root
+        issuer-name: letsencrypt-prod
+        gateway-tls-options: '{"example.com/a":"platform"}'
+      _namespace:
+        host: example.org
+    asserts:
+      - equal:
+          path: spec.tlsOptions["example.com/a"]
+          value: platform
+
+  - it: the tenant tlsOptions replace the platform ones
+    set:
+      _cluster:
+        solver: http01
+        expose-ingress: tenant-root
+        issuer-name: letsencrypt-prod
+        gateway-tls-options: '{"example.com/a":"platform"}'
+      _namespace:
+        host: example.org
+      tlsOptions:
+        example.com/b: tenant
+    asserts:
+      - equal:
+          path: spec.tlsOptions
+          value:
+            example.com/b: tenant
+
+  - it: a Gateway on another class does not inherit the platform tlsOptions
+    release:
+      namespace: tenant-alice
+    set:
+      _cluster:
+        solver: http01
+        expose-ingress: tenant-root
+        issuer-name: letsencrypt-prod
+        gateway-tenant-classes: other
+        gateway-tls-options: '{"example.com/a":"platform"}'
+      _namespace:
+        host: alice.example.org
+      gatewayClassName: other
+    asserts:
+      - notExists:
+          path: spec.tlsOptions
