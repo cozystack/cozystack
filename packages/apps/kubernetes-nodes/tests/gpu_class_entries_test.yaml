@@ -101,6 +101,44 @@ tests:
       - notExists:
           path: spec.template.spec.virtualMachineTemplate.spec.template.metadata.labels["cozystack.io/gpu-reference"]
 
+  - it: refuses an explicit zero class count
+    kubernetesProvider: *gpuClassProvider
+    template: templates/nodegroup.yaml
+    set:
+      gpus:
+        - className: h100
+          count: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpus\\[0\\].count must be a whole number of at least 1"
+
+  - it: refuses a negative class count
+    kubernetesProvider: *gpuClassProvider
+    template: templates/nodegroup.yaml
+    set:
+      gpus:
+        - className: h100
+          count: -1
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpus\\[0\\].count must be a whole number of at least 1"
+
+  - it: renders one GPU for a raw entry with a zero count
+    template: templates/nodegroup.yaml
+    set:
+      gpus:
+        - name: example.com/gpu
+          count: 0
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.domain.devices.gpus
+          value:
+            - name: gpu1
+              deviceName: example.com/gpu
+
   - it: renders one GPU for a raw entry with a count
     template: templates/nodegroup.yaml
     set:
@@ -116,6 +154,36 @@ tests:
           value:
             - name: gpu1
               deviceName: example.com/gpu
+
+  - it: renders one GPU for a raw entry with a negative count
+    template: templates/nodegroup.yaml
+    set:
+      gpus:
+        - name: example.com/gpu
+          count: -1
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.domain.devices.gpus
+          value:
+            - name: gpu1
+              deviceName: example.com/gpu
+
+  - it: defaults an omitted class count
+    template: templates/nodegroup.yaml
+    kubernetesProvider: *gpuClassProvider
+    set:
+      gpus:
+        - className: h100
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.metadata.annotations["cozystack.io/gpus"]
+          value: '[{"className":"h100","count":1}]'
 
   - it: refuses class entries where GPUs do not serve VMs
     kubernetesProvider: *gpuClassProvider
