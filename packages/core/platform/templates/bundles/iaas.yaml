@@ -77,7 +77,9 @@
 {{- if not (or (eq $gpuVariant "default") (eq $gpuVariant "vgpu") (eq $gpuVariant "container")) -}}
 {{- fail (printf "bundles.iaas.gpuOperatorVariant must be \"default\", \"vgpu\" or \"container\", got %q" $gpuVariant) -}}
 {{- end -}}
-{{- if and $gpuEnabled (ne $gpuVariant "container") }}
+{{- /* The same condition enables the GPU class controllers, so the KubeVirt
+       wiring and the controllers cannot disagree. */ -}}
+{{- if eq (include "cozystack.platform.gpu.vmEnabled" $) "true" }}
 {{- $_ := set $kubevirtValues "extraFeatureGates" (list "HostDevices") -}}
 {{- /*
   Each .Values.gpu access is fully parenthesized — (((.Values.gpu).x).y) —

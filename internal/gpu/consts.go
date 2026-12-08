@@ -16,6 +16,8 @@ limitations under the License.
 
 package gpu
 
+import "strings"
+
 // MaxVMIUnits bounds tenant-controlled per-unit admission expansion. It is
 // an implementation safety limit, not a class capacity or tenant budget.
 const MaxVMIUnits = 1024
@@ -65,4 +67,14 @@ const (
 // namespace.
 func LicenseSecretName(class string) string {
 	return "gpuclass-" + class + "-license"
+}
+
+// LicenseSecretClass returns the class whose copy is named name.
+func LicenseSecretClass(name string) (string, bool) {
+	class, ok := strings.CutPrefix(name, "gpuclass-")
+	if !ok {
+		return "", false
+	}
+	class, ok = strings.CutSuffix(class, "-license")
+	return class, ok && class != ""
 }
