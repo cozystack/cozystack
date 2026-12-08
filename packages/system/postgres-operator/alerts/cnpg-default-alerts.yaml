@@ -138,3 +138,36 @@ spec:
         job: "{{ $labels.job }}"
         pod: "{{ $labels.pod }}"
         cnpg_cluster: "{{ $labels.cnpg_cluster }}"
+    # CNPGClusterOffline needs cnpg_collector_up, which only a running
+    # instance manager exports: with every instance pod Pending or
+    # crashlooping there is no series and it stays silent. kube-state-metrics
+    # still describes those pods. cnpg.io/podRole is set when the pod is
+    # created, unlike cnpg.io/instanceRole, so it also matches a pod never
+    # scheduled. The rule stands down while any instance of the cluster
+    # exports metrics, leaving that case to CNPGClusterOffline.
+    - alert: CNPGClusterNoReadyInstances
+      annotations:
+        summary: CNPG Cluster has no ready instance pods and exports no metrics!
+        description: |-
+          CloudNativePG Cluster {{ $labels.cnpg_cluster }} in Namespace: {{ $labels.namespace }} has {{ $value }} instance pods, none of them Ready, and none exporting metrics.
+          The pods may be Pending, crashlooping, or unable to start PostgreSQL; applications cannot reach the database.
+        runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+      expr: |-
+        count by (cluster, namespace, cnpg_cluster) (
+          label_replace(kube_pod_labels{job="kube-state-metrics", label_cnpg_io_cluster!="", label_cnpg_io_pod_role="instance"}, "cnpg_cluster", "$1", "label_cnpg_io_cluster", "(.+)")
+        )
+        unless on (cluster, namespace, cnpg_cluster)
+        count by (cluster, namespace, cnpg_cluster) (
+          (kube_pod_status_ready{job="kube-state-metrics", condition="true"} == 1)
+          * on (cluster, namespace, pod) group_left (cnpg_cluster)
+          max by (cluster, namespace, pod, cnpg_cluster) (
+            label_replace(kube_pod_labels{job="kube-state-metrics", label_cnpg_io_cluster!="", label_cnpg_io_pod_role="instance"}, "cnpg_cluster", "$1", "label_cnpg_io_cluster", "(.+)")
+          )
+        )
+        unless on (cluster, namespace, cnpg_cluster)
+        label_replace(cnpg_collector_up, "cnpg_cluster", "$1", "pod", "(.+)-[0-9]+")
+      for: 5m
+      labels:
+        severity: critical
+        namespace: "{{ $labels.namespace }}"
+        cnpg_cluster: "{{ $labels.cnpg_cluster }}"
