@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/objectstorage-sidecar:v1.7.4@sha256:0c3b856f49de6a962a90e85ba90240408fc871f3c037e3f80f336d811847ca70
+ghcr.io/cozystack/cozystack/objectstorage-sidecar:v1.7.5-rc.1@sha256:0c3b856f49de6a962a90e85ba90240408fc871f3c037e3f80f336d811847ca70

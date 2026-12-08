@@ -4,36 +4,36 @@ harbor:
   core:
     image:
       repository: ghcr.io/cozystack/cozystack/harbor-core
-      tag: v1.7.4@sha256:5e9d66c8a13c14ea12387715581a3f42cfdc7febf3262df1b8b40001ef09e06a
+      tag: v1.7.5-rc.1@sha256:5e9d66c8a13c14ea12387715581a3f42cfdc7febf3262df1b8b40001ef09e06a
   jobservice:
     image:
       repository: ghcr.io/cozystack/cozystack/harbor-jobservice
-      tag: v1.7.4@sha256:e87df6397c3aa2844865ef89d003d864cfc3692462702ba33922e31d0302127d
+      tag: v1.7.5-rc.1@sha256:e87df6397c3aa2844865ef89d003d864cfc3692462702ba33922e31d0302127d
   portal:
     image:
       repository: ghcr.io/cozystack/cozystack/harbor-portal
-      tag: v1.7.4@sha256:e1097326badab0ca45bce7f5219e1c142fb862ed85d3bc6ff7166bc5cb0f73af
+      tag: v1.7.5-rc.1@sha256:e1097326badab0ca45bce7f5219e1c142fb862ed85d3bc6ff7166bc5cb0f73af
   registry:
     registry:
       image:
         repository: ghcr.io/cozystack/cozystack/registry-photon
-        tag: v1.7.4@sha256:00d017139c24b68159735181433c1dbaeb163bf2b6598172b0282d49f3f3baa0
+        tag: v1.7.5-rc.1@sha256:00d017139c24b68159735181433c1dbaeb163bf2b6598172b0282d49f3f3baa0
     controller:
       image:
         repository: ghcr.io/cozystack/cozystack/harbor-registryctl
-        tag: v1.7.4@sha256:f2b46c3a33a30bc9b735f95e6abd01de78ab76edd79340f569aab0258e74a68a
+        tag: v1.7.5-rc.1@sha256:f2b46c3a33a30bc9b735f95e6abd01de78ab76edd79340f569aab0258e74a68a
   exporter:
     image:
       repository: ghcr.io/cozystack/cozystack/harbor-exporter
-      tag: v1.7.4@sha256:9a1f5e723f4a043bf651a7e28bda11f5d251b8db4def3883779114d1f63c3f36
+      tag: v1.7.5-rc.1@sha256:9a1f5e723f4a043bf651a7e28bda11f5d251b8db4def3883779114d1f63c3f36
   nginx:
     image:
       repository: ghcr.io/cozystack/cozystack/nginx-photon
-      tag: v1.7.4@sha256:778c75b142541bb600aba5bdaac34447b48aa3199b7d7a0048364a5627617df2
+      tag: v1.7.5-rc.1@sha256:778c75b142541bb600aba5bdaac34447b48aa3199b7d7a0048364a5627617df2
   trivy:
     image:
       repository: ghcr.io/cozystack/cozystack/trivy-adapter-photon
-      tag: v1.7.4@sha256:290322ccb37a25649d9c03c13390525d4e023b4ea7fabfa66646c0e360467b19
+      tag: v1.7.5-rc.1@sha256:290322ccb37a25649d9c03c13390525d4e023b4ea7fabfa66646c0e360467b19
 db:
   replicas: 2
   size: 5Gi
