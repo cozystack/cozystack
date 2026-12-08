@@ -1,5 +1,5 @@
 migrationController:
-  image: "ghcr.io/cozystack/cozystack/migration-controller:v1.7.5-rc.1@sha256:887bc6ffb4febfc48b66dc9724e945127cec15ff5e9aa05bc505be90416632b8"
+  image: "ghcr.io/cozystack/cozystack/migration-controller:v1.7.5@sha256:887bc6ffb4febfc48b66dc9724e945127cec15ff5e9aa05bc505be90416632b8"
   replicas: 1
   debug: false
   metrics:

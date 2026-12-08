@@ -16,7 +16,7 @@ opensearch-operator:
     # retag and mirror. `make image` rewrites both keys on every build.
     image:
       repository: ghcr.io/cozystack/cozystack/opensearch-operator
-      tag: v1.7.5-rc.1@sha256:916884a26da11e6ac084f4440cb65c79360718927a65d6534609db4904d9be14
+      tag: v1.7.5@sha256:916884a26da11e6ac084f4440cb65c79360718927a65d6534609db4904d9be14
   kubeRbacProxy:
     image:
       # gcr.io/kubebuilder/kube-rbac-proxy was sunset; use the original upstream

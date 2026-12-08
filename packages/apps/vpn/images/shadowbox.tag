@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/shadowbox:v1.7.5-rc.1@sha256:b34d6f58cf5a1aafbf4ca987035b32667c87e381994b2b81a7c7fb8d9b850744
+ghcr.io/cozystack/cozystack/shadowbox:v1.7.5@sha256:b34d6f58cf5a1aafbf4ca987035b32667c87e381994b2b81a7c7fb8d9b850744
