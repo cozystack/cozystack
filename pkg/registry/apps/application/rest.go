@@ -238,6 +238,14 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 	r.warnRemovedKubernetesFields(ctx, app)
 	r.warnRemovedUserPasswords(ctx, app)
 
+	gErrs, gErr := r.validateGPUBudget(ctx, app, nil)
+	if gErr != nil {
+		return nil, gErr
+	}
+	if len(gErrs) > 0 {
+		return nil, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, gErrs)
+	}
+
 	// Run the genericapiserver-supplied validating admission chain
 	// (validating webhooks + ValidatingAdmissionPolicies) before
 	// persisting anything. Mutating webhooks already ran upstream in
@@ -644,6 +652,18 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 		if qErrs := r.validateTenantResourceQuotas(ctx, app); len(qErrs) > 0 {
 			return nil, false, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, qErrs)
 		}
+	}
+
+	var oldGPUValues []byte
+	if snapshot.Spec.Values != nil {
+		oldGPUValues = snapshot.Spec.Values.Raw
+	}
+	gErrs, gErr := r.validateGPUBudget(ctx, app, oldGPUValues, snapshot)
+	if gErr != nil {
+		return nil, apierrors.IsConflict(gErr), gErr
+	}
+	if len(gErrs) > 0 {
+		return nil, false, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, gErrs)
 	}
 
 	r.warnLegacyPresets(app)
