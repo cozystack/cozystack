@@ -29,8 +29,9 @@
 {{- with (.Values.kubevirt).migrations -}}
 {{- $_ := set $kubevirtValues "migrations" . -}}
 {{- end -}}
-{{- with (.Values.kubevirt).additionalGuestMemoryOverheadRatio -}}
-{{- $_ := set $kubevirtValues "additionalGuestMemoryOverheadRatio" (toString .) -}}
+{{- $overheadRatio := (.Values.kubevirt).additionalGuestMemoryOverheadRatio -}}
+{{- if and (not (kindIs "invalid" $overheadRatio)) (ne (toString $overheadRatio) "") -}}
+{{- $_ := set $kubevirtValues "additionalGuestMemoryOverheadRatio" (toString $overheadRatio) -}}
 {{- end -}}
 {{- /*
   When cozystack.gpu-operator is enabled the platform mirrors the variant

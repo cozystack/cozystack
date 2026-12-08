@@ -76,11 +76,12 @@ spec:
   configuration:
     commonInstancetypesDeployment:
       enabled: false
-    {{- with .Values.additionalGuestMemoryOverheadRatio }}
-    {{- if lt (float64 (toString .)) 1.0 }}
-    {{- fail (printf "additionalGuestMemoryOverheadRatio must be a number of at least 1.0, got %q" (toString .)) }}
+    {{- $overheadRatio := .Values.additionalGuestMemoryOverheadRatio }}
+    {{- if and (not (kindIs "invalid" $overheadRatio)) (ne (toString $overheadRatio) "") }}
+    {{- if not (and (regexMatch "^[0-9]+([.][0-9]+)?$" (toString $overheadRatio)) (ge (float64 (toString $overheadRatio)) 1.0)) }}
+    {{- fail (printf "additionalGuestMemoryOverheadRatio must be a decimal number of at least 1.0, such as \"2.0\", got %q" (toString $overheadRatio)) }}
     {{- end }}
-    additionalGuestMemoryOverheadRatio: {{ toString . | quote }}
+    additionalGuestMemoryOverheadRatio: {{ toString $overheadRatio | quote }}
     {{- end }}
     developerConfiguration:
       {{- if .Values.cpuAllocationRatio }}
