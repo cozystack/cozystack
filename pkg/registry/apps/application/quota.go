@@ -46,11 +46,12 @@ const resourceQuotasField = "resourceQuotas"
 
 // parseDeclaredQuotas extracts spec.resourceQuotas from a tenant values JSON
 // blob. The quota keys are kept verbatim as the operator writes them (e.g.
-// "cpu", "memory", "requests.storage", "count/services") — the same vocabulary
-// the parent and every child use — so they can be compared directly. The
-// `cozy-lib.resources.flatten` expansion into limits.*/requests.* is a
-// downstream rendering concern of the tenant chart and is intentionally not
-// applied here.
+// "cpu", "memory", "storage", "services.loadbalancers") — the shorthand
+// vocabulary the parent and every child use — so they can be compared
+// directly. The `cozy-lib.resources.flatten` expansion into
+// limits.*/requests.* is a downstream rendering concern of the tenant chart and
+// is intentionally not applied here. Keys that already carry a requests. or
+// limits. prefix are not part of that vocabulary; see prefixedQuotaKey.
 func parseDeclaredQuotas(raw []byte) (map[string]resource.Quantity, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -114,6 +115,29 @@ func (r *REST) declaredQuotasByNamespace(ctx context.Context) (map[string]map[st
 	return declared, nil
 }
 
+// quotaSectionPrefixes are the ResourceQuota sections that
+// cozy-lib.resources.flatten prepends to every shorthand resourceQuotas key.
+var quotaSectionPrefixes = []string{"requests.", "limits."}
+
+// prefixedQuotaKey reports whether a resourceQuotas key already carries a
+// requests. or limits. section prefix, and returns the shorthand key it names.
+//
+// resourceQuotas takes shorthand keys only, one budget per resource: the tenant
+// chart adds the section itself, cozy-lib.resources.flatten rendering "cpu" as
+// both limits.cpu and requests.cpu (the request scaled by the allocation
+// ratio). A key that already carries a section is outside that contract. The
+// chart prefixes it a second time, so it never sets the quota the operator
+// meant, yet admission would read it as a budget of its own and compare it
+// apart from the shorthand key it aliases.
+func prefixedQuotaKey(key string) (string, bool) {
+	for _, prefix := range quotaSectionPrefixes {
+		if short, ok := strings.CutPrefix(key, prefix); ok && short != "" {
+			return short, true
+		}
+	}
+	return key, false
+}
+
 // validateTenantResourceQuotas enforces hierarchical quota allocation for Tenant
 // Applications at declaration time. Each resource a child tenant declares is
 // "carved out" of the remaining quota of its owner, the nearest ancestor that
@@ -147,6 +171,22 @@ func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alph
 	}
 	if len(childQuota) == 0 {
 		// Unbounded child: shares the parent pool, allowed at declaration time.
+		return allErrs
+	}
+
+	// resourceQuotas takes shorthand keys only. A prefixed key aliases the
+	// shorthand one, so comparing it verbatim would let it slip past its
+	// ancestors' bound. A tenant stored before this refusal keeps its key and is
+	// read verbatim below, as the tenant quota controller reads it: the key
+	// declares no budget of the shorthand resource, so the tenant stays in its
+	// parent's pool and its usage is counted there.
+	for _, res := range sortedQuotaKeys(childQuota) {
+		if short, prefixed := prefixedQuotaKey(res); prefixed {
+			allErrs = append(allErrs, field.Invalid(fldPath.Key(res), res,
+				fmt.Sprintf("use the key %q instead: the tenant quota sets one budget per resource and applies it to both requests and limits", short)))
+		}
+	}
+	if len(allErrs) > 0 {
 		return allErrs
 	}
 
