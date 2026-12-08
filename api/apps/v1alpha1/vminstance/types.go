@@ -64,7 +64,7 @@ type ConfigSpec struct {
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern="^([A-Za-z0-9][-A-Za-z0-9_.+]*)?$"
 	CpuModel string `json:"cpuModel"`
-	// Exposes the host's hardware virtualization extensions (Intel VT-x `vmx`, AMD-V `svm`) to the guest, so it can run its own hypervisor: Hyper-V, Windows virtualization-based security, nested KVM. Set to `false` to hide them; the guest then cannot start a hypervisor, and the VM's pod is spared the host kernel memory a nested hypervisor costs. A change applies at the next restart of the VM.
+	// Exposes the host's hardware virtualization extensions (Intel VT-x `vmx`, AMD-V `svm`) to the guest, so it can run its own hypervisor: Hyper-V, Windows virtualization-based security, nested KVM. Set to `false` to hide them; the guest then cannot start a hypervisor, and the VM's pod is spared the host kernel memory a nested hypervisor costs. A change applies at the next restart of the VM. `vmx` and `svm` are x86 CPU features: keep the default on a VM that runs on arm64 nodes, where libvirt does not know them and the VM may fail to start.
 	// +kubebuilder:default:=true
 	NestedVirtualization bool `json:"nestedVirtualization"`
 	// Firmware and boot configuration (UEFI/BIOS selection, Secure Boot, persistent EFI NVRAM).
