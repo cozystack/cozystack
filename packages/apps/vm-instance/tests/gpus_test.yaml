@@ -50,16 +50,58 @@ tests:
       - notExists:
           path: spec.template.spec.domain.devices.gpus
 
-  # A typed client sends the zero value of every field.
-  - it: reads a zero count as unset
+  - it: refuses an explicit zero class count
     set:
       gpus:
         - className: h100
           count: 0
     asserts:
+      - failedTemplate:
+          errorPattern: "gpus\\[0\\].count must be a whole number of at least 1"
+
+  - it: defaults an omitted class count
+    set:
+      gpus:
+        - className: h100
+    asserts:
       - equal:
           path: spec.template.metadata.annotations["cozystack.io/gpus"]
           value: '[{"className":"h100","count":1}]'
+
+  - it: renders one GPU for a raw entry with a zero count
+    set:
+      gpus:
+        - name: example.com/gpu
+          count: 0
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.gpus
+          value:
+            - name: gpu1
+              deviceName: example.com/gpu
+
+  - it: renders one GPU for a raw entry with a negative count
+    set:
+      gpus:
+        - name: example.com/gpu
+          count: -1
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.gpus
+          value:
+            - name: gpu1
+              deviceName: example.com/gpu
+
+  - it: accepts a raw entry without count
+    set:
+      gpus:
+        - name: example.com/gpu
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.gpus
+          value:
+            - name: gpu1
+              deviceName: example.com/gpu
 
   - it: renders no gpus without entries
     asserts:

@@ -6,8 +6,7 @@ one kind. A name entry is one GPU whatever its count says, as before class
 entries existed, so a stored release keeps rendering; the API refuses that
 count once the list is written again. Class entries fail without
 _cluster.gpu-vm-enabled, since no webhook would resolve them and the VM would
-boot without its GPUs. A typed client sends the zero value of every field, so
-an empty string and a count of 0 read as unset.
+boot without its GPUs.
 
   {{- $gpus := include "cozy-lib.gpu.entries" (list .Values.gpus .Values._cluster) | fromJson }}
 */}}
@@ -24,7 +23,7 @@ an empty string and a count of 0 read as unset.
 {{-     fail (printf "gpus[%d]: set exactly one of name and className" $i) -}}
 {{-   end -}}
 {{-   $count := "1" -}}
-{{-   if and $class (not (empty $gpu.count)) -}}
+{{-   if and $class (hasKey $gpu "count") (not (kindIs "invalid" $gpu.count)) -}}
 {{-     $count = printf "%v" $gpu.count -}}
 {{-   end -}}
 {{-   if not (regexMatch "^[1-9][0-9]{0,8}$" $count) -}}

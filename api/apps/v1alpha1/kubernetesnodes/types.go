@@ -108,7 +108,7 @@ type ConfigSpec struct {
 type GPU struct {
 	// GPUClass to take GPUs of.
 	ClassName string `json:"className,omitempty"`
-	// GPUs of the class per worker; 1 when unset.
+	// For class entries, a whole number of at least 1, counting GPUs per worker; omit count to use 1. All class entries of one worker together may not exceed 1024 GPUs. A raw-name entry is one GPU and ignores count; the API refuses count on it when the gpus list is written.
 	Count int `json:"count,omitempty"`
 	// Name of GPU, such as "nvidia.com/AD102GL_L40S".
 	// +kubebuilder:validation:MaxLength=317
