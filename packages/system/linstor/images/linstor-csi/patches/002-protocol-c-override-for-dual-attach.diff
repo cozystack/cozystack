@@ -1,8 +1,231 @@
+diff --git a/pkg/client/dual_attach_test.go b/pkg/client/dual_attach_test.go
+new file mode 100644
+index 0000000..5cbf11f
+--- /dev/null
++++ b/pkg/client/dual_attach_test.go
+@@ -0,0 +1,217 @@
++/*
++CSI Driver for Linstor
++Copyright © 2018 LINBIT USA, LLC
++
++This program is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 2 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program; if not, see <http://www.gnu.org/licenses/>.
++*/
++
++package client
++
++import (
++	"context"
++	"testing"
++
++	lapiconsts "github.com/LINBIT/golinstor"
++	lapi "github.com/LINBIT/golinstor/client"
++	"github.com/sirupsen/logrus"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/mock"
++
++	"github.com/piraeusdatastore/linstor-csi/pkg/client/mocks"
++	"github.com/piraeusdatastore/linstor-csi/pkg/linstor"
++	lc "github.com/piraeusdatastore/linstor-csi/pkg/linstor/highlevelclient"
++)
++
++// dualAttachResources returns a resource diskful on node-0 (Primary, the
++// migration source) and on node-1 (the migration target, not yet in use).
++func dualAttachResources(targetInUse bool) []lapi.Resource {
++	inUse, notInUse := true, false
++	target := &notInUse
++
++	if targetInUse {
++		target = &inUse
++	}
++
++	return []lapi.Resource{
++		{Name: "pvc-1", NodeName: "node-0", State: &lapi.ResourceState{InUse: &inUse}},
++		{Name: "pvc-1", NodeName: "node-1", State: &lapi.ResourceState{InUse: target}},
++	}
++}
++
++func TestLinstor_DualAttachDrbdOverrides(t *testing.T) {
++	asyncRG := map[string]string{
++		linstor.PropertyDrbdNetProtocol: "A",
++	}
++	pullAheadRG := map[string]string{
++		linstor.PropertyDrbdNetProtocol:                       "A",
++		linstor.PropertyDrbdNetOnCongestion:                   "pull-ahead",
++		lapiconsts.NamespcDrbdNetOptions + "/congestion-fill": "16384",
++	}
++
++	attachCases := []struct {
++		name     string
++		rdProps  map[string]string
++		rgProps  map[string]string
++		expected map[string]string
++	}{
++		{
++			name:    "protocol A without congestion policy only gets Protocol C",
++			rgProps: asyncRG,
++			expected: map[string]string{
++				linstor.PropertyAllowTwoPrimaries:   "yes",
++				linstor.PropertyDrbdNetProtocol:     "C",
++				linstor.PropertyCsiProtocolOverride: "yes",
++			},
++		},
++		{
++			name:    "pull-ahead inherited from the resource-group is forced to block",
++			rgProps: pullAheadRG,
++			expected: map[string]string{
++				linstor.PropertyAllowTwoPrimaries:       "yes",
++				linstor.PropertyDrbdNetProtocol:         "C",
++				linstor.PropertyCsiProtocolOverride:     "yes",
++				linstor.PropertyDrbdNetOnCongestion:     "block",
++				linstor.PropertyCsiOnCongestionOverride: linstor.CsiOnCongestionOverrideInherited,
++			},
++		},
++		{
++			name:    "pull-ahead set on the resource-definition is recorded",
++			rdProps: map[string]string{linstor.PropertyDrbdNetOnCongestion: "pull-ahead"},
++			rgProps: asyncRG,
++			expected: map[string]string{
++				linstor.PropertyAllowTwoPrimaries:       "yes",
++				linstor.PropertyDrbdNetProtocol:         "C",
++				linstor.PropertyCsiProtocolOverride:     "yes",
++				linstor.PropertyDrbdNetOnCongestion:     "block",
++				linstor.PropertyCsiOnCongestionOverride: "pull-ahead",
++			},
++		},
++		{
++			name:    "block on the resource-group is left alone",
++			rgProps: map[string]string{linstor.PropertyDrbdNetProtocol: "A", linstor.PropertyDrbdNetOnCongestion: "block"},
++			expected: map[string]string{
++				linstor.PropertyAllowTwoPrimaries:   "yes",
++				linstor.PropertyDrbdNetProtocol:     "C",
++				linstor.PropertyCsiProtocolOverride: "yes",
++			},
++		},
++	}
++
++	for _, tc := range attachCases {
++		t.Run("attach/"+tc.name, func(t *testing.T) {
++			res := mocks.ResourceProvider{}
++			rd := mocks.ResourceDefinitionProvider{}
++			rg := mocks.ResourceGroupProvider{}
++
++			res.On("GetAll", mock.Anything, "pvc-1").Return(dualAttachResources(false), nil)
++			res.On("GetVolume", mock.Anything, "pvc-1", "node-1", 0).Return(lapi.Volume{DevicePath: "/dev/drbd1000"}, nil)
++			rd.On("Get", mock.Anything, "pvc-1").Return(lapi.ResourceDefinition{ResourceGroupName: "sc-async", Props: tc.rdProps}, nil)
++			rg.On("Get", mock.Anything, "sc-async").Return(lapi.ResourceGroup{Name: "sc-async", Props: tc.rgProps}, nil)
++			rd.On("Modify", mock.Anything, "pvc-1", lapi.GenericPropsModify{OverrideProps: tc.expected}).Return(nil)
++
++			cl := Linstor{
++				client: &lc.HighLevelClient{Client: &lapi.Client{Resources: &res, ResourceDefinitions: &rd, ResourceGroups: &rg}},
++				log:    logrus.WithField("test", t.Name()),
++			}
++
++			path, err := cl.Attach(context.Background(), "pvc-1", "node-1", true)
++			assert.NoError(t, err)
++			assert.Equal(t, "/dev/drbd1000", path)
++			res.AssertExpectations(t)
++			rd.AssertExpectations(t)
++		})
++	}
++
++	detachCases := []struct {
++		name     string
++		rdProps  map[string]string
++		expected lapi.GenericPropsModify
++	}{
++		{
++			name: "inherited congestion policy is dropped from the resource-definition",
++			rdProps: map[string]string{
++				linstor.PropertyAllowTwoPrimaries:       "yes",
++				linstor.PropertyDrbdNetProtocol:         "C",
++				linstor.PropertyCsiProtocolOverride:     "yes",
++				linstor.PropertyDrbdNetOnCongestion:     "block",
++				linstor.PropertyCsiOnCongestionOverride: linstor.CsiOnCongestionOverrideInherited,
++			},
++			expected: lapi.GenericPropsModify{
++				OverrideProps: map[string]string{},
++				DeleteProps: []string{
++					linstor.PropertyAllowTwoPrimaries,
++					linstor.PropertyDrbdNetProtocol,
++					linstor.PropertyCsiProtocolOverride,
++					linstor.PropertyCsiOnCongestionOverride,
++					linstor.PropertyDrbdNetOnCongestion,
++				},
++			},
++		},
++		{
++			name: "resource-definition congestion policy is restored",
++			rdProps: map[string]string{
++				linstor.PropertyAllowTwoPrimaries:       "yes",
++				linstor.PropertyDrbdNetProtocol:         "C",
++				linstor.PropertyCsiProtocolOverride:     "yes",
++				linstor.PropertyDrbdNetOnCongestion:     "block",
++				linstor.PropertyCsiOnCongestionOverride: "pull-ahead",
++			},
++			expected: lapi.GenericPropsModify{
++				OverrideProps: map[string]string{linstor.PropertyDrbdNetOnCongestion: "pull-ahead"},
++				DeleteProps: []string{
++					linstor.PropertyAllowTwoPrimaries,
++					linstor.PropertyDrbdNetProtocol,
++					linstor.PropertyCsiProtocolOverride,
++					linstor.PropertyCsiOnCongestionOverride,
++				},
++			},
++		},
++		{
++			name: "operator-set congestion policy without marker is kept",
++			rdProps: map[string]string{
++				linstor.PropertyAllowTwoPrimaries:   "yes",
++				linstor.PropertyDrbdNetOnCongestion: "block",
++			},
++			expected: lapi.GenericPropsModify{
++				OverrideProps: map[string]string{},
++				DeleteProps:   []string{linstor.PropertyAllowTwoPrimaries},
++			},
++		},
++	}
++
++	for _, tc := range detachCases {
++		t.Run("detach/"+tc.name, func(t *testing.T) {
++			res := mocks.ResourceProvider{}
++			rd := mocks.ResourceDefinitionProvider{}
++
++			// The migration finished: only the target is still Primary.
++			ress := dualAttachResources(true)
++			ress[0].State.InUse = new(bool)
++
++			res.On("GetAll", mock.Anything, "pvc-1").Return(ress, nil)
++			res.On("GetVolume", mock.Anything, "pvc-1", "node-0", 0).Return(lapi.Volume{}, nil)
++			rd.On("Get", mock.Anything, "pvc-1").Return(lapi.ResourceDefinition{Props: tc.rdProps}, nil)
++			rd.On("Modify", mock.Anything, "pvc-1", tc.expected).Return(nil)
++
++			cl := Linstor{
++				client: &lc.HighLevelClient{Client: &lapi.Client{Resources: &res, ResourceDefinitions: &rd}},
++				log:    logrus.WithField("test", t.Name()),
++			}
++
++			assert.NoError(t, cl.Detach(context.Background(), "pvc-1", "node-0"))
++			res.AssertExpectations(t)
++			rd.AssertExpectations(t)
++		})
++	}
++}
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
-index ac4651d..9d75c79 100644
+index 2c5a28f..5df46e4 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
-@@ -653,11 +653,35 @@ func (s *Linstor) Attach(ctx context.Context, volId, node string, rwxBlock bool)
+@@ -659,11 +659,57 @@ func (s *Linstor) Attach(ctx context.Context, volId, node string, rwxBlock bool)
  	}
  
  	if otherResInUse > 0 && rwxBlock {
@@ -11,8 +234,7 @@ index ac4651d..9d75c79 100644
  			linstor.PropertyAllowTwoPrimaries: "yes",
 -		}}
 +		}
- 
--		err = s.client.ResourceDefinitions.Modify(ctx, volId, rdPropsModify)
++
 +		// DRBD requires Protocol C whenever allow-two-primaries is enabled.
 +		// If the resource is configured with Protocol A or B (typically
 +		// through its resource-group), drbdadm adjust on the satellites
@@ -21,7 +243,8 @@ index ac4651d..9d75c79 100644
 +		// itself so it applies to every connection (including diskless
 +		// peers, e.g. a TieBreaker). The marker lets Detach revert exactly
 +		// the override we installed without disturbing operator-set props.
-+		proto, protoErr := s.getEffectiveDrbdProtocol(ctx, volId)
++		props, protoErr := s.getRdAndRgProps(ctx, volId)
++		proto := effectiveProp(props, linstor.PropertyDrbdNetProtocol)
 +		if protoErr != nil {
 +			s.log.WithError(protoErr).WithField("volume", volId).
 +				Warn("failed to determine effective DRBD protocol; skipping Protocol=C override for dual-attach")
@@ -33,6 +256,28 @@ index ac4651d..9d75c79 100644
 +
 +			rdProps[linstor.PropertyDrbdNetProtocol] = "C"
 +			rdProps[linstor.PropertyCsiProtocolOverride] = "yes"
++
++			// on-congestion pull-ahead and disconnect are only valid with
++			// Protocol A: the kernel rejects the adjust with "on-congestion
++			// policy pull-ahead only with prot A allowed" (error 155) and the
++			// migration never gets its second Primary. Force block for the
++			// duration of the override, and record what the
++			// resource-definition held so Detach can put it back.
++			if cong := effectiveProp(props, linstor.PropertyDrbdNetOnCongestion); cong != "" && cong != "block" {
++				prev, onRd := props.rd[linstor.PropertyDrbdNetOnCongestion]
++				if !onRd {
++					prev = linstor.CsiOnCongestionOverrideInherited
++				}
++
++				s.log.WithFields(logrus.Fields{
++					"volume":        volId,
++					"on-congestion": cong,
++				}).Info("installing on-congestion=block override on resource-definition for dual-attach")
+ 
+-		err = s.client.ResourceDefinitions.Modify(ctx, volId, rdPropsModify)
++				rdProps[linstor.PropertyDrbdNetOnCongestion] = "block"
++				rdProps[linstor.PropertyCsiOnCongestionOverride] = prev
++			}
 +		}
 +
 +		err = s.client.ResourceDefinitions.Modify(ctx, volId, lapi.GenericPropsModify{
@@ -41,7 +286,7 @@ index ac4651d..9d75c79 100644
  		if err != nil {
  			return "", err
  		}
-@@ -774,11 +798,26 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
+@@ -780,11 +826,44 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
  	}
  
  	if resInUse == 1 {
@@ -49,6 +294,7 @@ index ac4651d..9d75c79 100644
 -			linstor.PropertyAllowTwoPrimaries,
 -		}}
 +		deleteProps := []string{linstor.PropertyAllowTwoPrimaries}
++		overrideProps := map[string]string{}
 +
 +		// Drop the Protocol=C override only if Attach installed it (gated by
 +		// our marker), so an operator-set Protocol property on the
@@ -58,59 +304,93 @@ index ac4651d..9d75c79 100644
 +			log.WithError(getErr).Warn("failed to fetch resource-definition props; skipping Protocol=C override removal")
 +		} else if rd.Props[linstor.PropertyCsiProtocolOverride] != "" {
 +			log.Info("removing Protocol=C override from resource-definition")
- 
--		err = s.client.ResourceDefinitions.Modify(ctx, volId, rdPropsModify)
++
 +			deleteProps = append(deleteProps,
 +				linstor.PropertyDrbdNetProtocol,
 +				linstor.PropertyCsiProtocolOverride,
 +			)
 +		}
 +
++		// Same for the on-congestion=block override: put back the value the
++		// resource-definition held before Attach, or drop ours so the
++		// resource-group value applies again.
++		if getErr == nil {
++			if prev, ok := rd.Props[linstor.PropertyCsiOnCongestionOverride]; ok {
++				log.WithField("on-congestion", prev).Info("removing on-congestion=block override from resource-definition")
++
++				deleteProps = append(deleteProps, linstor.PropertyCsiOnCongestionOverride)
++				if prev == linstor.CsiOnCongestionOverrideInherited {
++					deleteProps = append(deleteProps, linstor.PropertyDrbdNetOnCongestion)
++				} else {
++					overrideProps[linstor.PropertyDrbdNetOnCongestion] = prev
++				}
++			}
++		}
+ 
+-		err = s.client.ResourceDefinitions.Modify(ctx, volId, rdPropsModify)
 +		err = s.client.ResourceDefinitions.Modify(ctx, volId, lapi.GenericPropsModify{
-+			DeleteProps: deleteProps,
++			OverrideProps: overrideProps,
++			DeleteProps:   deleteProps,
 +		})
  		if err != nil {
  			return nil404(err)
  		}
-@@ -805,6 +844,33 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
+@@ -811,6 +890,50 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
  	return nil404(s.client.Resources.Delete(ctx, volId, node))
  }
  
-+// getEffectiveDrbdProtocol returns the DRBD network protocol ("A", "B" or "C")
-+// that LINSTOR will hand to drbdadm for the given resource. Resource-definition
-+// properties take precedence; otherwise the value is inherited from the
-+// resource-group. An empty string is returned when neither level sets the
-+// property (LINSTOR's compiled-in default is "C").
-+func (s *Linstor) getEffectiveDrbdProtocol(ctx context.Context, volId string) (string, error) {
++// rdAndRgProps holds the properties of a resource-definition and of the
++// resource-group it inherits from.
++type rdAndRgProps struct {
++	rd map[string]string
++	rg map[string]string
++}
++
++// getRdAndRgProps fetches the properties LINSTOR merges into the DRBD
++// configuration of a resource: those of its resource-definition, then those
++// of its resource-group.
++func (s *Linstor) getRdAndRgProps(ctx context.Context, volId string) (rdAndRgProps, error) {
 +	rd, err := s.client.ResourceDefinitions.Get(ctx, volId)
 +	if err != nil {
-+		return "", err
++		return rdAndRgProps{}, err
 +	}
 +
-+	if v, ok := rd.Props[linstor.PropertyDrbdNetProtocol]; ok {
-+		return v, nil
-+	}
++	props := rdAndRgProps{rd: rd.Props}
 +
 +	if rd.ResourceGroupName == "" {
-+		return "", nil
++		return props, nil
 +	}
 +
 +	rg, err := s.client.ResourceGroups.Get(ctx, rd.ResourceGroupName)
 +	if err != nil {
-+		return "", err
++		return rdAndRgProps{}, err
 +	}
 +
-+	return rg.Props[linstor.PropertyDrbdNetProtocol], nil
++	props.rg = rg.Props
++
++	return props, nil
++}
++
++// effectiveProp returns the value LINSTOR hands to drbdadm for key:
++// resource-definition properties take precedence over the resource-group.
++// An empty string means neither level sets it, so DRBD's default applies
++// (Protocol C, on-congestion block).
++func effectiveProp(props rdAndRgProps, key string) string {
++	if v, ok := props.rd[key]; ok {
++		return v
++	}
++
++	return props.rg[key]
 +}
 +
  // CapacityBytes returns the amount of free space in the storage pool specified by the params and topology.
  func (s *Linstor) CapacityBytes(ctx context.Context, storagePools []string, overProvision *float64, segments map[string]string) (int64, error) {
  	log := s.log.WithField("storage-pools", storagePools).WithField("segments", segments)
 diff --git a/pkg/linstor/const.go b/pkg/linstor/const.go
-index 9a5f79c..c8bc9c3 100644
+index 9a5f79c..f6543d5 100644
 --- a/pkg/linstor/const.go
 +++ b/pkg/linstor/const.go
-@@ -44,6 +44,19 @@ const (
+@@ -44,6 +44,33 @@ const (
  	// PropertyAllowTwoPrimaries is DRBD option to allow second primary. Mainly used for live-migration.
  	PropertyAllowTwoPrimaries = lc.NamespcDrbdNetOptions + "/allow-two-primaries"
  
@@ -126,6 +406,20 @@ index 9a5f79c..c8bc9c3 100644
 +	// marker lets us safely remove only the overrides we set, without touching
 +	// connection-level overrides installed by the operator.
 +	PropertyCsiProtocolOverride = lc.NamespcAuxiliary + "/csi-protocol-override"
++
++	// PropertyDrbdNetOnCongestion is the DRBD congestion policy (block,
++	// pull-ahead, disconnect). Only block is valid with Protocol B or C.
++	PropertyDrbdNetOnCongestion = lc.NamespcDrbdNetOptions + "/on-congestion"
++
++	// PropertyCsiOnCongestionOverride marks a resource-definition where this
++	// driver forced on-congestion=block alongside the Protocol=C override.
++	// Its value is the on-congestion the resource-definition held before,
++	// or CsiOnCongestionOverrideInherited when it held none.
++	PropertyCsiOnCongestionOverride = lc.NamespcAuxiliary + "/csi-on-congestion-override"
++
++	// CsiOnCongestionOverrideInherited records that the resource-definition
++	// had no on-congestion of its own before the override.
++	CsiOnCongestionOverrideInherited = "inherited"
 +
  	// CreatedForTemporaryDisklessAttach marks a resource as temporary, i.e. it should be removed after it is no longer
  	// needed.
