@@ -324,7 +324,7 @@ index 0000000..b5546a0
 +	})
 +}
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
-index 2c5a28f..3145714 100644
+index 2c5a28f..989072e 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
 @@ -659,11 +659,57 @@ func (s *Linstor) Attach(ctx context.Context, volId, node string, rwxBlock bool)
@@ -415,16 +415,19 @@ index 2c5a28f..3145714 100644
  	}
  
  	vol, err := s.client.Resources.GetVolume(ctx, volId, node, 0)
-@@ -811,6 +843,186 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
+@@ -811,6 +843,190 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
  	return nil404(s.client.Resources.Delete(ctx, volId, node))
  }
  
 +// dualAttachSettleTimeout bounds how long Detach waits for the node being
 +// detached to stop being InUse before it removes the dual-attach overrides,
-+// and dualAttachSettleInterval is how often it checks. Variables so tests can
++// and dualAttachSettleInterval is how often it checks. Resource reads go
++// through the client's resource cache (--resource-cache-timeout, 30s by
++// default), so the wait has to outlast it to be sure to see a fresh state,
++// while staying under the external-attacher timeout. Variables so tests can
 +// shorten them.
 +var (
-+	dualAttachSettleTimeout  = 20 * time.Second
++	dualAttachSettleTimeout  = 40 * time.Second
 +	dualAttachSettleInterval = 2 * time.Second
 +)
 +
@@ -453,10 +456,11 @@ index 2c5a28f..3145714 100644
 +// gated by their markers) once at most one resource is still InUse.
 +//
 +// After a live migration KubeVirt unpublishes the source a few seconds after
-+// the migration completes, and LINSTOR can still report the source InUse at
-+// that point. Counting it would leave both Primaries in the tally, skip the
-+// cleanup, and keep a Protocol A volume synchronous until some later detach
-+// happens to see a single Primary. So when the node being detached still
++// the migration completes. The resource list Detach reads comes from the
++// client's resource cache and can still show the source InUse at that point,
++// although DRBD has already demoted it. Counting it would leave both
++// Primaries in the tally, skip the cleanup, and keep a Protocol A volume
++// synchronous until some later detach happens to see a single Primary. So when the node being detached still
 +// shows InUse next to another Primary, wait a bounded time for it to demote.
 +// A detach with no Primary left (the VM was stopped) also cleans up, which
 +// repairs overrides an earlier detach left behind.
