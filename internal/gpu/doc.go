@@ -52,12 +52,42 @@ limitations under the License.
 // a cache, writes no object besides its patch, and checks no capacity: a
 // VM short of a free unit waits in Scheduling like a VM short of CPU.
 //
-// A second mutating webhook adds the classes' tolerations to the
-// virt-launcher pod at creation, and to the temporary pod KubeVirt creates
-// to bind WaitForFirstConsumer volumes. They go on the pod and not on the
-// VMI, because under vmRolloutStrategy LiveUpdate KubeVirt resets a VMI's
-// tolerations to the VM template's on every sync. Both webhooks select on
-// LabelGPUReference and fail closed.
+// A second mutating webhook adds the tolerations recorded at the VMI's
+// admission, in AnnotationGPUTolerations, to the virt-launcher pod at
+// creation, and to the temporary pod KubeVirt creates to bind
+// WaitForFirstConsumer volumes. A later edit of a class therefore does not
+// pair a relaunched pod with tolerations meant for another resource, and a
+// VMI without that record gets no class tolerations. They go on the pod and
+// not on the VMI, because under vmRolloutStrategy LiveUpdate KubeVirt resets
+// a VMI's tolerations to the VM template's on every sync. The VMI webhook
+// selects on LabelGPUReference, AnnotationGPUUsage or
+// AnnotationGPUTolerations, the launcher webhook on the first two; both fail
+// closed.
+//
+// # Usage
+//
+// AnnotationGPUUsage records className, classUID, count and resourceName
+// at VMI creation. The launcher receives it only from its actual VMI
+// owner and an authenticated KubeVirt controller request, with matching
+// GPU devices and requests. WorkloadMonitor writes the class resource
+// keys and optional status.gpuUsage together; invalid or absent
+// snapshots retain raw resource keys and no class identities. Neither a
+// change to a class's resource name nor its deletion and recreation
+// rewrites an admitted identity.
+//
+//	cozystack.io/gpu-usage: '[{"className":"example","classUID":"admitted-uid","count":1,"resourceName":"example.com/gpu"}]'
+//
+// # Rollout
+//
+// Install the updated Workload CRD before the new controller. Helm
+// updates it as a regular chart template, but an API server may still
+// serve the old schema during rollout. Strict validation rejects class-
+// attributed writes to that schema before storage; the controller logs
+// the error, continues processing the other pods and retries with its
+// normal backoff. Existing records stay unchanged and new records may be
+// absent until schema delivery catches up. Raw fallback never retains
+// class keys without identities. UID-aware billing remains a separate
+// integration requirement.
 //
 // # Licenses
 //

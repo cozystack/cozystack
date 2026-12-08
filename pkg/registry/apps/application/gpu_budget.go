@@ -214,6 +214,9 @@ func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Applicat
 			return errs, nil
 		}
 	}
+	if errs, err := r.validateGPUClassModes(ctx, demand); len(errs) > 0 || err != nil {
+		return errs, err
+	}
 	previous, oldErr := gpuDemand(r.kindName, oldValues)
 	if len(demand) == 0 && len(previous) == 0 && oldErr == nil {
 		return nil, nil

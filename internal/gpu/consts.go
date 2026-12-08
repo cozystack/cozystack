@@ -25,12 +25,17 @@ const MaxVMIUnits = 1024
 const (
 	// LabelGPUReference, valued LabelValueTrue, marks a VMI template with
 	// class entries; KubeVirt copies it to the VMI and its virt-launcher
-	// pod. The webhooks select on it, so only such VMIs and pods can be
-	// blocked by their outage.
+	// pod.
 	LabelGPUReference = "cozystack.io/gpu-reference"
 	// AnnotationGPUs holds the class entries of a VMI template as a JSON
 	// list of {"className", "count"}.
 	AnnotationGPUs = "cozystack.io/gpus"
+	// AnnotationGPUUsage holds the immutable admitted class identities.
+	AnnotationGPUUsage = "cozystack.io/gpu-usage"
+	// AnnotationGPUTolerations holds, as a JSON list, the tolerations of a
+	// VMI's classes at its admission; its launcher pods get these rather
+	// than the classes' current ones, which may follow a different resource.
+	AnnotationGPUTolerations = "cozystack.io/gpu-tolerations"
 	// VMIGPUNamePrefix starts the name of every gpus entry the VMI webhook
 	// writes, so a reinvocation recognises its own entries.
 	VMIGPUNamePrefix = "gpu-"
