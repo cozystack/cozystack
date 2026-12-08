@@ -1,0 +1,31 @@
+suite: the vmagent runs only with somewhere to write
+
+templates:
+  - templates/vmagent.yaml
+  - templates/vmagent-scrape.yaml
+
+release:
+  name: cozy-monitoring-agents
+  namespace: cozy-monitoring
+
+tests:
+  - it: renders no vmagent when it has no destination
+    set:
+      vmagent.remoteWrite.urls: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the vmagent for a destination added through extraRemoteWrite
+    set:
+      vmagent.remoteWrite.urls: []
+      vmagent.extraRemoteWrite:
+        - url: http://example.invalid/api/v1/write
+    template: templates/vmagent.yaml
+    asserts:
+      - isKind:
+          of: VMAgent
+      - equal:
+          path: spec.remoteWrite
+          value:
+            - url: http://example.invalid/api/v1/write

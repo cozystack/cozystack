@@ -1,13 +1,20 @@
 {{- define "cozystack.defaultMonitoringAgentsValues" -}}
-{{- $targetTenant := .Values._namespace.monitoring }}
+{{- $targetTenant := include "kubernetes.monitoringStore" . }}
 {{- $clusterDomain := (index .Values._cluster "cluster-domain") | default "cozy.local" }}
+{{- /* Without a store the agents ship only to destinations added through
+       valuesOverride. */}}
+{{- $ship := ne $targetTenant "" }}
 vmagent:
   externalLabels:
     cluster: {{ .Release.Name }}
     tenant: {{ .Release.Namespace }}
   remoteWrite:
+    {{- if $ship }}
     urls:
       - http://vminsert-shortterm.{{ $targetTenant }}.svc.{{ $clusterDomain }}:8480/insert/0/prometheus
+    {{- else }}
+    urls: []
+    {{- end }}
 fluent-bit:
   readinessProbe:
     httpGet:
@@ -27,6 +34,7 @@ fluent-bit:
       readOnly: true
   config:
     outputs: |
+      {{- if $ship }}
       [OUTPUT]
           Name http
           Match kube.*
@@ -38,6 +46,12 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
+      {{ `{{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}` }}
+      {{- else }}
+      [OUTPUT]
+          Name null
+          Match *
+      {{- end }}
       {{ `{{- with .Values.config.extraOutputs }}` }}
       {{ `{{ . }}` }}
       {{ `{{- end }}` }}
@@ -45,6 +59,7 @@ fluent-bit:
       [FILTER]
           Name kubernetes
           Match kube.*
+          Buffer_Size 0
           Merge_Log On
           Merge_Log_Key log_processed
           Keep_Log On
@@ -57,6 +72,10 @@ fluent-bit:
           Operation lift
           Nested_under kubernetes
           Add_prefix   kubernetes_
+      [FILTER]
+          Name modify
+          Match kube.*
+          Remove cozy_log_file
       [FILTER]
           Name modify
           Match *

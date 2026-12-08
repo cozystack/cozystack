@@ -1,0 +1,74 @@
+suite: guest VPA recommender reads its history from the store the cluster ships to
+
+# The recommender loads usage history from Prometheus only at startup and,
+# in that mode, keeps no VerticalPodAutoscalerCheckpoints. A cluster whose
+# agents ship nowhere would come back from every restart with no history,
+# so it keeps checkpoints instead.
+templates:
+  - templates/helmreleases/vertical-pod-autoscaler.yaml
+
+values:
+  - values/common.yaml
+
+release:
+  name: kubernetes-clusterprod
+  namespace: tenant-a
+
+set:
+  addons.monitoringAgents.enabled: true
+  _cluster:
+    cluster-domain: cozy.local
+
+tests:
+  - it: reads history from the monitoring tenant's shortterm store
+    set:
+      _namespace.monitoring: tenant-mon
+    asserts:
+      - equal:
+          path: spec.values.vertical-pod-autoscaler.recommender.extraArgs.storage
+          value: prometheus
+      - equal:
+          path: spec.values.vertical-pod-autoscaler.recommender.extraArgs.prometheus-address
+          value: http://vmselect-shortterm.tenant-mon.svc.cozy.local:8481/select/0/prometheus/
+
+  - it: keeps checkpoints when the only store is tenant-root's
+    set:
+      _namespace.monitoring: tenant-root
+    asserts:
+      - equal:
+          path: spec.values.vertical-pod-autoscaler.recommender.extraArgs
+          value:
+            storage: checkpoint
+
+  - it: keeps checkpoints when the tenant drops its telemetry
+    set:
+      _namespace.monitoring: tenant-mon
+      _namespace.monitoringFallback: drop
+    asserts:
+      - equal:
+          path: spec.values.vertical-pod-autoscaler.recommender.extraArgs
+          value:
+            storage: checkpoint
+
+  - it: keeps checkpoints when no tenant has monitoring
+    asserts:
+      - equal:
+          path: spec.values.vertical-pod-autoscaler.recommender.extraArgs
+          value:
+            storage: checkpoint
+
+  - it: lets valuesOverride point the recommender at a store
+    set:
+      _namespace.monitoring: tenant-root
+      addons.verticalPodAutoscaler.valuesOverride:
+        vertical-pod-autoscaler:
+          recommender:
+            extraArgs:
+              storage: prometheus
+              prometheus-address: http://example.invalid/
+    asserts:
+      - equal:
+          path: spec.values.vertical-pod-autoscaler.recommender.extraArgs
+          value:
+            storage: prometheus
+            prometheus-address: http://example.invalid/
