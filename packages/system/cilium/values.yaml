@@ -23,7 +23,7 @@ cilium:
     mode: "kubernetes"
   image:
     repository: ghcr.io/cozystack/cozystack/cilium
-    tag: v1.6.9-rc.1
+    tag: v1.6.9
     digest: "sha256:5d99a841b819f13d4bf1c39f1fa41aecb64ea3db083ce48152fabe8556b1fbfc"
   envoy:
     enabled: true

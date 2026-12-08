@@ -268,7 +268,7 @@ seaweedfs:
     orphanIdentities:
       mode: report
     sidecar:
-      image: "ghcr.io/cozystack/cozystack/objectstorage-sidecar:v1.6.9-rc.1@sha256:9a00001d292e49e2e2721ddc01160a3304fbd2ea840383af2d72452e8d1aede6"
+      image: "ghcr.io/cozystack/cozystack/objectstorage-sidecar:v1.6.9@sha256:9a00001d292e49e2e2721ddc01160a3304fbd2ea840383af2d72452e8d1aede6"
   certificates:
     commonName: "SeaweedFS CA"
     ipAddresses: []
