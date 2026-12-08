@@ -45,6 +45,7 @@ on:
       - '!.github/ISSUE_TEMPLATE/**'
       - '!.github/CODEOWNERS'
       - '!.github/PULL_REQUEST_TEMPLATE.md'
+      - '!.github/backport-policy.yaml'
       - '!.github/labels.yml'
       - '!.github/renovate.json'
       - '!.coderabbit.yaml'

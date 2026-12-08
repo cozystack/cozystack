@@ -351,7 +351,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: cozystack/release-tools/.github/actions/verify@b286a7c7e5b3b7e7bedacb8e83a4658a96ca006d # v0.1.0
+      - uses: cozystack/release-tools/.github/actions/verify@b2a009397b420a5e09f2685e461ca7bdbe2b924e # v0.2.0
         with:
           line: ${{ github.event.pull_request.base.ref }}
           head-sha: ${{ github.event.pull_request.head.sha }}

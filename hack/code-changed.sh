@@ -26,7 +26,7 @@ if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ ! -r "$1" ]; then
   exit 2
 fi
 
-non_code_pattern='^(docs/|cmd/backport-batch/|cmd/api-gate/|img/|\.gemini/|\.github/ISSUE_TEMPLATE/|\.github/(CODEOWNERS|PULL_REQUEST_TEMPLATE\.md|labels\.yml|renovate\.json)$|\.coderabbit\.yaml$|security-insights\.yml$|LICENSE$)'
+non_code_pattern='^(docs/|cmd/backport-batch/|cmd/api-gate/|img/|\.gemini/|\.github/ISSUE_TEMPLATE/|\.github/(CODEOWNERS|PULL_REQUEST_TEMPLATE\.md|backport-policy\.yaml|labels\.yml|renovate\.json)$|\.coderabbit\.yaml$|security-insights\.yml$|LICENSE$)'
 
 # ENVIRON, not -v: -v would expand the backslash escapes in the pattern.
 pattern="$non_code_pattern" awk '

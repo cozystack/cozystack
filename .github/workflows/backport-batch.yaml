@@ -13,6 +13,11 @@ name: Backport batch
 # waits on the batch for a maintainer. Its pushes, unlike GITHUB_TOKEN's,
 # start CI on the batch pull request.
 #
+# A pull request that changes .github/backport-policy.yaml, or this workflow,
+# where the release-tools pins move, gets the policy job instead: the pinned
+# tool parses the file, so a file or a tool version the batch could not read
+# fails here rather than on the next scheduled run or pre-cut check.
+#
 # Repository settings it reads; none is created here:
 #   secret   COZYSTACK_CI_APP_ID, COZYSTACK_CI_PRIVATE_KEY
 #                                  the cozystack-ci App, shared with the
@@ -27,21 +32,24 @@ on:
     # and the daily sweeps.
     - cron: '23 6 * * 1,4'
   workflow_dispatch: {}
+  pull_request:
+    paths:
+      - '.github/backport-policy.yaml'
+      - '.github/workflows/backport-batch.yaml'
 
 permissions: {}
-
-concurrency:
-  group: backport-batch
-  cancel-in-progress: false
 
 jobs:
   batch:
     name: Backport batch
-    if: github.repository == 'cozystack/cozystack'
+    if: (github.event_name == 'pull_request' || github.repository == 'cozystack/cozystack') && (github.event_name != 'pull_request')
     runs-on: ubuntu-latest
     # The App token lives an hour from its mint, a few minutes in; a run takes
     # minutes, so the job ends well before the token does.
     timeout-minutes: 30
+    concurrency:
+      group: backport-batch
+      cancel-in-progress: false
     permissions:
       contents: read
     steps:
@@ -69,8 +77,18 @@ jobs:
           permission-pull-requests: write
 
       - name: Run the batch
-        uses: cozystack/release-tools/.github/actions/batch@b286a7c7e5b3b7e7bedacb8e83a4658a96ca006d # v0.1.0
+        uses: cozystack/release-tools/.github/actions/batch@b2a009397b420a5e09f2685e461ca7bdbe2b924e # v0.2.0
         with:
           token: ${{ steps.app-token.outputs.token }}
           app-slug: ${{ steps.app-token.outputs.app-slug }}
           alert-team: ${{ vars.BACKPORT_ALERT_TEAM }}
+
+  policy:
+    name: Backport policy
+    if: (github.event_name == 'pull_request' || github.repository == 'cozystack/cozystack') && (github.event_name == 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: cozystack/release-tools/.github/actions/policy@b2a009397b420a5e09f2685e461ca7bdbe2b924e # v0.2.0
