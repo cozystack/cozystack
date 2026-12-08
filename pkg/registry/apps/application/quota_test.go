@@ -281,11 +281,6 @@ func TestValidateTenantResourceQuotas(t *testing.T) {
 	}
 }
 
-// TestValidateTenantResourceQuotas_PrefixedKeys verifies that naming a
-// resource through a requests./limits. prefixed key cannot carve more out of
-// the parent than the shorthand key would. The tenant chart renders one budget
-// per resource, so "cpu", "requests.cpu" and "limits.cpu" all name the same
-// one.
 // TestValidateTenantResourceQuotas_PrefixedKeys: resourceQuotas takes
 // shorthand keys only, so a declaration with a requests. or limits. key is
 // refused, whatever its ancestors declare.
