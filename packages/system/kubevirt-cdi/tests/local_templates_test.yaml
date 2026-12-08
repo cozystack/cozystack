@@ -152,5 +152,8 @@ tests:
         gateway-enabled: "true"
     asserts:
       - equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - equal:
           path: spec.parentRefs[0].sectionName
           value: tls-cdi-uploadproxy

@@ -1,0 +1,11 @@
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: sg-fqdn-e2e
+spec:
+  attachments:
+  - kind: Postgres
+    name: sg-fqdn-client-app
+  egress:
+  - toFQDNs:
+    - matchName: sg-fqdn-allowed-e2e.sg-fqdn-e2e.svc.cozy.local
