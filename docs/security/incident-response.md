@@ -20,7 +20,7 @@ For each incident the maintainers designate:
 - **Incident lead** — a maintainer (typically a core maintainer) who coordinates
   triage, the fix, the release, and disclosure, and keeps the reporter informed.
 - **Comms owner** — responsible for the public advisory and release-notes
-  wording, and for any coordination with upstream projects and CNCF.
+  wording, and for any coordination with upstream projects and CNCF. The advisory text follows the [advisory template](./advisory-template.md).
 - **Fix owner(s)** — the maintainer(s) developing and reviewing the fix.
 
 One person may hold more than one role on a small incident.
@@ -127,7 +127,7 @@ The incident lead agrees the day with the release managers, on a weekday other t
 3. Merge each line's pull request once it is approved, without waiting for its E2E: the next release candidate cut from the line runs E2E in its `rc-e2e` gate before anything is promoted.
 4. Merge the pull request against `main` with a merge commit once its required checks pass. Once the synced branches carry a pull request's commits, GitHub shows the mirror's pull request as merged; a squash or a rebase merge gives the commits new hashes, and the sync then closes the mirror's pull request with a link to its public pair.
 5. Cut a patch release from each line that has a stable release, as [`docs/release/patch-releases.md`](../release/patch-releases.md) describes. A line still in its rc window has none to patch: its next rc carries the fix ([`docs/release/release-candidates.md`](../release/release-candidates.md)). The release notes name the component and the severity of the fix and ask users to upgrade, with no details of the vulnerability. The fix carries a `fix` title like any other, so the incident lead gives the release managers that entry for the *Security* section.
-6. Once the releases are out, set the patched versions on the advisory, link the public pull requests in its description, and close the pull request in the temporary private fork, if there is one, with links to the public ones. Once every line with a stable release has a patch release that carries the fix, the mirror writes into the tracking issue those versions and the date the advisory is to be published, after the delay that `SECURITY.md` → *Disclosure timeline* sets, and labels the issue `ready-to-disclose`. Fix owners from outside the security response team lose their access to the mirror.
+6. Once the releases are out, set the patched versions on the advisory, link the public pull requests under *Fixed by* in its description, which follows the [advisory template](./advisory-template.md), and close the pull request in the temporary private fork, if there is one, with links to the public ones. Once every line with a stable release has a patch release that carries the fix, the mirror writes into the tracking issue those versions and the date the advisory is to be published, after the delay that `SECURITY.md` → *Disclosure timeline* sets, and labels the issue `ready-to-disclose`. Fix owners from outside the security response team lose their access to the mirror.
 7. Publish the advisory on that date.
 
 ## Tracking an advisory
