@@ -45,6 +45,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
+	"github.com/cozystack/cozystack/internal/gpu/model"
 	cosiv1alpha1 "sigs.k8s.io/container-object-storage-interface-api/apis/objectstorage/v1alpha1"
 )
 
@@ -1103,6 +1104,17 @@ func (r *WorkloadMonitorReconciler) reconcilePodForMonitor(
 		}
 	}
 
+	for key := range totalResources {
+		if model.IsGPUQuotaKey(corev1.ResourceName(key)) {
+			delete(totalResources, key)
+		}
+	}
+	usage := model.PodGPUUsage(&pod)
+	for _, item := range usage {
+		delete(totalResources, item.ResourceName)
+		totalResources[string(model.ClassQuotaKey(item.ClassName))] = *resource.NewQuantity(int64(item.Count), resource.DecimalSI)
+	}
+
 	workload := &cozyv1alpha1.Workload{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      fmt.Sprintf("pod-%s", pod.Name),
@@ -1113,7 +1125,11 @@ func (r *WorkloadMonitorReconciler) reconcilePodForMonitor(
 
 	metaLabels := r.getWorkloadMetadata(&pod)
 	monitorLabels := r.getMonitorLabels(monitor)
-	_, err := ctrl.CreateOrUpdate(ctx, r.Client, workload, func() error {
+	writer := r.Client
+	if len(usage) != 0 {
+		writer = client.WithFieldValidation(writer, metav1.FieldValidationStrict)
+	}
+	_, err := ctrl.CreateOrUpdate(ctx, writer, workload, func() error {
 		// Update owner references with the new monitor
 		updateOwnerReferences(workload.GetObjectMeta(), &pod)
 
@@ -1132,6 +1148,7 @@ func (r *WorkloadMonitorReconciler) reconcilePodForMonitor(
 		workload.Status.Kind = monitor.Spec.Kind
 		workload.Status.Type = monitor.Spec.Type
 		workload.Status.Resources = totalResources
+		workload.Status.GPUUsage = usage
 		workload.Status.Operational = r.isPodReady(&pod)
 
 		return nil
@@ -1176,12 +1193,14 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	var observedReplicas, availableReplicas int32
+	var podErrors []error
 
 	// For each matching Pod, reconcile the corresponding Workload
 	for _, pod := range podList.Items {
 		observedReplicas++
 		if err := r.reconcilePodForMonitor(ctx, monitor, pod); err != nil {
 			logger.Error(err, "Failed to reconcile Workload for Pod", "pod", pod.Name)
+			podErrors = append(podErrors, err)
 			continue
 		}
 		if r.isPodReady(&pod) {
@@ -1368,8 +1387,8 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// Returning the metrics or DataVolume error makes the failure count in
 	// controller-runtime's reconcile error metrics and retries with backoff
 	// instead of quietly waiting for the next periodic requeue.
-	if bucketMetricsErr != nil || dataVolumesErr != nil {
-		return ctrl.Result{}, errors.Join(bucketMetricsErr, dataVolumesErr)
+	if podErr := errors.Join(podErrors...); podErr != nil || bucketMetricsErr != nil || dataVolumesErr != nil {
+		return ctrl.Result{}, errors.Join(podErr, bucketMetricsErr, dataVolumesErr)
 	}
 
 	if dataVolumeWatchSyncing {
