@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/go-logr/logr"
+)
+
+const (
+	l40s24C = "1000"
+	l40s12C = "1001"
+)
+
+var l40sNames = map[string]string{l40s24C: "NVIDIA_L40S-24C", l40s12C: "NVIDIA_L40S-12C"}
+
+type fakeNamer struct {
+	names  map[string]map[string]string
+	err    error
+	errFor map[string]error
+	asked  []string
+}
+
+func (f *fakeNamer) TypeNames(pf string) (map[string]string, error) {
+	f.asked = append(f.asked, pf)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if err := f.errFor[pf]; err != nil {
+		return nil, err
+	}
+	return f.names[pf], nil
+}
+
+type vf struct {
+	addr      string
+	current   string
+	creatable []string
+}
+
+// writeCard lays out a PF and its VFs the way sysfs shows them under
+// /sys/bus/pci/devices: virtfnN links on the PF, and each VF's vendor-specific
+// directory. A VF with an empty current has no vendor-specific directory.
+func writeCard(t *testing.T, root, pf, vendor, device string, vfs ...vf) {
+	t.Helper()
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, pf, "vendor"), "0x"+vendor+"\n")
+	write(filepath.Join(root, pf, "device"), "0x"+device+"\n")
+	for i, v := range vfs {
+		if err := os.MkdirAll(filepath.Join(root, v.addr), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", v.addr), filepath.Join(root, pf, fmt.Sprintf("virtfn%d", i))); err != nil {
+			t.Fatal(err)
+		}
+		if v.current == "" {
+			continue
+		}
+		write(filepath.Join(root, v.addr, "nvidia", "current_vgpu_type"), v.current+"\n")
+		var b strings.Builder
+		b.WriteString("ID    : vGPU Name\n")
+		for _, id := range v.creatable {
+			fmt.Fprintf(&b, "%s  : %s\n", id, strings.ReplaceAll(l40sNames[id], "_", " "))
+		}
+		write(filepath.Join(root, v.addr, "nvidia", "creatable_vgpu_types"), b.String())
+	}
+}
+
+func current(t *testing.T, root, addr string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, addr, "nvidia", "current_vgpu_type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func l40sNamer() *fakeNamer {
+	return &fakeNamer{names: map[string]map[string]string{"0000:41:00.0": l40sNames}}
+}
+
+var want24C = map[string]string{"10de:26b9": "NVIDIA_L40S-24C"}
+
+func TestApplyWritesProfileUntilTheCardIsFull(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C, l40s12C}},
+		vf{addr: "0000:41:00.5", current: "0", creatable: []string{l40s24C, l40s12C}},
+		vf{addr: "0000:41:00.6", current: "0"},
+	)
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Error("changed = false after writing profiles")
+	}
+	for addr, wantID := range map[string]string{"0000:41:00.4": l40s24C, "0000:41:00.5": l40s24C, "0000:41:00.6": "0"} {
+		if got := current(t, root, addr); got != wantID {
+			t.Errorf("%s current_vgpu_type = %s, want %s", addr, got, wantID)
+		}
+	}
+}
+
+func TestApplyIsANoOpWhenProfilesMatch(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s24C},
+		vf{addr: "0000:41:00.5", current: l40s24C},
+		vf{addr: "0000:41:00.6", current: "0"},
+	)
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Error("changed = true on a card that already carries the profile")
+	}
+}
+
+func TestApplyClearsAnotherProfileBeforeWriting(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s12C, creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: l40s12C, creatable: []string{l40s24C}},
+	)
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Error("changed = false after replacing profiles")
+	}
+	for _, addr := range []string{"0000:41:00.4", "0000:41:00.5"} {
+		if got := current(t, root, addr); got != l40s24C {
+			t.Errorf("%s current_vgpu_type = %s, want %s", addr, got, l40s24C)
+		}
+	}
+}
+
+func TestApplyLeavesOtherCardsAlone(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "2330",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+	)
+	writeCard(t, root, "0000:81:00.0", "1002", "26b9",
+		vf{addr: "0000:81:00.4", current: "0", creatable: []string{l40s24C}},
+	)
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || current(t, root, "0000:41:00.4") != "0" || current(t, root, "0000:81:00.4") != "0" {
+		t.Error("a card of another model was written")
+	}
+}
+
+func TestApplySkipsVFsOutsideTheVendorFramework(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4"})
+	namer := l40sNamer()
+
+	changed, err := Apply(root, want24C, namer, logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Error("changed = true on a card without vendor-specific VFs")
+	}
+	if len(namer.asked) != 0 {
+		t.Errorf("NVML was asked about %v for a card it has nothing to do with", namer.asked)
+	}
+}
+
+func TestApplySkipsAProfileTheCardDoesNotSupport(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s12C, creatable: []string{l40s24C}},
+	)
+
+	changed, err := Apply(root, map[string]string{"10de:26b9": "NVIDIA_L40S-48C"}, l40sNamer(), logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || current(t, root, "0000:41:00.4") != l40s12C {
+		t.Error("a VF was written for a profile the card does not support")
+	}
+}
+
+func TestApplyReportsAnUnreadableCatalog(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s12C, creatable: []string{l40s24C}},
+	)
+
+	_, err := Apply(root, want24C, &fakeNamer{err: errors.New("nvml down")}, logr.Discard())
+	if err == nil {
+		t.Fatal("no error when the card's vGPU types cannot be read")
+	}
+	if got := current(t, root, "0000:41:00.4"); got != l40s12C {
+		t.Errorf("VF changed to %s without a readable catalog", got)
+	}
+}
+
+func TestApplyStopsACardWhenAClearFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the file mode that makes the write fail")
+	}
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s12C, creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: l40s12C, creatable: []string{l40s24C}},
+	)
+	if err := os.Chmod(filepath.Join(root, "0000:41:00.4", "nvidia", "current_vgpu_type"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil {
+		t.Fatal("no error when a VF in use refuses to be cleared")
+	}
+	if got := current(t, root, "0000:41:00.5"); got != l40s12C {
+		t.Errorf("the next VF was changed to %s after its card refused a clear", got)
+	}
+}
+
+// refuseWrites makes the driver refuse writes to the given VFs with err, the
+// way it refuses a type that no longer fits.
+func refuseWrites(t *testing.T, err error, vfs ...string) {
+	t.Helper()
+	orig := writeSysfs
+	t.Cleanup(func() { writeSysfs = orig })
+	writeSysfs = func(path, value string) error {
+		for _, vf := range vfs {
+			if strings.Contains(path, vf) && value != unconfigured {
+				return err
+			}
+		}
+		return orig(path, value)
+	}
+}
+
+func TestApplyTreatsARefusedWriteAsTheCardsLimit(t *testing.T) {
+	for name, cause := range map[string]error{"invalid": syscall.EINVAL, "not permitted": syscall.EPERM} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+				vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+				vf{addr: "0000:41:00.5", current: "0", creatable: []string{l40s24C}},
+				vf{addr: "0000:41:00.6", current: "0", creatable: []string{l40s24C}},
+			)
+			refuseWrites(t, cause, "0000:41:00.5")
+
+			changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+			if err != nil {
+				t.Errorf("a refused write is the card's instance limit, not an error: %v", err)
+			}
+			if !changed {
+				t.Error("changed = false although the first VF was written")
+			}
+			if got := current(t, root, "0000:41:00.6"); got != "0" {
+				t.Errorf("the VF after the refused one was written (%s); the card has no room left", got)
+			}
+		})
+	}
+}
+
+func TestApplyReportsLostWriteAccess(t *testing.T) {
+	for name, cause := range map[string]error{"permission": syscall.EACCES, "read-only sysfs": syscall.EROFS} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+				vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+			)
+			refuseWrites(t, cause, "0000:41:00.4")
+
+			if _, err := Apply(root, want24C, l40sNamer(), logr.Discard()); err == nil {
+				t.Error("no error when sysfs cannot be written at all")
+			}
+		})
+	}
+}
