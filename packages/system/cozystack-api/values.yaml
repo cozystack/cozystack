@@ -1,3 +1,3 @@
 cozystackAPI:
-  image: ghcr.io/cozystack/cozystack/cozystack-api:v1.6.8@sha256:0a8dae480e3b273639262f9abec0fd4c0076d8ede26b35aa3ac483b710727345
+  image: ghcr.io/cozystack/cozystack/cozystack-api:v1.6.9-rc.1@sha256:c9dff2827346093a0be6d7d3134e04873a933b2bc10e7af5c2587f5b946580a1
   replicas: 2
