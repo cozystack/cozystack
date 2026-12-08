@@ -77,7 +77,6 @@ jobs:
     outputs:
       code: ${{ steps.p.outputs.code }}
       docs: ${{ steps.p.outputs.docs }}
-      backport_batch: ${{ steps.p.outputs.backport_batch }}
       matrix: ${{ steps.p.outputs.matrix }}
       any: ${{ steps.p.outputs.any }}
       touched: ${{ steps.p.outputs.touched }}
@@ -198,13 +197,6 @@ jobs:
           else
             echo "docs=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$full" = true ]; then
-            backport_batch=true
-          else
-            backport_batch="$(hack/backport-batch-tests-needed.sh /tmp/changed_norenames.txt)"
-          fi
-          echo "backport-batch tests needed: $backport_batch"
-          echo "backport_batch=$backport_batch" >> "$GITHUB_OUTPUT"
           if [ "$full" = true ]; then
             matrix="$(hack/build-matrix.sh FULL)"
           else
@@ -338,11 +330,10 @@ jobs:
       contents: read
     needs: ["plan"]
     # Unit contracts read both code and documentation. Run this job for every
-    # non-release PR: code changes take the complete unit path, docs changes run
-    # the Bats lane that owns those cross-tree contracts, and the backport-batch
-    # tests run whenever one of their inputs changed and at no other time. A
-    # change confined to the CI-only tools runs no other lane. Builds and E2E
-    # remain gated on `code` below.
+    # non-release PR: code changes take the complete unit path, and docs changes
+    # run the Bats lane that owns those cross-tree contracts. A change confined
+    # to the CI-only tools runs neither. Builds and E2E remain gated on `code`
+    # below.
     if: |
       !contains(github.event.pull_request.labels.*.name, 'release')
     steps:
@@ -353,21 +344,21 @@ jobs:
       # The module cache is restored from the key build-main.yaml writes on
       # main, which every PR run can read, so a PR's first run starts warm. The
       # download fetches whatever the cache lacks, the whole set on a miss. The
-      # Go steps are for code changes and the backport-batch tests only: a
-      # docs-only run is the Bats lane alone.
+      # Go steps are for code changes only: a docs-only run is the Bats lane
+      # alone.
       - name: Locate Go module cache
-        if: needs.plan.outputs.code == 'true' || needs.plan.outputs.backport_batch == 'true'
+        if: needs.plan.outputs.code == 'true'
         id: gomodcache
         run: echo "dir=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
       - name: Cache Go modules
-        if: needs.plan.outputs.code == 'true' || needs.plan.outputs.backport_batch == 'true'
+        if: needs.plan.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gomodcache.outputs.dir }}
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
       - name: Download Go modules
-        if: needs.plan.outputs.code == 'true' || needs.plan.outputs.backport_batch == 'true'
+        if: needs.plan.outputs.code == 'true'
         run: |
           for mod in $(git ls-files go.mod '*/go.mod' | xargs -n1 dirname); do
             (cd "$mod" && "$GITHUB_WORKSPACE/hack/go-mod-download.sh")
@@ -425,13 +416,6 @@ jobs:
       - name: Run Bats unit tests for docs-only changes
         if: needs.plan.outputs.code == 'false' && needs.plan.outputs.docs == 'true'
         run: make bats-unit-tests
-      # Not part of `make unit-tests`: hack/backport-batch-tests-needed.sh
-      # decides from cmd/backport-batch/test-inputs.txt, whatever `code` is.
-      # `!cancelled()` for the reason the unit lane runs with -k: a red step
-      # above must not hide this suite's own result.
-      - name: Run backport-batch tests
-        if: ${{ !cancelled() && needs.plan.outputs.backport_batch == 'true' }}
-        run: make test-backport-batch
       - name: Check new Helm document indices
         if: ${{ !cancelled() }}
         env:

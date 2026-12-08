@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-unit-files-check bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest test-backport-batch preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-unit-files-check bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest preflight
 
 include hack/common-envs.mk
 
@@ -160,10 +160,10 @@ values-injection-check:
 	go -C hack/values-injection build -o $(CURDIR)/_out/bin/values-injection .
 	_out/bin/values-injection
 
-# ./internal/... runs in test-controllers; ./test/... and cmd/backport-batch
-# run in targets of their own.
+# ./internal/... runs in test-controllers; ./test/... runs in a target of its
+# own.
 go-unit-tests:
-	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(filter-out cmd/backport-batch,$(wildcard cmd/*)))
+	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(wildcard cmd/*))
 
 # The nested Go modules (image sources and the published API types) are
 # outside ./... of the root module, so no other target reaches their tests.
@@ -210,13 +210,6 @@ test-controllers-envtest: $(SETUP_ENVTEST)
 #   go test ./test/check-readiness/ -update
 test-check-readiness:
 	go test ./test/check-readiness/ -count=1
-
-# The batch tool's suite drives real git repositories for minutes, so it is
-# kept out of go-unit-tests in a target of its own. It is not a prerequisite
-# of unit-tests: the checks job in pull-requests.yaml runs it only when the
-# diff touches a path listed in cmd/backport-batch/test-inputs.txt.
-test-backport-batch:
-	go test ./cmd/backport-batch/... -count=1
 
 # Unit discovery is one level deep. Live-cluster files need an invocation in
 # packages/core/testing; hack/bats-runner-coverage.bats checks that boundary.
@@ -314,7 +307,7 @@ bats-posix-compat-tests:
 # own too; hack/unit-lane-no-cluster.bats fails when one is missing.
 NO_CLUSTER_TARGETS := unit-tests test-controllers helm-unit-tests bats-unit-tests \
 	bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check \
-	test-check-readiness test-backport-batch migrations-target-check values-injection-check
+	test-check-readiness migrations-target-check values-injection-check
 $(NO_CLUSTER_TARGETS): export KUBECONFIG := /dev/null
 $(NO_CLUSTER_TARGETS): export KUBERNETES_SERVICE_HOST :=
 
