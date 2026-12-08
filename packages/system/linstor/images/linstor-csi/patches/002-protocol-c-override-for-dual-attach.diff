@@ -1,9 +1,9 @@
 diff --git a/pkg/client/dual_attach_test.go b/pkg/client/dual_attach_test.go
 new file mode 100644
-index 0000000..5cbf11f
+index 0000000..b5546a0
 --- /dev/null
 +++ b/pkg/client/dual_attach_test.go
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,319 @@
 +/*
 +CSI Driver for Linstor
 +Copyright © 2018 LINBIT USA, LLC
@@ -27,6 +27,7 @@ index 0000000..5cbf11f
 +import (
 +	"context"
 +	"testing"
++	"time"
 +
 +	lapiconsts "github.com/LINBIT/golinstor"
 +	lapi "github.com/LINBIT/golinstor/client"
@@ -221,8 +222,109 @@ index 0000000..5cbf11f
 +		})
 +	}
 +}
++
++// overridesLeftByMigration is what Attach leaves on the resource-definition
++// of a Protocol A volume with on-congestion pull-ahead on its resource-group.
++func overridesLeftByMigration() map[string]string {
++	return map[string]string{
++		linstor.PropertyAllowTwoPrimaries:       "yes",
++		linstor.PropertyDrbdNetProtocol:         "C",
++		linstor.PropertyCsiProtocolOverride:     "yes",
++		linstor.PropertyDrbdNetOnCongestion:     "block",
++		linstor.PropertyCsiOnCongestionOverride: linstor.CsiOnCongestionOverrideInherited,
++	}
++}
++
++var cleanupOfOverridesLeftByMigration = lapi.GenericPropsModify{
++	OverrideProps: map[string]string{},
++	DeleteProps: []string{
++		linstor.PropertyAllowTwoPrimaries,
++		linstor.PropertyDrbdNetProtocol,
++		linstor.PropertyCsiProtocolOverride,
++		linstor.PropertyCsiOnCongestionOverride,
++		linstor.PropertyDrbdNetOnCongestion,
++	},
++}
++
++func TestLinstor_DetachAfterMigrationSettles(t *testing.T) {
++	timeout, interval := dualAttachSettleTimeout, dualAttachSettleInterval
++	dualAttachSettleTimeout, dualAttachSettleInterval = 200*time.Millisecond, 10*time.Millisecond
++
++	t.Cleanup(func() { dualAttachSettleTimeout, dualAttachSettleInterval = timeout, interval })
++
++	newClient := func(t *testing.T, res *mocks.ResourceProvider, rd *mocks.ResourceDefinitionProvider) Linstor {
++		return Linstor{
++			client: &lc.HighLevelClient{Client: &lapi.Client{Resources: res, ResourceDefinitions: rd}},
++			log:    logrus.WithField("test", t.Name()),
++		}
++	}
++
++	t.Run("source still reported InUse right after the migration, then demotes", func(t *testing.T) {
++		res := mocks.ResourceProvider{}
++		rd := mocks.ResourceDefinitionProvider{}
++
++		// node-0 is the migration source being detached, node-1 the new Primary.
++		res.On("GetAll", mock.Anything, "pvc-1").Return(dualAttachResources(true), nil).Twice()
++		settled := dualAttachResources(true)
++		settled[0].State.InUse = new(bool)
++		res.On("GetAll", mock.Anything, "pvc-1").Return(settled, nil)
++		res.On("GetVolume", mock.Anything, "pvc-1", "node-0", 0).Return(lapi.Volume{}, nil)
++		rd.On("Get", mock.Anything, "pvc-1").Return(lapi.ResourceDefinition{Props: overridesLeftByMigration()}, nil)
++		rd.On("Modify", mock.Anything, "pvc-1", cleanupOfOverridesLeftByMigration).Return(nil)
++
++		cl := newClient(t, &res, &rd)
++		assert.NoError(t, cl.Detach(context.Background(), "pvc-1", "node-0"))
++		res.AssertExpectations(t)
++		rd.AssertExpectations(t)
++	})
++
++	t.Run("source stays InUse past the timeout: overrides kept", func(t *testing.T) {
++		res := mocks.ResourceProvider{}
++		rd := mocks.ResourceDefinitionProvider{}
++
++		res.On("GetAll", mock.Anything, "pvc-1").Return(dualAttachResources(true), nil)
++		res.On("GetVolume", mock.Anything, "pvc-1", "node-0", 0).Return(lapi.Volume{}, nil)
++		rd.On("Get", mock.Anything, "pvc-1").Return(lapi.ResourceDefinition{Props: overridesLeftByMigration()}, nil)
++
++		cl := newClient(t, &res, &rd)
++		assert.NoError(t, cl.Detach(context.Background(), "pvc-1", "node-0"))
++		rd.AssertNotCalled(t, "Modify", mock.Anything, mock.Anything, mock.Anything)
++	})
++
++	t.Run("no Primary left: overrides an earlier detach missed are removed", func(t *testing.T) {
++		res := mocks.ResourceProvider{}
++		rd := mocks.ResourceDefinitionProvider{}
++
++		// The VM was stopped: nothing is InUse any more.
++		stopped := dualAttachResources(false)
++		stopped[0].State.InUse = new(bool)
++		res.On("GetAll", mock.Anything, "pvc-1").Return(stopped, nil)
++		res.On("GetVolume", mock.Anything, "pvc-1", "node-0", 0).Return(lapi.Volume{}, nil)
++		rd.On("Get", mock.Anything, "pvc-1").Return(lapi.ResourceDefinition{Props: overridesLeftByMigration()}, nil)
++		rd.On("Modify", mock.Anything, "pvc-1", cleanupOfOverridesLeftByMigration).Return(nil)
++
++		cl := newClient(t, &res, &rd)
++		assert.NoError(t, cl.Detach(context.Background(), "pvc-1", "node-0"))
++		rd.AssertExpectations(t)
++	})
++
++	t.Run("plain detach without dual-attach props does not modify the resource-definition", func(t *testing.T) {
++		res := mocks.ResourceProvider{}
++		rd := mocks.ResourceDefinitionProvider{}
++
++		stopped := dualAttachResources(false)
++		stopped[0].State.InUse = new(bool)
++		res.On("GetAll", mock.Anything, "pvc-1").Return(stopped, nil)
++		res.On("GetVolume", mock.Anything, "pvc-1", "node-0", 0).Return(lapi.Volume{}, nil)
++		rd.On("Get", mock.Anything, "pvc-1").Return(lapi.ResourceDefinition{Props: map[string]string{}}, nil)
++
++		cl := newClient(t, &res, &rd)
++		assert.NoError(t, cl.Detach(context.Background(), "pvc-1", "node-0"))
++		rd.AssertNotCalled(t, "Modify", mock.Anything, mock.Anything, mock.Anything)
++	})
++}
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
-index 2c5a28f..5df46e4 100644
+index 2c5a28f..3145714 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
 @@ -659,11 +659,57 @@ func (s *Linstor) Attach(ctx context.Context, volId, node string, rwxBlock bool)
@@ -273,72 +375,186 @@ index 2c5a28f..5df46e4 100644
 +					"volume":        volId,
 +					"on-congestion": cong,
 +				}).Info("installing on-congestion=block override on resource-definition for dual-attach")
- 
--		err = s.client.ResourceDefinitions.Modify(ctx, volId, rdPropsModify)
++
 +				rdProps[linstor.PropertyDrbdNetOnCongestion] = "block"
 +				rdProps[linstor.PropertyCsiOnCongestionOverride] = prev
 +			}
 +		}
-+
+ 
+-		err = s.client.ResourceDefinitions.Modify(ctx, volId, rdPropsModify)
 +		err = s.client.ResourceDefinitions.Modify(ctx, volId, lapi.GenericPropsModify{
 +			OverrideProps: rdProps,
 +		})
  		if err != nil {
  			return "", err
  		}
-@@ -780,11 +826,44 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
+@@ -771,23 +817,9 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
+ 		return nil404(err)
  	}
  
- 	if resInUse == 1 {
+-	resInUse := 0
+-
+-	for i := range ress {
+-		if ress[i].State != nil && ress[i].State.InUse != nil && *ress[i].State.InUse {
+-			resInUse++
+-		}
+-	}
+-
+-	if resInUse == 1 {
 -		rdPropsModify := lapi.GenericPropsModify{DeleteProps: []string{
 -			linstor.PropertyAllowTwoPrimaries,
 -		}}
-+		deleteProps := []string{linstor.PropertyAllowTwoPrimaries}
-+		overrideProps := map[string]string{}
-+
-+		// Drop the Protocol=C override only if Attach installed it (gated by
-+		// our marker), so an operator-set Protocol property on the
-+		// resource-definition is preserved.
-+		rd, getErr := s.client.ResourceDefinitions.Get(ctx, volId)
-+		if getErr != nil {
-+			log.WithError(getErr).Warn("failed to fetch resource-definition props; skipping Protocol=C override removal")
-+		} else if rd.Props[linstor.PropertyCsiProtocolOverride] != "" {
-+			log.Info("removing Protocol=C override from resource-definition")
-+
-+			deleteProps = append(deleteProps,
-+				linstor.PropertyDrbdNetProtocol,
-+				linstor.PropertyCsiProtocolOverride,
-+			)
-+		}
-+
-+		// Same for the on-congestion=block override: put back the value the
-+		// resource-definition held before Attach, or drop ours so the
-+		// resource-group value applies again.
-+		if getErr == nil {
-+			if prev, ok := rd.Props[linstor.PropertyCsiOnCongestionOverride]; ok {
-+				log.WithField("on-congestion", prev).Info("removing on-congestion=block override from resource-definition")
-+
-+				deleteProps = append(deleteProps, linstor.PropertyCsiOnCongestionOverride)
-+				if prev == linstor.CsiOnCongestionOverrideInherited {
-+					deleteProps = append(deleteProps, linstor.PropertyDrbdNetOnCongestion)
-+				} else {
-+					overrideProps[linstor.PropertyDrbdNetOnCongestion] = prev
-+				}
-+			}
-+		}
- 
+-
 -		err = s.client.ResourceDefinitions.Modify(ctx, volId, rdPropsModify)
-+		err = s.client.ResourceDefinitions.Modify(ctx, volId, lapi.GenericPropsModify{
-+			OverrideProps: overrideProps,
-+			DeleteProps:   deleteProps,
-+		})
- 		if err != nil {
- 			return nil404(err)
- 		}
-@@ -811,6 +890,50 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
+-		if err != nil {
+-			return nil404(err)
+-		}
++	err = s.removeDualAttachOverrides(ctx, log, volId, node, ress)
++	if err != nil {
++		return err
+ 	}
+ 
+ 	vol, err := s.client.Resources.GetVolume(ctx, volId, node, 0)
+@@ -811,6 +843,186 @@ func (s *Linstor) Detach(ctx context.Context, volId, node string) error {
  	return nil404(s.client.Resources.Delete(ctx, volId, node))
  }
  
++// dualAttachSettleTimeout bounds how long Detach waits for the node being
++// detached to stop being InUse before it removes the dual-attach overrides,
++// and dualAttachSettleInterval is how often it checks. Variables so tests can
++// shorten them.
++var (
++	dualAttachSettleTimeout  = 20 * time.Second
++	dualAttachSettleInterval = 2 * time.Second
++)
++
++// inUseCounts returns whether the resource on node is InUse, and how many
++// resources on other nodes are.
++func inUseCounts(ress []lapi.Resource, node string) (bool, int) {
++	self, others := false, 0
++
++	for i := range ress {
++		if ress[i].State == nil || ress[i].State.InUse == nil || !*ress[i].State.InUse {
++			continue
++		}
++
++		if ress[i].NodeName == node {
++			self = true
++		} else {
++			others++
++		}
++	}
++
++	return self, others
++}
++
++// removeDualAttachOverrides reverts what Attach installed for a dual attach
++// (allow-two-primaries, and the Protocol=C and on-congestion=block overrides
++// gated by their markers) once at most one resource is still InUse.
++//
++// After a live migration KubeVirt unpublishes the source a few seconds after
++// the migration completes, and LINSTOR can still report the source InUse at
++// that point. Counting it would leave both Primaries in the tally, skip the
++// cleanup, and keep a Protocol A volume synchronous until some later detach
++// happens to see a single Primary. So when the node being detached still
++// shows InUse next to another Primary, wait a bounded time for it to demote.
++// A detach with no Primary left (the VM was stopped) also cleans up, which
++// repairs overrides an earlier detach left behind.
++func (s *Linstor) removeDualAttachOverrides(ctx context.Context, log *logrus.Entry, volId, node string, ress []lapi.Resource) error {
++	rd, getErr := s.client.ResourceDefinitions.Get(ctx, volId)
++	if getErr != nil {
++		log.WithError(getErr).Warn("failed to fetch resource-definition props; only removing allow-two-primaries")
++
++		self, others := inUseCounts(ress, node)
++
++		total := others
++		if self {
++			total++
++		}
++
++		if total != 1 {
++			return nil
++		}
++
++		return nil404(s.client.ResourceDefinitions.Modify(ctx, volId, lapi.GenericPropsModify{
++			DeleteProps: []string{linstor.PropertyAllowTwoPrimaries},
++		}))
++	}
++
++	_, twoPrimaries := rd.Props[linstor.PropertyAllowTwoPrimaries]
++	_, protoOverride := rd.Props[linstor.PropertyCsiProtocolOverride]
++	prevCongestion, congestionOverride := rd.Props[linstor.PropertyCsiOnCongestionOverride]
++
++	if !twoPrimaries && !protoOverride && !congestionOverride {
++		return nil
++	}
++
++	self, others := inUseCounts(ress, node)
++	deadline := time.Now().Add(dualAttachSettleTimeout)
++
++	for self && others > 0 && time.Now().Before(deadline) {
++		log.WithField("otherInUse", others).Info("waiting for detached node to stop being InUse before removing dual-attach overrides")
++
++		select {
++		case <-ctx.Done():
++			return ctx.Err()
++		case <-time.After(dualAttachSettleInterval):
++		}
++
++		var err error
++
++		ress, err = s.client.Resources.GetAll(ctx, volId)
++		if err != nil {
++			return nil404(err)
++		}
++
++		self, others = inUseCounts(ress, node)
++	}
++
++	if self && others > 0 {
++		log.WithField("otherInUse", others).Warn("resource still InUse on the detached node and another; leaving dual-attach overrides in place")
++		return nil
++	}
++
++	if others > 1 {
++		return nil
++	}
++
++	deleteProps := []string{linstor.PropertyAllowTwoPrimaries}
++	overrideProps := map[string]string{}
++
++	// Drop the Protocol=C override only if Attach installed it (gated by
++	// our marker), so an operator-set Protocol property on the
++	// resource-definition is preserved.
++	if protoOverride {
++		log.Info("removing Protocol=C override from resource-definition")
++
++		deleteProps = append(deleteProps,
++			linstor.PropertyDrbdNetProtocol,
++			linstor.PropertyCsiProtocolOverride,
++		)
++	}
++
++	// Same for the on-congestion=block override: put back the value the
++	// resource-definition held before Attach, or drop ours so the
++	// resource-group value applies again.
++	if congestionOverride {
++		log.WithField("on-congestion", prevCongestion).Info("removing on-congestion=block override from resource-definition")
++
++		deleteProps = append(deleteProps, linstor.PropertyCsiOnCongestionOverride)
++		if prevCongestion == linstor.CsiOnCongestionOverrideInherited {
++			deleteProps = append(deleteProps, linstor.PropertyDrbdNetOnCongestion)
++		} else {
++			overrideProps[linstor.PropertyDrbdNetOnCongestion] = prevCongestion
++		}
++	}
++
++	return nil404(s.client.ResourceDefinitions.Modify(ctx, volId, lapi.GenericPropsModify{
++		OverrideProps: overrideProps,
++		DeleteProps:   deleteProps,
++	}))
++}
++
 +// rdAndRgProps holds the properties of a resource-definition and of the
 +// resource-group it inherits from.
 +type rdAndRgProps struct {
