@@ -1,5 +1,5 @@
 backupStrategyController:
-  image: "ghcr.io/cozystack/cozystack/backupstrategy-controller:v1.6.0@sha256:e8bf0521d1d1d8b90ebe66e9013010887033ba2653901799d57f2df47c9d879e"
+  image: "ghcr.io/cozystack/cozystack/backupstrategy-controller:v1.8.0-rc.3@sha256:16a08207c86445f83dd1a0768a9f675ba5c8a39df0f9061894cfbececdfcf4e2"
   # chBackupClientImage is rendered into the Altinity strategy Pod, which drives
   # clickhouse-backup's HTTP API with curl + jq. rabbitmqBackupClientImage is
   # rendered into the RabbitMQ strategy Pod, which calls the management API and
@@ -9,14 +9,14 @@ backupStrategyController:
   # release promotion (hack/image-pin-consistency.bats). They are separate keys
   # so either strategy can move to its own image later.
   # DO NOT hand-edit: `make image` stamps both.
-  chBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.6.0"
-  rabbitmqBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.6.0"
+  chBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.8.0-rc.3@sha256:1360bf962442379296283e09f00b53f649b3cfbd976c3be564ca260b50fafc9a"
+  rabbitmqBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.8.0-rc.3@sha256:1360bf962442379296283e09f00b53f649b3cfbd976c3be564ca260b50fafc9a"
   # redisBackupClientImage is rendered into the Redis strategy Pod. The
   # spotahome operator ships no backup CRD, so the strategy runs a one-shot Job
   # that dumps an RDB snapshot to S3 and, on restore, loads it into a throwaway
   # redis to emit a faithful replay stream. It ships its own image (redis 8 +
   # curl) built from images/redis-backup/; `make image` re-digests this value.
-  redisBackupClientImage: "ghcr.io/cozystack/cozystack/redis-backup:v1.6.0"
+  redisBackupClientImage: "ghcr.io/cozystack/cozystack/redis-backup:v1.8.0-rc.3@sha256:4124b15f9be05a7d8072f8da704ab8c83360195d3b59523a5ab0fd19d3387591"
   # redisBackupActiveDeadlineSeconds bounds one backup/restore Job so a run that
   # wedges (e.g. a --rdb dump blocking on a stalled master) becomes a Failed Job
   # the driver reports, rather than a Running BackupJob a cron Plan stacks behind.
@@ -40,7 +40,7 @@ backupStrategyController:
   # kubernetesBackupClientImage is rendered into the Kubernetes strategy Pod,
   # which dumps a tenant cluster's etcd prefix with etcdctl and moves it to S3
   # with curl. Built from images/kubernetes-backup/; `make image` re-digests it.
-  kubernetesBackupClientImage: "ghcr.io/cozystack/cozystack/kubernetes-backup:v1.6.0"
+  kubernetesBackupClientImage: "ghcr.io/cozystack/cozystack/kubernetes-backup:v1.8.0-rc.3@sha256:fefe8be7706cca45315d29547053869c2c48ec190723df275dde29edc5d27b4b"
   # kubernetesBackupActiveDeadlineSeconds bounds one etcd dump/restore Job.
   kubernetesBackupActiveDeadlineSeconds: 3600
   # kubernetesBackupResources sizes the Kubernetes strategy Pod. The dump is held

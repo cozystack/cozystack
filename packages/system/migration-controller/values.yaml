@@ -1,5 +1,5 @@
 migrationController:
-  image: "ghcr.io/cozystack/cozystack/migration-controller:latest"
+  image: "ghcr.io/cozystack/cozystack/migration-controller:v1.8.0-rc.3@sha256:1ecb00b1d7cef67d6b061c75bb70f306bd965794335f4ccec0ddd53099d7411c"
   replicas: 1
   debug: false
   metrics:
@@ -12,7 +12,6 @@ migrationController:
     limits:
       cpu: 500m
       memory: 256Mi
-
 ## The VMware Virtual Disk Development Kit image, delivered from the platform.
 ## Never a tenant value: naming an image the cluster will run is not a tenant's
 ## decision, and this one is built from a proprietary SDK that Cozystack can
