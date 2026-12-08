@@ -1,0 +1,84 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: one replica down while the primary serves
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '1x20'
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-2"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts: []
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGInstanceDown
+        exp_alerts:
+          - exp_labels: {severity: warning, cluster: k1, namespace: tenant-a, job: tenant-a/pg, pod: pg-2, cnpg_cluster: pg}
+            exp_annotations:
+              summary: A CNPG instance is not running.
+              description: "Instance pg-2 of CloudNativePG Cluster pg in Namespace: tenant-a Job: tenant-a/pg reports PostgreSQL as not up.\nThe cluster has lost redundancy; CNPGClusterOffline fires once no instance is left."
+
+  - name: every instance down
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '0x20'
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-2"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts:
+          - exp_labels: {severity: critical, cluster: k1, namespace: tenant-a, job: tenant-a/pg, cnpg_cluster: pg}
+            exp_annotations:
+              summary: CNPG Cluster has no running instances!
+              description: "CloudNativePG Cluster pg in Namespace: tenant-a Job: tenant-a/pg has no ready instances.\nHaving an offline cluster means your applications will not be able to access the database, leading to\npotential service disruption and/or data loss."
+              runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+
+  - name: no CNPG series at all
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts: []
+
+  - name: same database in two Kubernetes clusters, every instance down in one
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '1x20'
+      - series: 'cnpg_collector_up{cluster="k2", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts:
+          - exp_labels: {severity: critical, cluster: k2, namespace: tenant-a, job: tenant-a/pg, cnpg_cluster: pg}
+            exp_annotations:
+              summary: CNPG Cluster has no running instances!
+              description: "CloudNativePG Cluster pg in Namespace: tenant-a Job: tenant-a/pg has no ready instances.\nHaving an offline cluster means your applications will not be able to access the database, leading to\npotential service disruption and/or data loss."
+              runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+
+  - name: instance drop shorter than the hold
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '1 0 0 0 1x16'
+    alert_rule_test:
+      - eval_time: 3m
+        groupname: cnp-default.rules
+        alertname: CNPGInstanceDown
+        exp_alerts: []
