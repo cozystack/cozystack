@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -184,5 +185,21 @@ func TestSyncWritesNothingOnAPassthroughNode(t *testing.T) {
 	}
 	if current(t, root, "0000:41:00.4") != "0" || !podNames(t, client)["mine"] {
 		t.Error("a passthrough node had a profile written or its plugin restarted")
+	}
+}
+
+func TestSyncTreatsAPluginPodGoneBeforeTheDeleteAsRestarted(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewNotFound(corev1.Resource("pods"), "mine")
+	})
+
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatalf("a plugin pod that vanished before the delete is an error: %v", err)
+	}
+	if !a.pluginCurrent {
+		t.Error("the restart is retried although the pod was already gone")
 	}
 }
