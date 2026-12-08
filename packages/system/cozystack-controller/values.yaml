@@ -1,5 +1,5 @@
 cozystackController:
-  image: ghcr.io/cozystack/cozystack/cozystack-controller:v1.6.8@sha256:01f2bfb0c81508aebfe13aad5855a16104ef2105b758fe49eb0cd9df880716c4
+  image: ghcr.io/cozystack/cozystack/cozystack-controller:v1.6.9@sha256:2c5f1f6f19d08152b490258d2fcdb06102d73a219520dd5fa7bd9174479f969d
   debug: false
   disableTelemetry: false
   # Base URL of a Prometheus-compatible query API to fetch SeaweedFS bucket

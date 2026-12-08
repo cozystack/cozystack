@@ -21,9 +21,9 @@ cozystackOperator:
   # well, or the opt-out is partial. Declared here rather than left implicit
   # because the documented opt-out is a `--set` against this key.
   disableTelemetry: false
-  image: ghcr.io/cozystack/cozystack/cozystack-operator:v1.6.8@sha256:2562fe9d32e661783f9e30a3ff16fb3ca3f9fce7881081fdd2e0576c68c71d4f
+  image: ghcr.io/cozystack/cozystack/cozystack-operator:v1.6.9@sha256:90ad1cc9053039e459183e694ebe248839e44098decc8b43c5285a41c87f84cc
   platformSourceUrl: 'oci://ghcr.io/cozystack/cozystack/cozystack-packages'
-  platformSourceRef: 'digest=sha256:b6614248d4a1954832ed85bda448e512ba25d4276a29cde78725e883f36f6ec0'
+  platformSourceRef: 'digest=sha256:43796363e4d9edb29b3166397c69cee3e1cf577013127d66827787a059b3ed94'
   # When non-empty, overrides the operator's --helmrelease-interval flag
   # (operator default: 5m). E2E sets this to 30s; production should leave empty.
   helmReleaseInterval: ""
