@@ -76,6 +76,12 @@ spec:
   configuration:
     commonInstancetypesDeployment:
       enabled: false
+    {{- with .Values.additionalGuestMemoryOverheadRatio }}
+    {{- if lt (float64 (toString .)) 1.0 }}
+    {{- fail (printf "additionalGuestMemoryOverheadRatio must be a number of at least 1.0, got %q" (toString .)) }}
+    {{- end }}
+    additionalGuestMemoryOverheadRatio: {{ toString . | quote }}
+    {{- end }}
     developerConfiguration:
       {{- if .Values.cpuAllocationRatio }}
       cpuAllocationRatio: {{ .Values.cpuAllocationRatio }}

@@ -71,6 +71,23 @@ permittedHostDevices: {}
 #     - nvidia-740
 mediatedDevicesConfiguration: {}
 
+# Passed to spec.configuration.additionalGuestMemoryOverheadRatio on the
+# KubeVirt CR. Multiplies the memory KubeVirt reserves in the virt-launcher pod
+# on top of the guest RAM. Empty keeps KubeVirt's default of 1.0.
+#
+# The estimate does not cover memory KVM charges to the pod for a guest that
+# runs its own hypervisor (Hyper-V, VBS, HVCI): about 5 MiB per GiB of guest
+# RAM. With hugepages the guest RAM is accounted apart and the pod limit is the
+# overhead alone, so a 64Gi guest doing this is OOM-killed at boot or when
+# migrated. A value that does not parse as a number of at least 1.0 stops the
+# render, since KubeVirt refuses it.
+#
+# Takes effect on launcher pods created afterwards: a VM gets it on its next
+# start, or on the target pod of its next migration.
+# Set through spec.components.platform.values.kubevirt on the
+# cozystack.cozystack-platform Package.
+additionalGuestMemoryOverheadRatio: ""
+
 # Passed to spec.configuration.migrations on the KubeVirt CR.
 # Empty leaves KubeVirt's migration defaults unchanged.
 # bandwidthPerMigration is a quantity in bytes per second.
