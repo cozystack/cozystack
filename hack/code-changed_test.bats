@@ -31,8 +31,8 @@ classify() {
 }
 
 @test "CI-only Go tools are not code, the rest of cmd/ is" {
-  [ "$(classify cmd/backport-batch/main.go cmd/api-gate/main.go)" = "false" ]
-  [ "$(classify cmd/backport-batch/main.go cmd/cozystack-api/main.go)" = "true" ]
+  [ "$(classify cmd/api-gate/main.go)" = "false" ]
+  [ "$(classify cmd/api-gate/main.go cmd/cozystack-api/main.go)" = "true" ]
 }
 
 @test "any product path makes the list code" {

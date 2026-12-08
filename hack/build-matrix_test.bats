@@ -99,16 +99,16 @@ load test_helper
 
 @test "the CI-only tools do not force the full matrix" {
   tmp=$(mktemp)
-  # No image builds cmd/backport-batch or cmd/api-gate, so they select nothing
+  # No image builds cmd/api-gate, so it selects nothing
   # and leave the rest of the diff to its own rules.
-  printf '%s\n' cmd/backport-batch/report_test.go cmd/api-gate/main.go > "$tmp"
+  printf '%s\n' cmd/api-gate/main.go > "$tmp"
   out=$(hack/build-matrix.sh "$tmp")
   [ "$out" = '[]' ]
-  printf '%s\n' cmd/backport-batch/main.go packages/apps/mariadb/Makefile > "$tmp"
+  printf '%s\n' cmd/api-gate/main.go packages/apps/mariadb/Makefile > "$tmp"
   out=$(hack/build-matrix.sh "$tmp")
   [ "$out" = '["packages/apps/mariadb"]' ]
   # Every other cmd/ directory is a shipped binary and still rebuilds all.
-  printf '%s\n' cmd/backport-batch/main.go cmd/cozystack-api/main.go > "$tmp"
+  printf '%s\n' cmd/api-gate/main.go cmd/cozystack-api/main.go > "$tmp"
   out=$(hack/build-matrix.sh "$tmp")
   [ "$out" = "$(hack/build-matrix.sh)" ]
   rm -f "$tmp"

@@ -191,8 +191,8 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           # The Bats contracts read docs, labels.yml, CODEOWNERS, renovate.json,
           # the PR template and the root Markdown, so any change outside the
-          # CI-only tools runs them even when `code` is false.
-          if [ "$full" = true ] || grep -qvE '^cmd/(backport-batch|api-gate)/' /tmp/changed_norenames.txt; then
+          # CI-only tool runs them even when `code` is false.
+          if [ "$full" = true ] || grep -qvE '^cmd/api-gate/' /tmp/changed_norenames.txt; then
             echo "docs=true" >> "$GITHUB_OUTPUT"
           else
             echo "docs=false" >> "$GITHUB_OUTPUT"

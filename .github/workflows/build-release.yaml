@@ -38,7 +38,6 @@ on:
     paths:
       - '**'
       - '!docs/**'
-      - '!cmd/backport-batch/**'
       - '!cmd/api-gate/**'
       - '!img/**'
       - '!.gemini/**'

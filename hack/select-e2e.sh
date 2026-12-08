@@ -10,7 +10,7 @@
 #                   nothing: step 1 for docs/, dashboards/ and *.md, step 2 for
 #                   a *.disabled Chainsaw suite, for an
 #                   examples/backups/<app>/ with no suite and for the CI-only
-#                   tools cmd/backport-batch/ and cmd/api-gate/, and
+#                   tool cmd/api-gate/, and
 #                   inert_config_pattern for repo meta and agent config
 #   - <suite names> selected per the PackageSource dependency graph
 #   - full list     any path that affects all tests, OR an unrecognised
@@ -501,7 +501,7 @@ while IFS= read -r file || [ -n "$file" ]; do
       echo "select-e2e: '$file' belongs to no single backup walkthrough — escalating to the full suite" >&2
       trigger_full=1
       continue ;;
-    cmd/backport-batch/*|cmd/api-gate/*)
+    cmd/api-gate/*)
       # CI-only Go tools. No image builds them and nothing in the e2e sandbox
       # runs them, so an edit cannot regress a suite. Matched here because
       # full_suite_pattern takes all of cmd/ and is checked before the inert
