@@ -1161,9 +1161,9 @@ spec:
                up above), so its name is a valid object name, and one too long
                for a label value is left off rather than making the
                MachineDeployment invalid. */}}
-        node.cluster.x-k8s.io/node-group: {{ $groupName }}
+        node.cluster.x-k8s.io/node-group: {{ $groupName | quote }}
         {{- if and $instanceType (le (len $group.instanceType) 63) }}
-        node.kubernetes.io/instance-type: {{ $group.instanceType }}
+        node.kubernetes.io/instance-type: {{ $group.instanceType | quote }}
         {{- end }}
     spec:
       bootstrap:

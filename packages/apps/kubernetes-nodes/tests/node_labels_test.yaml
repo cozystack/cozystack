@@ -79,3 +79,14 @@ tests:
     asserts:
       - notExists:
           path: spec.template.metadata.labels["node.kubernetes.io/instance-type"]
+
+  - it: keeps a pool name that YAML reads as a number a string label value
+    release:
+      name: kubernetes-nodes-myk8s-1
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["node.cluster.x-k8s.io/node-group"]
+          value: "1"
