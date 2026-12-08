@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package labeler
+
+import (
+	"context"
+	"encoding/json"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/cozystack/cozystack/internal/gpuhost"
+)
+
+const nodeNameField = "spec.nodeName"
+
+// LauncherLabels select the virt-launcher pods whose GPU requests hold back a
+// profile change.
+var LauncherLabels = map[string]string{"kubevirt.io": "virt-launcher"}
+
+type Reconciler struct {
+	client.Client
+	Layout *gpuhost.Layout
+}
+
+func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	node := &corev1.Node{}
+	if err := r.Get(ctx, req.NamespacedName, node); err != nil {
+		return reconcile.Result{}, client.IgnoreNotFound(err)
+	}
+	if node.Labels[gpuhost.GPUNodeLabel] != "true" {
+		return reconcile.Result{}, nil
+	}
+	desired, err := r.Layout.DesiredLabels(selectable(node.Labels))
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.MatchingFields{nodeNameField: node.Name}, client.MatchingLabels(LauncherLabels)); err != nil {
+		return reconcile.Result{}, err
+	}
+	changes := plan(node, desired, runsGPUVM(pods.Items))
+	if len(changes) == 0 {
+		return reconcile.Result{}, nil
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": changes}})
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	err = r.Patch(ctx, node, client.RawPatch(types.MergePatchType, patch))
+	if apierrors.IsNotFound(err) {
+		return reconcile.Result{}, nil
+	}
+	return reconcile.Result{}, err
+}
+
+// selectable drops the labels this controller writes, so a selector can never
+// match on its own output and flip a node back and forth.
+func selectable(nodeLabels map[string]string) map[string]string {
+	out := make(map[string]string, len(nodeLabels))
+	for k, v := range nodeLabels {
+		if gpuhost.IsLabelerOwned(k) {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, nodeNameField, podNodeName); err != nil {
+		return err
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("gpu-host-labeler").
+		For(&corev1.Node{}).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(podToNode)).
+		Complete(r)
+}
+
+func podNodeName(obj client.Object) []string {
+	if name := obj.(*corev1.Pod).Spec.NodeName; name != "" {
+		return []string{name}
+	}
+	return nil
+}
+
+func podToNode(_ context.Context, obj client.Object) []reconcile.Request {
+	names := podNodeName(obj)
+	if len(names) == 0 {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: names[0]}}}
+}

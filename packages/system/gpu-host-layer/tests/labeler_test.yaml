@@ -1,0 +1,126 @@
+suite: GPU host labeler
+
+templates:
+  - templates/labeler.yaml
+  - templates/labeler-admission-policy.yaml
+
+release:
+  namespace: cozy-gpu-host-layer
+
+tests:
+  - it: renders the layout values into the labeler's layout file
+    template: templates/labeler.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      layout:
+        nodes:
+          - selector:
+              matchLabels:
+                pool: vgpu
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - equal:
+          path: data["layout.yaml"]
+          value: |
+            nodes:
+            - profiles:
+                10de:26b9: NVIDIA_L40S-24C
+              selector:
+                matchLabels:
+                  pool: vgpu
+
+  - it: carries a checksum of the layout so a change restarts the labeler
+    template: templates/labeler.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/layout"]
+          pattern: "^[0-9a-f]{64}$"
+
+  - it: runs the labeler unprivileged with leader election and the mounted layout
+    template: templates/labeler.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: gpu-host-labeler
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --leader-elect
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --layout-file=/etc/gpu-host-layer/layout.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: layout
+            mountPath: /etc/gpu-host-layer
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: layout
+            configMap:
+              name: gpu-host-layout
+
+  - it: may patch nodes and read pods cluster-wide, nothing else
+    template: templates/labeler.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["nodes"]
+              verbs: ["get", "list", "watch", "patch"]
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+
+  - it: binds the namespace's labeler service account
+    template: templates/labeler.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: gpu-host-labeler
+              namespace: cozy-gpu-host-layer
+
+  - it: scopes the node label policy to the labeler of this release and fails closed
+    template: templates/labeler-admission-policy.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: request.userInfo.username == "system:serviceaccount:cozy-gpu-host-layer:gpu-host-labeler"
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+
+  - it: denies what the node label policy refuses
+    template: templates/labeler-admission-policy.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicyBinding
+    asserts:
+      - equal:
+          path: spec.validationActions
+          value: ["Deny"]

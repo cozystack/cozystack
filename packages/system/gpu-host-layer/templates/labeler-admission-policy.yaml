@@ -1,0 +1,56 @@
+{{- /*
+  RBAC cannot narrow a node patch to some labels. This lets the labeler change
+  only the GPU workload label and cozystack.io/gpu-* labels, and nothing else
+  in a Node.
+*/ -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-host-labeler-node-labels
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: labeler
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:gpu-host-labeler"
+  variables:
+    - name: oldLabels
+      expression: "has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: newLabels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldAnnotations
+      expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: newAnnotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldFinalizers
+      expression: "has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []"
+    - name: newFinalizers
+      expression: "has(object.metadata.finalizers) ? object.metadata.finalizers : []"
+    - name: oldOwners
+      expression: "has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []"
+    - name: newOwners
+      expression: "has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+  validations:
+    - expression: >-
+        object.spec == oldObject.spec && variables.newAnnotations == variables.oldAnnotations &&
+        variables.newFinalizers == variables.oldFinalizers && variables.newOwners == variables.oldOwners
+      message: the GPU host labeler may change only node labels
+    - expression: >-
+        variables.newLabels.all(k, k == 'nvidia.com/gpu.workload.config' || k.startsWith('cozystack.io/gpu-') ||
+          (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+        variables.oldLabels.all(k, k == 'nvidia.com/gpu.workload.config' || k.startsWith('cozystack.io/gpu-') ||
+          k in variables.newLabels)
+      message: the GPU host labeler may change only nvidia.com/gpu.workload.config and cozystack.io/gpu-* labels
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-host-labeler-node-labels
+spec:
+  policyName: gpu-host-labeler-node-labels
+  validationActions: ["Deny"]
