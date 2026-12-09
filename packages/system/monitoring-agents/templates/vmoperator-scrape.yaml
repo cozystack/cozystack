@@ -13,5 +13,9 @@ spec:
       targetLabel: node
   selector:
     matchLabels:
+      {{- if (index .Values "victoria-metrics-operator").enabled }}
+      {{- include "vm.selectorLabels" (dict "helm" (index .Subcharts "victoria-metrics-operator")) | nindent 6 }}
+      {{- else }}
       app.kubernetes.io/name: victoria-metrics-operator
       app.kubernetes.io/instance: victoria-metrics-operator
+      {{- end }}
