@@ -123,8 +123,12 @@
 {{- if has .Values.bundles.system.variant (list "isp-full-generic" "isp-slim-generic") }}
 {{- $networkingComponents := dict -}}
 {{- if .Values.networking -}}
-{{- /* Parse apiServerEndpoint URL for generic k8s (used by both Cilium and KubeOVN) */ -}}
-{{- /* First try cozystack ConfigMap, then fall back to chart values */ -}}
+{{- /* The apiserver address the CNI dials before any Service proxy runs.
+       networking.apiServerHost replaces the host of the apiServerEndpoint URL,
+       which the cozystack ConfigMap overrides; the URL's port belongs to the
+       URL's host, so an explicit host takes apiServerPort or 6443. Only the
+       networking keys may be node-local, because publishing.apiServerEndpoint
+       is also the server of every tenant kubeconfig. */ -}}
 {{- $cozystackCm := lookup "v1" "ConfigMap" "cozy-system" "cozystack" -}}
 {{- $apiServerEndpoint := .Values.publishing.apiServerEndpoint -}}
 {{- if and $cozystackCm $cozystackCm.data -}}
@@ -140,6 +144,20 @@
 {{- $apiPort = index $hostPort 1 -}}
 {{- else -}}
 {{- $apiPort = "6443" -}}
+{{- end -}}
+{{- end -}}
+{{- with .Values.networking.apiServerHost -}}
+{{- $apiHost = toString . -}}
+{{- if not (or (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$" $apiHost) (include "cozystack.platform.isIPv6" $apiHost)) -}}
+{{- fail (printf "networking.apiServerHost must be a bare host name or address, without scheme, path or port, got %q" $apiHost) -}}
+{{- end -}}
+{{- $apiPort = "6443" -}}
+{{- end -}}
+{{- $explicitPort := .Values.networking.apiServerPort -}}
+{{- if not (or (kindIs "invalid" $explicitPort) (eq (toString $explicitPort) "")) -}}
+{{- $apiPort = toString $explicitPort -}}
+{{- if not (and (regexMatch "^[0-9]+$" $apiPort) (gt (atoi $apiPort) 0) (le (atoi $apiPort) 65535)) -}}
+{{- fail (printf "networking.apiServerPort must be a port number from 1 to 65535, got %q" $apiPort) -}}
 {{- end -}}
 {{- end -}}
 {{- /* KubeOVN IPv4 configuration - read from ConfigMap or fall back to chart values */ -}}

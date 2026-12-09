@@ -403,6 +403,41 @@ sliced into /24s ever allowed.
 {{- printf "%d.%d.%d.%d" (div . 16777216) (mod (div . 65536) 256) (mod (div . 256) 256) (mod . 256) -}}
 {{- end }}
 
+{{- define "cozystack.platform.isIPv4" -}}
+{{- if regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$" . }}true{{ end -}}
+{{- end }}
+
+{{/*
+"true" for an IPv6 address in RFC 4291 text form, without a zone or brackets:
+at most one "::", groups of one to four hex digits, and an IPv4 address
+allowed only at the very end, in place of the last two groups. Sprig has no
+IP parser.
+*/}}
+{{- define "cozystack.platform.isIPv6" -}}
+{{- $halves := splitList "::" . -}}
+{{- $groups := list -}}
+{{- range $halves -}}
+{{- if . }}{{ $groups = concat $groups (splitList ":" .) }}{{ end -}}
+{{- end -}}
+{{- $ok := le (len $halves) 2 -}}
+{{- $width := 0 -}}
+{{- range $i, $group := $groups -}}
+{{- if regexMatch "^[0-9A-Fa-f]{1,4}$" $group -}}
+{{- $width = add $width 1 -}}
+{{- else if and (eq $i (sub (len $groups) 1)) (not (hasSuffix "::" $)) (include "cozystack.platform.isIPv4" $group) -}}
+{{- $width = add $width 2 -}}
+{{- else -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (len $halves) 1 -}}
+{{- $ok = and $ok (eq $width 8) -}}
+{{- else -}}
+{{- $ok = and $ok (le $width 7) -}}
+{{- end -}}
+{{- if $ok }}true{{ end -}}
+{{- end }}
+
 {{/*
 cozyplane's egress values, as YAML, from a networking dict: the chart takes
 the cluster's CIDRs and DNS address as values rather than discovering them.

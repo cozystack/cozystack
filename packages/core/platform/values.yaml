@@ -210,6 +210,17 @@ networking:
   # convention, the service CIDR's .10.
   clusterDNS: ""
   joinCIDR: "100.64.0.0/16"
+  # The apiserver address the CNI dials on the generic bundle variants, before
+  # any Service proxy runs. Left empty, host and port come from
+  # publishing.apiServerEndpoint, the server of every tenant kubeconfig, or
+  # from api-server-endpoint in the cozy-system/cozystack ConfigMap, which
+  # overrides it here; set them when nodes reach the apiserver another way,
+  # such as a node-local proxy on 127.0.0.1:7445. A bare host or address, no
+  # scheme or port. apiServerPort defaults to 6443 when apiServerHost is set,
+  # and otherwise to the endpoint's port, or 6443 when the endpoint names
+  # none. Talos variants use KubePrism.
+  apiServerHost: ""
+  apiServerPort: ""
   # KubeOVN master nodes override (optional)
   # By default, KubeOVN helm chart uses `lookup` to find control-plane nodes
   # by label `node-role.kubernetes.io/control-plane`. On fresh clusters or
