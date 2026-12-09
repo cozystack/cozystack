@@ -89,7 +89,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.bootstrap.configRef.name
-          value: kubernetes-myk8s-md0-a9467e
+          value: kubernetes-myk8s-md0-145ee1
       - matchRegex:
           path: spec.template.spec.bootstrap.configRef.name
           pattern: ^kubernetes-myk8s-md0-[0-9a-f]{6}$
@@ -112,7 +112,7 @@ tests:
       # Same literal as the paired test in talos_reconcile_job_test.yaml.
       - equal:
           path: spec.template.spec.bootstrap.configRef.name
-          value: kubernetes-myk8s-md0-069deb
+          value: kubernetes-myk8s-md0-aec02d
 
   - it: names the KubevirtMachineTemplate with the parent cluster prefix and a content hash
     documentSelector:
