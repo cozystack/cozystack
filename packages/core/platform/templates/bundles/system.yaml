@@ -123,8 +123,12 @@
 {{- if has .Values.bundles.system.variant (list "isp-full-generic" "isp-slim-generic") }}
 {{- $networkingComponents := dict -}}
 {{- if .Values.networking -}}
-{{- /* Parse apiServerEndpoint URL for generic k8s (used by both Cilium and KubeOVN) */ -}}
-{{- /* First try cozystack ConfigMap, then fall back to chart values */ -}}
+{{- /* The apiserver address the CNI dials before any Service proxy runs.
+       networking.apiServerHost replaces the host of the apiServerEndpoint URL,
+       which the cozystack ConfigMap overrides; the URL's port belongs to the
+       URL's host, so an explicit host takes apiServerPort or 6443. Only the
+       networking keys may be node-local, because publishing.apiServerEndpoint
+       is also the server of every tenant kubeconfig. */ -}}
 {{- $cozystackCm := lookup "v1" "ConfigMap" "cozy-system" "cozystack" -}}
 {{- $apiServerEndpoint := .Values.publishing.apiServerEndpoint -}}
 {{- if and $cozystackCm $cozystackCm.data -}}
@@ -141,6 +145,38 @@
 {{- else -}}
 {{- $apiPort = "6443" -}}
 {{- end -}}
+{{- end -}}
+{{- $explicitHost := .Values.networking.apiServerHost -}}
+{{- if kindIs "string" $explicitHost -}}
+{{- if ne $explicitHost "" -}}
+{{- $apiHost = $explicitHost -}}
+{{- $label := "[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?" -}}
+{{- if not (or (regexMatch (printf "^%s(\\.%s)*\\.?$" $label $label) $apiHost) (include "cozystack.platform.isIPv6" $apiHost)) -}}
+{{- fail (printf "networking.apiServerHost must be a bare host name or address, without scheme, path or port, got %q" $apiHost) -}}
+{{- end -}}
+{{- $apiPort = "6443" -}}
+{{- end -}}
+{{- else if not (kindIs "invalid" $explicitHost) -}}
+{{- fail (printf "networking.apiServerHost must be a string, got %s %v" (kindOf $explicitHost) $explicitHost) -}}
+{{- end -}}
+{{- $explicitPort := .Values.networking.apiServerPort -}}
+{{- $portError := "networking.apiServerPort must be a port number from 1 to 65535, got %q" -}}
+{{- if kindIs "string" $explicitPort -}}
+{{- if ne $explicitPort "" -}}
+{{- if not (and (regexMatch "^[0-9]+$" $explicitPort) (gt (atoi $explicitPort) 0) (le (atoi $explicitPort) 65535)) -}}
+{{- fail (printf $portError $explicitPort) -}}
+{{- end -}}
+{{- $apiPort = $explicitPort -}}
+{{- end -}}
+{{- else if or (kindIs "float64" $explicitPort) (kindIs "int64" $explicitPort) (kindIs "int" $explicitPort) -}}
+{{- $number := float64 $explicitPort -}}
+{{- $integral := eq $number (floor $number) -}}
+{{- if not (and $integral (ge $number 1.0) (le $number 65535.0)) -}}
+{{- fail (printf $portError (ternary (printf "%.0f" $number) (printf "%v" $explicitPort) $integral)) -}}
+{{- end -}}
+{{- $apiPort = printf "%d" (int64 $number) -}}
+{{- else if not (kindIs "invalid" $explicitPort) -}}
+{{- fail (printf $portError (printf "%v" $explicitPort)) -}}
 {{- end -}}
 {{- /* KubeOVN IPv4 configuration - read from ConfigMap or fall back to chart values */ -}}
 {{- $podCIDR := .Values.networking.podCIDR -}}
