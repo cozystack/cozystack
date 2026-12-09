@@ -54,7 +54,7 @@ isa_baseline() {
   isa_out=
   if [ "$isa_rc" -eq 0 ]; then
     # A file that yields neither line was not judged at all, so it fails too.
-    isa_out=$(docker run --rm --network none -v "$isa_dir:/x:ro" --entrypoint sh "$READELF_IMAGE" \
+    isa_out=$(docker_run_copied "$isa_dir:/x:ro" -- --network none --entrypoint sh "$READELF_IMAGE" \
       -c 'command -v readelf >/dev/null && command -v go >/dev/null || exit 1
           for f in /x/*; do
             l=$(readelf -n "$f" | sed -n "s|.*x86 ISA needed: *|$f: |p"
