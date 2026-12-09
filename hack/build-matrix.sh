@@ -13,9 +13,11 @@
 #                              cozy-lib / the build macros / go.mod / the build
 #                              workflows can affect any image, so rebuild all).
 #
-# MATRIX_ARCH=arm64 also drops packages/core/testing, which pins linux/amd64
-# (an x86 KVM sandbox): an arm64 leg building it would push a second amd64
-# image under its -arm64 tag.
+# MATRIX_ARCH=arm64 also drops every unit whose Makefile pins
+# `override PLATFORM := linux/amd64`: packages/core/testing (an x86 KVM
+# sandbox) and packages/system/forklift-operator (re-hosts of images upstream
+# publishes for amd64 only). An arm64 leg building one would push a second
+# amd64 image under its -arm64 tag.
 #
 # Output: a JSON array of package dirs on stdout, e.g.
 #   ["packages/apps/mariadb","packages/system/dashboard"]
@@ -46,7 +48,14 @@ all_units() {
     | grep -oE 'make -C packages/[A-Za-z0-9._/-]+ image' \
     | sed -E 's/^make -C (packages[^ ]+) image$/\1/' \
     | grep -vxE 'packages/core/(talos|installer)' \
-    | if [ "${MATRIX_ARCH:-}" = arm64 ]; then grep -vxF packages/core/testing; else cat; fi
+    | if [ "${MATRIX_ARCH:-}" = arm64 ]; then drop_amd64_only; else cat; fi
+}
+
+# Pass through the units whose Makefile does not pin linux/amd64.
+drop_amd64_only() {
+  while IFS= read -r _u; do
+    grep -qxF 'override PLATFORM := linux/amd64' "$_u/Makefile" 2>/dev/null || printf '%s\n' "$_u"
+  done
 }
 
 emit_json() {
