@@ -44,13 +44,13 @@
 
 ### Logs storage configuration
 
-| Name                               | Description                              | Type       | Value        |
-| ---------------------------------- | ---------------------------------------- | ---------- | ------------ |
-| `logsStorages`                     | Configuration of logs storage instances. | `[]object` | `[...]`      |
-| `logsStorages[i].name`             | Name of the storage instance.            | `string`   | `""`         |
-| `logsStorages[i].retentionPeriod`  | Retention period for logs.               | `string`   | `1`          |
-| `logsStorages[i].storage`          | Persistent volume size.                  | `string`   | `10Gi`       |
-| `logsStorages[i].storageClassName` | StorageClass used to store the data.     | `string`   | `replicated` |
+| Name                               | Description                                                                                                                                               | Type       | Value        |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------ |
+| `logsStorages`                     | Configuration of logs storage instances.                                                                                                                  | `[]object` | `[...]`      |
+| `logsStorages[i].name`             | Name of the storage instance.                                                                                                                             | `string`   | `""`         |
+| `logsStorages[i].retentionPeriod`  | Retention period for logs. A number without a unit counts months, so the default keeps one month; give h, d, w or y for other periods (for example "7d"). | `string`   | `1`          |
+| `logsStorages[i].storage`          | Persistent volume size.                                                                                                                                   | `string`   | `10Gi`       |
+| `logsStorages[i].storageClassName` | StorageClass used to store the data.                                                                                                                      | `string`   | `replicated` |
 
 
 ### Traces storage configuration
