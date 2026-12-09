@@ -1,0 +1,92 @@
+suite: labels the pool's nodes carry through the MachineDeployment template
+templates:
+  - templates/nodegroup.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+set:
+  talos.version: v1.13.12
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: u1.medium
+  diskSize: 20Gi
+  storageClass: replicated
+kubernetesProvider:
+  scheme:
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterInstancetype":
+      gvr: {group: instancetype.kubevirt.io, version: v1beta1, resource: virtualmachineclusterinstancetypes}
+      namespaced: false
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+  objects:
+    - apiVersion: instancetype.kubevirt.io/v1beta1
+      kind: VirtualMachineClusterInstancetype
+      metadata: {name: u1.medium}
+      spec: {cpu: {guest: "1"}, memory: {guest: 4Gi}}
+    - apiVersion: instancetype.kubevirt.io/v1beta1
+      kind: VirtualMachineClusterInstancetype
+      metadata: {name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.large}
+      spec: {cpu: {guest: "1"}, memory: {guest: 4Gi}}
+    - apiVersion: cluster.x-k8s.io/v1beta1
+      kind: MachineSet
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      kind: KubevirtMachineTemplate
+      metadata: {name: ignored-kmt, namespace: tenant-test}
+tests:
+  - it: labels a pool sized by an instancetype with its pool and instance type
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["node.cluster.x-k8s.io/node-group"]
+          value: md0
+      - equal:
+          path: spec.template.metadata.labels["node.kubernetes.io/instance-type"]
+          value: u1.medium
+
+  - it: leaves the instance type off a pool sized by resources
+    set:
+      resources:
+        cpu: "2"
+        memory: 4Gi
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["node.cluster.x-k8s.io/node-group"]
+          value: md0
+      - notExists:
+          path: spec.template.metadata.labels["node.kubernetes.io/instance-type"]
+
+  - it: leaves off an instance type too long for a label value instead of failing
+    set:
+      instanceType: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.large
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - notExists:
+          path: spec.template.metadata.labels["node.kubernetes.io/instance-type"]
+
+  - it: keeps a pool name that YAML reads as a number a string label value
+    release:
+      name: kubernetes-nodes-myk8s-1
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["node.cluster.x-k8s.io/node-group"]
+          value: "1"

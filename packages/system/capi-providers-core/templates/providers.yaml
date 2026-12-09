@@ -11,6 +11,12 @@ spec:
       matchLabels:
         provider.cluster.x-k8s.io/version: {{ .Chart.AppVersion }}-core
         core-components: cozy
+  manager:
+    additionalArgs:
+      # node.kubernetes.io/instance-type is set on worker Machines by
+      # packages/apps/kubernetes-nodes; CAPI copies a Machine label to its
+      # Node only if it is synced by default or listed here.
+      --additional-sync-machine-labels: '^node\.kubernetes\.io/instance-type$'
   deployment:
     containers:
     - name: manager
