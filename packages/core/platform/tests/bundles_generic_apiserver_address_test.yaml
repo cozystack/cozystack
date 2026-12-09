@@ -26,6 +26,37 @@ tests:
           path: spec.components.cilium.values.cilium.k8sServicePort
           value: "6443"
 
+  # An IPv6 literal sits in brackets in a URL; Cilium takes the bare address.
+  - it: derives Cilium's apiserver address from an IPv6 publishing.apiServerEndpoint
+    set:
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]:8443"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "2001:db8::1"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "8443"
+
+  - it: gives an IPv6 publishing.apiServerEndpoint without a port the default port
+    set:
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "2001:db8::1"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "6443"
+
   - it: takes Cilium's apiserver address from networking.apiServerHost and apiServerPort
     set:
       networking:

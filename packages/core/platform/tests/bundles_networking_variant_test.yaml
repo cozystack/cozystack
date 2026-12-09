@@ -590,6 +590,19 @@ tests:
       - failedTemplate:
           errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "api.example.org"'
 
+  - it: refuses cozyplane on isp-full-generic with an IPv6 apiserver endpoint
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]:6443"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "2001:db8::1".*an IPv6 address would go unbracketed into the URL kpr dials'
+
   - it: refuses a name that starts with a dotted quad
     set:
       bundles:

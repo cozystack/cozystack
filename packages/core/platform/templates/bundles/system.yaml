@@ -135,13 +135,8 @@
 {{- $apiPort := "6443" -}}
 {{- if $apiServerEndpoint -}}
 {{- $parsed := urlParse $apiServerEndpoint -}}
-{{- $hostPort := splitList ":" $parsed.host -}}
-{{- $apiHost = index $hostPort 0 -}}
-{{- if gt (len $hostPort) 1 -}}
-{{- $apiPort = index $hostPort 1 -}}
-{{- else -}}
-{{- $apiPort = "6443" -}}
-{{- end -}}
+{{- $apiHost = $parsed.hostname -}}
+{{- $apiPort = default "6443" (trimPrefix ":" (regexFind ":[0-9]+$" $parsed.host)) -}}
 {{- end -}}
 {{- with .Values.networking.apiServerHost -}}
 {{- $apiHost = toString . -}}
