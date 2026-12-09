@@ -5,7 +5,8 @@ set -euo pipefail
 . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
 export COZY_UPGRADE_CONTEXT=synthetic
 work=$(mktemp -d)
-mkdir --parents "$work/_out/cozyreport/snapshots/worker-upgrade" "$work/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes"
+# -p, not --parents: BSD mkdir, the one macOS ships, rejects the long option.
+mkdir -p "$work/_out/cozyreport/snapshots/worker-upgrade" "$work/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes"
 printf 'talos:\n  version: v1.13.12\n  schematicID: abc\n' > "$work/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml"
 printf '%s\n' '{"md0":{"cluster":"example","version":"v1.35"},"custom":{"cluster":"example","version":"v1.35","talos":{"version":"v1.13.12","schematicID":"abc"},"kernelModules":[],"proxmox":{"templateTags":[]}}}' > "$work/_out/worker-upgrade-values-before.json"
 cd "$work"
