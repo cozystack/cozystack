@@ -21,7 +21,8 @@ provider_overlay_fixture() {
   root=$PWD
   w=$BATS_TEST_TMPDIR
   pkg=system/capi-providers-bootstrap
-  mkdir --parents "$w/packages/$pkg/files" "$w/packages/$pkg/images" "$w/main/$pkg/files" "$w/main/$pkg/images"
+  # -p, not --parents: BSD mkdir, the one macOS ships, rejects the long option.
+  mkdir -p "$w/packages/$pkg/files" "$w/packages/$pkg/images" "$w/main/$pkg/files" "$w/main/$pkg/images"
   old='ghcr.io/cozystack/cozystack/cluster-api-bootstrap-provider-kairos:v0.2.1@sha256:aaaa'
   new='registry.example.com/cluster-api-bootstrap-provider-kairos:main@sha256:bbbb'
   printf 'kind: Deployment\nmetadata:\n  name: kairos\nspec:\n  image: %s\n' "$old" > "$w/packages/$pkg/files/bootstrap-components-kairos.yaml"
@@ -230,7 +231,7 @@ provider_overlay_fixture() {
   root=$PWD
   w=$BATS_TEST_TMPDIR
   rel=system/multus/templates/multus-daemonset-thick.yml
-  mkdir --parents "$w/packages/system/multus/templates" "$w/main/system/multus/templates"
+  mkdir -p "$w/packages/system/multus/templates" "$w/main/system/multus/templates"
   printf 'kind: DaemonSet\nimage: ghcr.io/cozystack/cozystack/multus:old@sha256:aaaa\n' > "$w/packages/$rel"
   printf 'kind: DaemonSet\nimage: registry.example.com/multus:main@sha256:bbbb\n' > "$w/main/$rel"
   cd "$w"

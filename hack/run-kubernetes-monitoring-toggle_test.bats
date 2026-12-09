@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# rm takes short options because BSD rm, the one macOS ships, rejects the long
+# ones: -r recursive, -f force.
 
 load test_helper
 
@@ -81,7 +83,7 @@ MOCKS
 }
 
 run_toggle() {
-  rm --force "$STATE/off"
+  rm -f "$STATE/off"
   status=0
   bash -eu -c '
     cd "$1"
@@ -108,7 +110,7 @@ run_toggle() {
   grep --quiet 'get customresourcedefinition vmagents.operator.victoriametrics.com' "$STATE/calls"
   [ "$(grep --count 'get helmrelease kubernetes-toggle .*observedGeneration' "$STATE/calls")" -eq 2 ]
   grep --quiet 'get hr .*kubernetes-toggle-monitoring-agents .*status.history' "$STATE/calls"
-  rm --recursive --force "$STATE"
+  rm -rf "$STATE"
 }
 
 @test "a failed action or unreadable history prevents disabling monitoring" {
@@ -123,7 +125,7 @@ run_toggle() {
       history-read-error) grep --quiet --fixed-strings 'Reading .status.history' "$STATE/out" ;;
     esac
   done
-  rm --recursive --force "$STATE"
+  rm -rf "$STATE"
 }
 
 @test "a stalled upgrade diagnoses the selected management target without disabling monitoring" {
@@ -133,7 +135,7 @@ run_toggle() {
   [ ! -e "$STATE/off" ]
   grep --quiet --fixed-strings 'stalled while applying generation' "$STATE/out"
   grep --quiet 'describe helmrelease kubernetes-toggle' "$STATE/calls"
-  rm --recursive --force "$STATE"
+  rm -rf "$STATE"
 }
 
 @test "a missing positive control prevents disabling monitoring" {
@@ -144,7 +146,7 @@ run_toggle() {
     [ "$status" -ne 0 ]
     [ ! -e "$STATE/off" ]
   done
-  rm --recursive --force "$STATE"
+  rm -rf "$STATE"
 }
 
 @test "leftover named VMAgent RBAC or operator workload fails the toggle" {
@@ -155,7 +157,7 @@ run_toggle() {
     [ "$status" -ne 0 ]
     grep --quiet --fixed-strings 'left objects in the tenant cluster' "$STATE/out"
   done
-  rm --recursive --force "$STATE"
+  rm -rf "$STATE"
 }
 
 @test "an API read failure is not successful cleanup" {
@@ -163,7 +165,7 @@ run_toggle() {
   run_toggle read-error
   [ "$status" -ne 0 ]
   grep --quiet --fixed-strings 'cleanup API read failed' "$STATE/out"
-  rm --recursive --force "$STATE"
+  rm -rf "$STATE"
 }
 
 @test "missing retained CRDs fail the toggle" {
@@ -171,5 +173,5 @@ run_toggle() {
   run_toggle missing-crd
   [ "$status" -ne 0 ]
   grep --quiet --fixed-strings 'retained CRD is missing' "$STATE/out"
-  rm --recursive --force "$STATE"
+  rm -rf "$STATE"
 }

@@ -224,7 +224,8 @@ run_script() {
     --entrypoint /bin/sh "$image" /script.sh
   printf '%s\n' "$output"
   [ "$status" -eq 0 ]
-  remaining=$(ls --almost-all "$state/tmp")
+  # -A, dot files included: BSD ls, the one macOS ships, rejects --almost-all.
+  remaining=$(ls -A "$state/tmp")
   [ -z "$remaining" ]
   [ -e "$state/agents/gone" ]
   [ -e "$state/operator/gone" ]

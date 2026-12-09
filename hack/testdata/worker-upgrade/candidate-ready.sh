@@ -3,7 +3,8 @@ set -euo pipefail
 . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
 work=$1
 SOURCE_REVISION=sha256:abc bash hack/testdata/worker-upgrade/app-artifacts.sh "${2:-current}" emit > "$work/artifacts.json"
-mkdir --parents "$work/_out/cozyreport/snapshots/worker-upgrade"
+# -p, not --parents: BSD mkdir, the one macOS ships, rejects the long option.
+mkdir -p "$work/_out/cozyreport/snapshots/worker-upgrade"
 printf '0\n' > "$work/clock"
 export EVENTS="$work/events" CLOCK="$work/clock"
 : > "$EVENTS"

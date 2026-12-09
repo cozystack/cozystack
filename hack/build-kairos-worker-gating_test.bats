@@ -2,6 +2,8 @@
 # Behavioral coverage for the Kairos worker disk build classifier and the
 # handoff of its generated refs into finalize. Workflow expression checks pin
 # only producer/consumer wiring; GitHub job-result propagation is CI-only.
+# cut takes -d and -f because BSD cut, the one macOS ships, rejects
+# --delimiter and --fields.
 
 load test_helper
 
@@ -265,12 +267,12 @@ kairos_paths() {
 @test "the amd64 full builds build the disks once, before the installer" {
   for target in build build-parallel; do
     out="$(make --dry-run "$target" COZYSTACK_VERSION=0)"
-    disk="$(printf '%s\n' "$out" | grep --line-number --line-regexp --fixed-strings 'make -C packages/apps/kubernetes-nodes image' | cut --delimiter=: --fields=1)"
-    installer="$(printf '%s\n' "$out" | grep --line-number --line-regexp --fixed-strings 'make -C packages/core/installer image' | cut --delimiter=: --fields=1)"
+    disk="$(printf '%s\n' "$out" | grep --line-number --line-regexp --fixed-strings 'make -C packages/apps/kubernetes-nodes image' | cut -d : -f 1)"
+    installer="$(printf '%s\n' "$out" | grep --line-number --line-regexp --fixed-strings 'make -C packages/core/installer image' | cut -d : -f 1)"
     [ "$(printf '%s\n' "$disk" | grep --count .)" -eq 1 ] || { echo "make $target builds the disks at lines '${disk}', want once" >&2; exit 1; }
     [ -n "$installer" ] && [ "$disk" -lt "$installer" ] || { echo "make $target builds the disks at line $disk, not before the installer at '${installer}'" >&2; exit 1; }
     if [ "$target" = build-parallel ]; then
-      units="$(printf '%s\n' "$out" | grep --line-number --line-regexp --fixed-strings 'hack/build-units.sh' | cut --delimiter=: --fields=1)"
+      units="$(printf '%s\n' "$out" | grep --line-number --line-regexp --fixed-strings 'hack/build-units.sh' | cut -d : -f 1)"
       [ -n "$units" ] && [ "$units" -lt "$disk" ] || { echo "make build-parallel builds the disks at line $disk, not after the matrix units at '${units}'" >&2; exit 1; }
     fi
   done
