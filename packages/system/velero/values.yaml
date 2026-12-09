@@ -20,7 +20,7 @@ velero:
       volumeMounts:
         - mountPath: /target
           name: plugins
-    - image: ghcr.io/cozystack/cozystack/kubevirt-velero-plugin:v1.8.0-rc.3@sha256:0eae28a7ff076b7946d97a31fd88dba79438c6aa3045b23b2175526dd94a4224
+    - image: ghcr.io/cozystack/cozystack/kubevirt-velero-plugin:v1.8.0@sha256:0eae28a7ff076b7946d97a31fd88dba79438c6aa3045b23b2175526dd94a4224
       name: kubevirt-kubevirt-velero-plugin
       imagePullPolicy: IfNotPresent
       volumeMounts:

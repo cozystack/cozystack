@@ -37,7 +37,7 @@ cilium:
     mode: "kubernetes"
   image:
     repository: ghcr.io/cozystack/cozystack/cilium
-    tag: v1.8.0-rc.3
+    tag: v1.8.0
     digest: "sha256:600cd0b66abcf8446d5742c51b18cb978acf44f7c9511302e53af82286de68d7"
   envoy:
     enabled: true
@@ -130,7 +130,7 @@ cilium:
     # unpatched upstream operator the rebuild starts from, so a tree rendered
     # without a build still pulls an image that exists.
     image:
-      override: "ghcr.io/cozystack/cozystack/cilium-operator:v1.8.0-rc.3@sha256:a571b5c10883bcef53c183998f5b083047d24728b10dcc217e5af29a76b30b94"
+      override: "ghcr.io/cozystack/cozystack/cilium-operator:v1.8.0@sha256:a571b5c10883bcef53c183998f5b083047d24728b10dcc217e5af29a76b30b94"
     rollOutPods: true
     replicas: 1
     resources:

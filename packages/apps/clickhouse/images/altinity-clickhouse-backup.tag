@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/altinity-clickhouse-backup:v1.8.0-rc.3@sha256:85f78a358ccbed13be4fe7b84c53c8d208332d11acf8be4c228d8af46ed2399a
+ghcr.io/cozystack/cozystack/altinity-clickhouse-backup:v1.8.0@sha256:85f78a358ccbed13be4fe7b84c53c8d208332d11acf8be4c228d8af46ed2399a

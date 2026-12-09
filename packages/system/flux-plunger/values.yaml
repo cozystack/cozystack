@@ -1,4 +1,4 @@
-image: "ghcr.io/cozystack/cozystack/flux-plunger:v1.8.0-rc.3@sha256:d81a3f1f4652cb43f859d5fa8bd711dd3fe4cbe6ef1e95dca1d17a3c171244e7"
+image: "ghcr.io/cozystack/cozystack/flux-plunger:v1.8.0@sha256:d81a3f1f4652cb43f859d5fa8bd711dd3fe4cbe6ef1e95dca1d17a3c171244e7"
 # How long flux-plunger is given to stop, between 40 and 140. On SIGTERM it stops
 # its manager (up to 10 seconds), then gives up the uninstall fences it holds,
 # waiting for helm-controller to uninstall a release being deleted, under a

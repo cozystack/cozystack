@@ -1,7 +1,7 @@
 kilo:
   image:
     pullPolicy: IfNotPresent
-    tag: v1.8.0-rc.3@sha256:e97dbba7749c3fa6d4f7ed96ca17219f19ffd593bca1fc6d01be529b1818ebc1
+    tag: v1.8.0@sha256:e97dbba7749c3fa6d4f7ed96ca17219f19ffd593bca1fc6d01be529b1818ebc1
     repository: ghcr.io/cozystack/cozystack/kilo
   transitCIDR: 100.66.0.0/16
   meshGranularity: location

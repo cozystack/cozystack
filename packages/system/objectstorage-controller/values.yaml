@@ -1,3 +1,3 @@
 objectstorage:
   controller:
-    image: "ghcr.io/cozystack/cozystack/objectstorage-controller:v1.8.0-rc.3@sha256:acabeb36fd7c42f34f5eb847fb20057fefda68a29b4f2b6034f290af165aabb6"
+    image: "ghcr.io/cozystack/cozystack/objectstorage-controller:v1.8.0@sha256:acabeb36fd7c42f34f5eb847fb20057fefda68a29b4f2b6034f290af165aabb6"

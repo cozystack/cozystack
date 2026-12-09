@@ -6,7 +6,7 @@ _cluster: {}
 ## @param image.tag LINSTOR GUI container image tag (digest recommended)
 image:
   repository: ghcr.io/cozystack/cozystack/linstor-gui
-  tag: v1.8.0-rc.3@sha256:0b7e5a8bb6725aedcbdd197685e72a104f5286710d7a0c1d3bb8b89faef73482
+  tag: v1.8.0@sha256:0b7e5a8bb6725aedcbdd197685e72a104f5286710d7a0c1d3bb8b89faef73482
 ## @section Deployment
 ## @param replicas Number of linstor-gui replicas
 replicas: 1

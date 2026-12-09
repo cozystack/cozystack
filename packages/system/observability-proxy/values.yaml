@@ -2,7 +2,7 @@
 # default keeps the chart renderable on its own, outside a cluster.
 _cluster: {}
 observabilityProxy:
-  image: "ghcr.io/cozystack/cozystack/observability-proxy:v1.8.0-rc.3@sha256:b31461a5c2f83233dd836dffc49977f3f7ba20af2a45288c3e3c6f686c108601"
+  image: "ghcr.io/cozystack/cozystack/observability-proxy:v1.8.0@sha256:b31461a5c2f83233dd836dffc49977f3f7ba20af2a45288c3e3c6f686c108601"
   replicas: 2
   rootTenant: tenant-root
   authCacheTTL: 10s
