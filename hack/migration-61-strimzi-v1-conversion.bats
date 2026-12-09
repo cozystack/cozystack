@@ -36,11 +36,9 @@ cozy_cleanup() {
 # one-second poll under a three-second timeout turns that into a quick failure.
 run_migration() {
   _run_migration_rc=0
-  docker run --rm --network none \
+  docker_run_copied "$MIG_DIR:/migrations:ro" "$FIXTURES:/fakebin:ro" "$WORK:/work" -- \
+    --network none \
     --user "$(id -u):$(id -g)" \
-    -v "$MIG_DIR:/migrations:ro" \
-    -v "$FIXTURES:/fakebin:ro" \
-    -v "$WORK:/work" \
     -e PATH=/fakebin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -e FAKE_CMDLOG=/work/cmdlog \
     -e FAKE_STATE=/work/state \
