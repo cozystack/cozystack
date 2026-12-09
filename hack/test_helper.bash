@@ -10,6 +10,10 @@ setup() {
   strict_setup
 }
 
+# Fixture repositories must not depend on who runs them: a global
+# commit.gpgsign makes every fixture commit ask for a signing key.
+export GIT_CONFIG_GLOBAL=/dev/null
+
 # Only a successful matcher explicitly reporting no match passes; missing,
 # non-regular or unreadable files and matcher errors fail closed.
 assert_file_lacks_pattern() {
