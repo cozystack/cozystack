@@ -22,7 +22,7 @@ spec:
     resticPassword: ChaXoveekoh6eigh4siesheeda2quai0
   clickhouseKeeper:
     enabled: true
-    resourcesPreset: "micro"
+    resourcesPreset: "t1.micro"
     size: "1Gi"
   resources: {}
-  resourcesPreset: "micro"
+  resourcesPreset: "t1.micro"
