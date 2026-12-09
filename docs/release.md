@@ -30,7 +30,7 @@ If you are about to generate a changelog only, jump straight to [`agents/changel
 - [Backport tasks](https://github.com/cozystack/release-tools/blob/main/docs/backport-tasks/README.md): resolving a batch conflict, deferring the original a failed batch CI comes from, and checking a pull request title, with the check each has to pass.
 - [Changelogs](./release/changelogs.md): changelog failure modes and the pre-publish checks.
 - [Release-time fires](./release/release-time-fires.md): regressions that escaped to users, and the verification gaps they expose.
-- [Pre-release verification checklist](./release/pre-release-checklist.md): what to verify before merging a release PR.
+- [Pre-release verification checklist](./release/pre-release-checklist.md): what to verify before and after merging the promote PR.
 - [CI failures release engineers commonly hit](./release/ci-failures.md): known failures and whether each one blocks a release.
 - [Tag immutability](./release/tag-immutability.md): write-once tags and the rulesets that enforce them.
 - [Splitting a release-blocking bundle PR](./release/splitting-bundle-prs.md): how to break up a grab-bag PR that blocks a release.
