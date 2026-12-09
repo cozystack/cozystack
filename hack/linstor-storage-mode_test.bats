@@ -542,6 +542,7 @@ idle_pool_datasets() {
   . "$HACK_DIR/e2e-chainsaw/_lib/run-kubernetes.sh"
   kubectl() { return 0; }
   cozy_wait_tenant_drained() { return 0; }
+  cozy_wait_etcd_reaped() { return 0; }
   cozy_wait_linstor_pool_baseline() { return 42; }
 
   if cozy_cleanup test-latest-version; then
@@ -557,6 +558,7 @@ idle_pool_datasets() {
   rm -f "$COZY_LINSTOR_POOL_BASELINE_FILE"
   kubectl() { return 0; }
   cozy_wait_tenant_drained() { return 0; }
+  cozy_wait_etcd_reaped() { return 0; }
   fake_linstor_clock
 
   rc=0
