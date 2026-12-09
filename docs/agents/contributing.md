@@ -13,7 +13,7 @@ Project-side conventions for commits, branches, and pull requests in Cozystack.
 - [ ] If the change implements a design proposal, the PR stays draft until the proposal is merged in cozystack/community ([CONTRIBUTING.md](../../CONTRIBUTING.md#where-do-i-file))
 - [ ] Every new or changed test was seen to fail without the change it covers, or under a mutation of the behaviour it pins, and the commit body says how; if an e2e failure could not be observed locally or in CI, the commit body says so and why, for the reviewer to decide (see [New Tests and Checks](#new-tests-and-checks))
 - [ ] Filled in "New checks" in the PR template for anything that can fail somebody else's change, or wrote "None"
-- [ ] Walked the [Downstream Repositories](#downstream-repositories) trigger map against the diff, and linked a follow-up (a PR, or an issue when the PR is out of scope) in every repository the change reaches
+- [ ] Walked the [Downstream Repositories](#downstream-repositories) trigger map against the diff, and linked a ready pull request in every repository the change reaches, or wrote in the PR body why it reaches none
 - [ ] Every downstream patch the PR adds or changes links its upstream counterpart, or the PR says why there is none (see [Patches to other projects' code](../../CONTRIBUTING.md#patches-to-other-projects-code))
 
 ## Regenerate Artifacts Before Committing
@@ -178,7 +178,7 @@ git push --force origin my-feature
 
 ## Pull Request Body
 
-Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block, the "New checks" section, which takes an entry per check or "None" (see [New Tests and Checks](#new-tests-and-checks)), and the [Downstream Repositories](#downstream-repositories) checklist.
+Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block, the "New checks" section, which takes an entry per check or "None" (see [New Tests and Checks](#new-tests-and-checks)), and the downstream section, which takes the pull requests the change needs in other repositories, or the reason it needs none (see [Downstream Repositories](#downstream-repositories)).
 
 Link the issues the PR addresses in its body. Use `Closes #N` when it fully resolves an issue, or `Closes owner/repository#N` for another repository; link partial work without a closing keyword. A closing keyword in a commit can close the issue on merge into the default branch, but does not create the PR's linked-issue entry. Put the reference in the PR body even when the commit already carries it.
 
@@ -186,7 +186,7 @@ GitHub interprets closing keywords in a PR description only when it targets the 
 
 Create the PR with `gh pr create --title "type(scope): brief description" --body-file <file>`.
 
-`--body` and `--body-file` replace the body wholesale, so the template is not applied and its checklists are silently dropped. Start the body file from the template instead:
+`--body` and `--body-file` replace the body wholesale, so the template is not applied and its sections and instructions are silently dropped. Start the body file from the template instead:
 
 ```bash
 cp .github/PULL_REQUEST_TEMPLATE.md /tmp/pr-body.md
@@ -208,7 +208,11 @@ Cozystack is upstream for repositories that are **not** kept in sync with it aut
 
 The failure is structural, not hypothetical. The website's docs generator works from an app list hardcoded in its own `Makefile`, and a package that nobody adds to that list is simply skipped, in silence. `packages/apps/opensearch` ships today with a `README.md` and a `values.schema.json` and has no reference page on the site at all; `packages/apps/bucket` has only a hand-written page, which no generator keeps in step with its values. Nobody broke either of them — the coupling just had no owner.
 
-Walk the trigger map below against the **diff**, not against the PR title, and tick the matching boxes in the PR template. Tick a repository only after opening the follow-up PR there and linking it: a ticked box with no link claims work that does not exist. Search the target repository for an open PR or issue covering it first, and link that rather than filing a duplicate. When the follow-up is genuinely out of scope, or when it needs a decision that is not yours to make, open an issue there instead, link that, and say so in the PR body.
+Walk the trigger map below against the **diff**, not against the PR title. For every repository the change reaches, link a ready pull request there in the downstream section of the PR body; when it reaches none, write why. Nothing else answers the section: not an issue, not a draft, not an empty section. Search the target repository for an open pull request covering the change first, and link that rather than opening a duplicate; a draft found this way counts once it is marked ready.
+
+The follow-up is a pull request, not an issue, because an issue records the intent but ships nothing, and nothing compares the repositories automatically, so the gap stays open until someone notices it. A draft does not count either: it is not ready for review. Review reads the pull request and the downstream pull requests it links as one set, and enforces this rule; no CI job checks it. When the set has to merge in a particular order, each pull request that has to wait says what it waits for: the Cozystack one, a downstream one, or a release.
+
+The rule covers pull requests that a person opens and that land on `main`, stacked ones included. A backport to a `release-*` branch, the backport batch included, takes the answer of the pull requests it carries. A bot pull request with no original, such as one from Renovate, is answered by the maintainer who takes it, in a comment on that pull request.
 
 ### What is already automated
 
@@ -309,7 +313,7 @@ Not coupled to the API: it holds Terraform that provisions bare nodes, with no C
 Its contributor onboarding, `contributors/README.md`, restates this repository's commit and PR conventions for people rather than agents, by hand and with no check against this file.
 
 - Change the commit convention in this file (the types, the scopes, the sign-off, the `Assisted-by: LLM` trailer) → its "Commit" section restates all of them, the attribution trailer included, and needs the same change.
-- Change the PR template or the downstream checklist → its "Open the pull request" section restates how to fill the template in.
+- Change the PR template or the downstream rules → its "Open the pull request" section restates how to fill the template in.
 
 ### Not a downstream repository
 

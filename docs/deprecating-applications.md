@@ -86,4 +86,4 @@ Two repositories carry per-application code that nothing here checks. `cozystack
 - [ ] The migration number is one past main's highest, `targetVersion` one past that, with in-flight PRs checked
 - [ ] Generated files are regenerated, not edited
 - [ ] The release note says what an upgraded cluster experiences, on both branches
-- [ ] Downstream follow-ups are open and linked in the PR
+- [ ] Downstream follow-ups are ready pull requests linked in the PR, or the PR says why a repository needs none

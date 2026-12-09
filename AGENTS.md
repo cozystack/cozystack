@@ -67,6 +67,7 @@ These hold for every task, whichever document the routes above point at.
 - **Respect the reader's time.** Lead with the answer or decision; prefer direct wording over formalities, filler and repeated conclusions. Put necessary detail after a short summary or in a linked document.
 - **Public text.** Everything that reaches GitHub (commits, PR and issue bodies, review comments, code comments) is in English. It names no private infrastructure (cluster, customer or internal namespace names) and none of an agent's private tooling (custom skills, slash commands). Nothing is published on someone's behalf without their approval, unless they have delegated it.
 - **Downstream patches go upstream.** A change carried on top of someone else's code links the same change offered upstream, or says why there is none, as [Patches to other projects' code](./CONTRIBUTING.md#patches-to-other-projects-code) requires. An agent does not open that upstream pull request, issue or thread on its own: it is a publication in another project on the user's behalf and needs the user's explicit approval for that specific submission. Without it, prepare the upstream change and its text, and ask; a patch with no upstream counterpart needs no submission.
+- **A change that reaches a downstream repository gets a pull request there.** What a PR body owes the repositories downstream of this one, and which change reaches which of them, is in [Downstream Repositories](./docs/agents/contributing.md#downstream-repositories).
 
 ## Project Overview
 
