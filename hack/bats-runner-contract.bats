@@ -71,6 +71,31 @@ brc_write_parallel_stub() {
   rm -rf "$tmp"
 }
 
+# Without GNU parallel, `bats -j N` runs no test at all: it prints "parallel:
+# command not found" and "Executed 0 instead of expected M tests", and its TAP
+# carries no `not ok` line for anyone filtering on one.
+@test "an explicit BATS_JOBS above one needs GNU parallel, and one does not" {
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/bin"
+  printf '%s\n' '#!/bin/sh' 'exit 127' > "$tmp/bin/parallel"
+  printf '%s\n' '#!/bin/sh' ': > "$BRC_BATS_RAN"' > "$tmp/bin/bats"
+  chmod +x "$tmp/bin/parallel" "$tmp/bin/bats"
+
+  rc=0
+  out=$(cd "$BRC_REPO_ROOT" && MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" BRC_BATS_RAN="$tmp/ran" \
+    make --no-print-directory -s BATS_JOBS=4 "BATS_REPORT_DIR=$tmp/reports" bats-unit-tests 2>&1) || rc=$?
+  ran=0
+  [ -e "$tmp/ran" ] && ran=1
+  [ "$rc" -ne 0 ]
+  [ "$ran" -eq 0 ]
+  printf '%s\n' "$out" | grep -Fq 'BATS_JOBS=4 needs GNU parallel'
+
+  (cd "$BRC_REPO_ROOT" && MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" BRC_BATS_RAN="$tmp/ran" \
+    make --no-print-directory -s BATS_JOBS=1 "BATS_REPORT_DIR=$tmp/reports" bats-unit-tests)
+  [ -e "$tmp/ran" ]
+  rm -rf "$tmp"
+}
+
 @test "the complete local hook is manual and documented" {
   hook_entry=$(yq -r '.repos[].hooks[] | select(.id == "bats-unit-tests") | .entry' "$BRC_REPO_ROOT/.pre-commit-config.yaml")
   hook_stages=$(yq -r '.repos[].hooks[] | select(.id == "bats-unit-tests") | .stages | join(",")' "$BRC_REPO_ROOT/.pre-commit-config.yaml")
