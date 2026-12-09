@@ -231,11 +231,12 @@ print-bats-unit-files:
 
 # `bats -j` needs GNU parallel and exits non-zero rather than degrading when it
 # is missing. moreutils also ships a command named parallel, so identify the GNU
-# implementation from its version output before enabling concurrency. Resolve
-# the probe once per make process; `?=` would keep the `$(shell ...)` recursive
-# and rerun it at every expansion.
+# implementation from its version output before enabling concurrency. nproc is
+# GNU coreutils, so a host without it counts CPUs through getconf. Resolve the
+# probe once per make process; `?=` would keep the `$(shell ...)` recursive and
+# rerun it at every expansion.
 ifndef BATS_JOBS
-BATS_JOBS := $(shell parallel --version 2>/dev/null | grep -q '^GNU parallel ' && nproc 2>/dev/null || echo 1)
+BATS_JOBS := $(shell parallel --version 2>/dev/null | grep -q '^GNU parallel ' && { nproc 2>/dev/null || getconf _NPROCESSORS_ONLN; } || echo 1)
 endif
 
 print-bats-jobs:

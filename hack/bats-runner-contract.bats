@@ -59,6 +59,18 @@ brc_write_parallel_stub() {
   rm -rf "$tmp"
 }
 
+# nproc is GNU coreutils; macOS answers the same question through getconf.
+@test "the job count falls back to getconf where nproc is missing" {
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/bin"
+  printf '%s\n' '#!/bin/sh' 'exit 127' > "$tmp/bin/nproc"
+  chmod +x "$tmp/bin/nproc"
+  brc_write_parallel_stub "$tmp/bin" "GNU parallel 20260722"
+  jobs=$(cd "$BRC_REPO_ROOT" && env -u BATS_JOBS MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" make --no-print-directory -s print-bats-jobs)
+  [ "$jobs" = "$(getconf _NPROCESSORS_ONLN)" ]
+  rm -rf "$tmp"
+}
+
 @test "the complete local hook is manual and documented" {
   hook_entry=$(yq -r '.repos[].hooks[] | select(.id == "bats-unit-tests") | .entry' "$BRC_REPO_ROOT/.pre-commit-config.yaml")
   hook_stages=$(yq -r '.repos[].hooks[] | select(.id == "bats-unit-tests") | .stages | join(",")' "$BRC_REPO_ROOT/.pre-commit-config.yaml")
