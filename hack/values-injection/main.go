@@ -64,8 +64,8 @@
 // Exit status is 1 when a field is injectable, breakable and not allowed, or
 // ref-fail, or when an allowlist entry matches no breakable field of a chart
 // the run rendered, and 2 when the check cannot run. `make
-// values-injection-check`, part of `make unit-tests`, runs it over every
-// chart.
+// values-injection-check` runs it over every chart, in a pull request CI
+// job of its own.
 //
 // Usage, from the repository root, which the profiles, the allowlist and the
 // render fixture are read from:
