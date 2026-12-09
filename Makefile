@@ -290,9 +290,12 @@ BATS_POSIX_COMPAT_FILES := $(sort \
 	hack/seaweedfs-naming-audit.bats \
 )
 
-# CI's /bin/sh is dash. Keep the interpreter overridable so contributors can
-# run the same compatibility lane explicitly on hosts whose /bin/sh differs.
-BATS_POSIX_SHELL ?= /bin/sh
+# CI's /bin/sh is dash, so the lane takes dash from PATH wherever it exists:
+# on a host whose /bin/sh is bash, /bin/sh would accept the bashisms the lane
+# is there to catch.
+ifndef BATS_POSIX_SHELL
+BATS_POSIX_SHELL := $(shell command -v dash 2>/dev/null || echo /bin/sh)
+endif
 COZYTEST_TRACE ?= 0
 
 print-bats-posix-compat-files:
