@@ -957,6 +957,7 @@ read_cost_inputs() {
       cozy_capture_runner_canary() { :; }
       timeout() { :; }
       kubectl() { :; }
+      sleep() { :; }
       cozy_report_node_join_failure test-latest-version
     ' 2>&1) || true
     printf '%s\n' "$out" >"$tmp/$knob.$bad"
@@ -1094,6 +1095,7 @@ read_cost_inputs() {
     COZY_DIAG_READ_TIMEOUT=0
     timeout() { printf "T: %s\n" "$*"; }
     kubectl() { :; }
+    sleep() { :; }
     cozy_report_guest_console_wedge() { :; }
     cozy_capture_tenant_serial_console() { :; }
     cozy_capture_tenant_talos() { :; }
@@ -1130,6 +1132,7 @@ read_cost_inputs() {
     COZY_DIAG_READ_TIMEOUT=
     timeout() { printf "T: %s\n" "$*"; }
     kubectl() { :; }
+    sleep() { :; }
     cozy_report_guest_console_wedge() { :; }
     cozy_capture_tenant_serial_console() { :; }
     cozy_capture_tenant_talos() { :; }
