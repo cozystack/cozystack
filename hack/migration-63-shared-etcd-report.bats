@@ -29,11 +29,9 @@ cozy_cleanup() {
 
 run_migration() {
   _run_migration_rc=0
-  docker run --rm --network none \
+  docker_run_copied "$MIG_DIR:/migrations:ro" "$FIXTURES:/fakebin:ro" "$WORK:/work" -- \
+    --network none \
     --user "$(id -u):$(id -g)" \
-    --volume "$MIG_DIR:/migrations:ro" \
-    --volume "$FIXTURES:/fakebin:ro" \
-    --volume "$WORK:/work" \
     --env PATH=/fakebin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     --env FAKE_CMDLOG=/work/cmdlog \
     --env FAKE_STATE=/work/state \

@@ -215,8 +215,8 @@ run_script() {
   fi
   touch "$state/agents/present" "$state/operator/present" "$state/conflict-patch"
   mkdir "$state/tmp"
-  run timeout 60 docker run --rm --network none --user "$(id -u):$(id -g)" \
-    --volume "$state:/state" --volume "$SCRIPT:/script.sh:ro" \
+  run docker_run_copied --timeout 60 "$state:/state" "$SCRIPT:/script.sh:ro" -- \
+    --network none --user "$(id -u):$(id -g)" \
     --env STATE=/state --env TMPDIR=/state/tmp --env KUBECONFIG=/dev/null --env KUBERNETES_SERVICE_HOST= \
     --env PATH=/state/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     --env NAMESPACE=tenant-test --env HELMRELEASE=agents --env OPERATOR_HELMRELEASE=operator \

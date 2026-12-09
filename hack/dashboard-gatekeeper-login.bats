@@ -52,16 +52,18 @@ render() {
   [ -s "$work/image" ]
 }
 
-# start_proxy [docker run options...]; prints the published host:port
+# start_proxy [SRC:DST...] -- [docker run options...]; prints the published
+# host:port. The copies are docker_run_copied's.
 start_proxy() {
   local cookie_secret args=() a
   cookie_secret=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
   while IFS= read -r a; do
     args+=("${a/\$(OAUTH2_PROXY_COOKIE_SECRET)/$cookie_secret}")
   done < "$work/args"
-  docker run -d "$@" -p 127.0.0.1::8000 \
-    -v "$work/config:/etc/oauth2-proxy/config:ro" \
-    -v "$work/client:/etc/oauth2-proxy/client:ro" \
+  docker_run_copied --detach \
+    "$work/config:/etc/oauth2-proxy/config:ro" \
+    "$work/client:/etc/oauth2-proxy/client:ro" \
+    "$@" -p 127.0.0.1::8000 \
     "$(cat "$work/image")" "${args[@]}" > "$work/cid-proxy"
   local addr
   addr=$(docker port "$(cat "$work/cid-proxy")" 8000/tcp | head -n1)
@@ -109,7 +111,7 @@ expect_redirect() {
 
 @test "in-cluster Keycloak URL: login redirects to the configured realm and passes an allowed kc_idp_hint" {
   render "http://keycloak-http.cozy-keycloak.svc:8080/realms/$REALM"
-  addr=$(start_proxy --network bridge)
+  addr=$(start_proxy -- --network bridge)
 
   expect_redirect "$(login_redirect "$addr" 'kc_idp_hint=portal')" '&kc_idp_hint=portal&'
   expect_redirect "$(login_redirect "$addr" 'kc_idp_hint=x%26prompt%3Dnone')" '!kc_idp_hint' '!prompt=none'
@@ -141,8 +143,8 @@ EOF
   network="gatekeeper-login-$(basename "$work" | tr -cd 'a-zA-Z0-9')"
   docker network create "$network" >/dev/null
   echo "$network" > "$work/network"
-  docker run -d --network "$network" --network-alias "keycloak.$HOST" \
-    -v "$work/stub:/stub:ro" -w /stub "$STUB_IMAGE" python3 -c '
+  docker_run_copied --detach "$work/stub:/stub:ro" -- \
+    --network "$network" --network-alias "keycloak.$HOST" -w /stub "$STUB_IMAGE" python3 -c '
 import http.server, ssl
 server = http.server.ThreadingHTTPServer(("", 443), http.server.SimpleHTTPRequestHandler)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -156,7 +158,7 @@ server.serve_forever()
     false
   }
 
-  addr=$(start_proxy --network "$network" -v "$work/stub/tls.crt:/stub-ca.crt:ro" -e SSL_CERT_FILE=/stub-ca.crt)
+  addr=$(start_proxy "$work/stub/tls.crt:/stub-ca.crt:ro" -- --network "$network" -e SSL_CERT_FILE=/stub-ca.crt)
 
   expect_redirect "$(login_redirect "$addr" 'kc_idp_hint=portal')" '&kc_idp_hint=portal&'
 }
