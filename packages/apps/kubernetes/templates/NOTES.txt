@@ -45,7 +45,9 @@ The ingress-nginx addon is enabled: its controller only schedules on nodes
 labelled node-role.kubernetes.io/ingress-nginx. Give at least one
 KubernetesNodes pool `roles: [ingress-nginx]`, otherwise the controller has
 nowhere to run and ingress stays unavailable (the chart no longer fails the
-render for this — it is a runtime requirement).
+render for this — it is a runtime requirement). If the cluster has other
+pools, set `minReplicas` of that pool to at least 1: the controller is a
+DaemonSet, and the cluster-autoscaler neither adds a node for it nor keeps one.
 {{- end }}
 {{- $sharedDataStore := include "kubernetes.etcd.sharedDataStore" . }}
 
