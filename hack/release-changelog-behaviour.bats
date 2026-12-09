@@ -607,7 +607,8 @@ EOF
       *)
         cmp -s "$tmp/out.$c/body.1" "$tmp/$c/$want" || {
           echo "$c: the body is not $want byte for byte" >&2; exit 1; }
-        grep -qF "Release body from $want ($(wc -c < "$tmp/$c/$want") bytes)" "$tmp/out.$c/log" || {
+        # $(( )) drops the leading blanks BSD wc pads its count with.
+        grep -qF "Release body from $want ($(( $(wc -c < "$tmp/$c/$want") )) bytes)" "$tmp/out.$c/log" || {
           echo "$c: the log does not give the body's source and byte length:" >&2
           sed 's/^/  /' "$tmp/out.$c/log" >&2; exit 1; } ;;
     esac
