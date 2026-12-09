@@ -21,6 +21,10 @@ spec:
     - jsonPath: .spec.type
       name: Type
       type: string
+    - jsonPath: .spec.endpoint
+      name: Endpoint
+      priority: 1
+      type: string
     - jsonPath: .spec.url
       name: URL
       type: string
@@ -73,9 +77,11 @@ spec:
                       the migration engine refuses a vSphere connection that can neither
                       verify the endpoint nor was told not to.
 
-                      This is a CA certificate, not a fingerprint. A SHA-1 thumbprint is what
-                      the engine wants for a direct ESXi host connection, which v1 does not
-                      expose, and supplying one here does not satisfy the check.
+                      This is a CA certificate, not a fingerprint. For a standalone ESXi host
+                      with a self-signed certificate, the host's own certificate serves as its
+                      CA. No thumbprint is ever supplied: the engine computes the SHA-1
+                      thumbprint the disk transfer pins from the certificate the endpoint
+                      presents when the connection is first validated.
                     type: string
                   insecureSkipVerify:
                     description: |-
@@ -102,6 +108,20 @@ spec:
                     true: the migration engine will not open a vSphere connection
                     it can neither verify nor was told to trust'
                   rule: has(self.caCert) || (has(self.insecureSkipVerify) && self.insecureSkipVerify)
+              endpoint:
+                description: |-
+                  Endpoint is the kind of vSphere endpoint url points at: `vcenter`
+                  (the default) or `esxi` for a standalone ESXi host with no vCenter.
+
+                  With `esxi`, url is the host's own SDK endpoint
+                  (`https://esxi01.example.com/sdk`), credentials are an account on that
+                  host (typically `root`), and VM ids are the host's managed-object
+                  references, which are plain numbers (`1`, `2`, ...) rather than vCenter's
+                  `vm-1234`. hosts is rejected: the transfer already goes to url.
+                enum:
+                - vcenter
+                - esxi
+                type: string
               hosts:
                 description: |-
                   Hosts redirects the disk transfer for individual ESXi hosts.
@@ -119,6 +139,8 @@ spec:
                   carries its own credentials because the ESXi host authenticates the
                   connection itself rather than honouring the vCenter session, and the
                   engine connection-tests them before the transfer starts.
+
+                  Only meaningful with a vCenter endpoint, and rejected with `esxi`.
                 items:
                   description: HostOverride redirects the disk transfer for one ESXi
                     host.
@@ -142,9 +164,11 @@ spec:
                             the migration engine refuses a vSphere connection that can neither
                             verify the endpoint nor was told not to.
 
-                            This is a CA certificate, not a fingerprint. A SHA-1 thumbprint is what
-                            the engine wants for a direct ESXi host connection, which v1 does not
-                            expose, and supplying one here does not satisfy the check.
+                            This is a CA certificate, not a fingerprint. For a standalone ESXi host
+                            with a self-signed certificate, the host's own certificate serves as its
+                            CA. No thumbprint is ever supplied: the engine computes the SHA-1
+                            thumbprint the disk transfer pins from the certificate the endpoint
+                            presents when the connection is first validated.
                           type: string
                         insecureSkipVerify:
                           description: |-
@@ -197,7 +221,9 @@ spec:
                 - message: type is immutable
                   rule: self == oldSelf
               url:
-                description: URL is the provider's API endpoint (e.g. `https://vcenter.example.com/sdk`).
+                description: |-
+                  URL is the provider's API endpoint (e.g. `https://vcenter.example.com/sdk`,
+                  or `https://esxi01.example.com/sdk` for a standalone ESXi host).
                 minLength: 1
                 type: string
             required:
@@ -205,6 +231,17 @@ spec:
             - type
             - url
             type: object
+            x-kubernetes-validations:
+            - message: 'endpoint is immutable: a vCenter and a standalone ESXi host
+                name the same machines differently, so tasks already pointing at this
+                source would refer to machines that no longer exist'
+              rule: '(has(self.endpoint) ? self.endpoint : ''vcenter'') == (has(oldSelf.endpoint)
+                ? oldSelf.endpoint : ''vcenter'')'
+            - message: 'hosts cannot be set when endpoint is esxi: the disk transfer
+                already goes to the host named by url, so there is no advertised address
+                to override; put the reachable address into url instead'
+              rule: '!has(self.endpoint) || self.endpoint != ''esxi'' || !has(self.hosts)
+                || size(self.hosts) == 0'
           status:
             description: VMImportSourceStatus reports whether the connection is usable.
             properties:
