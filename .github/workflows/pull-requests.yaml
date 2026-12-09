@@ -363,6 +363,24 @@ jobs:
           for mod in $(git ls-files go.mod '*/go.mod' | xargs -n1 dirname); do
             (cd "$mod" && "$GITHUB_WORKSPACE/hack/go-mod-download.sh")
           done
+      # The compiled packages build-main.yaml writes once a day, restored by
+      # prefix so the newest entry wins and a pull request that changes go.sum
+      # still starts from main's. Restore only: an entry saved here would be
+      # visible to this pull request alone and would push main's out of the
+      # repository's cache quota.
+      - name: Locate Go build cache
+        if: needs.plan.outputs.code == 'true'
+        id: gobuild
+        run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Restore Go build cache
+        if: needs.plan.outputs.code == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gobuild.outputs.dir }}
+          key: go-build-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-build-${{ runner.os }}-
       # Ephemeral runners don't carry the helm-unittest plugin the persistent
       # self-hosted runner accreted. The plugin embeds its own Helm, so its
       # version is pinned: a plugin release must not change test results. Bats is
