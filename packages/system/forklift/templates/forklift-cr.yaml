@@ -9,3 +9,11 @@ spec:
   feature_volume_populator: "true"
   feature_auth_required: "true"
   feature_cli_download: "false"
+  {{- /*
+    The operator addresses Forklift's own Services, and writes their
+    certificates, under this domain. Upstream hardcodes svc.cluster.local; the
+    Cozystack build of the operator reads cluster_domain instead
+    (packages/system/forklift-operator/images/forklift/cluster-domain.sh), so
+    on a cozy.local cluster the controller can resolve its inventory.
+  */}}
+  cluster_domain: {{ index (.Values._cluster | default dict) "cluster-domain" | default "cozy.local" | quote }}

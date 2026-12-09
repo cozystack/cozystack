@@ -18,4 +18,11 @@ FROM quay.io/kubev2v/populator-controller:${FORKLIFT_CHANNEL} AS forklift-popula
 
 FROM quay.io/kubev2v/forklift-ova-proxy:${FORKLIFT_CHANNEL} AS forklift-ova-proxy
 
+# The operator also carries the cluster-domain fix to its Ansible role; see
+# cluster-domain.sh. The role is copied in as root, so the rewrite runs as
+# root and the image returns to the upstream user afterwards.
 FROM quay.io/kubev2v/forklift-operator:${FORKLIFT_CHANNEL} AS forklift-operator
+USER root
+COPY cluster-domain.sh /tmp/cluster-domain.sh
+RUN sh /tmp/cluster-domain.sh /app/roles/forkliftcontroller && rm -f /tmp/cluster-domain.sh
+USER 1001
