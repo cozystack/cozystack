@@ -72,7 +72,6 @@
 #         ghcr.io:
 #           endpoints: [https://registry.example.com]
 applicationDefaults: {}
-
 sourceRef:
   kind: OCIRepository
   name: cozystack-platform
@@ -88,7 +87,7 @@ migrations:
   # below therefore lags targetVersion in-tree by design; run-migrations.sh
   # refuses to advance past a migration file missing from the image (exit 1), so
   # a stale pin fails loudly rather than silently skipping the etcd adoption.
-  image: ghcr.io/cozystack/cozystack/platform-migrations:v1.6.0@sha256:6777042e3e9c6bad76e7d96fb64baa115061975f39061cb3ede84e21d0e2213f
+  image: ghcr.io/cozystack/cozystack/platform-migrations:v1.8.0@sha256:cd885640c3d8461791ad8ac84645825eec046fa43e3365efa70f1553394db02e
   targetVersion: 65
   # Adopt legacy etcd clusters onto the v1alpha2 operator WITHOUT the mandatory
   # pre-adoption safety snapshot (migration 50). Leave false unless migration 50
@@ -132,7 +131,6 @@ migrations:
 storage:
   backend: linstor
   blockstorMigration: ""
-
 # Bundle deployment configuration
 bundles:
   system:
@@ -304,7 +302,6 @@ networking:
   #   resources:
   #     limits:
   #       memory: 8Gi
-
 # Service publishing and ingress configuration
 publishing:
   host: "example.org"
@@ -834,7 +831,6 @@ ingress:
   # the releases reading the cozystack-values Secret. The default is true only
   # to keep the value existing clusters already render.
   rootEnabled: true
-
 # Platform monitoring configuration.
 monitoring:
   # Whether the root tenant (tenant-root) hosts the platform
@@ -881,7 +877,6 @@ monitoring:
 # cozystack.cozystack-platform Package — see https://cozystack.io/docs/v1/operations/services/backup-classes/.
 # Empty (the default) forwards nothing and keeps the child chart defaults.
 backupStorage: {}
-
 # backupStrategyController overrides for the platform-managed strategy CRs,
 # forwarded verbatim into the same Package as
 # components.backupstrategy-controller.values.backupStrategyController. The
@@ -1061,7 +1056,6 @@ gpu:
   # missing entries).
   vgpuDeviceManager:
     enabled: false
-
 # VM import from external virtualization platforms (opt-in; see the iaas bundle).
 vmImport:
   # Container image carrying the VMware Virtual Disk Development Kit, used by

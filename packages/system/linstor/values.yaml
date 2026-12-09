@@ -14,7 +14,6 @@
 # LINSTOR volumes moves only through blockstorMigration below, in the
 # order README.md gives; switching backend alone does not adopt them.
 backend: linstor
-
 # Set only while a cluster that holds LINSTOR volumes moves to blockstor,
 # with backend blockstor. The runbook freezes CSI and stops LINSTOR before
 # blockstor adopts the volumes, and repoints CSI only once adoption has
@@ -37,12 +36,10 @@ backend: linstor
 # Clearing this value is the one step that changes piraeus. README.md has
 # the order.
 blockstorMigration: ""
-
 piraeusServer:
   image:
     repository: ghcr.io/cozystack/cozystack/piraeus-server
-    tag: v1.6.0@sha256:70ddd1a66fbc1ea58078f4645fc572ab8e2e189dbb4d9a5f9ca43d5663106483
-
+    tag: v1.8.0@sha256:248083c5c013d2f5e75734481facb62c87267527da88ac09485384fe86684841
 # Blockstor images are component-versioned: they are released from the
 # blockstor repository and carry ITS version, so a cozystack release
 # must not retag them to the cozystack version.
@@ -223,7 +220,7 @@ linstorCSI:
   strictTopology: true
   image:
     repository: ghcr.io/cozystack/cozystack/linstor-csi
-    tag: v1.6.0@sha256:ae854423de62e94fb89b59d92c20da8939196e643e83b2d60d9f6915d5b0e55c
+    tag: v1.8.0@sha256:6e2ea16b02c5eb9d20c4b6ca34afc55e490d04788612fa20b9f6ea65e542363f
 controller:
   # Resource requests for the linstor-controller JVM. Requests (not limits) are
   # set on purpose: a CPU request guarantees CPU shares so the JVM can answer its

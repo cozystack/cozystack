@@ -1,1 +1,1 @@
-quay.io/outline/shadowbox:v1.12.3@sha256:545c6f7c7261bb30ae1dffe24a6fca5f8512f5d17c72cfb9e410e7e655444e62
+ghcr.io/cozystack/cozystack/shadowbox:v1.8.0@sha256:a33a679640304cd6e91aece1a846b2a6c30cead46ce1f79c8f6a3c6a2dc039a7
