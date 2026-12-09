@@ -651,11 +651,11 @@ jobs:
       - name: Prepare environment
         run: |
           attempt=0
-          until make SANDBOX_NAME=$SANDBOX_NAME prepare-env-container; do
+          until make SANDBOX_NAME="$SANDBOX_NAME" prepare-env-container; do
             attempt=$((attempt + 1))
             if [ $attempt -ge 3 ]; then echo "Attempt $attempt failed, exiting..."; exit 1; fi
             echo "Attempt $attempt failed, retrying..."
-            make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME delete-cluster-container || true
+            make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" delete-cluster-container || true
           done
       # Test-Impact Analysis: select only the Chainsaw suites the PR diff
       # affects. The changed-file list is resolve's TRUSTED base-repo listFiles
@@ -705,7 +705,7 @@ jobs:
           COZY_E2E_STORAGE_CLASS: local
           COZY_DISABLED_PACKAGES: ${{ steps.select.outputs.disabled }}
         run: |
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME install-cozystack; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" install-cozystack; then
             echo "❌ Install failed (no retry — diagnostics below)"
             echo "::group::HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -100' || true
@@ -721,7 +721,7 @@ jobs:
           fi
       - name: Run OpenAPI tests
         run: |
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-openapi
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-openapi
       # Each suite runs once, one `chainsaw test` per suite directory, with no
       # retry loop (e2e-testing.md §1) — Chainsaw polls each assertion to its own
       # timeout. Full suite only when the full-e2e label skipped selection: if
@@ -745,7 +745,7 @@ jobs:
             suites="$SELECTED_APPS"
             echo "Running selected chainsaw suites: $suites"
           fi
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-chainsaw CHAINSAW_SUITES="$suites"; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-chainsaw CHAINSAW_SUITES="$suites"; then
             echo "❌ Chainsaw E2E failed (see the assertion diffs or LEAKED-PODS lines above and diagnostics below)"
             echo "::group::Diagnostics: HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -50' || true
@@ -779,7 +779,7 @@ jobs:
       - name: Collect report
         if: always()
         run: |
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME collect-report || true
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-report || true
       - name: Upload cozyreport.tgz
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
