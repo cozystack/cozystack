@@ -55,4 +55,4 @@ If you are about to generate a changelog only, jump straight to [`agents/changel
 - [`.github/workflows/retention.yaml`](../.github/workflows/retention.yaml) — GHCR nightly and abandoned promotion-candidate pruning.
 - [`backport-batch`](https://github.com/cozystack/release-tools/blob/main/cmd/backport-batch/README.md) in cozystack/release-tools — the backport batch that applies the [backport policy](./release/backports.md).
 - [`.github/workflows/backport-batch.yaml`](../.github/workflows/backport-batch.yaml) — runs the backport batch on Monday and Thursday for each line it runs for: the newest released lines, and a line in its rc window.
-- [`.github/workflows/update-releasenotes.yaml`](../.github/workflows/update-releasenotes.yaml) — sync changelog → GitHub Release body.
+- [`.github/workflows/update-releasenotes.yaml`](../.github/workflows/update-releasenotes.yaml) — sync release notes, or the changelog when there are none, → GitHub Release body.
