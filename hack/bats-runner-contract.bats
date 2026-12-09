@@ -157,6 +157,25 @@ brc_write_parallel_stub() {
   fi
 }
 
+# CI's /bin/sh is dash. A host whose /bin/sh is another shell, such as the
+# bash 3.2 macOS ships there, often has dash on PATH, and the lane must find it
+# without being told.
+@test "the POSIX compatibility lane runs under dash from PATH, else /bin/sh" {
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/bin" "$tmp/empty"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/dash"
+  chmod +x "$tmp/bin/dash"
+  out=$(cd "$BRC_REPO_ROOT" && env -u BATS_POSIX_SHELL MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" \
+    make --no-print-directory -n bats-posix-compat-tests)
+  printf '%s\n' "$out" | grep -Fq "\"$tmp/bin/dash\" hack/cozytest.sh"
+
+  make=$(command -v make)
+  out=$(cd "$BRC_REPO_ROOT" && env -u BATS_POSIX_SHELL MAKEFLAGS= MAKELEVEL= PATH="$tmp/empty" \
+    "$make" --no-print-directory -n bats-posix-compat-tests 2>/dev/null)
+  printf '%s\n' "$out" | grep -Fq '"/bin/sh" hack/cozytest.sh'
+  rm -rf "$tmp"
+}
+
 @test "a failed compatibility file does not suppress later files" {
   tmp=$(mktemp -d)
   first="$tmp/first.bats"
