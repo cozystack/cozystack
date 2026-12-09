@@ -77,41 +77,7 @@
 {{- $_ := set $networkingComponents "cilium" (dict "values" $ciliumValues) -}}
 {{- end -}}
 {{- if eq $networkingVariant "cozyplane" }}
-{{- /* cozyplane takes the cluster's networking facts as chart values; left
-       unset it would run on the chart defaults, masquerading the wrong pod
-       supernet, denying the wrong internal ranges at VPC gateways, and
-       pointing their one DNS opening at an address with no DNS behind it.
-       clusterDNS follows the kubeadm convention, the service network's
-       address plus 10, unless networking.clusterDNS says otherwise. */ -}}
-{{- $net := .Values.networking | default dict -}}
-{{- if dig "encryption" "enabled" false $net -}}
-{{- fail "networking.encryption.enabled is not supported on the cozyplane networking variant: it does not encrypt cross-node traffic" -}}
-{{- end -}}
-{{- /* Validated loudly: an empty podCIDR would silently drop the agent's
-       masquerade and the controller's internal denies. */ -}}
-{{- if not (and (dig "podCIDR" "" $net) (dig "serviceCIDR" "" $net)) -}}
-{{- fail "networkingVariant cozyplane requires networking.podCIDR and networking.serviceCIDR" -}}
-{{- end -}}
-{{- $clusterDNS := dig "clusterDNS" "" $net -}}
-{{- if not $clusterDNS -}}
-{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" $net.serviceCIDR) -}}
-{{- fail (printf "cannot derive networking.clusterDNS from serviceCIDR %q (not an IPv4 CIDR); set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
-{{- end -}}
-{{- $parts := splitList "/" $net.serviceCIDR -}}
-{{- $address := 0 -}}
-{{- range splitList "." (first $parts) -}}
-{{- $address = add (mul $address 256) (atoi .) -}}
-{{- end -}}
-{{- $size := 1 -}}
-{{- range until (sub 32 (atoi (last $parts)) | int) -}}
-{{- $size = mul $size 2 -}}
-{{- end -}}
-{{- if le $size 10 -}}
-{{- fail (printf "serviceCIDR %s has no address 10 to derive networking.clusterDNS from; set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
-{{- end -}}
-{{- $clusterDNS = include "cozystack.platform.ipv4" (add (sub $address (mod $address $size)) 10) -}}
-{{- end -}}
-{{- $egress := dict "clusterCIDR" $net.podCIDR "serviceCIDR" $net.serviceCIDR "clusterDNS" $clusterDNS -}}
+{{- $egress := include "cozystack.platform.cozyplane.egress" (.Values.networking | default dict) | fromYaml -}}
 {{- $cozyplaneComponents := dict "cozyplane" (dict "values" (dict "cozyplane" (dict "egress" $egress))) -}}
 {{include "cozystack.platform.package" (list "cozystack.networking" "cozyplane" $ $cozyplaneComponents) }}
 {{- else }}

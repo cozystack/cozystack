@@ -403,6 +403,44 @@ sliced into /24s ever allowed.
 {{- printf "%d.%d.%d.%d" (div . 16777216) (mod (div . 65536) 256) (mod (div . 256) 256) (mod . 256) -}}
 {{- end }}
 
+{{/*
+cozyplane's egress values, as YAML, from a networking dict: the chart takes
+the cluster's CIDRs and DNS address as values rather than discovering them.
+clusterDNS follows the kubeadm convention, the service network's address plus
+10, unless networking.clusterDNS says otherwise.
+*/}}
+{{- define "cozystack.platform.cozyplane.egress" -}}
+{{- $net := . -}}
+{{- if dig "encryption" "enabled" false $net -}}
+{{- fail "networking.encryption.enabled is not supported on the cozyplane networking variant: it does not encrypt cross-node traffic" -}}
+{{- end -}}
+{{- /* Validated loudly: an empty podCIDR would silently drop the agent's
+       masquerade and the controller's internal denies. */ -}}
+{{- if not (and (dig "podCIDR" "" $net) (dig "serviceCIDR" "" $net)) -}}
+{{- fail "networkingVariant cozyplane requires networking.podCIDR and networking.serviceCIDR" -}}
+{{- end -}}
+{{- $clusterDNS := dig "clusterDNS" "" $net -}}
+{{- if not $clusterDNS -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" $net.serviceCIDR) -}}
+{{- fail (printf "cannot derive networking.clusterDNS from serviceCIDR %q (not an IPv4 CIDR); set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
+{{- end -}}
+{{- $parts := splitList "/" $net.serviceCIDR -}}
+{{- $address := 0 -}}
+{{- range splitList "." (first $parts) -}}
+{{- $address = add (mul $address 256) (atoi .) -}}
+{{- end -}}
+{{- $size := 1 -}}
+{{- range until (sub 32 (atoi (last $parts)) | int) -}}
+{{- $size = mul $size 2 -}}
+{{- end -}}
+{{- if le $size 10 -}}
+{{- fail (printf "serviceCIDR %s has no address 10 to derive networking.clusterDNS from; set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
+{{- end -}}
+{{- $clusterDNS = include "cozystack.platform.ipv4" (add (sub $address (mod $address $size)) 10) -}}
+{{- end -}}
+{{- dict "clusterCIDR" $net.podCIDR "serviceCIDR" $net.serviceCIDR "clusterDNS" $clusterDNS | toYaml -}}
+{{- end }}
+
 {{- define "cozystack.platform.ciliumPool" -}}
 {{- printf "%s/21" (first (splitList " " (include "cozystack.platform.ciliumPoolBounds" .))) -}}
 {{- end }}
