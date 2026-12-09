@@ -1,8 +1,10 @@
-# macOS-compatible sed in-place
-ifeq ($(shell uname),Darwin)
-    SED_INPLACE := sed -i ''
-else
+# BSD sed requires a backup suffix after -i; GNU sed takes a separate '' as an
+# operand, the script, or a file name when -e follows. Ask the sed on PATH
+# which one it is: a macOS host often has GNU sed there.
+ifneq ($(shell sed --version 2>/dev/null | grep GNU),)
     SED_INPLACE := sed -i
+else
+    SED_INPLACE := sed -i ''
 endif
 
 REGISTRY ?= ghcr.io/cozystack/cozystack
