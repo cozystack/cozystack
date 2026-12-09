@@ -1,7 +1,17 @@
+Pass kube-ovn.mtu to cni-server as --mtu. Upstream derives the pod MTU from
+the node interface, which is wrong when the underlay is itself encapsulated.
+
+Upstream: the kube-ovn-v2 chart has the same switch as networking.pods.mtu
+(charts/kube-ovn-v2/templates/agent/agent-daemonset.yaml). This package
+vendors the v1 chart, which has none; upstream calls v2 its replacement, so
+the switch is not offered for v1.
+Drop once the package moves to the v2 chart or the v1 chart passes --mtu.
+
 diff --git a/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml b/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml
 --- a/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml
 +++ b/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml
-@@ -122,6 +122,9 @@
+@@ -130,6 +130,9 @@
+           - --enable-ovn-ipsec={{- .Values.func.ENABLE_OVN_IPSEC }}
            - --set-vxlan-tx-off={{- .Values.func.SET_VXLAN_TX_OFF }}
            - --non-primary-cni-mode={{- .Values.cni_conf.NON_PRIMARY_CNI }}
 +          {{- with .Values.mtu }}

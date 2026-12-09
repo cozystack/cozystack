@@ -16,7 +16,9 @@ update:
 	tar -xzf - --strip 1 kube-ovn-$${tag#*v}/charts/kube-ovn
 	# Teach the CNI DaemonSet to honour an explicit MTU: upstream derives it from
 	# the node interface, which is wrong when the underlay is encapsulated.
-	patch --no-backup-if-mismatch -p4 < patches/mtu.diff
+	# --fuzz=0: a stale hunk must stop the update. At its default fuzz the patch
+	# macOS ships applied one inside ipsec-cleanup, whose binary rejects --mtu.
+	patch --no-backup-if-mismatch --fuzz=0 -p4 < patches/mtu.diff
 	version=$$(awk '$$1 == "appVersion:" {print $$2}' charts/kube-ovn/Chart.yaml) && \
 	$(SED_INPLACE) -e "s/ARG VERSION=.*/ARG VERSION=$${version}/" images/kubeovn/Dockerfile && \
 	$(SED_INPLACE) -e "s/ARG TAG=.*/ARG TAG=v$${version}/" images/kubeovn/Dockerfile
