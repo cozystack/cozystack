@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-unit-files-check bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest preflight
 
 include hack/common-envs.mk
 
@@ -244,12 +244,15 @@ print-bats-jobs:
 # JUnit XML is preserved as a CI artifact for inspection. _out is gitignored.
 BATS_REPORT_DIR ?= _out/test-reports
 
-bats-unit-files-check:
+# The empty-discovery guard is the recipe's first line rather than a
+# prerequisite. Under -j, make passes over a target whose prerequisite is
+# still running and comes back to it only after it has started every other
+# goal on the command line, which made the longest unit target start last.
+bats-unit-tests:
 	@if [ -z "$(BATS_UNIT_FILES)" ]; then \
 		echo "ERROR: no hack/*.bats unit test files found"; \
 		exit 1; \
 	fi
-bats-unit-tests: bats-unit-files-check
 	@command -v bats >/dev/null 2>&1 || { \
 		echo "ERROR: bats not found. Install bats-core >= 1.5 — https://bats-core.readthedocs.io"; \
 		exit 1; \
