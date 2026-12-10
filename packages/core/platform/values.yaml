@@ -901,6 +901,26 @@ monitoring:
   # tenant once, since it travels in the cozystack-values Secret they all
   # read.
   tracingCentralTenantBytesPerSecond: 0
+  # Deliver to each tenant's own monitoring stack the series the platform
+  # collects about its namespaces (container, kubelet and kube-state-metrics
+  # series, and those of platform exporters), which its own vmagent cannot
+  # scrape. On:
+  # - the platform vmagent writes those series of every namespace whose
+  #   namespace.cozystack.io/monitoring label names a tenant with its own stack
+  #   into that tenant's shortterm and longterm stores; the scrapes in the
+  #   namespace itself stay with the tenant's own vmagent, which keeps running;
+  #   tenant-root keeps only the series it reads itself (monitoring-agents
+  #   platformSeries);
+  # - Fluent Bit keeps a copy of platform component logs (platformLogs) in
+  #   tenant-root;
+  # - the observability proxy reads each namespace's metrics from the store
+  #   its label names.
+  # Off, those series reach only tenant-root, which keeps every series.
+  # Either way, tenant-root no longer keeps the logs of a tenant without
+  # Monitoring of its own whose nearest Monitoring is tenant-root's, or whose
+  # monitoringFallback is drop: only their platformLogs stay there. A tenant
+  # that relied on tenant-root for its logs needs a Monitoring of its own.
+  tenantRouting: false
 # Backup storage overrides for the platform-managed cozy-default BackupClass.
 # Everything set here is forwarded verbatim into the emitted
 # cozystack.backupstrategy-controller Package CR as
