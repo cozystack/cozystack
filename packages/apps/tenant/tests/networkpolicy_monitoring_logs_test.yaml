@@ -3,8 +3,8 @@ suite: tenant monitoring ingest egress reaches the monitoring owner at any depth
 # ancestor must be able to write both metrics (vminsert) and logs (vlinsert) to
 # that owner's ingest endpoints. The owner is inherited through
 # _namespace.monitoring, so the egress targets the real owner directly rather
-# than walking the namespace prefix (which never reaches tenant-root from below
-# the first level). The ancestor already accepts the ingress via its
+# than walking the namespace prefix. tenant-root is never such an owner: it
+# takes nothing of another tenant. The ancestor already accepts the ingress via its
 # allow-external-communication policy (fromEntities: cluster), so no extra
 # ingress policy is rendered here. The etcd and ingress ancestor rules come from
 # tenant.ancestorNamespaces (every ancestor including tenant-root); the no-owner
@@ -46,10 +46,39 @@ tests:
                       - vminsert
                       - vlinsert
 
-  - it: targets the owning tenant-root even when the owner is not the parent
-    # Common layout: monitoring lives only in tenant-root and every descendant
-    # inherits it. A namespace-prefix walk from tenant-ktj-a would emit
-    # tenant-ktj and tenant-ktj-a and never tenant-root, dropping the traffic.
+  - it: targets the owning ancestor even when the owner is not the parent
+    # A namespace-prefix walk from tenant-ktj-a-b would stop at its parent;
+    # the owner comes from _namespace.monitoring instead.
+    release:
+      name: tenant-c
+      namespace: tenant-ktj-a
+    set:
+      _cluster:
+        bundle-name: paas-full
+      _namespace:
+        monitoring: tenant-ktj
+    documentSelector:
+      path: metadata.name
+      value: tenant-ktj-a-c-egress
+    asserts:
+      - isKind:
+          of: CiliumClusterwideNetworkPolicy
+      - contains:
+          path: spec.egress
+          content:
+            toEndpoints:
+              - matchLabels:
+                  "k8s:io.kubernetes.pod.namespace": tenant-ktj
+                matchExpressions:
+                  - key: "k8s:app.kubernetes.io/name"
+                    operator: In
+                    values:
+                      - vminsert
+                      - vlinsert
+
+  - it: renders no monitoring egress rule when the owner is tenant-root
+    # tenant-root takes nothing of another tenant, so a tenant whose only
+    # ancestor with monitoring is tenant-root may not write to it at all.
     release:
       name: tenant-b
       namespace: tenant-ktj-a
@@ -62,10 +91,9 @@ tests:
       path: metadata.name
       value: tenant-ktj-a-b-egress
     asserts:
-      - isKind:
-          of: CiliumClusterwideNetworkPolicy
-      - contains:
+      - notContains:
           path: spec.egress
+          any: true
           content:
             toEndpoints:
               - matchLabels:
@@ -110,6 +138,40 @@ tests:
                 - matchLabels:
                     cozystack.io/service: ingress
                     "k8s:io.kubernetes.pod.namespace": tenant-root
+
+  - it: renders no monitoring egress rule when the tenant drops its telemetry
+    # monitoringFallback drop sends nothing of the tenant to the ancestor, so
+    # nothing in it may write to the ancestor's store either.
+    release:
+      name: tenant-sub
+      namespace: tenant-ktj
+    set:
+      monitoring: false
+      monitoringFallback: drop
+      _cluster:
+        bundle-name: paas-full
+      _namespace:
+        monitoring: tenant-ktj
+    documentSelector:
+      path: metadata.name
+      value: tenant-ktj-sub-egress
+    asserts:
+      - notContains:
+          path: spec.egress
+          any: true
+          content:
+            toEndpoints:
+              - matchLabels:
+                  "k8s:io.kubernetes.pod.namespace": tenant-ktj
+                matchExpressions:
+                  - key: "k8s:app.kubernetes.io/name"
+                    operator: In
+                    values:
+                      - vminsert
+                      - vlinsert
+      - lengthEqual:
+          path: spec.egress
+          count: 3
 
   - it: renders no monitoring egress rule when no ancestor owns monitoring
     # Monitoring disabled and nothing inherited: the owner resolves to empty and

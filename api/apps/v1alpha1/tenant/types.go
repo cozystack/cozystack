@@ -28,6 +28,15 @@ type ConfigSpec struct {
 	// Deploy own Monitoring Stack.
 	// +kubebuilder:default:=false
 	Monitoring bool `json:"monitoring"`
+	// Sizes and retention of the stores of this tenant's own Monitoring (`monitoring: true`). Set on this tenant only, never inherited. Empty keeps the Monitoring defaults.
+	// +kubebuilder:default:={}
+	MonitoringStorage MonitoringStorage `json:"monitoringStorage"`
+	// Components of this tenant's own Monitoring (`monitoring: true`). Set on this tenant only, never inherited. With all three off the tenant keeps only its metrics and logs stores.
+	// +kubebuilder:default:={}
+	MonitoringComponents MonitoringComponents `json:"monitoringComponents"`
+	// Where this tenant's logs and metrics go while it has no Monitoring of its own: `ancestor` sends them to the nearest ancestor below tenant-root that has one, `drop` keeps only what the platform itself reads and discards the rest. A tenant whose only ancestor with Monitoring is tenant-root is treated as `drop` either way: tenant-root holds only what the platform collects for itself. Set on this tenant only, never inherited, and published as the `namespace.cozystack.io/monitoring-fallback` label of its namespace. Ignored while the tenant has its own Monitoring.
+	// +kubebuilder:default:="ancestor"
+	MonitoringFallback MonitoringFallback `json:"monitoringFallback"`
 	// Send this tenant's traces to the shared VictoriaTraces store in tenant-root instead of a per-tenant backend; its Grafana reads them through a vmauth there that pins the tenant's own account, so tenants sharing the store cannot read each other's traces. It needs the tenant's own Monitoring (`monitoring: true`) and tenant-root hosting the store (`tracingCentralHost: true` on its Monitoring, with a `cluster`-mode tracingStorages entry named `generic`); without that the tenant's monitoring render fails rather than dropping spans. tenant-root, and whoever it admits to its Grafana, are inside the store's trust boundary. Applications should export over OTLP/HTTP, in requests below 3 MiB: spans above the platform's per-tenant write rate are retried over HTTP but dropped over gRPC, and a larger request is refused and not retried.
 	// +kubebuilder:default:=false
 	TracingCentral bool `json:"tracingCentral"`
@@ -61,3 +70,35 @@ type ConfigSpec struct {
 	// +kubebuilder:default:={}
 	ResourceQuotas map[string]resource.Quantity `json:"resourceQuotas,omitempty"`
 }
+
+type MonitoringComponents struct {
+	// Deploy Alerta with its PostgreSQL. Needs `alerting`, which is the only source of its alerts.
+	// +kubebuilder:default:=true
+	Alerta bool `json:"alerta"`
+	// Deploy VMAlert and Alertmanager.
+	// +kubebuilder:default:=true
+	Alerting bool `json:"alerting"`
+	// Deploy Grafana.
+	// +kubebuilder:default:=true
+	Grafana bool `json:"grafana"`
+}
+
+type MonitoringStorage struct {
+	// The logs store.
+	Logs MonitoringStore `json:"logs,omitempty"`
+	// The long-term metrics store.
+	Longterm MonitoringStore `json:"longterm,omitempty"`
+	// The short-term metrics store. Readers choose it for windows within its default retention, so a shorter retention leaves those windows partly empty.
+	Shortterm MonitoringStore `json:"shortterm,omitempty"`
+}
+
+type MonitoringStore struct {
+	// Retention period: a whole number of hours, days, weeks or years, such as 72h, 30d or 1y.
+	// +kubebuilder:validation:Pattern="^[1-9][0-9]*[hdwy]$"
+	Retention string `json:"retention,omitempty"`
+	// Persistent volume size of each storage node of the store.
+	Size resource.Quantity `json:"size,omitempty"`
+}
+
+// +kubebuilder:validation:Enum="ancestor";"drop"
+type MonitoringFallback string

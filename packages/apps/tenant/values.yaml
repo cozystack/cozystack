@@ -13,6 +13,38 @@ etcd: false
 ## @param {bool} monitoring - Deploy own Monitoring Stack.
 monitoring: false
 
+## @typedef {struct} MonitoringStore - Size and retention of one store of the tenant's own Monitoring. An unset field keeps the Monitoring default.
+## @field {quantity} [size] - Persistent volume size of each storage node of the store.
+## @field {string} [retention] - Retention period: a whole number of hours, days, weeks or years, such as 72h, 30d or 1y.
+## @pattern ^[1-9][0-9]*[hdwy]$
+
+## @typedef {struct} MonitoringStorage - Stores of the tenant's own Monitoring. Each store keeps the platform's layout (two storage nodes per store), only its size and retention change.
+## @field {MonitoringStore} [shortterm] - The short-term metrics store. Readers choose it for windows within its default retention, so a shorter retention leaves those windows partly empty.
+## @field {MonitoringStore} [longterm] - The long-term metrics store.
+## @field {MonitoringStore} [logs] - The logs store.
+
+## @param {MonitoringStorage} monitoringStorage - Sizes and retention of the stores of this tenant's own Monitoring (`monitoring: true`). Set on this tenant only, never inherited. Empty keeps the Monitoring defaults.
+monitoringStorage: {}
+
+## @typedef {struct} MonitoringComponents - Components of the tenant's own Monitoring besides its stores.
+## @field {bool} grafana=true - Deploy Grafana.
+## @field {bool} alerta=true - Deploy Alerta with its PostgreSQL. Needs `alerting`, which is the only source of its alerts.
+## @field {bool} alerting=true - Deploy VMAlert and Alertmanager.
+
+## @param {MonitoringComponents} monitoringComponents - Components of this tenant's own Monitoring (`monitoring: true`). Set on this tenant only, never inherited. With all three off the tenant keeps only its metrics and logs stores.
+## @x-kubernetes-validations [{rule: "!(has(self.alerta) && self.alerta) || !has(self.alerting) || self.alerting", message: "monitoringComponents.alerta requires monitoringComponents.alerting: Alerta receives alerts only from Alertmanager"}]
+monitoringComponents:
+  grafana: true
+  alerta: true
+  alerting: true
+
+## @enum {string} MonitoringFallback - Where the telemetry of a tenant without its own Monitoring goes.
+## @value ancestor
+## @value drop
+
+## @param {MonitoringFallback} monitoringFallback="ancestor" - Where this tenant's logs and metrics go while it has no Monitoring of its own: `ancestor` sends them to the nearest ancestor below tenant-root that has one, `drop` keeps only what the platform itself reads and discards the rest. A tenant whose only ancestor with Monitoring is tenant-root is treated as `drop` either way: tenant-root holds only what the platform collects for itself. Set on this tenant only, never inherited, and published as the `namespace.cozystack.io/monitoring-fallback` label of its namespace. Ignored while the tenant has its own Monitoring.
+monitoringFallback: ancestor
+
 ## @param {bool} tracingCentral - Send this tenant's traces to the shared VictoriaTraces store in tenant-root instead of a per-tenant backend; its Grafana reads them through a vmauth there that pins the tenant's own account, so tenants sharing the store cannot read each other's traces. It needs the tenant's own Monitoring (`monitoring: true`) and tenant-root hosting the store (`tracingCentralHost: true` on its Monitoring, with a `cluster`-mode tracingStorages entry named `generic`); without that the tenant's monitoring render fails rather than dropping spans. tenant-root, and whoever it admits to its Grafana, are inside the store's trust boundary. Applications should export over OTLP/HTTP, in requests below 3 MiB: spans above the platform's per-tenant write rate are retried over HTTP but dropped over gRPC, and a larger request is refused and not retried.
 tracingCentral: false
 

@@ -19,6 +19,127 @@
       "type": "boolean",
       "default": false
     },
+    "monitoringStorage": {
+      "description": "Sizes and retention of the stores of this tenant's own Monitoring (`monitoring: true`). Set on this tenant only, never inherited. Empty keeps the Monitoring defaults.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "logs": {
+          "description": "The logs store.",
+          "type": "object",
+          "properties": {
+            "retention": {
+              "description": "Retention period: a whole number of hours, days, weeks or years, such as 72h, 30d or 1y.",
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[hdwy]$"
+            },
+            "size": {
+              "description": "Persistent volume size of each storage node of the store.",
+              "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "x-kubernetes-int-or-string": true
+            }
+          }
+        },
+        "longterm": {
+          "description": "The long-term metrics store.",
+          "type": "object",
+          "properties": {
+            "retention": {
+              "description": "Retention period: a whole number of hours, days, weeks or years, such as 72h, 30d or 1y.",
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[hdwy]$"
+            },
+            "size": {
+              "description": "Persistent volume size of each storage node of the store.",
+              "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "x-kubernetes-int-or-string": true
+            }
+          }
+        },
+        "shortterm": {
+          "description": "The short-term metrics store. Readers choose it for windows within its default retention, so a shorter retention leaves those windows partly empty.",
+          "type": "object",
+          "properties": {
+            "retention": {
+              "description": "Retention period: a whole number of hours, days, weeks or years, such as 72h, 30d or 1y.",
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[hdwy]$"
+            },
+            "size": {
+              "description": "Persistent volume size of each storage node of the store.",
+              "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "x-kubernetes-int-or-string": true
+            }
+          }
+        }
+      }
+    },
+    "monitoringComponents": {
+      "description": "Components of this tenant's own Monitoring (`monitoring: true`). Set on this tenant only, never inherited. With all three off the tenant keeps only its metrics and logs stores.",
+      "type": "object",
+      "default": {},
+      "required": [
+        "alerta",
+        "alerting",
+        "grafana"
+      ],
+      "properties": {
+        "alerta": {
+          "description": "Deploy Alerta with its PostgreSQL. Needs `alerting`, which is the only source of its alerts.",
+          "type": "boolean",
+          "default": true
+        },
+        "alerting": {
+          "description": "Deploy VMAlert and Alertmanager.",
+          "type": "boolean",
+          "default": true
+        },
+        "grafana": {
+          "description": "Deploy Grafana.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "x-kubernetes-validations": [
+        {
+          "message": "monitoringComponents.alerta requires monitoringComponents.alerting: Alerta receives alerts only from Alertmanager",
+          "rule": "!(has(self.alerta) \u0026\u0026 self.alerta) || !has(self.alerting) || self.alerting"
+        }
+      ]
+    },
+    "monitoringFallback": {
+      "description": "Where this tenant's logs and metrics go while it has no Monitoring of its own: `ancestor` sends them to the nearest ancestor below tenant-root that has one, `drop` keeps only what the platform itself reads and discards the rest. A tenant whose only ancestor with Monitoring is tenant-root is treated as `drop` either way: tenant-root holds only what the platform collects for itself. Set on this tenant only, never inherited, and published as the `namespace.cozystack.io/monitoring-fallback` label of its namespace. Ignored while the tenant has its own Monitoring.",
+      "type": "string",
+      "default": "ancestor",
+      "enum": [
+        "ancestor",
+        "drop"
+      ]
+    },
     "tracingCentral": {
       "description": "Send this tenant's traces to the shared VictoriaTraces store in tenant-root instead of a per-tenant backend; its Grafana reads them through a vmauth there that pins the tenant's own account, so tenants sharing the store cannot read each other's traces. It needs the tenant's own Monitoring (`monitoring: true`) and tenant-root hosting the store (`tracingCentralHost: true` on its Monitoring, with a `cluster`-mode tracingStorages entry named `generic`); without that the tenant's monitoring render fails rather than dropping spans. tenant-root, and whoever it admits to its Grafana, are inside the store's trust boundary. Applications should export over OTLP/HTTP, in requests below 3 MiB: spans above the platform's per-tenant write rate are retried over HTTP but dropped over gRPC, and a larger request is refused and not retried.",
       "type": "boolean",
