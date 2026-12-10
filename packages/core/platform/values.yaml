@@ -89,7 +89,7 @@ migrations:
   # refuses to advance past a migration file missing from the image (exit 1), so
   # a stale pin fails loudly rather than silently skipping the etcd adoption.
   image: ghcr.io/cozystack/cozystack/platform-migrations:v1.6.0@sha256:6777042e3e9c6bad76e7d96fb64baa115061975f39061cb3ede84e21d0e2213f
-  targetVersion: 72
+  targetVersion: 73
   # Adopt legacy etcd clusters onto the v1alpha2 operator WITHOUT the mandatory
   # pre-adoption safety snapshot (migration 50). Leave false unless migration 50
   # has actually refused to proceed and you accept the risk: adoption rewires
@@ -108,6 +108,17 @@ migrations:
   # Reset it to false once the upgrade is through, or the next platform upgrade
   # that adds an etcd migration will skip its snapshot too.
   etcdAdoptSkipBackup: false
+  # Tenant Kubernetes clusters, as "<namespace>/<HelmRelease name>" the way the
+  # migration lists them, that migration 72 leaves where they are, together
+  # with their node pools. Migration 72 moves clusters from v1.31 to v1.32 and
+  # stops the whole upgrade on a control plane that cannot show it ran v1.31:
+  # one that is asleep, broken or still upgrading. Listing such a cluster lets
+  # the upgrade go on without it. It stays on a minor the new charts refuse, so
+  # the HelmReleases of the cluster and of its pools on v1.31 stop rendering
+  # until their versions are raised by hand, cluster first, while the
+  # cluster's addons keep upgrading from the shared artifacts under its old
+  # control plane.
+  kubernetesVersionSkip: []
 # Which storage control plane the cluster runs.
 #
 #   linstor   — the default, and what every existing cluster runs.

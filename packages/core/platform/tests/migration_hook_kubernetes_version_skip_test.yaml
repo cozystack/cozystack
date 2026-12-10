@@ -1,0 +1,71 @@
+suite: migrations.kubernetesVersionSkip reaches the migration Job as the list the script matches
+templates:
+  - templates/migration-hook.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+# The Job renders only while the cozystack-version ConfigMap reports a version
+# below migrations.targetVersion, so the ConfigMap is mocked.
+kubernetesProvider:
+  scheme:
+    "v1/ConfigMap":
+      gvr:
+        version: "v1"
+        resource: "configmaps"
+      namespaced: true
+  objects:
+    - kind: ConfigMap
+      apiVersion: v1
+      metadata:
+        name: cozystack-version
+        namespace: cozy-system
+      data:
+        version: "72"
+tests:
+  - it: joins the listed clusters with commas
+    set:
+      migrations:
+        enabled: true
+        kubernetesVersionSkip:
+          - tenant-a/kubernetes-old
+          - tenant-b/kubernetes-parked
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KUBERNETES_VERSION_SKIP
+            value: tenant-a/kubernetes-old,tenant-b/kubernetes-parked
+
+  # An explicit null must not fail the render of the whole platform chart.
+  - it: renders an empty list when the key is null
+    set:
+      migrations:
+        enabled: true
+        kubernetesVersionSkip: null
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KUBERNETES_VERSION_SKIP
+            value: ""
+
+  - it: takes a single cluster written as a string
+    set:
+      migrations:
+        enabled: true
+        kubernetesVersionSkip: tenant-a/kubernetes-old
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KUBERNETES_VERSION_SKIP
+            value: tenant-a/kubernetes-old

@@ -1,0 +1,166 @@
+#!/bin/bash
+# Migration 72 --> 73
+# Move tenant Kubernetes clusters and node pools off v1.31, which the charts no
+# longer offer, to v1.32.
+#
+# A release left on a minor the chart refuses stops reconciling, and a
+# cluster's addons, which install from shared artifacts, keep upgrading under
+# its old control plane. This runs as a pre-upgrade hook, so the chart the
+# tenant already runs renders the move, and both that chart and the new one
+# offer v1.32. One minor only: Kamaji refuses an upgrade that skips one.
+#
+# A cluster moves only when its control plane can be shown to have run v1.31.
+# A platform upgrade that crosses several releases runs migration 46 (v1.30 to
+# v1.31) and this one in the same pod, seconds apart, and Kamaji does not check
+# the minor of an upgrade already in progress, so a second bump there would
+# take the apiserver from v1.30 straight to v1.32. Kamaji writes the version
+# into the status only in two phases: Ready, once the Deployment has rolled
+# out on it, and Sleeping, where it copies whatever the control plane was set
+# to. Every other phase keeps the last value written, possibly one written
+# asleep. So only Ready proves a version ran:
+#   - no TenantControlPlane: nothing has run, the cluster moves;
+#   - Ready on v1.31 or later: it moves;
+#   - anything else is held.
+# A held cluster stops the run before any patch. A retry passes once Kamaji
+# has finished; a control plane that never gets there needs its owner, or an
+# administrator who lists it in migrations.kubernetesVersionSkip, which leaves
+# it and its pools on v1.31. Only releases on v1.31 are ever touched, so a pool
+# on another minor stays as it is whether its cluster is listed or not.
+#
+# Every cluster is patched before any pool. The pool chart refuses a pool ahead
+# of its KamajiControlPlane spec, so a pool rendered before helm-controller has
+# moved its cluster fails until it has, and its release retries.
+#
+# The HelmRelease is patched directly rather than through the apps API: an
+# update there saves the whole spec it read, schema defaults included, into
+# spec.values, and the cluster would stop following the chart's defaults. The
+# patch tests the version it read, so a concurrent change of the version fails
+# the patch instead of being overwritten.
+#
+# Fail-closed: any failed read or patch exits before the stamp. A rerun skips
+# releases that already moved.
+
+set -euo pipefail
+
+# shellcheck source=lib/cozystack-version.sh
+. "$(dirname "$0")/lib/cozystack-version.sh"
+
+DRY_RUN="${MIGRATION_DRY_RUN:-0}"
+
+OLD_VERSION="v1.31"
+NEW_VERSION="v1.32"
+OLD_MINOR="${OLD_VERSION#v1.}"
+
+K8S_CHART_REF_NAME="cozystack-kubernetes-application-kubevirt-kubernetes"
+K8S_INLINE_CHART_NAME="kubernetes"
+NODES_CHART_REF_NAME="cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes"
+NODES_INLINE_CHART_NAME="kubernetes-nodes"
+
+# migrations.kubernetesVersionSkip in the platform values, comma-separated. An
+# entry matches only when it equals "<namespace>/<release>" as a whole.
+IFS=, read -r -a SKIP <<<"${KUBERNETES_VERSION_SKIP:-}"
+skipped() {
+  local entry
+  for entry in "${SKIP[@]}"; do
+    [ "$entry" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# One "kind<TAB>namespace<TAB>name<TAB>cluster release" line per release on the
+# removed minor, clusters first. Releases are matched by the application label
+# or by the chart they install, since the label postdates some releases (see
+# migration 56).
+plan=$(kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces --output json | jq -r \
+  --arg old "$OLD_VERSION" \
+  --arg k8schart "$K8S_CHART_REF_NAME" --arg k8sinline "$K8S_INLINE_CHART_NAME" \
+  --arg nodeschart "$NODES_CHART_REF_NAME" --arg nodesinline "$NODES_INLINE_CHART_NAME" '
+  def installs($chart; $inline): (.spec.chartRef.name == $chart) or (.spec.chart.spec.chart == $inline);
+  [ .items[]
+    | (.metadata.labels["apps.cozystack.io/application.kind"] // "") as $kind
+    | (if $kind == "KubernetesNodes" or installs($nodeschart; $nodesinline) then "KubernetesNodes"
+       elif $kind == "Kubernetes" or installs($k8schart; $k8sinline) then "Kubernetes"
+       else null end) as $app
+    | select($app != null)
+    | select((.spec.values | type) == "object" and .spec.values.version == $old)
+    | {app: $app, ns: .metadata.namespace, name: .metadata.name,
+       cluster: (if $app == "Kubernetes" then .metadata.name
+                 else "kubernetes-\(.spec.values.cluster // "")" end)} ]
+  | (map(select(.app == "Kubernetes")) + map(select(.app == "KubernetesNodes")))[]
+  | [.app, .ns, .name, .cluster] | @tsv')
+
+moves=""
+while IFS=$'\t' read -r app ns name cluster; do
+  [ -n "$name" ] || continue
+  if skipped "$ns/$cluster"; then
+    echo "Leaving $app $ns/$name on $OLD_VERSION (migrations.kubernetesVersionSkip)"
+    continue
+  fi
+  moves="${moves}${app}"$'\t'"${ns}"$'\t'"${name}"$'\n'
+done <<EOF
+$plan
+EOF
+
+BLOCKED=""
+while IFS=$'\t' read -r app ns name; do
+  [ "$app" = "Kubernetes" ] || continue
+  tcp=$(kubectl get tenantcontrolplanes.kamaji.clastix.io --namespace "$ns" "$name" --ignore-not-found \
+    --output 'jsonpath={.status.kubernetesResources.version.version}{"\t"}{.status.kubernetesResources.version.status}')
+  [ -n "$tcp" ] || continue
+  running="${tcp%%$'\t'*}"
+  state="${tcp#*$'\t'}"
+  minor=$(printf '%s\n' "$running" | sed -n 's/^v1\.\([0-9][0-9]*\).*/\1/p')
+  if [ "$state" = "Ready" ] && [ -n "$minor" ] && [ "$minor" -ge "$OLD_MINOR" ]; then
+    continue
+  fi
+  BLOCKED="${BLOCKED}  $ns/$name runs ${running:-no version} (${state:-no phase})"$'\n'
+done <<EOF
+$moves
+EOF
+
+if [ -n "$BLOCKED" ]; then
+  echo "ERROR: these control planes cannot be moved to $NEW_VERSION yet:" >&2
+  printf '%s' "$BLOCKED" >&2
+  echo "Each one is not Ready on $OLD_VERSION or later, so nothing shows that it ran $OLD_VERSION, and moving it now could skip a minor. The upgrade stops before any change." >&2
+  echo "A retry passes once Kamaji has finished. Kamaji does not upgrade a cluster whose HelmRelease is suspended, or failed before it applied the KamajiControlPlane: resume or fix that release. Wake a control plane scaled to zero, lift the write limits of a WriteLimited one, or repair one that is not ready; move a release to $NEW_VERSION by hand only if its control plane really ran $OLD_VERSION." >&2
+  echo "To let the upgrade go on without a cluster, list it as written above:" >&2
+  echo "    kubectl edit package.cozystack.io cozystack.cozystack-platform" >&2
+  echo "    spec:" >&2
+  echo "      components:" >&2
+  echo "        platform:" >&2
+  echo "          values:" >&2
+  echo "            migrations:" >&2
+  echo "              kubernetesVersionSkip:" >&2
+  echo "                - <namespace>/<release>" >&2
+  echo "It stays on $OLD_VERSION, and the releases of the cluster and of its pools on $OLD_VERSION stop rendering until their versions are raised by hand, cluster first. Its addons keep upgrading under its old control plane meanwhile." >&2
+  exit 1
+fi
+
+patch=$(jq -cn --arg old "$OLD_VERSION" --arg new "$NEW_VERSION" '[
+  {op: "test", path: "/spec/values/version", value: $old},
+  {op: "replace", path: "/spec/values/version", value: $new}
+]')
+
+MOVED=0
+while IFS=$'\t' read -r app ns name; do
+  [ -n "$name" ] || continue
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] would move $app $ns/$name from $OLD_VERSION to $NEW_VERSION"
+  else
+    kubectl patch helmreleases.helm.toolkit.fluxcd.io --namespace "$ns" "$name" \
+      --type json --patch "$patch" >/dev/null
+    echo "Moved $app $ns/$name from $OLD_VERSION to $NEW_VERSION"
+  fi
+  MOVED=$((MOVED + 1))
+done <<EOF
+$moves
+EOF
+
+echo "==> Summary: moved=$MOVED"
+
+if [ "$DRY_RUN" = "1" ]; then
+  echo "Dry-run complete; version stamp not advanced"
+  exit 0
+fi
+
+stamp_cozystack_version 73
