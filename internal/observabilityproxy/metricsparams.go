@@ -141,12 +141,21 @@ func namespaceSelector(ns string) string {
 // this guarantee for both values alike.
 func (c MetricsConfig) namespaceScope(ns string) []string {
 	scope := []string{namespaceSelector(ns)}
-	if c.PlatformNamespacePrefix != "" {
-		// MetricsQL anchors =~ at both ends.
-		platform := strconv.Quote(regexp.QuoteMeta(c.PlatformNamespacePrefix) + ".*")
-		scope = append(scope, "{namespace=~"+platform+",exported_namespace="+strconv.Quote(ns)+"}")
+	if exporter := c.exporterMatchers(ns); exporter != "" {
+		scope = append(scope, "{"+exporter+"}")
 	}
 	return scope
+}
+
+// exporterMatchers selects, without braces, the series a platform exporter
+// attributes to ns; "" when no namespace is trusted as a platform one.
+func (c MetricsConfig) exporterMatchers(ns string) string {
+	if c.PlatformNamespacePrefix == "" {
+		return ""
+	}
+	// MetricsQL anchors =~ at both ends.
+	platform := strconv.Quote(regexp.QuoteMeta(c.PlatformNamespacePrefix) + ".*")
+	return "namespace=~" + platform + ",exported_namespace=" + strconv.Quote(ns)
 }
 
 // BuildMetricsParams rebuilds the upstream parameters from an allowlist and
