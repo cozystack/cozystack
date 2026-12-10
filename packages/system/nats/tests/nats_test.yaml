@@ -34,3 +34,38 @@ tests:
       - equal:
           path: kind
           value: PodMonitor
+
+  - it: runs one standalone server when clustering is off
+    template: charts/nats/templates/stateful-set.yaml
+    set:
+      nats.config.cluster.enabled: false
+      nats.config.cluster.replicas: 3
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+
+  - it: leaves cluster routes out of the server config when clustering is off
+    template: charts/nats/templates/config-map.yaml
+    set:
+      nats.config.cluster.enabled: false
+    asserts:
+      - notMatchRegex:
+          path: data["nats.conf"]
+          pattern: cluster
+
+  - it: keeps a cluster scaled to zero at zero pods
+    template: charts/nats/templates/stateful-set.yaml
+    set:
+      nats.config.cluster.enabled: true
+      nats.config.cluster.replicas: 0
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0

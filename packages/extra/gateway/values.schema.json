@@ -18,6 +18,14 @@
       "items": {
         "type": "string"
       }
+    },
+    "tlsOptions": {
+      "description": "Listener TLS options copied into `tls.options` of every TLS-terminate listener of this tenant's Gateway. Passthrough listeners do not get them, since the Gateway does not terminate TLS there. Keys must be Gateway API annotation keys (`domain/name`); they and their values belong to the GatewayClass implementation, see its documentation. Ignored when this tenant's Gateway is on a class the platform lists in `gateway.edgeTerminatedClasses`.",
+      "type": "object",
+      "default": {},
+      "additionalProperties": {
+        "type": "string"
+      }
     }
   }
 }

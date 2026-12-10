@@ -232,11 +232,11 @@ assert_full_suite() {
 @test "the CI-only tools select nothing and do not escalate the rest" {
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
-    printf '%s\n' cmd/backport-batch/report_test.go cmd/api-gate/main.go > "$tmp/diff"
+    printf '%s\n' cmd/api-gate/main.go > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     [ -z "$output" ]
     # Beside a package, the package alone decides the selection.
-    printf '%s\n' cmd/backport-batch/main.go packages/apps/postgres/values.yaml > "$tmp/diff"
+    printf '%s\n' cmd/api-gate/main.go packages/apps/postgres/values.yaml > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     assert_selection "a CI-only tool must not widen a package selection" "$output" "postgres"
     # Any other cmd/ directory is a shipped binary and still escalates.

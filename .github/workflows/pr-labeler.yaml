@@ -328,17 +328,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: hack/close-manual-backport.sh "$GITHUB_EVENT_PATH"
 
-  # A batch pull request carries each original in the shape cmd/backport-batch
-  # gives it. fold checks one resolution, and only when whoever resolved the
-  # conflict runs it; this checks every original on the batch on each push.
+  # A batch pull request carries each original in the shape backport-batch
+  # (cozystack/release-tools) gives it. fold checks one resolution, and only
+  # when whoever resolved the conflict runs it; this checks every original on
+  # the batch on each push.
   #
   # pull_request_target takes the workflow from main for a pull request into
   # any branch, so the check reaches release-* lines, which do not carry it; a
-  # pull_request job would run the line's own workflows. The tool is built from
-  # main, since the lines do not carry it either. Nothing from the pull request
-  # is checked out or run: its head is fetched as data and read with git, and
-  # no `${{ }}` expression reaches the shell. Only a branch of this repository
-  # named like a batch is checked.
+  # pull_request job would run the line's own workflows. The verify action,
+  # pinned to a commit, checks out main and builds the tool from that commit.
+  # Nothing from the pull request is checked out or run: its head is fetched as
+  # data and read with git, and no `${{ }}` expression reaches a shell. Only a
+  # branch of this repository named like a batch is checked.
   backport-batch-verify:
     name: Backport batch shape
     if: >-
@@ -349,29 +350,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
-      GOPROXY: "https://proxy.golang.org|direct"
     steps:
-      - name: Check out main
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cozystack/release-tools/.github/actions/verify@b2a009397b420a5e09f2685e461ca7bdbe2b924e # v0.2.0
         with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Build backport-batch from main
-        run: go build -o "$RUNNER_TEMP/backport-batch" ./cmd/backport-batch
-      - name: Fetch the batch head as data
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: git fetch --no-tags --quiet origin "$HEAD_SHA"
-      - name: Verify every original on the batch
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: '"$RUNNER_TEMP/backport-batch" verify --line "$BASE_REF" --head "$HEAD_SHA"'
+          line: ${{ github.event.pull_request.base.ref }}
+          head-sha: ${{ github.event.pull_request.head.sha }}

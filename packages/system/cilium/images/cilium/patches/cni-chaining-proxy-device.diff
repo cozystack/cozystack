@@ -1,0 +1,162 @@
+Deliver CNI-chained DNS proxy redirects through host ingress.
+
+Based on the experimental cni-chaining-proxy-device work in
+https://github.com/cilium/cilium/pull/49634, adapted to Cilium v1.20.2's
+CONFIG(cilium_host_mac) and CONFIG(cilium_host_ifindex) macros.
+
+With generic-veth chaining behind kube-ovn, a cluster-local DNS packet marked
+TO_PROXY is consumed by OVS before the host stack's TPROXY listener sees it.
+The option overrides only the proxy delivery interface in the iptables rules
+and explicitly redirects marked packets to cilium_host at BPF level. This lets
+CoreDNS responses populate the FQDN cache required by toFQDNs policies.
+
+Generated against cilium v1.20.2. Verified on UDP and TCP DNS, same-node and
+cross-node, with allowed and denied FQDNs in Cozystack issue #5131.
+
+diff --git a/bpf/lib/proxy.h b/bpf/lib/proxy.h
+index cc345370..c94e5cc3 100644
+--- a/bpf/lib/proxy.h
++++ b/bpf/lib/proxy.h
+@@ -229,6 +229,18 @@ __ctx_redirect_to_proxy(struct __ctx_buff *ctx, void *tuple __maybe_unused,
+ 		}
+ #endif /* ENABLE_IPV6 */
+ 	}
++#ifdef ENABLE_CNI_CHAINING_PROXY_REDIRECT
++	/* With OVS chaining, marking alone is insufficient: deliver the packet to the
++	 * host stack before bridge processing, independently of pod veth replacement.
++	 */
++	if (!from_host && result == CTX_ACT_OK) {
++		union macaddr mac = CONFIG(cilium_host_mac);
++
++		if (eth_store_daddr(ctx, (__u8 *)&mac, 0) < 0)
++			return DROP_WRITE_ERROR;
++		return ctx_redirect(ctx, CONFIG(cilium_host_ifindex), BPF_F_INGRESS);
++	}
++#endif
+ 	return result;
+ }
+
+diff --git a/daemon/cmd/daemon_main.go b/daemon/cmd/daemon_main.go
+index ed543d78..0ea651bc 100644
+--- a/daemon/cmd/daemon_main.go
++++ b/daemon/cmd/daemon_main.go
+@@ -293,6 +293,8 @@ func InitGlobalFlags(logger *slog.Logger, cmd *cobra.Command, vp *viper.Viper) {
+
+ 	flags.Bool(option.EnableL7Proxy, defaults.EnableL7Proxy, "Enable L7 proxy for L7 policy enforcement")
+ 	option.BindEnv(vp, option.EnableL7Proxy)
++	flags.String(option.CNIChainingProxyDevice, "", "Experimental L7 proxy reply delivery device for generic-veth chaining")
++	option.BindEnv(vp, option.CNIChainingProxyDevice)
+
+ 	flags.Bool(option.BPFEventsDropEnabled, defaults.BPFEventsDropEnabled, "Expose 'drop' events for Cilium monitor and/or Hubble")
+ 	option.BindEnv(vp, option.BPFEventsDropEnabled)
+diff --git a/pkg/datapath/iptables/cell.go b/pkg/datapath/iptables/cell.go
+index 094d88f9..d76301b6 100644
+--- a/pkg/datapath/iptables/cell.go
++++ b/pkg/datapath/iptables/cell.go
+@@ -48,6 +48,7 @@ var Cell = cell.Module(
+ 			MasqueradeInterfaces:        cfg.MasqueradeInterfaces,
+ 			EnableMasqueradeRouteSource: cfg.EnableMasqueradeRouteSource,
+ 			EnableL7Proxy:               cfg.EnableL7Proxy,
++			CNIChainingProxyDevice:      cfg.CNIChainingProxyDevice,
+ 			InstallIptRules:             cfg.InstallIptRules,
+ 			EnableWireguard:             wgConfig.Enabled(),
+ 		}
+@@ -109,6 +110,7 @@ type SharedConfig struct {
+ 	MasqueradeInterfaces        []string
+ 	EnableMasqueradeRouteSource bool
+ 	EnableL7Proxy               bool
++	CNIChainingProxyDevice      string
+ 	InstallIptRules             bool
+ 	EnableWireguard             bool
+ }
+diff --git a/pkg/datapath/iptables/iptables.go b/pkg/datapath/iptables/iptables.go
+index b12bba80..0f0705ae 100644
+--- a/pkg/datapath/iptables/iptables.go
++++ b/pkg/datapath/iptables/iptables.go
+@@ -806,6 +806,10 @@ func (m *manager) installTunnelNoTrackRules(tunelPort uint16) error {
+ }
+
+ func (m *manager) installStaticProxyRules(ifName, localDeliveryInterface string) error {
++	// Only override proxy delivery; leave regular routing and NAT chains unchanged.
++	if m.sharedCfg.CNIChainingProxyDevice != "" {
++		localDeliveryInterface = m.sharedCfg.CNIChainingProxyDevice
++	}
+ 	// match traffic to a proxy (upper 16 bits has the proxy port, which is masked out)
+ 	matchToProxy := fmt.Sprintf("%#08x/%#08x", linux_defaults.MagicMarkIsToProxy, linux_defaults.MagicMarkHostMask)
+ 	// proxy return traffic has 0 ID in the mask
+diff --git a/pkg/datapath/linux/config/config.go b/pkg/datapath/linux/config/config.go
+index 8d3db3d3..3a646224 100644
+--- a/pkg/datapath/linux/config/config.go
++++ b/pkg/datapath/linux/config/config.go
+@@ -621,6 +621,9 @@ func (h *HeaderfileWriter) writeTemplateConfig(fw *bufio.Writer, e endpoint.Conf
+ 	if e.RequireRouting() {
+ 		fmt.Fprintf(fw, "#define ENABLE_ROUTING 1\n")
+ 	}
++	if option.Config.CNIChainingProxyDevice != "" && !e.IsHost() && !e.RequireRouting() {
++		fmt.Fprint(fw, "#define ENABLE_CNI_CHAINING_PROXY_REDIRECT 1\n")
++	}
+
+ 	if e.IsHost() {
+ 		// Only used to differentiate between host endpoint template and other templates.
+diff --git a/pkg/option/config.go b/pkg/option/config.go
+index 2a540fc8..9935af5d 100644
+--- a/pkg/option/config.go
++++ b/pkg/option/config.go
+@@ -463,6 +463,9 @@ const (
+ 	// CNIChainingMode configures which CNI plugin Cilium is chained with.
+ 	CNIChainingMode = "cni-chaining-mode"
+
++	// CNIChainingProxyDevice specifies the proxy reply delivery device for CNI chaining.
++	CNIChainingProxyDevice = "cni-chaining-proxy-device"
++
+ 	// CNIChainingTarget is the name of a CNI network in to which we should
+ 	// insert our plugin configuration
+ 	CNIChainingTarget = "cni-chaining-target"
+@@ -1400,6 +1403,9 @@ type DaemonConfig struct {
+ 	// EnableL7Proxy is the option to enable L7 proxy
+ 	EnableL7Proxy bool
+
++	// CNIChainingProxyDevice enables explicit proxy delivery for generic-veth.
++	CNIChainingProxyDevice string
++
+ 	// BootIDFile is the file containing the boot ID of the node
+ 	BootIDFile string
+
+@@ -2211,7 +2217,28 @@ func (c *DaemonConfig) validateContainerIPLocalReservedPorts() error {
+ }
+
+-// Validate validates the daemon configuration
++// validateCNIChainingProxyDevice checks that explicit proxy delivery is used
++// only with the chaining and proxy configuration it was designed for.
++func (c *DaemonConfig) validateCNIChainingProxyDevice(vp *viper.Viper) error {
++	if c.CNIChainingProxyDevice == "" {
++		return nil
++	}
++	if vp.GetString(CNIChainingMode) != "generic-veth" {
++		return fmt.Errorf("%s requires cni-chaining-mode=generic-veth", CNIChainingProxyDevice)
++	}
++	if len(c.CNIChainingProxyDevice) > 15 || strings.ContainsAny(c.CNIChainingProxyDevice, " /:+\t\n\r") || c.CNIChainingProxyDevice == "." || c.CNIChainingProxyDevice == ".." {
++		return fmt.Errorf("invalid interface %q", c.CNIChainingProxyDevice)
++	}
++	if !c.EnableL7Proxy || !c.InstallIptRules || c.EnableBPFTProxy {
++		return fmt.Errorf("%s requires L7 proxy, iptables, and disabled BPF TPROXY", CNIChainingProxyDevice)
++	}
++	return nil
++}
++
++// Validate validates the daemon configuration
+ func (c *DaemonConfig) Validate(vp *viper.Viper) error {
++	if err := c.validateCNIChainingProxyDevice(vp); err != nil {
++		return err
++	}
+ 	if err := c.validateIPv6ClusterAllocCIDR(); err != nil {
+ 		return fmt.Errorf("unable to parse CIDR value '%s' of option --%s: %w",
+ 			c.IPv6ClusterAllocCIDR, IPv6ClusterAllocCIDRName, err)
+@@ -2456,6 +2483,7 @@ func (c *DaemonConfig) Populate(logger *slog.Logger, vp *viper.Viper) {
+ 	c.EnableLocalNodeRoute = vp.GetBool(EnableLocalNodeRoute)
+ 	c.EnablePolicy = strings.ToLower(vp.GetString(EnablePolicy))
+ 	c.EnableL7Proxy = vp.GetBool(EnableL7Proxy)
++	c.CNIChainingProxyDevice = vp.GetString(CNIChainingProxyDevice)
+ 	c.EnableTracing = vp.GetBool(EnableTracing)
+ 	c.EnableIPIPTermination = vp.GetBool(EnableIPIPTermination)
+ 	c.UnsafeDaemonConfigOption.EnableIPIPDevices = c.EnableIPIPTermination

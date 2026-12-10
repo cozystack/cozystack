@@ -71,9 +71,21 @@ spec:
          only when set, so a tenant that does not choose one leaves the
          gateway chart reading _cluster.gateway-class-name, and the key
          does not appear in the release values at all. */}}
-  {{- with .Values.gatewayClass }}
+  {{- if or .Values.gatewayClass .Values.tlsOptions }}
   values:
+    {{- with .Values.gatewayClass }}
     gatewayClassName: {{ . | quote }}
+    {{- end }}
+    {{- with .Values.tlsOptions }}
+    tlsOptions:
+      {{- range $k, $v := . }}
+      {{- /* Gateway API AnnotationKey form; the key lands in another release's values. */}}
+      {{- if not (and (le (len $k) 253) (regexMatch "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]/)?([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9]$" $k)) }}
+        {{- fail (printf "packages/apps/tenant: tlsOptions key %q is not a Gateway API annotation key (domain/name)" $k) }}
+      {{- end }}
+      {{ $k | quote }}: {{ $v | quote }}
+      {{- end }}
+    {{- end }}
   {{- end }}
   valuesFrom:
   - kind: Secret
