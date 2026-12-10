@@ -450,12 +450,15 @@ spec:
                 --field-selector spec.type=LoadBalancer \
                 --ignore-not-found=true --wait=false
 
-              echo "Step 7: Deleting the Talos PKI and the OIDC bootstrap Job, which outlive the release"
+              echo "Step 7: Deleting the Talos PKI, the monitoring client certificate and the OIDC bootstrap Job, which outlive the release"
               # cert-manager runs with enableCertificateOwnerRef: false, so the
               # two Talos Secrets carry no ownerReference to their Certificates
               # and survive the uninstall, holding the CA private key of a
               # cluster that no longer exists. A new cluster of the same name
-              # would then adopt that stale CA instead of issuing its own.
+              # would then adopt that stale CA instead of issuing its own. The
+              # control plane scrape's client certificate survives the same
+              # way, signed by that cluster's CA, and a new cluster of the same
+              # name would keep presenting it until it is renewed.
               #
               # The Certificates go first: deleting a Secret whose Certificate
               # still exists is how cert-manager is told to re-issue it, so the
@@ -470,10 +473,10 @@ spec:
               # only, and hooks are not in the release manifest, so nothing
               # else ever removes it.
               kubectl -n {{ .Release.Namespace }} delete certificates.cert-manager.io \
-                {{ .Release.Name }}-talos-ca {{ .Release.Name }}-talos-tls-cert \
+                {{ .Release.Name }}-talos-ca {{ .Release.Name }}-talos-tls-cert {{ .Release.Name }}-monitoring-client \
                 --ignore-not-found=true --wait=false
               kubectl -n {{ .Release.Namespace }} delete secrets \
-                {{ .Release.Name }}-talos-ca {{ .Release.Name }}-talos-tls-cert \
+                {{ .Release.Name }}-talos-ca {{ .Release.Name }}-talos-tls-cert {{ .Release.Name }}-monitoring-client \
                 --ignore-not-found=true --wait=false
               kubectl -n {{ .Release.Namespace }} delete jobs.batch \
                 {{ .Release.Name }}-oidc-bootstrap \
@@ -633,6 +636,7 @@ rules:
     resourceNames:
       - {{ .Release.Name }}-talos-ca
       - {{ .Release.Name }}-talos-tls-cert
+      - {{ .Release.Name }}-monitoring-client
     verbs:
       - get
       - delete
@@ -643,6 +647,7 @@ rules:
     resourceNames:
       - {{ .Release.Name }}-talos-ca
       - {{ .Release.Name }}-talos-tls-cert
+      - {{ .Release.Name }}-monitoring-client
     verbs:
       - get
       - delete
