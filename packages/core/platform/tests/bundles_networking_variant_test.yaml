@@ -29,6 +29,21 @@ tests:
       - containsDocument:
           <<: *pkg
           name: cozystack.kubeovn-webhook
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.multus
+        notExists:
+          path: spec.components.multus.enabled
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-webhook
+        notExists:
+          path: spec.components.kubeovn-webhook.enabled
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-plunger
+        notExists:
+          path: spec.components.kubeovn-plunger.enabled
       - containsDocument:
           <<: *pkg
           name: cozystack.cozyplane-apiserver
@@ -38,7 +53,7 @@ tests:
           name: cozystack.cozyplane-cilium-crds
         not: true
 
-  - it: cozyplane swaps the CNI and drops the Cilium/kube-ovn-coupled packages
+  - it: cozyplane swaps the CNI and disables the kube-ovn-coupled packages and multus
     set:
       bundles:
         system:
@@ -66,22 +81,40 @@ tests:
       - containsDocument:
           <<: *pkg2
           name: cozystack.etcd-operator
-      - containsDocument:
-          <<: *pkg2
-          name: cozystack.multus
-        not: true
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.multus
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              multus:
+                enabled: false
       - containsDocument:
           <<: *pkg2
           name: cozystack.securitygroup-controller
         not: true
-      - containsDocument:
-          <<: *pkg2
-          name: cozystack.kubeovn-webhook
-        not: true
-      - containsDocument:
-          <<: *pkg2
-          name: cozystack.kubeovn-plunger
-        not: true
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-webhook
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-webhook:
+                enabled: false
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-plunger
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-plunger:
+                enabled: false
 
   # cozyplane owns sdn.cozystack.io; a second APIService from cozystack-api
   # would hijack the group and 404 every non-SecurityGroup kind.
@@ -480,7 +513,7 @@ tests:
       - failedTemplate:
           errorPattern: 'nothing serves the "cilium" class'
 
-  - it: cozyplane on isp-full-generic installs cozyplane-generic and drops the Cilium/kube-ovn-coupled packages
+  - it: cozyplane on isp-full-generic installs cozyplane-generic and disables the kube-ovn-coupled packages and multus
     set:
       bundles:
         system:
@@ -504,22 +537,40 @@ tests:
       - containsDocument:
           <<: *pkg3
           name: cozystack.cozyplane-cilium-crds
-      - containsDocument:
-          <<: *pkg3
-          name: cozystack.multus
-        not: true
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.multus
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              multus:
+                enabled: false
       - containsDocument:
           <<: *pkg3
           name: cozystack.securitygroup-controller
         not: true
-      - containsDocument:
-          <<: *pkg3
-          name: cozystack.kubeovn-webhook
-        not: true
-      - containsDocument:
-          <<: *pkg3
-          name: cozystack.kubeovn-plunger
-        not: true
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-webhook
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-webhook:
+                enabled: false
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-plunger
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-plunger:
+                enabled: false
 
   # Here a node-local proxy, while tenants keep the public name.
   - it: points the cozyplane agent and kpr at the generic apiserver address

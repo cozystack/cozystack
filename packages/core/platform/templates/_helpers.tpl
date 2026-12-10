@@ -144,6 +144,11 @@ on the slim ones. Takes the same arguments as cozystack.platform.package.
 {{- end -}}
 {{ end }}
 
+{{- /* Disabled rather than not rendered: Packages carry resource-policy keep, so only a disabled component makes the operator remove the release a previous variant installed. Call as (list <package> <component> $). */ -}}
+{{- define "cozystack.platform.package.disabled" -}}
+{{- include "cozystack.platform.package" (list (index . 0) "default" (index . 2) (dict (index . 1) (dict "enabled" false))) }}
+{{- end }}
+
 {{/*
 Emits the cozystack.networking Package. Call as
 (list $ <components> <full variant> <slim variant>). The slim variants run Cilium
@@ -249,12 +254,18 @@ cozystack-scheduler (emitted with its own variant in both branches)
 {{- $root := . -}}
 {{- $networkingVariant := $root.Values.bundles.system.networkingVariant | default "kubeovn-cilium" -}}
 {{- /* The cozyplane variant runs no kube-ovn, so its control plane is orphaned
-       there (and the fail-closed kube-ovn admission webhook would block
-       resource creation once cert-manager lands). Multus is coupled the same
-       way; it is emitted per-bundle in system.yaml and gated there. */ -}}
-{{- if and (not (include "cozystack.platform.slim" $root)) (ne $networkingVariant "cozyplane") -}}
+       there (and the fail-closed kube-ovn admission webhook would block pod
+       creation in every namespace but kube-system and those labelled
+       cozystack.io/system). Multus is coupled the same way; it is emitted
+       per-bundle in system.yaml and gated there. */ -}}
+{{- if not (include "cozystack.platform.slim" $root) -}}
+{{- if eq $networkingVariant "cozyplane" -}}
+{{include "cozystack.platform.package.disabled" (list "cozystack.kubeovn-webhook" "kubeovn-webhook" $root) }}
+{{include "cozystack.platform.package.disabled" (list "cozystack.kubeovn-plunger" "kubeovn-plunger" $root) }}
+{{- else -}}
 {{include "cozystack.platform.package.default" (list "cozystack.kubeovn-webhook" $root) }}
 {{include "cozystack.platform.package.default" (list "cozystack.kubeovn-plunger" $root) }}
+{{- end }}
 {{- end }}
 {{include "cozystack.platform.package.full.default" (list "cozystack.cozy-proxy" $root) }}
 {{- $metallb := include "cozystack.platform.package.full.default" (list "cozystack.metallb" $root) }}
