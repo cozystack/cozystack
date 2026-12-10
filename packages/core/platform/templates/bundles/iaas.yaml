@@ -35,9 +35,11 @@
   admission webhook rejects any VM that references a host-device GPU by
   resourceName, plus a permittedHostDevices block assembled per variant.
   The platform's own tables are the passthrough one in the default
-  variant and the mdev one in vgpu behind gpu.vgpuDeviceManager.enabled;
-  gpu.replaceDefaults drops whichever would apply, and the operator's own
-  .gpu entries are appended on top (see the per-key comment below for
+  variant, the mdev one in vgpu behind gpu.vgpuDeviceManager.enabled, and
+  under gpu.layout in vgpu the passthrough one plus an entry per layout
+  profile; gpu.replaceDefaults drops the passthrough and mdev tables but
+  not the profile entries, and the operator's own .gpu entries are
+  appended on top (see the per-key comment below for
   which key each variant reads). A vgpu cluster at stock values therefore
   gets the gate and no device table. See
   https://cozystack.io/docs/v1.6/virtualization/vgpu/ for the
@@ -76,6 +78,82 @@
 */ -}}
 {{- if not (or (eq $gpuVariant "default") (eq $gpuVariant "vgpu") (eq $gpuVariant "container")) -}}
 {{- fail (printf "bundles.iaas.gpuOperatorVariant must be \"default\", \"vgpu\" or \"container\", got %q" $gpuVariant) -}}
+{{- end -}}
+{{- /*
+  The GPU host layer: a node layout of the vgpu variant, under which the
+  host layer's own device plugin, node agent and labeler replace the GPU
+  Operator's per-node operands. GPUs on the mdev path need the operator's
+  vGPU Device Manager, which does not run under a layout.
+*/ -}}
+{{- $layout := default (list) (((.Values.gpu).layout).nodes) -}}
+{{- /*
+  The Package is kept by helm.sh/resource-policy: keep, so emptying the
+  layout would bring the GPU Operator's operands back next to a host layer
+  still serving the same GPUs. Inert where lookup returns nothing: helm
+  template, client-side dry-run, first install.
+*/ -}}
+{{- if and (not $layout) $gpuEnabled (lookup "cozystack.io/v1alpha1" "Package" "" "cozystack.gpu-host-layer") -}}
+{{- fail "gpu.layout is empty but the cozystack.gpu-host-layer Package is still live, so this render would turn the GPU Operator's device plugin and vGPU managers back on next to it, on the same GPUs. Take the vGPU host driver and the vfio-pci bindings off the hosts, delete the Package with `kubectl delete packages.cozystack.io cozystack.gpu-host-layer`, then empty the layout" -}}
+{{- end -}}
+{{- if $layout -}}
+{{- if not $gpuEnabled -}}
+{{- fail "gpu.layout needs cozystack.gpu-operator enabled: in bundles.enabledPackages and not in bundles.disabledPackages" -}}
+{{- end -}}
+{{- if has "cozystack.gpu-host-layer" (default (list) .Values.bundles.disabledPackages) -}}
+{{- fail "gpu.layout turns off the GPU Operator's device plugin, so cozystack.gpu-host-layer cannot be in bundles.disabledPackages" -}}
+{{- end -}}
+{{- if ne $gpuVariant "vgpu" -}}
+{{- fail (printf "gpu.layout needs bundles.iaas.gpuOperatorVariant \"vgpu\", got %q" $gpuVariant) -}}
+{{- end -}}
+{{- /*
+  An NVIDIA entry without an external provider makes virt-handler start its
+  own device plugin for that PCI ID, next to the layer's plugin and over the
+  same GPUs; hand-written vgpu setups often carry such an entry.
+*/ -}}
+{{- range (default (list) (((.Values.gpu).permittedHostDevices).pciHostDevices)) -}}
+{{- if and (hasPrefix "10DE:" (upper (printf "%v" .pciVendorSelector))) (not .externalResourceProvider) -}}
+{{- fail (printf "gpu.permittedHostDevices.pciHostDevices entry %s for %s needs externalResourceProvider: true under gpu.layout, since the host layer's plugin serves NVIDIA GPUs" .pciVendorSelector .resourceName) -}}
+{{- end -}}
+{{- end -}}
+{{- if (((.Values.gpu).vgpuDeviceManager).enabled) -}}
+{{- fail "gpu.layout and gpu.vgpuDeviceManager.enabled exclude each other: GPUs on the mdev path stay in clusters without a layout" -}}
+{{- end -}}
+{{- /*
+  The labeler reads the layout strictly and crash-loops on a key it does not
+  know, so a misspelt key of an entry or of its selector is refused here.
+*/ -}}
+{{- range $i, $node := $layout -}}
+{{- range $key := keys $node -}}
+{{- if not (has $key (list "selector" "profiles")) -}}
+{{- fail (printf "gpu.layout.nodes[%d] has unknown key %q; an entry takes selector and profiles" $i $key) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key := keys (default (dict) $node.selector) -}}
+{{- if not (has $key (list "matchLabels" "matchExpressions")) -}}
+{{- fail (printf "gpu.layout.nodes[%d].selector has unknown key %q; a selector takes matchLabels and matchExpressions" $i $key) -}}
+{{- end -}}
+{{- end -}}
+{{- range $model, $profile := $node.profiles -}}
+{{- if not (regexMatch "^[0-9a-f]{4}:[0-9a-f]{4}$" $model) -}}
+{{- fail (printf "gpu.layout.nodes[%d].profiles: %q is not <vendor>:<device> in lowercase hex" $i $model) -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $profile)) (eq (printf "%v" $profile) "passthrough") (not (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$" (printf "%v" $profile))) -}}
+{{- fail (printf "gpu.layout.nodes[%d].profiles[%s]: %q is not a profile as the device plugin advertises it, such as NVIDIA_L40S-24C" $i $model (printf "%v" $profile)) -}}
+{{- end -}}
+{{- end -}}
+{{- $keys := keys (default (dict) ($node.selector).matchLabels) -}}
+{{- range (default (list) ($node.selector).matchExpressions) -}}
+{{- $keys = append $keys .key -}}
+{{- end -}}
+{{- range $keys -}}
+{{- if or (eq . "nvidia.com/gpu.workload.config") (eq . "cozystack.io/gpu-layout-pending") (regexMatch "^cozystack\\.io/gpu-[0-9a-f]{4}-[0-9a-f]{4}$" .) -}}
+{{- fail (printf "gpu.layout.nodes[%d].selector uses %q, a label the layout writes itself" $i .) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (or (($node.selector).matchLabels) (($node.selector).matchExpressions)) -}}
+{{- fail (printf "gpu.layout.nodes[%d].selector is empty, which would cover every GPU node; name the nodes it is for" $i) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if and $gpuEnabled (ne $gpuVariant "container") }}
 {{- $_ := set $kubevirtValues "extraFeatureGates" (list "HostDevices") -}}
@@ -140,6 +218,27 @@
 {{- $vgpuDefaults := $.Files.Get "files/gpu-vgpu-defaults.yaml" | fromYaml -}}
 {{- $mdev = concat $mdev $vgpuDefaults.permittedHostDevices.mediatedDevices -}}
 {{- end -}}
+{{- if $layout -}}
+{{- /*
+  The host layer's plugin advertises whole GPUs under the passthrough names
+  and VFs under one name per profile. Both are external, so several entries
+  may share a PCI selector.
+*/ -}}
+{{- if not $replace -}}
+{{- $defaults := $.Files.Get "files/gpu-passthrough-defaults.yaml" | fromYaml -}}
+{{- $pci = concat $pci $defaults.pciHostDevices -}}
+{{- end -}}
+{{- $profileNames := dict -}}
+{{- range $layout -}}
+{{- range $model, $profile := .profiles -}}
+{{- $name := printf "nvidia.com/%s" $profile -}}
+{{- if not (hasKey $profileNames $name) -}}
+{{- $_ := set $profileNames $name true -}}
+{{- $pci = append $pci (dict "pciVendorSelector" (upper $model) "resourceName" $name "externalResourceProvider" true) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $pci = concat $pci $userPci -}}
 {{- $mdev = concat $mdev $userMdev -}}
 {{- $mdevConfig = mergeOverwrite $mdevConfig $userMdevConfig -}}
@@ -193,6 +292,7 @@
   trap where a private registry needs imagePullSecrets but inherits the
   upstream image tag); vgpuDeviceManager.enabled ships whenever the
   operator set it (true on Pascal–Ampere mdev clusters, default false).
+  A gpu.layout replaces all of it with the operands turned off.
 */ -}}
 {{- $gpuOperatorComponents := dict -}}
 {{- if and $gpuEnabled (eq $gpuVariant "vgpu") -}}
@@ -205,12 +305,23 @@
 {{- if (((.Values.gpu).vgpuDeviceManager).enabled) -}}
 {{- $_ := set $gpuOperatorOverrides "vgpuDeviceManager" (dict "enabled" true) -}}
 {{- end -}}
+{{- if $layout -}}
+{{- $off := dict "enabled" false -}}
+{{- $gpuOperatorOverrides = dict "vgpuManager" $off "vgpuDeviceManager" $off "vfioManager" $off "sandboxDevicePlugin" $off -}}
+{{- end -}}
 {{- if $gpuOperatorOverrides -}}
 {{- $_ := set $gpuOperatorComponents "gpu-operator" (dict "values" (dict "gpu-operator" $gpuOperatorOverrides)) -}}
 {{- end -}}
 {{- end -}}
 {{- if $gpuEnabled }}
 {{include "cozystack.platform.package" (list "cozystack.gpu-operator" $gpuVariant $ $gpuOperatorComponents) }}
+{{- if $layout }}
+{{- $hostLayerValues := dict "layout" (dict "nodes" $layout) -}}
+{{- with (.Values.gpu).hostNVMLLibrary -}}
+{{- $_ := set $hostLayerValues "devicePlugin" (dict "hostNVMLLibrary" .) -}}
+{{- end }}
+{{include "cozystack.platform.package" (list "cozystack.gpu-host-layer" "default" $ (dict "gpu-host-layer" (dict "values" $hostLayerValues))) }}
+{{- end }}
 {{- end }}
 {{include "cozystack.platform.package.optional.default" (list "cozystack.hami" $) }}
 {{include "cozystack.platform.package.default" (list "cozystack.kamaji" $) }}

@@ -1,0 +1,822 @@
+suite: bundles.iaas GPU host layer
+templates:
+  - templates/bundles/iaas.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  - it: installs no host layer without a layout
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+    asserts:
+      - containsDocument:
+          kind: Package
+          apiVersion: cozystack.io/v1alpha1
+          name: cozystack.gpu-host-layer
+        not: true
+
+  - it: installs the host layer with the layout of a vgpu cluster
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                gpu.example.com/pool: l40s-24c
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-host-layer
+    asserts:
+      - equal:
+          path: spec.variant
+          value: default
+      - equal:
+          path: spec.components.gpu-host-layer.values.layout
+          value:
+            nodes:
+            - selector:
+                matchLabels:
+                  gpu.example.com/pool: l40s-24c
+              profiles:
+                "10de:26b9": NVIDIA_L40S-24C
+
+  - it: turns off the GPU Operator operands that the host layer replaces
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                gpu.example.com/pool: l40s-24c
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-operator
+    asserts:
+      - equal:
+          path: spec.components.gpu-operator.values.gpu-operator
+          value:
+            vgpuManager:
+              enabled: false
+            vgpuDeviceManager:
+              enabled: false
+            vfioManager:
+              enabled: false
+            sandboxDevicePlugin:
+              enabled: false
+
+  - it: permits each layout profile and the passthrough names next to the other entries
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        permittedHostDevices:
+          pciHostDevices:
+          - pciVendorSelector: "1D0F:EFA1"
+            resourceName: example.com/fpga
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                gpu.example.com/pool: l40s-24c
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+          - selector:
+              matchLabels:
+                gpu.example.com/pool: l40s-12c
+            profiles:
+              "10de:26b9": NVIDIA_L40S-12C
+          - selector:
+              matchLabels:
+                gpu.example.com/pool: l40s-24c-again
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - contains:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          content:
+            pciVendorSelector: "10DE:26B9"
+            resourceName: nvidia.com/NVIDIA_L40S-24C
+            externalResourceProvider: true
+      - contains:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          content:
+            pciVendorSelector: "10DE:26B9"
+            resourceName: nvidia.com/NVIDIA_L40S-12C
+            externalResourceProvider: true
+      - contains:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          content:
+            pciVendorSelector: "10DE:2335"
+            resourceName: nvidia.com/GH100_H200_SXM_141GB
+            externalResourceProvider: true
+      - contains:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          content:
+            pciVendorSelector: "1D0F:EFA1"
+            resourceName: example.com/fpga
+      - lengthEqual:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          count: 22
+
+  - it: refuses a layout outside the vgpu variant
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        iaas:
+          enabled: true
+          gpuOperatorVariant: default
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpu.layout needs bundles.iaas.gpuOperatorVariant \"vgpu\""
+
+  - it: refuses a layout entry with an empty selector, which would cover every node
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpu.layout.nodes\\[0\\].selector is empty"
+
+  - it: refuses a layout together with the mdev device manager
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        vgpuDeviceManager:
+          enabled: true
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpu.layout and gpu.vgpuDeviceManager.enabled exclude each other"
+
+  - it: passes the host NVML library path to the plugin
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        hostNVMLLibrary: /usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-host-layer
+    asserts:
+      - equal:
+          path: spec.components.gpu-host-layer.values.devicePlugin.hostNVMLLibrary
+          value: /usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1
+
+  - it: refuses a layout while gpu-operator is off
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages: []
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpu.layout needs cozystack.gpu-operator enabled"
+
+  - it: leaves the plugin's NVML library default alone when none is set
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-host-layer
+    asserts:
+      - notExists:
+          path: spec.components.gpu-host-layer.values.devicePlugin
+
+  - it: drops the passthrough table under a layout with replaceDefaults
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        replaceDefaults: true
+        permittedHostDevices:
+          pciHostDevices:
+          - pciVendorSelector: "1D0F:EFA1"
+            resourceName: example.com/fpga
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - equal:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          value:
+            - pciVendorSelector: "10DE:26B9"
+              resourceName: nvidia.com/NVIDIA_L40S-24C
+              externalResourceProvider: true
+            - pciVendorSelector: "1D0F:EFA1"
+              resourceName: example.com/fpga
+
+  - it: refuses a model key that is not lowercase vendor:device
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10DE:26B9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "is not <vendor>:<device> in lowercase hex"
+
+  - it: refuses passthrough spelled as a profile
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": "passthrough"
+    asserts:
+      - failedTemplate:
+          errorPattern: "is not a profile as the device plugin advertises it"
+
+  - it: refuses a profile that is not a label value
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": "NVIDIA L40S-24C"
+    asserts:
+      - failedTemplate:
+          errorPattern: "is not a profile as the device plugin advertises it"
+
+  - it: refuses a selector on the pending label
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                cozystack.io/gpu-layout-pending: "true"
+            profiles:
+              "10de:26b9": "NVIDIA_L40S-24C"
+    asserts:
+      - failedTemplate:
+          errorPattern: "a label the layout writes itself"
+
+  - it: refuses a selector expression on a model label
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchExpressions:
+              - key: cozystack.io/gpu-10de-26b9
+                operator: Exists
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "a label the layout writes itself"
+
+  - it: refuses a selector on the workload label
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                nvidia.com/gpu.workload.config: vm-vgpu
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "a label the layout writes itself"
+
+  - it: refuses a profile that is not a string
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": 123
+    asserts:
+      - failedTemplate:
+          errorPattern: "is not a profile as the device plugin advertises it"
+
+  - it: refuses a layout with the host layer package disabled
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+        disabledPackages:
+        - cozystack.gpu-host-layer
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "cozystack.gpu-host-layer cannot be in bundles.disabledPackages"
+
+  - it: drops the vGPU manager settings under a layout
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        vgpuManager:
+          repository: registry.example.com/nvidia
+          version: "1.0"
+          imagePullSecrets:
+          - name: registry
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-operator
+    asserts:
+      - equal:
+          path: spec.components.gpu-operator.values.gpu-operator.vgpuManager
+          value:
+            enabled: false
+
+  - it: refuses an NVIDIA permitted entry without an external provider under a layout
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        permittedHostDevices:
+          pciHostDevices:
+          - pciVendorSelector: "10de:26b9"
+            resourceName: nvidia.com/L40S_HAND_WRITTEN
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs externalResourceProvider: true under gpu.layout"
+
+  - it: keeps an NVIDIA permitted entry that is an external provider under a layout
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        permittedHostDevices:
+          pciHostDevices:
+          - pciVendorSelector: "10de:26b9"
+            resourceName: nvidia.com/L40S_HAND_WRITTEN
+            externalResourceProvider: true
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - contains:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          content:
+            pciVendorSelector: "10de:26b9"
+            resourceName: nvidia.com/L40S_HAND_WRITTEN
+            externalResourceProvider: true
+
+  - it: names the variant first when a layout outside vgpu also has an NVIDIA entry without an external provider
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: container
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        permittedHostDevices:
+          pciHostDevices:
+          - pciVendorSelector: "10de:26b9"
+            resourceName: nvidia.com/L40S_HAND_WRITTEN
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpu.layout needs bundles.iaas.gpuOperatorVariant \"vgpu\""
+
+  - it: refuses a misspelt key in a layout entry, which the labeler would crash on
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profile:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpu.layout.nodes\\[0\\] has unknown key \"profile\""
+
+  - it: refuses a misspelt key in a layout selector
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabel:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    asserts:
+      - failedTemplate:
+          errorPattern: "gpu.layout.nodes\\[0\\].selector has unknown key \"matchLabel\""
+
+  - it: installs the host layer for a selector made of match expressions only
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchExpressions:
+              - key: gpu.example.com/pool
+                operator: In
+                values:
+                - a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-host-layer
+    asserts:
+      - equal:
+          path: spec.components.gpu-host-layer.values.layout.nodes[0].selector
+          value:
+            matchExpressions:
+            - key: gpu.example.com/pool
+              operator: In
+              values:
+              - a
+
+  - it: refuses to empty the layout while the host layer Package is still live
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+    kubernetesProvider:
+      scheme: &packageScheme
+        "cozystack.io/v1alpha1/Package":
+          gvr: {group: "cozystack.io", version: "v1alpha1", resource: "packages"}
+          namespaced: false
+      objects: &liveHostLayer
+        - kind: Package
+          apiVersion: cozystack.io/v1alpha1
+          metadata: {name: cozystack.gpu-host-layer}
+          spec: {variant: default}
+    asserts:
+      - failedTemplate:
+          errorPattern: "the cozystack.gpu-host-layer Package is still live.*kubectl delete packages.cozystack.io cozystack.gpu-host-layer"
+
+  - it: keeps rendering a layout while the host layer Package is live
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        layout:
+          nodes:
+          - selector:
+              matchLabels:
+                pool: a
+            profiles:
+              "10de:26b9": NVIDIA_L40S-24C
+    kubernetesProvider:
+      scheme: *packageScheme
+      objects: *liveHostLayer
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-host-layer
+    asserts:
+      - equal:
+          path: spec.variant
+          value: default
+
+  - it: lets an empty layout render once the host layer Package is gone
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+    kubernetesProvider:
+      scheme: *packageScheme
+      objects: []
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-operator
+    asserts:
+      - equal:
+          path: spec.variant
+          value: vgpu
+
+  - it: lets an empty layout render with gpu-operator off even while the host layer Package is live
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+    kubernetesProvider:
+      scheme: *packageScheme
+      objects: *liveHostLayer
+    asserts:
+      - notFailedTemplate: {}
