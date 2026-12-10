@@ -1,0 +1,1733 @@
+Discover vGPU virtual functions on the vendor-specific VFIO framework.
+
+Upstream: https://github.com/NVIDIA/kubevirt-gpu-device-plugin/pull/192
+(head c4f0ced53043), generated against v1.6.1 without vendor/, which the
+image build regenerates from the patched go.sum.
+
+Drop when that pull request, or one replacing it, is merged and released,
+or when a released NVIDIA DRA driver serves vGPU VFs to KubeVirt and its
+deployment in Cozystack is resolved.
+
+diff --git a/README.md b/README.md
+index 68c68d58e86a..39b8874c495f 100644
+--- a/README.md
++++ b/README.md
+@@ -171,6 +171,37 @@ total 0
+ lrwxrwxrwx. 1 root root 0 Nov 24 13:33 aa618089-8b16-4d01-a136-25a0f3c73123 -> ../../../devices/pci0000:00/0000:00:03.0/0000:03:00.0/0000:04:09.0/0000:06:00.0/aa618089-8b16-4d01-a136-25a0f3c73123
+ ```
+ 
++--------------------------------------------------------------
++### Preparing a GPU to be used in vGPU mode (Ada Lovelace / Hopper and newer)
++
++Starting with vGPU release 17, GPUs based on Ada Lovelace and newer architectures (for example L40S, H100, H200) no longer expose vGPU instances through mdev. `/sys/bus/mdev` does not exist on these hosts. Instead, vGPU profiles are assigned directly on each SR-IOV Virtual Function through a vendor-specific VFIO sysfs interface, and this plugin discovers vGPUs on such hosts through that interface instead of mdev. The steps below replace the mdev steps above; do not use both on the same GPU.
++
++##### 1. Enable SR-IOV Virtual Functions on the physical GPU.
++```shell
++$ /usr/lib/nvidia/sriov-manage -e 0000:41:00.0
++```
++**0000:41:00.0** -- The PCI BDF of the physical GPU (Physical Function).
++
++##### 2. Find the vGPU types that can be created on a Virtual Function.
++```shell
++$ cat /sys/bus/pci/devices/0000\:41\:00.4/nvidia/creatable_vgpu_types
++1428 : NVIDIA H200X-141C
++1414 : NVIDIA H200X-1-18C
++```
++Each line lists a numeric type id and the corresponding profile name.
++
++##### 3. Create a vGPU on the Virtual Function by writing its type id.
++```shell
++$ echo 1414 > /sys/bus/pci/devices/0000\:41\:00.4/nvidia/current_vgpu_type
++```
++
++##### 4. Confirm the vGPU was created.
++```shell
++$ cat /sys/bus/pci/devices/0000\:41\:00.4/nvidia/current_vgpu_type
++1414
++```
++A non-zero value confirms the Virtual Function now has a vGPU profile configured; this plugin advertises it as a `nvidia.com/<profile-name>` resource, grouped separately from Virtual Functions configured with a different profile.
++
+ ## Docs
+ ### Deployment
+ The Daemonset creation yaml can be used to deploy the device plugin. 
+@@ -180,6 +211,24 @@ kubectl apply -f nvidia-kubevirt-gpu-device-plugin.yaml
+ 
+ Example YAML files for creating VMs with GPU/vGPU are in the `examples` folder
+ 
++#### vGPU profile timing (vendor-specific VFIO)
++
++The plugin scans the vendor-specific VFIO vGPU Virtual Functions once at startup and does not re-scan while running. Every profile a node should advertise must therefore be configured on its Virtual Functions (step 3 of "Preparing a GPU to be used in vGPU mode (Ada Lovelace / Hopper and newer)") **before** the device plugin pod starts. A Virtual Function whose profile is created or changed after startup is not picked up until the pod restarts. After a node reboot, order the plugin after whatever recreates the Virtual Functions (for example an init container that waits until the count of configured Virtual Functions is non-zero and stable) so it discovers the full set. Rediscovery of profiles created or changed while the plugin is running is proposed in [#194](https://github.com/NVIDIA/kubevirt-gpu-device-plugin/pull/194).
++
++#### NVML fallback (fully consumed nodes)
++
++The profile name of a configured Virtual Function is normally read from its card's `creatable_vgpu_types` catalog. On a fully consumed card that catalog is reduced to its header on every function, so the plugin resolves the configured type ids through NVML instead (`GetSupportedVgpus`, whose list does not shrink as capacity is allocated). This path is reached when no function of the card still lists the configured type id (typically a fully consumed card); the default manifest does not enable it.
++
++NVML needs two things inside the container:
++
++- **`libnvidia-ml.so.1`** from the host driver, loadable by the dynamic linker. Bind the **single file**, not the host library directory: putting the host lib directory on `LD_LIBRARY_PATH` drags the host glibc into the container and breaks the dynamic linker.
++- **The NVIDIA device nodes** the queries touch: `/dev/nvidiactl` (the NVML control device) and the per-GPU `/dev/nvidiaN` for each physical card.
++
++There are two supported ways to provide these:
++
++1. **NVIDIA Container Toolkit (`runtimeClassName: nvidia`) — minimally privileged, recommended.** When the toolkit is installed on the node, set `runtimeClassName: nvidia` and the container env `NVIDIA_VISIBLE_DEVICES=all` and `NVIDIA_DRIVER_CAPABILITIES=utility` (the `utility` capability is the one that provides NVML). The toolkit's runtime hook then injects `libnvidia-ml.so.1` and the device nodes and adds the matching device-cgroup rules, so the container stays non-privileged.
++2. **hostPath — privileged.** `manifests/nvidia-kubevirt-gpu-device-plugin-nvml.yaml` single-file-binds `libnvidia-ml.so.1`, sets `LD_LIBRARY_PATH` and runs `privileged: true`. A hostPath device node is not added to the container's device cgroup, so a non-privileged container is denied when it opens the node, and a plain pod spec has no field to grant a single host device node; `privileged: true` is the only pod-spec-native way to make host device nodes usable without the toolkit. It also gives the container access to every host device: with the default containerd and CRI-O configuration (`privileged_without_host_devices = false`) a privileged container receives all host device nodes, so the manifest mounts none of its own, unless a runtime handler sets `privileged_without_host_devices = true`. Point the `libnvidia-ml.so.1` hostPath at wherever the host driver installed it (find it with `ldconfig -p | grep libnvidia-ml`).
++
+ ### Build
+ 
+ Build executable binary using make:
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index 1482671e76a8..e7182f0a66f5 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -46,19 +46,20 @@ The build stage uses `nvcr.io/nvidia/cuda:13.4.3-base-ubi9`, but that builder fi
+ 
+ | Package | Version | License summary | License file |
+ |---------|---------|-----------------|--------------|
+-| `github.com/NVIDIA/gpu-monitoring-tools` | `v0.0.0-20211102125545-5a2c58442e48` | Apache-2.0 | L01 |
+-| `github.com/fsnotify/fsnotify` | `v1.10.1` | BSD-3-Clause | L02 |
+-| `github.com/go-logr/logr` | `v1.4.4` | Apache-2.0 | L03 |
+-| `go.yaml.in/yaml/v3` | `v3.0.4` | Apache-2.0 AND MIT | L04a, L04b |
+-| `golang.org/x/net` | `v0.62.0` | BSD-3-Clause | L05a, L05b |
+-| `golang.org/x/sys` | `v0.49.0` | BSD-3-Clause | L06a, L06b |
+-| `golang.org/x/text` | `v0.43.0` | BSD-3-Clause | L07a, L07b |
+-| `google.golang.org/genproto/googleapis/rpc` | `v0.0.0-20260817212433-ac3dfec99bb1` | Apache-2.0 | L08 |
+-| `google.golang.org/grpc` | `v1.85.0` | Apache-2.0 | L09a, L09b, L09c |
+-| `google.golang.org/protobuf` | `v1.36.12` | BSD-3-Clause | L10a, L10b |
+-| `k8s.io/klog/v2` | `v2.140.0` | Apache-2.0 | L11 |
+-| `k8s.io/kubelet` | `v0.36.3` | Apache-2.0 | L12 |
+-| `pci.ids` | `2025.07.11` | BSD-3-Clause (selected from GPL-2.0-or-later OR BSD-3-Clause) | L13 |
++| `github.com/NVIDIA/go-nvml` | `v0.13.0-1` | Apache-2.0 | L01 |
++| `github.com/NVIDIA/gpu-monitoring-tools` | `v0.0.0-20211102125545-5a2c58442e48` | Apache-2.0 | L02 |
++| `github.com/fsnotify/fsnotify` | `v1.10.1` | BSD-3-Clause | L03 |
++| `github.com/go-logr/logr` | `v1.4.4` | Apache-2.0 | L04 |
++| `go.yaml.in/yaml/v3` | `v3.0.4` | Apache-2.0 AND MIT | L05a, L05b |
++| `golang.org/x/net` | `v0.62.0` | BSD-3-Clause | L06a, L06b |
++| `golang.org/x/sys` | `v0.49.0` | BSD-3-Clause | L07a, L07b |
++| `golang.org/x/text` | `v0.43.0` | BSD-3-Clause | L08a, L08b |
++| `google.golang.org/genproto/googleapis/rpc` | `v0.0.0-20260817212433-ac3dfec99bb1` | Apache-2.0 | L09 |
++| `google.golang.org/grpc` | `v1.85.0` | Apache-2.0 | L10a, L10b, L10c |
++| `google.golang.org/protobuf` | `v1.36.12` | BSD-3-Clause | L11a, L11b |
++| `k8s.io/klog/v2` | `v2.140.0` | Apache-2.0 | L12 |
++| `k8s.io/kubelet` | `v0.36.3` | Apache-2.0 | L13 |
++| `pci.ids` | `2025.07.11` | BSD-3-Clause (selected from GPL-2.0-or-later OR BSD-3-Clause) | L14 |
+ 
+ ## License-file references
+ 
+@@ -67,30 +68,259 @@ legal files for the redistributed versions. These external locations are
+ supplemental; the corresponding legal texts are reproduced below.
+ 
+ ```text
+-L01   https://github.com/NVIDIA/gpu-monitoring-tools/blob/5a2c58442e48/LICENSE
+-L02   https://github.com/fsnotify/fsnotify/blob/v1.10.1/LICENSE
+-L03   https://github.com/go-logr/logr/blob/v1.4.4/LICENSE
+-L04a  https://github.com/yaml/go-yaml/blob/v3.0.4/LICENSE
+-L04b  https://github.com/yaml/go-yaml/blob/v3.0.4/NOTICE
+-L05a  https://github.com/golang/net/blob/v0.62.0/LICENSE
+-L05b  https://github.com/golang/net/blob/v0.62.0/PATENTS
+-L06a  https://github.com/golang/sys/blob/v0.49.0/LICENSE
+-L06b  https://github.com/golang/sys/blob/v0.49.0/PATENTS
+-L07a  https://github.com/golang/text/blob/v0.43.0/LICENSE
+-L07b  https://github.com/golang/text/blob/v0.43.0/PATENTS
+-L08   https://github.com/googleapis/go-genproto/blob/ac3dfec99bb1/LICENSE
+-L09a  https://github.com/grpc/grpc-go/blob/v1.85.0/AUTHORS
+-L09b  https://github.com/grpc/grpc-go/blob/v1.85.0/LICENSE
+-L09c  https://github.com/grpc/grpc-go/blob/v1.85.0/NOTICE.txt
+-L10a  https://github.com/protocolbuffers/protobuf-go/blob/v1.36.12/LICENSE
+-L10b  https://github.com/protocolbuffers/protobuf-go/blob/v1.36.12/PATENTS
+-L11   https://github.com/kubernetes/klog/blob/v2.140.0/LICENSE
+-L12   https://github.com/kubernetes/kubelet/blob/v0.36.3/LICENSE
+-L13   https://github.com/NVIDIA/kubevirt-gpu-device-plugin/blob/v1.6.1/utils/pci.ids#L12-L18
++L01   https://github.com/NVIDIA/go-nvml/blob/v0.13.0-1/LICENSE
++L02   https://github.com/NVIDIA/gpu-monitoring-tools/blob/5a2c58442e48/LICENSE
++L03   https://github.com/fsnotify/fsnotify/blob/v1.10.1/LICENSE
++L04   https://github.com/go-logr/logr/blob/v1.4.4/LICENSE
++L05a  https://github.com/yaml/go-yaml/blob/v3.0.4/LICENSE
++L05b  https://github.com/yaml/go-yaml/blob/v3.0.4/NOTICE
++L06a  https://github.com/golang/net/blob/v0.62.0/LICENSE
++L06b  https://github.com/golang/net/blob/v0.62.0/PATENTS
++L07a  https://github.com/golang/sys/blob/v0.49.0/LICENSE
++L07b  https://github.com/golang/sys/blob/v0.49.0/PATENTS
++L08a  https://github.com/golang/text/blob/v0.43.0/LICENSE
++L08b  https://github.com/golang/text/blob/v0.43.0/PATENTS
++L09   https://github.com/googleapis/go-genproto/blob/ac3dfec99bb1/LICENSE
++L10a  https://github.com/grpc/grpc-go/blob/v1.85.0/AUTHORS
++L10b  https://github.com/grpc/grpc-go/blob/v1.85.0/LICENSE
++L10c  https://github.com/grpc/grpc-go/blob/v1.85.0/NOTICE.txt
++L11a  https://github.com/protocolbuffers/protobuf-go/blob/v1.36.12/LICENSE
++L11b  https://github.com/protocolbuffers/protobuf-go/blob/v1.36.12/PATENTS
++L12   https://github.com/kubernetes/klog/blob/v2.140.0/LICENSE
++L13   https://github.com/kubernetes/kubelet/blob/v0.36.3/LICENSE
++L14   https://github.com/NVIDIA/kubevirt-gpu-device-plugin/blob/v1.6.1/utils/pci.ids#L12-L18
+ ```
+ 
+ ## Third-Party Software License and Notice Texts
+ 
++### github.com/NVIDIA/go-nvml
++
++* Version: `v0.13.0-1`
++* License: Apache-2.0
++* Location: [LICENSE](https://github.com/NVIDIA/go-nvml/blob/v0.13.0-1/LICENSE)
++* Bundled source: `vendor/github.com/NVIDIA/go-nvml`
++
++#### Copyright notices
++
++```text
++Copyright (c) 2020, NVIDIA CORPORATION.  All rights reserved.
++Copyright (c) 2020, NVIDIA CORPORATION. All rights reserved.
++Copyright (c) 2021, NVIDIA CORPORATION.  All rights reserved.
++Copyright (c) 2022, NVIDIA CORPORATION.  All rights reserved.
++Copyright (c) NVIDIA CORPORATION.  All rights reserved.
++Copyright 1993-2025 NVIDIA Corporation.  All rights reserved.
++Copyright 2023 NVIDIA CORPORATION
++Copyright 2024 NVIDIA CORPORATION
++```
++
++#### [LICENSE](https://github.com/NVIDIA/go-nvml/blob/v0.13.0-1/LICENSE)
++
++```text
++
++                                 Apache License
++                           Version 2.0, January 2004
++                        http://www.apache.org/licenses/
++
++   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
++
++   1. Definitions.
++
++      "License" shall mean the terms and conditions for use, reproduction,
++      and distribution as defined by Sections 1 through 9 of this document.
++
++      "Licensor" shall mean the copyright owner or entity authorized by
++      the copyright owner that is granting the License.
++
++      "Legal Entity" shall mean the union of the acting entity and all
++      other entities that control, are controlled by, or are under common
++      control with that entity. For the purposes of this definition,
++      "control" means (i) the power, direct or indirect, to cause the
++      direction or management of such entity, whether by contract or
++      otherwise, or (ii) ownership of fifty percent (50%) or more of the
++      outstanding shares, or (iii) beneficial ownership of such entity.
++
++      "You" (or "Your") shall mean an individual or Legal Entity
++      exercising permissions granted by this License.
++
++      "Source" form shall mean the preferred form for making modifications,
++      including but not limited to software source code, documentation
++      source, and configuration files.
++
++      "Object" form shall mean any form resulting from mechanical
++      transformation or translation of a Source form, including but
++      not limited to compiled object code, generated documentation,
++      and conversions to other media types.
++
++      "Work" shall mean the work of authorship, whether in Source or
++      Object form, made available under the License, as indicated by a
++      copyright notice that is included in or attached to the work
++      (an example is provided in the Appendix below).
++
++      "Derivative Works" shall mean any work, whether in Source or Object
++      form, that is based on (or derived from) the Work and for which the
++      editorial revisions, annotations, elaborations, or other modifications
++      represent, as a whole, an original work of authorship. For the purposes
++      of this License, Derivative Works shall not include works that remain
++      separable from, or merely link (or bind by name) to the interfaces of,
++      the Work and Derivative Works thereof.
++
++      "Contribution" shall mean any work of authorship, including
++      the original version of the Work and any modifications or additions
++      to that Work or Derivative Works thereof, that is intentionally
++      submitted to Licensor for inclusion in the Work by the copyright owner
++      or by an individual or Legal Entity authorized to submit on behalf of
++      the copyright owner. For the purposes of this definition, "submitted"
++      means any form of electronic, verbal, or written communication sent
++      to the Licensor or its representatives, including but not limited to
++      communication on electronic mailing lists, source code control systems,
++      and issue tracking systems that are managed by, or on behalf of, the
++      Licensor for the purpose of discussing and improving the Work, but
++      excluding communication that is conspicuously marked or otherwise
++      designated in writing by the copyright owner as "Not a Contribution."
++
++      "Contributor" shall mean Licensor and any individual or Legal Entity
++      on behalf of whom a Contribution has been received by Licensor and
++      subsequently incorporated within the Work.
++
++   2. Grant of Copyright License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      copyright license to reproduce, prepare Derivative Works of,
++      publicly display, publicly perform, sublicense, and distribute the
++      Work and such Derivative Works in Source or Object form.
++
++   3. Grant of Patent License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      (except as stated in this section) patent license to make, have made,
++      use, offer to sell, sell, import, and otherwise transfer the Work,
++      where such license applies only to those patent claims licensable
++      by such Contributor that are necessarily infringed by their
++      Contribution(s) alone or by combination of their Contribution(s)
++      with the Work to which such Contribution(s) was submitted. If You
++      institute patent litigation against any entity (including a
++      cross-claim or counterclaim in a lawsuit) alleging that the Work
++      or a Contribution incorporated within the Work constitutes direct
++      or contributory patent infringement, then any patent licenses
++      granted to You under this License for that Work shall terminate
++      as of the date such litigation is filed.
++
++   4. Redistribution. You may reproduce and distribute copies of the
++      Work or Derivative Works thereof in any medium, with or without
++      modifications, and in Source or Object form, provided that You
++      meet the following conditions:
++
++      (a) You must give any other recipients of the Work or
++          Derivative Works a copy of this License; and
++
++      (b) You must cause any modified files to carry prominent notices
++          stating that You changed the files; and
++
++      (c) You must retain, in the Source form of any Derivative Works
++          that You distribute, all copyright, patent, trademark, and
++          attribution notices from the Source form of the Work,
++          excluding those notices that do not pertain to any part of
++          the Derivative Works; and
++
++      (d) If the Work includes a "NOTICE" text file as part of its
++          distribution, then any Derivative Works that You distribute must
++          include a readable copy of the attribution notices contained
++          within such NOTICE file, excluding those notices that do not
++          pertain to any part of the Derivative Works, in at least one
++          of the following places: within a NOTICE text file distributed
++          as part of the Derivative Works; within the Source form or
++          documentation, if provided along with the Derivative Works; or,
++          within a display generated by the Derivative Works, if and
++          wherever such third-party notices normally appear. The contents
++          of the NOTICE file are for informational purposes only and
++          do not modify the License. You may add Your own attribution
++          notices within Derivative Works that You distribute, alongside
++          or as an addendum to the NOTICE text from the Work, provided
++          that such additional attribution notices cannot be construed
++          as modifying the License.
++
++      You may add Your own copyright statement to Your modifications and
++      may provide additional or different license terms and conditions
++      for use, reproduction, or distribution of Your modifications, or
++      for any such Derivative Works as a whole, provided Your use,
++      reproduction, and distribution of the Work otherwise complies with
++      the conditions stated in this License.
++
++   5. Submission of Contributions. Unless You explicitly state otherwise,
++      any Contribution intentionally submitted for inclusion in the Work
++      by You to the Licensor shall be under the terms and conditions of
++      this License, without any additional terms or conditions.
++      Notwithstanding the above, nothing herein shall supersede or modify
++      the terms of any separate license agreement you may have executed
++      with Licensor regarding such Contributions.
++
++   6. Trademarks. This License does not grant permission to use the trade
++      names, trademarks, service marks, or product names of the Licensor,
++      except as required for reasonable and customary use in describing the
++      origin of the Work and reproducing the content of the NOTICE file.
++
++   7. Disclaimer of Warranty. Unless required by applicable law or
++      agreed to in writing, Licensor provides the Work (and each
++      Contributor provides its Contributions) on an "AS IS" BASIS,
++      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++      implied, including, without limitation, any warranties or conditions
++      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
++      PARTICULAR PURPOSE. You are solely responsible for determining the
++      appropriateness of using or redistributing the Work and assume any
++      risks associated with Your exercise of permissions under this License.
++
++   8. Limitation of Liability. In no event and under no legal theory,
++      whether in tort (including negligence), contract, or otherwise,
++      unless required by applicable law (such as deliberate and grossly
++      negligent acts) or agreed to in writing, shall any Contributor be
++      liable to You for damages, including any direct, indirect, special,
++      incidental, or consequential damages of any character arising as a
++      result of this License or out of the use or inability to use the
++      Work (including but not limited to damages for loss of goodwill,
++      work stoppage, computer failure or malfunction, or any and all
++      other commercial damages or losses), even if such Contributor
++      has been advised of the possibility of such damages.
++
++   9. Accepting Warranty or Additional Liability. While redistributing
++      the Work or Derivative Works thereof, You may choose to offer,
++      and charge a fee for, acceptance of support, warranty, indemnity,
++      or other liability obligations and/or rights consistent with this
++      License. However, in accepting such obligations, You may act only
++      on Your own behalf and on Your sole responsibility, not on behalf
++      of any other Contributor, and only if You agree to indemnify,
++      defend, and hold each Contributor harmless for any liability
++      incurred by, or claims asserted against, such Contributor by reason
++      of your accepting any such warranty or additional liability.
++
++   END OF TERMS AND CONDITIONS
++
++   APPENDIX: How to apply the Apache License to your work.
++
++      To apply the Apache License to your work, attach the following
++      boilerplate notice, with the fields enclosed by brackets "[]"
++      replaced with your own identifying information. (Don't include
++      the brackets!)  The text should be enclosed in the appropriate
++      comment syntax for the file format. We also recommend that a
++      file or class name and description of purpose be included on the
++      same "printed page" as the copyright notice for easier
++      identification within third-party archives.
++
++   Copyright [yyyy] [name of copyright owner]
++
++   Licensed under the Apache License, Version 2.0 (the "License");
++   you may not use this file except in compliance with the License.
++   You may obtain a copy of the License at
++
++       http://www.apache.org/licenses/LICENSE-2.0
++
++   Unless required by applicable law or agreed to in writing, software
++   distributed under the License is distributed on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++   See the License for the specific language governing permissions and
++   limitations under the License.
++
++```
++
+ ### github.com/NVIDIA/gpu-monitoring-tools
+ 
+ * Version: `v0.0.0-20211102125545-5a2c58442e48`
+diff --git a/go.mod b/go.mod
+index e75b626e97af..b035f5b80294 100644
+--- a/go.mod
++++ b/go.mod
+@@ -3,6 +3,7 @@ module kubevirt-gpu-device-plugin
+ go 1.26.0
+ 
+ require (
++	github.com/NVIDIA/go-nvml v0.13.0-1
+ 	github.com/NVIDIA/gpu-monitoring-tools v0.0.0-20211102125545-5a2c58442e48
+ 	github.com/fsnotify/fsnotify v1.10.1
+ 	github.com/onsi/ginkgo/v2 v2.32.1
+diff --git a/go.sum b/go.sum
+index 1116a1d67776..a80038c19222 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,6 +1,8 @@
+ github.com/Masterminds/semver v1.5.0/go.mod h1:MB6lktGJrhw8PrUyiEoblNEGEQ+RzHPF078ddwwvV3Y=
+ github.com/Masterminds/semver/v3 v3.4.0 h1:Zog+i5UMtVoCU8oKka5P7i9q9HgrJeGzI9SA1Xbatp0=
+ github.com/Masterminds/semver/v3 v3.4.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=
++github.com/NVIDIA/go-nvml v0.13.0-1 h1:OLX8Jq3dONuPOQPC7rndB6+iDmDakw0XTYgzMxObkEw=
++github.com/NVIDIA/go-nvml v0.13.0-1/go.mod h1:+KNA7c7gIBH7SKSJ1ntlwkfN80zdx8ovl4hrK3LmPt4=
+ github.com/NVIDIA/gpu-monitoring-tools v0.0.0-20211102125545-5a2c58442e48 h1:JO/JF5CBte9mvATbhoh32swu9erf07ZdLgwFj8u21UQ=
+ github.com/NVIDIA/gpu-monitoring-tools v0.0.0-20211102125545-5a2c58442e48/go.mod h1:oKPJa5eOTkWvlT4/Y4D8Nds44Fzmww5HUK+xwO+DwTA=
+ github.com/NVIDIA/gpu-monitoring-tools/bindings/go/dcgm v0.0.0-20210325210537-29b4f1784f18/go.mod h1:8qXwltEzU3idjUcVpMOv3FNgxxbDeXZPGMLyc/khWiY=
+diff --git a/manifests/nvidia-kubevirt-gpu-device-plugin-nvml.yaml b/manifests/nvidia-kubevirt-gpu-device-plugin-nvml.yaml
+new file mode 100644
+index 000000000000..3502289cc880
+--- /dev/null
++++ b/manifests/nvidia-kubevirt-gpu-device-plugin-nvml.yaml
+@@ -0,0 +1,80 @@
++# DaemonSet variant that enables the NVML name-resolution fallback.
++#
++# The default manifest (nvidia-kubevirt-gpu-device-plugin.yaml) mounts only
++# /dev/vfio and is enough as long as every configured vGPU type id is still
++# listed in the creatable_vgpu_types catalog of some function of its card.
++# When no function of the card still lists the configured type id (typically
++# a fully consumed card, whose catalogs are reduced to the header), the plugin
++# resolves it through NVML instead. NVML needs the host driver library
++# (libnvidia-ml.so.1) and the NVIDIA device nodes, which the default manifest
++# does not provide.
++#
++# This variant binds the library via hostPath and runs privileged: true, which
++# with the default containerd and CRI-O configuration
++# (privileged_without_host_devices = false) gives the container every host
++# device node, including /dev/nvidiactl and /dev/nvidiaN. If the NVIDIA
++# Container Toolkit is installed on the node, prefer the runtimeClassName:
++# nvidia approach documented in the README, which injects the library and the
++# device nodes (with the matching device-cgroup rules) without privileged. See
++# the README section "NVML fallback (fully consumed nodes)" for the trade-offs.
++---
++apiVersion: apps/v1
++kind: DaemonSet
++metadata:
++  name: nvidia-kubevirt-gpu-dp-daemonset
++  namespace: kube-system
++spec:
++  selector:
++    matchLabels:
++      name: nvidia-kubevirt-gpu-dp-ds
++  template:
++    metadata:
++      labels:
++        name: nvidia-kubevirt-gpu-dp-ds
++    spec:
++      priorityClassName: system-node-critical
++      tolerations:
++      # Allow this pod to be rescheduled while the node is in "critical add-ons only" mode.
++      - key: CriticalAddonsOnly
++        operator: Exists
++      containers:
++      - name: nvidia-kubevirt-gpu-dp-ctr
++        image: nvcr.io/nvidia/kubevirt-gpu-device-plugin:v1.5.0
++        securityContext:
++          # The NVML fallback opens /dev/nvidiactl and the per-GPU /dev/nvidiaN
++          # nodes. A plain pod spec has no field to grant a single host device
++          # node, so privileged: true is the only pod-spec-native way to reach
++          # them without the NVIDIA Container Toolkit; for a non-privileged
++          # alternative use runtimeClassName: nvidia (see the README).
++          privileged: true
++        env:
++          # Make the single-file bind of the host driver library loadable by
++          # the dynamic linker. Do NOT add the host lib directory itself to the
++          # search path: it drags the host glibc into the container and breaks
++          # the linker.
++          - name: LD_LIBRARY_PATH
++            value: /host-driver-lib
++        volumeMounts:
++          - name: device-plugin
++            mountPath: /var/lib/kubelet/device-plugins
++          - name: vfio
++            mountPath: /dev/vfio
++          # Single file, not the whole host lib directory - see LD_LIBRARY_PATH.
++          - name: nvml-lib
++            mountPath: /host-driver-lib/libnvidia-ml.so.1
++            readOnly: true
++      volumes:
++        - name: device-plugin
++          hostPath:
++            path: /var/lib/kubelet/device-plugins
++        - name: vfio
++          hostPath:
++            path: /dev/vfio
++        # Point this at wherever the host driver installed libnvidia-ml.so.1.
++        # Debian/Ubuntu use /usr/lib/x86_64-linux-gnu on x86_64 and
++        # /usr/lib/aarch64-linux-gnu on arm64; other distributions differ
++        # (find it with: ldconfig -p | grep libnvidia-ml).
++        - name: nvml-lib
++          hostPath:
++            path: /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
++            type: File
+diff --git a/manifests/nvidia-kubevirt-gpu-device-plugin.yaml b/manifests/nvidia-kubevirt-gpu-device-plugin.yaml
+index e756a12bce1c..023e34254363 100644
+--- a/manifests/nvidia-kubevirt-gpu-device-plugin.yaml
++++ b/manifests/nvidia-kubevirt-gpu-device-plugin.yaml
+@@ -1,3 +1,9 @@
++# This manifest mounts only /dev/vfio and runs unprivileged. When no function
++# of a card still lists a configured vGPU type id in its creatable_vgpu_types
++# catalog (typically a fully consumed card), the plugin resolves the type name
++# through NVML instead, which needs the host driver library and the NVIDIA
++# device nodes - use nvidia-kubevirt-gpu-device-plugin-nvml.yaml (see the
++# README section "NVML fallback (fully consumed nodes)") on such nodes.
+ apiVersion: apps/v1
+ kind: DaemonSet
+ metadata:
+diff --git a/pkg/device_plugin/device_plugin.go b/pkg/device_plugin/device_plugin.go
+index 9ca7b95a7f60..2779cc666ec9 100644
+--- a/pkg/device_plugin/device_plugin.go
++++ b/pkg/device_plugin/device_plugin.go
+@@ -89,8 +89,11 @@ var stop = make(chan struct{})
+ func InitiateDevicePlugin() {
+ 	//Identifies GPUs and represents it in appropriate structures
+ 	createIommuDeviceMap()
+-	//Identifies vGPUs and represents it in appropriate structures
++	//Identifies mdev-backed vGPUs and represents it in appropriate structures
+ 	createVgpuIDMap()
++	//Identifies vGPUs exposed through the vendor-specific VFIO framework
++	//(Ada/Hopper+ GPUs, which do not support mdev)
++	createVfioVGpuMap()
+ 	//Creates and starts device plugin
+ 	createDevicePlugins()
+ }
+@@ -104,6 +107,7 @@ func createDevicePlugins() {
+ 	log.Printf("Device Map %v", deviceMap)
+ 	log.Println("vGPU Map ", vGpuMap)
+ 	log.Println("GPU vGPU Map ", gpuVgpuMap)
++	log.Println("VFIO vGPU Map ", vfioVGpuMap)
+ 
+ 	//Iterate over deivceMap to create device plugin for each type of GPU on the host
+ 	for k, gpuDevices := range deviceMap {
+@@ -162,6 +166,33 @@ func createDevicePlugins() {
+ 			vGpuDevicePlugins = append(vGpuDevicePlugins, dp)
+ 		}
+ 	}
++	//Iterate over vfioVGpuMap to create a device plugin for each vGPU profile
++	//exposed through the vendor-specific VFIO framework. These devices are
++	//grouped by profile name (unlike deviceMap, which groups by raw PCI
++	//device id) but otherwise use the same PCI-passthrough-style contract as
++	//deviceMap, since vendor-VFIO VFs are ordinary PCI/IOMMU-group devices.
++	for k, gpuDevices := range vfioVGpuMap {
++		devs = nil
++		for _, gpuDev := range gpuDevices {
++			devs = append(devs, &pluginapi.Device{
++				ID:     gpuDev.addr,
++				Health: pluginapi.Healthy,
++				Topology: &pluginapi.TopologyInfo{
++					Nodes: []*pluginapi.NUMANode{
++						{ID: gpuDev.numaNode},
++					},
++				},
++			})
++		}
++		log.Printf("DP Name %s", k)
++		dp := NewGenericDevicePlugin(k, "/dev/vfio/", devs)
++		err := startDevicePlugin(dp)
++		if err != nil {
++			log.Printf("Error starting %s device plugin: %v", dp.deviceName, err)
++		} else {
++			devicePlugins = append(devicePlugins, dp)
++		}
++	}
+ 
+ 	<-stop
+ 	log.Printf("Shutting down device plugin controller")
+diff --git a/pkg/device_plugin/vfio_vgpu.go b/pkg/device_plugin/vfio_vgpu.go
+new file mode 100644
+index 000000000000..8c7b8b30dba3
+--- /dev/null
++++ b/pkg/device_plugin/vfio_vgpu.go
+@@ -0,0 +1,261 @@
++/*
++ * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *  * Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ *  * Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *  * Neither the name of NVIDIA CORPORATION nor the names of its
++ *    contributors may be used to endorse or promote products derived
++ *    from this software without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++// This file discovers Nvidia vGPUs exposed through the vendor-specific VFIO
++// framework used by Ada/Hopper+ GPUs (vGPU 17+) instead of mdev. Unlike
++// mdev-backed vGPUs, these are SR-IOV Virtual Functions that stay bound to
++// the "nvidia" host driver and are configured directly on the PCI function
++// via sysfs, rather than through /sys/bus/mdev.
++package device_plugin
++
++import (
++	"log"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strings"
++)
++
++const (
++	// nvidiaDriverName is the host driver that vGPU-capable VFs stay bound to
++	// when using the vendor-specific VFIO framework (as opposed to vfio-pci
++	// used for classic GPU passthrough)
++	nvidiaDriverName = "nvidia"
++	// vfioVGpuSysfsDir is the vendor-specific sysfs directory exposed under
++	// each PCI function capable of vGPU (both the Physical Function and its
++	// Virtual Functions)
++	vfioVGpuSysfsDir = "nvidia"
++	// currentVgpuTypeFile contains the numeric vGPU type id configured on a
++	// VF, or "0" if no type has been configured yet
++	currentVgpuTypeFile = "current_vgpu_type"
++	// creatableVgpuTypesFile lists the vGPU types that can be created on a
++	// function, one per line, formatted as "<id> : <name>"
++	creatableVgpuTypesFile = "creatable_vgpu_types"
++	// sriovTotalVfsFile is only present on SR-IOV Physical Functions
++	sriovTotalVfsFile = "sriov_totalvfs"
++	// physfnLink is the symlink present on every Virtual Function pointing
++	// back at its parent Physical Function
++	physfnLink = "physfn"
++	// unconfiguredVgpuType is the current_vgpu_type value of a VF that has no
++	// vGPU type configured
++	unconfiguredVgpuType = "0"
++)
++
++// Matches creatable_vgpu_types entries such as "1428 : NVIDIA H200X-141C"
++var creatableVgpuTypeRegexp = regexp.MustCompile(`^\s*([0-9]+)\s*:\s*(.+?)\s*$`)
++var whitespaceRegexp = regexp.MustCompile(`\s+`)
++
++// Key is the vGPU profile name (sanitized the same way as the mdev vGPU type
++// name) and value is the list of Nvidia vGPU VFs of that profile, discovered
++// through the vendor-specific VFIO framework
++var vfioVGpuMap map[string][]NvidiaGpuDevice
++
++var readVfioVgpuFile = readVfioVgpuFileFunc
++var isPhysicalFunction = isPhysicalFunctionFunc
++
++// createVfioVGpuMap discovers NVIDIA vGPUs exposed through the vendor-specific
++// VFIO framework: SR-IOV VFs that stay bound to the "nvidia" driver and expose
++// their vGPU state under /sys/bus/pci/devices/<address>/nvidia/. mdev-backed
++// vGPUs are discovered by createVgpuIDMap instead.
++//
++// A VF is a configured vGPU when current_vgpu_type is non-zero. The profile
++// name comes from creatable_vgpu_types, which shrinks on configured functions,
++// so the catalogs of every function of one physical card are merged first.
++// Catalogs are keyed by the Physical Function address (the VF's physfn link)
++// and never merged across cards: vGPU type ids are unique only within one
++// card. When no function of the card lists the type any more, the card's NVML
++// supported-type list is consulted; if that fails too, the VF is skipped.
++//
++// Discovered VFs are added to the shared iommuMap and bdfToIommuMap, so
++// GenericDevicePlugin allocates and health-checks them like GPU passthrough.
++func createVfioVGpuMap() {
++	vfioVGpuMap = make(map[string][]NvidiaGpuDevice)
++	if iommuMap == nil {
++		iommuMap = make(map[string][]NvidiaGpuDevice)
++	}
++	if bdfToIommuMap == nil {
++		bdfToIommuMap = make(map[string]string)
++	}
++
++	type vfioVGpuVF struct {
++		device     NvidiaGpuDevice
++		typeID     string
++		iommuGroup string
++		pfAddress  string
++	}
++	var vfs []vfioVGpuVF
++	vgpuTypeNamesByPF := make(map[string]map[string]string)
++
++	walkErr := filepath.Walk(basePath, func(path string, info os.FileInfo, err error) error {
++		if err != nil {
++			log.Printf("Error accessing file path %q: %v\n", path, err)
++			return err
++		}
++		if info.IsDir() {
++			return nil
++		}
++		vendorID, err := readHexIDFromFile(basePath, info.Name(), "vendor")
++		if err != nil || vendorID != nvidiaVendorID {
++			return nil
++		}
++		driver, err := readLink(basePath, info.Name(), "driver")
++		if err != nil || driver != nvidiaDriverName {
++			return nil
++		}
++		// A GPU the host driver uses directly has no vendor-specific VFIO
++		// directory; checking it first keeps such a GPU from logging a
++		// missing physfn on every scan.
++		if _, err := os.Stat(filepath.Join(basePath, info.Name(), vfioVGpuSysfsDir)); err != nil {
++			return nil
++		}
++
++		isPF := isPhysicalFunction(basePath, info.Name())
++		pfAddress := info.Name()
++		if !isPF {
++			physfn, err := readLink(basePath, info.Name(), physfnLink)
++			if err != nil {
++				log.Printf("Could not determine parent Physical Function for VF %s: %v", info.Name(), err)
++				return nil
++			}
++			pfAddress = physfn
++		}
++
++		// Merge this function's creatable vGPU types into its own card's
++		// catalog before deciding whether it is itself a configured VF.
++		if data, err := readVfioVgpuFile(basePath, info.Name(), creatableVgpuTypesFile); err == nil {
++			if vgpuTypeNamesByPF[pfAddress] == nil {
++				vgpuTypeNamesByPF[pfAddress] = make(map[string]string)
++			}
++			mergeCreatableVgpuTypes(vgpuTypeNamesByPF[pfAddress], data)
++		}
++		if isPF {
++			return nil
++		}
++
++		typeID, err := readVfioVgpuFile(basePath, info.Name(), currentVgpuTypeFile)
++		if err != nil {
++			// Not a vGPU-capable function
++			return nil
++		}
++		if typeID == "" || typeID == unconfiguredVgpuType {
++			log.Printf("Skipping unconfigured vGPU VF %s", info.Name())
++			return nil
++		}
++		iommuGroup, err := readLink(basePath, info.Name(), "iommu_group")
++		if err != nil {
++			log.Println("Could not get IOMMU Group for device ", info.Name())
++			return nil
++		}
++		numaNode, err := readNUMANode(basePath, info.Name())
++		if err != nil {
++			log.Printf("Could not get NUMA node for device %s: %v. Defaulting to NUMA node 0", info.Name(), err)
++			numaNode = 0
++		}
++		vfs = append(vfs, vfioVGpuVF{
++			device:     NvidiaGpuDevice{addr: info.Name(), numaNode: numaNode},
++			typeID:     typeID,
++			iommuGroup: iommuGroup,
++			pfAddress:  pfAddress,
++		})
++		return nil
++	})
++	if walkErr != nil {
++		log.Printf("Error discovering vendor-specific VFIO vGPU VFs: %v", walkErr)
++	}
++
++	// Cached per PF for the duration of the scan.
++	nvmlNamesByPF := make(map[string]map[string]string)
++	nvmlSupportedNames := func(pfAddress string) map[string]string {
++		if names, done := nvmlNamesByPF[pfAddress]; done {
++			return names
++		}
++		names, err := resolveVgpuTypeNamesViaNVML(pfAddress)
++		if err != nil {
++			log.Printf("Could not resolve supported vGPU types of PF %s via NVML: %v", pfAddress, err)
++			names = map[string]string{}
++		}
++		nvmlNamesByPF[pfAddress] = names
++		return names
++	}
++
++	for _, vf := range vfs {
++		vGpuName, ok := vgpuTypeNamesByPF[vf.pfAddress][vf.typeID]
++		if !ok {
++			if name, found := nvmlSupportedNames(vf.pfAddress)[vf.typeID]; found {
++				log.Printf("Resolved vGPU type %s on VF %s via NVML (the card's own sysfs catalog does not list it)", vf.typeID, vf.device.addr)
++				vGpuName = name
++			} else {
++				log.Printf("Error: could not resolve the name of vGPU type %s configured on VF %s (parent PF %s) from the card's own sysfs catalog or NVML, skipping device", vf.typeID, vf.device.addr, vf.pfAddress)
++				continue
++			}
++		}
++		vfioVGpuMap[vGpuName] = append(vfioVGpuMap[vGpuName], vf.device)
++		iommuMap[vf.iommuGroup] = append(iommuMap[vf.iommuGroup], vf.device)
++		bdfToIommuMap[vf.device.addr] = vf.iommuGroup
++	}
++}
++
++// mergeCreatableVgpuTypes parses creatable_vgpu_types content and merges its
++// "<id> : <name>" entries into vgpuTypeNames. Lines that do not match the
++// format are ignored. vGPU type names are sanitized the same way as mdev type
++// names (readVgpuIDFromFileFunc) so that both vGPU frameworks expose
++// identically formatted resource names for a profile of the same name.
++func mergeCreatableVgpuTypes(vgpuTypeNames map[string]string, data string) {
++	for _, line := range strings.Split(data, "\n") {
++		match := creatableVgpuTypeRegexp.FindStringSubmatch(line)
++		if match == nil {
++			continue
++		}
++		typeID := match[1]
++		vGpuName := whitespaceRegexp.ReplaceAllString(match[2], "_")
++		if existing, ok := vgpuTypeNames[typeID]; ok {
++			if existing != vGpuName {
++				log.Printf("Error: conflicting names for vGPU type %s: %s and %s, keeping %s", typeID, existing, vGpuName, existing)
++			}
++			continue
++		}
++		vgpuTypeNames[typeID] = vGpuName
++	}
++}
++
++// readVfioVgpuFileFunc reads a file from the vendor-specific sysfs directory
++// of a vGPU-capable PCI function.
++func readVfioVgpuFileFunc(basePath string, deviceAddress string, fileName string) (string, error) {
++	data, err := os.ReadFile(filepath.Join(basePath, deviceAddress, vfioVGpuSysfsDir, fileName))
++	if err != nil {
++		return "", err
++	}
++	return strings.TrimSpace(string(data)), nil
++}
++
++// isPhysicalFunctionFunc returns true if a device is an SR-IOV Physical
++// Function. Only Physical Functions expose the sriov_totalvfs attribute.
++func isPhysicalFunctionFunc(basePath string, deviceAddress string) bool {
++	_, err := os.Stat(filepath.Join(basePath, deviceAddress, sriovTotalVfsFile))
++	return err == nil
++}
+diff --git a/pkg/device_plugin/vfio_vgpu_nvml.go b/pkg/device_plugin/vfio_vgpu_nvml.go
+new file mode 100644
+index 000000000000..163726e73d16
+--- /dev/null
++++ b/pkg/device_plugin/vfio_vgpu_nvml.go
+@@ -0,0 +1,91 @@
++/*
++ * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *  * Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ *  * Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *  * Neither the name of NVIDIA CORPORATION nor the names of its
++ *    contributors may be used to endorse or promote products derived
++ *    from this software without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++package device_plugin
++
++import (
++	"fmt"
++	"reflect"
++
++	"github.com/NVIDIA/go-nvml/pkg/nvml"
++)
++
++// resolveVgpuTypeNamesViaNVML resolves the vGPU types SUPPORTED by the
++// physical card at pfAddress into a type-id-to-sanitized-name map via NVML.
++// This is the last-resort resolution source: unlike creatable_vgpu_types,
++// the supported list does not shrink as capacity is allocated, so it keeps
++// working on a fully consumed card where every sysfs catalog is reduced to
++// the header. Requires libnvidia-ml.so.1 to be loadable in the container.
++var resolveVgpuTypeNamesViaNVML = func(pfAddress string) (map[string]string, error) {
++	return supportedVgpuTypeNames(nvml.New(), pfAddress)
++}
++
++func supportedVgpuTypeNames(nvmllib nvml.Interface, pfAddress string) (map[string]string, error) {
++	ret := nvmllib.Init()
++	if ret != nvml.SUCCESS && ret != nvml.ERROR_ALREADY_INITIALIZED {
++		return nil, fmt.Errorf("error initializing NVML: %v", ret)
++	}
++	defer func() {
++		_ = nvmllib.Shutdown()
++	}()
++
++	dev, ret := nvmllib.DeviceGetHandleByPciBusId(pfAddress)
++	if ret != nvml.SUCCESS {
++		return nil, fmt.Errorf("error getting device handle for PCI address %s: %v", pfAddress, ret)
++	}
++
++	typeIDs, ret := dev.GetSupportedVgpus()
++	if ret != nvml.SUCCESS {
++		return nil, fmt.Errorf("error getting supported vGPU types for %s: %v", pfAddress, ret)
++	}
++
++	names := make(map[string]string, len(typeIDs))
++	for _, typeID := range typeIDs {
++		id, err := numericVgpuTypeID(typeID)
++		if err != nil {
++			return nil, err
++		}
++		name, ret := typeID.GetName()
++		if ret != nvml.SUCCESS {
++			return nil, fmt.Errorf("error getting the name of vGPU type %s: %v", id, ret)
++		}
++		names[id] = whitespaceRegexp.ReplaceAllString(name, "_")
++	}
++	return names, nil
++}
++
++// numericVgpuTypeID renders an nvml.VgpuTypeId as the decimal string used by
++// the sysfs vendor-specific VFIO files (current_vgpu_type,
++// creatable_vgpu_types).
++func numericVgpuTypeID(typeID nvml.VgpuTypeId) (string, error) {
++	v := reflect.ValueOf(typeID)
++	if v.CanUint() {
++		return fmt.Sprintf("%d", v.Uint()), nil
++	}
++	return "", fmt.Errorf("unable to determine the numeric vGPU type id of %T", typeID)
++}
+diff --git a/pkg/device_plugin/vfio_vgpu_nvml_test.go b/pkg/device_plugin/vfio_vgpu_nvml_test.go
+new file mode 100644
+index 000000000000..80e403be2bb4
+--- /dev/null
++++ b/pkg/device_plugin/vfio_vgpu_nvml_test.go
+@@ -0,0 +1,188 @@
++/*
++ * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *  * Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ *  * Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *  * Neither the name of NVIDIA CORPORATION nor the names of its
++ *    contributors may be used to endorse or promote products derived
++ *    from this software without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++package device_plugin
++
++import (
++	"github.com/NVIDIA/go-nvml/pkg/nvml"
++	"github.com/NVIDIA/go-nvml/pkg/nvml/mock"
++
++	. "github.com/onsi/ginkgo/v2"
++	. "github.com/onsi/gomega"
++)
++
++// fakeVgpuTypeID has the numeric kind of the driver-backed nvml.VgpuTypeId,
++// which the go-nvml mock (a struct) does not. Names come from
++// fakeVgpuTypeNames; an id without an entry fails GetName.
++type fakeVgpuTypeID uint32
++
++var fakeVgpuTypeNames map[fakeVgpuTypeID]string
++
++func (id fakeVgpuTypeID) GetName() (string, nvml.Return) {
++	name, ok := fakeVgpuTypeNames[id]
++	if !ok {
++		return "", nvml.ERROR_NOT_FOUND
++	}
++	return name, nvml.SUCCESS
++}
++
++func (fakeVgpuTypeID) GetBAR1Info() (nvml.VgpuTypeBar1Info, nvml.Return) { panic("unused") }
++func (fakeVgpuTypeID) GetCapabilities(nvml.VgpuCapability) (bool, nvml.Return) {
++	panic("unused")
++}
++func (fakeVgpuTypeID) GetClass() (string, nvml.Return) { panic("unused") }
++func (fakeVgpuTypeID) GetCreatablePlacements(nvml.Device) (nvml.VgpuPlacementList, nvml.Return) {
++	panic("unused")
++}
++func (fakeVgpuTypeID) GetDeviceID() (uint64, uint64, nvml.Return)     { panic("unused") }
++func (fakeVgpuTypeID) GetFrameRateLimit() (uint32, nvml.Return)       { panic("unused") }
++func (fakeVgpuTypeID) GetFramebufferSize() (uint64, nvml.Return)      { panic("unused") }
++func (fakeVgpuTypeID) GetGpuInstanceProfileId() (uint32, nvml.Return) { panic("unused") }
++func (fakeVgpuTypeID) GetLicense() (string, nvml.Return)              { panic("unused") }
++func (fakeVgpuTypeID) GetMaxInstances(nvml.Device) (int, nvml.Return) { panic("unused") }
++func (fakeVgpuTypeID) GetMaxInstancesPerVm() (int, nvml.Return)       { panic("unused") }
++func (fakeVgpuTypeID) GetNumDisplayHeads() (int, nvml.Return)         { panic("unused") }
++func (fakeVgpuTypeID) GetResolution(int) (uint32, uint32, nvml.Return) {
++	panic("unused")
++}
++func (fakeVgpuTypeID) GetSupportedPlacements(nvml.Device) (nvml.VgpuPlacementList, nvml.Return) {
++	panic("unused")
++}
++
++var _ = Describe("NVML vGPU type name resolution", func() {
++	var nvmllib *mock.Interface
++	var device *mock.Device
++	var shutdownCalls int
++
++	BeforeEach(func() {
++		fakeVgpuTypeNames = map[fakeVgpuTypeID]string{
++			1428: vfioVgpuTypeName1,
++			1414: vfioVgpuTypeName2,
++		}
++		shutdownCalls = 0
++		device = &mock.Device{
++			GetSupportedVgpusFunc: func() ([]nvml.VgpuTypeId, nvml.Return) {
++				return []nvml.VgpuTypeId{fakeVgpuTypeID(1428), fakeVgpuTypeID(1414)}, nvml.SUCCESS
++			},
++		}
++		nvmllib = &mock.Interface{
++			InitFunc: func() nvml.Return { return nvml.SUCCESS },
++			ShutdownFunc: func() nvml.Return {
++				shutdownCalls++
++				return nvml.SUCCESS
++			},
++			DeviceGetHandleByPciBusIdFunc: func(pciBusID string) (nvml.Device, nvml.Return) {
++				if pciBusID != vfioPfAddress {
++					return nil, nvml.ERROR_NOT_FOUND
++				}
++				return device, nvml.SUCCESS
++			},
++		}
++	})
++
++	It("Maps every supported type id of the card to its sanitized name", func() {
++		names, err := supportedVgpuTypeNames(nvmllib, vfioPfAddress)
++
++		Expect(err).ToNot(HaveOccurred())
++		Expect(names).To(Equal(map[string]string{
++			"1428": vfioVgpuResourceName1,
++			"1414": vfioVgpuResourceName2,
++		}))
++		Expect(shutdownCalls).To(Equal(1))
++	})
++
++	It("Proceeds when NVML is already initialized", func() {
++		nvmllib.InitFunc = func() nvml.Return { return nvml.ERROR_ALREADY_INITIALIZED }
++
++		names, err := supportedVgpuTypeNames(nvmllib, vfioPfAddress)
++
++		Expect(err).ToNot(HaveOccurred())
++		Expect(names).To(HaveLen(2))
++	})
++
++	It("Fails when NVML cannot be initialized", func() {
++		nvmllib.InitFunc = func() nvml.Return { return nvml.ERROR_LIBRARY_NOT_FOUND }
++
++		names, err := supportedVgpuTypeNames(nvmllib, vfioPfAddress)
++
++		Expect(err).To(MatchError(ContainSubstring("error initializing NVML")))
++		Expect(names).To(BeNil())
++		Expect(nvmllib.DeviceGetHandleByPciBusIdCalls()).To(BeEmpty())
++	})
++
++	It("Fails when the card has no NVML handle", func() {
++		names, err := supportedVgpuTypeNames(nvmllib, vfioPfAddress2)
++
++		Expect(err).To(MatchError(ContainSubstring("error getting device handle for PCI address " + vfioPfAddress2)))
++		Expect(names).To(BeNil())
++		Expect(shutdownCalls).To(Equal(1))
++	})
++
++	It("Fails when the supported vGPU types cannot be listed", func() {
++		device.GetSupportedVgpusFunc = func() ([]nvml.VgpuTypeId, nvml.Return) {
++			return nil, nvml.ERROR_NOT_SUPPORTED
++		}
++
++		names, err := supportedVgpuTypeNames(nvmllib, vfioPfAddress)
++
++		Expect(err).To(MatchError(ContainSubstring("error getting supported vGPU types for " + vfioPfAddress)))
++		Expect(names).To(BeNil())
++	})
++
++	It("Fails when a type name cannot be read", func() {
++		delete(fakeVgpuTypeNames, 1414)
++
++		names, err := supportedVgpuTypeNames(nvmllib, vfioPfAddress)
++
++		Expect(err).To(MatchError(ContainSubstring("error getting the name of vGPU type 1414")))
++		Expect(names).To(BeNil())
++	})
++
++	It("Fails when a type id is not numeric", func() {
++		device.GetSupportedVgpusFunc = func() ([]nvml.VgpuTypeId, nvml.Return) {
++			return []nvml.VgpuTypeId{fakeVgpuTypeID(1428), &mock.VgpuTypeId{}}, nvml.SUCCESS
++		}
++
++		names, err := supportedVgpuTypeNames(nvmllib, vfioPfAddress)
++
++		Expect(err).To(MatchError(ContainSubstring("unable to determine the numeric vGPU type id")))
++		Expect(names).To(BeNil())
++	})
++
++	Context("numericVgpuTypeID()", func() {
++		It("Renders a numeric type id in decimal", func() {
++			Expect(numericVgpuTypeID(fakeVgpuTypeID(1428))).To(Equal("1428"))
++		})
++
++		It("Rejects a type id that is not numeric", func() {
++			_, err := numericVgpuTypeID(&mock.VgpuTypeId{})
++
++			Expect(err).To(MatchError(ContainSubstring("unable to determine the numeric vGPU type id")))
++		})
++	})
++})
+diff --git a/pkg/device_plugin/vfio_vgpu_test.go b/pkg/device_plugin/vfio_vgpu_test.go
+new file mode 100644
+index 000000000000..d0fc3ac22688
+--- /dev/null
++++ b/pkg/device_plugin/vfio_vgpu_test.go
+@@ -0,0 +1,559 @@
++/*
++ * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *  * Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ *  * Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *  * Neither the name of NVIDIA CORPORATION nor the names of its
++ *    contributors may be used to endorse or promote products derived
++ *    from this software without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++package device_plugin
++
++import (
++	"errors"
++	"os"
++	"path/filepath"
++	"time"
++
++	. "github.com/onsi/ginkgo/v2"
++	. "github.com/onsi/gomega"
++)
++
++var vfioPfAddress = "0000:41:00.0"
++var vfioVfAddress1 = "0000:41:00.4"
++var vfioVfAddress2 = "0000:41:00.5"
++var vfioVfAddress3 = "0000:41:00.6"
++var vfioVfAddress4 = "0000:41:00.7"
++var vfioPfAddress2 = "0000:81:00.0"
++var vfioVfAddress5 = "0000:81:00.4"
++var vfioVgpuTypeName1 = "NVIDIA H200X-141C"
++var vfioVgpuTypeName2 = "NVIDIA H200X-1-18C"
++var vfioVgpuResourceName1 = "NVIDIA_H200X-141C"
++var vfioVgpuResourceName2 = "NVIDIA_H200X-1-18C"
++
++var _ = Describe("Vendor-specific VFIO vGPU", func() {
++	var workDir string
++	var linkDir string
++	var err error
++	var origBasePath string
++
++	type fakeDeviceOptions struct {
++		vendor         string
++		driver         string
++		iommuGroup     string
++		numaNode       string
++		physicalFn     bool
++		physfn         string // parent Physical Function address, for a VF
++		currentType    string
++		creatableTypes string
++	}
++
++	createFakeDevice := func(address string, options fakeDeviceOptions) {
++		deviceDir := filepath.Join(linkDir, address)
++		Expect(os.MkdirAll(deviceDir, 0755)).To(Succeed())
++		Expect(os.WriteFile(filepath.Join(deviceDir, "vendor"), []byte(options.vendor+"\n"), 0644)).To(Succeed())
++		Expect(os.Symlink(filepath.Join(linkDir, "drivers", options.driver), filepath.Join(deviceDir, "driver"))).To(Succeed())
++		if options.iommuGroup != "" {
++			Expect(os.Symlink(filepath.Join(linkDir, "iommu_groups", options.iommuGroup), filepath.Join(deviceDir, "iommu_group"))).To(Succeed())
++		}
++		if options.numaNode != "" {
++			Expect(os.WriteFile(filepath.Join(deviceDir, "numa_node"), []byte(options.numaNode+"\n"), 0644)).To(Succeed())
++		}
++		if options.physicalFn {
++			Expect(os.WriteFile(filepath.Join(deviceDir, "sriov_totalvfs"), []byte("32\n"), 0644)).To(Succeed())
++		}
++		if options.physfn != "" {
++			Expect(os.Symlink(filepath.Join(workDir, options.physfn), filepath.Join(deviceDir, "physfn"))).To(Succeed())
++		}
++		if options.currentType != "" || options.creatableTypes != "" {
++			Expect(os.MkdirAll(filepath.Join(deviceDir, "nvidia"), 0755)).To(Succeed())
++		}
++		if options.currentType != "" {
++			Expect(os.WriteFile(filepath.Join(deviceDir, "nvidia", "current_vgpu_type"), []byte(options.currentType+"\n"), 0644)).To(Succeed())
++		}
++		if options.creatableTypes != "" {
++			Expect(os.WriteFile(filepath.Join(deviceDir, "nvidia", "creatable_vgpu_types"), []byte(options.creatableTypes), 0644)).To(Succeed())
++		}
++		Expect(os.Symlink(deviceDir, filepath.Join(workDir, address))).To(Succeed())
++	}
++
++	BeforeEach(func() {
++		readLink = readLinkFunc
++		readHexIDFromFile = readHexIDFromFileFunc
++		readNUMANode = readNUMANodeFunc
++		readVfioVgpuFile = readVfioVgpuFileFunc
++		isPhysicalFunction = isPhysicalFunctionFunc
++		// NVML is unavailable in unit tests; resolve nothing by default.
++		resolveVgpuTypeNamesViaNVML = func(pfAddress string) (map[string]string, error) {
++			return map[string]string{}, nil
++		}
++
++		linkDir, err = os.MkdirTemp("", "vfio-vgpu-link")
++		Expect(err).ToNot(HaveOccurred())
++		workDir, err = os.MkdirTemp("", "vfio-vgpu-test")
++		Expect(err).ToNot(HaveOccurred())
++		origBasePath = basePath
++		basePath = workDir
++	})
++
++	AfterEach(func() {
++		basePath = origBasePath
++		_ = os.RemoveAll(workDir)
++		_ = os.RemoveAll(linkDir)
++	})
++
++	Context("mergeCreatableVgpuTypes() Tests", func() {
++		It("Parses id and name pairs and sanitizes names", func() {
++			vgpuTypeNames := make(map[string]string)
++			mergeCreatableVgpuTypes(vgpuTypeNames, "1428 : NVIDIA H200X-141C\n1414 : NVIDIA H200X-1-18C\n")
++			Expect(vgpuTypeNames).To(HaveLen(2))
++			Expect(vgpuTypeNames["1428"]).To(Equal(vfioVgpuResourceName1))
++			Expect(vgpuTypeNames["1414"]).To(Equal(vfioVgpuResourceName2))
++		})
++
++		It("Ignores lines that do not match the id and name format", func() {
++			vgpuTypeNames := make(map[string]string)
++			mergeCreatableVgpuTypes(vgpuTypeNames, "ID : vGPU Name\n\ngarbage\n1428 : NVIDIA H200X-141C\n")
++			Expect(vgpuTypeNames).To(HaveLen(1))
++			Expect(vgpuTypeNames["1428"]).To(Equal(vfioVgpuResourceName1))
++		})
++
++		It("Keeps the first name when merged entries conflict", func() {
++			vgpuTypeNames := make(map[string]string)
++			mergeCreatableVgpuTypes(vgpuTypeNames, "1428 : NVIDIA H200X-141C\n")
++			mergeCreatableVgpuTypes(vgpuTypeNames, "1428 : NVIDIA CONFLICTING-NAME\n")
++			Expect(vgpuTypeNames).To(HaveLen(1))
++			Expect(vgpuTypeNames["1428"]).To(Equal(vfioVgpuResourceName1))
++		})
++
++		It("Handles empty content", func() {
++			vgpuTypeNames := make(map[string]string)
++			mergeCreatableVgpuTypes(vgpuTypeNames, "")
++			Expect(vgpuTypeNames).To(BeEmpty())
++		})
++	})
++
++	Context("readVfioVgpuFileFunc() Tests", func() {
++		It("Reads a trimmed value without error", func() {
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress,
++				currentType: "1428",
++			})
++			value, err := readVfioVgpuFileFunc(basePath, vfioVfAddress1, "current_vgpu_type")
++			Expect(err).To(BeNil())
++			Expect(value).To(Equal("1428"))
++		})
++
++		It("Returns an error for a missing file", func() {
++			value, err := readVfioVgpuFileFunc(basePath, vfioVfAddress1, "current_vgpu_type")
++			Expect(err).ShouldNot(BeNil())
++			Expect(value).To(Equal(""))
++		})
++	})
++
++	Context("isPhysicalFunctionFunc() Tests", func() {
++		It("Identifies a Physical Function by sriov_totalvfs", func() {
++			createFakeDevice(vfioPfAddress, fakeDeviceOptions{
++				vendor:     "0x10de",
++				driver:     "nvidia",
++				physicalFn: true,
++			})
++			Expect(isPhysicalFunctionFunc(basePath, vfioPfAddress)).To(BeTrue())
++		})
++
++		It("Does not identify a Virtual Function as a Physical Function", func() {
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor: "0x10de",
++				driver: "nvidia",
++			})
++			Expect(isPhysicalFunctionFunc(basePath, vfioVfAddress1)).To(BeFalse())
++		})
++	})
++
++	Context("createVfioVGpuMap() Tests", func() {
++		BeforeEach(func() {
++			iommuMap = nil
++			bdfToIommuMap = nil
++		})
++
++		It("Discovers configured VFs and groups them by vGPU type name", func() {
++			createFakeDevice(vfioPfAddress, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physicalFn:     true,
++				creatableTypes: "1428 : " + vfioVgpuTypeName1 + "\n1414 : " + vfioVgpuTypeName2 + "\n",
++			})
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress,
++				iommuGroup:  "71",
++				numaNode:    "0",
++				currentType: "1428",
++			})
++			createFakeDevice(vfioVfAddress2, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress,
++				iommuGroup:     "72",
++				numaNode:       "1",
++				currentType:    "1414",
++				creatableTypes: "1414 : " + vfioVgpuTypeName2 + "\n",
++			})
++			// Unconfigured VF
++			createFakeDevice(vfioVfAddress3, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress,
++				iommuGroup:  "73",
++				numaNode:    "0",
++				currentType: "0",
++			})
++			// VF configured with a type that no creatable list resolves
++			createFakeDevice(vfioVfAddress4, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress,
++				iommuGroup:  "74",
++				numaNode:    "0",
++				currentType: "9999",
++			})
++			// GPU passthrough device handled by the vfio-pci discovery
++			createFakeDevice("0000:01:00.0", fakeDeviceOptions{
++				vendor:     "0x10de",
++				driver:     "vfio-pci",
++				iommuGroup: "10",
++			})
++			// Device from another vendor
++			createFakeDevice("0000:02:00.0", fakeDeviceOptions{
++				vendor: "0x8086",
++				driver: "nvidia",
++			})
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(HaveLen(2))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1]).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1][0].addr).To(Equal(vfioVfAddress1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1][0].numaNode).To(Equal(int64(0)))
++			Expect(vfioVGpuMap[vfioVgpuResourceName2]).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName2][0].addr).To(Equal(vfioVfAddress2))
++			Expect(vfioVGpuMap[vfioVgpuResourceName2][0].numaNode).To(Equal(int64(1)))
++
++			Expect(bdfToIommuMap[vfioVfAddress1]).To(Equal("71"))
++			Expect(bdfToIommuMap[vfioVfAddress2]).To(Equal("72"))
++			Expect(iommuMap["71"][0].addr).To(Equal(vfioVfAddress1))
++			Expect(iommuMap["72"][0].addr).To(Equal(vfioVfAddress2))
++
++			Expect(bdfToIommuMap).ToNot(HaveKey(vfioPfAddress))
++			Expect(bdfToIommuMap).ToNot(HaveKey(vfioVfAddress3))
++			Expect(bdfToIommuMap).ToNot(HaveKey(vfioVfAddress4))
++		})
++
++		It("Resolves a reduced-catalog type via the parent PF's NVML, never another card's catalog", func() {
++			// Target card is fully consumed: its creatable list is reduced to
++			// the header, so the card's own catalog cannot resolve the type.
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress,
++				iommuGroup:     "71",
++				numaNode:       "0",
++				currentType:    "1428",
++				creatableTypes: "ID    : vGPU Name\n",
++			})
++			// A free function on ANOTHER card maps the SAME numeric id to a
++			// DIFFERENT profile. Numeric ids are only card-local, so it must
++			// never be borrowed.
++			createFakeDevice(vfioVfAddress5, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress2,
++				iommuGroup:     "81",
++				numaNode:       "0",
++				currentType:    "0",
++				creatableTypes: "1428 : NVIDIA OTHER-NAME\n",
++			})
++			// NVML is the authoritative per-PF source and reports the correct
++			// profile for the target card's id 1428.
++			resolveVgpuTypeNamesViaNVML = func(pfAddress string) (map[string]string, error) {
++				if pfAddress == vfioPfAddress {
++					return map[string]string{"1428": vfioVgpuResourceName1}, nil
++				}
++				return map[string]string{}, nil
++			}
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1]).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1][0].addr).To(Equal(vfioVfAddress1))
++			// The other card's mapping for id 1428 was never borrowed.
++			Expect(vfioVGpuMap).ToNot(HaveKey("NVIDIA_OTHER-NAME"))
++		})
++
++		It("Resolves a type via NVML when no sysfs catalog lists it", func() {
++			// Every function on the host is consumed: all catalogs reduced.
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress,
++				iommuGroup:     "71",
++				numaNode:       "0",
++				currentType:    "1428",
++				creatableTypes: "ID    : vGPU Name\n",
++			})
++			resolvedPFs := []string{}
++			resolveVgpuTypeNamesViaNVML = func(pfAddress string) (map[string]string, error) {
++				resolvedPFs = append(resolvedPFs, pfAddress)
++				return map[string]string{"1428": vfioVgpuResourceName1}, nil
++			}
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1]).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1][0].addr).To(Equal(vfioVfAddress1))
++			Expect(resolvedPFs).To(Equal([]string{vfioPfAddress}))
++		})
++
++		It("Skips the VF when NVML resolution fails too", func() {
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress,
++				iommuGroup:     "71",
++				numaNode:       "0",
++				currentType:    "1428",
++				creatableTypes: "ID    : vGPU Name\n",
++			})
++			resolveVgpuTypeNamesViaNVML = func(pfAddress string) (map[string]string, error) {
++				return nil, errors.New("nvml unavailable")
++			}
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(BeEmpty())
++			Expect(bdfToIommuMap).ToNot(HaveKey(vfioVfAddress1))
++		})
++
++		It("Skips a reduced-catalog VF when NVML is unavailable, never borrowing another card's catalog", func() {
++			// Target card is fully consumed: its creatable list is reduced to
++			// the header.
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress,
++				iommuGroup:     "71",
++				numaNode:       "0",
++				currentType:    "1428",
++				creatableTypes: "ID    : vGPU Name\n",
++			})
++			// Another card maps the same numeric id to a DIFFERENT profile.
++			// With NVML unavailable, the target VF must be skipped rather than
++			// advertised under this other card's (card-local) mapping.
++			createFakeDevice(vfioVfAddress5, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress2,
++				iommuGroup:     "81",
++				numaNode:       "0",
++				currentType:    "0",
++				creatableTypes: "1428 : NVIDIA OTHER-NAME\n",
++			})
++			resolveVgpuTypeNamesViaNVML = func(pfAddress string) (map[string]string, error) {
++				return nil, errors.New("nvml unavailable")
++			}
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(BeEmpty())
++			Expect(bdfToIommuMap).ToNot(HaveKey(vfioVfAddress1))
++		})
++
++		It("Resolves a type name from a sibling unconfigured VF", func() {
++			// Configured VF with an empty creatable list
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress,
++				iommuGroup:  "71",
++				numaNode:    "0",
++				currentType: "1428",
++			})
++			// Sibling unconfigured VF still lists the creatable types
++			createFakeDevice(vfioVfAddress2, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physfn:         vfioPfAddress,
++				iommuGroup:     "72",
++				numaNode:       "0",
++				currentType:    "0",
++				creatableTypes: "1428 : " + vfioVgpuTypeName1 + "\n",
++			})
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1][0].addr).To(Equal(vfioVfAddress1))
++		})
++
++		It("Skips configured VFs when no creatable list resolves their type", func() {
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress,
++				iommuGroup:  "71",
++				numaNode:    "0",
++				currentType: "1428",
++			})
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(BeEmpty())
++		})
++
++		It("Skips a VF whose parent Physical Function cannot be determined", func() {
++			// VF with no physfn symlink at all (readLink fails)
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				iommuGroup:     "71",
++				numaNode:       "0",
++				currentType:    "1428",
++				creatableTypes: "1428 : " + vfioVgpuTypeName1 + "\n",
++			})
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(BeEmpty())
++			Expect(bdfToIommuMap).ToNot(HaveKey(vfioVfAddress1))
++		})
++
++		It("Ignores an nvidia-bound GPU without the vendor-specific VFIO directory before looking for its parent", func() {
++			// GPU used directly by the host driver: not a PF, no physfn, no nvidia/
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:     "0x10de",
++				driver:     "nvidia",
++				iommuGroup: "71",
++			})
++			var requestedLinks []string
++			readLink = func(basePath string, deviceAddress string, link string) (string, error) {
++				requestedLinks = append(requestedLinks, link)
++				return readLinkFunc(basePath, deviceAddress, link)
++			}
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(BeEmpty())
++			Expect(requestedLinks).ToNot(ContainElement(physfnLink))
++		})
++
++		It("Scopes vGPU type ids per physical card so colliding ids on different cards resolve to distinct profiles", func() {
++			// Card 1: PF + one configured VF using type id 50 for profile 1
++			createFakeDevice(vfioPfAddress, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physicalFn:     true,
++				creatableTypes: "50 : " + vfioVgpuTypeName1 + "\n",
++			})
++			createFakeDevice(vfioVfAddress1, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress,
++				iommuGroup:  "71",
++				numaNode:    "0",
++				currentType: "50",
++			})
++			// Card 2: a different physical card that happens to reuse type id
++			// 50 for a completely different profile
++			createFakeDevice(vfioPfAddress2, fakeDeviceOptions{
++				vendor:         "0x10de",
++				driver:         "nvidia",
++				physicalFn:     true,
++				creatableTypes: "50 : " + vfioVgpuTypeName2 + "\n",
++			})
++			createFakeDevice(vfioVfAddress5, fakeDeviceOptions{
++				vendor:      "0x10de",
++				driver:      "nvidia",
++				physfn:      vfioPfAddress2,
++				iommuGroup:  "75",
++				numaNode:    "0",
++				currentType: "50",
++			})
++
++			createVfioVGpuMap()
++
++			Expect(vfioVGpuMap).To(HaveLen(2))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1]).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName1][0].addr).To(Equal(vfioVfAddress1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName2]).To(HaveLen(1))
++			Expect(vfioVGpuMap[vfioVgpuResourceName2][0].addr).To(Equal(vfioVfAddress5))
++		})
++	})
++
++	Context("createDevicePlugins() vfio vGPU Tests", func() {
++		var startedPlugins []string
++
++		BeforeEach(func() {
++			startedPlugins = nil
++			startDevicePlugin = func(dp *GenericDevicePlugin) error {
++				startedPlugins = append(startedPlugins, dp.deviceName)
++				return nil
++			}
++			startVgpuDevicePlugin = func(dp *GenericVGpuDevicePlugin) error {
++				return nil
++			}
++
++			deviceMap = make(map[string][]NvidiaGpuDevice)
++			iommuMap = make(map[string][]NvidiaGpuDevice)
++			bdfToIommuMap = make(map[string]string)
++			gpuVgpuMap = make(map[string][]string)
++			vGpuMap = make(map[string][]NvidiaGpuDevice)
++			vfioVGpuMap = map[string][]NvidiaGpuDevice{
++				vfioVgpuResourceName1: {{addr: vfioVfAddress1, numaNode: 0}},
++				vfioVgpuResourceName2: {{addr: vfioVfAddress2, numaNode: 0}},
++			}
++		})
++
++		AfterEach(func() {
++			startDevicePlugin = startDevicePluginFunc
++			startVgpuDevicePlugin = startVgpuDevicePluginFunc
++			deviceMap = nil
++			iommuMap = nil
++			bdfToIommuMap = nil
++			gpuVgpuMap = nil
++			vGpuMap = nil
++			vfioVGpuMap = nil
++		})
++
++		It("Starts a PCI-style device plugin per discovered vGPU profile", func() {
++			go createDevicePlugins()
++			time.Sleep(1 * time.Second)
++			stop <- struct{}{}
++
++			Expect(startedPlugins).To(ConsistOf(vfioVgpuResourceName1, vfioVgpuResourceName2))
++		})
++	})
++})
+diff --git a/tools/generate-notices.sh b/tools/generate-notices.sh
+index 99bc876ccf0a..e95ba7b19d19 100644
+--- a/tools/generate-notices.sh
++++ b/tools/generate-notices.sh
+@@ -476,6 +476,9 @@ module_source_base() {
+     fi
+ 
+     case "${module}" in
++        github.com/NVIDIA/go-nvml)
++            printf 'https://github.com/NVIDIA/go-nvml/blob/%s/' "${version}"
++            ;;
+         github.com/NVIDIA/gpu-monitoring-tools)
+             printf 'https://github.com/NVIDIA/gpu-monitoring-tools/blob/%s/' "${revision}"
+             ;;
+diff --git a/tools/notices/copyrights.tsv b/tools/notices/copyrights.tsv
+index bac287e1e1a9..d764c4b13635 100644
+--- a/tools/notices/copyrights.tsv
++++ b/tools/notices/copyrights.tsv
+@@ -1,4 +1,12 @@
+ # module	compiled source file (relative to module root)	exact upstream copyright notice
++github.com/NVIDIA/go-nvml	pkg/dl/dl.go	Copyright (c) 2020, NVIDIA CORPORATION.  All rights reserved.
++github.com/NVIDIA/go-nvml	pkg/dl/dl_linux.go	Copyright (c) NVIDIA CORPORATION.  All rights reserved.
++github.com/NVIDIA/go-nvml	pkg/nvml/api.go	Copyright 2023 NVIDIA CORPORATION
++github.com/NVIDIA/go-nvml	pkg/nvml/cgo_helpers.h	Copyright (c) 2020, NVIDIA CORPORATION. All rights reserved.
++github.com/NVIDIA/go-nvml	pkg/nvml/const_static.go	Copyright (c) 2021, NVIDIA CORPORATION.  All rights reserved.
++github.com/NVIDIA/go-nvml	pkg/nvml/gpm.go	Copyright (c) 2022, NVIDIA CORPORATION.  All rights reserved.
++github.com/NVIDIA/go-nvml	pkg/nvml/nvml.h	Copyright 1993-2025 NVIDIA Corporation.  All rights reserved.
++github.com/NVIDIA/go-nvml	pkg/nvml/refcount.go	Copyright 2024 NVIDIA CORPORATION
+ github.com/NVIDIA/gpu-monitoring-tools	bindings/go/nvml/nvml.go	Copyright (c) 2015-2018, NVIDIA CORPORATION. All rights reserved.
+ github.com/NVIDIA/gpu-monitoring-tools	bindings/go/nvml/mig.go	Copyright (c) 2019, NVIDIA CORPORATION. All rights reserved.
+ github.com/NVIDIA/gpu-monitoring-tools	bindings/go/nvml/bindings.go	Copyright (c) 2020, NVIDIA CORPORATION.  All rights reserved.

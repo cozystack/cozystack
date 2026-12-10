@@ -1,0 +1,86 @@
+{{- /*
+  One plugin binary, two DaemonSets. Only vGPU nodes need the NVML fallback
+  and with it the host driver's library; a passthrough node binds its GPUs to
+  vfio-pci and need not have the driver at all. Both run privileged: the
+  plugin's health check watches /dev/vfio/<group>, which the device cgroup of
+  an unprivileged container denies, and the same goroutine re-registers the
+  plugin after a kubelet restart, so without it whole GPUs drop out of
+  allocatable until the pod restarts.
+
+  Nodes are selected by an explicit workload label. The GPU Operator applies
+  sandboxWorkloads.defaultWorkload to an unlabelled node without writing the
+  label, so a node left on that default gets neither DaemonSet: the layout
+  has to label every GPU node it covers, passthrough ones included.
+*/ -}}
+{{- $nvml := required "devicePlugin.hostNVMLLibrary is required" .Values.devicePlugin.hostNVMLLibrary }}
+{{- range $mode := list "vgpu" "passthrough" }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kubevirt-gpu-device-plugin-{{ $mode }}
+  labels:
+    app.kubernetes.io/name: kubevirt-gpu-device-plugin
+    app.kubernetes.io/component: {{ $mode }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubevirt-gpu-device-plugin
+      app.kubernetes.io/component: {{ $mode }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubevirt-gpu-device-plugin
+        app.kubernetes.io/component: {{ $mode }}
+    spec:
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: nvidia.com/gpu.workload.config
+                    operator: In
+                    values:
+                      - vm-{{ $mode }}
+      {{- with $.Values.devicePlugin.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: device-plugin
+          image: {{ printf "%s:%s" $.Values.devicePlugin.image.repository $.Values.devicePlugin.image.tag }}
+          securityContext:
+            privileged: true
+          {{- if eq $mode "vgpu" }}
+          env:
+            # Only the single bound file is on the search path: adding the
+            # host library directory pulls the host glibc into the container.
+            - name: LD_LIBRARY_PATH
+              value: /host-driver-lib
+          {{- end }}
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: vfio
+              mountPath: /dev/vfio
+            {{- if eq $mode "vgpu" }}
+            - name: nvml-lib
+              mountPath: /host-driver-lib/libnvidia-ml.so.1
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+        - name: vfio
+          hostPath:
+            path: /dev/vfio
+        {{- if eq $mode "vgpu" }}
+        - name: nvml-lib
+          hostPath:
+            path: {{ $nvml }}
+            type: File
+        {{- end }}
+{{- end }}

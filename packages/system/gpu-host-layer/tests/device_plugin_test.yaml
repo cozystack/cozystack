@@ -1,0 +1,136 @@
+suite: patched kubevirt-gpu-device-plugin DaemonSets
+
+templates:
+  - templates/device-plugin.yaml
+
+tests:
+  - it: renders one DaemonSet per VM workload mode
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: DaemonSet
+      - equal:
+          path: metadata.name
+          value: kubevirt-gpu-device-plugin-vgpu
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: kubevirt-gpu-device-plugin-passthrough
+        documentIndex: 1
+
+  - it: puts each DaemonSet only on nodes of its workload mode
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchExpressions:
+                - key: nvidia.com/gpu.workload.config
+                  operator: In
+                  values:
+                    - vm-vgpu
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchExpressions:
+                - key: nvidia.com/gpu.workload.config
+                  operator: In
+                  values:
+                    - vm-passthrough
+        documentIndex: 1
+
+  - it: runs the plugin privileged in both modes
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            privileged: true
+
+  - it: binds only the host NVML library file on vGPU nodes, never its directory
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: nvml-lib
+            hostPath:
+              path: /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
+              type: File
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: nvml-lib
+            mountPath: /host-driver-lib/libnvidia-ml.so.1
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LD_LIBRARY_PATH
+            value: /host-driver-lib
+
+  - it: needs no host driver on passthrough nodes
+    documentIndex: 1
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes[?(@.name == "nvml-lib")]
+      - notExists:
+          path: spec.template.spec.containers[0].env
+
+  - it: takes the NVML library path from values
+    documentIndex: 0
+    set:
+      devicePlugin:
+        hostNVMLLibrary: /usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: nvml-lib
+            hostPath:
+              path: /usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1
+              type: File
+
+  - it: refuses an empty NVML library path
+    set:
+      devicePlugin:
+        hostNVMLLibrary: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: devicePlugin.hostNVMLLibrary is required
+
+  - it: mounts the kubelet device-plugin directory and /dev/vfio in both modes
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: device-plugins
+            mountPath: /var/lib/kubelet/device-plugins
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: vfio
+            mountPath: /dev/vfio
+
+  - it: carries no service account token
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: tolerates GPU node taints by default
+    asserts:
+      - contains:
+          path: spec.template.spec.tolerations
+          content:
+            key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+
+  - it: drops the tolerations block when the list is empty
+    set:
+      devicePlugin:
+        tolerations: []
+    asserts:
+      - notExists:
+          path: spec.template.spec.tolerations
