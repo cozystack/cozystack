@@ -106,7 +106,9 @@ spec:
           # 4th arg folds the ouroboros hairpin-NAT assertions onto this cluster;
           # the 5th folds the System -> CustomConfig OIDC lifecycle onto the same
           # ready workers. Neither feature needs another tenant-cluster bringup.
-          run_kubernetes_test 'keys | sort_by(.) | .[-1]' 'test-latest-version' '59991' 'true' 'true' 'true'
+          # The 7th pins the workers to a newer Talos release: the newest
+          # Kubernetes minor is outside the window of the chart's default one.
+          run_kubernetes_test 'keys | sort_by(.) | .[-1]' 'test-latest-version' '59991' 'true' 'true' 'true' "$COZY_E2E_LATEST_TALOS_RELEASE"
         check:
           ($error == null): true
     - script:
