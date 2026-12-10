@@ -9,6 +9,9 @@ Custom patches for piraeus-server (linstor-server) v1.35.3.
   - Source PR: [#491](https://github.com/LINBIT/linstor-server/pull/491)
   - Backported from commit: [`51ae50a84`](https://github.com/kvaps/linstor-server/commit/51ae50a84dcb98093f543b819652c750a94d96c9)
   - Rebased onto v1.35.3, where `DrbdAdm` gained the `DFLT_WINDOWS_TIMEOUT_MS` constant; `DrbdadmAdjust` still receives the failed `OutputData` through `ExtCmdFailedException`, so its own retry on "Resize not allowed during resync" keeps working on top of this one.
+- **volume-initialized-after-mkfs.diff** — Create the file system before the initial replica reports the volume initialized. The satellite used to report `DRBD_INITIALIZED` first; when the wait for a primary-capable state then failed with `Device did not get ready within 2000ms`, the flag was already set, mkfs never ran again, and the PVC bound to an empty device that every replica reported `UpToDate`. The wait itself failed without waiting, because a diskful volume that was not attached yet reported `DISKLESS`, which counted as ready. The patch no longer counts `DISKLESS` as ready for a diskful resource, decides on one evaluation per wakeup, notifies the controller only after the file system exists, and keeps a volume marked for mkfs until it is dealt with, so a failure is retried on the next run.
+  - Issue: [cozystack#3854](https://github.com/cozystack/cozystack/issues/3854), upstream [LINBIT/linstor-server#526](https://github.com/LINBIT/linstor-server/issues/526)
+  - Source PR: [#601](https://github.com/LINBIT/linstor-server/pull/601)
 - **native-protoc.diff** — Download the protoc build for the build host's architecture instead of always `linux-x86_64`. The builder stage runs on `$BUILDPLATFORM`, so on a native arm64 builder the x86_64 protoc cannot execute and `./gradlew generateJava` fails with `Syntax error: ")" unexpected`.
   - Not proposed upstream yet.
 
