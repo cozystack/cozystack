@@ -1,0 +1,180 @@
+suite: GPU host agent
+
+templates:
+  - templates/agent.yaml
+  - templates/agent-admission-policy.yaml
+
+release:
+  namespace: cozy-gpu-host-layer
+
+tests:
+  - it: runs the agent only on vGPU nodes
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchExpressions:
+                - key: nvidia.com/gpu.workload.config
+                  operator: In
+                  values:
+                    - vm-vgpu
+
+  - it: runs the agent privileged with the host NVML library and its node name
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.privileged
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.nodeName
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LD_LIBRARY_PATH
+            value: /host-driver-lib
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: nvml-lib
+            hostPath:
+              path: /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
+              type: File
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: nvml-lib
+            mountPath: /host-driver-lib/libnvidia-ml.so.1
+            readOnly: true
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: gpu-host-agent
+
+  - it: tolerates GPU node taints like the device plugin and runs node-critical
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - equal:
+          path: spec.template.spec.tolerations
+          value:
+            - key: nvidia.com/gpu
+              operator: Exists
+              effect: NoSchedule
+            - key: CriticalAddonsOnly
+              operator: Exists
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: system-node-critical
+
+  - it: drops the agent's tolerations block when the list is empty
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    set:
+      devicePlugin:
+        tolerations: []
+    asserts:
+      - notExists:
+          path: spec.template.spec.tolerations
+
+  - it: reads nodes cluster-wide and nothing else there
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["nodes"]
+              verbs: ["get", "list", "watch"]
+
+  - it: may only list and delete pods in its own namespace
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["list", "delete"]
+
+  - it: binds the namespace's agent service account
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: gpu-host-agent
+              namespace: cozy-gpu-host-layer
+
+  - it: binds the namespace's agent service account to its Role
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: gpu-host-agent
+              namespace: cozy-gpu-host-layer
+      - equal:
+          path: roleRef.name
+          value: gpu-host-agent
+
+  - it: scopes the restart policy to the agent of this release
+    template: templates/agent-admission-policy.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: request.userInfo.username == "system:serviceaccount:cozy-gpu-host-layer:gpu-host-agent"
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+
+  - it: denies what the restart policy refuses
+    template: templates/agent-admission-policy.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicyBinding
+    asserts:
+      - equal:
+          path: spec.validationActions
+          value: ["Deny"]
+      - equal:
+          path: spec.policyName
+          value: gpu-host-agent-plugin-restart
