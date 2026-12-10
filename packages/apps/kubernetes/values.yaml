@@ -78,7 +78,7 @@ storageClass: replicated
 ## @value v1.33
 ## @value v1.32
 
-## @param {Version} version - Kubernetes major.minor version to deploy. Worker pools on a version the default Talos release does not support must set a Talos release that does.
+## @param {Version} version - Kubernetes major.minor version to deploy. v1.32 and v1.33 are deprecated and will be removed in a later release. Worker pools on a version the default Talos release does not support must set a Talos release that does.
 version: "v1.35"
 
 

@@ -24,7 +24,7 @@ type ConfigSpec struct {
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
-	// Kubernetes major.minor version to deploy. Worker pools on a version the default Talos release does not support must set a Talos release that does.
+	// Kubernetes major.minor version to deploy. v1.32 and v1.33 are deprecated and will be removed in a later release. Worker pools on a version the default Talos release does not support must set a Talos release that does.
 	// +kubebuilder:default:="v1.35"
 	Version Version `json:"version"`
 	// External hostname for Kubernetes cluster. Defaults to `kubernetes-<cluster-name>.<tenant-host>` if empty.
