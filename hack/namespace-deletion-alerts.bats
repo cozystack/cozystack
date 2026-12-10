@@ -15,7 +15,7 @@ VMALERT_TOOL_IMAGE="victoriametrics/vmalert-tool:v1.136.0@sha256:417346d7b6fdb66
   yq '.spec' "$REPO_ROOT/packages/system/monitoring-agents/alerts/namespace-deletion.yaml" > "$work/rules.yaml" || rc=$?
   cp "$REPO_ROOT/hack/testdata/namespace-deletion-alerts/unittest.yaml" "$work/unittest.yaml" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    docker run --rm --network none -v "$work:/w:ro" "$VMALERT_TOOL_IMAGE" \
+    docker_run_copied "$work:/w:ro" -- --network none "$VMALERT_TOOL_IMAGE" \
       unittest --files /w/unittest.yaml > "$work/out" 2>&1 || rc=$?
     cat "$work/out"
   fi

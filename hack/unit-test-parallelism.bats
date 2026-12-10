@@ -7,7 +7,8 @@ load test_helper
     tmp=$(mktemp -d)
     mkdir "$tmp/bin"
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" >> "$BATS_ARG_LOG"' > "$tmp/bin/bats"
-    chmod +x "$tmp/bin/bats"
+    printf '%s\n' '#!/bin/sh' 'echo "GNU parallel 20260722"' > "$tmp/bin/parallel"
+    chmod +x "$tmp/bin/bats" "$tmp/bin/parallel"
     expected=$(MAKEFLAGS= MAKELEVEL= make --no-print-directory -s print-bats-unit-files)
     [ -n "$expected" ]
     MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" BATS_ARG_LOG="$tmp/args" \

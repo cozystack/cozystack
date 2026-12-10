@@ -14,6 +14,9 @@
 # recognizes only @test blocks and a bare `}` on its own line. The tests avoid
 # `run` and `$status` for that compatibility path and use direct shell assertions.
 #
+# rm takes short options because BSD rm, the one macOS ships, rejects the long
+# ones: -r recursive, -f force.
+#
 # Run with: bats hack/run-kubernetes-drain_test.bats
 # -----------------------------------------------------------------------------
 
@@ -129,7 +132,7 @@ load test_helper
         echo "the read ran although its deadline had passed" >&2
         exit 1
     fi
-    rm --recursive --force "$tmp"
+    rm -rf "$tmp"
 }
 
 @test "an etcd reclamation read is cut off at the deadline, not at its own 20s" {
@@ -149,5 +152,5 @@ load test_helper
         echo "expected the 20s cap far from the deadline, got: $(cat "$tmp/timeout.args")" >&2
         exit 1
     fi
-    rm --recursive --force "$tmp"
+    rm -rf "$tmp"
 }

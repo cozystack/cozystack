@@ -233,11 +233,13 @@ print-bats-unit-files:
 
 # `bats -j` needs GNU parallel and exits non-zero rather than degrading when it
 # is missing. moreutils also ships a command named parallel, so identify the GNU
-# implementation from its version output before enabling concurrency. Resolve
-# the probe once per make process; `?=` would keep the `$(shell ...)` recursive
-# and rerun it at every expansion.
+# implementation from its version output before enabling concurrency. nproc is
+# GNU coreutils, so a host without it counts CPUs through getconf. Resolve the
+# probe once per make process; `?=` would keep the `$(shell ...)` recursive and
+# rerun it at every expansion.
+GNU_PARALLEL_PROBE = parallel --version 2>/dev/null | grep -q '^GNU parallel '
 ifndef BATS_JOBS
-BATS_JOBS := $(shell parallel --version 2>/dev/null | grep -q '^GNU parallel ' && nproc 2>/dev/null || echo 1)
+BATS_JOBS := $(shell $(GNU_PARALLEL_PROBE) && { nproc 2>/dev/null || getconf _NPROCESSORS_ONLN; } || echo 1)
 endif
 
 print-bats-jobs:
@@ -259,6 +261,10 @@ bats-unit-tests:
 		echo "ERROR: bats not found. Install bats-core >= 1.5 — https://bats-core.readthedocs.io"; \
 		exit 1; \
 	}
+	@if [ "$(BATS_JOBS)" != 1 ] && ! $(GNU_PARALLEL_PROBE); then \
+		echo "ERROR: BATS_JOBS=$(BATS_JOBS) needs GNU parallel on PATH; install it or set BATS_JOBS=1"; \
+		exit 1; \
+	fi
 	@mkdir -p "$(BATS_REPORT_DIR)"
 	bats -j $(BATS_JOBS) --report-formatter junit -o "$(BATS_REPORT_DIR)" $(BATS_UNIT_FILES)
 
@@ -286,9 +292,12 @@ BATS_POSIX_COMPAT_FILES := $(sort \
 	hack/seaweedfs-naming-audit.bats \
 )
 
-# CI's /bin/sh is dash. Keep the interpreter overridable so contributors can
-# run the same compatibility lane explicitly on hosts whose /bin/sh differs.
-BATS_POSIX_SHELL ?= /bin/sh
+# CI's /bin/sh is dash, so the lane takes dash from PATH wherever it exists:
+# on a host whose /bin/sh is bash, /bin/sh would accept the bashisms the lane
+# is there to catch.
+ifndef BATS_POSIX_SHELL
+BATS_POSIX_SHELL := $(shell command -v dash 2>/dev/null || echo /bin/sh)
+endif
 COZYTEST_TRACE ?= 0
 
 print-bats-posix-compat-files:
