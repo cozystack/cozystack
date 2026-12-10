@@ -65,6 +65,31 @@ tests:
           value: test-mongodb-s3-creds
         documentIndex: 0
 
+  - it: sets backup-agent resources instead of inheriting the tenant 128Mi limit
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      backup:
+        enabled: true
+        destinationPath: s3://my-bucket/mongodb-src/
+        endpointURL: https://s3.example.org
+    asserts:
+      - equal:
+          path: spec.backup.resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
   # useSystemBucket: enabled stays true (pbm agents run) but the chart omits
   # spec.backup.storages entirely - the cozy-default BackupClass driver
   # SSA-injects it at BackupJob time, so Helm must not own that subtree.
