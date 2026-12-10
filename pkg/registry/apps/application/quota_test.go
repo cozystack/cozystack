@@ -281,6 +281,132 @@ func TestValidateTenantResourceQuotas(t *testing.T) {
 	}
 }
 
+// TestValidateTenantResourceQuotas_PrefixedKeys: resourceQuotas takes
+// shorthand keys only, so a declaration with a requests. or limits. key is
+// refused, whatever its ancestors declare.
+func TestValidateTenantResourceQuotas_PrefixedKeys(t *testing.T) {
+	tests := []struct {
+		name        string
+		parent      *helmv2.HelmRelease
+		childQuotas map[string]string
+	}{
+		{
+			name:        "child declaring requests.cpu is rejected",
+			parent:      tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "10"}),
+			childQuotas: map[string]string{"requests.cpu": "1"},
+		},
+		{
+			name:        "child declaring limits.memory is rejected under an unbounded parent",
+			parent:      tenantHelmRelease(t, "foo", "tenant-root", nil),
+			childQuotas: map[string]string{"limits.memory": "1Gi"},
+		},
+		{
+			name:        "child declaring a prefixed extended resource is rejected",
+			parent:      tenantHelmRelease(t, "foo", "tenant-root", nil),
+			childQuotas: map[string]string{"requests.example.com/device": "1"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTenantREST(t, tc.parent)
+			errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "baz", "tenant-foo", tc.childQuotas))
+			if len(errs) == 0 {
+				t.Fatalf("validateTenantResourceQuotas admitted %v, want it refused", tc.childQuotas)
+			}
+		})
+	}
+}
+
+// TestValidateTenantResourceQuotas_StoredPrefixedKeys: a tenant stored before
+// prefixed keys were refused is read the way the tenant quota controller reads
+// it. Its prefixed key declares no budget of the shorthand resource, so it
+// reserves nothing, bounds nothing, and its usage stays in its parent's pool.
+func TestValidateTenantResourceQuotas_StoredPrefixedKeys(t *testing.T) {
+	tests := []struct {
+		name        string
+		parent      *helmv2.HelmRelease
+		sibling     *helmv2.HelmRelease
+		siblingUsed map[string]string
+		childQuotas map[string]string
+		wantDenied  bool
+	}{
+		{
+			// 8 in use by the sibling + 8 requested exceed the parent's 10.
+			name:        "sibling usage counts in the parent's pool",
+			parent:      tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"example.com/device": "10"}),
+			sibling:     tenantHelmRelease(t, "bar", "tenant-foo", map[string]string{"requests.example.com/device": "2"}),
+			siblingUsed: map[string]string{"requests.example.com/device": "8"},
+			childQuotas: map[string]string{"example.com/device": "8"},
+			wantDenied:  true,
+		},
+		{
+			name:        "the rest of the parent's pool stays grantable",
+			parent:      tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"example.com/device": "10"}),
+			sibling:     tenantHelmRelease(t, "bar", "tenant-foo", map[string]string{"requests.example.com/device": "2"}),
+			siblingUsed: map[string]string{"requests.example.com/device": "8"},
+			childQuotas: map[string]string{"example.com/device": "2"},
+			wantDenied:  false,
+		},
+		{
+			name:        "sibling cpu usage counts in the parent's pool",
+			parent:      tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "10"}),
+			sibling:     tenantHelmRelease(t, "bar", "tenant-foo", map[string]string{"requests.cpu": "2"}),
+			siblingUsed: map[string]string{"limits.cpu": "6"},
+			childQuotas: map[string]string{"cpu": "6"},
+			wantDenied:  true,
+		},
+		{
+			// The parent's prefixed key bounds nothing at runtime, and no
+			// other ancestor declares cpu.
+			name:        "parent stored with requests.cpu does not bound a child's cpu",
+			parent:      tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"requests.cpu": "10"}),
+			childQuotas: map[string]string{"cpu": "11"},
+			wantDenied:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := []client.Object{tc.parent}
+			if tc.sibling != nil {
+				objects = append(objects, tc.sibling)
+			}
+			if tc.siblingUsed != nil {
+				objects = append(objects, usageQuota(t, "tenant-foo-bar", "tenant-quota", tc.siblingUsed))
+			}
+			r := newTenantREST(t, objects...)
+
+			errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "baz", "tenant-foo", tc.childQuotas))
+			if gotDenied := len(errs) > 0; gotDenied != tc.wantDenied {
+				t.Fatalf("validateTenantResourceQuotas denied=%v, want %v (errors: %v)", gotDenied, tc.wantDenied, errs)
+			}
+		})
+	}
+}
+
+func TestPrefixedQuotaKey(t *testing.T) {
+	cases := []struct {
+		key          string
+		wantShort    string
+		wantPrefixed bool
+	}{
+		{"cpu", "cpu", false},
+		{"requests.cpu", "cpu", true},
+		{"limits.memory", "memory", true},
+		{"requests.storage", "storage", true},
+		{"requests.nvidia.com/gpu", "nvidia.com/gpu", true},
+		{"services.loadbalancers", "services.loadbalancers", false},
+		{"requests.", "requests.", false},
+	}
+	for _, tc := range cases {
+		short, prefixed := prefixedQuotaKey(tc.key)
+		if short != tc.wantShort || prefixed != tc.wantPrefixed {
+			t.Errorf("prefixedQuotaKey(%q) = (%q, %v), want (%q, %v)", tc.key, short, prefixed, tc.wantShort, tc.wantPrefixed)
+		}
+	}
+}
+
 // TestValidateTenantResourceQuotas_UpdateExcludesSelf verifies that raising a
 // tenant's own quota does not double-count its existing carve-out as a sibling.
 func TestValidateTenantResourceQuotas_UpdateExcludesSelf(t *testing.T) {
