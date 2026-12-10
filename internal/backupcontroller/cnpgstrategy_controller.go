@@ -195,12 +195,10 @@ const (
 
 	cnpgClusterHealthyPhase = "Cluster in healthy state"
 
-	// Condition Type recorded on a BackupJob that has to attach the
-	// barman-cloud plugin to a Cluster carrying none: a fresh platform-flow
-	// app, or one an in-place restore re-rendered. Attaching it changes the
-	// instance pod spec (the plugin injects its sidecar), so CNPG rolls every
-	// instance, and a cnpg.io/Backup created meanwhile fails with "requested
-	// plugin is not available" or "instance manager was restarted during
+	// Condition Type recorded while a BackupJob waits for a barman-cloud plugin
+	// attach or sidecar configuration change. Both changes roll every instance,
+	// and a cnpg.io/Backup created meanwhile fails with "requested plugin is not
+	// available" or "instance manager was restarted during
 	// backup" and never recovers. False holds the Backup back; the instance
 	// pods must postdate its LastTransitionTime and the Cluster's
 	// cnpgPluginAttachedAtAnnotation (see cnpgReasonAttachingPlugin and
@@ -208,9 +206,9 @@ const (
 	backupCondPluginRolledOut = "PluginRolledOut"
 
 	// Reason of the PluginRolledOut latch recorded before the write that
-	// attaches the plugin. Every write of this job that attaches it replaces
-	// the condition with its own time, which retries can put long after the
-	// latch.
+	// attaches the plugin or changes its sidecar configuration. Every such
+	// write replaces the condition with its own time, which retries can put
+	// long after the latch.
 	cnpgReasonAttachingPlugin = "AttachingPlugin"
 
 	// Condition Type recorded while writing the WAL archive destination keeps
@@ -232,10 +230,10 @@ const (
 	// serverName the Cluster archived under.
 	cnpgWrittenDestinationAnnotation = "backups.cozystack.io/cnpg-written-destination"
 
-	// Annotation on a cnpg.io/Cluster carrying, as RFC 3339, when a backup
-	// job attached the barman-cloud plugin. It is written by the same apply
-	// that attaches the plugin, so unlike the PluginRolledOut condition it
-	// cannot be lost to a failed BackupJob status write after the attach.
+	// Annotation on a cnpg.io/Cluster carrying, as RFC 3339, the time of the
+	// latest barman-cloud plugin attach or sidecar configuration change. The
+	// durable record keeps a lost BackupJob status write from resetting the
+	// rollout deadline to an older latch.
 	cnpgPluginAttachedAtAnnotation = "backups.cozystack.io/barman-plugin-attached-at"
 
 	// CloudNativePG's utils.FencedInstanceAnnotation: a JSON list of fenced
@@ -246,6 +244,11 @@ const (
 	// last changed its configuration. It is written by the apply that makes
 	// the change, so it cannot be lost apart from it.
 	cnpgDestinationChangedAtAnnotation = "backups.cozystack.io/destination-changed-at"
+
+	// Annotation on the ObjectStore carrying when its instance sidecar
+	// configuration last changed. A retry uses it to tell whether the Cluster
+	// rollout timestamp still needs to be recorded after a failed Cluster apply.
+	cnpgSidecarChangedAtAnnotation = "backups.cozystack.io/sidecar-changed-at"
 
 	// Annotation on the ObjectStore naming the BackupJob whose apply last
 	// wrote it. Written by that apply, it holds the destination for that job
@@ -479,7 +482,6 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		}
 	}
 
-	attemptedAt := metav1.Now()
 	attachment, err := r.applyClusterPluginBackup(ctx, j.Namespace, clusterName, rendered, serverName, existingBackup != nil || awaitingRollout, writeDestination, j.Name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -530,12 +532,15 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 	}
 
 	rolledOut := false
-	if existingBackup == nil && (attachment.missing || awaitingRollout) {
+	if existingBackup == nil && (attachment.missing || attachment.sidecarChanged || awaitingRollout) {
 		if !awaitingRollout {
 			// Latch before attaching: if this write is lost, the next pass
 			// still finds the plugin missing instead of a Cluster that looks
 			// ready to back up while CNPG rolls it.
 			message := fmt.Sprintf("attaching the barman-cloud plugin to cnpg.io/Cluster %s/%s, which rolls its instances", j.Namespace, clusterName)
+			if !attachment.missing {
+				message = fmt.Sprintf("changing the barman-cloud sidecar configuration of cnpg.io/Cluster %s/%s, which rolls its instances", j.Namespace, clusterName)
+			}
 			apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 				Type:    backupCondPluginRolledOut,
 				Status:  metav1.ConditionFalse,
@@ -553,20 +558,25 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 			}
 			return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
 		}
-		if attachment.missing {
-			// This write attached the plugin, so its rollout starts here:
-			// instances recreated since the latch, or by a restore that
-			// re-rendered the Cluster without the plugin, run without it. A
-			// plugin someone else attached since the latch keeps it: the
-			// rollout that attach started may already be over.
+		if attachment.missing || attachment.sidecarChanged || attachment.rolloutStartRecorded {
+			// This write starts the rollout, so instances recreated since the
+			// latch may predate the Cluster update and do not prove the new
+			// configuration has rolled out yet.
 			message := fmt.Sprintf("attached the barman-cloud plugin to cnpg.io/Cluster %s/%s, waiting for its instances to roll", j.Namespace, clusterName)
+			if attachment.sidecarChanged {
+				message = fmt.Sprintf("changed the barman-cloud sidecar configuration of cnpg.io/Cluster %s/%s, waiting for its instances to roll", j.Namespace, clusterName)
+			}
+			rolloutStartedAt, ok, err := cnpgRecordedTime(attachment.attachedAt)
+			if err != nil || !ok {
+				return r.markBackupJobFailed(ctx, j, fmt.Sprintf("cannot tell when the barman-cloud plugin rollout started: %v", err))
+			}
 			apimeta.RemoveStatusCondition(&j.Status.Conditions, backupCondPluginRolledOut)
 			apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 				Type:               backupCondPluginRolledOut,
 				Status:             metav1.ConditionFalse,
 				Reason:             "WaitingForPluginRollout",
 				Message:            message,
-				LastTransitionTime: attemptedAt,
+				LastTransitionTime: metav1.NewTime(rolloutStartedAt),
 			})
 			apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 				Type:    "Ready",
@@ -625,30 +635,32 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		apimeta.RemoveStatusCondition(&j.Status.Conditions, "Ready")
 		rolledOut = true
 	} else if existingBackup == nil && attachment.attachedAt != "" {
-		// Another backup job attached the plugin, and its rollout can still
-		// be running while the attach is recent; past the rollout deadline
-		// this job stops waiting. The record is that job's: one this job
-		// cannot use does not fail it.
+		// Another backup job or the chart attached the plugin, so this job
+		// cannot refresh the rollout start. It still must not create a Backup
+		// against an instance that predates that rollout.
 		recorded, _, err := cnpgRecordedTime(attachment.attachedAt)
 		if err != nil {
 			logger.Info("ignoring an unusable attach record another backup job left",
 				"cluster", clusterName, "annotation", cnpgPluginAttachedAtAnnotation, "error", err)
-		} else if time.Since(recorded) < cnpgDefaultBackupDeadline {
+		} else {
+			recordedAt := metav1.NewTime(recorded)
 			var pending string
 			if attachment.fenced {
 				// A fenced Cluster is neither healthy nor ready until the
 				// fence is lifted, however far the rollout got, so only an
 				// instance pod older than the attach shows it unfinished.
-				// Past that the Backup is created, and the bound on a
-				// stalled Backup applies to it.
-				pending, err = r.cnpgInstancePodsPending(ctx, j.Namespace, clusterName, metav1.NewTime(recorded), false)
+				pending, err = r.cnpgInstancePodsPending(ctx, j.Namespace, clusterName, recordedAt, false)
 			} else {
-				pending, err = r.cnpgPluginRolloutPending(ctx, j.Namespace, clusterName, attachment, metav1.NewTime(recorded))
+				pending, err = r.cnpgPluginRolloutPending(ctx, j.Namespace, clusterName, attachment, recordedAt)
 			}
 			if err != nil {
 				return ctrl.Result{}, err
 			}
 			if pending != "" {
+				if cnpgBackupDeadlineExceeded(&recordedAt) {
+					return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
+						"barman-cloud plugin rollout did not finish within %s: %s", cnpgDefaultBackupDeadline, pending))
+				}
 				return r.waitCNPGBackupJob(ctx, j, "WaitingForPluginRollout", pending)
 			}
 		}
@@ -1142,9 +1154,17 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 		RetentionPolicy:              t.BarmanObjectStore.RetentionPolicy,
 		InstanceSidecarConfiguration: barmanSidecarConfiguration(),
 	}
-	changedAt, err := r.objectStoreChangeRecord(ctx, objStore)
+	changedAt, sidecarChanged, sidecarChangedAt, err := r.objectStoreChangeRecord(ctx, objStore)
 	if err != nil {
 		return cnpgPluginAttachment{}, err
+	}
+	if sidecarChanged && !attach {
+		// Like a missing plugin: report the change without writing, so the
+		// caller latches the rollout before the write. A lost latch then
+		// leaves the ObjectStore unchanged, and the next pass sees the same
+		// change again instead of a Cluster that looks ready to back up.
+		attachment.sidecarChanged = true
+		return attachment, nil
 	}
 	// Only a job without a Backup of its own writes, and the queue let it
 	// through, so it holds the destination from this write while it runs
@@ -1153,18 +1173,31 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 	if !changedAt.IsZero() {
 		objStore.Annotations[cnpgDestinationChangedAtAnnotation] = changedAt.UTC().Format(time.RFC3339)
 	}
+	if sidecarChangedAt != "" {
+		objStore.Annotations[cnpgSidecarChangedAtAnnotation] = sidecarChangedAt
+	}
 	if err := r.Patch(ctx, objStore, client.Apply, client.FieldOwner(cnpgFieldManager), client.ForceOwnership); err != nil {
 		return cnpgPluginAttachment{}, fmt.Errorf("apply ObjectStore %s/%s: %w", namespace, objStoreName, err)
 	}
 	attachment.destinationChangedAt = changedAt
+	attachment.sidecarChanged = sidecarChanged
 
 	patch := newCNPGClusterPatch(namespace, clusterName)
 	patch.Spec.Plugins = []cnpgtypes.PluginConfiguration{buildBarmanPlugin(objStoreName, serverName)}
 	// Re-sent unchanged on later applies: the field manager owns it, and an
 	// apply that left it out would delete it.
 	stamp := existing.Annotations[cnpgPluginAttachedAtAnnotation]
-	if attachment.missing {
-		stamp = metav1.Now().UTC().Format(time.RFC3339)
+	rolloutStartedAt, markerOK, err := cnpgRecordedTime(sidecarChangedAt)
+	if err != nil {
+		return cnpgPluginAttachment{}, fmt.Errorf("invalid ObjectStore %s/%s %s annotation: %w", namespace, objStoreName, cnpgSidecarChangedAtAnnotation, err)
+	}
+	clusterStartedAt, clusterStampOK, err := cnpgRecordedTime(stamp)
+	needsRolloutStamp := attachment.missing || sidecarChanged ||
+		(markerOK && (err != nil || !clusterStampOK || rolloutStartedAt.After(clusterStartedAt)))
+	if needsRolloutStamp {
+		// Pods recreated between the ObjectStore write and this Cluster apply
+		// may still run the previous sidecar configuration.
+		stamp = r.clock().UTC().Format(time.RFC3339Nano)
 	}
 	if stamp != "" {
 		patch.Annotations = map[string]string{cnpgPluginAttachedAtAnnotation: stamp}
@@ -1172,6 +1205,8 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 	if err := r.Patch(ctx, patch, client.Apply, client.FieldOwner(cnpgFieldManager), client.ForceOwnership); err != nil {
 		return cnpgPluginAttachment{}, err
 	}
+	attachment.attachedAt = stamp
+	attachment.rolloutStartRecorded = needsRolloutStamp
 	return attachment, nil
 }
 
@@ -1179,34 +1214,48 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 // apply of desired should carry: the time of this write when it changes the
 // configuration, otherwise the record the live ObjectStore already carries,
 // re-sent so the apply does not delete it, and zero when there is none.
-// "Changes" is judged on the configuration a server-side dry run of the same
-// apply returns, not on desired, so values the apiserver defaults or another
-// field manager owns do not read as a change on every pass. Creating the
-// ObjectStore stamps no time: the plugin cannot hold a stale copy of an
+// sidecarChanged reports that the apply changes the instanceSidecarConfiguration
+// the live ObjectStore carries; CloudNativePG rolls the instances for that
+// change as it does for an attach, so the caller holds the Backup back for the
+// rollout. "Changes" is judged on the configuration a server-side dry run of
+// the same apply returns, not on desired, so values the apiserver defaults or
+// another field manager owns do not read as a change on every pass. Creating
+// the ObjectStore stamps no time: the plugin cannot hold a stale copy of an
 // object that did not exist, short of one deleted and recreated by hand
 // within the cache's lifetime.
-func (r *BackupJobReconciler) objectStoreChangeRecord(ctx context.Context, desired *cnpgtypes.ObjectStore) (time.Time, error) {
+func (r *BackupJobReconciler) objectStoreChangeRecord(ctx context.Context, desired *cnpgtypes.ObjectStore) (changedAt time.Time, sidecarChanged bool, sidecarChangedAt string, err error) {
 	live := &cnpgtypes.ObjectStore{}
 	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
 		if apierrors.IsNotFound(err) {
-			return time.Time{}, nil
+			return time.Time{}, false, "", nil
 		}
-		return time.Time{}, fmt.Errorf("read ObjectStore %s/%s: %w", desired.Namespace, desired.Name, err)
+		return time.Time{}, false, "", fmt.Errorf("read ObjectStore %s/%s: %w", desired.Namespace, desired.Name, err)
 	}
 	dry := desired.DeepCopy()
 	if err := r.Patch(ctx, dry, client.Apply, client.FieldOwner(cnpgFieldManager), client.ForceOwnership, client.DryRunAll); err != nil {
-		return time.Time{}, fmt.Errorf("dry-run apply ObjectStore %s/%s: %w", desired.Namespace, desired.Name, err)
+		return time.Time{}, false, "", fmt.Errorf("dry-run apply ObjectStore %s/%s: %w", desired.Namespace, desired.Name, err)
+	}
+	sidecarChanged = !apiequality.Semantic.DeepEqual(live.Spec.InstanceSidecarConfiguration, dry.Spec.InstanceSidecarConfiguration)
+	sidecarChangedAt = live.Annotations[cnpgSidecarChangedAtAnnotation]
+	if sidecarChanged {
+		sidecarChangedAt = r.clock().UTC().Format(time.RFC3339Nano)
+	} else if sidecarChangedAt != "" {
+		if _, ok, err := cnpgRecordedTime(sidecarChangedAt); err != nil || !ok {
+			// An invalid record cannot prove that the Cluster's rollout clock is
+			// current; refresh it conservatively with this successful apply.
+			sidecarChangedAt = r.clock().UTC().Format(time.RFC3339Nano)
+		}
 	}
 	if !apiequality.Semantic.DeepEqual(live.Spec.Configuration, dry.Spec.Configuration) {
-		return time.Now(), nil
+		return time.Now(), sidecarChanged, sidecarChangedAt, nil
 	}
 	recorded, _, err := cnpgRecordedTime(live.Annotations[cnpgDestinationChangedAtAnnotation])
 	if err != nil {
 		// Nothing says when the cache expires; this write's time is the
 		// latest it can be.
-		return time.Now(), nil
+		return time.Now(), sidecarChanged, sidecarChangedAt, nil
 	}
-	return recorded, nil
+	return recorded, sidecarChanged, sidecarChangedAt, nil
 }
 
 // destinationClaimHolder returns the BackupJob other than j that the
@@ -1271,6 +1320,13 @@ type cnpgPluginAttachment struct {
 	// destinationChangedAt is the cnpgDestinationChangedAtAnnotation this
 	// pass applied to the ObjectStore, zero when it wrote none.
 	destinationChangedAt time.Time
+	// sidecarChanged is set when this pass applied an instanceSidecarConfiguration
+	// that differs from the one the ObjectStore carried, which rolls the
+	// instances the same way an attach does.
+	sidecarChanged bool
+	// rolloutStartRecorded is set when this pass successfully wrote a new
+	// Cluster rollout timestamp, including after an earlier Cluster apply failed.
+	rolloutStartRecorded bool
 	clusterStatus        cnpgtypes.ClusterStatus
 	// fenced is set while the Cluster carries a non-empty
 	// cnpgFencedInstancesAnnotation.
