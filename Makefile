@@ -129,7 +129,7 @@ test:
 	make -C packages/core/testing apply
 	make -C packages/core/testing e2e
 
-unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check test-check-readiness migrations-target-check values-injection-check
+unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check test-check-readiness migrations-target-check
 
 helm-unit-tests:
 	hack/helm-unit-tests.sh
@@ -156,6 +156,8 @@ migrations-target-check:
 # the output rather than only its content. Fields multi-line by design are
 # listed in hack/testdata/values-injection/allowlist.txt. The check is a module
 # of its own under hack/values-injection; go-module-tests runs its unit tests.
+# It is not part of unit-tests: it would take most of that lane's CPU, so pull
+# requests run it in a CI job of its own.
 values-injection-check:
 	go -C hack/values-injection build -o $(CURDIR)/_out/bin/values-injection .
 	_out/bin/values-injection

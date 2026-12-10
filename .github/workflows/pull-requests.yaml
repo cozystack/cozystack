@@ -447,6 +447,49 @@ jobs:
           path: _out/test-reports/
           if-no-files-found: ignore
 
+  # CPU-bound: values-injection-check renders every app and extra chart with
+  # crafted values, so it runs on its own runner instead of sharing the four
+  # cores `checks` splits between its targets. finalize requires it to
+  # succeed, and that keeps a red result out of e2e and the "E2E Tests" status.
+  values-injection:
+    name: Values injection check
+    runs-on: oracle-vm-4cpu-16gb-x86-64
+    timeout-minutes: 30
+    env:
+      # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
+      GOPROXY: "https://proxy.golang.org|direct"
+    permissions:
+      contents: read
+    needs: ["plan"]
+    if: |
+      needs.plan.outputs.code == 'true'
+      && !contains(github.event.pull_request.labels.*.name, 'release')
+    steps:
+      # Full history, as in `checks`: every make invocation resolves the
+      # version from tags (hack/common-envs.mk), and on a shallow clone that
+      # turns into a tag fetch.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The check builds a module of its own, and go.mod pins a toolchain the
+      # runner downloads unless the module cache main writes already holds it.
+      # Restore only: an entry a pull request saves is visible to it alone and
+      # crowds main's entries out of the repository's cache quota.
+      - name: Locate Go module cache
+        id: gomodcache
+        run: echo "dir=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gomodcache.outputs.dir }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-
+      - name: Download Go modules
+        run: (cd hack/values-injection && "$GITHUB_WORKSPACE/hack/go-mod-download.sh")
+      - name: Run values-injection-check
+        run: make values-injection-check
+
   # One image (package) per job, fanned out across the ephemeral pool. Each job
   # gets its own buildx (docker-container driver) so the shared-buildkit
   # contention that wedged the old single Build job (#2937) is severed by
@@ -688,16 +731,16 @@ jobs:
   # already be applied here. e2e consumes the resulting pr.patch unchanged.
   finalize:
     name: Finalize (merge patches + installer)
-    # Depends on `checks` too: gating finalize on unit/controller tests cascades
-    # to e2e (which needs finalize), so a red unit test skips the expensive
-    # install+e2e path instead of wasting ~1h on it. Restores the gating the old
-    # in-build-job tests gave, without re-coupling the cheap parallel builds.
-    needs: ["plan", "checks", "build", "build-talos"]
+    # Depends on `checks` and `values-injection` too: gating finalize on the
+    # unit tests cascades to e2e (which needs finalize), so a red unit test
+    # skips the expensive install+e2e path instead of wasting ~1h on it.
+    needs: ["plan", "checks", "values-injection", "build", "build-talos"]
     if: |
       !cancelled()
       && needs.plan.outputs.code == 'true'
       && !contains(github.event.pull_request.labels.*.name, 'release')
       && needs.checks.result == 'success'
+      && needs.values-injection.result == 'success'
       && (needs.build.result == 'success' || needs.build.result == 'skipped')
       && (needs.build-talos.result == 'success' || needs.build-talos.result == 'skipped')
     runs-on: oracle-vm-4cpu-16gb-x86-64
