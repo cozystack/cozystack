@@ -138,11 +138,16 @@ bundles:
   system:
     enabled: false
     variant: "isp-full" # Options: "isp-full", "isp-full-generic", "isp-hosted", "isp-slim", "isp-slim-generic", "isp-hosted-slim"
-    # CNI/networking selector for the "isp-full" (Talos) variant:
+    # CNI/networking selector for the "isp-full" and "isp-full-generic"
+    # variants:
     #   "kubeovn-cilium" — KubeOVN fabric + Cilium (default)
     #   "cozyplane"      — cozyplane eBPF CNI + cozyplane-kpr socket-LB KPR
     #                      (no Cilium, no kube-proxy). EXPERIMENTAL: no e2e
     #                      coverage, not for production clusters.
+    # On "isp-full-generic", the cozyplane agent and cozyplane-kpr dial the
+    # apiserver at the address networking.apiServerHost/apiServerPort
+    # resolve to, which has to be an IPv4 address or localhost; the render
+    # refuses anything else and says why.
     # On "cozyplane", CiliumNetworkPolicy objects apply but are NOT ENFORCED
     # (the CRDs ship inert so stock charts install): tenant network isolation
     # on the default network, the Cilium host firewall, and the platform
@@ -210,6 +215,17 @@ networking:
   # convention, the service CIDR's .10.
   clusterDNS: ""
   joinCIDR: "100.64.0.0/16"
+  # The apiserver address the CNI dials on the generic bundle variants, before
+  # any Service proxy runs. Left empty, host and port come from
+  # publishing.apiServerEndpoint, the server of every tenant kubeconfig, or
+  # from api-server-endpoint in the cozy-system/cozystack ConfigMap, which
+  # overrides it here; set them when nodes reach the apiserver another way,
+  # such as a node-local proxy on 127.0.0.1:7445. A bare host or address, no
+  # scheme or port. apiServerPort defaults to 6443 when apiServerHost is set,
+  # and otherwise to the endpoint's port, or 6443 when the endpoint names
+  # none. Talos variants use KubePrism.
+  apiServerHost: ""
+  apiServerPort: ""
   # KubeOVN master nodes override (optional)
   # By default, KubeOVN helm chart uses `lookup` to find control-plane nodes
   # by label `node-role.kubernetes.io/control-plane`. On fresh clusters or
@@ -249,6 +265,9 @@ networking:
   #   * cilium / cilium-generic (Cilium owns the datapath; isp-slim,
   #     isp-slim-generic): Cilium-native WireGuard/IPsec is the right mechanism
   #     there, but it is not wired yet, so the slim variants refuse this toggle.
+  #   * cozyplane / cozyplane-generic (networkingVariant: cozyplane): the
+  #     datapath does not encrypt cross-node traffic, so the render refuses
+  #     this toggle.
   #   * cilium-kilo: Kilo already establishes a WireGuard mesh, but only at
   #     meshGranularity=location — it encrypts CROSS-LOCATION traffic and
   #     leaves intra-location pod-to-pod in cleartext by design. This toggle
@@ -1074,6 +1093,15 @@ gpu:
   # missing entries).
   vgpuDeviceManager:
     enabled: false
+  # Entitle the root tenant to vGPU classes. Every other tenant is entitled
+  # only when its own Tenant sets gpu.vgpu and its parent is entitled, so
+  # vGPU reaches no tenant until this is on.
+  vgpu: false
+  # GPU resource names that only pods request, such as nvidia.com/gpu of the
+  # container variant, besides the names of GPUClass objects and the NVIDIA
+  # and mediated entries of the KubeVirt permittedHostDevices table. A VM
+  # with class entries may carry no GPU entry of its own under any of them.
+  resourceNames: []
 
 # VM import from external virtualization platforms (opt-in; see the iaas bundle).
 vmImport:

@@ -241,6 +241,30 @@ tests:
       - failedTemplate:
           errorMessage: 'bundles.iaas.gpuOperatorVariant must be "default", "vgpu" or "container", got "passthrough"'
 
+  # disabledPackages wins over enabledPackages, so a gpu-operator pushed into
+  # disabled leaves the KubeVirt CR without GPU wiring, as the GPU controllers
+  # are off too.
+  - it: leaves cozystack.kubevirt with no gpu wiring when gpu-operator is both enabled and disabled
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        iaas:
+          enabled: true
+        enabledPackages:
+        - cozystack.gpu-operator
+        disabledPackages:
+        - cozystack.gpu-operator
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - notExists:
+          path: spec.components.kubevirt.values.extraFeatureGates
+      - notExists:
+          path: spec.components.kubevirt.values.permittedHostDevices
+
   # The container variant is the third variant the cozystack.gpu-operator
   # PackageSource ships (values.yaml + values-container.yaml). The bundle
   # guard rejected it for its first release, which made a shipped and tested
@@ -949,3 +973,56 @@ tests:
       - contains:
           path: spec.components.kubevirt.values.mediatedDevicesConfiguration.mediatedDeviceTypes
           content: nvidia-473
+
+  # gpu.vgpu feeds the tenant entitlement, not KubeVirt or the GPU Operator.
+  - it: keeps gpu.vgpu out of the kubevirt component
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        iaas:
+          enabled: true
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        vgpu: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - equal:
+          path: spec.components.kubevirt.values.extraFeatureGates
+          value:
+          - HostDevices
+      - contains:
+          path: spec.components.kubevirt.values.permittedHostDevices.pciHostDevices
+          content:
+            pciVendorSelector: "10DE:2335"
+            resourceName: nvidia.com/GH100_H200_SXM_141GB
+            externalResourceProvider: true
+      - notExists:
+          path: spec.components.kubevirt.values.vgpu
+
+  - it: keeps gpu.vgpu out of the gpu-operator Package under vgpu
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        iaas:
+          enabled: true
+          gpuOperatorVariant: vgpu
+        enabledPackages:
+        - cozystack.gpu-operator
+      gpu:
+        vgpu: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.gpu-operator
+    asserts:
+      - equal:
+          path: spec.variant
+          value: vgpu
+      - notExists:
+          path: spec.components

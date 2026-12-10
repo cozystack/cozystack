@@ -29,6 +29,21 @@ tests:
       - containsDocument:
           <<: *pkg
           name: cozystack.kubeovn-webhook
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.multus
+        notExists:
+          path: spec.components.multus.enabled
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-webhook
+        notExists:
+          path: spec.components.kubeovn-webhook.enabled
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-plunger
+        notExists:
+          path: spec.components.kubeovn-plunger.enabled
       - containsDocument:
           <<: *pkg
           name: cozystack.cozyplane-apiserver
@@ -38,7 +53,7 @@ tests:
           name: cozystack.cozyplane-cilium-crds
         not: true
 
-  - it: cozyplane swaps the CNI and drops the Cilium/kube-ovn-coupled packages
+  - it: cozyplane swaps the CNI and disables the kube-ovn-coupled packages and multus
     set:
       bundles:
         system:
@@ -66,22 +81,40 @@ tests:
       - containsDocument:
           <<: *pkg2
           name: cozystack.etcd-operator
-      - containsDocument:
-          <<: *pkg2
-          name: cozystack.multus
-        not: true
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.multus
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              multus:
+                enabled: false
       - containsDocument:
           <<: *pkg2
           name: cozystack.securitygroup-controller
         not: true
-      - containsDocument:
-          <<: *pkg2
-          name: cozystack.kubeovn-webhook
-        not: true
-      - containsDocument:
-          <<: *pkg2
-          name: cozystack.kubeovn-plunger
-        not: true
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-webhook
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-webhook:
+                enabled: false
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-plunger
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-plunger:
+                enabled: false
 
   # cozyplane owns sdn.cozystack.io; a second APIService from cozystack-api
   # would hijack the group and 404 every non-SecurityGroup kind.
@@ -111,19 +144,40 @@ tests:
       - failedTemplate:
           errorPattern: 'networkingVariant must be'
 
-  # Accepted off isp-full, the selector would half-apply: strip the kube-ovn
-  # control plane, securitygroup-controller and the sdn APIService while
-  # cozystack.networking keeps installing the Cilium variant.
-  - it: refuses cozyplane on a bundle variant other than isp-full
+  # Why cozyplane is refused off isp-full and isp-full-generic: the guard's
+  # comment at the top of templates/bundles/system.yaml.
+  - it: refuses cozyplane on isp-slim-generic
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-slim-generic
+          networkingVariant: cozyplane
+    asserts:
+      - failedTemplate:
+          errorPattern: 'only supported on the isp-full and isp-full-generic bundle variants, got "isp-slim-generic"'
+
+  - it: refuses cozyplane on isp-hosted
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-hosted
+          networkingVariant: cozyplane
+    asserts:
+      - failedTemplate:
+          errorPattern: 'only supported on the isp-full and isp-full-generic bundle variants, got "isp-hosted"'
+
+  - it: refuses an unknown networkingVariant on isp-full-generic
     set:
       bundles:
         system:
           enabled: true
           variant: isp-full-generic
-          networkingVariant: cozyplane
+          networkingVariant: nonesuch
     asserts:
       - failedTemplate:
-          errorPattern: 'only supported on the isp-full bundle variant'
+          errorPattern: 'networkingVariant must be'
 
   # The default gateway class is Cilium's, and no Cilium runs on cozyplane —
   # every tenant Gateway would sit unserved with nothing reporting why.
@@ -166,7 +220,7 @@ tests:
           networkingVariant: cozyplane
     asserts:
       - failedTemplate:
-          errorPattern: 'only supported on the isp-full bundle variant'
+          errorPattern: 'only supported on the isp-full and isp-full-generic bundle variants, got "isp-slim"'
 
   # Left unset, cozyplane would run on its chart-default CIDRs: the masquerade
   # matches the wrong pod supernet and the VPC gateways' one DNS opening points
@@ -458,4 +512,352 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'nothing serves the "cilium" class'
+
+  - it: cozyplane on isp-full-generic installs cozyplane-generic and disables the kube-ovn-coupled packages and multus
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.networking
+        equal:
+          path: spec.variant
+          value: cozyplane-generic
+      - containsDocument: &pkg3
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.cozyplane-apiserver
+          any: true
+      - containsDocument:
+          <<: *pkg3
+          name: cozystack.cozyplane-cilium-crds
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.multus
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              multus:
+                enabled: false
+      - containsDocument:
+          <<: *pkg3
+          name: cozystack.securitygroup-controller
+        not: true
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-webhook
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-webhook:
+                enabled: false
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.kubeovn-plunger
+        equal:
+          path: spec
+          value:
+            variant: default
+            components:
+              kubeovn-plunger:
+                enabled: false
+
+  # Here a node-local proxy, while tenants keep the public name.
+  - it: points the cozyplane agent and kpr at the generic apiserver address
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://api.example.org:6443"
+      networking:
+        apiServerHost: "127.0.0.1"
+        apiServerPort: "7445"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane.values.cozyplane.kubeApiServer
+          value:
+            host: "127.0.0.1"
+            port: "7445"
+      - equal:
+          path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
+          value: "https://127.0.0.1:7445"
+
+  - it: gives kpr the default apiserver port when the endpoint names none
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
+          value: "https://198.51.100.7:6443"
+
+  - it: refuses cozyplane on isp-full-generic without an apiserver address
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+    asserts:
+      - failedTemplate:
+          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "".*Set networking.apiServerHost'
+
+  # The render cannot see a node's /etc/hosts, so a name is refused even
+  # where the nodes would resolve it.
+  - it: refuses cozyplane on isp-full-generic with an apiserver host name
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://api.example.org:6443"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "api.example.org"'
+
+  - it: refuses cozyplane on isp-full-generic with an IPv6 apiserver endpoint
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]:6443"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "2001:db8::1".*an IPv6 address would go unbracketed into the URL kpr dials'
+
+  - it: refuses a name that starts with a dotted quad
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      networking:
+        apiServerHost: "198.51.100.7.nip.io"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "198.51.100.7.nip.io"'
+
+  - it: refuses an out-of-range IPv4 octet
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      networking:
+        apiServerHost: "999.1.1.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "999.1.1.1"'
+
+  - it: refuses an IPv6 apiserver address for cozyplane and says why
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      networking:
+        apiServerHost: "2001:db8::1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "2001:db8::1".*an IPv6 address would go unbracketed into the URL kpr dials'
+
+  # A hostNetwork pod gets the node's /etc/hosts, read before DNS, so localhost
+  # resolves without the cluster DNS Service, as KubePrism's does on Talos.
+  - it: accepts localhost as the apiserver host
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      networking:
+        apiServerHost: localhost
+        apiServerPort: "7445"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
+          value: "https://localhost:7445"
+
+  # A legacy cozystack ConfigMap overrides the chart values for Cilium and
+  # KubeOVN on this branch; cozyplane must follow the same addresses.
+  - it: takes cozyplane's CIDRs and apiserver address from the cozystack ConfigMap
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+    kubernetesProvider:
+      scheme:
+        "v1/ConfigMap":
+          gvr: {group: "", version: "v1", resource: "configmaps"}
+          namespaced: true
+      objects:
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata: {name: cozystack, namespace: cozy-system}
+          data:
+            ipv4-pod-cidr: "10.42.0.0/16"
+            ipv4-svc-cidr: "10.43.0.0/16"
+            api-server-endpoint: "https://198.51.100.9:7445"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane.values.cozyplane.egress
+          value:
+            clusterCIDR: "10.42.0.0/16"
+            serviceCIDR: "10.43.0.0/16"
+            clusterDNS: "10.43.0.10"
+      - equal:
+          path: spec.components.cozyplane.values.cozyplane.kubeApiServer
+          value:
+            host: "198.51.100.9"
+            port: "7445"
+
+  - it: threads the cluster CIDRs and derived DNS into cozyplane on isp-full-generic
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+      networking:
+        podCIDR: "10.42.0.0/16"
+        serviceCIDR: "10.43.0.0/16"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane.values.cozyplane.egress
+          value:
+            clusterCIDR: "10.42.0.0/16"
+            serviceCIDR: "10.43.0.0/16"
+            clusterDNS: "10.43.0.10"
+
+  # The generic kube-ovn path turns this into KubeOVN IPsec; cozyplane has no
+  # equivalent, so the flag must not be silently dropped here either.
+  - it: refuses encryption on cozyplane on isp-full-generic
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+      networking:
+        encryption:
+          enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.encryption.enabled is not supported on the cozyplane networking variant'
+
+  # Turning off sdn serving merges into the cozystack-api values the bundle
+  # already set rather than replacing them.
+  - it: keeps the generic cozystack-api node selector while turning off sdn serving
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.cozystack-api.values.cozystackAPI
+          value:
+            nodeSelector:
+              node-role.kubernetes.io/control-plane: "true"
+            serveSDN: false
+
+  - it: refuses switching a live kubeovn-cilium-generic cluster to cozyplane without acknowledgement
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+    kubernetesProvider:
+      scheme: &packageScheme
+        "cozystack.io/v1alpha1/Package":
+          gvr: {group: "cozystack.io", version: "v1alpha1", resource: "packages"}
+          namespaced: false
+      objects: &liveKubeovnCiliumGeneric
+        - kind: Package
+          apiVersion: cozystack.io/v1alpha1
+          metadata: {name: cozystack.networking}
+          spec: {variant: kubeovn-cilium-generic}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'runs variant "kubeovn-cilium-generic".*switch it to "cozyplane-generic".*networking.acknowledgeVariantChange: "cozyplane-generic"'
+
+  - it: accepts the switch to cozyplane-generic when acknowledged by name
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+      networking:
+        acknowledgeVariantChange: cozyplane-generic
+    kubernetesProvider:
+      scheme: *packageScheme
+      objects: *liveKubeovnCiliumGeneric
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.variant
+          value: cozyplane-generic
 

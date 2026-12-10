@@ -137,3 +137,185 @@ tests:
       - equal:
           path: spec.strategy.rollingUpdate.maxUnavailable
           value: 2147483647
+
+  # A pool whose class was deleted renders from the vendor stored with it,
+  # but the VMI webhook refuses its new workers. With maxUnavailable 0 its
+  # rollout stalls on the surge Machine and keeps the old workers.
+  - it: keeps the GPU pool strategy while its class exists
+    set:
+      gpus:
+        - className: h100
+      _cluster:
+        cluster-domain: cozy.local
+        gpu-vm-enabled: "true"
+    kubernetesProvider: &h100Provider
+      scheme:
+        "cluster.x-k8s.io/v1beta1/MachineSet":
+          gvr:
+            group: "cluster.x-k8s.io"
+            version: "v1beta1"
+            resource: "machinesets"
+          namespaced: true
+        "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+          gvr:
+            group: "infrastructure.cluster.x-k8s.io"
+            version: "v1alpha1"
+            resource: "kubevirtmachinetemplates"
+          namespaced: true
+        "cozystack.io/v1alpha1/GPUClass":
+          gvr:
+            group: "cozystack.io"
+            version: "v1alpha1"
+            resource: "gpuclasses"
+          namespaced: false
+      objects:
+        - apiVersion: cluster.x-k8s.io/v1beta1
+          kind: MachineSet
+          metadata:
+            name: unrelated
+            namespace: tenant-other
+        - apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          kind: KubevirtMachineTemplate
+          metadata:
+            name: unrelated
+            namespace: tenant-other
+        - apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: h100
+          spec:
+            vendor: nvidia
+            model: H100
+            mode: passthrough
+            source:
+              devicePlugin:
+                resourceName: example.com/accelerator
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 1
+
+  - it: keeps the pool's own maxUnavailable while its class exists
+    set:
+      maxUnavailable: 2
+      gpus:
+        - className: h100
+      _cluster:
+        cluster-domain: cozy.local
+        gpu-vm-enabled: "true"
+    kubernetesProvider: *h100Provider
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 2
+
+  - it: removes no worker before its replacement is up while its class is missing
+    set:
+      maxUnavailable: 1
+      gpus:
+        - className: gone
+      _gpuClasses:
+        gone:
+          vendor: nvidia
+      _cluster:
+        cluster-domain: cozy.local
+        gpu-vm-enabled: "true"
+    kubernetesProvider: *h100Provider
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 0
+      - equal:
+          path: spec.strategy.rollingUpdate.maxSurge
+          value: 1
+
+  - it: removes no worker before its replacement is up when no class can be read
+    set:
+      gpus:
+        - className: h100
+      _gpuClasses:
+        h100:
+          vendor: nvidia
+      _cluster:
+        cluster-domain: cozy.local
+        gpu-vm-enabled: "true"
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 0
+
+  - it: removes no worker before its replacement is up while its class is being deleted
+    set:
+      maxUnavailable: 1
+      gpus:
+        - className: h100
+      _gpuClasses:
+        h100:
+          vendor: nvidia
+      _cluster:
+        cluster-domain: cozy.local
+        gpu-vm-enabled: "true"
+    kubernetesProvider:
+      scheme:
+        "cluster.x-k8s.io/v1beta1/MachineSet":
+          gvr:
+            group: "cluster.x-k8s.io"
+            version: "v1beta1"
+            resource: "machinesets"
+          namespaced: true
+        "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+          gvr:
+            group: "infrastructure.cluster.x-k8s.io"
+            version: "v1alpha1"
+            resource: "kubevirtmachinetemplates"
+          namespaced: true
+        "cozystack.io/v1alpha1/GPUClass":
+          gvr:
+            group: "cozystack.io"
+            version: "v1alpha1"
+            resource: "gpuclasses"
+          namespaced: false
+      objects:
+        - apiVersion: cluster.x-k8s.io/v1beta1
+          kind: MachineSet
+          metadata:
+            name: unrelated
+            namespace: tenant-other
+        - apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          kind: KubevirtMachineTemplate
+          metadata:
+            name: unrelated
+            namespace: tenant-other
+        - apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: h100
+            deletionTimestamp: "2026-12-09T00:00:00Z"
+            finalizers:
+              - example.com/hold
+          spec:
+            vendor: nvidia
+            model: H100
+            mode: passthrough
+            source:
+              devicePlugin:
+                resourceName: example.com/accelerator
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 0

@@ -1,13 +1,10 @@
-{{- /* networkingVariant is an isp-full-only selector, but the packages it
-       gates render on every bundle variant. Accepted elsewhere it would
-       half-apply: drop kube-ovn-webhook/-plunger, securitygroup-controller,
-       the VPC app and the sdn APIService while the real CNI keeps running.
-       Refuse the render outright instead — and validated here, outside the
-       enabled/variant branches, so no combination of bundle values slips a
-       half-applied variant through. */ -}}
+{{- /* networkingVariant cozyplane is supported on isp-full and
+       isp-full-generic only. Part of what it gates renders outside the
+       variant branches below, so it is refused here, before them, and no
+       bundle value can half-apply it on another variant. */ -}}
 {{- $nv := .Values.bundles.system.networkingVariant | default "kubeovn-cilium" -}}
-{{- if and (ne $nv "kubeovn-cilium") (ne .Values.bundles.system.variant "isp-full") -}}
-{{- fail (printf "bundles.system.networkingVariant %q is only supported on the isp-full bundle variant, got %q" $nv .Values.bundles.system.variant) -}}
+{{- if and (ne $nv "kubeovn-cilium") (not (has .Values.bundles.system.variant (list "isp-full" "isp-full-generic"))) -}}
+{{- fail (printf "bundles.system.networkingVariant %q is only supported on the isp-full and isp-full-generic bundle variants, got %q" $nv .Values.bundles.system.variant) -}}
 {{- end -}}
 {{- /* The default gateway.className is the Cilium class, and no Cilium runs on
        the cozyplane variant — every tenant Gateway would sit unserved with
@@ -20,6 +17,9 @@
 {{- fail "gateway.enabled needs a gateway.className another implementation serves on the cozyplane networking variant: nothing serves the \"cilium\" class there" -}}
 {{- end -}}
 {{- if .Values.bundles.system.enabled }}
+{{- if not (or (eq $nv "kubeovn-cilium") (eq $nv "cozyplane")) -}}
+{{- fail (printf "bundles.system.networkingVariant must be \"kubeovn-cilium\" or \"cozyplane\", got %q" $nv) -}}
+{{- end }}
 
 # Networking
 {{- if has .Values.bundles.system.variant (list "isp-full" "isp-slim") }}
@@ -30,9 +30,6 @@
        The top-of-file guard keeps cozyplane off the slim variants, so the
        full/slim choice below only ever sees kubeovn-cilium. */ -}}
 {{- $networkingVariant := .Values.bundles.system.networkingVariant | default "kubeovn-cilium" -}}
-{{- if not (or (eq $networkingVariant "kubeovn-cilium") (eq $networkingVariant "cozyplane")) -}}
-{{- fail (printf "bundles.system.networkingVariant must be \"kubeovn-cilium\" or \"cozyplane\", got %q" $networkingVariant) -}}
-{{- end -}}
 {{- /* The kube-ovn/Cilium values below stay inside the kubeovn-cilium path:
        the ciliumPool derivation they include fails on a podCIDR longer than
        /20, a kube-ovn-only constraint that must not fire on cozyplane. */ -}}
@@ -77,41 +74,7 @@
 {{- $_ := set $networkingComponents "cilium" (dict "values" $ciliumValues) -}}
 {{- end -}}
 {{- if eq $networkingVariant "cozyplane" }}
-{{- /* cozyplane takes the cluster's networking facts as chart values; left
-       unset it would run on the chart defaults, masquerading the wrong pod
-       supernet, denying the wrong internal ranges at VPC gateways, and
-       pointing their one DNS opening at an address with no DNS behind it.
-       clusterDNS follows the kubeadm convention, the service network's
-       address plus 10, unless networking.clusterDNS says otherwise. */ -}}
-{{- $net := .Values.networking | default dict -}}
-{{- if dig "encryption" "enabled" false $net -}}
-{{- fail "networking.encryption.enabled is not supported on the cozyplane networking variant: it does not encrypt cross-node traffic" -}}
-{{- end -}}
-{{- /* Validated loudly: an empty podCIDR would silently drop the agent's
-       masquerade and the controller's internal denies. */ -}}
-{{- if not (and (dig "podCIDR" "" $net) (dig "serviceCIDR" "" $net)) -}}
-{{- fail "networkingVariant cozyplane requires networking.podCIDR and networking.serviceCIDR" -}}
-{{- end -}}
-{{- $clusterDNS := dig "clusterDNS" "" $net -}}
-{{- if not $clusterDNS -}}
-{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" $net.serviceCIDR) -}}
-{{- fail (printf "cannot derive networking.clusterDNS from serviceCIDR %q (not an IPv4 CIDR); set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
-{{- end -}}
-{{- $parts := splitList "/" $net.serviceCIDR -}}
-{{- $address := 0 -}}
-{{- range splitList "." (first $parts) -}}
-{{- $address = add (mul $address 256) (atoi .) -}}
-{{- end -}}
-{{- $size := 1 -}}
-{{- range until (sub 32 (atoi (last $parts)) | int) -}}
-{{- $size = mul $size 2 -}}
-{{- end -}}
-{{- if le $size 10 -}}
-{{- fail (printf "serviceCIDR %s has no address 10 to derive networking.clusterDNS from; set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
-{{- end -}}
-{{- $clusterDNS = include "cozystack.platform.ipv4" (add (sub $address (mod $address $size)) 10) -}}
-{{- end -}}
-{{- $egress := dict "clusterCIDR" $net.podCIDR "serviceCIDR" $net.serviceCIDR "clusterDNS" $clusterDNS -}}
+{{- $egress := include "cozystack.platform.cozyplane.egress" (.Values.networking | default dict) | fromYaml -}}
 {{- $cozyplaneComponents := dict "cozyplane" (dict "values" (dict "cozyplane" (dict "egress" $egress))) -}}
 {{include "cozystack.platform.package" (list "cozystack.networking" "cozyplane" $ $cozyplaneComponents) }}
 {{- else }}
@@ -131,11 +94,13 @@
        manages that directory. The value is always emitted rather than left to
        the chart default, so the rendered Package states which way it went. */ -}}
 {{- /* multus delegates to the Cilium primary conflist (05-cilium.conflist),
-       which cozyplane never writes (it writes 00-cozyplane) → CrashLoopBackOff,
-       so the cozyplane variant runs without it. */ -}}
+       which cozyplane never writes, so the cozyplane variant runs without
+       it. */ -}}
 {{- if ne $networkingVariant "cozyplane" }}
 {{- $multusComponents := dict "multus" (dict "values" (include "cozystack.platform.multus.values" (list $ true) | fromYaml)) -}}
 {{include "cozystack.platform.package.full" (list "cozystack.multus" "default" $ $multusComponents) }}
+{{- else }}
+{{include "cozystack.platform.package.disabled" (list "cozystack.multus" "multus" $) }}
 {{- end }}
 {{- if eq (include "cozystack.platform.storage.backend" $) "blockstor" }}
 {{- $linstorValues := dict "backend" "blockstor" -}}
@@ -157,8 +122,12 @@
 {{- if has .Values.bundles.system.variant (list "isp-full-generic" "isp-slim-generic") }}
 {{- $networkingComponents := dict -}}
 {{- if .Values.networking -}}
-{{- /* Parse apiServerEndpoint URL for generic k8s (used by both Cilium and KubeOVN) */ -}}
-{{- /* First try cozystack ConfigMap, then fall back to chart values */ -}}
+{{- /* The apiserver address the CNI dials before any Service proxy runs.
+       networking.apiServerHost replaces the host of the apiServerEndpoint URL,
+       which the cozystack ConfigMap overrides; the URL's port belongs to the
+       URL's host, so an explicit host takes apiServerPort or 6443. Only the
+       networking keys may be node-local, because publishing.apiServerEndpoint
+       is also the server of every tenant kubeconfig. */ -}}
 {{- $cozystackCm := lookup "v1" "ConfigMap" "cozy-system" "cozystack" -}}
 {{- $apiServerEndpoint := .Values.publishing.apiServerEndpoint -}}
 {{- if and $cozystackCm $cozystackCm.data -}}
@@ -168,15 +137,24 @@
 {{- $apiPort := "6443" -}}
 {{- if $apiServerEndpoint -}}
 {{- $parsed := urlParse $apiServerEndpoint -}}
-{{- $hostPort := splitList ":" $parsed.host -}}
-{{- $apiHost = index $hostPort 0 -}}
-{{- if gt (len $hostPort) 1 -}}
-{{- $apiPort = index $hostPort 1 -}}
-{{- else -}}
+{{- $apiHost = $parsed.hostname -}}
+{{- $apiPort = default "6443" (trimPrefix ":" (regexFind ":[0-9]+$" $parsed.host)) -}}
+{{- end -}}
+{{- with .Values.networking.apiServerHost -}}
+{{- $apiHost = toString . -}}
+{{- if not (or (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$" $apiHost) (include "cozystack.platform.isIPv6" $apiHost)) -}}
+{{- fail (printf "networking.apiServerHost must be a bare host name or address, without scheme, path or port, got %q" $apiHost) -}}
+{{- end -}}
 {{- $apiPort = "6443" -}}
 {{- end -}}
+{{- $explicitPort := .Values.networking.apiServerPort -}}
+{{- if not (or (kindIs "invalid" $explicitPort) (eq (toString $explicitPort) "")) -}}
+{{- $apiPort = toString $explicitPort -}}
+{{- if not (and (regexMatch "^[0-9]+$" $apiPort) (gt (atoi $apiPort) 0) (le (atoi $apiPort) 65535)) -}}
+{{- fail (printf "networking.apiServerPort must be a port number from 1 to 65535, got %q" $apiPort) -}}
 {{- end -}}
-{{- /* KubeOVN IPv4 configuration - read from ConfigMap or fall back to chart values */ -}}
+{{- end -}}
+{{- /* Cluster IPv4 CIDRs for KubeOVN or cozyplane's egress - read from ConfigMap or fall back to chart values */ -}}
 {{- $podCIDR := .Values.networking.podCIDR -}}
 {{- $podGateway := .Values.networking.podGateway -}}
 {{- $svcCIDR := .Values.networking.serviceCIDR -}}
@@ -187,6 +165,17 @@
 {{- $svcCIDR = default $svcCIDR (index $cozystackCm.data "ipv4-svc-cidr") -}}
 {{- $joinCIDR = default $joinCIDR (index $cozystackCm.data "ipv4-join-cidr") -}}
 {{- end -}}
+{{- if eq $nv "cozyplane" -}}
+{{- /* The agent and cozyplane-kpr reach the apiserver before any Service
+       proxy runs, so they get the address Cilium gets on this branch; the
+       failure message below says why it has to be IPv4 or localhost. */ -}}
+{{- if not (or (eq $apiHost "localhost") (include "cozystack.platform.isIPv4" $apiHost)) -}}
+{{- fail (printf "networkingVariant cozyplane on isp-full-generic needs the apiserver at an IPv4 address or localhost, got %q: its agent and cozyplane-kpr would send any name their node's /etc/hosts does not carry to the cluster DNS Service, which nothing serves before kpr runs, and the render cannot see /etc/hosts; an IPv6 address would go unbracketed into the URL kpr dials. Set networking.apiServerHost; unset, the address comes from publishing.apiServerEndpoint or the api-server-endpoint key of the cozy-system/cozystack ConfigMap" $apiHost) -}}
+{{- end -}}
+{{- $egress := include "cozystack.platform.cozyplane.egress" (merge (dict "podCIDR" $podCIDR "serviceCIDR" $svcCIDR) .Values.networking) | fromYaml -}}
+{{- $_ := set $networkingComponents "cozyplane" (dict "values" (dict "cozyplane" (dict "egress" $egress "kubeApiServer" (dict "host" $apiHost "port" $apiPort)))) -}}
+{{- $_ := set $networkingComponents "cozyplane-kpr" (dict "values" (dict "cozyplane-kpr" (dict "apiServerURL" (printf "https://%s:%s" $apiHost $apiPort)))) -}}
+{{- else -}}
 {{- $kubeovnIpv4 := dict
   "POD_CIDR" $podCIDR
   "POD_GATEWAY" $podGateway
@@ -224,8 +213,13 @@
 {{- $ciliumValues := dict "cilium" $cilium -}}
 {{- $_ := set $networkingComponents "cilium" (dict "values" $ciliumValues) -}}
 {{- end -}}
+{{- end -}}
+{{- if eq $nv "cozyplane" }}
+{{include "cozystack.platform.package" (list "cozystack.networking" "cozyplane-generic" $ $networkingComponents) }}
+{{- else }}
 {{- /* Use kubeovn-cilium-generic / cilium-generic (no values-talos.yaml) */ -}}
 {{include "cozystack.platform.package.networking" (list $ $networkingComponents "kubeovn-cilium-generic" "cilium-generic") }}
+{{- end }}
 {{include "cozystack.platform.system.common-packages" $ }}
 {{- /* multus staging: same default as the isp-full branch above, and here the
        gap is wider -- generic Linux has no guarantee that /opt/cni/bin holds
@@ -234,9 +228,14 @@
        installs on every pod recreation rather than only when a file is absent:
        that rewrite is the only path a later plugin version has onto an existing
        node, so installing only when absent would pin each node to whichever
-       version arrived there first. */ -}}
+       version arrived there first. Not on cozyplane, for the reason given in
+       the isp-full branch above. */ -}}
+{{- if ne $nv "cozyplane" }}
 {{- $multusComponents := dict "multus" (dict "values" (include "cozystack.platform.multus.values" (list $ true) | fromYaml)) -}}
 {{include "cozystack.platform.package.full" (list "cozystack.multus" "default" $ $multusComponents) }}
+{{- else }}
+{{include "cozystack.platform.package.disabled" (list "cozystack.multus" "multus" $) }}
+{{- end }}
 {{- /* Pass talos.enabled: false to linstor for generic Linux */ -}}
 {{- $linstorValues := dict "talos" (dict "enabled" false) -}}
 {{- if eq (include "cozystack.platform.storage.backend" $) "blockstor" -}}
@@ -268,6 +267,14 @@
 {{- $controllerValues := dict -}}
 {{- if .Values.telemetry.disabled -}}
 {{- $_ := set $controllerValues "disableTelemetry" true -}}
+{{- end -}}
+{{- $gpuResourceNames := include "cozystack.platform.gpu.resourceNames" $ | fromYamlArray -}}
+{{- if eq (include "cozystack.platform.gpu.vmEnabled" $) "true" -}}
+{{- $gpu := dict "enabled" true -}}
+{{- with $gpuResourceNames -}}
+{{- $_ := set $gpu "resourceNames" . -}}
+{{- end -}}
+{{- $_ := set $controllerValues "gpu" $gpu -}}
 {{- end -}}
 {{- /* EndpointAttachment's method: WholeIP|PortList modes render the Service
        contract cozy-proxy implements. A proxy skips a Service delegated to a
@@ -303,7 +310,7 @@
 {{- if eq (.Values.bundles.system.networkingVariant | default "kubeovn-cilium") "cozyplane" -}}
 {{- $apiValues := index $cozystackEngineComponents "cozystack-api" | default (dict "values" (dict)) -}}
 {{- $apiInner := index $apiValues "values" | default (dict) -}}
-{{- $_ := set $apiInner "cozystackAPI" (dict "serveSDN" false) -}}
+{{- $_ := set $apiInner "cozystackAPI" (set (index $apiInner "cozystackAPI" | default dict) "serveSDN" false) -}}
 {{- $_ := set $apiValues "values" $apiInner -}}
 {{- $_ := set $cozystackEngineComponents "cozystack-api" $apiValues -}}
 {{- end -}}

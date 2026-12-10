@@ -144,6 +144,11 @@ on the slim ones. Takes the same arguments as cozystack.platform.package.
 {{- end -}}
 {{ end }}
 
+{{- /* Disabled rather than not rendered: Packages carry resource-policy keep, so only a disabled component makes the operator remove the release a previous variant installed. Call as (list <package> <component> $). */ -}}
+{{- define "cozystack.platform.package.disabled" -}}
+{{- include "cozystack.platform.package" (list (index . 0) "default" (index . 2) (dict (index . 1) (dict "enabled" false))) }}
+{{- end }}
+
 {{/*
 Emits the cozystack.networking Package. Call as
 (list $ <components> <full variant> <slim variant>). The slim variants run Cilium
@@ -249,12 +254,18 @@ cozystack-scheduler (emitted with its own variant in both branches)
 {{- $root := . -}}
 {{- $networkingVariant := $root.Values.bundles.system.networkingVariant | default "kubeovn-cilium" -}}
 {{- /* The cozyplane variant runs no kube-ovn, so its control plane is orphaned
-       there (and the fail-closed kube-ovn admission webhook would block
-       resource creation once cert-manager lands). Multus is coupled the same
-       way; it is emitted per-bundle in system.yaml and gated there. */ -}}
-{{- if and (not (include "cozystack.platform.slim" $root)) (ne $networkingVariant "cozyplane") -}}
+       there (and the fail-closed kube-ovn admission webhook would block pod
+       creation in every namespace but kube-system and those labelled
+       cozystack.io/system). Multus is coupled the same way; it is emitted
+       per-bundle in system.yaml and gated there. */ -}}
+{{- if not (include "cozystack.platform.slim" $root) -}}
+{{- if eq $networkingVariant "cozyplane" -}}
+{{include "cozystack.platform.package.disabled" (list "cozystack.kubeovn-webhook" "kubeovn-webhook" $root) }}
+{{include "cozystack.platform.package.disabled" (list "cozystack.kubeovn-plunger" "kubeovn-plunger" $root) }}
+{{- else -}}
 {{include "cozystack.platform.package.default" (list "cozystack.kubeovn-webhook" $root) }}
 {{include "cozystack.platform.package.default" (list "cozystack.kubeovn-plunger" $root) }}
+{{- end }}
 {{- end }}
 {{include "cozystack.platform.package.full.default" (list "cozystack.cozy-proxy" $root) }}
 {{- $metallb := include "cozystack.platform.package.full.default" (list "cozystack.metallb" $root) }}
@@ -401,6 +412,79 @@ sliced into /24s ever allowed.
 
 {{- define "cozystack.platform.ipv4" -}}
 {{- printf "%d.%d.%d.%d" (div . 16777216) (mod (div . 65536) 256) (mod (div . 256) 256) (mod . 256) -}}
+{{- end }}
+
+{{- define "cozystack.platform.isIPv4" -}}
+{{- if regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$" . }}true{{ end -}}
+{{- end }}
+
+{{/*
+"true" for an IPv6 address in RFC 4291 text form, without a zone or brackets:
+at most one "::", groups of one to four hex digits, and an IPv4 address
+allowed only at the very end, in place of the last two groups. Sprig has no
+IP parser.
+*/}}
+{{- define "cozystack.platform.isIPv6" -}}
+{{- $halves := splitList "::" . -}}
+{{- $groups := list -}}
+{{- range $halves -}}
+{{- if . }}{{ $groups = concat $groups (splitList ":" .) }}{{ end -}}
+{{- end -}}
+{{- $ok := le (len $halves) 2 -}}
+{{- $width := 0 -}}
+{{- range $i, $group := $groups -}}
+{{- if regexMatch "^[0-9A-Fa-f]{1,4}$" $group -}}
+{{- $width = add $width 1 -}}
+{{- else if and (eq $i (sub (len $groups) 1)) (not (hasSuffix "::" $)) (include "cozystack.platform.isIPv4" $group) -}}
+{{- $width = add $width 2 -}}
+{{- else -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (len $halves) 1 -}}
+{{- $ok = and $ok (eq $width 8) -}}
+{{- else -}}
+{{- $ok = and $ok (le $width 7) -}}
+{{- end -}}
+{{- if $ok }}true{{ end -}}
+{{- end }}
+
+{{/*
+cozyplane's egress values, as YAML, from a networking dict: the chart takes
+the cluster's CIDRs and DNS address as values rather than discovering them.
+clusterDNS follows the kubeadm convention, the service network's address plus
+10, unless networking.clusterDNS says otherwise.
+*/}}
+{{- define "cozystack.platform.cozyplane.egress" -}}
+{{- $net := . -}}
+{{- if dig "encryption" "enabled" false $net -}}
+{{- fail "networking.encryption.enabled is not supported on the cozyplane networking variant: it does not encrypt cross-node traffic" -}}
+{{- end -}}
+{{- /* Validated loudly: an empty podCIDR would silently drop the agent's
+       masquerade and the controller's internal denies. */ -}}
+{{- if not (and (dig "podCIDR" "" $net) (dig "serviceCIDR" "" $net)) -}}
+{{- fail "networkingVariant cozyplane requires networking.podCIDR and networking.serviceCIDR" -}}
+{{- end -}}
+{{- $clusterDNS := dig "clusterDNS" "" $net -}}
+{{- if not $clusterDNS -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" $net.serviceCIDR) -}}
+{{- fail (printf "cannot derive networking.clusterDNS from serviceCIDR %q (not an IPv4 CIDR); set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
+{{- end -}}
+{{- $parts := splitList "/" $net.serviceCIDR -}}
+{{- $address := 0 -}}
+{{- range splitList "." (first $parts) -}}
+{{- $address = add (mul $address 256) (atoi .) -}}
+{{- end -}}
+{{- $size := 1 -}}
+{{- range until (sub 32 (atoi (last $parts)) | int) -}}
+{{- $size = mul $size 2 -}}
+{{- end -}}
+{{- if le $size 10 -}}
+{{- fail (printf "serviceCIDR %s has no address 10 to derive networking.clusterDNS from; set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
+{{- end -}}
+{{- $clusterDNS = include "cozystack.platform.ipv4" (add (sub $address (mod $address $size)) 10) -}}
+{{- end -}}
+{{- dict "clusterCIDR" $net.podCIDR "serviceCIDR" $net.serviceCIDR "clusterDNS" $clusterDNS | toYaml -}}
 {{- end }}
 
 {{- define "cozystack.platform.ciliumPool" -}}
@@ -554,4 +638,48 @@ sliced into /24s ever allowed.
 {{- fail (printf "kafkas.kafka.strimzi.io serves neither v1beta2 nor v1 (served: %v); refusing to upgrade the platform without checking Kafka for KRaft" $served) -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Prints "true" when gpu-operator serves GPUs to VirtualMachines: the iaas
+bundle emits it and its variant is default or vgpu. The container variant
+serves GPUs to pods only, which no GPUClass describes.
+*/}}
+{{- define "cozystack.platform.gpu.vmEnabled" -}}
+{{- $name := "cozystack.gpu-operator" -}}
+{{- $bundles := .Values.bundles -}}
+{{- $iaas := and $bundles.system.enabled $bundles.iaas.enabled (has $bundles.system.variant (list "isp-full" "isp-full-generic")) -}}
+{{- $enabled := and $iaas (has $name (default (list) $bundles.enabledPackages)) (not (has $name (default (list) $bundles.disabledPackages))) -}}
+{{- if and $enabled (has ($bundles.iaas.gpuOperatorVariant | default "default") (list "default" "vgpu")) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Validated gpu.resourceNames, as YAML. The controller takes the list as one
+comma-separated flag, so a name carrying a comma would arrive as two names.
+*/}}
+{{- define "cozystack.platform.gpu.resourceNames" -}}
+{{- /* default would also turn false, 0, "" and {} into an empty list. */ -}}
+{{- $names := (.Values.gpu | default dict).resourceNames -}}
+{{- if kindIs "invalid" $names -}}
+{{- $names = list -}}
+{{- end -}}
+{{- if not (kindIs "slice" $names) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" $names) -}}
+{{- end -}}
+{{- range $names -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" .) -}}
+{{- end -}}
+{{- if contains "," . -}}
+{{- fail (printf "gpu.resourceNames entry %q contains a comma; the list travels comma-joined and the name would be split" .) -}}
+{{- end -}}
+{{- /* Kubernetes treats a name without a domain, or one containing
+       kubernetes.io/, as a native resource such as memory. */ -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" .)) (contains "kubernetes.io/" .) -}}
+{{- fail (printf "gpu.resourceNames entry %q is not an extended resource name, such as nvidia.com/gpu" .) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $names -}}
 {{- end }}

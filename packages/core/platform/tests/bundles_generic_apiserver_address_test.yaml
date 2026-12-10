@@ -1,0 +1,421 @@
+suite: apiserver address of the CNI on the generic bundle variants
+# publishing.apiServerEndpoint is also the server of every tenant kubeconfig,
+# so the address nodes dial before any Service proxy runs has its own keys.
+templates:
+  - templates/bundles/system.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+set:
+  bundles:
+    system:
+      enabled: true
+      variant: isp-full-generic
+  publishing:
+    apiServerEndpoint: "https://api.example.org:6443"
+tests:
+  - it: derives Cilium's apiserver address from publishing.apiServerEndpoint by default
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: api.example.org
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "6443"
+
+  # An IPv6 literal sits in brackets in a URL; Cilium takes the bare address.
+  - it: derives Cilium's apiserver address from an IPv6 publishing.apiServerEndpoint
+    set:
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]:8443"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "2001:db8::1"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "8443"
+
+  - it: gives an IPv6 publishing.apiServerEndpoint without a port the default port
+    set:
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "2001:db8::1"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "6443"
+
+  - it: takes Cilium's apiserver address from networking.apiServerHost and apiServerPort
+    set:
+      networking:
+        apiServerHost: "127.0.0.1"
+        apiServerPort: "7445"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "127.0.0.1"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "7445"
+
+  # A public endpoint often listens on 443 behind a balancer, while a node or
+  # a node-local proxy does not, so its port stays with its host.
+  - it: gives an explicit apiServerHost port 6443 rather than the endpoint's
+    set:
+      publishing:
+        apiServerEndpoint: "https://api.example.org:443"
+      networking:
+        apiServerHost: "198.51.100.7"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "198.51.100.7"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "6443"
+
+  - it: applies apiServerPort alone to the endpoint's host
+    set:
+      networking:
+        apiServerPort: "7445"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: api.example.org
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "7445"
+
+  - it: accepts a bare IPv6 apiServerHost
+    set:
+      networking:
+        apiServerHost: "2001:db8::1"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "2001:db8::1"
+
+  - it: accepts an IPv6 apiServerHost written out in full
+    set:
+      networking:
+        apiServerHost: "2001:db8:0:0:0:0:0:1"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "2001:db8:0:0:0:0:0:1"
+
+  - it: accepts an IPv6 apiServerHost with an embedded IPv4 address
+    set:
+      networking:
+        apiServerHost: "::ffff:192.0.2.1"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "::ffff:192.0.2.1"
+
+  - it: accepts an IPv6 apiServerHost with seven groups before a trailing double colon
+    set:
+      networking:
+        apiServerHost: "1:2:3:4:5:6:7::"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "1:2:3:4:5:6:7::"
+
+  - it: accepts an IPv6 apiServerHost with six groups and an IPv4 tail
+    set:
+      networking:
+        apiServerHost: "1:2:3:4:5:6:192.0.2.1"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "1:2:3:4:5:6:192.0.2.1"
+
+  - it: refuses an IPv6 apiServerHost with seven groups and an IPv4 tail
+    set:
+      networking:
+        apiServerHost: "1:2:3:4:5:6:7:192.0.2.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "1:2:3:4:5:6:7:192\.0\.2\.1"'
+
+  - it: refuses an IPv6 apiServerHost with a triple colon
+    set:
+      networking:
+        apiServerHost: "2001:::1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "2001:::1"'
+
+  - it: refuses an IPv6 apiServerHost with two double colons
+    set:
+      networking:
+        apiServerHost: "2001::db8::1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "2001::db8::1"'
+
+  - it: refuses an IPv6 apiServerHost with nine groups
+    set:
+      networking:
+        apiServerHost: "1:2:3:4:5:6:7:8:9"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "1:2:3:4:5:6:7:8:9"'
+
+  - it: refuses an IPv6 apiServerHost group longer than four digits
+    set:
+      networking:
+        apiServerHost: "2001:db8::12345"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "2001:db8::12345"'
+
+  - it: refuses an IPv6 apiServerHost with too few groups and no double colon
+    set:
+      networking:
+        apiServerHost: "2001:db8:1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "2001:db8:1"'
+
+  - it: refuses an IPv6 apiServerHost with a double colon and eight groups
+    set:
+      networking:
+        apiServerHost: "1:2:3:4::5:6:7:8"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "1:2:3:4::5:6:7:8"'
+
+  - it: refuses an IPv6 apiServerHost with an IPv4 address before its last group
+    set:
+      networking:
+        apiServerHost: "::192.0.2.1:1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "::192.0.2.1:1"'
+
+  - it: refuses an IPv6 apiServerHost with an IPv4 address before a trailing double colon
+    set:
+      networking:
+        apiServerHost: "192.0.2.1::"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "192\.0\.2\.1::"'
+
+  - it: refuses an IPv4 address followed by colon-separated numbers
+    set:
+      networking:
+        apiServerHost: "198.51.100.7:6443:1"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "198.51.100.7:6443:1"'
+
+  # publishing.apiServerEndpoint next to it is a URL, so a URL is the
+  # natural mistake here; Cilium would take it verbatim as a host name.
+  - it: refuses a URL in apiServerHost
+    set:
+      networking:
+        apiServerHost: "https://198.51.100.7:6443"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address, without scheme, path or port, got "https://198.51.100.7:6443"'
+
+  - it: refuses a port in apiServerHost
+    set:
+      networking:
+        apiServerHost: "198.51.100.7:6443"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address'
+
+  - it: accepts a fully qualified apiServerHost with a trailing dot
+    set:
+      networking:
+        apiServerHost: "api.example.org."
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "api.example.org."
+
+  - it: accepts an apiServerHost label of 63 characters
+    set:
+      networking:
+        apiServerHost: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org"
+
+  - it: refuses an apiServerHost label longer than 63 characters
+    set:
+      networking:
+        apiServerHost: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address'
+
+  - it: refuses an apiServerHost made of dots
+    set:
+      networking:
+        apiServerHost: "..."
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "\.\.\."'
+
+  - it: refuses an apiServerHost made of a hyphen
+    set:
+      networking:
+        apiServerHost: "-"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "-"'
+
+  - it: refuses an apiServerHost with an empty label
+    set:
+      networking:
+        apiServerHost: "api..example.org"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "api\.\.example\.org"'
+
+  - it: refuses an apiServerHost label that ends in a hyphen
+    set:
+      networking:
+        apiServerHost: "api-.example.org"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerHost must be a bare host name or address.*got "api-\.example\.org"'
+
+  - it: refuses a non-numeric apiServerPort
+    set:
+      networking:
+        apiServerPort: "not-a-port"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerPort must be a port number from 1 to 65535, got "not-a-port"'
+
+  - it: refuses an out-of-range apiServerPort
+    set:
+      networking:
+        apiServerPort: 70000
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerPort must be a port number from 1 to 65535, got "70000"'
+
+  - it: refuses an unquoted zero apiServerPort
+    set:
+      networking:
+        apiServerPort: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerPort must be a port number from 1 to 65535, got "0"'
+
+  # strconv.Atoi accepts a sign, and kpr's URL parser does not.
+  - it: refuses a signed apiServerPort
+    set:
+      networking:
+        apiServerPort: "+7445"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking.apiServerPort must be a port number from 1 to 65535, got "\+7445"'
+
+  # Clusters migrated to 1.0 from 0.x keep the cozystack ConfigMap, whose
+  # endpoint overrides publishing.apiServerEndpoint; the new keys must still
+  # win.
+  - it: prefers apiServerHost to the cozystack ConfigMap endpoint
+    set:
+      networking:
+        apiServerHost: "127.0.0.1"
+    kubernetesProvider: &cozystackConfigMap
+      scheme:
+        "v1/ConfigMap":
+          gvr: {group: "", version: "v1", resource: "configmaps"}
+          namespaced: true
+      objects:
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata: {name: cozystack, namespace: cozy-system}
+          data:
+            api-server-endpoint: "https://198.51.100.9:443"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "127.0.0.1"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "6443"
+
+  - it: applies apiServerPort alone to the cozystack ConfigMap endpoint's host
+    set:
+      networking:
+        apiServerPort: "7445"
+    kubernetesProvider: *cozystackConfigMap
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServiceHost
+          value: "198.51.100.9"
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "7445"
+
+  - it: accepts an unquoted apiServerPort
+    set:
+      networking:
+        apiServerHost: "127.0.0.1"
+        apiServerPort: 7445
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cilium.values.cilium.k8sServicePort
+          value: "7445"
