@@ -209,6 +209,39 @@ func TestServerApplicationMetricsScope(t *testing.T) {
 	}
 }
 
+// An export on an application root is scoped like a query: the series
+// count that guards its cap and the export itself both carry the
+// application's branches, so the cap counts the application's series and
+// the export returns nothing else.
+func TestServerApplicationExportScope(t *testing.T) {
+	export := exportUpstream(1, 1)
+	upstream := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/label/") {
+			appMetricsUpstream(nil, nil, http.StatusOK)(w, r)
+			return
+		}
+		export(w, r)
+	}
+	h := newPolicyHarness(t, Config{}, upstream, appPolicy, nil)
+	path := appRoot + "db.main/metrics/api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+	if got := h.status(http.MethodGet, path, "good"); got != http.StatusOK {
+		t.Fatalf("status = %d, want 200", got)
+	}
+	var scoped []string
+	for _, r := range h.requests() {
+		if strings.HasPrefix(r.path, "/api/v1/label/") {
+			continue
+		}
+		if !slices.Equal(r.form["extra_filters[]"], []string{wantIdentityBranch}) {
+			t.Errorf("%s extra_filters[] = %q, want the application scope", r.path, r.form["extra_filters[]"])
+		}
+		scoped = append(scoped, r.path)
+	}
+	if !slices.Equal(scoped, []string{"/api/v1/series", "/api/v1/export"}) {
+		t.Fatalf("store saw %q, want the series count and the export", scoped)
+	}
+}
+
 func TestServerApplicationMetricsBranches(t *testing.T) {
 	podBranch := `{namespace="tenant-a",pod=~"^(p)$"}`
 	tests := []struct {
@@ -296,6 +329,7 @@ func TestServerApplicationNarrowedGrant(t *testing.T) {
 		"metrics/api/v1/series?match[]=up",
 		"metrics/api/v1/labels",
 		"metrics/api/v1/label/pod/values",
+		"metrics/api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour)),
 		"log/select/logsql/query",
 		"log/select/logsql/hits",
 		"log/select/logsql/stats_query_range?query=" + url.QueryEscape("* | stats count()"),
