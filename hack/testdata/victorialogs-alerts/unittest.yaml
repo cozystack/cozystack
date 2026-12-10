@@ -1,0 +1,48 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  - name: a logs store that ran out of disk and stopped accepting rows
+    interval: 1m
+    input_series:
+      - series: 'vl_storage_is_read_only{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data"}'
+        values: '0x9 1x30'
+      - series: 'vl_storage_is_read_only{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-1", path="/vlstorage-data"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 13m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageReadOnly
+      - eval_time: 20m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageReadOnly
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              job: vlstorage-generic
+              pod: vlstorage-generic-0
+              path: /vlstorage-data
+              severity: critical
+              exported_instance: tenant-a/vlstorage-generic-0
+              service: victorialogs
+            exp_annotations:
+              summary: A VictoriaLogs storage node is read-only and refuses new logs.
+              description: >-
+                vlstorage tenant-a/vlstorage-generic-0 in cluster cozystack has less free space at
+                /vlstorage-data than -storage.minFreeDiskSpaceBytes and refuses every new log row,
+                while its pod, the VLCluster and the Monitoring release stay healthy. The logs the
+                tenant sends meanwhile are lost. Free space by raising the storage size of this logs
+                store in the tenant's Monitoring, or by shortening its retentionPeriod.
+
+  - name: a logs store with room left
+    interval: 1m
+    input_series:
+      - series: 'vl_storage_is_read_only{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 60m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageReadOnly
