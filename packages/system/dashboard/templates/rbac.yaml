@@ -38,6 +38,9 @@ rules:
   - restorejobs.backups.cozystack.io
   - backups.backups.cozystack.io
   - backupclasses.backups.cozystack.io
+  # The migration forms build themselves from these schemas the same way.
+  - vmimportsources.forklift.cozystack.io
+  - vmimporttasks.forklift.cozystack.io
   verbs:
   - get
 ---
