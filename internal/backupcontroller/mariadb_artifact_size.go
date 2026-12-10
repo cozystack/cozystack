@@ -92,26 +92,6 @@ func findMariaDBDumpWith(ctx context.Context, lister s3ObjectLister, reader clie
 	return matchMariaDBDump(objects, prefix, own, others)
 }
 
-// mariadbDumpExists reports whether the dump file name is still in the
-// storage mdbBackup wrote to.
-func mariadbDumpExists(ctx context.Context, store objectStore, mdbBackup *mariadbtypes.Backup, name string) (bool, error) {
-	lister, s3, err := mariadbStorage(ctx, store, mdbBackup)
-	if err != nil {
-		return false, err
-	}
-	key := mariadbOperatorS3Prefix(s3.Prefix) + name
-	objects, err := lister.ListObjects(ctx, s3.Bucket, key, false)
-	if err != nil {
-		return false, fmt.Errorf("list s3://%s/%s: %w", s3.Bucket, key, err)
-	}
-	for _, obj := range objects {
-		if obj.Key == key {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // mariadbStorage opens the bucket mdbBackup wrote to, with the credentials
 // its own spec names.
 func mariadbStorage(ctx context.Context, store objectStore, mdbBackup *mariadbtypes.Backup) (s3ObjectLister, *mariadbtypes.S3Storage, error) {
