@@ -66,8 +66,7 @@ EOF
 }
 
 @test "the fixture tracks the vendored chart version" {
-    # Chart.yaml quotes the value; the package Makefile leans on the shell to
-    # strip those, this runs the awk output through a comparison instead.
+    # Chart.yaml quotes the value.
     appversion=$(awk '$1 == "appVersion:" {gsub(/"/, "", $2); print $2}' "$CHART")
     if [ "$appversion" != "$UPSTREAM_VERSION" ]; then
         echo "FAIL: chart appVersion is $appversion, fixture is v$UPSTREAM_VERSION" >&2

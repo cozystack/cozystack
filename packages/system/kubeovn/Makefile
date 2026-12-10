@@ -1,4 +1,4 @@
-KUBEOVN_TAG=$(shell awk '$$1 == "appVersion:" {print $$2}' charts/kube-ovn/Chart.yaml)
+KUBEOVN_TAG=$(shell awk '$$1 == "appVersion:" {gsub(/"/, "", $$2); print $$2}' charts/kube-ovn/Chart.yaml)
 
 export NAME=kubeovn
 export NAMESPACE=cozy-$(NAME)
@@ -19,9 +19,9 @@ update:
 	# --fuzz=0: a stale hunk must stop the update. At its default fuzz the patch
 	# macOS ships applied one inside ipsec-cleanup, whose binary rejects --mtu.
 	patch --no-backup-if-mismatch --fuzz=0 -p4 < patches/mtu.diff
-	version=$$(awk '$$1 == "appVersion:" {print $$2}' charts/kube-ovn/Chart.yaml) && \
-	$(SED_INPLACE) -e "s/ARG VERSION=.*/ARG VERSION=$${version}/" images/kubeovn/Dockerfile && \
-	$(SED_INPLACE) -e "s/ARG TAG=.*/ARG TAG=v$${version}/" images/kubeovn/Dockerfile
+	version=$$(awk '$$1 == "appVersion:" {gsub(/"/, "", $$2); print $$2}' charts/kube-ovn/Chart.yaml) && \
+	$(SED_INPLACE) -e "s/ARG VERSION=.*/ARG VERSION=\"$${version}\"/" images/kubeovn/Dockerfile && \
+	$(SED_INPLACE) -e "s/ARG TAG=.*/ARG TAG=\"v$${version}\"/" images/kubeovn/Dockerfile
 	# images/kubeovn/Dockerfile is a copy of upstream's dist/images/Dockerfile
 	# and only its ARG lines are rewritten above, so a binary upstream starts
 	# shipping does not reach our image on its own. v1.15.26 added
