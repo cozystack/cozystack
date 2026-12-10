@@ -129,6 +129,7 @@ rules:
     resources: ["pods"]
     verbs: ["create"]
   {{- end }}
+{{- if include "kubernetes-nodes.ciliumPolicies" . }}
 ---
 {{- /* The tenant-root chart installs a default-deny egress policy on every
        pod in the tenant namespace; without an explicit allow, this Job
@@ -161,6 +162,7 @@ spec:
               protocol: UDP
             - port: "53"
               protocol: TCP
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

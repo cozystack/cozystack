@@ -97,6 +97,9 @@ tests:
             verbs: ["*"]
 
   - it: allows egress to the apiserver for the unpin pod
+    capabilities:
+      apiVersions:
+        - cilium.io/v2/CiliumNetworkPolicy
     documentSelector:
       path: kind
       value: CiliumNetworkPolicy
