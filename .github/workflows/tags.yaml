@@ -408,6 +408,7 @@ jobs:
       pull-requests: write
       actions: write
       id-token: write # keyless signing of the release checksums in hack/upload-assets.sh
+      attestations: write # build provenance of the release assets
 
     steps:
       - name: Generate GitHub App token
@@ -598,6 +599,31 @@ jobs:
         run: make upload_assets VERSION=${{ needs.build-amd64.outputs.tag }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build provenance of every asset the checksums name: actions/attest-build-provenance
+      # writes a SLSA provenance statement, signed keylessly as this job, into the
+      # repository's attestation store, where `gh attestation verify <asset> --repo
+      # cozystack/cozystack` finds it, and its bundle goes beside the assets as
+      # cozystack-provenance.intoto.jsonl. Scorecard's Signed-Releases check, which
+      # CLOMonitor runs at a 2023 commit, counts a release as signed only by an asset
+      # named *.intoto.jsonl, *.asc, *.minisig, *.sig or *.sign, so it never counts
+      # the .sigstore.json bundle. A tree without hack/sign-release-assets.sh writes
+      # no checksums, and its release gets no provenance either.
+      - name: Attest build provenance
+        id: provenance
+        if: needs.build-amd64.outputs.release_exists == 'false' && hashFiles('_out/assets/cozystack-checksums.txt') != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: _out/assets/cozystack-checksums.txt
+      - name: Upload the build provenance
+        if: steps.provenance.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          TAG: ${{ needs.build-amd64.outputs.tag }}
+        run: |
+          cp "$BUNDLE" _out/assets/cozystack-provenance.intoto.jsonl
+          gh release upload --clobber "$TAG" _out/assets/cozystack-provenance.intoto.jsonl
 
       # Publish the rc release once its assets are uploaded. The draft above is
       # created draft; a stable draft stays draft for finalize to publish, but an

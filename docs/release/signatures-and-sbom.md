@@ -26,6 +26,24 @@ The script runs the same `cosign verify-blob` before it returns, so a signature 
 
 `promote-rc.yaml` runs the `hack/upload-assets.sh` of the rc tree, not the dispatch ref's. A stable release is therefore signed only when its rc was tagged from a tree that has `hack/sign-release-assets.sh`, and a maintenance line starts carrying signatures once that script is backported to its `release-X.Y` branch.
 
+### Build provenance
+
+A release whose tree writes `cozystack-checksums.txt` also carries `cozystack-provenance.intoto.jsonl`: a Sigstore bundle with a SLSA build provenance statement, made by [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) right after `make upload_assets`, in `tags.yaml::prepare-release` for a pre-release and `promote-rc.yaml::promote` for a stable one. Its subjects are every file `cozystack-checksums.txt` names, and it is signed keylessly as the same run, so its certificate names the same workflow as the checksums signature. The same attestation is stored in the repository's attestations, where the GitHub CLI finds it by the digest of a downloaded asset:
+
+```sh
+gh attestation verify metal-amd64.iso --repo cozystack/cozystack
+```
+
+or against the bundle from the release, without the attestations API. Offline, `gh` also needs the Sigstore trusted root, which it otherwise fetches: write it with `gh attestation trusted-root > trusted_root.jsonl` on a connected machine and copy it over with the bundle:
+
+```sh
+gh attestation verify metal-amd64.iso --repo cozystack/cozystack \
+  --bundle cozystack-provenance.intoto.jsonl \
+  --custom-trusted-root trusted_root.jsonl
+```
+
+The statement says which workflow, at which ref and commit, built the release; it is not a replacement for the checksums signature above, which is what `hack/sign-release-assets.sh` checks before anything is uploaded. It exists mainly because OpenSSF Scorecard's Signed-Releases check, which CLOMonitor runs at a 2023 commit, counts a release as signed only by an asset named `*.intoto.jsonl`, `*.asc`, `*.minisig`, `*.sig` or `*.sign`, and never reads the `.sigstore.json` bundle. Like the other files here, `promote-rc.yaml` writes it for a stable release only when the rc tree writes the checksums, so a maintenance line gets it once `hack/sign-release-assets.sh` is backported to its `release-X.Y` branch; a pre-release cut from such a branch also needs this `tags.yaml` step backported. [`hack/upload-assets.bats`](../../hack/upload-assets.bats) keeps both workflows attesting after the upload.
+
 ### SBOM of the container images
 
 The container images a release pins by digest each carry an SPDX SBOM of the packages in them, which BuildKit attaches at build time as an attestation (`SBOM=1` in `tags.yaml`, scanner and flags in [`hack/common-envs.mk`](../../hack/common-envs.mk)). The attestation is an entry of the image's index, so the digest the release pins names both, and promotion copies it with the image. Read it with `docker buildx imagetools inspect <image>@<digest> --format '{{ json .SBOM }}'`, which prints one document per platform. The same attestation manifest carries a SLSA provenance statement of the build, in BuildKit's `mode=min` (build times, platform, frontend and BuildKit version, no build arguments and no secrets), which `docker buildx imagetools inspect <image>@<digest> --format '{{ json .Provenance }}'` prints. They carry no signature of their own: the signature over the index covers them, the SBOM and the provenance statement alike, see [Image signatures](#image-signatures). A release cut before `SBOM=1` was set has none, and neither has the Talos installer image, which the imager builds and `skopeo` pushes, nor the third-party images `packages/` vendors by digest.
