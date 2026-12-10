@@ -112,10 +112,11 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list", "watch", "delete"]
   # FabricIPs: the controller reclaims an underlay address whose pod is gone —
-  # the GC the host-local file store never had.
+  # the GC the host-local file store never had — and the PortClaim controller
+  # points a default-network claim's addresses at the pod holding them.
   - apiGroups: ["local.sdn.cozystack.io"]
     resources: ["fabricips"]
-    verbs: ["get", "list", "watch", "delete"]
+    verbs: ["get", "list", "watch", "update", "patch", "delete"]
   # NAT gateways, route tables and routes (docs/vpc-egress.md): the controller
   # allocates their ids, resolves routes, owns each NAT gateway's LoadBalancer
   # Services, and creates the objects a VPCGateway's nat.enabled asks for (§7).
