@@ -72,6 +72,15 @@ virtctl ssh <user>@<vm>
 | `schedulingClass`        | Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.                                                                                                                   | `string`   | `""`        |
 
 
+### Proxmox
+
+| Name                | Description                                                                                                                                                                                                            | Type     | Value   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
+| `proxmox`           | Proxmox substrate settings.                                                                                                                                                                                            | `object` | `{}`    |
+| `proxmox.node`      | Proxmox node the machine runs on. Empty takes the node of its first disk, which is where all its disks have to be.                                                                                                     | `string` | `""`    |
+| `proxmox.noNetwork` | Create the machine without a network card when `networks` is empty, instead of falling back to the catalog's default network. For bulk or compute-only machines; the guest agent still reports the OS, but no address. | `bool`   | `false` |
+
+
 ## U Series
 
 The U Series is quite neutral and provides resources for
