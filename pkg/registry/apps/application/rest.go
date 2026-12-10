@@ -109,6 +109,13 @@ type REST struct {
 	defaultsValidator apiextvalidation.SchemaCreateValidator
 	defaultsSchema    *apiextv1.JSONSchemaProps
 	defaultsSchemaErr error
+	// reservation is the tenant-quota reservation gate, nil while it is off.
+	reservation *Reservation
+}
+
+// SetReservation turns the tenant-quota reservation gate on for this kind.
+func (r *REST) SetReservation(g *Reservation) {
+	r.reservation = g
 }
 
 // buildSpecSchema parses an OpenAPI-v3 JSON schema string and returns the
@@ -208,11 +215,6 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 		if nsErrs := r.validateTenantNamespaceLength(app.Namespace, app.Name); len(nsErrs) > 0 {
 			return nil, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, nsErrs)
 		}
-		// Enforce hierarchical quota allocation: a child tenant's declared
-		// quota may not exceed its parent's remaining (un-carved) quota.
-		if qErrs := r.validateTenantResourceQuotas(ctx, app); len(qErrs) > 0 {
-			return nil, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, qErrs)
-		}
 	}
 
 	if err := r.validateWorkloadMemory(app, nil); err != nil {
@@ -252,6 +254,21 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 		}
 	}
 
+	// After the admission chain, so that the pool lock a bounded Tenant
+	// takes is never held across a webhook call.
+	ctx, tenantAdm, err := r.lockTenantPool(ctx, app, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tenantAdm.release()
+	if r.kindName == "Tenant" {
+		// Enforce hierarchical quota allocation: a child tenant's declared
+		// quota may not exceed its parent's remaining (un-carved) quota.
+		if err := r.checkTenantQuota(ctx, app); err != nil {
+			return nil, err
+		}
+	}
+
 	// Convert Application to HelmRelease
 	helmRelease, err := r.ConvertApplicationToHelmRelease(app)
 	if err != nil {
@@ -272,6 +289,18 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 	helmRelease.Labels[ApplicationNameLabel] = app.Name
 	// Note: Annotations from config are not handled as r.releaseConfig.Annotations is undefined
 	markForSeeding(helmRelease)
+
+	adm, err := r.admitReservation(ctx, app, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer adm.release()
+	if err := adm.annotate(helmRelease); err != nil {
+		return nil, fmt.Errorf("record the reservation: %w", err)
+	}
+	if err := tenantAdm.annotate(helmRelease); err != nil {
+		return nil, err
+	}
 
 	klog.V(6).Infof("Creating HelmRelease %s in namespace %s", helmRelease.Name, app.Namespace)
 
@@ -637,12 +666,21 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 		}
 	}
 
+	if errs := r.validateVMDiskStorageNotLowered(oldObj, app); len(errs) > 0 {
+		return nil, false, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, errs)
+	}
+
+	ctx, tenantAdm, err := r.lockTenantPool(ctx, app, oldObj)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tenantAdm.release()
 	// Enforce hierarchical quota allocation on quota changes too: raising a
 	// child tenant's declared quota above its parent's remaining budget is
 	// rejected the same way as on create.
 	if r.kindName == "Tenant" {
-		if qErrs := r.validateTenantResourceQuotas(ctx, app); len(qErrs) > 0 {
-			return nil, false, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, qErrs)
+		if err := r.checkTenantQuota(ctx, app); err != nil {
+			return nil, false, err
 		}
 	}
 
@@ -671,7 +709,25 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 	if err := r.validateWorkloadMemory(app, cur.Spec.Values); err != nil {
 		return nil, false, err
 	}
+
+	// The delta is taken from the release this attempt replaces; a conflict
+	// on the write replays the whole attempt, admission included.
+	adm, err := r.admitReservation(ctx, app, cur)
+	if err != nil {
+		return nil, false, err
+	}
+	defer adm.release()
+	if err := r.checkReplaced(tenantAdm, app, cur); err != nil {
+		return nil, false, err
+	}
+
 	r.applyLiveMetadata(helmRelease, cur, app, previousFinalizers)
+	if err := adm.annotate(helmRelease); err != nil {
+		return nil, false, fmt.Errorf("record the reservation: %w", err)
+	}
+	if err := tenantAdm.annotate(helmRelease); err != nil {
+		return nil, false, err
+	}
 	keepAccountValuesFrom(helmRelease, cur)
 
 	// Suspension is not part of the Application, so the rebuilt object always
@@ -1377,7 +1433,7 @@ func mergeMaps(a, b map[string]string) map[string]string {
 	if a == nil && b == nil {
 		return nil
 	}
-	merged := make(map[string]string, len(a)+len(b))
+	merged := make(map[string]string, max(len(a), len(b)))
 	maps.Copy(merged, a)
 	maps.Copy(merged, b)
 	return merged
@@ -1443,7 +1499,8 @@ func mergeGarbageCollectionFinalizers(current, previous, desired []string) []str
 //     remove the HelmRelease instantly, orphaning every resource of the release.
 //   - ownerReferences: garbage collection and lineage.
 //   - labels/annotations outside the apps.cozystack.io- prefix: set directly on
-//     the HelmRelease by Flux or other controllers. Keys under the prefix are
+//     the HelmRelease by Flux or other controllers, such as the reservation and
+//     pool figures under reservation.cozystack.io/. Keys under the prefix are
 //     owned by this API and recomputed from the Application, so stale ones are
 //     dropped and a deletion on the Application propagates.
 //
@@ -1850,6 +1907,7 @@ func (r *REST) convertHelmReleaseToApplication(ctx context.Context, hr *helmv2.H
 		} else {
 			app.Status.ExternalIPsCount = externalIPsCount
 		}
+		projectPoolStatus(&app, hr)
 	}
 
 	return app, nil
