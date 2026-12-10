@@ -503,7 +503,11 @@ jobs:
       && needs.plan.outputs.any == 'true'
       && !contains(github.event.pull_request.labels.*.name, 'release')
     runs-on: oracle-vm-4cpu-16gb-x86-64
-    timeout-minutes: 30
+    # The kubernetes package builds one cluster-autoscaler image per tenant
+    # minor, one after another, and a PR reads but never writes the build
+    # cache: until a main build has warmed it, each of them compiles from
+    # scratch.
+    timeout-minutes: ${{ matrix.pkg == 'packages/apps/kubernetes' && 90 || 30 }}
     permissions:
       contents: read
     strategy:
