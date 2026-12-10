@@ -78,5 +78,42 @@
 {{-     fail (printf "oidc.customConfig.config key %q must be a grafana.ini key: lowercase letters, digits and '_', starting with a letter." $key) -}}
 {{-   end -}}
 {{- end -}}
+{{- include "monitoring.tenantSettings" (list . $values) -}}
 {{- $values | toJson -}}
+{{- end -}}
+
+{{- /*
+  The tenant's own Monitoring settings, which the apps/tenant chart writes
+  into _namespace. They are applied here rather than passed on: spec.values
+  always carries the store lists, and Flux lets spec.values override
+  valuesFrom, so a setting left in _namespace would never reach a store.
+  Sizes and retention go onto the stores of the standard layout by name and
+  win over this Monitoring's own values for them.
+*/}}
+{{- define "monitoring.tenantSettings" -}}
+{{- $ := index . 0 -}}
+{{- $values := index . 1 -}}
+{{- $ns := $.Values._namespace | default dict -}}
+{{- $storage := $ns.monitoringStorage | default dict -}}
+{{- range $list, $stores := dict "metricsStorages" (list "shortterm" "longterm") "logsStorages" (list "generic") -}}
+{{-   range $entry := (get $values $list | default list) -}}
+{{-     if has $entry.name $stores -}}
+{{-       $setting := get $storage (ternary "logs" $entry.name (eq $list "logsStorages")) | default dict -}}
+{{-       with $setting.size }}{{ $_ := set $entry "storage" (toString .) }}{{ end -}}
+{{-       with $setting.retention }}{{ $_ := set $entry "retentionPeriod" (toString .) }}{{ end -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+{{- $_ := set $values "components" (include "monitoring.components" $ | fromJson) -}}
+{{- end -}}
+
+{{- /* The components the tenant runs besides its stores; all of them unless
+       its Tenant turns some off. */}}
+{{- define "monitoring.components" -}}
+{{- $components := (.Values._namespace | default dict).monitoringComponents | default dict -}}
+{{- $out := dict "grafana" (dig "grafana" true $components) "alerta" (dig "alerta" true $components) "alerting" (dig "alerting" true $components) -}}
+{{- if and $out.alerta (not $out.alerting) -}}
+{{-   fail "monitoringComponents.alerta requires monitoringComponents.alerting: Alerta receives alerts only from Alertmanager" -}}
+{{- end -}}
+{{- $out | toJson -}}
 {{- end -}}

@@ -1,3 +1,4 @@
+{{- if .Values.components.grafana }}
 {{- /*
   VictoriaTraces serves a Jaeger Query Service API on its select component, so
   each entry gets a built-in Grafana `jaeger` datasource — no plugin install,
@@ -62,4 +63,5 @@ spec:
   instanceSelector:
     matchLabels:
       dashboards: grafana
+{{- end }}
 {{- end }}
