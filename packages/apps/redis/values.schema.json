@@ -172,7 +172,7 @@
           ]
         },
         "enabled": {
-          "description": "Enable TLS for Redis and Sentinel connections. Disabled unless set. Enabling it moves Redis and Sentinel to a TLS-only listener, so existing plaintext clients must be migrated at the same time. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Redis and Sentinel pods at `/tls`.",
+          "description": "Enable TLS for Redis and Sentinel connections. Disabled unless set. TLS is chosen when the instance is created and cannot be switched on or off for a running instance: the operator refuses the change and the HelmRelease fails while the instance keeps serving what it served before. With TLS on, Redis and Sentinel serve only on a TLS listener, so plaintext clients cannot connect. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Redis and Sentinel pods at `/tls`.",
           "type": "boolean"
         }
       }
