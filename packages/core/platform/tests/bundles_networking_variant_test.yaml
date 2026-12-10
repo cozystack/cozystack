@@ -264,6 +264,25 @@ tests:
           path: spec.components.cozyplane.values.cozyplane.egress.clusterDNS
           value: "10.43.0.53"
 
+  # Unset, cozyplane's DNS responder does not listen until the cluster DNS
+  # answers a PTR query for the kubernetes Service.
+  - it: gives cozyplane the cluster domain
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+          networkingVariant: cozyplane
+      networking:
+        clusterDomain: "example.internal"
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.networking
+        equal:
+          path: spec.components.cozyplane.values.cozyplane.clusterDomain
+          value: "example.internal"
+
   - it: refuses cozyplane without the networking CIDRs
     set:
       bundles:
@@ -913,6 +932,25 @@ tests:
             clusterCIDR: "10.42.0.0/16"
             serviceCIDR: "10.43.0.0/16"
             clusterDNS: "10.43.0.10"
+
+  - it: gives cozyplane the cluster domain on isp-full-generic
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+      networking:
+        clusterDomain: "example.internal"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane.values.cozyplane.clusterDomain
+          value: "example.internal"
 
   # The generic kube-ovn path turns this into KubeOVN IPsec; cozyplane has no
   # equivalent, so the flag must not be silently dropped here either.
