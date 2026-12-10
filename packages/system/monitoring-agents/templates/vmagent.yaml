@@ -17,6 +17,7 @@
 promscrape.streamParse: "true"
 promscrape.maxScrapeSize: 32MB
 {{- end }}
+{{- if include "monitoring-agents.vmagent.writes" . }}
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMAgent
 metadata:
@@ -144,3 +145,4 @@ spec:
     key: prometheus-additional.yaml
   resources: {}
   configReloaderResources: {}
+{{- end }}

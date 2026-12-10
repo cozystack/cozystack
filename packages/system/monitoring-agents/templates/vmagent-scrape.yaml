@@ -1,3 +1,4 @@
+{{- if include "monitoring-agents.vmagent.writes" . }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMServiceScrape
@@ -16,3 +17,4 @@ spec:
       app.kubernetes.io/component: monitoring
       app.kubernetes.io/instance: vmagent
       app.kubernetes.io/name: vmagent
+{{- end }}

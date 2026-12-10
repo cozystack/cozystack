@@ -340,3 +340,18 @@ empty when the cluster runs on the default network.
 {{- printf "virtualprivatecloud-%s" . -}}
 {{- end -}}
 {{- end }}
+
+{{- /*
+  The tenant whose stores take this cluster's metrics and logs, or nothing.
+  A tenant without monitoring of its own sends nothing to an ancestor when
+  its monitoringFallback is drop or the ancestor is tenant-root, which takes
+  nothing of another tenant; the tenant chart lets nothing in its namespace
+  reach that ancestor's stores either.
+*/}}
+{{- define "kubernetes.monitoringStore" -}}
+{{- $namespace := .Values._namespace | default dict -}}
+{{- $target := $namespace.monitoring | default "" -}}
+{{- if and $target (or (eq $target .Release.Namespace) (and (ne $target "tenant-root") (ne ($namespace.monitoringFallback | default "ancestor") "drop"))) -}}
+{{- $target -}}
+{{- end -}}
+{{- end -}}
