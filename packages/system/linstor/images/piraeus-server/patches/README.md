@@ -9,6 +9,8 @@ Custom patches for piraeus-server (linstor-server) v1.35.3.
   - Source PR: [#491](https://github.com/LINBIT/linstor-server/pull/491)
   - Backported from commit: [`51ae50a84`](https://github.com/kvaps/linstor-server/commit/51ae50a84dcb98093f543b819652c750a94d96c9)
   - Rebased onto v1.35.3, where `DrbdAdm` gained the `DFLT_WINDOWS_TIMEOUT_MS` constant; `DrbdadmAdjust` still receives the failed `OutputData` through `ExtCmdFailedException`, so its own retry on "Resize not allowed during resync" keeps working on top of this one.
+- **live-migrate-on-congestion-block.diff** — Force `on-congestion block` alongside the temporary `protocol C` that make-available with `auto_manage_dual_primary` sets for a live migration, and restore the previous value in unmake-available. DRBD accepts `pull-ahead` and `disconnect` only with protocol A, so on a resource whose resource-group sets `on-congestion pull-ahead` the adjust that installs protocol C fails with "on-congestion policy pull-ahead only with prot A allowed" (error 155): the target never gets `allow-two-primaries` and the KubeVirt migration fails after its timeout.
+  - Not proposed upstream yet.
 - **native-protoc.diff** — Download the protoc build for the build host's architecture instead of always `linux-x86_64`. The builder stage runs on `$BUILDPLATFORM`, so on a native arm64 builder the x86_64 protoc cannot execute and `./gradlew generateJava` fails with `Syntax error: ")" unexpected`.
   - Not proposed upstream yet.
 
