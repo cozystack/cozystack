@@ -54,6 +54,7 @@ update:
 	grep -q '{{- with .Values.permittedHostDevices }}' $(CR_FILE) || sed -i '/^    evictionStrategy:/i\    {{- with .Values.permittedHostDevices }}\n    permittedHostDevices:\n      {{- toYaml . | nindent 6 }}\n    {{- end }}' $(CR_FILE)
 	grep -q '{{- with .Values.mediatedDevicesConfiguration }}' $(CR_FILE) || sed -i '/^    evictionStrategy:/i\    {{- with .Values.mediatedDevicesConfiguration }}\n    mediatedDevicesConfiguration:\n      {{- toYaml . | nindent 6 }}\n    {{- end }}' $(CR_FILE)
 	grep -q '{{- with .Values.migrations }}' $(CR_FILE) || sed -i '/^    evictionStrategy:/i\    {{- with .Values.migrations }}\n    migrations:\n      {{- toYaml . | nindent 6 }}\n    {{- end }}' $(CR_FILE)
+	grep -q '{{- $$overheadRatio := .Values.additionalGuestMemoryOverheadRatio }}' $(CR_FILE) || sed -i '/^    developerConfiguration:$$/i\    {{- $$overheadRatio := .Values.additionalGuestMemoryOverheadRatio }}\n    {{- if and (not (kindIs "invalid" $$overheadRatio)) (ne (toString $$overheadRatio) "") }}\n    {{- if not (and (regexMatch "^[0-9]+([.][0-9]+)?$$" (toString $$overheadRatio)) (ge (float64 (toString $$overheadRatio)) 1.0)) }}\n    {{- fail (printf "additionalGuestMemoryOverheadRatio must be a decimal number of at least 1.0, such as \\"2.0\\", got %q" (toString $$overheadRatio)) }}\n    {{- end }}\n    additionalGuestMemoryOverheadRatio: {{ toString $$overheadRatio | quote }}\n    {{- end }}' $(CR_FILE)
 	@# Sanity-check: every cozystack patch MUST end up in the file. If the
 	@# hand-merge step moved or renamed an anchor (developerConfiguration:,
 	@# - VMExport, featureGates:, evictionStrategy:) the sed silently no-ops and the chart
@@ -94,6 +95,7 @@ update:
 	@grep -q '{{- with .Values.permittedHostDevices }}' $(CR_FILE) || { echo "ERROR: directive '{{- with .Values.permittedHostDevices }}' not inserted — restore the 'evictionStrategy:' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
 	@grep -q '{{- with .Values.mediatedDevicesConfiguration }}' $(CR_FILE) || { echo "ERROR: directive '{{- with .Values.mediatedDevicesConfiguration }}' not inserted — restore the 'evictionStrategy:' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
 	@grep -q '{{- with .Values.migrations }}' $(CR_FILE) || { echo "ERROR: directive '{{- with .Values.migrations }}' not inserted — restore the 'evictionStrategy:' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
+	@grep -q '{{- $$overheadRatio := .Values.additionalGuestMemoryOverheadRatio }}' $(CR_FILE) || { echo "ERROR: directive '{{- $$overheadRatio := .Values.additionalGuestMemoryOverheadRatio }}' not inserted — restore the 'developerConfiguration:' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
 	@# A retained directive skips insertion even if its body or end was lost.
 	@# Check the whole block in order; only END decides the exit status.
 	@awk '\

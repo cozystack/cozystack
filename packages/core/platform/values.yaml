@@ -1005,6 +1005,16 @@ kubevirt:
   # Passed to spec.configuration.migrations on the KubeVirt CR.
   # Empty keeps KubeVirt's defaults. bandwidthPerMigration is bytes/second.
   migrations: {}
+  # Passed to spec.configuration.additionalGuestMemoryOverheadRatio on the
+  # KubeVirt CR: multiplies the memory KubeVirt reserves in each virt-launcher
+  # pod on top of the guest RAM. Empty keeps KubeVirt's 1.0. Raise it when guests
+  # run their own hypervisor (Hyper-V, VBS, HVCI), which KubeVirt does not count
+  # and which costs about 5 MiB per GiB of guest RAM. Applies to launcher pods
+  # created afterwards.
+  #
+  #   kubevirt:
+  #     additionalGuestMemoryOverheadRatio: "2.0"
+  additionalGuestMemoryOverheadRatio: ""
 # GPU host-device wiring for VirtualMachine workloads. Merged into the KubeVirt
 # CR's permittedHostDevices when bundles.enabledPackages contains
 # cozystack.gpu-operator and bundles.iaas.gpuOperatorVariant is one of the two
