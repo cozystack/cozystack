@@ -73,7 +73,7 @@ func TestUpdate_KeepsAccountValuesFromAndTheSeedMark(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-foo", Name: "postgres-pg"}, got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Spec.ValuesFrom) != 2 || got.Spec.ValuesFrom[1] != entry {
+	if len(got.Spec.ValuesFrom) != 3 || got.Spec.ValuesFrom[2] != entry {
 		t.Errorf("valuesFrom = %+v, want the platform values and the account entry", got.Spec.ValuesFrom)
 	}
 	if got.Annotations[account.SeedAnnotation] != "true" {
