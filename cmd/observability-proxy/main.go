@@ -88,8 +88,9 @@ func parseFlags(args []string) (options, error) {
 	fs.DurationVar(&o.logs.MaxTailResume, "logs-max-tail-resume", 15*time.Minute, "how far back a tail may resume with since or start_offset")
 	// Store names and retention follow metricsStorages in
 	// packages/system/monitoring/values.yaml.
-	fs.StringVar(&o.metrics.ShortTermStore, "metrics-shortterm-store", "shortterm", "VMCluster name of the short-term metrics store of the root tenant")
-	fs.StringVar(&o.metrics.LongTermStore, "metrics-longterm-store", "longterm", "VMCluster name of the long-term metrics store of the root tenant")
+	fs.BoolVar(&o.metrics.TenantStores, "metrics-tenant-stores", false, "read a namespace's metrics from the stores of the tenant its namespace.cozystack.io/monitoring label names, as logs are; off reads every namespace from the root tenant's stores. Turn it on only where the cluster vmagent routes tenant series to those stores")
+	fs.StringVar(&o.metrics.ShortTermStore, "metrics-shortterm-store", "shortterm", "VMCluster name of the short-term metrics store of every tenant")
+	fs.StringVar(&o.metrics.LongTermStore, "metrics-longterm-store", "longterm", "VMCluster name of the long-term metrics store of every tenant")
 	fs.DurationVar(&o.metrics.ShortTermRetention, "metrics-shortterm-retention", 72*time.Hour, "retention of the short-term store; older windows are read from the long-term one")
 	fs.DurationVar(&o.metrics.Limits.MaxRange, "metrics-max-range", 30*24*time.Hour, "longest [start, end] and step a metrics request may use")
 	fs.IntVar(&o.metrics.Limits.MaxPoints, "metrics-max-points", 11000, "most points per series a range query may return")
