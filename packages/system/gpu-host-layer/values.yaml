@@ -15,3 +15,17 @@ devicePlugin:
       operator: Exists
 agent:
   image: ghcr.io/cozystack/cozystack/gpu-host-agent:v0.0.0
+labeler:
+  image: ghcr.io/cozystack/cozystack/gpu-host-labeler:v0.0.0
+# Node layout: per node selector, the vGPU profile of each GPU model whose
+# GPUs on those nodes are split into VFs, as "<vendor>:<device>" in lowercase
+# hex to the profile the device plugin advertises. The first selector that
+# covers a node wins; GPU nodes outside every selector are passthrough.
+#   nodes:
+#     - selector:
+#         matchLabels:
+#           gpu.example.com/pool: l40s-24c
+#       profiles:
+#         "10de:26b9": NVIDIA_L40S-24C
+layout:
+  nodes: []

@@ -14,7 +14,9 @@ import (
 // the go-nvml mock, a struct, does not.
 type typeID uint32
 
-var typeNames = map[typeID]string{1000: "NVIDIA L40S-24C", 1001: "NVIDIA  L40S-12C"}
+// The trimmed forms are what the plugin advertises for a type it reads from
+// creatable_vgpu_types, whose parser drops the spaces around a name.
+var typeNames = map[typeID]string{1000: "NVIDIA L40S-24C", 1001: "NVIDIA  L40S-12C ", 1002: " NVIDIA L40S-6C"}
 
 func (id typeID) GetName() (string, nvml.Return) {
 	name, ok := typeNames[id]
@@ -61,13 +63,13 @@ func nvmlLib(ids ...nvml.VgpuTypeId) (*mock.Interface, *int) {
 }
 
 func TestNamerNamesTypesTheWayThePluginAdvertisesThem(t *testing.T) {
-	lib, shutdowns := nvmlLib(typeID(1000), typeID(1001))
+	lib, shutdowns := nvmlLib(typeID(1000), typeID(1001), typeID(1002))
 
 	names, err := Namer{Lib: lib}.TypeNames("0000:41:00.0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"1000": "NVIDIA_L40S-24C", "1001": "NVIDIA_L40S-12C"}
+	want := map[string]string{"1000": "NVIDIA_L40S-24C", "1001": "NVIDIA_L40S-12C", "1002": "NVIDIA_L40S-6C"}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("TypeNames() = %v, want %v", names, want)
 	}
