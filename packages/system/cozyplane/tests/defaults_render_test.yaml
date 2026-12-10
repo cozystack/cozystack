@@ -1,0 +1,37 @@
+suite: cozyplane CNI renders with the wrapper defaults alone
+# What the cozyplane-generic variant installs: values.yaml with no overlay, the
+# apiserver endpoint threaded in by the platform.
+templates:
+  - charts/cozyplane/templates/agent.yaml
+release:
+  name: cozyplane
+  namespace: cozy-cozyplane
+tests:
+  # 00- sorts before any co-installed CNI's conflist (Cilium ships 05-), so
+  # the container runtime picks cozyplane's conflist first.
+  - it: writes the primary conflist under the 00- prefix
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--cni-conf-name=00-cozyplane.conflist"
+
+  # KubePrism's localhost:7445 exists only on Talos; elsewhere the platform
+  # supplies the address.
+  - it: carries no apiserver endpoint of its own
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KUBERNETES_SERVICE_HOST
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: KUBERNETES_SERVICE_HOST
+          any: true
