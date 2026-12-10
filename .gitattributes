@@ -8,3 +8,16 @@ packages/system/capi-operator/charts/** linguist-vendored
 packages/system/capi-operator/files/bridge-*.yaml linguist-generated
 packages/system/capi-providers-core/files/*-components*.yaml linguist-generated
 packages/system/capi-providers-bootstrap/files/*-components*.yaml linguist-generated
+packages/system/capi-providers-cpprovider/files/control-plane-components.yaml linguist-generated
+packages/system/capi-providers-infraprovider-proxmox/files/infrastructure-components.yaml linguist-generated
+packages/system/capi-providers-ipam-in-cluster/files/ipam-components.yaml linguist-generated
+
+packages/system/application-definition-crd/definition/*.yaml linguist-generated
+packages/system/cozystack-controller/definitions/*.yaml linguist-generated
+packages/system/migration-controller/definitions/*.yaml linguist-generated
+
+packages/apps/*/values.schema.json linguist-generated
+packages/extra/*/values.schema.json linguist-generated
+packages/library/cozy-lib/values.schema.json linguist-generated
+packages/system/kubevirt-cdi/values.schema.json linguist-generated
+packages/system/talos-log-collector/values.schema.json linguist-generated
