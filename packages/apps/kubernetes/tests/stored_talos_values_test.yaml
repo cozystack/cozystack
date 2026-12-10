@@ -29,7 +29,7 @@ tests:
           ghcr.io:
             endpoints:
               - https://registry.example.com
-      version: "v1.31"
+      version: "v1.32"
     asserts:
       - hasDocuments:
           count: 4

@@ -52,7 +52,7 @@ image-kubevirt-csi-driver:
 	rm -f images/kubevirt-csi-driver.json
 
 
-CLUSTER_AUTOSCALER_VERSIONS := 1.31.5 1.32.7 1.33.6 1.34.6 1.35.3 1.36.2 1.37.0
+CLUSTER_AUTOSCALER_VERSIONS := 1.32.7 1.33.6 1.34.6 1.35.3 1.36.2 1.37.0
 CLUSTER_AUTOSCALER_MINORS := $(sort $(basename $(CLUSTER_AUTOSCALER_VERSIONS)))
 AUTOSCALER_IMAGE = $(if $(filter 1.32,$*),cluster-autoscaler,cluster-autoscaler-v$*)
 

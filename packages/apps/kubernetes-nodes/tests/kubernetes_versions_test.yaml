@@ -16,25 +16,13 @@ set:
     memory: 4Gi
 
 tests:
-  - it: resolves v1.31 to a MachineDeployment v1.31 patch release
+  - it: refuses v1.31, which the chart no longer offers
     template: templates/nodegroup.yaml
     set:
       version: v1.31
-    documentSelector: {path: kind, value: MachineDeployment}
     asserts:
-      - matchRegex:
-          path: spec.template.spec.version
-          pattern: '^v1\.31\.[0-9]+$'
-
-  - it: resolves v1.31 to a kubelet v1.31 patch release
-    template: templates/talos-reconcile-job.yaml
-    set:
-      version: v1.31
-    documentSelector: {path: kind, value: Job}
-    asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: 'image: \S+/kubelet:v1\.31\.[0-9]+(\s|$)'
+      - failedTemplate:
+          errorPattern: "version.*value must be one of 'v1\\.37', 'v1\\.36', 'v1\\.35', 'v1\\.34', 'v1\\.33', 'v1\\.32'\\s*$"
 
   - it: resolves v1.32 to a MachineDeployment v1.32 patch release
     template: templates/nodegroup.yaml

@@ -27,7 +27,7 @@ render_pool() {
 }
 
 @test "an in-window pairing renders on the same copy, so the refusals below are the guard's" {
-  out=$(render_pool --set version=v1.31) || { echo "$out" >&2; return 1; }
+  out=$(render_pool --set version=v1.32) || { echo "$out" >&2; return 1; }
   printf '%s\n' "$out" | grep -q '^kind: KubevirtMachineTemplate$'
 }
 

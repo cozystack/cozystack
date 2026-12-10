@@ -324,3 +324,13 @@ JSON
       || { echo "packages/apps/$chart does not offer $to"; exit 1; }
   done
 }
+
+@test "neither chart offers the minor the migration moves from" {
+  from=$(sed -n 's/^OLD_VERSION="\(v[0-9.]*\)"$/\1/p' "$MIG")
+  [ -n "$from" ]
+  for chart in kubernetes kubernetes-nodes; do
+    if yq --exit-status "has(\"$from\")" "packages/apps/$chart/files/versions.yaml" >/dev/null; then
+      echo "packages/apps/$chart still offers $from"; exit 1
+    fi
+  done
+}

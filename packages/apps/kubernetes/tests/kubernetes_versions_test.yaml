@@ -13,14 +13,12 @@ release:
   namespace: tenant-test
 
 tests:
-  - it: resolves v1.31 to a v1.31 patch release
+  - it: refuses v1.31, which the chart no longer offers
     set:
       version: v1.31
-    documentSelector: {path: kind, value: KamajiControlPlane}
     asserts:
-      - matchRegex:
-          path: spec.version
-          pattern: '^v1\.31\.[0-9]+$'
+      - failedTemplate:
+          errorPattern: "version.*value must be one of 'v1\\.37', 'v1\\.36', 'v1\\.35', 'v1\\.34', 'v1\\.33', 'v1\\.32'\\s*$"
   - it: resolves v1.32 to a v1.32 patch release
     set:
       version: v1.32

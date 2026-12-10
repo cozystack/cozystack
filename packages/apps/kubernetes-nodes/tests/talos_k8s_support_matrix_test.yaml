@@ -24,7 +24,7 @@ set:
 tests:
   - it: renders the oldest Kubernetes version the schema offers against the default Talos
     set:
-      version: "v1.31"
+      version: "v1.32"
     asserts:
       - notFailedTemplate: {}
       - hasDocuments:
@@ -38,7 +38,7 @@ tests:
 
   - it: renders an in-window pairing reached through osImage.factory.version
     set:
-      version: "v1.31"
+      version: "v1.32"
       talos:
         version: "v1.12.0"
       osImage:
@@ -104,14 +104,6 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - it: refuses Kubernetes v1.31 on Talos v1.14
-    set:
-      version: v1.31
-      talos.version: v1.14.2
-    asserts:
-      - failedTemplate:
-          errorPattern: 'Kubernetes v1.31 is not supported by Talos v1.14.2\.'
-
   - it: refuses Kubernetes v1.32 on Talos v1.14
     set:
       version: v1.32
@@ -137,9 +129,9 @@ tests:
       - failedTemplate:
           errorPattern: 'Kubernetes v1.37 is not supported by Talos v1.13.12\..*through its osImage override.*set the osImage version to a Talos release that supports it\.'
 
-  - it: accepts the effective Talos v1.13 override when an unused default would reject Kubernetes v1.31
+  - it: accepts the effective Talos v1.13 override when an unused default would reject Kubernetes v1.32
     set:
-      version: v1.31
+      version: v1.32
       talos.version: v1.14.2
       osImage.factory.version: v1.13.12
     asserts:

@@ -201,3 +201,12 @@ SH
   grep --fixed-strings -- '-n app delete pod web-0' "$BATS_TEST_TMPDIR/tenant.log"
   [ "$(grep --count --fixed-strings -- 'get pv -o' "$BATS_TEST_TMPDIR/tenant.log")" -eq 2 ]
 }
+
+@test "no tenant kubectl is pinned for a minor the catalog does not offer" {
+  for tag in "$CHART"/images/kubectl-v*.tag; do
+    version=${tag##*/kubectl-}
+    version=${version%.tag}
+    yq --exit-status "has(\"$version\")" "$CHART/files/versions.yaml" >/dev/null \
+      || { echo "${tag##*/} pins a kubectl for $version, which the catalog does not offer" >&2; return 1; }
+  done
+}
