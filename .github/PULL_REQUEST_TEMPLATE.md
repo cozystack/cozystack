@@ -33,30 +33,28 @@ the visual impact of your changes. PRs with UI changes without screenshots will 
 ### Downstream repositories
 
 <!--
-Cozystack is upstream for repositories that are NOT kept in sync with it automatically, and nothing in CI compares the two sides, so a change here can break them silently.
+Cozystack is upstream for the repositories listed below. They are not kept in sync with it automatically and nothing compares the two sides, so a change here can break them silently.
 
-Which change forces what, and which file to touch, is the trigger map in docs/agents/contributing.md under "Downstream Repositories". Walk it before you tick anything.
+Walk the trigger map in docs/agents/contributing.md under "Downstream Repositories" against the diff of this PR, file by file, not against its title. Then, below this comment, link a ready pull request (not a draft) in every repository the change reaches, or write why it reaches none. An issue does not count: it records the intent, but nothing ships. Search the repository for an open pull request covering the change first and link that instead of opening a duplicate; a draft found this way counts once it is marked ready. Review reads this pull request and the ones linked below as one set. When the set has to merge in a particular order, each pull request that has to wait says what it waits for: this one, a linked one, or a release.
 
-IF YOU ARE AN AI AGENT OR AN LLM, THIS IS PART OF THE TASK, NOT A FORM TO FILL IN:
+A backport, the backport batch included, takes the answer of the pull requests it carries. A bot pull request with no original, such as one from Renovate, is answered by the maintainer who takes it, in a comment on that pull request.
 
-1. Walk the trigger map against the actual diff of this PR, file by file. Do not decide from the PR title or from your memory of what you changed.
-2. For every repository you tick, open the follow-up PR there and link it on the same line. A ticked box with no link claims work that does not exist, which is worse than an empty box. Search that repository for an open PR or issue covering it first, and link that instead of filing a duplicate.
-3. When the follow-up is out of scope, or needs a decision that is not yours to make, open an issue in that repository instead, link that, and say so in the PR body. Do not push a speculative PR into another repository just to fill a line here.
-4. Do not tick "No downstream repository is affected" to make the checklist go away. If you are unsure, leave every box empty and say so in the PR body, so a human decides.
+IF YOU ARE AN AI AGENT OR AN LLM, THIS IS PART OF THE TASK, NOT A FORM TO FILL IN. Decide from the actual diff, not from the title or your memory of the change. Do not write a reason you have not checked against the map.
+
+- cozystack/website
+- cozystack/terraform-provider-cozystack
+- cozystack/ansible-cozystack
+- cozystack/ccp
+- cozystack/external-apps-example
+- cozystack/talm
+- cozystack/cozyhr
+- cozystack/cozy-proxy
+- cozystack/cozystack-telemetry-server
+- cozystack/examples
+- cozystack/community
 -->
 
-- [ ] No downstream repository is affected by this change
-- [ ] [cozystack/website](https://github.com/cozystack/website) - follow-up:
-- [ ] [cozystack/terraform-provider-cozystack](https://github.com/cozystack/terraform-provider-cozystack) - follow-up:
-- [ ] [cozystack/ansible-cozystack](https://github.com/cozystack/ansible-cozystack) - follow-up:
-- [ ] [cozystack/ccp](https://github.com/cozystack/ccp) - follow-up:
-- [ ] [cozystack/talm](https://github.com/cozystack/talm) - follow-up:
-- [ ] [cozystack/cozyhr](https://github.com/cozystack/cozyhr) - follow-up:
-- [ ] [cozystack/cozy-proxy](https://github.com/cozystack/cozy-proxy) - follow-up:
-- [ ] [cozystack/cozystack-telemetry-server](https://github.com/cozystack/cozystack-telemetry-server) - follow-up:
-- [ ] [cozystack/external-apps-example](https://github.com/cozystack/external-apps-example) - follow-up:
-- [ ] [cozystack/examples](https://github.com/cozystack/examples) - follow-up:
-- [ ] [cozystack/community](https://github.com/cozystack/community) - follow-up:
+Pull requests in downstream repositories, or why there are none:
 
 ### Release note
 
