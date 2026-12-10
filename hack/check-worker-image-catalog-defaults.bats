@@ -148,9 +148,8 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
   done
 }
 
-# `make update` in packages/apps/kubernetes rewrites the cluster default to the
-# newest minor it writes; outside this row, a pool that follows the default
-# cluster's version is refused until it sets a Talos release of its own.
+# Outside this row, a pool that follows the default cluster's version is
+# refused until it sets a Talos release of its own.
 @test "the kubernetes chart's default version is in the default Talos release's matrix row" {
   k8s=$(yq '.version' "$REPO_ROOT/packages/apps/kubernetes/values.yaml")
   [ -n "$k8s" ]
