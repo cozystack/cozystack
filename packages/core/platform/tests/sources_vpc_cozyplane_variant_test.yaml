@@ -21,8 +21,7 @@ tests:
       - contains:
           path: spec.variants[1].dependsOn
           content: cozystack.cozyplane-apiserver
-      # No NetworkAttachmentDefinitions in this flavor, so no multus edge —
-      # the cozyplane bundle never installs multus and the edge would hang.
+      # No NetworkAttachmentDefinitions in this flavor, so no multus edge.
       - notContains:
           path: spec.variants[1].dependsOn
           content: cozystack.multus
