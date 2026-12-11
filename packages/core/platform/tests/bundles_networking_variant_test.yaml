@@ -624,11 +624,9 @@ tests:
           networkingVariant: cozyplane
     asserts:
       - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "".*Set networking.apiServerHost'
+          errorPattern: 'needs an apiserver address: .*Set networking.apiServerHost'
 
-  # The render cannot see a node's /etc/hosts, so a name is refused even
-  # where the nodes would resolve it.
-  - it: refuses cozyplane on isp-full-generic with an apiserver host name
+  - it: hands an apiserver host name to the cozyplane agent and kpr
     set:
       bundles:
         system:
@@ -637,188 +635,20 @@ tests:
           networkingVariant: cozyplane
       publishing:
         apiServerEndpoint: "https://api.example.org:6443"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "api.example.org"'
-
-  - it: refuses cozyplane on isp-full-generic with an IPv6 apiserver endpoint
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      publishing:
-        apiServerEndpoint: "https://[2001:db8::1]:6443"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "2001:db8::1".*an IPv6 address would go unbracketed into the URL kpr dials'
-
-  - it: refuses a name that starts with a dotted quad
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "198.51.100.7.example.org"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "198\.51\.100\.7\.example\.org"'
-
-  - it: refuses an out-of-range IPv4 octet
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "999.1.1.1"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "999.1.1.1"'
-
-  - it: accepts an IPv4 octet of 255
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2.255"
     documentSelector:
       path: metadata.name
       value: cozystack.networking
     asserts:
       - equal:
-          path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
-          value: "https://192.0.2.255:6443"
-
-  - it: accepts an IPv4 octet in the 240s
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2.249"
-    documentSelector:
-      path: metadata.name
-      value: cozystack.networking
-    asserts:
+          path: spec.components.cozyplane.values.cozyplane.kubeApiServer
+          value:
+            host: api.example.org
+            port: "6443"
       - equal:
           path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
-          value: "https://192.0.2.249:6443"
+          value: "https://api.example.org:6443"
 
-  - it: refuses an IPv4 octet with a leading zero
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2.01"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2\.01"'
-
-  - it: refuses a dotted quad with another separator
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2-1"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2-1"'
-
-  - it: refuses a dotted quad missing an octet
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2"'
-
-  - it: refuses a dotted quad with a fifth octet
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2.1.1"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2\.1\.1"'
-
-  - it: refuses a dotted quad with an empty last octet
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2."
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2\."'
-
-  - it: refuses a four-digit octet from 1000
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2.1000"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2\.1000"'
-
-  - it: refuses a four-digit octet from 2000
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2.2000"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2\.2000"'
-
-  - it: refuses a four-digit octet from 2550
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "192.0.2.2550"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "192\.0\.2\.2550"'
-
-  - it: refuses an IPv6 apiserver address for cozyplane and says why
+  - it: brackets an IPv6 apiserver address in kpr's URL only
     set:
       bundles:
         system:
@@ -827,29 +657,36 @@ tests:
           networkingVariant: cozyplane
       networking:
         apiServerHost: "2001:db8::1"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "2001:db8::1".*an IPv6 address would go unbracketed into the URL kpr dials'
-
-  # A hostNetwork pod gets the node's /etc/hosts, read before DNS, so localhost
-  # resolves without the cluster DNS Service, as KubePrism's does on Talos.
-  - it: accepts localhost as the apiserver host
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: localhost
         apiServerPort: "7445"
     documentSelector:
       path: metadata.name
       value: cozystack.networking
     asserts:
       - equal:
+          path: spec.components.cozyplane.values.cozyplane.kubeApiServer
+          value:
+            host: "2001:db8::1"
+            port: "7445"
+      - equal:
           path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
-          value: "https://localhost:7445"
+          value: "https://[2001:db8::1]:7445"
+
+  - it: brackets an IPv6 apiserver endpoint in kpr's URL
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]:6443"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
+          value: "https://[2001:db8::1]:6443"
 
   # A legacy cozystack ConfigMap overrides the chart values for Cilium and
   # KubeOVN on this branch; cozyplane must follow the same addresses.

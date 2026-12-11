@@ -63,7 +63,9 @@ spec:
     spec:
       serviceAccountName: cozyplane-kpr
       hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
+      # The node's resolvers: kpr is what serves the cluster DNS ClusterIP, so
+      # an apiserver hostname must not resolve through it.
+      dnsPolicy: Default
       priorityClassName: system-node-critical
       tolerations:
         - operator: Exists
