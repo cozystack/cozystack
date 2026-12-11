@@ -83,7 +83,7 @@ for major_ver in "${MAJOR_VERSIONS[@]}"; do
 done
 NEW_VERSION_SECTION="${NEW_VERSION_SECTION}
 
-## @param {Version} version - MongoDB major version to deploy.
+## @param {Version} version - MongoDB major version to deploy. The database server is Percona Server for MongoDB, licensed under SSPL-1.0, and offering it to third parties as a service may oblige you to release the source code of your service stack under SSPL section 13; see the License section of the documentation.
 version: ${MAJOR_VERSIONS[0]}"
 
 # Check if version section already exists

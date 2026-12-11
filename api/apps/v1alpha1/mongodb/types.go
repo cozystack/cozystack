@@ -38,7 +38,7 @@ type ConfigSpec struct {
 	// Enable external access from outside the cluster.
 	// +kubebuilder:default:=false
 	External bool `json:"external"`
-	// MongoDB major version to deploy.
+	// MongoDB major version to deploy. The database server is Percona Server for MongoDB, licensed under SSPL-1.0, and offering it to third parties as a service may oblige you to release the source code of your service stack under SSPL section 13; see the License section of the documentation.
 	// +kubebuilder:default:="v8"
 	Version Version `json:"version"`
 	// Enable sharded cluster mode. When disabled, deploys a replica set.
