@@ -3,6 +3,12 @@
 MongoDB is a popular document-oriented NoSQL database known for its flexibility and scalability.
 The Managed MongoDB Service provides a self-healing replicated cluster managed by the Percona Operator for MongoDB.
 
+## License
+
+The Cozystack chart for this service and the Percona Operator for MongoDB are licensed under Apache-2.0. The database server itself is Percona Server for MongoDB, which is licensed under the [Server Side Public License v1 (SSPL-1.0)](https://www.mongodb.com/legal/licensing/server-side-public-license). Cozystack neither includes nor redistributes the server: when you create a MongoDB instance, your cluster pulls the unmodified upstream image `percona/percona-server-mongodb` from Docker Hub, and your use of that image is governed by the SSPL.
+
+The SSPL is not an OSI-approved open source license, and it adds conditions to offering the software as a service. Under section 13 of the SSPL, if you make MongoDB available to third parties as a service, for example to the tenants or customers of a platform built on Cozystack, you may be required to release the source code of the software you use to offer that service under the SSPL. Review the license with your legal counsel before you offer MongoDB outside your organization. If these terms do not suit you, choose another database service from the catalog, such as PostgreSQL or MariaDB.
+
 ## Deployment Details
 
 This managed service is controlled by the Percona Operator for MongoDB, ensuring efficient management and seamless operation.
@@ -199,17 +205,17 @@ Releases with `external: false`, and sharded releases in any configuration, are 
 
 ### Common parameters
 
-| Name               | Description                                                                                                                       | Type       | Value      |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------- |
-| `replicas`         | Number of MongoDB replicas in replica set.                                                                                        | `int`      | `3`        |
-| `resources`        | Explicit CPU and memory configuration for each MongoDB replica. When omitted, the preset defined in `resourcesPreset` is applied. | `object`   | `{}`       |
-| `resources.cpu`    | CPU available to each replica.                                                                                                    | `quantity` | `""`       |
-| `resources.memory` | Memory (RAM) available to each replica.                                                                                           | `quantity` | `""`       |
-| `resourcesPreset`  | Default sizing preset used when `resources` is omitted.                                                                           | `string`   | `t1.small` |
-| `size`             | Persistent Volume Claim size available for application data.                                                                      | `quantity` | `10Gi`     |
-| `storageClass`     | StorageClass used to store the data.                                                                                              | `string`   | `""`       |
-| `external`         | Enable external access from outside the cluster.                                                                                  | `bool`     | `false`    |
-| `version`          | MongoDB major version to deploy.                                                                                                  | `string`   | `v8`       |
+| Name               | Description                                                                                                                                                                                                                                                                                     | Type       | Value      |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------- |
+| `replicas`         | Number of MongoDB replicas in replica set.                                                                                                                                                                                                                                                      | `int`      | `3`        |
+| `resources`        | Explicit CPU and memory configuration for each MongoDB replica. When omitted, the preset defined in `resourcesPreset` is applied.                                                                                                                                                               | `object`   | `{}`       |
+| `resources.cpu`    | CPU available to each replica.                                                                                                                                                                                                                                                                  | `quantity` | `""`       |
+| `resources.memory` | Memory (RAM) available to each replica.                                                                                                                                                                                                                                                         | `quantity` | `""`       |
+| `resourcesPreset`  | Default sizing preset used when `resources` is omitted.                                                                                                                                                                                                                                         | `string`   | `t1.small` |
+| `size`             | Persistent Volume Claim size available for application data.                                                                                                                                                                                                                                    | `quantity` | `10Gi`     |
+| `storageClass`     | StorageClass used to store the data.                                                                                                                                                                                                                                                            | `string`   | `""`       |
+| `external`         | Enable external access from outside the cluster.                                                                                                                                                                                                                                                | `bool`     | `false`    |
+| `version`          | MongoDB major version to deploy. The database server is Percona Server for MongoDB, licensed under SSPL-1.0, and offering it to third parties as a service may oblige you to release the source code of your service stack under SSPL section 13; see the License section of the documentation. | `string`   | `v8`       |
 
 
 ### Sharding configuration

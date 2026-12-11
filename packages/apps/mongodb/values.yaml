@@ -83,7 +83,7 @@ external: false
 ## @value v7
 ## @value v6
 
-## @param {Version} version - MongoDB major version to deploy.
+## @param {Version} version - MongoDB major version to deploy. The database server is Percona Server for MongoDB, licensed under SSPL-1.0, and offering it to third parties as a service may oblige you to release the source code of your service stack under SSPL section 13; see the License section of the documentation.
 version: v8
 
 ##
