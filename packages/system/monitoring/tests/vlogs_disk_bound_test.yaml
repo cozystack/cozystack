@@ -1,0 +1,51 @@
+suite: VLCluster storage disk cap is opt-in
+templates:
+  - templates/vlogs/vlogs.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+# VictoriaLogs enforces a disk cap as soon as the store opens and drops its
+# oldest per-day partitions without looking at retentionPeriod, so turning a
+# cap on for a store that already holds more than the cap deletes that history
+# on the next rollout. Only a store that asks for a cap gets one.
+tests:
+  - it: leaves a logs store without a disk cap by default
+    asserts:
+      - notExists:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+      - notExists:
+          path: spec.vlstorage.extraArgs
+
+  - it: caps only the logs store that sets retentionDiskUsageBytes
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsageBytes: 7500MB
+        - name: audit
+          retentionPeriod: "1"
+          storage: 10Gi
+    asserts:
+      - equal:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+          value: 7500MB
+        documentIndex: 0
+      - notExists:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+        documentIndex: 1
+
+  # The operator passes the value to -retention.maxDiskSpaceUsageBytes, whose
+  # grammar has no Kubernetes-quantity suffix: vlstorage would refuse to start.
+  - it: refuses a cap written as a Kubernetes quantity
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsageBytes: 8Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'logsStorages\[generic\]\.retentionDiskUsageBytes "8Gi" is not a valid VictoriaMetrics BytesString'

@@ -33,9 +33,11 @@ tests:
               description: >-
                 vlstorage tenant-a/vlstorage-generic-0 in cluster cozystack has less free space at
                 /vlstorage-data than -storage.minFreeDiskSpaceBytes and refuses every new log row,
-                while its pod, the VLCluster and the Monitoring release stay healthy. The logs the
-                tenant sends meanwhile are lost. Free space by raising the storage size of this logs
-                store in the tenant's Monitoring, or by shortening its retentionPeriod.
+                while its pod, the VLCluster and the Monitoring release stay healthy. vlinsert sends
+                the rows to the other storage nodes of the store; once every node is read-only,
+                nothing is stored and the log shippers back up. Free space by raising the storage
+                size of this logs store in the tenant's Monitoring, or by shortening its
+                retentionPeriod.
 
   - name: a logs store with room left
     interval: 1m
@@ -46,3 +48,61 @@ tests:
       - eval_time: 60m
         groupname: victorialogs
         alertname: VictoriaLogsStorageReadOnly
+
+  - name: a capped logs store close to its disk cap
+    interval: 1m
+    input_series:
+      - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="indexdb"}'
+        values: '200000000x60'
+      - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
+        values: '6000000000x9 7100000000x50'
+      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data"}'
+        values: '8000000000x60'
+    alert_rule_test:
+      - eval_time: 20m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageAtDiskCap
+      - eval_time: 30m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageAtDiskCap
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              job: vlstorage-generic
+              pod: vlstorage-generic-0
+              severity: warning
+              exported_instance: tenant-a/vlstorage-generic-0
+              service: victorialogs
+            exp_annotations:
+              summary: A VictoriaLogs storage node is close to its disk cap.
+              description: >-
+                vlstorage tenant-a/vlstorage-generic-0 in cluster cozystack holds more than 90% of
+                the retentionDiskUsageBytes cap of its logs store. Once its data exceeds the cap,
+                VictoriaLogs drops its oldest days of logs, even inside retentionPeriod, and the
+                store keeps less history than its retentionPeriod says. It never drops the last two
+                days, so a store whose last two days alone exceed the cap stays above it. Raise the
+                storage size and the cap of this logs store in the tenant's Monitoring, or shorten
+                its retentionPeriod.
+
+  - name: a capped logs store well under its cap
+    interval: 1m
+    input_series:
+      - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
+        values: '4000000000x60'
+      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data"}'
+        values: '8000000000x60'
+    alert_rule_test:
+      - eval_time: 60m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageAtDiskCap
+
+  - name: a logs store without a disk cap
+    interval: 1m
+    input_series:
+      - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
+        values: '9000000000x60'
+    alert_rule_test:
+      - eval_time: 60m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageAtDiskCap

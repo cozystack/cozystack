@@ -217,3 +217,30 @@ tests:
       - equal:
           path: spec.values.vmagent.externalLabels.cluster
           value: "prod: eu/west #1"
+
+  # The inner chart turns it into the store's disk cap; a key missing from the
+  # child value shape is cut before it gets there, and the store runs uncapped.
+  - it: passes a logs store disk cap through
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          storageClassName: replicated
+          retentionDiskUsageBytes: 7500MB
+    asserts:
+      - equal:
+          path: spec.values.logsStorages[0].retentionDiskUsageBytes
+          value: 7500MB
+
+  - it: refuses a logs store disk cap written as a Kubernetes quantity
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          storageClassName: replicated
+          retentionDiskUsageBytes: 8Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'retentionDiskUsageBytes'
