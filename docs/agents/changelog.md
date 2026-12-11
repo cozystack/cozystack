@@ -454,7 +454,7 @@ Create a new changelog file in the format matching previous versions:
    
    **Note**: When including changes from additional repositories, group them logically with main repository changes, or create separate subsections if there are many changes from a specific repository.
 
-   **Note**: A fix developed under embargo carries a `fix` title like any other, so its title does not show that it belongs under **Security**. The incident lead names those pull requests for the release, and each one goes under **Security** as a single entry that names the component and the severity and asks users to upgrade, with nothing about the vulnerability ([incident response](../security/incident-response.md#release-day)).
+   **Note**: A fix developed under embargo carries a `fix` title like any other, so its title does not show that it belongs under **Security**. The maintainers name those pull requests for the release, and each one goes under **Security** as a single entry that names the component and the severity and asks users to upgrade, with nothing about the vulnerability ([incident response](../security/incident-response.md#release-day)).
 
 3. **Entry format:**
    - Use the format: `* **Brief description**: detailed description ([**@username**](https://github.com/username) in #PR_NUMBER)`
