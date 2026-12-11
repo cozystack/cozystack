@@ -185,14 +185,18 @@
 {{- end -}}
 {{- if eq $nv "cozyplane" -}}
 {{- /* The agent and cozyplane-kpr reach the apiserver before any Service
-       proxy runs, so they get the address Cilium gets on this branch; the
-       failure message below says why it has to be IPv4 or localhost. */ -}}
-{{- if not (or (eq $apiHost "localhost") (include "cozystack.platform.isIPv4" $apiHost)) -}}
-{{- fail (printf "networkingVariant cozyplane on isp-full-generic needs the apiserver at an IPv4 address or localhost, got %q: its agent and cozyplane-kpr would send any name their node's /etc/hosts does not carry to the cluster DNS Service, which nothing serves before kpr runs, and the render cannot see /etc/hosts; an IPv6 address would go unbracketed into the URL kpr dials. Set networking.apiServerHost; unset, the address comes from publishing.apiServerEndpoint or the api-server-endpoint key of the cozy-system/cozystack ConfigMap" $apiHost) -}}
+       proxy runs, so they get the address Cilium gets on this branch. They
+       resolve a name through the node's resolvers, never the cluster DNS. */ -}}
+{{- if not $apiHost -}}
+{{- fail "networkingVariant cozyplane on isp-full-generic needs an apiserver address: its agent and cozyplane-kpr dial the apiserver before any Service proxy runs. Set networking.apiServerHost; unset, the address comes from publishing.apiServerEndpoint or the api-server-endpoint key of the cozy-system/cozystack ConfigMap" -}}
 {{- end -}}
 {{- $egress := include "cozystack.platform.cozyplane.egress" (merge (dict "podCIDR" $podCIDR "serviceCIDR" $svcCIDR) .Values.networking) | fromYaml -}}
 {{- $_ := set $networkingComponents "cozyplane" (dict "values" (dict "cozyplane" (dict "egress" $egress "kubeApiServer" (dict "host" $apiHost "port" $apiPort)))) -}}
-{{- $_ := set $networkingComponents "cozyplane-kpr" (dict "values" (dict "cozyplane-kpr" (dict "apiServerURL" (printf "https://%s:%s" $apiHost $apiPort)))) -}}
+{{- $urlHost := $apiHost -}}
+{{- if contains ":" $apiHost -}}
+{{- $urlHost = printf "[%s]" $apiHost -}}
+{{- end -}}
+{{- $_ := set $networkingComponents "cozyplane-kpr" (dict "values" (dict "cozyplane-kpr" (dict "apiServerURL" (printf "https://%s:%s" $urlHost $apiPort)))) -}}
 {{- else -}}
 {{- $kubeovnIpv4 := dict
   "POD_CIDR" $podCIDR
