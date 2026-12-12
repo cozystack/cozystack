@@ -11,7 +11,7 @@ test:
 
 update:
 	rm -rf charts
-	tag=$$(git ls-remote --tags --sort="v:refname" https://github.com/kubeovn/kube-ovn | awk -F'[/^]' '{print $$3}' | grep '^v1\.15\.' | tail -n1) && \
+	tag=$$(git ls-remote --tags --sort="v:refname" https://github.com/kubeovn/kube-ovn | awk -F'[/^]' '{print $$3}' | grep '^v1\.17\.' | tail -n1) && \
 	curl -sSL https://github.com/kubeovn/kube-ovn/archive/refs/tags/$${tag}.tar.gz | \
 	tar -xzf - --strip 1 kube-ovn-$${tag#*v}/charts/kube-ovn
 	# Teach the CNI DaemonSet to honour an explicit MTU: upstream derives it from

@@ -10,13 +10,13 @@ Drop once the package moves to the v2 chart or the v1 chart passes --mtu.
 diff --git a/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml b/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml
 --- a/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml
 +++ b/packages/system/kubeovn/charts/kube-ovn/templates/ovncni-ds.yaml
-@@ -130,6 +130,9 @@
-           - --enable-ovn-ipsec={{- .Values.func.ENABLE_OVN_IPSEC }}
+@@ -202,6 +202,9 @@
            - --set-vxlan-tx-off={{- .Values.func.SET_VXLAN_TX_OFF }}
+           - --host-tunnel-src={{- .Values.func.HOST_TUNNEL_SRC | default false }}
            - --non-primary-cni-mode={{- .Values.cni_conf.NON_PRIMARY_CNI }}
 +          {{- with .Values.mtu }}
 +          - --mtu={{ . }}
 +          {{- end }}
-         securityContext:
-           runAsUser: 0
-           privileged: false
+           - --enable-acl-sampling={{- .Values.aclSampling.enabled }}
+           - --acl-sampling-set-id={{- .Values.aclSampling.setID }}
+           - --acl-sampling-local-group-id={{- .Values.aclSampling.localGroupID }}
