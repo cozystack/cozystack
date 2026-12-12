@@ -10,3 +10,19 @@ of blockstor's own components follow .Values.backend instead.
 {{- define "linstor.piraeusExternal" -}}
 {{- if and (eq .Values.backend "blockstor") (not .Values.blockstorMigration) }}true{{ end -}}
 {{- end -}}
+
+{{- /*
+The CSI image on every LinstorCluster podTemplate. Where piraeus runs in
+external mode, blockstor serves the storage API and the package ships
+blockstor-csi, the linstor-csi fork whose node plugin opens LUKS above DRBD
+with a tenant's key; for a class without its tenant-key option it behaves as
+linstor-csi. Elsewhere, including through a blockstorMigration, it ships
+linstor-csi, since the volumes are still LINSTOR's.
+*/ -}}
+{{- define "linstor.csiImage" -}}
+{{- if include "linstor.piraeusExternal" . -}}
+{{ .Values.blockstorCSI.image.repository }}:{{ .Values.blockstorCSI.image.tag }}
+{{- else -}}
+{{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
+{{- end -}}
+{{- end -}}

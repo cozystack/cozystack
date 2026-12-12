@@ -14,3 +14,8 @@ cozystackAPI:
   # owns the group; off drops both the APIService and the group itself
   # (--serve-sdn=false), so cozystack-api stops publishing its OpenAPI.
   serveSDN: true
+  # Storage drivers that encrypt volumes under a tenant's key, which lets a
+  # tenant set one on encryptionkeys/set. The platform bundle sets
+  # blockstor-csi where blockstor serves the storage API; with none, a set is
+  # refused rather than stored, since the key would encrypt nothing.
+  encryptionKeyDrivers: []

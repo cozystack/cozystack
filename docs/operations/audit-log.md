@@ -4,6 +4,8 @@ Cozystack attributes every issuance and revocation of a managed application pass
 
 The `monitoring-agents` package tails `/var/log/audit/kube/*.log` on every node and ships it to the VictoriaLogs instance in the `tenant-root` tenant, tagged `audit.*`, where it is kept for a month by default. Only `tenant-root` can read that store. Every other tenant sees the last ten operations on each of its accounts in the Credential's `status.history`, and each mint and revoke also records a Kubernetes Event on the application, with reason `CredentialIssued` or `CredentialRevoked`, naming the account and the caller.
 
+The same holds for a tenant's volume encryption key. A set is a `create` on the `set` subresource of the `core.cozystack.io` EncryptionKey, and the passphrase or raw key travels only in its body, which kube-apiserver does not record for a proxied request. Locking and unlocking the key are a `create` on `lock` and `unlock`, and scheduling its destruction is a `delete` on `encryptionkeys`. All of them are audited with the caller and the time, and the EncryptionKey shows in `status.setBy` the authenticated user who set the current passphrase or raw key and when, its state and, while a deletion is pending, when the key is destroyed. An integration that sets keys with its own ServiceAccount appears under that account and keeps its own record of whom it acted for. The destruction itself is carried out by cozystack-controller, which records an `EncryptionKeyDestroyed` Event on the tenant's Namespace. The key's Secret, `default.encryption-key` in the tenant's namespace (`default.disabled-encryption-key` while the key is locked or pending deletion), holds the wrapped key-encryption key together with the passphrase or raw key that unwraps it, so its data must stay out of the log like any other Secret's. The node plugin records a `TenantKeyVolumeOpened` Event on the PersistentVolumeClaim each time it opens a volume under the key, naming the node and the KEK ID, and one when it closes it.
+
 ## Distributions that ship no audit policy
 
 Talos Linux configures kube-apiserver with an audit policy and writes the log under `/var/log/audit/kube/` out of the box, which is where the default fluent-bit input reads it. A cluster built on a distribution that gives kube-apiserver no audit policy records nothing, so attribution is lost silently. Give it the policy below, or merge these rules into the policy it has, and point the log at the directory fluent-bit tails.
@@ -14,8 +16,9 @@ kind: Policy
 omitStages:
   - RequestReceived
 rules:
-  # Who issued or revoked which account, and when. Metadata is all there is to
-  # record for a proxied request, and all there must ever be for this resource.
+  # Who issued or revoked which account, or set, locked, unlocked or deleted
+  # an encryption key, and when. Metadata is all there is to record for a
+  # proxied request, and all there must ever be for these resources.
   - level: Metadata
     resources:
       - group: core.cozystack.io
@@ -23,6 +26,10 @@ rules:
           - credentials
           - credentials/mint
           - credentials/revoke
+          - encryptionkeys
+          - encryptionkeys/set
+          - encryptionkeys/lock
+          - encryptionkeys/unlock
   # Account Secrets and the tenantsecrets view carry stored password forms;
   # Metadata keeps their data out of the log.
   - level: Metadata

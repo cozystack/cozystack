@@ -1,0 +1,80 @@
+suite: cozystack-basics tenant ClusterRoles grant the encryption keys API
+
+templates:
+  - templates/clusterroles.yaml
+
+release:
+  name: cozystack-basics
+  namespace: cozy-system
+
+# Reading the key's record is a view-tier grant; setting, locking, unlocking
+# and deleting it are admin writes, and the tenant ServiceAccount holds all of
+# them. Each subresource is gated by verb create on its own resource name, so
+# a grant on encryptionkeys alone sets, locks or unlocks nothing. No tenant role reads Secrets, which is what keeps the passphrase
+# itself out of reach.
+tests:
+  - it: cozy:tenant:view:base grants read on encryptionkeys
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["encryptionkeys"]
+            verbs: ["get", "list"]
+
+  - it: cozy:tenant:view:base neither sets, locks, unlocks nor deletes a key
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["encryptionkeys/set", "encryptionkeys/lock", "encryptionkeys/unlock"]
+            verbs: ["create"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["encryptionkeys"]
+            verbs: ["delete"]
+
+  - it: cozy:tenant:admin:base sets, locks, unlocks and deletes the key
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:admin:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["encryptionkeys/set", "encryptionkeys/lock", "encryptionkeys/unlock"]
+            verbs: ["create"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["encryptionkeys"]
+            verbs: ["delete"]
+
+  - it: cozy:tenant:base reads, sets, locks, unlocks and deletes the key
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["encryptionkeys"]
+            verbs: ["get", "list", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["encryptionkeys/set", "encryptionkeys/lock", "encryptionkeys/unlock"]
+            verbs: ["create"]

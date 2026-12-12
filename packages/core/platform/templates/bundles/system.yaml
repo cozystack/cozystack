@@ -305,6 +305,18 @@
 {{- $_ := set $controllerValues "endpointAttachments" (dict
   "cozyProxyContractImplemented" $cozyProxyDeployed
   "allocateLoadBalancerNodePorts" $robotLBDeployed) -}}
+{{- /* Tenant volume encryption keys need a storage driver that encrypts under
+       them. blockstor-csi, the CSI driver the linstor package ships where
+       blockstor serves the storage API, is the one implemented, so elsewhere
+       the API refuses a key and the controller has nothing to count. Told
+       through the same include that gives linstor-scheduler the backend, so a
+       key cannot be set while a blockstorMigration still keeps CSI on
+       LINSTOR. */ -}}
+{{- $encryptionKeyDrivers := list -}}
+{{- if include "cozystack.platform.storage.blockstorServesApi" $ -}}
+{{- $encryptionKeyDrivers = list "blockstor-csi" -}}
+{{- $_ := set $controllerValues "encryptionKeys" (dict "drivers" $encryptionKeyDrivers) -}}
+{{- end -}}
 {{- $_ := set $cozystackEngineComponents "cozystack-controller" (dict "values" (dict "cozystackController" $controllerValues)) -}}
 {{- $keycloakTruststores := .Values.authentication.oidc.keycloakTruststores -}}
 {{- $hasKeycloakTruststores := and (not (kindIs "invalid" $keycloakTruststores)) (or (not (kindIs "slice" $keycloakTruststores)) (not (empty $keycloakTruststores))) -}}
@@ -323,6 +335,16 @@
 {{- $_ := set $apiInner "cozystackAPI" (set (index $apiInner "cozystackAPI" | default dict) "serveSDN" false) -}}
 {{- $_ := set $apiValues "values" $apiInner -}}
 {{- $_ := set $cozystackEngineComponents "cozystack-api" $apiValues -}}
+{{- end -}}
+{{- if $encryptionKeyDrivers -}}
+{{- $apiValues := index $cozystackEngineComponents "cozystack-api" | default (dict "values" (dict)) -}}
+{{- $apiInner := index $apiValues "values" | default (dict) -}}
+{{- $apiSpec := index $apiInner "cozystackAPI" | default (dict) -}}
+{{- $_ := set $apiSpec "encryptionKeyDrivers" $encryptionKeyDrivers -}}
+{{- $_ := set $apiInner "cozystackAPI" $apiSpec -}}
+{{- $_ := set $apiValues "values" $apiInner -}}
+{{- $_ := set $cozystackEngineComponents "cozystack-api" $apiValues -}}
+{{- $_ := set $cozystackEngineComponents "lineage-controller-webhook" (dict "values" (dict "lineageControllerWebhook" (dict "encryptionKeyDrivers" $encryptionKeyDrivers))) -}}
 {{- end -}}
 {{- if .Values.authentication.oidc.enabled }}
 {{include "cozystack.platform.package" (list "cozystack.cozystack-engine" "oidc" $ $cozystackEngineComponents) }}

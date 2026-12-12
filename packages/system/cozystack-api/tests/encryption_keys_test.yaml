@@ -1,0 +1,24 @@
+suite: cozystack-api tenant encryption key drivers
+templates:
+  - templates/deployment.yaml
+
+release:
+  name: cozystack-api
+  namespace: cozy-system
+
+# encryptionkeys/set refuses unless a driver is named, which the platform
+# does only where blockstor serves the storage API.
+tests:
+  - it: names no driver by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --encryption-key-drivers=blockstor-csi
+
+  - it: passes the drivers when set
+    set:
+      cozystackAPI.encryptionKeyDrivers: [blockstor-csi]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --encryption-key-drivers=blockstor-csi
