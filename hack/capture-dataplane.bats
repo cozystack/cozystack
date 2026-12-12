@@ -3480,6 +3480,60 @@ STUB
   rm -rf "$d"
 }
 
+@test "an image without tcpdump leaves the reason in both packet captures" {
+  # Since v1.17 only a DEBUG=true kube-ovn build carries tcpdump. The check has
+  # to run in the container, so the stub hands each capture to a shell whose
+  # PATH stands in for the image: one without tcpdump, then one with it as the
+  # positive control.
+  d=$(mktemp -d)
+  mkdir -p "$d/bin" "$d/plain" "$d/debug"
+  printf '#!/bin/sh\nshift\nexec "$@"\n' >"$d/plain/timeout"
+  cp "$d/plain/timeout" "$d/debug/timeout"
+  printf '#!/bin/sh\necho "IP 192.0.2.10.80 > 10.0.0.1.8080: captured"\n' >"$d/debug/tcpdump"
+  chmod +x "$d/plain/timeout" "$d/debug/timeout" "$d/debug/tcpdump"
+  cat >"$d/bin/kubectl" <<'STUB'
+#!/bin/sh
+case "$*" in
+  *' -- sh -c '*tcpdump*)
+    while [ "$1" != "--" ]; do shift; done
+    shift 2
+    exec env PATH="$CTR_PATH" /bin/sh "$@" ;;
+esac
+for a in "$@"; do
+  case $a in
+    pods) exit 0 ;;
+    svc) echo 'tenant|web|LoadBalancer|192.0.2.10|80|30080|Cluster'; exit 0 ;;
+    endpointslices) echo '10.0.0.1|node-b|tenant-test|wedged|true'; exit 0 ;;
+    logs) echo '{"event":"serviceAnnounced","ips":["192.0.2.10"],"node":"node-a"}'; exit 0 ;;
+  esac
+done
+case "$*" in
+  *'component=speaker'*) echo 'speaker-0|node-a'; exit 0 ;;
+  *'app=kube-ovn-cni'*) echo 'cni-abc'; exit 0 ;;
+  *'nc -z'*) echo fail; exit 0 ;;
+esac
+exit 0
+STUB
+  chmod +x "$d/bin/kubectl"
+  CTR_PATH="$d/plain" PATH="$d/bin:$PATH" timeout 90 "$SCRIPT" "$d/plain-out" >"$d/log" 2>&1
+  CTR_PATH="$d/debug" PATH="$d/bin:$PATH" timeout 90 "$SCRIPT" "$d/debug-out" >>"$d/log" 2>&1
+  for role in announcer endpoint; do
+    grep -q 'no tcpdump in this kube-ovn image .*; packet capture skipped' "$d/plain-out/lb-tenant_web.tcpdump-$role.txt"
+    if grep -q 'not found' "$d/plain-out/lb-tenant_web.tcpdump-$role.txt"; then
+      echo "the $role capture ran a tcpdump the image does not have:"
+      cat "$d/plain-out/lb-tenant_web.tcpdump-$role.txt"
+      exit 1
+    fi
+    grep -q 'captured' "$d/debug-out/lb-tenant_web.tcpdump-$role.txt"
+    if grep -q 'packet capture skipped' "$d/debug-out/lb-tenant_web.tcpdump-$role.txt"; then
+      echo "the $role capture was skipped on an image that has tcpdump:"
+      cat "$d/debug-out/lb-tenant_web.tcpdump-$role.txt"
+      exit 1
+    fi
+  done
+  rm -rf "$d"
+}
+
 @test "a read timeout knob that is not a whole number of seconds is named and replaced" {
   # A value timeout cannot parse made every read exit 125, reported as kubectl
   # exiting 125 although kubectl never ran. Zero is rejected too: every read

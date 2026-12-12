@@ -1,0 +1,54 @@
+suite: kube-ovn-cni server arguments
+
+# genev_sys_6081 with TX checksum off loses TSO, so every TCP flow through
+# the overlay is segmented in software before encapsulation. Upstream added
+# the switch in v1.17 and defaults it to off; a future bump that flips that
+# default must fail here rather than slow the tunnel down unnoticed.
+#
+# --mtu comes from patches/mtu.diff, applied by `make update`. It belongs to
+# cni-server only: ipsec-cleanup runs a binary that rejects the flag.
+
+templates:
+  - charts/kube-ovn/templates/ovncni-ds.yaml
+
+release:
+  name: kubeovn
+  namespace: cozy-kubeovn
+
+tests:
+  - it: leaves Geneve TX checksum offload on by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "cni-server")].args
+          content: --set-geneve-tx-off=false
+
+  - it: turns Geneve TX checksum offload off when asked to
+    set:
+      kube-ovn.func.SET_GENEVE_TX_OFF: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "cni-server")].args
+          content: --set-geneve-tx-off=true
+
+  - it: pins the gateway netfilter backend instead of probing kube-proxy
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "cni-server")].args
+          content: --gateway-netfilter-mode=iptables
+
+  - it: leaves the MTU to kube-ovn when none is set
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "cni-server")].args[?(@ =~ /^--mtu/)]
+
+  - it: passes an explicit MTU to cni-server and to no init container
+    set:
+      kube-ovn.mtu: 1400
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "cni-server")].args
+          content: --mtu=1400
+      - notExists:
+          path: spec.template.spec.initContainers[*].args[?(@ =~ /^--mtu/)]
+      - notExists:
+          path: spec.template.spec.initContainers[*].command[?(@ =~ /^--mtu/)]

@@ -233,6 +233,11 @@ networking:
   # Set this to comma-separated list of master node IPs to override.
   kubeovn:
     MASTER_NODES: ""
+    # true makes kube-ovn-cni turn TX checksum offload off on the Geneve tunnel
+    # device when it starts on a node, which also drops TSO for TCP across the
+    # overlay. Kube-OVN did this by default before v1.17, citing packet loss
+    # (kubeovn/kube-ovn#3045); set it only for NICs that need it.
+    SET_GENEVE_TX_OFF: false
   # Confirms a change of the cozystack.networking Package variant on a running
   # cluster. Changing the variant of the cozystack.cozystack-platform Package
   # can change that variant (isp-full runs kubeovn-cilium, isp-slim runs cilium,

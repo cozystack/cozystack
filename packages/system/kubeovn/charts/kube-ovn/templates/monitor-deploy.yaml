@@ -8,7 +8,7 @@ metadata:
     kubernetes.io/description: |
       Metrics for OVN components: northd, nb and sb.
 spec:
-  replicas: 1
+  replicas: {{ index .Values "kube-ovn-monitor" "replicas" }}
   strategy:
     rollingUpdate:
       maxSurge: 1
@@ -36,6 +36,7 @@ spec:
                 matchLabels:
                   app: kube-ovn-monitor
               topologyKey: kubernetes.io/hostname
+        {{- include "kubeovn.masterNodeAffinity" . | nindent 8 }}
       priorityClassName: system-cluster-critical
       serviceAccountName: kube-ovn-app
       automountServiceAccountToken: true
@@ -152,9 +153,6 @@ spec:
             timeoutSeconds: 5
       nodeSelector:
         kubernetes.io/os: "linux"
-        {{- with splitList "=" .Values.MASTER_NODES_LABEL }}
-        {{ index . 0 }}: "{{ if eq (len .) 2 }}{{ index . 1 }}{{ end }}"
-        {{- end }}
       volumes:
         - name: host-run-ovn
           hostPath:

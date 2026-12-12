@@ -49,9 +49,15 @@
        own controller provisions the IPsec CA and per-node certs through
        the Kubernetes CSR API — no cert-manager wiring needed here. Off by
        default; complements (does not replace) application-level TLS. */ -}}
+{{- $kubeovnFunc := dict -}}
 {{- if dig "encryption" "enabled" false .Values.networking -}}
-{{- $_ := set $kubeovnDict "func" (dict "ENABLE_OVN_IPSEC" true) -}}
+{{- $_ := set $kubeovnFunc "ENABLE_OVN_IPSEC" true -}}
 {{- end -}}
+{{- /* Only true is passed on; false is already the kube-ovn chart default. */ -}}
+{{- if eq (include "cozystack.platform.kubeovn.setGeneveTxOff" $) "true" -}}
+{{- $_ := set $kubeovnFunc "SET_GENEVE_TX_OFF" true -}}
+{{- end -}}
+{{- with $kubeovnFunc }}{{ $_ := set $kubeovnDict "func" . }}{{ end -}}
 {{- /* For Talos (isp-full, isp-slim): use KubePrism endpoint and disable cgroup autoMount */ -}}
 {{- /* gateway.http2 is threaded explicitly in BOTH states: inline HelmRelease
        values override the system/cilium valuesFiles default (enableAlpn: true),
@@ -210,9 +216,14 @@
 {{- /* Opt-in east-west encryption (networking.encryption.enabled): same
        KubeOVN Geneve-overlay IPsec path as isp-full. See the isp-full
        branch above for the mechanism notes. */ -}}
+{{- $kubeovnFunc := dict -}}
 {{- if dig "encryption" "enabled" false .Values.networking -}}
-{{- $_ := set $kubeovnDict "func" (dict "ENABLE_OVN_IPSEC" true) -}}
+{{- $_ := set $kubeovnFunc "ENABLE_OVN_IPSEC" true -}}
 {{- end -}}
+{{- if eq (include "cozystack.platform.kubeovn.setGeneveTxOff" $) "true" -}}
+{{- $_ := set $kubeovnFunc "SET_GENEVE_TX_OFF" true -}}
+{{- end -}}
+{{- with $kubeovnFunc }}{{ $_ := set $kubeovnDict "func" . }}{{ end -}}
 {{- /* Cilium configuration - for generic k8s, always enable cgroup autoMount */ -}}
 {{- /* gateway.http2 threading: same rationale as the isp-full branch above. */ -}}
 {{- $cilium := dict

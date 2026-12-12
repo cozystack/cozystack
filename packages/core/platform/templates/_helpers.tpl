@@ -204,6 +204,26 @@ unrecognised stops the render.
 {{- $root := index . 0 -}}
 {{- $default := index . 1 -}}
 {{- $value := dig "stageCniPlugins" nil ($root.Values.networking | default dict) -}}
+{{- include "cozystack.platform.boolean" (list $value $default "networking.stageCniPlugins" "leaving it unset follows the bundle variant") -}}
+{{- end }}
+
+{{/*
+Resolve networking.kubeovn.SET_GENEVE_TX_OFF; unset is false, the kube-ovn chart
+default. Emits the string "true" or "false".
+*/}}
+{{- define "cozystack.platform.kubeovn.setGeneveTxOff" -}}
+{{- $value := dig "kubeovn" "SET_GENEVE_TX_OFF" nil .Values.networking -}}
+{{- include "cozystack.platform.boolean" (list $value false "networking.kubeovn.SET_GENEVE_TX_OFF" "leaving it unset keeps TX checksum on") -}}
+{{- end }}
+
+{{/*
+A boolean platform value, with nil and the spellings handled as described above
+cozystack.platform.stageCniPlugins. Call as (list <value> <default-bool> <key>
+<what leaving it unset does>); emits the string "true" or "false".
+*/}}
+{{- define "cozystack.platform.boolean" -}}
+{{- $value := index . 0 -}}
+{{- $default := index . 1 -}}
 {{- if kindIs "invalid" $value -}}
 {{- $default | toString -}}
 {{- else -}}
@@ -213,7 +233,7 @@ true
 {{- else if or (eq $spelling "false") (eq $spelling "no") (eq $spelling "off") (eq $spelling "0") -}}
 false
 {{- else -}}
-{{- fail (printf "networking.stageCniPlugins: expected a boolean, got %q -- leaving it unset follows the bundle variant" ($value | toString)) -}}
+{{- fail (printf "%s: expected a boolean, got %q -- %s" (index . 2) ($value | toString) (index . 3)) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
