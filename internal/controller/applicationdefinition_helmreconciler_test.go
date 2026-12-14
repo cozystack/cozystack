@@ -195,11 +195,14 @@ func TestAppDefHelm_ValuesFromMismatchPatches(t *testing.T) {
 	if err := fakeClient.Get(context.TODO(), types.NamespacedName{Name: "harbor-release", Namespace: "tenant-foo"}, got); err != nil {
 		t.Fatalf("get HR: %v", err)
 	}
-	if len(got.Spec.ValuesFrom) != 1 {
-		t.Fatalf("expected exactly one valuesFrom entry, got %d (%+v)", len(got.Spec.ValuesFrom), got.Spec.ValuesFrom)
+	if !valuesFromEqual(got.Spec.ValuesFrom, expectedValuesFrom()) {
+		t.Fatalf("expected the platform values and the optional proxmox-network-values, got %+v", got.Spec.ValuesFrom)
 	}
 	if got.Spec.ValuesFrom[0].Kind != "Secret" || got.Spec.ValuesFrom[0].Name != "cozystack-values" {
 		t.Fatalf("expected {Secret,cozystack-values}, got %+v", got.Spec.ValuesFrom[0])
+	}
+	if pn := got.Spec.ValuesFrom[1]; pn.Kind != "ConfigMap" || pn.Name != "proxmox-network-values" || !pn.Optional {
+		t.Fatalf("expected an optional {ConfigMap,proxmox-network-values}, got %+v", pn)
 	}
 }
 
@@ -999,7 +1002,7 @@ func TestAppDefHelm_KeepsAccountValuesFrom(t *testing.T) {
 	if err := fakeClient.Get(context.TODO(), types.NamespacedName{Name: "clickhouse-logs", Namespace: "tenant-foo"}, got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Spec.ValuesFrom) != 2 || got.Spec.ValuesFrom[0].Name != "cozystack-values" || got.Spec.ValuesFrom[1] != entry {
+	if len(got.Spec.ValuesFrom) != 3 || got.Spec.ValuesFrom[0].Name != "cozystack-values" || got.Spec.ValuesFrom[2] != entry {
 		t.Fatalf("valuesFrom = %+v, want the platform values and the account entry", got.Spec.ValuesFrom)
 	}
 }

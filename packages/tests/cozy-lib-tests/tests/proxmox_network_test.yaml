@@ -1,0 +1,91 @@
+suite: cozy-lib.proxmox.network resolves a tenant network from the zone table
+templates:
+  - templates/tests/proxmox-network.yaml
+release:
+  name: test
+  namespace: tenant-a
+set:
+  network: workers
+# The network facts arrive in `_proxmoxNetworks`, which the release reads from
+# the proxmox-network-values ConfigMap; only the pool's existence is looked up.
+kubernetesProvider:
+  scheme: &scheme
+    "ipam.cluster.x-k8s.io/v1alpha2/InClusterIPPool":
+      gvr:
+        group: "ipam.cluster.x-k8s.io"
+        version: "v1alpha2"
+        resource: "inclusterippools"
+      namespaced: true
+tests:
+  - it: returns the network's bridge, VLAN, address plan and pool
+    set: &nets
+      _proxmoxNetworks:
+        workers: {zone: default, bridge: vmbr70, vlan: 201, mtu: 1500, gateway: 198.18.1.1, prefix: 24, pool: pxnet-workers}
+        storage: {zone: second, bridge: vmbr71, vlan: 301, mtu: 0, gateway: 198.18.3.1, prefix: 24, pool: pxnet-storage}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: &objects
+        - apiVersion: ipam.cluster.x-k8s.io/v1alpha2
+          kind: InClusterIPPool
+          metadata: {name: pxnet-workers, namespace: tenant-a}
+          spec: {addresses: ["198.18.1.10-198.18.1.250"], gateway: 198.18.1.1, prefix: "24"}
+        - apiVersion: ipam.cluster.x-k8s.io/v1alpha2
+          kind: InClusterIPPool
+          metadata: {name: pxnet-storage, namespace: tenant-a}
+          spec: {addresses: ["198.18.3.0/24"], gateway: 198.18.3.1, prefix: "24"}
+    asserts:
+      - equal:
+          path: data
+          value:
+            zone: default
+            bridge: vmbr70
+            vlan: 201
+            mtu: 1500
+            gateway: "198.18.1.1"
+            prefix: 24
+            pool: pxnet-workers
+
+  - it: reports no MTU when neither the zone nor the network sets one
+    set:
+      <<: *nets
+      network: storage
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - equal:
+          path: data.mtu
+          value: 0
+      - equal:
+          path: data.zone
+          value: second
+
+  - it: never resolves a network the release was not given
+    set:
+      _proxmoxNetworks: {}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.network: no Proxmox tenant network "workers" for namespace tenant-a: ask the platform operator'
+
+  - it: refuses an unset name
+    set:
+      <<: *nets
+      network: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "proxmox.network.name: set the name of a Proxmox tenant network of this namespace"
+
+  - it: waits for the pool before it hands out the network
+    set: *nets
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - apiVersion: ipam.cluster.x-k8s.io/v1alpha2
+          kind: InClusterIPPool
+          metadata: {name: scheme-registration-only, namespace: scheme-registration-only}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the IP pool tenant-a/pxnet-workers of Proxmox tenant network "workers" is not rendered yet'

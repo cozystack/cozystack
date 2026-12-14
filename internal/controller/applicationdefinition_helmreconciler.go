@@ -152,12 +152,21 @@ func (r *ApplicationDefinitionHelmReconciler) updateHelmReleasesForAppDef(ctx co
 	return errors.Join(errs...)
 }
 
-// expectedValuesFrom returns the expected valuesFrom configuration for HelmReleases
+// expectedValuesFrom returns the expected valuesFrom configuration for HelmReleases.
+// The second entry is the ConfigMap the proxmox-network package renders into a
+// namespace that owns Proxmox tenant networks, so that a zone edit reaches the
+// kubernetes and kubernetes-nodes charts as values. Optional: it is absent
+// everywhere else, and an absent optional reference changes nothing.
 func expectedValuesFrom() []helmv2.ValuesReference {
 	return []helmv2.ValuesReference{
 		{
 			Kind: "Secret",
 			Name: "cozystack-values",
+		},
+		{
+			Kind:     "ConfigMap",
+			Name:     "proxmox-network-values",
+			Optional: true,
 		},
 	}
 }
