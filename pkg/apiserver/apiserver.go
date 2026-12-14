@@ -119,6 +119,8 @@ type Config struct {
 	GenericConfig  *genericapiserver.RecommendedConfig
 	ResourceConfig *config.ResourceConfig
 	ServeSDN       bool
+	// ClusterAdminGroup is the group that sees every tenant namespace.
+	ClusterAdminGroup string
 	// CredentialsCOSIWait bounds the wait of a mint or a revoke on an
 	// engine-issued credential; zero keeps the default.
 	CredentialsCOSIWait time.Duration
@@ -133,6 +135,7 @@ type completedConfig struct {
 	GenericConfig       genericapiserver.CompletedConfig
 	ResourceConfig      *config.ResourceConfig
 	ServeSDN            bool
+	ClusterAdminGroup   string
 	CredentialsCOSIWait time.Duration
 }
 
@@ -147,6 +150,7 @@ func (cfg *Config) Complete() CompletedConfig {
 		cfg.GenericConfig.Complete(),
 		cfg.ResourceConfig,
 		cfg.ServeSDN,
+		cfg.ClusterAdminGroup,
 		cfg.CredentialsCOSIWait,
 	}
 
@@ -265,7 +269,7 @@ func (c completedConfig) New() (*CozyServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to build dynamic client: %w", err)
 	}
-	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.CredentialsCOSIWait); err != nil {
+	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.ClusterAdminGroup, c.CredentialsCOSIWait); err != nil {
 		return nil, err
 	}
 
@@ -289,11 +293,11 @@ func (c completedConfig) New() (*CozyServer, error) {
 // OpenAPI fails on a redirect whenever the two disagree on the hash.
 // credentialsCOSIWait bounds the wait of a mint or a revoke on an
 // engine-issued credential; zero keeps the default.
-func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, credentialsCOSIWait time.Duration) error {
+func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, clusterAdminGroup string, credentialsCOSIWait time.Duration) error {
 	// --- static, cluster-scoped resource for core group ---
 	coreV1alpha1Storage := map[string]rest.Storage{}
 	coreV1alpha1Storage["tenantnamespaces"] = cozyregistry.RESTInPeace(
-		tenantnamespacestorage.NewREST(cli, watchCli),
+		tenantnamespacestorage.NewREST(cli, watchCli, clusterAdminGroup),
 	)
 	coreV1alpha1Storage["tenantsecrets"] = cozyregistry.RESTInPeace(
 		tenantsecretstorage.NewREST(cli, watchCli),

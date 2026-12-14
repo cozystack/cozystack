@@ -1,0 +1,25 @@
+suite: cluster admin group
+
+templates:
+  - templates/deployment.yaml
+
+release:
+  name: cozystack-api
+  namespace: cozy-system
+
+tests:
+  - it: passes no flag by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --cluster-admin-group=
+          any: true
+
+  - it: passes the configured group
+    set:
+      cozystackAPI:
+        clusterAdminGroup: my-own-admin-group
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cluster-admin-group=my-own-admin-group
