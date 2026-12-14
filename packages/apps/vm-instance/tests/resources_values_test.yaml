@@ -287,7 +287,7 @@ tests:
         memory: 8Gi
     asserts:
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 8Gi
 
   - it: passes a fractional memory quantity through unchanged
@@ -298,7 +298,7 @@ tests:
         memory: 1.5Gi
     asserts:
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 1.5Gi
 
   - it: passes an unquoted byte count through unchanged
@@ -309,7 +309,7 @@ tests:
         memory: 8589934592
     asserts:
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 8589934592
 
   - it: refuses a quoted zero memory instead of requesting none
@@ -390,7 +390,7 @@ tests:
         memory: 1M
     asserts:
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 1M
 
   - it: renders a binary-suffixed memory of exactly 1M
@@ -401,7 +401,7 @@ tests:
         memory: 976.5625Ki
     asserts:
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 976.5625Ki
 
   - it: renders an unquoted byte count of exactly 1M
@@ -412,7 +412,7 @@ tests:
         memory: 1000000
     asserts:
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 1000000
 
   # An unquoted number reaches the chart already decoded, so its spelling is
@@ -439,3 +439,18 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: '^resources\.cpu \(500m\) must be a positive whole number'
+
+  - it: sizes memory as the guest size so it can grow on a running VM
+    set:
+      instanceType: ""
+      instanceProfile: ""
+      resources:
+        cpu: 2
+        sockets: 1
+        memory: 4Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.memory.guest
+          value: 4Gi
+      - notExists:
+          path: spec.template.spec.domain.resources

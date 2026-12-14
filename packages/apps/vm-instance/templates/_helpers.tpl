@@ -134,8 +134,11 @@ never in the exponent form a large float64 takes under %v.
   {{- end -}}
   {{- $_ := set $result "cpu" $cpu -}}
 {{- end -}}
+{{- /* memory.guest rather than resources.requests.memory: KubeVirt derives the
+       pod request from the guest size, and only a guest size gets the
+       maxGuest headroom that lets the memory grow on a running VM. */ -}}
 {{- with $memory -}}
-  {{- $_ := set $result "resources" (dict "requests" (dict "memory" .)) -}}
+  {{- $_ := set $result "memory" (dict "guest" .) -}}
 {{- end -}}
 {{- $result | toJson -}}
 {{- end -}}
@@ -148,7 +151,7 @@ KubeVirt v1.9.0 refuses a VirtualMachine that carries an instancetype matcher
 together with explicit domain sizing, and the two halves of that rule are not
 the same shape. validateCPU in pkg/instancetype/apply/cpu.go conflicts on
 domain.cpu.cores and domain.cpu.sockets only when they are non-zero;
-validateMemory in memory.go conflicts on domain.resources.requests.memory
+validateMemory in memory.go conflicts on domain.memory.guest
 whenever the key is present, zero included. A resources block that supplies
 all three therefore replaces the matcher, the same way the kubernetes-nodes
 chart already sizes its worker VMs.
@@ -183,7 +186,7 @@ what was typed. Stop the render and name both sides instead.
 {{- else -}}
   {{- $unsized = append $unsized "resources.sockets" -}}
 {{- end -}}
-{{- if dig "resources" "requests" "memory" nil $domain -}}
+{{- if dig "memory" "guest" nil $domain -}}
   {{- $sized = append $sized "resources.memory" -}}
 {{- else -}}
   {{- $unsized = append $unsized "resources.memory" -}}
