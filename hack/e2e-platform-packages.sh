@@ -100,11 +100,16 @@ ${storage_values}        # Must match Tenant/root spec.monitoring, which the ins
         # cozy-monitoring, which a narrow suite selection never creates.
         monitoring:
           rootEnabled: false
+        # The sandbox has three nodes and RustFS needs four drives; this lets
+        # the rustfs suite place two pods on one node. Test clusters only.
+        rustfs:
+          relaxedPlacement: true
         bundles:
           enabledPackages:
             - cozystack.external-dns-application
             - cozystack.address-controller
             - cozystack.metallb-iad
+            - cozystack.rustfs-application
 EOF
 
 if [ -n "$disabled" ]; then

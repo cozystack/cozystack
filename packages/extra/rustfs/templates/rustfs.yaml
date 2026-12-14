@@ -5,6 +5,8 @@
 {{- $solver := (index (.Values._cluster | default dict) "solver") | default "http01" }}
 {{- $clusterIssuer := (index (.Values._cluster | default dict) "issuer-name") | default "letsencrypt-prod" }}
 {{- $wildcardSecret := (index (.Values._cluster | default dict) "wildcard-secret-name") | default "" }}
+{{- /* Platform-level, test clusters only: see rustfs.relaxedPlacement in the platform values. */}}
+{{- $relaxedPlacement := eq (toString (index (.Values._cluster | default dict) "rustfs-relaxed-placement")) "true" }}
 {{- /* Upstream minimum for a distributed cluster; the chart's required anti-affinity also needs as many nodes. */}}
 {{- if lt (int .Values.replicas) 4 }}
 {{-   fail "Invalid value for .Values.replicas. RustFS distributed mode needs at least 4 nodes." }}
@@ -65,6 +67,11 @@ spec:
         existingSecret: {{ $name }}
       # One drive per node, so `size` is the capacity of a node.
       drivesPerNode: 1
+      {{- if $relaxedPlacement }}
+      affinity:
+        podAntiAffinity:
+          enabled: false
+      {{- end }}
       storageclass:
         # An empty name selects the cluster default StorageClass.
         name: {{ .Values.storageClass }}

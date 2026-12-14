@@ -81,3 +81,23 @@ tests:
           path: kind
           value: Ingress
           skipEmptyTemplates: true
+
+  - it: keeps the chart's anti-affinity by default
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - notExists:
+          path: spec.values.rustfs.affinity
+
+  - it: drops the anti-affinity when the platform relaxes placement
+    set:
+      _cluster:
+        rustfs-relaxed-placement: "true"
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.rustfs.affinity.podAntiAffinity.enabled
+          value: false
