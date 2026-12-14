@@ -7,7 +7,7 @@ include ../../../hack/package.mk
 # The lllamnyp/cozyplane ref charts/cozyplane is vendored from, verbatim. Keep the
 # three cozyplane packages on the same ref; Cozystack's settings live in this
 # wrapper, never in the vendored chart.
-COZYPLANE_REF=b99171ea7c33319dad4f2b401898c1ddb089d85b
+COZYPLANE_REF=d0a62705386ae6ad57e9677d3d20501fa6ce5a06
 
 test:
 	helm unittest .

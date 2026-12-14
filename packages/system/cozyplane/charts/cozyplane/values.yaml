@@ -18,6 +18,13 @@ genevePort: 6081
 # as Cilium (which ships 05-cilium.conflist).
 cniConfName: "10-cozyplane.conflist"
 
+# Who serves a pod's k8s.v1.cni.cncf.io/networks selection (secondary VPC
+# interfaces, e.g. a KubeVirt VM's extra NICs): "native" has cozyplane attach
+# them and write k8s.v1.cni.cncf.io/network-status itself, so no meta-plugin is
+# needed; "delegate" leaves both to a meta-plugin such as Multus placed in
+# front of cozyplane (docs/secondary-attachments.md).
+multiNetwork: native
+
 # Kube-apiserver endpoint the hostNetwork agent/responder dial. Empty = the
 # in-cluster kubernetes.default ClusterIP (10.96.0.1) — correct once a service
 # proxy serves it. When cozyplane is the CNI AND there is no kube-proxy, that
