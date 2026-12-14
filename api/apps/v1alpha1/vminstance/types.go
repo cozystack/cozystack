@@ -41,6 +41,9 @@ type ConfigSpec struct {
 	// List of disks to attach.
 	// +kubebuilder:default:={}
 	Disks []Disk `json:"disks,omitempty"`
+	// CD-ROM drive whose media changes on a running VM. Use `disks` instead for an ISO that only has to be there at boot, such as an installer the VM boots from.
+	// +kubebuilder:default:={}
+	Cdrom CDROM `json:"cdrom"`
 	// Networks to attach the VM to. On the cozyplane networking variant the single entry names the VirtualPrivateCloud the VM joins (at most one; the VM keeps its one pod interface).
 	// +kubebuilder:default:={}
 	Networks []Network `json:"networks,omitempty"`
@@ -85,6 +88,15 @@ type ConfigSpec struct {
 	SchedulingClass string `json:"schedulingClass"`
 }
 
+type CDROM struct {
+	// Name of an optical VMDisk (an ISO) to insert into the drive. Setting, changing or clearing it on a running VM inserts, swaps or ejects the media without a restart. Requires `enabled` and the DeclarativeHotplugVolumes feature gate on the cluster.
+	// +kubebuilder:default:=""
+	Disk string `json:"disk,omitempty"`
+	// Keep a CD-ROM drive on the VM. Adding or removing the drive takes effect after the VM's next restart; the media inside it changes on a running VM.
+	// +kubebuilder:default:=false
+	Enabled bool `json:"enabled,omitempty"`
+}
+
 type Disk struct {
 	// Boot priority of the disk, 1 being tried first. Unset falls back to the disk's position in `disks` (the first disk gets 1), so set it to boot from a disk other than the first, such as an attached installer or rescue ISO, without reordering the list. Effective boot orders must be unique across disks: when one disk is given a value that another takes from its position, set both.
 	// +kubebuilder:validation:Minimum=1
@@ -117,11 +129,11 @@ type Network struct {
 }
 
 type Resources struct {
-	// Number of CPU cores allocated, as a positive whole number such as `2`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.cores`.
+	// Number of CPU cores allocated, as a positive whole number such as `2`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.cores`. A change takes effect after the VM's next restart; to add vCPUs to a running VM, raise `sockets` instead.
 	Cpu resource.Quantity `json:"cpu,omitempty"`
-	// Amount of memory allocated, as a quantity of at least `1M` such as `8Gi`. Less than 1M is rejected at render time, because KubeVirt refuses a non-zero amount below 1M and a zero or negative amount sizes nothing.
+	// Amount of memory allocated, as a quantity of at least `1M` such as `8Gi`. Less than 1M is rejected at render time, because KubeVirt refuses a non-zero amount below 1M and a zero or negative amount sizes nothing. Raising it on a running VM adds memory without a restart, up to four times the amount the VM started with, on x86_64 nodes for VMs of at least 1Gi whose guest supports memory hotplug (Linux 5.8 or newer); otherwise it takes effect after the next restart.
 	Memory resource.Quantity `json:"memory,omitempty"`
-	// Number of CPU sockets (vCPU topology), as a positive whole number such as `1`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.sockets`.
+	// Number of CPU sockets (vCPU topology), as a positive whole number such as `1`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.sockets`. Raising it on a running VM adds vCPUs without a restart, up to four times the sockets the VM started with.
 	Sockets resource.Quantity `json:"sockets,omitempty"`
 }
 

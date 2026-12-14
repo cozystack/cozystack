@@ -89,8 +89,8 @@ spec:
         {{- with $domainRes.cpu }}
         cpu: {{- . | toYaml | nindent 10 }}
         {{- end }}
-        {{- with $domainRes.resources }}
-        resources: {{- . | toYaml | nindent 10 }}
+        {{- with $domainRes.memory }}
+        memory: {{- . | toYaml | nindent 10 }}
         {{- end }}
         firmware:
           uuid: {{ include "virtual-machine.stableUuid" . }}
@@ -143,6 +143,19 @@ spec:
             {{-   fail (printf "Specified disk not exists in cluster: %s" .name) }}
             {{- end }}
           {{- end }}
+          {{- with $cdrom := .Values.cdrom | default dict }}
+          {{- if .enabled }}
+          {{- /* One drive under a fixed name, so swapping the ISO changes only the
+                 volume behind it. KubeVirt keeps a CD-ROM disk whose volume
+                 changes or goes away on a running VM, and inserts a hotpluggable
+                 volume into it; removing the drive itself needs a restart. */}}
+          - name: cdrom
+            cdrom:
+              bus: sata
+          {{- else if .disk }}
+          {{-   fail (printf "cdrom.disk (%s) needs cdrom.enabled: true, the drive it is inserted into" .disk) }}
+          {{- end }}
+          {{- end }}
           {{- if or .Values.cloudInit .Values.sshKeys .Values.netplanDhcp }}
           - name: cloudinitdisk
             disk: {}
@@ -188,6 +201,25 @@ spec:
           {{- if .hotpluggable }}
           hotpluggable: true
           {{- end }}
+      {{- end }}
+      {{- $cdrom := .Values.cdrom | default dict }}
+      {{- if and $cdrom.enabled $cdrom.disk }}
+      {{- $iso := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" $.Release.Namespace (printf "vm-disk-%s" $cdrom.disk) }}
+      {{- if not $iso }}
+      {{-   fail (printf "cdrom.disk: disk does not exist in the cluster: %s" $cdrom.disk) }}
+      {{- end }}
+      {{- if ne (dig "metadata" "annotations" "vm-disk.cozystack.io/optical" "" $iso) "true" }}
+      {{-   fail (printf "cdrom.disk: %s is not an optical disk; create it with optical: true" $cdrom.disk) }}
+      {{- end }}
+      {{- range .Values.disks }}
+      {{- if eq .name $cdrom.disk }}
+      {{-   fail (printf "cdrom.disk: %s is also listed in disks; a disk can be attached only once" $cdrom.disk) }}
+      {{- end }}
+      {{- end }}
+      - name: cdrom
+        dataVolume:
+          name: vm-disk-{{ $cdrom.disk }}
+          hotpluggable: true
       {{- end }}
       {{- if or .Values.cloudInit .Values.sshKeys .Values.netplanDhcp }}
       - name: cloudinitdisk
