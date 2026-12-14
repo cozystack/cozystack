@@ -31,8 +31,9 @@ spec:
     namespace: {{ .Release.Namespace }}
     name: {{ .Release.Name }}
 ---
-# How a workload joins this VPC as a secondary network: multus delegates the
-# interface to cozyplane, which attaches it under the VPCBinding above. A VM
+# How a workload joins this VPC as a secondary network: KubeVirt names this
+# definition on the launcher pod, and cozyplane attaches the interface itself
+# under the VPCBinding above. A VM
 # whose first network is another VPC lists this one second.
 apiVersion: k8s.cni.cncf.io/v1
 kind: NetworkAttachmentDefinition
