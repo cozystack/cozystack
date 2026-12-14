@@ -122,6 +122,8 @@ type RestoreOptions struct {
 	// KeepOriginalPVC renames the original PVC to <name>-orig-<hash> before restore;
 	// when false, the original PVC is deleted so that Velero recreates it.
 	// Only effective for an in-place VMInstance or VMDisk restore (no targetNamespace). Defaults to true when omitted.
+	// The Snapshot strategy keeps the copy only until its revert succeeds,
+	// unless this is set to true explicitly.
 	KeepOriginalPVC *bool `json:"keepOriginalPVC,omitempty"`
 	// KeepOriginalIpAndMac preserves the original IP and MAC address via OVN
 	// annotations. Only effective for VMInstance restores. Defaults to true when omitted.

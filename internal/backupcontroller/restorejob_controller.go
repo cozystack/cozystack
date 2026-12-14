@@ -212,6 +212,8 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.reconcileKafkaRestore(ctx, restoreJob, backup)
 	case strategyv1alpha1.KubernetesStrategyKind:
 		return r.reconcileKubernetesRestore(ctx, restoreJob, backup)
+	case strategyv1alpha1.SnapshotStrategyKind:
+		return r.reconcileSnapshotRestore(ctx, restoreJob, backup)
 	default:
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("StrategyRef.Kind not supported: %s", backup.Spec.StrategyRef.Kind))
 	}
@@ -395,6 +397,9 @@ func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *
 		// same cleanup reaps them; a live cluster it stopped is resumed.
 		r.cleanupVeleroRestore(ctx, restoreJob)
 		r.cleanupKubernetesRestore(ctx, restoreJob)
+
+	case strategyv1alpha1.SnapshotStrategyKind:
+		r.cleanupSnapshotRestore(ctx, restoreJob)
 
 	case strategyv1alpha1.CNPGStrategyKind, strategyv1alpha1.JobStrategyKind, strategyv1alpha1.AltinityStrategyKind, strategyv1alpha1.MariaDBStrategyKind, strategyv1alpha1.MongoDBStrategyKind, strategyv1alpha1.FoundationDBStrategyKind, strategyv1alpha1.EtcdStrategyKind, strategyv1alpha1.RabbitmqStrategyKind, strategyv1alpha1.RedisStrategyKind, strategyv1alpha1.KafkaStrategyKind:
 		// Nothing to clean up: these drivers don't materialise namespaced
