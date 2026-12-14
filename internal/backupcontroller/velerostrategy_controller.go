@@ -1487,6 +1487,18 @@ func restoreDisks(backup *backupsv1alpha1.Backup, ur *runtime.RawExtension) *vmI
 // HelmRelease that is suspended and an -orig- PVC that exists are named; one
 // that cannot be read is named anyway rather than hidden.
 func (r *RestoreJobReconciler) preparedRestoreLeftovers(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, target restoreTarget, opts RestoreOptions) string {
+	left := r.preparationLeftovers(ctx, restoreJob, backup, ur, target, opts)
+	if left == "" {
+		return ""
+	}
+	return left + "; if Velero restored the HelmRelease it is resumed and the disk may have been recreated, so check what the disk holds before relying on it"
+}
+
+// preparationLeftovers names the HelmReleases prepareForRestore left
+// suspended and the -orig- PVCs it kept, as "; preparation ...", or returns
+// "" when it left neither. Drivers add what their own restore step may have
+// changed since.
+func (r *RestoreJobReconciler) preparationLeftovers(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, target restoreTarget, opts RestoreOptions) string {
 	if target.IsCopy {
 		return ""
 	}
@@ -1526,7 +1538,7 @@ func (r *RestoreJobReconciler) preparedRestoreLeftovers(ctx context.Context, res
 	if len(kept) > 0 {
 		parts = append(parts, fmt.Sprintf("kept the original data in PVC %s", strings.Join(kept, ", ")))
 	}
-	return "; preparation " + strings.Join(parts, " and ") + "; if Velero restored the HelmRelease it is resumed and the disk may have been recreated, so check what the disk holds before relying on it"
+	return "; preparation " + strings.Join(parts, " and ")
 }
 
 // podsMountingDisks returns "pod/<pod> (PVC <claim>)" for every Pod in ns that

@@ -20,7 +20,6 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -2784,24 +2783,7 @@ func (r *RestoreJobReconciler) purgeExistingCluster(ctx context.Context, namespa
 // Cluster + PVCs are fully gone so the next chart render lands
 // bootstrap.recovery on a clean slate. Idempotent.
 func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, namespace, name string, suspend bool) error {
-	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("get HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	currentSuspend, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
-	if currentSuspend == suspend {
-		return nil
-	}
-	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
-		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	return nil
+	return r.setHelmReleaseSuspended(ctx, namespace, name, suspend)
 }
 
 // cnpgClusterFullyGone returns true when the named cnpg.io/Cluster and
