@@ -37,6 +37,11 @@ tests:
           <<: *pkg
           name: cozystack.cozyplane-cilium-crds
         not: true
+      # The multus package ships the NetworkAttachmentDefinition CRD here.
+      - containsDocument:
+          <<: *pkg
+          name: cozystack.network-attachment-definition-crd
+        not: true
 
   - it: cozyplane swaps the CNI and drops the Cilium/kube-ovn-coupled packages
     set:
@@ -60,16 +65,28 @@ tests:
       - containsDocument:
           <<: *pkg2
           name: cozystack.cozyplane-cilium-crds
+      # cozyplane attaches a VM's secondary VPCs itself: no multus, only the
+      # NetworkAttachmentDefinition CRD a VPC is offered to KubeVirt through.
+      - containsDocument:
+          <<: *pkg2
+          name: cozystack.network-attachment-definition-crd
       - containsDocument:
           <<: *pkg2
           name: cozystack.cozy-proxy
       - containsDocument:
           <<: *pkg2
           name: cozystack.etcd-operator
+      # Rendered with the component off, so an upgrade removes a multus that
+      # an earlier release installed here.
       - containsDocument:
           <<: *pkg2
           name: cozystack.multus
-        not: true
+      - equal:
+          path: spec.components.multus.enabled
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: cozystack.multus
       - containsDocument:
           <<: *pkg2
           name: cozystack.securitygroup-controller

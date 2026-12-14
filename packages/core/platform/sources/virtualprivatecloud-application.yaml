@@ -29,12 +29,14 @@ spec:
             namespace: cozy-system
             releaseName: virtualprivatecloud-rd
     # The cozyplane networking variant's VPC: the same VirtualPrivateCloud
-    # catalog kind, backed by sdn.cozystack.io resources instead of
-    # kube-ovn/multus. No multus edge — this variant creates no
-    # NetworkAttachmentDefinitions.
+    # catalog kind, backed by sdn.cozystack.io resources instead of kube-ovn.
+    # It renders a NetworkAttachmentDefinition for cozyplane, which is how a
+    # VM joins it as a secondary network, so it waits for that CRD. There is
+    # no multus on this variant: cozyplane attaches the network itself.
     - name: cozyplane
       dependsOn:
         - cozystack.networking
+        - cozystack.network-attachment-definition-crd
         # cozystack-engine ships the ApplicationDefinition CRD rendered by the *-rd component below.
         - cozystack.cozystack-engine
         # The aggregated apiserver serves sdn.cozystack.io; until it lands the

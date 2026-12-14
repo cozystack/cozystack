@@ -1,0 +1,87 @@
+suite: vm-instance interface model follows the instance preference
+
+# KubeVirt compares the VM template with the running instance when the network
+# list changes. The instance preference fills preferredInterfaceModel into the
+# running instance only, so an interface rendered without a model looked changed
+# and any network edit left the VM in RestartRequired, which also blocks every
+# later live update. The chart now renders the preference's model on every
+# interface, and nothing when the preference sets none.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterPreference":
+      gvr:
+        group: instancetype.kubevirt.io
+        version: v1beta1
+        resource: virtualmachineclusterpreferences
+      namespaced: false
+  objects:
+    - apiVersion: instancetype.kubevirt.io/v1beta1
+      kind: VirtualMachineClusterPreference
+      metadata:
+        name: ubuntu
+      spec:
+        devices:
+          preferredInterfaceModel: virtio
+    - apiVersion: instancetype.kubevirt.io/v1beta1
+      kind: VirtualMachineClusterPreference
+      metadata:
+        name: windows.2k22
+      spec:
+        devices:
+          preferredInterfaceModel: e1000e
+    - apiVersion: instancetype.kubevirt.io/v1beta1
+      kind: VirtualMachineClusterPreference
+      metadata:
+        name: plain
+      spec: {}
+tests:
+  - it: renders the preference's model on the default and every extra interface
+    set:
+      instanceProfile: ubuntu
+      networks:
+        - name: vlan139
+        - name: vlan153
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces
+          value:
+            - {name: default, bridge: {}, model: virtio}
+            - {name: vlan139, bridge: {}, model: virtio}
+            - {name: vlan153, bridge: {}, model: virtio}
+
+  - it: follows a preference with another model
+    set:
+      instanceProfile: windows.2k22
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces[0].model
+          value: e1000e
+
+  - it: renders no model when the preference sets none
+    set:
+      instanceProfile: plain
+    asserts:
+      - notExists:
+          path: spec.template.spec.domain.devices.interfaces[0].model
+
+  - it: renders no model without an instance profile
+    set:
+      instanceProfile: ""
+    asserts:
+      - notExists:
+          path: spec.template.spec.domain.devices.interfaces[0].model

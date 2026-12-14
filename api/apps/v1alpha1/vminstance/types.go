@@ -44,7 +44,7 @@ type ConfigSpec struct {
 	// CD-ROM drive whose media changes on a running VM. Use `disks` instead for an ISO that only has to be there at boot, such as an installer the VM boots from.
 	// +kubebuilder:default:={}
 	Cdrom CDROM `json:"cdrom"`
-	// Networks to attach the VM to. On the cozyplane networking variant the single entry names the VirtualPrivateCloud the VM joins (at most one; the VM keeps its one pod interface).
+	// Networks to attach the VM to. On the cozyplane networking variant each entry names a VirtualPrivateCloud: the first is the VM's primary interface, every further one a secondary interface with its own address and MAC. A VPC may be listed once.
 	// +kubebuilder:default:={}
 	Networks []Network `json:"networks,omitempty"`
 	// Deprecated: use networks instead.
