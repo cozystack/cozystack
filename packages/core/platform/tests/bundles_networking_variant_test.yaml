@@ -76,10 +76,17 @@ tests:
       - containsDocument:
           <<: *pkg2
           name: cozystack.etcd-operator
+      # Rendered with the component off, so an upgrade removes a multus that
+      # an earlier release installed here.
       - containsDocument:
           <<: *pkg2
           name: cozystack.multus
-        not: true
+      - equal:
+          path: spec.components.multus.enabled
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: cozystack.multus
       - containsDocument:
           <<: *pkg2
           name: cozystack.securitygroup-controller

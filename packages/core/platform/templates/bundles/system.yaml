@@ -137,6 +137,10 @@
 {{- if ne $networkingVariant "cozyplane" }}
 {{- $multusComponents := dict "multus" (dict "values" (include "cozystack.platform.multus.values" (list $ true) | fromYaml)) -}}
 {{include "cozystack.platform.package.full" (list "cozystack.multus" "default" $ $multusComponents) }}
+{{- else }}
+{{- /* Rendered disabled rather than dropped, so a cluster that ran multus
+       here before loses its DaemonSet on upgrade. */ -}}
+{{include "cozystack.platform.package.disabled" (list "cozystack.multus" "multus" $) }}
 {{- end }}
 {{- if eq (include "cozystack.platform.storage.backend" $) "blockstor" }}
 {{- $linstorComponents := dict "linstor" (dict "values" (dict "backend" "blockstor")) -}}
