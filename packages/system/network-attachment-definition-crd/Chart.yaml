@@ -1,0 +1,10 @@
+apiVersion: v2
+name: network-attachment-definition-crd
+description: |
+  The k8s.cni.cncf.io/v1 NetworkAttachmentDefinition CRD, on its own, for the
+  cozyplane networking variant. cozyplane attaches a pod's secondary networks
+  itself and runs no Multus, but a VPC is still offered to a VM as a
+  NetworkAttachmentDefinition: KubeVirt describes a secondary NIC only that way
+  and reads the definition before it creates the launcher pod. On the other
+  variants the multus chart ships the same CRD.
+version: 0.0.0 # Placeholder, the actual version will be automatically set during the build process

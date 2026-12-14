@@ -1,0 +1,20 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.network-attachment-definition-crd
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-packages
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    dependsOn: []
+    components:
+    - name: network-attachment-definition-crd
+      path: system/network-attachment-definition-crd
+      install:
+        namespace: cozy-system
+        releaseName: network-attachment-definition-crd
