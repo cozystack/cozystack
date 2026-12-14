@@ -77,7 +77,6 @@ jobs:
     outputs:
       code: ${{ steps.p.outputs.code }}
       docs: ${{ steps.p.outputs.docs }}
-      backport_batch: ${{ steps.p.outputs.backport_batch }}
       matrix: ${{ steps.p.outputs.matrix }}
       any: ${{ steps.p.outputs.any }}
       touched: ${{ steps.p.outputs.touched }}
@@ -192,19 +191,12 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           # The Bats contracts read docs, labels.yml, CODEOWNERS, renovate.json,
           # the PR template and the root Markdown, so any change outside the
-          # CI-only tools runs them even when `code` is false.
-          if [ "$full" = true ] || grep -qvE '^cmd/(backport-batch|api-gate)/' /tmp/changed_norenames.txt; then
+          # CI-only tool runs them even when `code` is false.
+          if [ "$full" = true ] || grep -qvE '^cmd/api-gate/' /tmp/changed_norenames.txt; then
             echo "docs=true" >> "$GITHUB_OUTPUT"
           else
             echo "docs=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$full" = true ]; then
-            backport_batch=true
-          else
-            backport_batch="$(hack/backport-batch-tests-needed.sh /tmp/changed_norenames.txt)"
-          fi
-          echo "backport-batch tests needed: $backport_batch"
-          echo "backport_batch=$backport_batch" >> "$GITHUB_OUTPUT"
           if [ "$full" = true ]; then
             matrix="$(hack/build-matrix.sh FULL)"
           else
@@ -338,11 +330,10 @@ jobs:
       contents: read
     needs: ["plan"]
     # Unit contracts read both code and documentation. Run this job for every
-    # non-release PR: code changes take the complete unit path, docs changes run
-    # the Bats lane that owns those cross-tree contracts, and the backport-batch
-    # tests run whenever one of their inputs changed and at no other time. A
-    # change confined to the CI-only tools runs no other lane. Builds and E2E
-    # remain gated on `code` below.
+    # non-release PR: code changes take the complete unit path, and docs changes
+    # run the Bats lane that owns those cross-tree contracts. A change confined
+    # to the CI-only tools runs neither. Builds and E2E remain gated on `code`
+    # below.
     if: |
       !contains(github.event.pull_request.labels.*.name, 'release')
     steps:
@@ -353,25 +344,43 @@ jobs:
       # The module cache is restored from the key build-main.yaml writes on
       # main, which every PR run can read, so a PR's first run starts warm. The
       # download fetches whatever the cache lacks, the whole set on a miss. The
-      # Go steps are for code changes and the backport-batch tests only: a
-      # docs-only run is the Bats lane alone.
+      # Go steps are for code changes only: a docs-only run is the Bats lane
+      # alone.
       - name: Locate Go module cache
-        if: needs.plan.outputs.code == 'true' || needs.plan.outputs.backport_batch == 'true'
+        if: needs.plan.outputs.code == 'true'
         id: gomodcache
         run: echo "dir=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
       - name: Cache Go modules
-        if: needs.plan.outputs.code == 'true' || needs.plan.outputs.backport_batch == 'true'
+        if: needs.plan.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gomodcache.outputs.dir }}
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
       - name: Download Go modules
-        if: needs.plan.outputs.code == 'true' || needs.plan.outputs.backport_batch == 'true'
+        if: needs.plan.outputs.code == 'true'
         run: |
           for mod in $(git ls-files go.mod '*/go.mod' | xargs -n1 dirname); do
             (cd "$mod" && "$GITHUB_WORKSPACE/hack/go-mod-download.sh")
           done
+      # The compiled packages build-main.yaml writes once a day, restored by
+      # prefix so the newest entry wins and a pull request that changes go.sum
+      # still starts from main's. Restore only: an entry saved here would be
+      # visible to this pull request alone and would push main's out of the
+      # repository's cache quota.
+      - name: Locate Go build cache
+        if: needs.plan.outputs.code == 'true'
+        id: gobuild
+        run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Restore Go build cache
+        if: needs.plan.outputs.code == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gobuild.outputs.dir }}
+          key: go-build-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-build-${{ runner.os }}-
       # Ephemeral runners don't carry the helm-unittest plugin the persistent
       # self-hosted runner accreted. The plugin embeds its own Helm, so its
       # version is pinned: a plugin release must not change test results. Bats is
@@ -425,13 +434,6 @@ jobs:
       - name: Run Bats unit tests for docs-only changes
         if: needs.plan.outputs.code == 'false' && needs.plan.outputs.docs == 'true'
         run: make bats-unit-tests
-      # Not part of `make unit-tests`: hack/backport-batch-tests-needed.sh
-      # decides from cmd/backport-batch/test-inputs.txt, whatever `code` is.
-      # `!cancelled()` for the reason the unit lane runs with -k: a red step
-      # above must not hide this suite's own result.
-      - name: Run backport-batch tests
-        if: ${{ !cancelled() && needs.plan.outputs.backport_batch == 'true' }}
-        run: make test-backport-batch
       - name: Check new Helm document indices
         if: ${{ !cancelled() }}
         env:
@@ -444,6 +446,49 @@ jobs:
           name: bats-unit-report
           path: _out/test-reports/
           if-no-files-found: ignore
+
+  # CPU-bound: values-injection-check renders every app and extra chart with
+  # crafted values, so it runs on its own runner instead of sharing the four
+  # cores `checks` splits between its targets. finalize requires it to
+  # succeed, and that keeps a red result out of e2e and the "E2E Tests" status.
+  values-injection:
+    name: Values injection check
+    runs-on: oracle-vm-4cpu-16gb-x86-64
+    timeout-minutes: 30
+    env:
+      # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
+      GOPROXY: "https://proxy.golang.org|direct"
+    permissions:
+      contents: read
+    needs: ["plan"]
+    if: |
+      needs.plan.outputs.code == 'true'
+      && !contains(github.event.pull_request.labels.*.name, 'release')
+    steps:
+      # Full history, as in `checks`: every make invocation resolves the
+      # version from tags (hack/common-envs.mk), and on a shallow clone that
+      # turns into a tag fetch.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The check builds a module of its own, and go.mod pins a toolchain the
+      # runner downloads unless the module cache main writes already holds it.
+      # Restore only: an entry a pull request saves is visible to it alone and
+      # crowds main's entries out of the repository's cache quota.
+      - name: Locate Go module cache
+        id: gomodcache
+        run: echo "dir=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gomodcache.outputs.dir }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-
+      - name: Download Go modules
+        run: (cd hack/values-injection && "$GITHUB_WORKSPACE/hack/go-mod-download.sh")
+      - name: Run values-injection-check
+        run: make values-injection-check
 
   # One image (package) per job, fanned out across the ephemeral pool. Each job
   # gets its own buildx (docker-container driver) so the shared-buildkit
@@ -686,16 +731,16 @@ jobs:
   # already be applied here. e2e consumes the resulting pr.patch unchanged.
   finalize:
     name: Finalize (merge patches + installer)
-    # Depends on `checks` too: gating finalize on unit/controller tests cascades
-    # to e2e (which needs finalize), so a red unit test skips the expensive
-    # install+e2e path instead of wasting ~1h on it. Restores the gating the old
-    # in-build-job tests gave, without re-coupling the cheap parallel builds.
-    needs: ["plan", "checks", "build", "build-talos"]
+    # Depends on `checks` and `values-injection` too: gating finalize on the
+    # unit tests cascades to e2e (which needs finalize), so a red unit test
+    # skips the expensive install+e2e path instead of wasting ~1h on it.
+    needs: ["plan", "checks", "values-injection", "build", "build-talos"]
     if: |
       !cancelled()
       && needs.plan.outputs.code == 'true'
       && !contains(github.event.pull_request.labels.*.name, 'release')
       && needs.checks.result == 'success'
+      && needs.values-injection.result == 'success'
       && (needs.build.result == 'success' || needs.build.result == 'skipped')
       && (needs.build-talos.result == 'success' || needs.build-talos.result == 'skipped')
     runs-on: oracle-vm-4cpu-16gb-x86-64
@@ -1064,7 +1109,7 @@ jobs:
           git apply _out/assets/pr.patch
 
       - name: Set sandbox ID
-        run: echo "SANDBOX_NAME=cozy-e2e-sandbox-$(echo "${GITHUB_REPOSITORY}:${GITHUB_WORKFLOW}:${GITHUB_REF}" | sha256sum | cut -c1-10)" >> $GITHUB_ENV
+        run: echo "SANDBOX_NAME=cozy-e2e-sandbox-$(echo "${GITHUB_REPOSITORY}:${GITHUB_WORKFLOW}:${GITHUB_REF}" | sha256sum | cut -c1-10)" >> "$GITHUB_ENV"
 
       # ▸ Host kernel modules. MANDATORY and up front, because nothing later can
       #   supply them: the nodes take their kernel from this host, and Talos
@@ -1118,14 +1163,14 @@ jobs:
       - name: Prepare environment
         run: |
           attempt=0
-          until make SANDBOX_NAME=$SANDBOX_NAME prepare-env-container; do
+          until make SANDBOX_NAME="$SANDBOX_NAME" prepare-env-container; do
             attempt=$((attempt + 1))
             if [ $attempt -ge 3 ]; then
               echo "Attempt $attempt failed, exiting..."
               exit 1
             fi
             echo "Attempt $attempt failed, retrying..."
-            make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME delete-cluster-container || true
+            make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" delete-cluster-container || true
           done
           echo "Prepare environment completed after $((attempt + 1)) attempts"
 
@@ -1153,11 +1198,11 @@ jobs:
           git diff --name-only "origin/${BASE_REF}...HEAD" > /tmp/changed.txt
           apps=$(./hack/select-e2e.sh /tmp/changed.txt)
           echo "Selected apps: ${apps:-<none>}"
-          echo "apps=${apps}" >> $GITHUB_OUTPUT
+          echo "apps=${apps}" >> "$GITHUB_OUTPUT"
           if [ -z "${apps}" ]; then
-            echo "skip=true" >> $GITHUB_OUTPUT
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           else
-            echo "skip=false" >> $GITHUB_OUTPUT
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
           # The complement of what the selected suites need, for a reduced
           # install. An empty selection installs everything as before.
@@ -1166,7 +1211,7 @@ jobs:
             disabled="$(./hack/select-install.sh --disabled "${apps}")"
           fi
           echo "Disabled packages: ${disabled:-<none>}"
-          echo "disabled=${disabled}" >> $GITHUB_OUTPUT
+          echo "disabled=${disabled}" >> "$GITHUB_OUTPUT"
 
       # ▸ Install Cozystack
       - name: Install Cozystack into sandbox
@@ -1187,7 +1232,7 @@ jobs:
           # the full install.
           COZY_DISABLED_PACKAGES: ${{ steps.select.outputs.disabled }}
         run: |
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME install-cozystack; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" install-cozystack; then
             echo "❌ Install failed (no retry — see diagnostics below)"
             echo "::group::Diagnostics: HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -100' || true
@@ -1207,7 +1252,7 @@ jobs:
 
       - name: Run OpenAPI tests
         run: |
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-openapi
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-openapi
 
       # ▸ Run E2E tests (Chainsaw, scoped by Test Impact Analysis)
       #
@@ -1242,7 +1287,7 @@ jobs:
             suites="$SELECTED_APPS"
             echo "Running selected chainsaw suites: $suites"
           fi
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-chainsaw CHAINSAW_SUITES="$suites"; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-chainsaw CHAINSAW_SUITES="$suites"; then
             echo "❌ Chainsaw E2E failed (see the assertion diffs or LEAKED-PODS lines above and diagnostics below)"
             echo "::group::Diagnostics: HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -50' || true
@@ -1309,7 +1354,7 @@ jobs:
         timeout-minutes: 30
         continue-on-error: true
         run: |
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME collect-report || true
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-report || true
 
       # `continue-on-error` keeps the overrun out of the job's result, which also
       # keeps it out of everyone's view: a step that ended at its ceiling renders
@@ -1335,7 +1380,7 @@ jobs:
       - name: Collect images list
         if: always()
         run: |
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME collect-images || true
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-images || true
 
       - name: Upload image list
         if: always()

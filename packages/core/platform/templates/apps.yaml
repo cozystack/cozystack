@@ -268,6 +268,19 @@ stringData:
       {{- fail (printf "gateway.tenantSelectableClasses entry %q contains a comma; the list travels comma-joined and the name would be split" .) }}
       {{- end }}
       {{- end }}
+      {{- /* Written only when set: every release in every tenant reads this
+             Secret, and a key appearing would upgrade all of them. */}}
+      {{- with .Values.gateway.tlsOptions }}
+      {{- if not (kindIs "map" .) }}
+      {{- fail (printf "gateway.tlsOptions must be a map of strings, got %v" .) }}
+      {{- end }}
+      {{- range $k, $v := . }}
+      {{- if not (kindIs "string" $v) }}
+      {{- fail (printf "gateway.tlsOptions[%q] must be a string, got %v" $k $v) }}
+      {{- end }}
+      {{- end }}
+      gateway-tls-options: {{ toJson . | quote }}
+      {{- end }}
       gateway-edge-classes: {{ $edgeClasses | join "," | quote }}
       gateway-tenant-classes: {{ $tenantClasses | join "," | quote }}
       {{- /* GatewayClasses no controller on this cluster serves. The bundled

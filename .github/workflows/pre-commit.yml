@@ -90,7 +90,7 @@ jobs:
     permissions:
       contents: read
     # A backport batch is the one shape whose author cannot fix a finding:
-    # cmd/backport-batch cherry-picks merged commits verbatim, so their messages
+    # backport-batch cherry-picks merged commits verbatim, so their messages
     # are history, and roughly a quarter of the commits on main predate the
     # rule. Matched on the branch name the batch uses,
     # backport-batch/<line>-<date>, and only from a branch of this repository,

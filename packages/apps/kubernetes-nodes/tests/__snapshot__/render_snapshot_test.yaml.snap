@@ -107,6 +107,7 @@ matches the golden render of a GPU pool:
           labels:
             cluster.x-k8s.io/cluster-name: kubernetes-myk8s
             cluster.x-k8s.io/deployment-name: kubernetes-myk8s-md0
+            node.cluster.x-k8s.io/node-group: md0
         spec:
           bootstrap:
             configRef:
@@ -262,6 +263,7 @@ matches the golden render of a kubelet-override pool:
           labels:
             cluster.x-k8s.io/cluster-name: kubernetes-myk8s
             cluster.x-k8s.io/deployment-name: kubernetes-myk8s-md0
+            node.cluster.x-k8s.io/node-group: md0
         spec:
           bootstrap:
             configRef:
@@ -420,6 +422,7 @@ matches the golden render of the pool objects:
             cluster.x-k8s.io/cluster-name: kubernetes-myk8s
             cluster.x-k8s.io/deployment-name: kubernetes-myk8s-md0
             node-role.kubernetes.io/ingress-nginx: ""
+            node.cluster.x-k8s.io/node-group: md0
         spec:
           bootstrap:
             configRef:
