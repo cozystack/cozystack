@@ -2,8 +2,12 @@
 {{- $clusterDomain := (index (.Values._cluster | default dict) "cluster-domain") | default "cozy.local" }}
 {{- $host := include "cozy-lib.ns-host-required" . }}
 {{- $s3Host := .Values.host | default (printf "s3.%s" $host) }}
-{{- if lt (int .Values.replicas) 2 }}
-{{-   fail "Invalid value for .Values.replicas. RustFS distributed mode needs at least 2 nodes." }}
+{{- $solver := (index (.Values._cluster | default dict) "solver") | default "http01" }}
+{{- $clusterIssuer := (index (.Values._cluster | default dict) "issuer-name") | default "letsencrypt-prod" }}
+{{- $wildcardSecret := (index (.Values._cluster | default dict) "wildcard-secret-name") | default "" }}
+{{- /* Upstream minimum for a distributed cluster; the chart's required anti-affinity also needs as many nodes. */}}
+{{- if lt (int .Values.replicas) 4 }}
+{{-   fail "Invalid value for .Values.replicas. RustFS distributed mode needs at least 4 nodes." }}
 {{- end }}
 
 {{- /* The StatefulSet and the erasure-coded drive layout are fixed at first deploy. */}}
@@ -76,8 +80,13 @@ spec:
           nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
           nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
           nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-          acme.cert-manager.io/http01-ingress-class: {{ $ingress }}
-          cert-manager.io/cluster-issuer: letsencrypt-prod
+          {{- /* Operator wildcard mode: nginx serves the default SSL cert, so skip per-host ACME. */}}
+          {{- if not $wildcardSecret }}
+          {{- if eq $solver "http01" }}
+          acme.cert-manager.io/http01-ingress-ingressclassname: {{ $ingress }}
+          {{- end }}
+          cert-manager.io/cluster-issuer: {{ $clusterIssuer }}
+          {{- end }}
         # Only the S3 endpoint is exposed; the console stays in-cluster.
         hosts:
         - host: {{ $s3Host }}
@@ -104,3 +113,42 @@ spec:
     app.kubernetes.io/name: rustfs
     app.kubernetes.io/instance: {{ .Release.Name }}-system
   version: {{ .Chart.Version }}
+{{- if $ingress }}
+{{- /*
+Port 9000 serves the admin API, internode RPC and console routes next to S3
+(rustfs/src/server/prefix.rs). The longer prefixes here win over "/" on the
+same host and go to a Service without endpoints, so they answer 503 from
+outside. Re-check the list against prefix.rs on every chart bump. The dotted
+gRPC path cannot be a Prefix under ingress-nginx strict path validation; bucket
+names cannot hold "_", so its plain prefix match blocks no bucket.
+*/}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-blocked
+spec:
+  ports:
+  - name: http
+    port: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-blocked
+spec:
+  ingressClassName: {{ $ingress }}
+  rules:
+  - host: {{ $s3Host | quote }}
+    http:
+      paths:
+      {{- range list "/rustfs/admin" "/minio/admin" "/rustfs/rpc" "/rustfs/peer" "/node_service.NodeService" "/profile" "/iceberg/v1" "/_iceberg/v1" "/console" "/management/console" "/health-dashboard" "/version" "/license" }}
+      - path: {{ . }}
+        pathType: {{ ternary "ImplementationSpecific" "Prefix" (contains "." .) }}
+        backend:
+          service:
+            name: {{ $.Release.Name }}-blocked
+            port:
+              name: http
+      {{- end }}
+{{- end }}

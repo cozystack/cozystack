@@ -1,5 +1,5 @@
 apiVersion: v2
-appVersion: 1.0.5
+appVersion: 1.0.7
 description: RustFS helm chart to deploy RustFS on kubernetes cluster.
 home: https://rustfs.com
 icon: https://media.sys.truenas.net/apps/rustfs/icons/icon.svg
@@ -10,4 +10,4 @@ name: rustfs
 sources:
 - https://github.com/rustfs/rustfs
 type: application
-version: 1.0.5
+version: 1.0.7

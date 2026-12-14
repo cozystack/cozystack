@@ -1,0 +1,39 @@
+{{- if .Values.rustfs }}
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: rustfs
+  namespace: {{ include "tenant.name" . }}
+  labels:
+    sharding.fluxcd.io/key: tenants
+    internal.cozystack.io/tenantmodule: "true"
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    apps.cozystack.io/application.kind: RustFS
+    apps.cozystack.io/application.group: apps.cozystack.io
+    apps.cozystack.io/application.name: rustfs
+spec:
+  chartRef:
+    kind: ExternalArtifact
+    name: cozystack-rustfs-application-default-rustfs
+    namespace: cozy-system
+  interval: 5m
+  timeout: 10m
+  {{- /* Same reasoning as seaweedfs.yaml: a failed install is retried, never
+         uninstalled, because the release owns object data. */}}
+  install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 30s
+    remediation:
+      retries: -1
+  upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 30s
+    remediation:
+      retries: -1
+  valuesFrom:
+  - kind: Secret
+    name: cozystack-values
+{{- end }}

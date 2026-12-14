@@ -5,7 +5,8 @@
 ## @param {string} [host] - The hostname used to access the S3 endpoint externally (defaults to 's3' subdomain for the tenant host).
 host: ""
 
-## @param {int} replicas - Number of RustFS nodes. Distributed mode needs at least 2; the node count cannot be changed after the first deployment.
+## @param {int} replicas - Number of RustFS nodes. Distributed mode needs at least 4, each on its own node; the node count cannot be changed after the first deployment.
+## @minimum 4
 replicas: 4
 
 ## @param {quantity} size - Persistent Volume size of each node.

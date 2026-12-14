@@ -1,0 +1,83 @@
+suite: rustfs module
+templates:
+  - templates/rustfs.yaml
+
+release:
+  name: rustfs
+  namespace: tenant-demo
+
+set:
+  _namespace:
+    host: demo.example.org
+    ingress: tenant-root
+  _cluster:
+    issuer-name: corp-ca
+
+tests:
+  - it: refuses fewer than 4 nodes
+    set:
+      replicas: 3
+    asserts:
+      - failedTemplate:
+          errorPattern: "minimum: got 3, want 4"
+
+  - it: takes the cluster issuer from the platform
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.rustfs.ingress.annotations["cert-manager.io/cluster-issuer"]
+          value: corp-ca
+
+  - it: skips per-host ACME in wildcard mode
+    set:
+      _cluster:
+        wildcard-secret-name: wildcard-tls
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - notExists:
+          path: spec.values.rustfs.ingress.annotations["cert-manager.io/cluster-issuer"]
+
+  - it: sends non-S3 prefixes on the S3 host to a Service without endpoints
+    documentSelector:
+      path: metadata.name
+      value: rustfs-blocked
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: s3.demo.example.org
+        documentSelector: {path: kind, value: Ingress}
+      - contains:
+          path: spec.rules[0].http.paths
+          content:
+            path: /rustfs/admin
+            pathType: Prefix
+            backend: {service: {name: rustfs-blocked, port: {name: http}}}
+        documentSelector: {path: kind, value: Ingress}
+      - contains:
+          path: spec.rules[0].http.paths
+          content:
+            path: /node_service.NodeService
+            pathType: ImplementationSpecific
+            backend: {service: {name: rustfs-blocked, port: {name: http}}}
+        documentSelector: {path: kind, value: Ingress}
+      - notExists:
+          path: spec.selector
+        documentSelector: {path: kind, value: Service}
+
+  - it: renders no blocked Ingress without a tenant ingress
+    set:
+      _namespace:
+        host: demo.example.org
+        ingress: ""
+    asserts:
+      - hasDocuments:
+          count: 0
+        documentSelector:
+          path: kind
+          value: Ingress
+          skipEmptyTemplates: true

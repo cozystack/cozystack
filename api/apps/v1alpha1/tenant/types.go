@@ -46,6 +46,9 @@ type ConfigSpec struct {
 	// Deploy own SeaweedFS.
 	// +kubebuilder:default:=false
 	Seaweedfs bool `json:"seaweedfs"`
+	// Deploy own RustFS (experimental, needs the cozystack.rustfs-application package and at least 4 schedulable nodes).
+	// +kubebuilder:default:=false
+	Rustfs bool `json:"rustfs"`
 	// Deploy own ComputePlane — a single-tenant, Cozystack-managed cluster for untrusted-code applications. The tenant receives no admin kubeconfig for it. Automatic routing of catalog applications onto it (placement: ComputePlane) is a planned follow-up and is not available yet; until it lands, external catalogs target the cluster via its computeplane-cluster-admin-kubeconfig Secret. See design-proposals/compute-plane in cozystack/community.
 	// +kubebuilder:default:=false
 	Computeplane bool `json:"computeplane"`
