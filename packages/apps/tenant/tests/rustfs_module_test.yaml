@@ -1,0 +1,53 @@
+suite: tenant RustFS module
+
+release:
+  name: tenant-test
+  namespace: tenant-root
+
+tests:
+  - it: creates the rustfs release when the flag is set
+    templates:
+      - templates/rustfs.yaml
+    set:
+      rustfs: true
+    asserts:
+      - equal:
+          path: metadata.name
+          value: rustfs
+      - equal:
+          path: spec.chartRef.name
+          value: cozystack-rustfs-application-default-rustfs
+
+  - it: creates nothing without the flag
+    templates:
+      - templates/rustfs.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: labels the namespace with its own RustFS
+    templates:
+      - templates/namespace.yaml
+    set:
+      rustfs: true
+    documentSelector:
+      path: kind
+      value: Namespace
+    asserts:
+      - equal:
+          path: metadata.labels["namespace.cozystack.io/rustfs"]
+          value: tenant-test
+
+  - it: inherits the parent's RustFS
+    templates:
+      - templates/namespace.yaml
+    set:
+      _namespace:
+        rustfs: tenant-root
+    documentSelector:
+      path: kind
+      value: Namespace
+    asserts:
+      - equal:
+          path: metadata.labels["namespace.cozystack.io/rustfs"]
+          value: tenant-root

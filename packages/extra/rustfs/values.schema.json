@@ -8,9 +8,10 @@
       "default": ""
     },
     "replicas": {
-      "description": "Number of RustFS nodes. Distributed mode needs at least 2; the node count cannot be changed after the first deployment.",
+      "description": "Number of RustFS nodes. Distributed mode needs at least 4, each on its own node; the node count cannot be changed after the first deployment.",
       "type": "integer",
-      "default": 4
+      "default": 4,
+      "minimum": 4
     },
     "size": {
       "description": "Persistent Volume size of each node.",
