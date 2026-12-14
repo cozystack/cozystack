@@ -27,7 +27,7 @@
          "cniConfigDir": "/host/etc/cni/net.d",
          "multusAutoconfigDir": "/host/etc/cni/net.d",
          "multusConfigFile": "auto",
-+        "multusMasterCNI": {{ .Values.masterCNI | quote }},
++        "multusMasterCNI": "05-cilium.conflist",
          "socketDir": "/host/run/multus/"
      }
  ---

@@ -22,8 +22,8 @@ rules:
   # Pods: the plugin resolves VPC membership from annotations, the agent tells
   # revocation from ordinary teardown, the NetworkPolicy compiler watches
   # identities (docs/network-policy.md). `patch` is the CNI stamping the
-  # tenant-readable vpc-ip/-mac annotations — a tenant's only view of its own
-  # network identity (docs/multitenancy.md §R1).
+  # tenant-readable vpc-ip/-mac/-ips annotations — a tenant's only view of its
+  # own network identity (docs/multitenancy.md §R1).
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "patch"]
@@ -94,6 +94,12 @@ rules:
   - apiGroups: ["sdn.cozystack.io"]
     resources: ["providernetworks"]
     verbs: ["get", "list", "watch"]
+  # NetworkAttachmentDefinitions: in native multi-network mode the CNI plugin
+  # reads the definitions a pod selects to learn which VPC each one joins
+  # (docs/secondary-attachments.md).
+  - apiGroups: ["k8s.cni.cncf.io"]
+    resources: ["network-attachment-definitions"]
+    verbs: ["get"]
   # PortClaims: the CNI plugin binds a pod to the claim its annotation names.
   - apiGroups: ["sdn.cozystack.io"]
     resources: ["portclaims"]
@@ -198,6 +204,7 @@ spec:
             - "--mtu={{ .Values.mtu }}"
             - "--geneve-port={{ .Values.genevePort }}"
             - "--cni-conf-name={{ .Values.cniConfName }}"
+            - "--multi-network={{ .Values.multiNetwork }}"
             {{- if .Values.egress.clusterCIDR }}
             # Cluster-egress masquerade: pod traffic leaving the cluster is
             # SNATed to the node address, giving pods an off-cluster return path.

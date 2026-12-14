@@ -152,8 +152,8 @@ tests:
           path: spec.loadBalancerClass
           value: metallb
 
-  # A VM joins the VPC as a secondary network through this attachment: multus
-  # hands the interface to cozyplane, which reads the VPC from the config.
+  # A VM joins the VPC as a secondary network through this attachment:
+  # cozyplane reads the VPC from the config and attaches the interface.
   - it: delegates a secondary interface to cozyplane for this VPC
     set:
       cidrs: ["10.10.0.0/24"]

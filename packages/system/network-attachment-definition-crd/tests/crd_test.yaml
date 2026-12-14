@@ -1,0 +1,17 @@
+suite: network-attachment-definition crd
+templates:
+  - templates/crd.yaml
+tests:
+  - it: ships the NetworkAttachmentDefinition CRD and keeps it on uninstall
+    asserts:
+      - isKind:
+          of: CustomResourceDefinition
+      - equal:
+          path: metadata.name
+          value: network-attachment-definitions.k8s.cni.cncf.io
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - equal:
+          path: spec.versions[0].name
+          value: v1

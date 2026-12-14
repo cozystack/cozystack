@@ -33,8 +33,8 @@
 {{- $networks := .Values.networks | default .Values.subnets }}
 {{- /* On the cozyplane networking variant the first network is the VM's
        primary interface, joined through pod annotations; every further one is
-       a secondary interface that multus delegates to cozyplane through the
-       VPC's NetworkAttachmentDefinition. cozyplane binds each secondary
+       a secondary interface that cozyplane attaches itself, from the VPC's
+       NetworkAttachmentDefinition KubeVirt names on the launcher pod. cozyplane binds each secondary
        interface to the PortClaim of its VPC, so a VM joins a VPC at most once. */ -}}
 {{- /* Networks removed from `networks` while the VM exists. KubeVirt unplugs an
        interface from a running VM only when the VM spec keeps it marked

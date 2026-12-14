@@ -1,8 +1,7 @@
 suite: vm-instance joins a cozyplane VPC by annotation
 
-# On the cozyplane networking variant there is no multus: a VM joins its VPC
-# through the sdn.cozystack.io/vpc pod annotation and keeps its single default
-# pod interface. The variant is detected the same way the Kube-OVN pinning is —
+# On the cozyplane networking variant a VM joins its first VPC through the
+# sdn.cozystack.io/vpc pod annotation, on its default pod interface. The variant is detected the same way the Kube-OVN pinning is —
 # by API discovery — so the same values render the multus path on the Cilium
 # variants and the annotation path on cozyplane.
 release:
@@ -45,9 +44,10 @@ tests:
           path: spec.template.spec.networks[0].name
           value: default
 
-  # The first network is the primary interface; every further one is a multus
-  # secondary interface delegated to cozyplane, bound to its own PortClaim.
-  - it: joins further VPCs as multus secondary interfaces
+  # The first network is the primary interface; every further one is a
+  # secondary interface cozyplane attaches from the VPC's
+  # NetworkAttachmentDefinition, bound to its own PortClaim.
+  - it: joins further VPCs as secondary interfaces
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
