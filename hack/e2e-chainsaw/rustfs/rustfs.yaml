@@ -1,0 +1,11 @@
+# Created through the platform API, so the PackageSource, the ExternalArtifact
+# chart path and the module render are what runs. Four nodes is the module's
+# minimum; the sandbox has three, which rustfs.relaxedPlacement in
+# hack/e2e-platform-packages.sh allows for.
+apiVersion: apps.cozystack.io/v1alpha1
+kind: RustFS
+metadata:
+  name: rustfs
+spec:
+  replicas: 4
+  size: 1Gi

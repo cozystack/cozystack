@@ -1,0 +1,123 @@
+# RustFS module: the instance comes up through the platform, S3 works with the
+# generated key, and the non-S3 prefixes RustFS serves on port 9000 are not
+# reachable through the tenant ingress.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: rustfs
+spec:
+  catch:
+  - events: {}
+  - describe:
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: rustfs
+  - describe:
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: rustfs-system
+  - describe:
+      apiVersion: apps/v1
+      kind: StatefulSet
+      name: rustfs
+  - podLogs:
+      selector: app.kubernetes.io/name=rustfs
+      tail: 100
+  steps:
+  - name: create-instance
+    try:
+    - apply:
+        file: rustfs.yaml
+
+  - name: wait-instance-ready
+    try:
+    # 11m: the generated release's 10m install timeout plus a start margin.
+    - assert:
+        timeout: 11m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: rustfs
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: rustfs
+          status:
+            readyReplicas: 4
+
+  - name: s3-put-get
+    try:
+    - script:
+        timeout: 4m
+        content: |
+          set -eu
+          k() { timeout 30 kubectl "$@"; }
+          ACCESS_KEY=$(k -n "$NAMESPACE" get secret rustfs-credentials -o jsonpath='{.data.RUSTFS_ACCESS_KEY}' | base64 -d)
+          SECRET_KEY=$(k -n "$NAMESPACE" get secret rustfs-credentials -o jsonpath='{.data.RUSTFS_SECRET_KEY}' | base64 -d)
+          workdir=$(mktemp -d)
+          kubectl port-forward service/rustfs-svc -n "$NAMESPACE" 19000:9000 >/dev/null 2>&1 &
+          pf=$!
+          trap 'kill $pf 2>/dev/null || true; rm -rf "$workdir"' EXIT
+          timeout 30 sh -c 'until nc -z localhost 19000; do sleep 1; done'
+          timeout 15 mc alias set rfs http://localhost:19000 "$ACCESS_KEY" "$SECRET_KEY" >/dev/null
+          timeout 30 mc mb --ignore-existing rfs/e2e >/dev/null
+          head -c 3145728 /dev/urandom > "$workdir/obj.bin"
+          timeout 60 mc cp "$workdir/obj.bin" rfs/e2e/obj.bin >/dev/null
+          timeout 60 mc cat rfs/e2e/obj.bin > "$workdir/back.bin"
+          if ! cmp -s "$workdir/obj.bin" "$workdir/back.bin"; then
+            echo "FAIL: object read back differs from what was written" >&2
+            exit 1
+          fi
+          echo "put/get OK"
+
+  - name: non-s3-paths-blocked
+    try:
+    - script:
+        timeout: 3m
+        content: |
+          set -eu
+          k() { timeout 30 kubectl "$@"; }
+          host=$(k get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.namespace\.cozystack\.io/host}')
+          ingress_ns=$(k get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.namespace\.cozystack\.io/ingress}')
+          [ -n "$host" ] && [ -n "$ingress_ns" ] || { echo "SETUP FAILURE: $NAMESPACE has no host or ingress label" >&2; exit 1; }
+          s3="s3.$host"
+          ctl=$(k -n "$ingress_ns" get svc -l app.kubernetes.io/name=ingress-nginx,app.kubernetes.io/component=controller \
+            -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -v -- '-admission$' | grep -v -- '-metrics$')
+          [ "$(printf '%s\n' "$ctl" | grep -c .)" -eq 1 ] || { echo "SETUP FAILURE: want one ingress-nginx controller Service in $ingress_ns, got: $ctl" >&2; exit 1; }
+          kubectl port-forward "service/$ctl" -n "$ingress_ns" 18443:443 >/dev/null 2>&1 &
+          pf=$!
+          trap 'kill $pf 2>/dev/null || true' EXIT
+          timeout 30 sh -c 'until nc -z localhost 18443; do sleep 1; done'
+          code() { curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$s3:18443:127.0.0.1" "https://$s3:18443$1"; }
+          # Positive control: the S3 root reaches RustFS (anonymous, so not 2xx, but not 503).
+          root=$(code /)
+          [ "$root" != 503 ] && [ "$root" != 404 ] || { echo "FAIL: / on $s3 answered $root, the S3 ingress is not routing" >&2; exit 1; }
+          fail=0
+          for p in /rustfs/admin/v3/info /minio/admin/v3/info /rustfs/rpc /rustfs/peer /node_service.NodeService/Ping \
+                   /profile/cpu /iceberg/v1/config /_iceberg/v1/config /console /management/console/ /health-dashboard /version /license; do
+            c=$(code "$p")
+            if [ "$c" != 503 ]; then echo "FAIL: $p answered $c, want 503" >&2; fail=1; fi
+          done
+          [ "$fail" -eq 0 ] && echo "all non-S3 prefixes blocked"
+
+  - name: cleanup-volumes
+    try:
+    - delete:
+        ref:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: RustFS
+          name: rustfs
+    - script:
+        timeout: 5m
+        content: |
+          set -eu
+          # StatefulSet claims outlive the release; drop them so the tenant quota is not drained.
+          timeout 180 sh -c 'while kubectl -n "$NAMESPACE" get pod -l app.kubernetes.io/name=rustfs -o name | grep -q .; do sleep 3; done'
+          kubectl -n "$NAMESPACE" get pvc -o name | grep -E '^persistentvolumeclaim/(data|logs)[^/]*-rustfs-[0-9]+$' \
+            | xargs -r kubectl -n "$NAMESPACE" delete --wait=true
