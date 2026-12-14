@@ -130,6 +130,9 @@ metadata:
     {{- include "kubernetes.labels" . | nindent 4 }}
 spec:
   backoffLimit: 6
+  # Allow the 10-minute kubeconfig wait plus bootstrap time.
+  # Bound hook execution if the pod cannot start or finish.
+  activeDeadlineSeconds: 900
   template:
     metadata:
       labels:
