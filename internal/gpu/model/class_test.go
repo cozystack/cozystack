@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 )
@@ -31,6 +32,26 @@ const (
 	h100Name = corev1.ResourceName("nvidia.com/GH100_H100")
 	l40sName = corev1.ResourceName("nvidia.com/NVIDIA_L40S-24C")
 )
+
+func TestEffectiveMaxCount(t *testing.T) {
+	tests := []struct {
+		name      string
+		spec      cozyv1alpha1.GPUClassSpec
+		want      int32
+		wantLimit bool
+	}{
+		{"vgpu unset defaults to 1", cozyv1alpha1.GPUClassSpec{Mode: cozyv1alpha1.GPUModeVGPU}, 1, true},
+		{"vgpu set", cozyv1alpha1.GPUClassSpec{Mode: cozyv1alpha1.GPUModeVGPU, MaxCount: ptr.To[int32](2)}, 2, true},
+		{"passthrough unset is no limit", cozyv1alpha1.GPUClassSpec{Mode: cozyv1alpha1.GPUModePassthrough}, 0, false},
+		{"passthrough set", cozyv1alpha1.GPUClassSpec{Mode: cozyv1alpha1.GPUModePassthrough, MaxCount: ptr.To[int32](4)}, 4, true},
+	}
+	for _, tc := range tests {
+		got, limited := EffectiveMaxCount(&tc.spec)
+		if got != tc.want || limited != tc.wantLimit {
+			t.Errorf("%s: EffectiveMaxCount = (%d, %v), want (%d, %v)", tc.name, got, limited, tc.want, tc.wantLimit)
+		}
+	}
+}
 
 func TestClassFrom(t *testing.T) {
 	class := &cozyv1alpha1.GPUClass{
