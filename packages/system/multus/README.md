@@ -1,6 +1,6 @@
 # Multus
 
-Multus is the meta-CNI that lets a pod or a virtual machine carry a secondary network interface. This package installs it as the primary CNI shim, provides the `NetworkAttachmentDefinition` CRD, and stages the upstream reference CNI plugins into `/opt/cni/bin`.
+Multus is the meta-CNI that lets a pod or a virtual machine carry a secondary network interface. This package installs it as the primary CNI shim, provides the `NetworkAttachmentDefinition` CRD, and stages the upstream reference CNI plugins into `/opt/cni/bin`. With `daemon.enabled: false` it renders the CRD alone: the cozyplane networking variant runs that way, because cozyplane attaches secondary networks itself. The CRD carries `helm.sh/resource-policy: keep`, so it survives an uninstall of this release.
 
 For the operator-facing guide to putting a VM on a physically routed VLAN with these plugins, see [Attaching a virtual machine to an external VLAN](https://cozystack.io/docs/v1.6/networking/vm-external-vlan/).
 

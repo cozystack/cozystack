@@ -9,8 +9,37 @@ metadata:
   name: {{ include "virtual-machine.fullname" . }}
   labels:
     {{- include "virtual-machine.labels" . | nindent 4 }}
+  {{- if gt (len $networks) 1 }}
+  {{- /* The secondary claims again, for launcher pods that lack the VM
+         template's port-claims annotation: KubeVirt copies template
+         annotations to the VMI only when it creates the VMI, so a network
+         added to a running VM never reaches its later pods, migration
+         targets included. cozyplane reads this list through the primary
+         claim the pod does name. */}}
+  annotations:
+    {{- $claims := list }}
+    {{- range rest $networks }}
+    {{- $claims = append $claims (include "virtual-machine.secondaryPortClaim" (list $ .name)) }}
+    {{- end }}
+    sdn.cozystack.io/port-claims: {{ join "," $claims | quote }}
+  {{- end }}
 spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
+{{- range rest $networks }}
+---
+{{- /* A secondary interface keeps its address and MAC through its own claim,
+       which cozyplane matches to the interface by VPC. */}}
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ include "virtual-machine.secondaryPortClaim" (list $ .name) }}
+  labels:
+    {{- include "virtual-machine.labels" $ | nindent 4 }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ printf "virtualprivatecloud-%s" .name | quote }}
+{{- end }}
 {{- end }}

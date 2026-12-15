@@ -25,3 +25,12 @@ resources:
     memory: 100Mi
   limits:
     memory: 4Gi
+
+## @param daemon.enabled run the multus DaemonSet and everything it needs; false renders only the NetworkAttachmentDefinition CRD
+## Set this through the platform, not here: the cozyplane networking variant turns it off, because
+## cozyplane attaches a pod's secondary networks itself and needs the CRD alone. The release stays
+## installed so the CRD keeps an owner: uninstalling a release that still lists the CRD in its last
+## revision would delete it and every NetworkAttachmentDefinition with it.
+##
+daemon:
+  enabled: true

@@ -1,0 +1,24 @@
+--- a/packages/system/multus/templates/multus-daemonset-thick.yml
++++ b/packages/system/multus/templates/multus-daemonset-thick.yml
+@@ -11,6 +11,8 @@
+ kind: CustomResourceDefinition
+ metadata:
+   name: network-attachment-definitions.k8s.cni.cncf.io
++  annotations:
++    helm.sh/resource-policy: keep
+ spec:
+   group: k8s.cni.cncf.io
+   scope: Namespaced
+@@ -52,6 +54,7 @@
+                 config:
+                   description: 'NetworkAttachmentDefinition config is a JSON-formatted CNI configuration'
+                   type: string
++{{- if .Values.daemon.enabled }}
+ ---
+ kind: ClusterRole
+ apiVersion: rbac.authorization.k8s.io/v1
+@@ -354,3 +357,4 @@
+         - name: multus-conf-dir
+           hostPath:
+             path: /etc/cni/multus/net.d
++{{- end }}

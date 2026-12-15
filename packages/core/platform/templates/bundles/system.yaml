@@ -130,13 +130,20 @@
        networking.stageCniPlugins turns it off, for nodes whose operator
        manages that directory. The value is always emitted rather than left to
        the chart default, so the rendered Package states which way it went. */ -}}
-{{- /* multus delegates to the Cilium primary conflist (05-cilium.conflist),
-       which cozyplane never writes (it writes 00-cozyplane) → CrashLoopBackOff,
-       so the cozyplane variant runs without it. */ -}}
-{{- if ne $networkingVariant "cozyplane" }}
 {{- $multusComponents := dict "multus" (dict "values" (include "cozystack.platform.multus.values" (list $ true) | fromYaml)) -}}
-{{include "cozystack.platform.package.full" (list "cozystack.multus" "default" $ $multusComponents) }}
+{{- if eq $networkingVariant "cozyplane" }}
+{{- /* cozyplane attaches a pod's secondary networks itself, so the multus
+       daemon does not run here: it would delegate to the Cilium primary
+       conflist (05-cilium.conflist), which cozyplane never writes. The release
+       stays, rendering the NetworkAttachmentDefinition CRD alone, which KubeVirt
+       reads before it creates a launcher with a secondary network. It is
+       upgraded to that render, never uninstalled: helm uninstall deletes what
+       the release's last revision listed, and on a cluster that ran the daemon
+       here that revision has the CRD without resource-policy keep, so every
+       NetworkAttachmentDefinition in every tenant would go with it. */ -}}
+{{- $_ := set $multusComponents.multus.values "daemon" (dict "enabled" false) -}}
 {{- end }}
+{{include "cozystack.platform.package.full" (list "cozystack.multus" "default" $ $multusComponents) }}
 {{- if eq (include "cozystack.platform.storage.backend" $) "blockstor" }}
 {{- $linstorComponents := dict "linstor" (dict "values" (dict "backend" "blockstor")) -}}
 {{include "cozystack.platform.package" (list "cozystack.linstor" "default" $ $linstorComponents) }}
