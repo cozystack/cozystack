@@ -207,6 +207,7 @@ jobs:
               'virtual-machine':     'area/virtualization',
               'hami':                'area/virtualization',
               'gpu-operator':        'area/virtualization',
+              'gpu-host-layer':      'area/virtualization',
               'virtualization':      'area/virtualization',
               'vm':                  'area/virtualization',
               'kubevirt-operator':   'area/virtualization',
