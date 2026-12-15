@@ -29,6 +29,12 @@ spec:
   # currently leave a gap, and the image pull comes from Docker Hub with no
   # mirror in front of it.
   #
+  # On proxmox the init container adds a second pull, the tenant-minor
+  # alpine/k8s image, more than ten times the size of the main one. The OIDC
+  # cleanup hook pulls the same image earlier in the same uninstall whenever
+  # spec.oidc.mode is not None, so the pull is new only with OIDC off or when
+  # the two pods land on different nodes.
+  #
   # Note that the sum is a whole-Job figure only while backoffLimit is 0:
   # activeDeadlineSeconds runs from status.startTime and a retry does not reset
   # it, so allowing retries means the deadline has to clear all of them.
@@ -58,6 +64,10 @@ spec:
         runAsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
+{{- if eq (.Values.substrate | default "kubevirt") "proxmox" }}
+      initContainers:
+        {{- include "kubernetes.tenantKubectlInitContainer" . | nindent 8 }}
+{{- end }}
       containers:
         - name: kubectl
           image: docker.io/clastix/kubectl:v1.32
@@ -172,12 +182,12 @@ spec:
                       hack/check-hook-request-timeout.bats refuses the flag in
                       hook templates, and the check cannot tell this call, which
                       carries its own kubeconfig, from one that does not. */}}
-                if ! timeout 30 kubectl --kubeconfig "$kubeconfig" get --raw /readyz >/dev/null 2>&1; then
+                if ! timeout 30 /tenant-bin/kubectl --kubeconfig "$kubeconfig" get --raw /readyz >/dev/null 2>&1; then
                   backstop "step 1b (proxmox volumes)" \
                     "the tenant apiserver did not answer, so no claim could be released; any Proxmox volume the tenant still held stays on the hypervisor"
                   pvcs=""
                 else
-                  pvcs=$(kubectl --kubeconfig "$kubeconfig" get pvc -A \
+                  pvcs=$(/tenant-bin/kubectl --kubeconfig "$kubeconfig" get pvc -A \
                     -o jsonpath='{range .items[?(@.spec.storageClassName)]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.volumeName}{"\n"}{end}' 2>/dev/null || true)
                 fi
                 if [ -n "$pvcs" ]; then
@@ -192,7 +202,7 @@ spec:
                   echo "$pvcs" | while read -r pns pname pv; do
                     [ -n "$pname" ] || continue
                     echo "  Deleting PVC $pns/$pname (PV $pv)"
-                    kubectl --kubeconfig "$kubeconfig" -n "$pns" delete pvc "$pname" --wait=false --ignore-not-found 2>/dev/null || true
+                    /tenant-bin/kubectl --kubeconfig "$kubeconfig" -n "$pns" delete pvc "$pname" --wait=false --ignore-not-found 2>/dev/null || true
                   done
                   {{- /* One line per Pod: its name, then every claim it
                         mounts. A JSONPath filter on the claim name cannot be
@@ -204,7 +214,7 @@ spec:
                         words. */}}
                   echo "$pvcs" | while read -r pns pname pv; do
                     [ -n "$pname" ] || continue
-                    kubectl --kubeconfig "$kubeconfig" -n "$pns" get pods \
+                    /tenant-bin/kubectl --kubeconfig "$kubeconfig" -n "$pns" get pods \
                       -o jsonpath='{range .items[*]}{.metadata.name}{range .spec.volumes[*]}{" "}{.persistentVolumeClaim.claimName}{end}{"\n"}{end}' 2>/dev/null \
                       | while read -r pod claims; do
                           case " $claims " in
@@ -212,7 +222,7 @@ spec:
                             *) continue ;;
                           esac
                           echo "  Deleting Pod $pns/$pod, which holds $pname"
-                          kubectl --kubeconfig "$kubeconfig" -n "$pns" delete pod "$pod" --grace-period=0 --force --ignore-not-found 2>/dev/null || true
+                          /tenant-bin/kubectl --kubeconfig "$kubeconfig" -n "$pns" delete pod "$pod" --grace-period=0 --force --ignore-not-found 2>/dev/null || true
                         done
                   done
                   {{- /* Wait on the PVs, not the PVCs: the claim disappears as
@@ -220,13 +230,13 @@ spec:
                         only when the PV is gone. */}}
                   deadline=$(( $(date +%s) + 300 ))
                   while [ "$(date +%s)" -lt "$deadline" ]; do
-                    left=$(kubectl --kubeconfig "$kubeconfig" get pv \
+                    left=$(/tenant-bin/kubectl --kubeconfig "$kubeconfig" get pv \
                       -o jsonpath='{range .items[?(@.spec.csi.driver=="csi.proxmox.sinextra.dev")]}{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -c . || true)
                     [ "${left:-0}" -eq 0 ] && break
                     echo "  waiting for $left Proxmox volume(s) to be released"
                     sleep 5
                   done
-                  left=$(kubectl --kubeconfig "$kubeconfig" get pv \
+                  left=$(/tenant-bin/kubectl --kubeconfig "$kubeconfig" get pv \
                     -o jsonpath='{range .items[?(@.spec.csi.driver=="csi.proxmox.sinextra.dev")]}{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -c . || true)
                   if [ "${left:-0}" -ne 0 ]; then
                     backstop "step 1b (proxmox volumes)" \
@@ -527,9 +537,18 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+{{- if eq (.Values.substrate | default "kubevirt") "proxmox" }}
+            - name: tenant-bin
+              mountPath: /tenant-bin
+              readOnly: true
+{{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+{{- if eq (.Values.substrate | default "kubevirt") "proxmox" }}
+        - name: tenant-bin
+          emptyDir: {}
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
