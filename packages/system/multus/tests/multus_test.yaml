@@ -3,6 +3,65 @@ release:
   name: multus
   namespace: cozy-multus
 tests:
+  # A release that ever owned the NetworkAttachmentDefinition CRD must keep it
+  # on uninstall: helm deletes what the last revision listed, and the CRD
+  # going takes every NetworkAttachmentDefinition in every namespace with it.
+  - it: keeps the NetworkAttachmentDefinition CRD on uninstall
+    template: templates/multus-daemonset-thick.yml
+    documentSelector:
+      path: kind
+      value: CustomResourceDefinition
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+
+  # The cozyplane variant: cozyplane attaches secondary networks itself, and
+  # the release renders the CRD alone. A cluster that ran the daemon is
+  # upgraded to this render rather than uninstalled, so the CRD keeps its
+  # owner and only the daemon and what serves it go.
+  - it: renders only the CRD, with keep, when the daemon is off
+    template: templates/multus-daemonset-thick.yml
+    set:
+      daemon:
+        enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: CustomResourceDefinition
+      - equal:
+          path: metadata.name
+          value: network-attachment-definitions.k8s.cni.cncf.io
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+
+  # The daemon-off render must not trip the checks that guard the DaemonSet:
+  # the platform passes resources and stageCniPlugins either way.
+  - it: renders the CRD alone even with values only the daemon reads
+    template: templates/multus-daemonset-thick.yml
+    set:
+      daemon:
+        enabled: false
+      resources: {}
+      stageCniPlugins: maybe
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders the daemon and what it needs by default
+    template: templates/multus-daemonset-thick.yml
+    asserts:
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: metadata.name
+          value: cozy-multus
+        documentSelector:
+          path: kind
+          value: DaemonSet
+
   # The daemonset image tag tracks the cozystack release version and is
   # re-pinned by release-prep, so pin the repository (cozystack-built, not the
   # upstream k8snetworkplumbingwg image) rather than the volatile tag.

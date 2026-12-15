@@ -22,12 +22,9 @@ tests:
           path: spec.variants[1].dependsOn
           content: cozystack.cozyplane-apiserver
       # The VPC renders a NetworkAttachmentDefinition, which a VM joins it as
-      # a secondary network through; the cozyplane bundle ships that CRD alone,
-      # and installs no multus, so an edge to it would hang.
+      # a secondary network through; on this variant the multus Package ships
+      # that CRD alone.
       - contains:
-          path: spec.variants[1].dependsOn
-          content: cozystack.network-attachment-definition-crd
-      - notContains:
           path: spec.variants[1].dependsOn
           content: cozystack.multus
       # The rd component must select the cozyplane ApplicationDefinition, or

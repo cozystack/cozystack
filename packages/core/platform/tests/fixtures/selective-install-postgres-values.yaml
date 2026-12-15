@@ -44,7 +44,6 @@ bundles:
     - cozystack.mongodb-operator
     - cozystack.monitoring
     - cozystack.nats-application
-    - cozystack.network-attachment-definition-crd
     - cozystack.nfs-driver
     - cozystack.observability-proxy
     - cozystack.openbao-application
