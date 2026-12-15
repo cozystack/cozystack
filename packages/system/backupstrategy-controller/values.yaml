@@ -155,6 +155,15 @@ backupStorage:
   # an untrusted-cert endpoint failing closed instead of silently insecure.
   # Prefer endpointCASecretName for a self-signed endpoint.
   insecureSkipTLSVerify: false
+  # checksumAlgorithm is passed to the cozy-default Velero
+  # BackupStorageLocation and controls the per-object checksum
+  # velero-plugin-for-aws adds to uploads. Unset (null, the default) renders
+  # nothing, so the plugin keeps its own default of CRC32. An empty string is
+  # a distinct, explicit value that turns checksums off, for an S3
+  # implementation that rejects the CRC32 trailer (NetApp ONTAP answers such
+  # an upload with 400 InvalidArgument). A named algorithm (CRC32, CRC32C,
+  # SHA1, SHA256) selects that one instead.
+  checksumAlgorithm: null
   # systemNamespaces — namespaces where the controller eagerly projects
   # cozy-backups-creds so long-lived static references (Velero BSL, FDB
   # operator deployments) keep finding the Secret without on-demand
