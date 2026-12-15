@@ -52,7 +52,8 @@ render_job() {
     > "$1/rendered.yaml"
   yq --output-format=json eval-all '.' "$1/rendered.yaml" > "$1/rendered.json"
   jq -s -j '.[] | select(.kind == "Job" and .metadata.name == "bindings-oidc-bootstrap")
-    | .spec.template.spec.containers[0].command[2]' "$1/rendered.json" > "$1/script.sh"
+    | .spec.template.spec.containers[0].command[2]' "$1/rendered.json" \
+    | sed "s|/tenant-bin/kubectl|$1/bin/tenant-kubectl|g" > "$1/script.sh"
   mkdir -p "$1/bindings"
   jq -s -j '.[] | select(.kind == "ConfigMap" and .metadata.name == "bindings-oidc-bindings")
     | .data["crbs.yaml"]' "$1/rendered.json" > "$1/bindings/crbs.yaml"
@@ -60,19 +61,29 @@ render_job() {
     | .data["desired.txt"]' "$1/rendered.json" > "$1/bindings/desired.txt"
 }
 
-# fake_kubectl <dir> <names> puts a kubectl first on PATH that logs every call and
+# fake_kubectl <dir> <names> puts a management kubectl first on PATH that fails
+# every call, and a tenant client that requires --kubeconfig, logs every call and
 # answers the script's list of existing bindings with <names>.
 fake_kubectl() {
   mkdir -p "$1/bin"
   printf '%s' "$2" > "$1/existing"
   cat > "$1/bin/kubectl" <<'KEOF'
 #!/bin/sh
+echo "unexpected management client invocation: $*" >&2
+exit 97
+KEOF
+  cat > "$1/bin/tenant-kubectl" <<'KEOF'
+#!/bin/sh
+case "$*" in
+  --kubeconfig*) ;;
+  *) echo "tenant client requires an explicit kubeconfig" >&2; exit 98 ;;
+esac
 echo "$*" >> "$KLOG"
 case "$*" in
   *"get clusterrolebindings"*) cat "$EXISTING" ;;
 esac
 KEOF
-  chmod +x "$1/bin/kubectl"
+  chmod +x "$1/bin/kubectl" "$1/bin/tenant-kubectl"
 }
 
 # run_job <dir> runs the unpacked script as the container does and leaves its

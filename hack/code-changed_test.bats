@@ -20,7 +20,7 @@ classify() {
   [ "$(classify README.md ADOPTERS.md CLAUDE.md hack/README.md)" = "false" ]
   [ "$(classify examples/backups/etcd/README.md examples/backups/etcd/91-scenario-user-backup.md)" = "false" ]
   [ "$(classify img/logo.svg LICENSE security-insights.yml .coderabbit.yaml .gemini/styleguide.md)" = "false" ]
-  [ "$(classify .github/CODEOWNERS .github/ISSUE_TEMPLATE/bug_report.md .github/ISSUE_TEMPLATE/config.yml .github/PULL_REQUEST_TEMPLATE.md .github/labels.yml .github/renovate.json)" = "false" ]
+  [ "$(classify .github/CODEOWNERS .github/ISSUE_TEMPLATE/bug_report.md .github/ISSUE_TEMPLATE/config.yml .github/PULL_REQUEST_TEMPLATE.md .github/backport-policy.yaml .github/labels.yml .github/renovate.json)" = "false" ]
 }
 
 @test "Markdown under packages/ is code: Go tests read chart READMEs" {
@@ -31,8 +31,8 @@ classify() {
 }
 
 @test "CI-only Go tools are not code, the rest of cmd/ is" {
-  [ "$(classify cmd/backport-batch/main.go cmd/api-gate/main.go)" = "false" ]
-  [ "$(classify cmd/backport-batch/main.go cmd/cozystack-api/main.go)" = "true" ]
+  [ "$(classify cmd/api-gate/main.go)" = "false" ]
+  [ "$(classify cmd/api-gate/main.go cmd/cozystack-api/main.go)" = "true" ]
 }
 
 @test "any product path makes the list code" {

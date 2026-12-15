@@ -29,13 +29,13 @@ on:
     paths:
       - '**'
       - '!docs/**'
-      - '!cmd/backport-batch/**'
       - '!cmd/api-gate/**'
       - '!img/**'
       - '!.gemini/**'
       - '!.github/ISSUE_TEMPLATE/**'
       - '!.github/CODEOWNERS'
       - '!.github/PULL_REQUEST_TEMPLATE.md'
+      - '!.github/backport-policy.yaml'
       - '!.github/labels.yml'
       - '!.github/renovate.json'
       - '!.coderabbit.yaml'
@@ -172,3 +172,76 @@ jobs:
           IMAGE_TAG: main
           PUBLISH_VERSIONED: '0'
           PUBLISH_FLOATING: '0'
+
+  # Writes the Go build cache the unit test job in pull-requests.yaml
+  # restores. It runs that job's own Go targets, so third-party test code runs
+  # on the host: a job of its own with a read-only token and no secrets, rather
+  # than steps of warm-cache, which logs in to the registry it pushes to.
+  # One entry per go.sum per UTC day, built from an empty cache and saved only
+  # when complete: a failing nested module stops go-module-tests before the
+  # modules after it, and the day's entry would stand. Without -trimpath Go
+  # keys compiled packages by their directory, so this runs on the unit job's
+  # runner shape and both take the cache path from `go env`.
+  warm-go-build-cache:
+    if: github.repository == 'cozystack/cozystack'
+    name: Warm Go build cache
+    runs-on: oracle-vm-4cpu-16gb-x86-64
+    timeout-minutes: 45
+    env:
+      # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
+      GOPROXY: "https://proxy.golang.org|direct"
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, as the unit job has: make resolves the version from
+          # tags (hack/common-envs.mk).
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Name the Go build cache entry
+        id: dirs
+        run: |
+          {
+            echo "gomodcache=$(go env GOMODCACHE)"
+            echo "gocache=$(go env GOCACHE)"
+            echo "key=go-build-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-$(date --utc +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Look up the Go build cache entry
+        id: lookup
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.dirs.outputs.gocache }}
+          key: ${{ steps.dirs.outputs.key }}
+          lookup-only: true
+      - name: Restore Go module cache
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.dirs.outputs.gomodcache }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-
+      - name: Download Go modules
+        if: steps.lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          for mod in $(git ls-files go.mod '*/go.mod' | xargs -n1 dirname); do
+            (cd "$mod" && "$GITHUB_WORKSPACE/hack/go-mod-download.sh")
+          done
+      - name: Compile the unit test job's Go packages
+        id: compile
+        if: steps.lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          go clean -cache
+          make go-unit-tests go-module-tests test-controllers test-check-readiness -j4 -k
+      - name: Save Go build cache
+        if: steps.compile.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.dirs.outputs.gocache }}
+          key: ${{ steps.dirs.outputs.key }}

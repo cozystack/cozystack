@@ -97,7 +97,7 @@
       }
     },
     "networks": {
-      "description": "Networks to attach the VM to. On the cozyplane networking variant the single entry names the VirtualPrivateCloud the VM joins (at most one; the VM keeps its one pod interface).",
+      "description": "Networks to attach the VM to. On the cozyplane networking variant the single entry names the VirtualPrivateCloud the VM joins (at most one; the VM keeps its one pod interface), and the network cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.",
       "type": "array",
       "default": [],
       "items": {

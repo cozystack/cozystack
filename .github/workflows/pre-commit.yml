@@ -57,7 +57,7 @@ jobs:
 
       - name: Install generate
         run: |
-          curl -sSL https://github.com/cozystack/cozyvalues-gen/releases/download/v1.7.0/cozyvalues-gen-linux-amd64.tar.gz | tar -xzvf- -C /usr/local/bin/ cozyvalues-gen
+          curl -sSL https://github.com/cozystack/cozyvalues-gen/releases/download/v1.7.1/cozyvalues-gen-linux-amd64.tar.gz | tar -xzvf- -C /usr/local/bin/ cozyvalues-gen
 
       - name: Run pre-commit hooks
         # The complete Bats pass is a manual local hook and is therefore outside
@@ -90,7 +90,7 @@ jobs:
     permissions:
       contents: read
     # A backport batch is the one shape whose author cannot fix a finding:
-    # cmd/backport-batch cherry-picks merged commits verbatim, so their messages
+    # backport-batch cherry-picks merged commits verbatim, so their messages
     # are history, and roughly a quarter of the commits on main predate the
     # rule. Matched on the branch name the batch uses,
     # backport-batch/<line>-<date>, and only from a branch of this repository,

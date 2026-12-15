@@ -1,6 +1,11 @@
-{{/*
-Expand the name of the chart.
-*/}}
+{{- define "kubernetes.clusterAutoscalerImage" -}}
+{{- $path := printf "images/cluster-autoscaler-%s.tag" .Values.version -}}
+{{- if eq .Values.version "v1.32" -}}
+{{- $path = "images/cluster-autoscaler.tag" -}}
+{{- end -}}
+{{- required (printf "cluster-autoscaler image for Kubernetes %s is missing" .Values.version) (.Files.Get $path | trim) -}}
+{{- end -}}
+
 {{- define "kubernetes.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
