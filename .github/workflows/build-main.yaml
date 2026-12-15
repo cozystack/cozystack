@@ -230,6 +230,21 @@ jobs:
           for mod in $(git ls-files go.mod '*/go.mod' | xargs -n1 dirname); do
             (cd "$mod" && "$GITHUB_WORKSPACE/hack/go-mod-download.sh")
           done
+      # The render proofs in test-controllers run helm unittest, which
+      # ephemeral runners don't carry; a failed proof would skip the save
+      # below. The pin is the unit job's in pull-requests.yaml.
+      - name: Install the helm-unittest plugin
+        if: steps.lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          HELM_UNITTEST_VERSION: "1.1.2"
+        run: |
+          set -euo pipefail
+          installed="$(helm plugin list 2>/dev/null | awk '$1 == "unittest" { print $2 }' || true)"
+          if [ "$installed" != "$HELM_UNITTEST_VERSION" ]; then
+            [ -z "$installed" ] || helm plugin uninstall unittest
+            helm plugin install https://github.com/helm-unittest/helm-unittest --version "v${HELM_UNITTEST_VERSION}"
+          fi
       - name: Compile the unit test job's Go packages
         id: compile
         if: steps.lookup.outputs.cache-hit != 'true'
