@@ -234,6 +234,16 @@ rules:
   - virtualmachines/restart
   verbs:
   - update
+{{- /* Pause and unpause freeze and resume a running VMI in place. They are
+     power controls of the same weight as start/stop/restart: they create no
+     object and change nothing the VM owner could not undo, so they sit on
+     the use level next to them. */}}
+- apiGroups: ["subresources.kubevirt.io"]
+  resources:
+  - virtualmachineinstances/pause
+  - virtualmachineinstances/unpause
+  verbs:
+  - update
 - apiGroups:
   - core.cozystack.io
   resources:
@@ -289,6 +299,44 @@ rules:
   verbs:
   - get
   - list
+{{- /* Live migration of the tenant's own VMs. The migrate subresource makes
+     virt-api create the VirtualMachineInstanceMigration on the caller's
+     behalf with only the VMI name and an optional addedNodeSelector, which
+     can narrow the target nodes but never bypass the VM's own constraints.
+     Creating a migration object directly is not granted: its spec also
+     carries a priority and the decentralized sendTo/receive fields, which
+     are infrastructure controls. Delete is not granted either, so a tenant
+     cannot cancel the migrations a node drain starts. A migration holds a
+     second copy of the VM's memory on the target node while it runs, so it
+     sits at admin rather than next to the power controls at use. */}}
+- apiGroups: ["subresources.kubevirt.io"]
+  resources:
+  - virtualmachines/migrate
+  verbs:
+  - update
+- apiGroups: ["kubevirt.io"]
+  resources:
+  - virtualmachineinstancemigrations
+  verbs:
+  - get
+  - list
+  - watch
+{{- /* Disk export. A VirtualMachineExport starts an exporter pod that serves
+     the disks of a stopped VM, so it creates objects and hands out disk
+     contents: admin, like CDI upload above. The download itself is
+     authenticated by a token kept in a core Secret. Core secrets are not
+     granted on purpose: get would expose every Secret in the namespace, not
+     only the tenant-visible ones TenantSecret filters, and create plus get
+     would let a tenant mint a token for any ServiceAccount there. */}}
+- apiGroups: ["export.kubevirt.io"]
+  resources:
+  - virtualmachineexports
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - delete
 - apiGroups: ["apps.cozystack.io"]
   resources:
   - buckets
