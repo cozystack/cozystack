@@ -21,7 +21,7 @@ func TestGPUMalformedSavedValuesAreJudgedStrictly(t *testing.T) {
 			root := tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{"gpuclass.cozystack.io/devices": "1"})
 			own := gpuRelease(rootTenantNamespace, "vm-instance-example", vmInstanceKind, `{"gpus":[{"className":"a","count":"invalid"}]}`)
 			own.UID, own.ResourceVersion = "original", "7"
-			objects := []client.Object{root, own}
+			objects := []client.Object{root, own, gpuClass("a")}
 			if tc.overBudget {
 				objects = append(objects,
 					gpuRelease(rootTenantNamespace, "vm-instance-first", vmInstanceKind, `{"gpus":[{"className":"a"}]}`),
