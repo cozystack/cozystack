@@ -1,0 +1,48 @@
+suite: cozy-default Velero BSL — checksum and TLS config pass-through
+
+templates:
+  - templates/velero-bsl.yaml
+
+tests:
+  # The default must not change the wire behaviour of existing installs: with
+  # the knob unset the key is absent, so velero-plugin-for-aws keeps its own
+  # CRC32 default. insecureSkipTLSVerify stays absent too.
+  - it: "default render carries neither checksumAlgorithm nor insecureSkipTLSVerify"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+    asserts:
+      - hasDocuments:
+          count: 1
+      - notExists:
+          path: spec.config.checksumAlgorithm
+      - notExists:
+          path: spec.config.insecureSkipTLSVerify
+
+  # The empty string is a real value, distinct from unset: it has to reach the
+  # BSL so the plugin drops the checksum trailer (the ONTAP case from #5686).
+  - it: "checksumAlgorithm set to the empty string renders the key"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: ""
+    asserts:
+      - equal:
+          path: spec.config.checksumAlgorithm
+          value: ""
+
+  - it: "a named checksumAlgorithm is passed through verbatim"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: CRC32C
+    asserts:
+      - equal:
+          path: spec.config.checksumAlgorithm
+          value: CRC32C
+
+  - it: "insecureSkipTLSVerify flows into the BSL config as a quoted string"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - equal:
+          path: spec.config.insecureSkipTLSVerify
+          value: "true"

@@ -33,5 +33,14 @@ spec:
     region: {{ .Values.backupStorage.region | quote }}
     s3ForcePathStyle: {{ include "backupstrategy-controller.forcePathStyle" . | quote }}
     s3Url: {{ include "backupstrategy-controller.endpoint" . | quote }}
+    {{- if .Values.backupStorage.insecureSkipTLSVerify }}
+    insecureSkipTLSVerify: "true"
+    {{- end }}
+    {{- /* A rendered key with an empty value turns the checksum off; an absent
+           value (null) lets the plugin keep its CRC32 default. kindIs "invalid"
+           is how a null is told from the empty string an admin sets on purpose. */}}
+    {{- if not (kindIs "invalid" .Values.backupStorage.checksumAlgorithm) }}
+    checksumAlgorithm: {{ .Values.backupStorage.checksumAlgorithm | quote }}
+    {{- end }}
 {{- end }}
 {{- end }}
