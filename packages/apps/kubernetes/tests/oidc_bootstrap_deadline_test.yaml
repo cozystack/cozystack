@@ -13,15 +13,21 @@ tests:
       - equal:
           path: kind
           value: Job
-        documentIndex: 3
+        documentSelector:
+          path: kind
+          value: Job
       - equal:
           path: spec.activeDeadlineSeconds
           value: 900
-        documentIndex: 3
+        documentSelector:
+          path: kind
+          value: Job
       - equal:
           path: spec.backoffLimit
           value: 6
-        documentIndex: 3
+        documentSelector:
+          path: kind
+          value: Job
 
   - it: preserves the 10-minute kubeconfig wait inside the bootstrap script
     release:
@@ -32,4 +38,6 @@ tests:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'deadline=\$\(\( \$\(date \+%s\) \+ 600 \)\)'
-        documentIndex: 3
+        documentSelector:
+          path: kind
+          value: Job
