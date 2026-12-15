@@ -104,8 +104,19 @@ spec:
               value: {{ dict "spec" $spec | toJson | quote }}
             {{- end }}
             {{- if $needRemoveCustomResources }}
+            {{- /*
+              Null only the domain.cpu fields that size the VM or name a model, not
+              the whole subtree: the vmx and svm disable entries nestedVirtualization
+              renders must stay on the live VM even if the release apply that follows
+              this hook fails.
+            */}}
+            {{- $desiredCPU := (include "virtual-machine.domainResources" . | fromJson).cpu | default dict }}
+            {{- $cpuPatch := dict "cores" nil "sockets" nil "threads" nil "model" ($desiredCPU.model | default nil) }}
+            {{- with $desiredCPU.features }}
+            {{- $_ := set $cpuPatch "features" . }}
+            {{- end }}
             - name: PATCH_REMOVE_RESOURCES
-              value: {{ dict "spec" (dict "instancetype" (dict "name" $instanceType "revisionName" nil) "template" (dict "spec" (dict "domain" (dict "cpu" nil "resources" nil)))) | toJson | quote }}
+              value: {{ dict "spec" (dict "instancetype" (dict "name" $instanceType "revisionName" nil) "template" (dict "spec" (dict "domain" (dict "cpu" $cpuPatch "resources" nil)))) | toJson | quote }}
             {{- end }}
           command: ["sh", "-exc"]
           args:

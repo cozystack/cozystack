@@ -459,7 +459,34 @@ tests:
           pattern: '"instancetype":\{"name":"u1.medium"'
       - matchRegex:
           path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_RESOURCES")].value'
-          pattern: '"cpu":null,"resources":null'
+          pattern: '"cpu":\{"cores":null,"model":null,"sockets":null,"threads":null\},"resources":null'
+
+  # nestedVirtualization: false renders vmx and svm as disabled features, and
+  # the hook must keep them on the live VM while it strips the sizing, so a
+  # release apply that fails after the hook does not leave the guest able to
+  # start a hypervisor.
+  - it: keeps the disabled vmx and svm features while stripping the domain sizing
+    templates:
+      - templates/vm-update-hook.yaml
+    set:
+      instanceType: u1.medium
+      nestedVirtualization: false
+    kubernetesProvider:
+      objects:
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata:
+            name: test-vm
+            namespace: tenant-test
+          spec:
+            runStrategy: Always
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_RESOURCES")].value'
+          pattern: '"cpu":\{"cores":null,"features":\[\{"name":"vmx","policy":"disable"\},\{"name":"svm","policy":"disable"\}\],"model":null,"sockets":null,"threads":null\},"resources":null'
 
   - it: renames the instance type on a live VM that already carries a different one
     templates:
