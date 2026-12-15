@@ -285,6 +285,9 @@ func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Applicat
 	}
 	// Stored values that cannot be read hold nothing.
 	previous, _ := gpuUnits(r.kindName, oldValues, gpuReadStored)
+	if errs, err := r.validateGPUClasses(ctx, demand, previous); len(errs) > 0 || err != nil {
+		return errs, err
+	}
 	written := client.ObjectKey{Namespace: app.Namespace, Name: r.releaseConfig.Prefix + app.Name}
 	return r.checkGPUPools(ctx, written, app.Namespace, demand, previous, field.NewPath("spec", "gpus"))
 }

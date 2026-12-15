@@ -17,7 +17,7 @@ func TestGPUDecoyKeyDoesNotHideAnInvalidPoolUpdate(t *testing.T) {
 	for _, decoy := range gpuDecoyKeys {
 		t.Run(decoy, func(t *testing.T) {
 			r := gpuProducerREST(t, kubernetesNodesKind, new(int),
-				tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{classAKey: "1"}))
+				tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{classAKey: "1"}), gpuClass("a"))
 			old := `{"gpus":[{"className":"a"}],"` + decoy + `":[],"maxReplicas":1}`
 			next := `{"gpus":[{"className":"a"}],"` + decoy + `":[],"maxReplicas":-1,"minReplicas":50}`
 			errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "pool", next), []byte(old))
@@ -40,7 +40,7 @@ func TestGPUDecoyKeyDoesNotMakeAnUnreadablePoolCountNothing(t *testing.T) {
 	t.Run("gpus is no list", func(t *testing.T) {
 		r := gpuProducerREST(t, vmInstanceKind, new(int),
 			tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "8"}),
-			gpuRelease(rootTenantNamespace, "kubernetes-nodes-pool", kubernetesNodesKind, `{"gpus":"x"}`))
+			gpuRelease(rootTenantNamespace, "kubernetes-nodes-pool", kubernetesNodesKind, `{"gpus":"x"}`), gpuClass("b"))
 		_, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "vm", `{"gpus":[{"className":"b","count":1}]}`), nil)
 		if !apierrors.IsInternalError(err) {
 			t.Fatalf("err=%v, want a 500 for the unreadable release in the pool", err)
@@ -52,7 +52,7 @@ func TestGPUDecoyKeyDoesNotMakeAnUnreadablePoolCountNothing(t *testing.T) {
 				raw := strings.ReplaceAll(values, "DECOY", decoy)
 				r := gpuProducerREST(t, vmInstanceKind, new(int),
 					tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "8"}),
-					gpuRelease(rootTenantNamespace, "kubernetes-nodes-pool", kubernetesNodesKind, raw))
+					gpuRelease(rootTenantNamespace, "kubernetes-nodes-pool", kubernetesNodesKind, raw), gpuClass("b"))
 				_, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "vm", `{"gpus":[{"className":"b","count":1}]}`), nil)
 				if !apierrors.IsInternalError(err) {
 					t.Fatalf("err=%v, want a 500 for the unreadable release in the pool", err)

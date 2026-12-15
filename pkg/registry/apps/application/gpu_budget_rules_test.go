@@ -17,7 +17,7 @@ import (
 func TestGPUWriteIsHeldOnlyToTheKeysItRaises(t *testing.T) {
 	r := gpuProducerREST(t, vmInstanceKind, new(int),
 		tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "3", classAKey: "5"}),
-		gpuRelease(rootTenantNamespace, "vm-instance-other", vmInstanceKind, `{"gpus":[{"className":"a","count":2}]}`))
+		gpuRelease(rootTenantNamespace, "vm-instance-other", vmInstanceKind, `{"gpus":[{"className":"a","count":2}]}`), gpuClass("a"), gpuClass("b"))
 	errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", `{"gpus":[{"className":"a","count":2}]}`), []byte(`{"gpus":[{"className":"b","count":2}]}`))
 	if err != nil || len(errs) > 0 {
 		t.Fatalf("errs=%v err=%v, want the move admitted: only the class key rises", errs, err)
@@ -116,7 +116,7 @@ func TestGPUChainIgnoresAReleaseOfAnotherKindOrGroup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			foreign := tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "0"})
 			foreign.Labels = labels
-			r := gpuProducerREST(t, vmInstanceKind, new(int), foreign)
+			r := gpuProducerREST(t, vmInstanceKind, new(int), foreign, gpuClass("a"))
 			errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", `{"gpus":[{"className":"a"}]}`), nil)
 			if err != nil || len(errs) > 0 {
 				t.Fatalf("errs=%v err=%v, want the budget of a foreign release not to apply", errs, err)
