@@ -176,6 +176,19 @@ rules:
      verbs only: the objects are managed by the chart / KEDA, not edited by the tenant.
      (Go-template comment, stripped at render — a `#` YAML comment would be copied
      verbatim into every rendered manifest in every tenant and drift out of date.) */}}
+{{/* What the QEMU guest agent reports about a tenant's own VM: OS, IP addresses
+     and agent state on the VirtualMachineInstance status, hostname only through
+     the guestosinfo subresource. The VMI spec carries cloud-init and SSH keys as
+     Secret references, not their contents. Same tier as KubeVirt's own
+     kubevirt.io:view, which grants both. */}}
+- apiGroups: ["kubevirt.io"]
+  resources:
+  - virtualmachineinstances
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["subresources.kubevirt.io"]
+  resources:
+  - virtualmachineinstances/guestosinfo
+  verbs: ["get"]
 - apiGroups:
   - keda.sh
   resources:
