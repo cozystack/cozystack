@@ -1,0 +1,129 @@
+suite: vm-instance CD-ROM drive with live media changes
+
+# instanceType and instanceProfile are cleared (and resources given instead) so
+# the cluster lookups at the top of the template need no mocks of their own.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  _cluster: {}
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: "2"
+    sockets: "1"
+    memory: 2Gi
+kubernetesProvider:
+  scheme:
+    "cdi.kubevirt.io/v1beta1/DataVolume":
+      gvr:
+        group: "cdi.kubevirt.io"
+        version: "v1beta1"
+        resource: "datavolumes"
+      namespaced: true
+  objects:
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata:
+        name: vm-disk-test-boot
+        namespace: tenant-test
+        annotations: {}
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata:
+        name: vm-disk-test-iso
+        namespace: tenant-test
+        annotations:
+          vm-disk.cozystack.io/optical: "true"
+tests:
+  - it: renders no drive by default
+    set:
+      disks:
+        - name: test-boot
+    asserts:
+      - notContains:
+          path: spec.template.spec.domain.devices.disks
+          content:
+            name: cdrom
+            cdrom:
+              bus: sata
+
+  - it: keeps an empty drive with no volume behind it
+    set:
+      disks:
+        - name: test-boot
+      cdrom:
+        enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.domain.devices.disks
+          content:
+            name: cdrom
+            cdrom:
+              bus: sata
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+
+  - it: inserts the ISO as a hotpluggable volume under the drive's name
+    set:
+      disks:
+        - name: test-boot
+      cdrom:
+        enabled: true
+        disk: test-iso
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cdrom
+            dataVolume:
+              name: vm-disk-test-iso
+              hotpluggable: true
+
+  - it: refuses media without the drive
+    set:
+      disks:
+        - name: test-boot
+      cdrom:
+        disk: test-iso
+    asserts:
+      - failedTemplate:
+          errorMessage: "cdrom.disk (test-iso) needs cdrom.enabled: true, the drive it is inserted into"
+
+  - it: refuses a disk that is not optical
+    set:
+      disks:
+        - name: test-iso
+      cdrom:
+        enabled: true
+        disk: test-boot
+    asserts:
+      - failedTemplate:
+          errorMessage: "cdrom.disk: test-boot is not an optical disk; create it with optical: true"
+
+  - it: refuses an ISO that is also in disks
+    set:
+      disks:
+        - name: test-boot
+        - name: test-iso
+      cdrom:
+        enabled: true
+        disk: test-iso
+    asserts:
+      - failedTemplate:
+          errorMessage: "cdrom.disk: test-iso is also listed in disks; a disk can be attached only once"
+
+  - it: refuses an ISO that does not exist
+    set:
+      disks:
+        - name: test-boot
+      cdrom:
+        enabled: true
+        disk: missing
+    asserts:
+      - failedTemplate:
+          errorMessage: "cdrom.disk: disk does not exist in the cluster: missing"

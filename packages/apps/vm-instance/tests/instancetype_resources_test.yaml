@@ -91,7 +91,7 @@ tests:
           path: spec.template.spec.domain.cpu.sockets
           value: 1
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 8Gi
 
   # The regression this suite exists for: the dashboard cannot clear
@@ -116,7 +116,7 @@ tests:
           path: spec.template.spec.domain.cpu.sockets
           value: 1
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 8Gi
 
   - it: refuses an instance type next to a resources block missing cpu and sockets
@@ -291,7 +291,7 @@ tests:
           path: spec.template.spec.domain.cpu.cores
           value: 4
       - equal:
-          path: spec.template.spec.domain.resources.requests.memory
+          path: spec.template.spec.domain.memory.guest
           value: 8Gi
 
   # Same class of confusing error as the one this suite fixes: a name the
@@ -397,7 +397,7 @@ tests:
           pattern: '"cores":4'
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: '"memory":"8Gi"'
+          pattern: '"memory":{"guest":"8Gi"}'
 
   # The third branch of the hook's selector, and the upgrade path for any VM
   # created under the workaround this fixes (explicit instanceType "" plus
@@ -459,7 +459,7 @@ tests:
           pattern: '"instancetype":\{"name":"u1.medium"'
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: '"cpu":null,"resources":null'
+          pattern: '"cpu":null,"memory":null,"resources":null'
 
   - it: renames the instance type on a live VM that already carries a different one
     templates:

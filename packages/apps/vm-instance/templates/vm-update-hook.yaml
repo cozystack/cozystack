@@ -110,7 +110,7 @@ spec:
               echo "Removing custom CPU/memory from domain (switching to instancetype)..."
               kubectl patch virtualmachines.kubevirt.io {{ $vmName }} -n {{ $namespace }} \
                 --type merge \
-                -p '{"spec":{"instancetype":{"name":"{{ $instanceType }}","revisionName":null},"template":{"spec":{"domain":{"cpu":null,"resources":null}}}}}'
+                -p '{"spec":{"instancetype":{"name":"{{ $instanceType }}","revisionName":null},"template":{"spec":{"domain":{"cpu":null,"memory":null,"resources":null}}}}}'
               {{- end }}
 
               {{- if $needRecreateService }}

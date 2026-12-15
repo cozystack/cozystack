@@ -74,7 +74,7 @@ tests:
           spec: {resources: {requests: {storage: 25Gi}}}
     asserts:
       - containsDocument: {kind: Job, apiVersion: batch/v1}
-        documentIndex: 0
+        documentSelector: {path: kind, value: Job}
 
   - it: renders nothing for a new disk
     set:
