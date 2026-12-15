@@ -86,8 +86,9 @@ spec:
           resources:
             {{- toYaml .Values.controller.resources | nindent 12 }}
           # Partial override: piraeus-operator merges podTemplate as a strategic
-          # merge patch, so only these timing fields change. The operator's
-          # httpGet (GET /health on the api port) is preserved as-is.
+          # merge patch, so only these timing fields change. The operator supplies
+          # the probe body (an exec script since v2.12.0); see values.yaml for why
+          # timeoutSeconds must fit the script's keytool cert-rotation check.
           livenessProbe:
             timeoutSeconds: {{ .Values.controller.livenessProbe.timeoutSeconds }}
             failureThreshold: {{ .Values.controller.livenessProbe.failureThreshold }}

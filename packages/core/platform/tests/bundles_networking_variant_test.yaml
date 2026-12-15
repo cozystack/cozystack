@@ -264,6 +264,25 @@ tests:
           path: spec.components.cozyplane.values.cozyplane.egress.clusterDNS
           value: "10.43.0.53"
 
+  # Unset, cozyplane's DNS responder does not listen until the cluster DNS
+  # answers a PTR query for the kubernetes Service.
+  - it: gives cozyplane the cluster domain
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+          networkingVariant: cozyplane
+      networking:
+        clusterDomain: "example.internal"
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: cozystack.networking
+        equal:
+          path: spec.components.cozyplane.values.cozyplane.clusterDomain
+          value: "example.internal"
+
   - it: refuses cozyplane without the networking CIDRs
     set:
       bundles:
@@ -624,11 +643,22 @@ tests:
           networkingVariant: cozyplane
     asserts:
       - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "".*Set networking.apiServerHost'
+          errorPattern: 'needs an apiserver address: .*Set networking.apiServerHost'
 
-  # The render cannot see a node's /etc/hosts, so a name is refused even
-  # where the nodes would resolve it.
-  - it: refuses cozyplane on isp-full-generic with an apiserver host name
+  - it: refuses an apiserver endpoint with an IPv6 zone on cozyplane
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://[fe80::1%25eth0]:6443"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'cannot dial an apiserver address with an IPv6 zone, got "fe80::1%eth0"'
+
+  - it: hands an apiserver host name to the cozyplane agent and kpr
     set:
       bundles:
         system:
@@ -637,50 +667,20 @@ tests:
           networkingVariant: cozyplane
       publishing:
         apiServerEndpoint: "https://api.example.org:6443"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
     asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "api.example.org"'
+      - equal:
+          path: spec.components.cozyplane.values.cozyplane.kubeApiServer
+          value:
+            host: api.example.org
+            port: "6443"
+      - equal:
+          path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
+          value: "https://api.example.org:6443"
 
-  - it: refuses cozyplane on isp-full-generic with an IPv6 apiserver endpoint
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      publishing:
-        apiServerEndpoint: "https://[2001:db8::1]:6443"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "2001:db8::1".*an IPv6 address would go unbracketed into the URL kpr dials'
-
-  - it: refuses a name that starts with a dotted quad
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "198.51.100.7.nip.io"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "198.51.100.7.nip.io"'
-
-  - it: refuses an out-of-range IPv4 octet
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: "999.1.1.1"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost.*got "999.1.1.1"'
-
-  - it: refuses an IPv6 apiserver address for cozyplane and says why
+  - it: brackets an IPv6 apiserver address in kpr's URL only
     set:
       bundles:
         system:
@@ -689,29 +689,36 @@ tests:
           networkingVariant: cozyplane
       networking:
         apiServerHost: "2001:db8::1"
-    asserts:
-      - failedTemplate:
-          errorPattern: 'needs the apiserver at an IPv4 address or localhost, got "2001:db8::1".*an IPv6 address would go unbracketed into the URL kpr dials'
-
-  # A hostNetwork pod gets the node's /etc/hosts, read before DNS, so localhost
-  # resolves without the cluster DNS Service, as KubePrism's does on Talos.
-  - it: accepts localhost as the apiserver host
-    set:
-      bundles:
-        system:
-          enabled: true
-          variant: isp-full-generic
-          networkingVariant: cozyplane
-      networking:
-        apiServerHost: localhost
         apiServerPort: "7445"
     documentSelector:
       path: metadata.name
       value: cozystack.networking
     asserts:
       - equal:
+          path: spec.components.cozyplane.values.cozyplane.kubeApiServer
+          value:
+            host: "2001:db8::1"
+            port: "7445"
+      - equal:
           path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
-          value: "https://localhost:7445"
+          value: "https://[2001:db8::1]:7445"
+
+  - it: brackets an IPv6 apiserver endpoint in kpr's URL
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://[2001:db8::1]:6443"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane-kpr.values.cozyplane-kpr.apiServerURL
+          value: "https://[2001:db8::1]:6443"
 
   # A legacy cozystack ConfigMap overrides the chart values for Cilium and
   # KubeOVN on this branch; cozyplane must follow the same addresses.
@@ -775,6 +782,25 @@ tests:
             clusterCIDR: "10.42.0.0/16"
             serviceCIDR: "10.43.0.0/16"
             clusterDNS: "10.43.0.10"
+
+  - it: gives cozyplane the cluster domain on isp-full-generic
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+          networkingVariant: cozyplane
+      publishing:
+        apiServerEndpoint: "https://198.51.100.7:6443"
+      networking:
+        clusterDomain: "example.internal"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.cozyplane.values.cozyplane.clusterDomain
+          value: "example.internal"
 
   # The generic kube-ovn path turns this into KubeOVN IPsec; cozyplane has no
   # equivalent, so the flag must not be silently dropped here either.

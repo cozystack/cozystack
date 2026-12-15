@@ -1,0 +1,88 @@
+suite: VLCluster storage disk cap is opt-in
+templates:
+  - templates/vlogs/vlogs.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+# VictoriaLogs enforces a disk cap as soon as the store opens and drops its
+# oldest per-day partitions without looking at retentionPeriod, so turning a
+# cap on for a store that already holds more than the cap deletes that history
+# on the next rollout. Only a store that asks for a cap gets one.
+tests:
+  - it: leaves a logs store without a disk cap by default
+    asserts:
+      - notExists:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+      - notExists:
+          path: spec.vlstorage.extraArgs
+
+  # -retention.maxDiskSpaceUsageBytes has no Kubernetes-quantity suffix, so
+  # the cap reaches it as a plain byte count.
+  - it: caps only the logs store that sets retentionDiskUsage, in bytes
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsage: 8Gi
+        - name: audit
+          retentionPeriod: "1"
+          storage: 10Gi
+    asserts:
+      - equal:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+          value: "8589934592"
+        documentIndex: 0
+      - notExists:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+        documentIndex: 1
+
+  - it: converts a decimal quantity cap to bytes
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsage: 7500M
+    asserts:
+      - equal:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+          value: "7500000000"
+
+  - it: refuses a zero cap
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsage: "0"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'logsStorages\[generic\]\.retentionDiskUsage "0" is not a positive size'
+
+  - it: refuses a negative cap
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsage: -8Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'logsStorages\[generic\]\.retentionDiskUsage "-8Gi" is not a positive size'
+
+  # toFloat reads a suffix it does not know as zero, so a cap in the traces
+  # stores' BytesString grammar lands on the same refusal instead of an
+  # uncapped store.
+  - it: refuses a cap that is not a Kubernetes quantity
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsage: 8GB
+    asserts:
+      - failedTemplate:
+          errorPattern: 'logsStorages\[generic\]\.retentionDiskUsage "8GB" is not a positive size'

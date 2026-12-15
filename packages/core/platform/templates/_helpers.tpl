@@ -415,7 +415,8 @@ sliced into /24s ever allowed.
 {{- end }}
 
 {{- define "cozystack.platform.isIPv4" -}}
-{{- if regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$" . }}true{{ end -}}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])" -}}
+{{- if regexMatch (printf "^(%s\\.){3}%s$" $octet $octet) . }}true{{ end -}}
 {{- end }}
 
 {{/*

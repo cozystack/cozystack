@@ -146,8 +146,7 @@ bundles:
     #                      coverage, not for production clusters.
     # On "isp-full-generic", the cozyplane agent and cozyplane-kpr dial the
     # apiserver at the address networking.apiServerHost/apiServerPort
-    # resolve to, which has to be an IPv4 address or localhost; the render
-    # refuses anything else and says why.
+    # resolve to, and resolve a host name through the node's resolvers.
     # On "cozyplane", CiliumNetworkPolicy objects apply but are NOT ENFORCED
     # (the CRDs ship inert so stock charts install): tenant network isolation
     # on the default network, the Cilium host firewall, and the platform
