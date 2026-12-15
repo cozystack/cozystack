@@ -1,0 +1,187 @@
+suite: MongoDB metrics exporter and scrape
+
+templates:
+  - templates/mongodb.yaml
+  - templates/podscrape.yaml
+
+release:
+  name: test-mongodb
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cozy.local
+
+tests:
+  - it: runs the exporter beside every replica set member
+    template: templates/mongodb.yaml
+    documentIndex: 0
+    asserts:
+      - lengthEqual:
+          path: spec.replsets[0].sidecars
+          count: 1
+      - equal:
+          path: spec.replsets[0].sidecars[0].name
+          value: metrics-exporter
+      - equal:
+          path: spec.replsets[0].sidecars[0].image
+          value: percona/mongodb_exporter:0.54.0@sha256:934e9db87e85e0fa63654e73c3504845993a254e898783ca905e65a68848b5a4
+      - contains:
+          path: spec.replsets[0].sidecars[0].ports
+          content:
+            name: metrics
+            containerPort: 9216
+            protocol: TCP
+
+  - it: reads only the local mongod, with no cluster domain in the address
+    template: templates/mongodb.yaml
+    documentIndex: 0
+    set:
+      _cluster:
+        cluster-domain: example.internal
+    asserts:
+      - contains:
+          path: spec.replsets[0].sidecars[0].args
+          content: --mongodb.uri=mongodb://127.0.0.1:27017/admin
+      - contains:
+          path: spec.replsets[0].sidecars[0].args
+          content: --mongodb.direct-connect
+      - contains:
+          path: spec.replsets[0].sidecars[0].args
+          content: --compatible-mode
+      - contains:
+          path: spec.replsets[0].sidecars[0].args
+          content: --collector.diagnosticdata
+      - notContains:
+          path: spec.replsets[0].sidecars[0].args
+          content: --collect-all
+
+  - it: logs in as the cluster monitor user, not cluster admin
+    template: templates/mongodb.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.replsets[0].sidecars[0].env
+          value:
+            - name: MONGODB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: test-mongodb-percona-server-mongodb-users
+                  key: MONGODB_CLUSTER_MONITOR_USER
+            - name: MONGODB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: test-mongodb-percona-server-mongodb-users
+                  key: MONGODB_CLUSTER_MONITOR_PASSWORD
+
+  - it: pulls the exporter through the cluster images registry when one is set
+    template: templates/mongodb.yaml
+    documentIndex: 0
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+        images-registry: registry.example.org/mirror
+    asserts:
+      - equal:
+          path: spec.replsets[0].sidecars[0].image
+          value: registry.example.org/mirror/percona/mongodb_exporter:0.54.0@sha256:934e9db87e85e0fa63654e73c3504845993a254e898783ca905e65a68848b5a4
+
+  - it: runs the exporter on every shard, config server and mongos when sharded
+    template: templates/mongodb.yaml
+    documentIndex: 0
+    set:
+      sharding: true
+      shardingConfig:
+        configServers: 3
+        configServerSize: 3Gi
+        mongos: 2
+        shards:
+          - name: rs0
+            replicas: 3
+            size: 10Gi
+          - name: rs1
+            replicas: 3
+            size: 10Gi
+    asserts:
+      - lengthEqual:
+          path: spec.replsets
+          count: 2
+      - equal:
+          path: spec.replsets[0].sidecars[0].name
+          value: metrics-exporter
+      - equal:
+          path: spec.replsets[1].sidecars[0].name
+          value: metrics-exporter
+      - equal:
+          path: spec.sharding.configsvrReplSet.sidecars[0].name
+          value: metrics-exporter
+      - equal:
+          path: spec.sharding.mongos.sidecars[0].name
+          value: metrics-exporter
+      - equal:
+          path: spec.sharding.mongos.sidecars[0].env[0].valueFrom.secretKeyRef.key
+          value: MONGODB_CLUSTER_MONITOR_USER
+      - equal:
+          path: spec.sharding.configsvrReplSet.sidecars[0].env[1].valueFrom.secretKeyRef.key
+          value: MONGODB_CLUSTER_MONITOR_PASSWORD
+
+  - it: scrapes every pod of this release by the exporter port
+    template: templates/podscrape.yaml
+    asserts:
+      - isKind:
+          of: VMPodScrape
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: percona-server-mongodb
+            app.kubernetes.io/instance: test-mongodb
+      - equal:
+          path: spec.namespaceSelector.matchNames
+          value:
+            - tenant-test
+      - lengthEqual:
+          path: spec.podMetricsEndpoints
+          count: 1
+      - equal:
+          path: spec.podMetricsEndpoints[0].port
+          value: metrics
+
+  - it: labels the series the way the dashboards and other services expect
+    template: templates/podscrape.yaml
+    asserts:
+      - contains:
+          path: spec.podMetricsEndpoints[0].relabelConfigs
+          content:
+            replacement: mongodb
+            targetLabel: job
+      - contains:
+          path: spec.podMetricsEndpoints[0].relabelConfigs
+          content:
+            targetLabel: service
+            replacement: test-mongodb
+      - notContains:
+          path: spec.podMetricsEndpoints[0].relabelConfigs
+          content:
+            targetLabel: apps_cozystack_io_application_name
+          any: true
+
+  - it: drops the raw diagnostic passthrough but keeps the compatible names
+    template: templates/podscrape.yaml
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].metricRelabelConfigs
+          value:
+            - sourceLabels: [__name__]
+              regex: mongodb_(ss|sys|config|oplog_stats)_.+
+              action: drop
+
+  - it: renders the scrape for a sharded release too
+    template: templates/podscrape.yaml
+    set:
+      sharding: true
+    asserts:
+      - isKind:
+          of: VMPodScrape
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/instance"]
+          value: test-mongodb
