@@ -77,7 +77,7 @@ func machineDeployment(marked bool) client.Object {
 	md.SetGroupVersionKind(schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "MachineDeployment"})
 	md.SetName("kubernetes-k-md0")
 	md.SetNamespace("tenant-a")
-	md.SetLabels(map[string]string{renderedBy: migratedPool})
+	md.SetLabels(map[string]string{RenderedByLabel: migratedPool})
 	if marked {
 		md.SetAnnotations(map[string]string{RendererAnnotation: "class-aware", config.DefaultsAnnotation: config.DefaultsDigest()})
 	}
@@ -213,8 +213,8 @@ func TestPoolsAParentRendersAreNotMoved(t *testing.T) {
 		values map[string]any
 		labels map[string]string
 	}{
-		{"no OS setting, rendered by a parent", map[string]any{"cluster": "k", "version": "v1.35"}, map[string]string{renderedBy: "computeplane"}},
-		{"OS settings, rendered by a parent", legacyValues(), map[string]string{renderedBy: "computeplane"}},
+		{"no OS setting, rendered by a parent", map[string]any{"cluster": "k", "version": "v1.35"}, map[string]string{RenderedByLabel: "computeplane"}},
+		{"OS settings, rendered by a parent", legacyValues(), map[string]string{RenderedByLabel: "computeplane"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			creates, patches := 0, 0
@@ -370,7 +370,7 @@ func TestAPoolTheResolverRefusesIsLeftAndOthersMove(t *testing.T) {
 	}
 	md := machineDeployment(true)
 	md.SetName("kubernetes-k-md1")
-	md.SetLabels(map[string]string{renderedBy: healthy.Name})
+	md.SetLabels(map[string]string{RenderedByLabel: healthy.Name})
 	if err := mg.c.Create(context.Background(), md); err != nil {
 		t.Fatal(err)
 	}
@@ -556,6 +556,72 @@ func TestAChangedReferenceIsRetriedWithoutPatchingThePool(t *testing.T) {
 	}
 	if _, set := mg.values(t)[config.ClassField]; !set {
 		t.Fatal("the stable reference prevented the next pass from migrating the pool")
+	}
+}
+
+func TestRestoredPoolsStayWithoutAClassUntilTheHoldIsRemoved(t *testing.T) {
+	hr := legacyRelease(legacyValues(), nil, map[string]string{config.RollbackHoldAnnotation: config.RestoredForRollback})
+	mg := newMigration(t, interceptor.Funcs{}, hr, machineDeployment(true))
+	if _, err := mg.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved := mg.values(t)[config.ClassField]; moved {
+		t.Fatal("a pool restored for rollback was classed again")
+	}
+	current := &helmv2.HelmRelease{}
+	if err := mg.c.Get(context.Background(), client.ObjectKeyFromObject(hr), current); err != nil {
+		t.Fatal(err)
+	}
+	delete(current.Annotations, config.RollbackHoldAnnotation)
+	if err := mg.c.Update(context.Background(), current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mg.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved := mg.values(t)[config.ClassField]; !moved {
+		t.Fatal("removing the hold did not resume migration")
+	}
+}
+
+// The restore tool skips a pool carrying the hold whatever its value, so the
+// migration holds it the same way.
+func TestAHoldOfAnyValueKeepsThePoolWithoutAClass(t *testing.T) {
+	hr := legacyRelease(legacyValues(), nil, map[string]string{config.RollbackHoldAnnotation: "manual"})
+	mg := newMigration(t, interceptor.Funcs{}, hr, machineDeployment(true))
+	if _, err := mg.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved := mg.values(t)[config.ClassField]; moved {
+		t.Fatal("a pool carrying a migration hold was classed")
+	}
+}
+
+func TestARestoreAfterPlanningConflictsAndTheMigrationThenSkips(t *testing.T) {
+	restored := false
+	funcs := interceptor.Funcs{Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		if hr, ok := obj.(*helmv2.HelmRelease); ok && !restored {
+			restored = true
+			current := &helmv2.HelmRelease{}
+			if err := cl.Get(ctx, client.ObjectKeyFromObject(hr), current); err != nil {
+				return err
+			}
+			current.Annotations = map[string]string{config.RollbackHoldAnnotation: config.RestoredForRollback}
+			if err := cl.Update(ctx, current); err != nil {
+				return err
+			}
+		}
+		return cl.Patch(ctx, obj, patch, opts...)
+	}}
+	mg := newMigration(t, funcs, legacyRelease(legacyValues(), nil, nil), machineDeployment(true))
+	if _, err := mg.run(t); !apierrors.IsConflict(err) {
+		t.Fatalf("err %v, want a conflict with restore", err)
+	}
+	if _, err := mg.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved := mg.values(t)[config.ClassField]; moved {
+		t.Fatal("restored pool was classed after retry")
 	}
 }
 

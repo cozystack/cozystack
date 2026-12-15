@@ -9,10 +9,11 @@ COPY api api/
 COPY pkg pkg/
 COPY cmd cmd/
 COPY internal internal/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath ./cmd/kubernetes-worker-controller
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -o /workspace/bin/ ./cmd/kubernetes-worker-controller ./cmd/workerclass-restore
 
 FROM scratch
-COPY --from=builder /workspace/kubernetes-worker-controller /kubernetes-worker-controller
+COPY --from=builder /workspace/bin/kubernetes-worker-controller /kubernetes-worker-controller
+COPY --from=builder /workspace/bin/workerclass-restore /workerclass-restore
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 USER 65532:65532
 ENTRYPOINT ["/kubernetes-worker-controller"]

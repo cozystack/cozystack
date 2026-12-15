@@ -33,15 +33,15 @@ import (
 )
 
 const (
-	// RendererAnnotation marks a MachineDeployment the class-aware
-	// kubernetes-nodes chart rendered.
-	RendererAnnotation = "workerclasses.cozystack.io/renderer"
+	RendererAnnotation = config.RendererAnnotation
 	// MigrationAnnotation on a pool HelmRelease says why the migration left
 	// it without a class; it is removed once the pool has one, however the
 	// class got there.
 	MigrationAnnotation = "workerclasses.cozystack.io/migration"
-	// renderedBy is the label Flux puts on objects a HelmRelease renders.
-	renderedBy = "helm.toolkit.fluxcd.io/name"
+	// RenderedByLabel is the label Flux puts on objects a HelmRelease renders, with
+	// the HelmRelease name (BuildPostRenderers calls NewOriginLabels in
+	// helm-controller v1.5.0, https://github.com/fluxcd/helm-controller/blob/v1.5.0/internal/postrender/common_renderer.go).
+	RenderedByLabel = "helm.toolkit.fluxcd.io/name"
 )
 
 var machineDeployments = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "MachineDeploymentList"}
@@ -65,12 +65,12 @@ func (m *Migrator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	if err := m.Reader.Get(ctx, req.NamespacedName, hr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !hr.DeletionTimestamp.IsZero() || hr.Labels[appsv1alpha1.ApplicationKindLabel] != "KubernetesNodes" {
+	if !hr.DeletionTimestamp.IsZero() || hr.Labels[appsv1alpha1.ApplicationKindLabel] != "KubernetesNodes" || config.MigrationHeld(hr.Annotations) {
 		return ctrl.Result{}, nil
 	}
 	// A parent chart rendering this HelmRelease would drop a class written
 	// here on its next upgrade.
-	if _, rendered := hr.Labels[renderedBy]; rendered {
+	if _, rendered := hr.Labels[RenderedByLabel]; rendered {
 		return ctrl.Result{}, nil
 	}
 	dependencies := &dependencyReader{Reader: m.Reader, seen: map[string]dependency{}}
@@ -172,7 +172,14 @@ func (m *Migrator) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	if err != nil || !unchanged {
 		return ctrl.Result{RequeueAfter: time.Second}, err
 	}
-	if proceed, result, err := m.waitForServedChart(ctx, hr); !proceed {
+	fresh := &helmv2.HelmRelease{}
+	if err = m.Reader.Get(ctx, client.ObjectKeyFromObject(hr), fresh); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if config.MigrationHeld(fresh.Annotations) {
+		return ctrl.Result{}, nil
+	}
+	if proceed, result, err := m.waitForServedChart(ctx, fresh); !proceed {
 		return result, err
 	}
 	// A conflict returns the error, and the retry reads the pool again.
@@ -321,7 +328,7 @@ func (m *Migrator) appliedServedChart(ctx context.Context, hr *helmv2.HelmReleas
 func (m *Migrator) renderedByThisChart(ctx context.Context, hr *helmv2.HelmRelease) (bool, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(machineDeployments)
-	if err := m.Reader.List(ctx, list, client.InNamespace(hr.Namespace), client.MatchingLabels{renderedBy: hr.Name}); err != nil {
+	if err := m.Reader.List(ctx, list, client.InNamespace(hr.Namespace), client.MatchingLabels{RenderedByLabel: hr.Name}); err != nil {
 		return false, err
 	}
 	if len(list.Items) != 1 {

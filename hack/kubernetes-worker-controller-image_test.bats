@@ -19,3 +19,15 @@ load test_helper
   rendered=$(helm template worker-classes "$dir" | yq 'select(.kind == "Deployment") | .spec.template.spec.containers[].image' | sort -u)
   [ "$rendered" = "$tag" ]
 }
+
+# The rollback restore runs against the cluster the controller runs in, so its
+# binary ships in the controller image rather than only as source.
+@test "the worker controller image carries workerclass-restore" {
+  file=packages/system/kubernetes-worker-classes/images/kubernetes-worker-controller/Containerfile
+  build=$(grep --extended-regexp '^RUN .*go build ' "$file")
+  for cmd in kubernetes-worker-controller workerclass-restore; do
+    case "$build" in *"./cmd/$cmd"*) ;; *) echo "$file does not build ./cmd/$cmd: $build" >&2; false ;; esac
+    grep --extended-regexp --quiet "^COPY --from=builder /workspace/bin/$cmd /$cmd\$" "$file" \
+      || { echo "$file does not copy $cmd into the image" >&2; false; }
+  done
+}
