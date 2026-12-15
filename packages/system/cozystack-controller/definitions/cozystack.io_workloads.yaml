@@ -55,6 +55,45 @@ spec:
           status:
             description: WorkloadStatus defines the observed state of Workload
             properties:
+              gpuUsage:
+                description: GPUUsage retains the admitted identity of each class
+                  in this pod's resources.
+                items:
+                  description: GPUUsage identifies the GPU offer admitted for one
+                    pod.
+                  properties:
+                    className:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    classUID:
+                      description: ClassUID is the admitted identity, not the current
+                        catalog object's UID.
+                      minLength: 1
+                      type: string
+                    count:
+                      format: int32
+                      maximum: 1024
+                      minimum: 1
+                      type: integer
+                    resourceName:
+                      description: ResourceName is the backend name at admission.
+                      maxLength: 308
+                      minLength: 3
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$
+                      type: string
+                  required:
+                  - className
+                  - classUID
+                  - count
+                  - resourceName
+                  type: object
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-map-keys:
+                - className
+                x-kubernetes-list-type: map
               kind:
                 description: Kind represents the type of workload (redis, postgres,
                   etc.)
