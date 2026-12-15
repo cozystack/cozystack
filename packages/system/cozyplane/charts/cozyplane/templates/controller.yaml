@@ -43,6 +43,14 @@ rules:
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["get", "list", "watch"]
+  # ProviderNetworks: report the two-halves binding and how many selected nodes
+  # realized the link; the VPC controller gates a VLAN VPC's Ready on it.
+  - apiGroups: ["sdn.cozystack.io"]
+    resources: ["providernetworks"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["sdn.cozystack.io"]
+    resources: ["providernetworks/status"]
+    verbs: ["get", "update", "patch"]
   # VPCGateways: a VPC's north-south boundary (docs/north-south.md). The
   # controller owns their status (VPC resolution, one-per-VPC, NAT identity from
   # owned Services) and reads them to decide whether to realize the gateway pod.

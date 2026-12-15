@@ -1,5 +1,17 @@
 ## Release.Namespace == tenant namespace
 ## Release.Name == "virtualprivatecloud-" + the VPC's catalog name
+{{- /* A VPC carried by a ProviderNetwork (a VLAN) has the external router as
+       its boundary, so cozyplane refuses the north-south and peering objects
+       for it. Refuse them here as well, so the tenant reads why in the render
+       instead of in a rejected apply. */}}
+{{- with .Values.providerNetwork }}
+{{-   if $.Values.gateway.enabled }}
+{{-     fail (printf "gateway.enabled cannot be set on a VPC backed by providerNetwork %q: the network's external router is the VPC's boundary, and cozyplane refuses a gateway or NAT for it" .) }}
+{{-   end }}
+{{-   if $.Values.peers }}
+{{-     fail (printf "peers cannot be set on a VPC backed by providerNetwork %q: cozyplane refuses peering between a VLAN-backed VPC and any other VPC" .) }}
+{{-   end }}
+{{- end }}
 
 ---
 apiVersion: sdn.cozystack.io/v1alpha1
@@ -11,6 +23,10 @@ metadata:
     cozystack.io/vpcName: {{ .Release.Name }}
     cozystack.io/tenantName: {{ .Release.Namespace }}
 spec:
+  {{- with .Values.providerNetwork }}
+  providerNetworkRef:
+    name: {{ . | quote }}
+  {{- end }}
   cidrs: {{ .Values.cidrs | toJson }}
   {{- with .Values.mtu }}
   mtu: {{ . }}

@@ -15,6 +15,13 @@
       "type": "integer",
       "default": 0
     },
+    "providerNetwork": {
+      "description": "Name of the ProviderNetwork (a VLAN declared by the cluster operator) that carries this VPC instead of the overlay. Empty keeps the overlay. Set it at creation only: a VPC cannot change transport. cidrs must equal the network's subnet, and gateway and peers are refused.",
+      "type": "string",
+      "default": "",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
+    },
     "peers": {
       "description": "VPC peering connections (bidirectional declaration required)",
       "type": "array",

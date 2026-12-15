@@ -1,0 +1,69 @@
+suite: cozyplane vpc backed by a provider network
+templates:
+  - templates/vpc.yaml
+release:
+  name: virtualprivatecloud-legacy
+  namespace: tenant-team-a
+tests:
+  - it: leaves an overlay VPC without a providerNetworkRef
+    set:
+      cidrs: ["10.10.0.0/24"]
+    asserts:
+      - documentSelector:
+          path: kind
+          value: VPC
+        notExists:
+          path: spec.providerNetworkRef
+
+  # cozyplane binds the VPC to the VLAN only while both halves name each
+  # other; this is the tenant's half.
+  - it: names the provider network on the VPC
+    set:
+      cidrs: ["10.139.0.0/24"]
+      providerNetwork: vlan139
+    asserts:
+      - documentSelector:
+          path: kind
+          value: VPC
+        equal:
+          path: spec.providerNetworkRef
+          value:
+            name: vlan139
+      # Attachment still goes through the binding and the secondary-network
+      # attachment, VLAN or not.
+      - hasDocuments:
+          count: 3
+
+  - it: refuses a gateway on a VLAN-backed VPC
+    set:
+      cidrs: ["10.139.0.0/24"]
+      providerNetwork: vlan139
+      gateway:
+        enabled: true
+        nat: true
+        ingressLoadBalancer: false
+        loadBalancerClass: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'gateway.enabled cannot be set on a VPC backed by providerNetwork "vlan139"'
+
+  - it: refuses peers on a VLAN-backed VPC
+    set:
+      cidrs: ["10.139.0.0/24"]
+      providerNetwork: vlan139
+      peers:
+        - vpcName: other-vpc
+          tenantNamespace: tenant-team-b
+    asserts:
+      - failedTemplate:
+          errorPattern: 'peers cannot be set on a VPC backed by providerNetwork "vlan139"'
+
+  # The name becomes the node label key the agent sets, so it is held to a
+  # label name's shape.
+  - it: refuses a provider network name that cannot be a label name
+    set:
+      cidrs: ["10.139.0.0/24"]
+      providerNetwork: "Vlan_139"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'providerNetwork.*does not match pattern'
