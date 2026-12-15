@@ -1,0 +1,149 @@
+{
+  "empty-url-ca": {
+    "name": "hoster-restore-empty-url-ca",
+    "spec": {
+      "bootstrap": "talos",
+      "talos": {
+        "version": "v1.13.12",
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "imageFactoryURL": "",
+        "imageFactoryCA": "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----",
+        "installerRepository": "factory.talos.dev/installer"
+      },
+      "substrates": {
+        "proxmox": {
+          "templateTags": [
+            "talos-v1.13.12"
+          ]
+        }
+      }
+    },
+    "remove": [
+      "talos",
+      "osImage",
+      "proxmox.templateTags"
+    ]
+  },
+  "empty-url-no-ca": {
+    "name": "hoster-restore-empty-url-no-ca",
+    "spec": {
+      "bootstrap": "talos",
+      "talos": {
+        "version": "v1.13.12",
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "imageFactoryURL": "",
+        "installerRepository": "factory.talos.dev/installer"
+      },
+      "substrates": {
+        "proxmox": {
+          "templateTags": [
+            "talos-v1.13.12"
+          ]
+        }
+      }
+    },
+    "remove": [
+      "talos",
+      "osImage",
+      "proxmox.templateTags"
+    ]
+  },
+  "non-http-url-ca": {
+    "name": "hoster-restore-non-http-url-ca",
+    "spec": {
+      "bootstrap": "talos",
+      "talos": {
+        "version": "v1.13.12",
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "imageFactoryURL": "ftp://unused.example.com",
+        "imageFactoryCA": "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----",
+        "installerRepository": "factory.talos.dev/installer"
+      },
+      "substrates": {
+        "proxmox": {
+          "templateTags": [
+            "talos-v1.13.12"
+          ]
+        }
+      }
+    },
+    "remove": [
+      "talos",
+      "osImage",
+      "proxmox.templateTags"
+    ]
+  },
+  "non-http-url-no-ca": {
+    "name": "hoster-restore-non-http-url-no-ca",
+    "spec": {
+      "bootstrap": "talos",
+      "talos": {
+        "version": "v1.13.12",
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "imageFactoryURL": "ftp://unused.example.com",
+        "installerRepository": "factory.talos.dev/installer"
+      },
+      "substrates": {
+        "proxmox": {
+          "templateTags": [
+            "talos-v1.13.12"
+          ]
+        }
+      }
+    },
+    "remove": [
+      "talos",
+      "osImage",
+      "proxmox.templateTags"
+    ]
+  },
+  "valid-url-ca": {
+    "name": "hoster-restore-valid-url-ca",
+    "spec": {
+      "bootstrap": "talos",
+      "talos": {
+        "version": "v1.13.12",
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "imageFactoryURL": "https://unused.example.com",
+        "imageFactoryCA": "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----",
+        "installerRepository": "factory.talos.dev/installer"
+      },
+      "substrates": {
+        "proxmox": {
+          "templateTags": [
+            "talos-v1.13.12"
+          ]
+        }
+      }
+    },
+    "remove": [
+      "talos",
+      "osImage",
+      "proxmox.templateTags"
+    ]
+  },
+  "valid-url-no-ca": {
+    "name": "hoster-restore-valid-url-no-ca",
+    "spec": {
+      "bootstrap": "talos",
+      "talos": {
+        "version": "v1.13.12",
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "imageFactoryURL": "https://unused.example.com",
+        "installerRepository": "factory.talos.dev/installer"
+      },
+      "substrates": {
+        "proxmox": {
+          "templateTags": [
+            "talos-v1.13.12"
+          ]
+        }
+      }
+    },
+    "remove": [
+      "talos",
+      "osImage",
+      "proxmox.templateTags"
+    ]
+  }
+}
