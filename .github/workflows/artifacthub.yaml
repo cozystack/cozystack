@@ -1,0 +1,29 @@
+name: Artifact Hub metadata
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'packages/core/installer/**'
+      - '.github/workflows/artifacthub.yaml'
+
+concurrency:
+  group: artifacthub-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  artifacthub:
+    runs-on: ubuntu-22.04
+    container:
+      image: artifacthub/ah:v1.24.0@sha256:97a90dba76f9cf550f0f93187222505ba104e3af72ab4a7bbe63b370aebaa6e7
+      options: --user root
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint installer metadata
+        run: ah lint --kind helm --path packages/core/installer

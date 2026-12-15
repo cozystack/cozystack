@@ -78,7 +78,8 @@ cozystack:
   # Kubernetes API server host (IP only, no protocol/port)
   # Must be the INTERNAL IP of the control-plane node
   # (the IP visible on the node's network interface, not a public/NAT IP)
-  # Used by the operator and networking components (cilium, kube-ovn)
+  # Used by the operator and the cozy-system label hook; for the address the
+  # CNI dials, see networking.apiServerHost in the platform values
   apiServerHost: ""
   # Kubernetes API server port
   apiServerPort: "6443"

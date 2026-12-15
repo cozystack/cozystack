@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-unit-files-check bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest test-backport-batch preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest preflight
 
 include hack/common-envs.mk
 
@@ -129,7 +129,7 @@ test:
 	make -C packages/core/testing apply
 	make -C packages/core/testing e2e
 
-unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check test-check-readiness migrations-target-check values-injection-check
+unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check test-check-readiness migrations-target-check
 
 helm-unit-tests:
 	hack/helm-unit-tests.sh
@@ -156,14 +156,16 @@ migrations-target-check:
 # the output rather than only its content. Fields multi-line by design are
 # listed in hack/testdata/values-injection/allowlist.txt. The check is a module
 # of its own under hack/values-injection; go-module-tests runs its unit tests.
+# It is not part of unit-tests: it would take most of that lane's CPU, so pull
+# requests run it in a CI job of its own.
 values-injection-check:
 	go -C hack/values-injection build -o $(CURDIR)/_out/bin/values-injection .
 	_out/bin/values-injection
 
-# ./internal/... runs in test-controllers; ./test/... and cmd/backport-batch
-# run in targets of their own.
+# ./internal/... runs in test-controllers; ./test/... runs in a target of its
+# own.
 go-unit-tests:
-	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(filter-out cmd/backport-batch,$(wildcard cmd/*)))
+	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(wildcard cmd/*))
 
 # The nested Go modules (image sources and the published API types) are
 # outside ./... of the root module, so no other target reaches their tests.
@@ -211,13 +213,6 @@ test-controllers-envtest: $(SETUP_ENVTEST)
 test-check-readiness:
 	go test ./test/check-readiness/ -count=1
 
-# The batch tool's suite drives real git repositories for minutes, so it is
-# kept out of go-unit-tests in a target of its own. It is not a prerequisite
-# of unit-tests: the checks job in pull-requests.yaml runs it only when the
-# diff touches a path listed in cmd/backport-batch/test-inputs.txt.
-test-backport-batch:
-	go test ./cmd/backport-batch/... -count=1
-
 # Unit discovery is one level deep. Live-cluster files need an invocation in
 # packages/core/testing; hack/bats-runner-coverage.bats checks that boundary.
 # Bats supplies TAP and JUnit output; the live-cluster runner keeps its tracing.
@@ -251,12 +246,15 @@ print-bats-jobs:
 # JUnit XML is preserved as a CI artifact for inspection. _out is gitignored.
 BATS_REPORT_DIR ?= _out/test-reports
 
-bats-unit-files-check:
+# The empty-discovery guard is the recipe's first line rather than a
+# prerequisite. Under -j, make passes over a target whose prerequisite is
+# still running and comes back to it only after it has started every other
+# goal on the command line, which made the longest unit target start last.
+bats-unit-tests:
 	@if [ -z "$(BATS_UNIT_FILES)" ]; then \
 		echo "ERROR: no hack/*.bats unit test files found"; \
 		exit 1; \
 	fi
-bats-unit-tests: bats-unit-files-check
 	@command -v bats >/dev/null 2>&1 || { \
 		echo "ERROR: bats not found. Install bats-core >= 1.5 — https://bats-core.readthedocs.io"; \
 		exit 1; \
@@ -314,7 +312,7 @@ bats-posix-compat-tests:
 # own too; hack/unit-lane-no-cluster.bats fails when one is missing.
 NO_CLUSTER_TARGETS := unit-tests test-controllers helm-unit-tests bats-unit-tests \
 	bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check \
-	test-check-readiness test-backport-batch migrations-target-check values-injection-check
+	test-check-readiness migrations-target-check values-injection-check
 $(NO_CLUSTER_TARGETS): export KUBECONFIG := /dev/null
 $(NO_CLUSTER_TARGETS): export KUBERNETES_SERVICE_HOST :=
 

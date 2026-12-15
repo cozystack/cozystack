@@ -1,0 +1,173 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: one replica down while the primary serves
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '1x20'
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-2"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts: []
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGInstanceDown
+        exp_alerts:
+          - exp_labels: {severity: warning, cluster: k1, namespace: tenant-a, job: tenant-a/pg, pod: pg-2, cnpg_cluster: pg}
+            exp_annotations:
+              summary: A CNPG instance is not running.
+              description: "Instance pg-2 of CloudNativePG Cluster pg in Namespace: tenant-a Job: tenant-a/pg reports PostgreSQL as not up.\nThe cluster has lost redundancy; CNPGClusterOffline fires once no instance is left."
+
+  - name: every instance down
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '0x20'
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-2"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts:
+          - exp_labels: {severity: critical, cluster: k1, namespace: tenant-a, job: tenant-a/pg, cnpg_cluster: pg}
+            exp_annotations:
+              summary: CNPG Cluster has no running instances!
+              description: "CloudNativePG Cluster pg in Namespace: tenant-a Job: tenant-a/pg has no ready instances.\nHaving an offline cluster means your applications will not be able to access the database, leading to\npotential service disruption and/or data loss."
+              runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+
+  - name: no CNPG series at all
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts: []
+
+  - name: same database in two Kubernetes clusters, every instance down in one
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '1x20'
+      - series: 'cnpg_collector_up{cluster="k2", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts:
+          - exp_labels: {severity: critical, cluster: k2, namespace: tenant-a, job: tenant-a/pg, cnpg_cluster: pg}
+            exp_annotations:
+              summary: CNPG Cluster has no running instances!
+              description: "CloudNativePG Cluster pg in Namespace: tenant-a Job: tenant-a/pg has no ready instances.\nHaving an offline cluster means your applications will not be able to access the database, leading to\npotential service disruption and/or data loss."
+              runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+
+  - name: instance drop shorter than the hold
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '1 0 0 0 1x16'
+    alert_rule_test:
+      - eval_time: 3m
+        groupname: cnp-default.rules
+        alertname: CNPGInstanceDown
+        exp_alerts: []
+
+  - name: every instance pod Pending and never scheduled
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", label_cnpg_io_cluster="pg", label_cnpg_io_pod_role="instance"}'
+        values: '1x20'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-2", uid="u2", label_cnpg_io_cluster="pg", label_cnpg_io_pod_role="instance"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterNoReadyInstances
+        exp_alerts:
+          - exp_labels: {severity: critical, cluster: k1, namespace: tenant-a, cnpg_cluster: pg}
+            exp_annotations:
+              summary: CNPG Cluster has no ready instance pods and exports no metrics!
+              description: "CloudNativePG Cluster pg in Namespace: tenant-a has 2 instance pods, none of them Ready, and none exporting metrics.\nThe pods may be Pending, crashlooping, or unable to start PostgreSQL; applications cannot reach the database."
+              runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterOffline
+        exp_alerts: []
+
+  - name: the only instance crashlooping
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", label_cnpg_io_cluster="pg", label_cnpg_io_pod_role="instance"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", condition="true"}'
+        values: '0x20'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", condition="false"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterNoReadyInstances
+        exp_alerts:
+          - exp_labels: {severity: critical, cluster: k1, namespace: tenant-a, cnpg_cluster: pg}
+            exp_annotations:
+              summary: CNPG Cluster has no ready instance pods and exports no metrics!
+              description: "CloudNativePG Cluster pg in Namespace: tenant-a has 1 instance pods, none of them Ready, and none exporting metrics.\nThe pods may be Pending, crashlooping, or unable to start PostgreSQL; applications cannot reach the database."
+              runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+
+  - name: one of two instances Ready, next to a healthy sibling cluster
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", label_cnpg_io_cluster="pg", label_cnpg_io_pod_role="instance"}'
+        values: '1x20'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-2", uid="u2", label_cnpg_io_cluster="pg", label_cnpg_io_pod_role="instance"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", condition="true"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-2", uid="u2", condition="true"}'
+        values: '0x20'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="other-1", uid="u3", label_cnpg_io_cluster="other", label_cnpg_io_pod_role="instance"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="other-1", uid="u3", condition="true"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterNoReadyInstances
+        exp_alerts: []
+
+  - name: PostgreSQL down in a pod that still exports metrics
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", label_cnpg_io_cluster="pg", label_cnpg_io_pod_role="instance"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1", uid="u1", condition="true"}'
+        values: '0x20'
+      - series: 'cnpg_collector_up{cluster="k1", namespace="tenant-a", job="tenant-a/pg", pod="pg-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterNoReadyInstances
+        exp_alerts: []
+
+  - name: initdb job pod of a cluster with no instance pods yet
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="k1", namespace="tenant-a", pod="pg-1-initdb-abcde", uid="u1", label_cnpg_io_cluster="pg", label_cnpg_io_job_role="initdb"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: cnp-default.rules
+        alertname: CNPGClusterNoReadyInstances
+        exp_alerts: []

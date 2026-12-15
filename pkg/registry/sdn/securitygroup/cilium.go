@@ -80,8 +80,9 @@ type CiliumIngressRule struct {
 }
 
 // CiliumEgressRule mirrors a single cilium.io/v2 egress rule. toApp/toSG peers
-// project into toEndpoints label selectors; toCIDR, toFQDNs and toPorts carry
-// over 1:1.
+// project into toEndpoints label selectors; toCIDR and toFQDNs carry over 1:1.
+// Egress uses CiliumPortRule because the generated DNS visibility rule requires
+// the Cilium-only rules.dns field, which the public SecurityGroup API hides.
 type CiliumEgressRule struct {
 	// ToEndpoints selects allowed destination pods by label.
 	ToEndpoints []metav1.LabelSelector `json:"toEndpoints,omitempty"`
@@ -92,8 +93,21 @@ type CiliumEgressRule struct {
 	// ToFQDNs is a list of FQDN matchers allowed as traffic destinations.
 	ToFQDNs []sdnv1alpha1.FQDNSelector `json:"toFQDNs,omitempty"`
 
-	// ToPorts restricts the rule to the listed destination ports.
-	ToPorts []sdnv1alpha1.PortRule `json:"toPorts,omitempty"`
+	// ToPorts restricts the rule to the listed destination ports and optionally
+	// redirects DNS traffic to Cilium's proxy for FQDN discovery.
+	ToPorts []CiliumPortRule `json:"toPorts,omitempty"`
+}
+
+// CiliumPortRule mirrors cilium.io/v2 PortRule, including the DNS proxy rules
+// that the public SecurityGroup PortRule intentionally does not expose.
+type CiliumPortRule struct {
+	Ports []sdnv1alpha1.PortProtocol `json:"ports,omitempty"`
+	Rules *CiliumPortRuleRules       `json:"rules,omitempty"`
+}
+
+// CiliumPortRuleRules mirrors the L7 rules nested under a Cilium port rule.
+type CiliumPortRuleRules struct {
+	DNS []sdnv1alpha1.FQDNSelector `json:"dns,omitempty"`
 }
 
 // CiliumNetworkPolicyList is a list of CiliumNetworkPolicy objects.
@@ -240,11 +254,36 @@ func (in *CiliumEgressRule) DeepCopyInto(out *CiliumEgressRule) {
 		copy(out.ToFQDNs, in.ToFQDNs)
 	}
 	if in.ToPorts != nil {
-		out.ToPorts = make([]sdnv1alpha1.PortRule, len(in.ToPorts))
+		out.ToPorts = make([]CiliumPortRule, len(in.ToPorts))
 		for i := range in.ToPorts {
 			in.ToPorts[i].DeepCopyInto(&out.ToPorts[i])
 		}
 	}
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *CiliumPortRule) DeepCopyInto(out *CiliumPortRule) {
+	*out = *in
+	if in.Ports != nil {
+		out.Ports = make([]sdnv1alpha1.PortProtocol, len(in.Ports))
+		copy(out.Ports, in.Ports)
+	}
+	if in.Rules != nil {
+		out.Rules = in.Rules.DeepCopy()
+	}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func (in *CiliumPortRuleRules) DeepCopy() *CiliumPortRuleRules {
+	if in == nil {
+		return nil
+	}
+	out := new(CiliumPortRuleRules)
+	if in.DNS != nil {
+		out.DNS = make([]sdnv1alpha1.FQDNSelector, len(in.DNS))
+		copy(out.DNS, in.DNS)
+	}
+	return out
 }
 
 // DeepCopyInto copies the receiver into out.

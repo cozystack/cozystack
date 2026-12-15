@@ -1,0 +1,52 @@
+suite: VLCluster storage nodes are scraped
+templates:
+  - templates/vlogs/vlstorage-scrape.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+# A full logs store goes read-only while its pods, the VLCluster and the
+# HelmRelease all stay healthy, so the only place that state shows is
+# vl_storage_is_read_only and the disk gauges vlstorage exports, and only once
+# the tenant's vmagent scrapes them.
+tests:
+  - it: scrapes the vlstorage nodes of every logs store
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+        - name: audit
+          retentionPeriod: "1"
+          storage: 10Gi
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: VMServiceScrape
+      - equal:
+          path: metadata.name
+          value: vlstorage-generic
+        documentIndex: 0
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/component: monitoring
+            app.kubernetes.io/instance: generic
+            app.kubernetes.io/name: vlstorage
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: vlstorage-audit
+        documentIndex: 1
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/instance"]
+          value: audit
+        documentIndex: 1
+      - equal:
+          path: spec.endpoints[0].port
+          value: http
+      - equal:
+          path: spec.endpoints[0].path
+          value: /metrics

@@ -371,26 +371,96 @@ func TestValidateTenantResourceQuotas_PoolUsage(t *testing.T) {
 	})
 }
 
-func TestParentTenantHelmReleaseRef(t *testing.T) {
+// TestValidateTenantResourceQuotas_PerResourceOwner: each requested resource
+// is checked against the nearest ancestor that declares it, and against the
+// usage and reservations of every tenant drawing it from that ancestor, however
+// many unrelated resources the tenants in between declare.
+func TestValidateTenantResourceQuotas_PerResourceOwner(t *testing.T) {
 	tests := []struct {
-		owned    string
-		wantName string
-		wantNS   string
-		wantOK   bool
-	}{
-		{"tenant-root", "tenant-root", "tenant-root", true},
-		{"tenant-foo", "tenant-foo", "tenant-root", true},
-		{"tenant-foo-bar", "tenant-bar", "tenant-foo", true},
-		{"tenant-foo-bar-baz", "tenant-baz", "tenant-foo-bar", true},
-		{"not-a-tenant", "", "", false},
-	}
+		name    string
+		objects []client.Object
+		child   *appsv1alpha1.Application
+		denied  bool
+	}{{
+		name: "usage of a child declaring an unrelated key counts against its parent",
+		objects: []client.Object{
+			tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"}),
+			tenantHelmRelease(t, "bar", "tenant-foo", map[string]string{"services.loadbalancers": "1"}),
+			usageQuota(t, "tenant-foo-bar", "tenant-quota-allocated", map[string]string{"limits.cpu": "4"}),
+		},
+		child:  childApplication(t, "baz", "tenant-foo", map[string]string{"cpu": "1"}),
+		denied: true,
+	}, {
+		name: "grandchild under a child declaring an unrelated key is bounded by the grandparent",
+		objects: []client.Object{
+			tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"}),
+			tenantHelmRelease(t, "bar", "tenant-foo", map[string]string{"services.loadbalancers": "1"}),
+		},
+		child:  childApplication(t, "baz", "tenant-foo-bar", map[string]string{"cpu": "100"}),
+		denied: true,
+	}, {
+		name: "grandchild under an unbounded child is bounded by the grandparent",
+		objects: []client.Object{
+			tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"}),
+			tenantHelmRelease(t, "bar", "tenant-foo", nil),
+		},
+		child:  childApplication(t, "baz", "tenant-foo-bar", map[string]string{"cpu": "100"}),
+		denied: true,
+	}, {
+		name: "reservations below an unbounded child count against the grandparent",
+		objects: []client.Object{
+			tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"}),
+			tenantHelmRelease(t, "bar", "tenant-foo", nil),
+			tenantHelmRelease(t, "qux", "tenant-foo-bar", map[string]string{"cpu": "3"}),
+		},
+		child:  childApplication(t, "baz", "tenant-foo", map[string]string{"cpu": "2"}),
+		denied: true,
+	}, {
+		name: "grandchild within the grandparent's remaining budget is allowed",
+		objects: []client.Object{
+			tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"}),
+			tenantHelmRelease(t, "bar", "tenant-foo", map[string]string{"services.loadbalancers": "1"}),
+			usageQuota(t, "tenant-foo", "tenant-quota", map[string]string{"limits.cpu": "1"}),
+		},
+		child:  childApplication(t, "baz", "tenant-foo-bar", map[string]string{"cpu": "3"}),
+		denied: false,
+	}}
 	for _, tc := range tests {
-		t.Run(tc.owned, func(t *testing.T) {
-			name, ns, ok := parentTenantHelmReleaseRef(tc.owned, testTenantPrefix)
-			if name != tc.wantName || ns != tc.wantNS || ok != tc.wantOK {
-				t.Fatalf("parentTenantHelmReleaseRef(%q) = (%q, %q, %v), want (%q, %q, %v)",
-					tc.owned, name, ns, ok, tc.wantName, tc.wantNS, tc.wantOK)
+		t.Run(tc.name, func(t *testing.T) {
+			errs := newTenantREST(t, tc.objects...).validateTenantResourceQuotas(context.Background(), tc.child)
+			if denied := len(errs) > 0; denied != tc.denied {
+				t.Fatalf("validateTenantResourceQuotas denied=%v, want %v (errors: %v)", denied, tc.denied, errs)
 			}
 		})
+	}
+}
+
+// TestValidateTenantResourceQuotas_NegativeAmount: a negative amount must not
+// pass admission, and one already stored must not free budget for others.
+func TestValidateTenantResourceQuotas_NegativeAmount(t *testing.T) {
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
+	if errs := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "-1000"})); len(errs) == 0 {
+		t.Fatalf("a negative cpu amount must be refused")
+	}
+	stored := tenantHelmRelease(t, "qux", "tenant-foo", map[string]string{"cpu": "-1000"})
+	if errs := newTenantREST(t, parent, stored).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "5"})); len(errs) == 0 {
+		t.Fatalf("a stored negative cpu amount must not raise the parent's remaining 4")
+	}
+}
+
+// TestValidateTenantResourceQuotas_ExactKey: the chart reads only the exact
+// resourceQuotas key, so admission must check the same object, whatever a key
+// differing only in case carries next to it.
+func TestValidateTenantResourceQuotas_ExactKey(t *testing.T) {
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
+	child := childApplication(t, "bar", "tenant-foo", nil)
+	child.Spec.Raw = []byte(`{"resourceQuotas":{"cpu":"100"},"resourcequotas":{"cpu":"1"}}`)
+	if errs := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), child); len(errs) == 0 {
+		t.Fatalf("a child rendering cpu=100 under a parent with cpu=4 must be refused")
+	}
+	sibling := tenantHelmRelease(t, "qux", "tenant-foo", nil)
+	sibling.Spec.Values.Raw = []byte(`{"resourceQuotas":{"cpu":"3"},"ResourceQuotas":{"cpu":"0"}}`)
+	if errs := newTenantREST(t, parent, sibling).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"})); len(errs) == 0 {
+		t.Fatalf("a sibling rendering cpu=3 leaves 1 of the parent's 4; cpu=2 must be refused")
 	}
 }

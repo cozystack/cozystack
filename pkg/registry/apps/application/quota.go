@@ -25,7 +25,6 @@ import (
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -45,13 +44,6 @@ const rootTenantNamespace = "tenant-root"
 // in sync with packages/apps/tenant/values.yaml (`resourceQuotas`).
 const resourceQuotasField = "resourceQuotas"
 
-// tenantValues is the minimal projection of a tenant's Helm values needed to
-// reason about hierarchical quotas. Only resourceQuotas is decoded; everything
-// else in the values blob is ignored.
-type tenantValues struct {
-	ResourceQuotas map[string]resource.Quantity `json:"resourceQuotas"`
-}
-
 // parseDeclaredQuotas extracts spec.resourceQuotas from a tenant values JSON
 // blob. The quota keys are kept verbatim as the operator writes them (e.g.
 // "cpu", "memory", "requests.storage", "count/services") — the same vocabulary
@@ -63,11 +55,25 @@ func parseDeclaredQuotas(raw []byte) (map[string]resource.Quantity, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	var values tenantValues
+	// Only the exact key counts, as in the chart: decoding into a struct field
+	// would also match a key differing only in case and merge it in.
+	var values map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &values); err != nil {
 		return nil, fmt.Errorf("decode tenant values: %w", err)
 	}
-	return values.ResourceQuotas, nil
+	var quotas map[string]resource.Quantity
+	if declared, ok := values[resourceQuotasField]; ok {
+		if err := json.Unmarshal(declared, &quotas); err != nil {
+			return nil, fmt.Errorf("decode tenant values: %w", err)
+		}
+	}
+	// A negative amount would add to the budget its owner has left.
+	for key, amount := range quotas {
+		if amount.Sign() < 0 {
+			return nil, fmt.Errorf("resourceQuotas[%s]: %s is negative", key, amount.String())
+		}
+	}
+	return quotas, nil
 }
 
 // declaredQuotasFromHelmRelease reads resourceQuotas from a tenant HelmRelease's
@@ -80,99 +86,45 @@ func declaredQuotasFromHelmRelease(hr *helmv2.HelmRelease) (map[string]resource.
 	return parseDeclaredQuotas(hr.Spec.Values.Raw)
 }
 
-// parentTenantHelmReleaseRef maps the namespace owned by a tenant to the
-// name/namespace of that tenant's own HelmRelease. It is the inverse of
-// REST.computeTenantNamespace: a tenant created as Application "<name>" in
-// namespace C owns the workload namespace computeTenantNamespace(C, name), so
-// given the owned namespace we recover (release name, release namespace).
-//
-// Examples (prefix "tenant-"):
-//
-//	"tenant-root"        -> ("tenant-root", "tenant-root")  // root is its own parent
-//	"tenant-foo"         -> ("tenant-foo",  "tenant-root")  // foo lives in root
-//	"tenant-foo-bar"     -> ("tenant-bar",  "tenant-foo")   // bar lives in foo
-//	"tenant-foo-bar-baz" -> ("tenant-baz",  "tenant-foo-bar")
-func parentTenantHelmReleaseRef(ownedNamespace, prefix string) (name, namespace string, ok bool) {
-	if ownedNamespace == rootTenantNamespace {
-		return prefix + "root", rootTenantNamespace, true
-	}
-	if !strings.HasPrefix(ownedNamespace, prefix) {
-		return "", "", false
-	}
-	segments := strings.Split(ownedNamespace, "-")
-	last := segments[len(segments)-1]
-	// Exactly "tenant-<name>" (two segments) is a direct child of root, so its
-	// HelmRelease lives in the root namespace. Deeper names live in the
-	// namespace formed by stripping the trailing "-<name>".
-	if len(segments) == 2 {
-		return prefix + last, rootTenantNamespace, true
-	}
-	return prefix + last, strings.Join(segments[:len(segments)-1], "-"), true
-}
-
-// parentTenantDeclaredQuotas returns the declared resourceQuotas of the tenant
-// that owns childNamespace (the namespace a child Tenant CR is created in). An
-// empty result means the parent declares no quota and therefore does not
-// directly constrain the child at declaration time.
-func (r *REST) parentTenantDeclaredQuotas(ctx context.Context, childNamespace string) (map[string]resource.Quantity, error) {
-	hrName, hrNamespace, ok := parentTenantHelmReleaseRef(childNamespace, r.releaseConfig.Prefix)
-	if !ok {
-		return nil, nil
-	}
-	hr := &helmv2.HelmRelease{}
-	if err := r.c.Get(ctx, client.ObjectKey{Namespace: hrNamespace, Name: hrName}, hr); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return declaredQuotasFromHelmRelease(hr)
-}
-
-// siblingDeclaredQuotas sums, per resource, the declared quotas of every tenant
-// in namespace that already carved a slice out of the shared parent budget,
-// excluding the tenant named excludeName (so updates do not count against
-// themselves). These are the direct children of the same parent.
-func (r *REST) siblingDeclaredQuotas(ctx context.Context, namespace, excludeName string) (map[string]resource.Quantity, error) {
+// declaredQuotasByNamespace returns the declared quotas of every tenant, keyed by
+// the namespace the tenant owns.
+func (r *REST) declaredQuotasByNamespace(ctx context.Context) (map[string]map[string]resource.Quantity, error) {
 	list := &helmv2.HelmReleaseList{}
 	selector := labels.SelectorFromSet(labels.Set{
 		ApplicationKindLabel:  r.kindName,
 		ApplicationGroupLabel: r.gvk.Group,
 	})
-	if err := r.c.List(ctx, list, &client.ListOptions{Namespace: namespace, LabelSelector: selector}); err != nil {
+	if err := r.c.List(ctx, list, &client.ListOptions{LabelSelector: selector}); err != nil {
 		return nil, err
 	}
 
-	sum := map[string]resource.Quantity{}
+	declared := map[string]map[string]resource.Quantity{}
 	for i := range list.Items {
 		hr := &list.Items[i]
 		name := strings.TrimPrefix(hr.Name, r.releaseConfig.Prefix)
-		if name == excludeName {
-			continue
-		}
 		quotas, err := declaredQuotasFromHelmRelease(hr)
 		if err != nil {
-			// A malformed sibling must not block an unrelated tenant write; skip
-			// it (the controller surfaces such tenants separately).
-			klog.Warningf("skipping sibling tenant %s/%s with unparseable quotas: %v", hr.Namespace, hr.Name, err)
-			continue
+			// A malformed tenant must not block an unrelated tenant write; count
+			// it as declaring nothing (the controller surfaces such tenants
+			// separately).
+			klog.Warningf("skipping tenant %s/%s with unparseable quotas: %v", hr.Namespace, hr.Name, err)
 		}
-		addQuotas(sum, quotas)
+		declared[r.computeTenantNamespace(hr.Namespace, name)] = quotas
 	}
-	return sum, nil
+	return declared, nil
 }
 
 // validateTenantResourceQuotas enforces hierarchical quota allocation for Tenant
-// Applications at declaration time. A child tenant's declared quota is "carved
-// out" of its parent's remaining quota and may not exceed it: for every resource
-// the parent bounds,
+// Applications at declaration time. Each resource a child tenant declares is
+// "carved out" of the remaining quota of its owner, the nearest ancestor that
+// declares that resource, and may not exceed it:
 //
-//	child[r] <= parent[r] - sum(other children already carved out)[r]
+//	child[r] <= owner[r] - sum(other reservations charged to owner)[r]
 //
-// A child that declares no quota of its own is always allowed here — it shares
-// the parent's pool rather than reserving a fixed slice (runtime enforcement of
-// that shared pool is the tenant quota controller's job). A parent that declares
-// no quota does not constrain its children at this layer.
+// A resource the child does not declare is not checked here — the child shares
+// the owner's pool of it rather than reserving a fixed slice (runtime
+// enforcement of that shared pool is the tenant quota controller's job). A
+// resource no ancestor declares is not constrained at this layer.
 //
 // This is the deterministic, declaration-time gate against quota escalation
 // ("a tenant must not, via quota, claim more space than it was allocated"). It
@@ -198,49 +150,49 @@ func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alph
 		return allErrs
 	}
 
-	parentQuota, err := r.parentTenantDeclaredQuotas(ctx, app.Namespace)
+	declared, err := r.declaredQuotasByNamespace(ctx)
 	if err != nil {
 		return append(allErrs, field.InternalError(fldPath, err))
 	}
-	if len(parentQuota) == 0 {
-		// Parent declares no quota: it does not directly constrain the child.
-		return allErrs
-	}
-
-	siblings, err := r.siblingDeclaredQuotas(ctx, app.Namespace, app.Name)
-	if err != nil {
-		return append(allErrs, field.InternalError(fldPath, err))
-	}
-
-	// Current usage of the parent's pool (its own namespace plus its unbounded
-	// descendants). Counting it keeps the invariant — a sub-tree may never, via
-	// quota, be promised more than its root owns — holding at declaration time:
-	// without it a parent already using most of its budget could still carve a
-	// full-budget child and the two would collectively exceed the root. This is
-	// best-effort (a snapshot; concurrent writes can briefly overshoot and
-	// already-running pods are never evicted) — the tenant-quota controller is
-	// the runtime backstop.
+	// The incoming declaration replaces the stored one, so that the child's
+	// sub-tree draws what the child declares from the child.
 	childNamespace := r.computeTenantNamespace(app.Namespace, app.Name)
-	poolUsed, err := r.parentPoolUsage(ctx, app.Namespace, childNamespace)
-	if err != nil {
-		return append(allErrs, field.InternalError(fldPath, err))
-	}
+	declared[childNamespace] = childQuota
 
-	for _, res := range sortedQuotaKeys(parentQuota) {
-		want, requested := childQuota[res]
-		if !requested {
+	for _, res := range sortedQuotaKeys(childQuota) {
+		owner := r.poolRootOf(r.parentNamespaceOf(childNamespace), res, declared)
+		if owner == "" {
 			continue
 		}
-		parentLimit := parentQuota[res]
-		allocated := siblings[res] // zero value when no sibling bounds this resource
+		want := childQuota[res]
+		parentLimit := declared[owner][res]
+		var allocated resource.Quantity
+		for ns, quotas := range declared {
+			if amount, ok := quotas[res]; ok && ns != childNamespace && r.poolRootOf(r.parentNamespaceOf(ns), res, declared) == owner {
+				allocated.Add(amount)
+			}
+		}
+
+		// Current usage of the owner's pool (its own namespace plus the
+		// descendants drawing res from it). Counting it keeps the invariant — a
+		// sub-tree may never, via quota, be promised more than its root owns —
+		// holding at declaration time: without it an owner already using most
+		// of its budget could still carve a full-budget child and the two would
+		// collectively exceed the root. This is best-effort (a snapshot;
+		// concurrent writes can briefly overshoot and already-running pods are
+		// never evicted) — the tenant-quota controller is the runtime backstop.
+		poolUsed, err := r.parentPoolUsage(ctx, owner, res, declared)
+		if err != nil {
+			return append(allErrs, field.InternalError(fldPath, err))
+		}
 		used := poolUsed[usageKey(res)]
 		remaining := parentLimit.DeepCopy()
 		remaining.Sub(allocated)
 		remaining.Sub(used)
 		if want.Cmp(remaining) > 0 {
 			allErrs = append(allErrs, field.Forbidden(fldPath.Key(res),
-				fmt.Sprintf("requested %s exceeds the parent tenant's remaining %q quota of %s (parent allows %s, %s already allocated to sibling tenants, %s currently in use by the parent pool); a child tenant may not be granted more quota than its parent has left",
-					want.String(), res, remaining.String(), parentLimit.String(), allocated.String(), used.String())))
+				fmt.Sprintf("requested %s exceeds the remaining %q quota of %s of the tenant owning namespace %s (it allows %s, %s already allocated to other sub-tenants, %s currently in use by its pool); a tenant may not be granted more quota than its nearest ancestor bounding a resource has left",
+					want.String(), res, remaining.String(), owner, parentLimit.String(), allocated.String(), used.String())))
 		}
 	}
 	return allErrs
@@ -336,65 +288,32 @@ func (r *REST) parentNamespaceOf(ns string) string {
 	return strings.Join(segments[:len(segments)-1], "-")
 }
 
-// poolRootOf returns the nearest ancestor namespace (inclusive of ns) that is
-// bounded — declares its own quota — or "" when none is. That ancestor is the
-// pool root governing ns.
-func (r *REST) poolRootOf(ns string, bounded map[string]bool) string {
+// poolRootOf returns the nearest ancestor namespace (inclusive of ns) that
+// declares resource res, or "" when none does. That ancestor is the pool root
+// governing res in ns.
+func (r *REST) poolRootOf(ns, res string, declared map[string]map[string]resource.Quantity) string {
 	for cur := ns; cur != ""; cur = r.parentNamespaceOf(cur) {
-		if bounded[cur] {
+		if _, ok := declared[cur][res]; ok {
 			return cur
 		}
 	}
 	return ""
 }
 
-// parentPoolUsage sums the current usage of the pool rooted at parentNS: the
-// parent's own namespace plus every unbounded descendant whose nearest bounded
-// ancestor is parentNS. Bounded sub-tenants are excluded — their reservations
-// are already charged as sibling carve-outs — as is excludeNS (the tenant being
-// created/updated). Usage is read from each member's ResourceQuota.status.used,
-// taking a per-resource max within a namespace to avoid double-counting the
-// chart-rendered and controller-allocated quotas, and is keyed in the rendered
-// quota key space (see usageKey). Boundedness is decided by declared
-// resourceQuotas so the result does not depend on whether Flux has rendered a
-// freshly-created tenant's quota yet.
-func (r *REST) parentPoolUsage(ctx context.Context, parentNS, excludeNS string) (map[string]resource.Quantity, error) {
-	releases := &helmv2.HelmReleaseList{}
-	selector := labels.SelectorFromSet(labels.Set{
-		ApplicationKindLabel:  r.kindName,
-		ApplicationGroupLabel: r.gvk.Group,
-	})
-	if err := r.c.List(ctx, releases, &client.ListOptions{LabelSelector: selector}); err != nil {
-		return nil, err
-	}
-
-	bounded := map[string]bool{}
-	owned := make([]string, 0, len(releases.Items))
-	for i := range releases.Items {
-		hr := &releases.Items[i]
-		name := strings.TrimPrefix(hr.Name, r.releaseConfig.Prefix)
-		ns := r.computeTenantNamespace(hr.Namespace, name)
-		owned = append(owned, ns)
-		quotas, err := declaredQuotasFromHelmRelease(hr)
-		if err != nil {
-			klog.Warningf("skipping tenant %s/%s with unparseable quotas while summing pool usage: %v", hr.Namespace, hr.Name, err)
-			continue
-		}
-		if len(quotas) > 0 {
-			bounded[ns] = true
-		}
-	}
-
+// parentPoolUsage sums the current usage of the pool of res rooted at parentNS:
+// the parent's own namespace plus every descendant whose nearest ancestor
+// declaring res is parentNS. Sub-tenants declaring res are excluded — their
+// reservations are already charged as carve-outs. Usage is read from each
+// member's ResourceQuota.status.used, taking a per-resource max within a
+// namespace to avoid double-counting the chart-rendered and controller-allocated
+// quotas, and is keyed in the rendered quota key space (see usageKey).
+func (r *REST) parentPoolUsage(ctx context.Context, parentNS, res string, declared map[string]map[string]resource.Quantity) (map[string]resource.Quantity, error) {
 	members := map[string]bool{parentNS: true}
-	for _, ns := range owned {
-		if ns == excludeNS {
-			continue
-		}
-		if r.poolRootOf(ns, bounded) == parentNS {
+	for ns := range declared {
+		if r.poolRootOf(ns, res, declared) == parentNS {
 			members[ns] = true
 		}
 	}
-	delete(members, excludeNS)
 
 	perNamespace := map[string]map[string]resource.Quantity{}
 	for ns := range members {

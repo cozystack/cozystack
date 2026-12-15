@@ -1,3 +1,22 @@
 apiVersion: v2
 name: cozy-installer
+description: Install Cozystack, an open-source platform for building clouds with managed Kubernetes, virtual machines, and databases.
+type: application
+home: https://cozystack.io
+icon: https://raw.githubusercontent.com/cncf/artwork/main/projects/cozystack/icon/color/cozystack-icon-color.svg
+sources:
+  - https://github.com/cozystack/cozystack
+keywords:
+  - cozystack
+  - cloud
+  - kubernetes
+  - virtualization
+  - database
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://cozystack.io/docs/
+    - name: Installation
+      url: https://cozystack.io/docs/v1.6/install/kubernetes/generic/
 version: 0.0.0 # Placeholder, the actual version will be automatically set during the build process

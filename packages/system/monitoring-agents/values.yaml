@@ -1,6 +1,29 @@
 global:
   target: cozy-monitoring
 
+victoria-metrics-operator:
+  enabled: false
+  namespaceOverride: cozy-victoria-metrics-operator
+  fullnameOverride: victoria-metrics-operator
+  env:
+    - name: VM_DISABLESELFSERVICESCRAPECREATION
+      value: "true"
+  operator:
+    disable_prometheus_converter: false
+    psp_auto_creation_enabled: false
+    enable_converter_ownership: true
+    useCustomConfigReloader: true
+  rbac:
+    pspEnabled: false
+  crds:
+    plain: true
+    cleanup:
+      enabled: false
+    upgrade:
+      enabled: false
+  admissionWebhooks:
+    policy: Fail
+
 kube-state-metrics:
   # Sized from a measured 14d peak of 307Mi working set on a 3-node cluster with
   # 322 pods and roughly 25.6k series, which is the smallest cluster we run. The
@@ -598,11 +621,6 @@ prometheus-node-exporter:
     limits:
       memory: 256Mi
 
-# Image for the pre-delete hook that releases the VictoriaMetrics objects (see
-# templates/vm-cleanup-hook.yaml). Only needs a kubectl binary. Digest-pinned so
-# an upstream retag does not change what runs across the fleet; refresh with
-# `docker manifest inspect docker.io/clastix/kubectl:v1.32`. Same pin as the
-# etcd-operator hook.
 # renovate: datasource=docker depName=docker.io/clastix/kubectl
 kubectlImage:
   repository: docker.io/clastix/kubectl

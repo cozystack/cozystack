@@ -25,6 +25,8 @@ import (
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -151,6 +153,17 @@ func (cfg *Config) Complete() CompletedConfig {
 	return CompletedConfig{&c}
 }
 
+func runDNSVisibilityMigration(ctx context.Context, watchCli client.WithWatch) error {
+	err := securitygroupstorage.MigrateDNSVisibility(ctx, watchCli)
+	// SecurityGroup operations already fail loudly without Cilium. A missing
+	// backend must not prevent unrelated aggregated API groups from starting.
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		klog.Warningf("Skipping SecurityGroup DNS visibility migration because CiliumNetworkPolicy is unavailable: %v", err)
+		return nil
+	}
+	return err
+}
+
 // New returns a new instance of CozyServer from the given configuration.
 func (c completedConfig) New() (*CozyServer, error) {
 	genericServer, err := c.GenericConfig.New("cozy-apiserver", genericapiserver.NewEmptyDelegate())
@@ -236,6 +249,14 @@ func (c completedConfig) New() (*CozyServer, error) {
 	watchCli, err := client.NewWithWatch(cfg, client.Options{Scheme: mgrScheme})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build watch client: %w", err)
+	}
+	if c.ServeSDN {
+		// Writes project the helper for new and updated SecurityGroups. Upgrade
+		// policies already stored before serving reads, or existing FQDN rules
+		// would remain without DNS discovery until every tenant re-saved them.
+		if err := runDNSVisibilityMigration(ctx, watchCli); err != nil {
+			return nil, fmt.Errorf("failed to migrate SecurityGroup DNS visibility: %w", err)
+		}
 	}
 	// Dynamic client for the Option resource's providers — direct (uncached)
 	// reads of arbitrary kinds (Nodes, KubeVirt, instancetypes, …) without
