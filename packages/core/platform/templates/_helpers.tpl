@@ -78,16 +78,6 @@ nothing: helm template, client-side dry-run, first install.
 {{- end -}}
 {{- end }}
 
-{{/*
-Emits a Package with one component disabled. Call as (list <name> <component> $).
-Every Package carries helm.sh/resource-policy: keep, so a Package the chart stops
-rendering stays on the cluster with its releases; rendering it with the component
-disabled is what makes the operator remove them.
-*/}}
-{{- define "cozystack.platform.package.disabled" -}}
-{{- include "cozystack.platform.package" (list (index . 0) "default" (index . 2) (dict (index . 1) (dict "enabled" false))) }}
-{{- end }}
-
 {{- define "cozystack.platform.package.default" -}}
 {{- $name := index . 0 -}}
 {{- $root := index . 1 -}}
