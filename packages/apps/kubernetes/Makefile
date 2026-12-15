@@ -8,6 +8,8 @@ include ../../../hack/package.mk
 
 test:
 	helm unittest .
+	# Schema validation rejects 2 before the template guard can run.
+	helm unittest --skip-schema-validation --file tests/etcd_render_guards.yaml .
 
 generate:
 	cozyvalues-gen -m 'kubernetes' -v values.yaml -s values.schema.json -r README.md -g ../../../api/apps/v1alpha1/kubernetes/types.go
