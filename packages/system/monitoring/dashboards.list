@@ -15,3 +15,4 @@ nats/nats-jetstream
 nats/nats-server
 mongodb/mongodb-overview
 mongodb/mongodb-inmemory
+opensearch/opensearch
