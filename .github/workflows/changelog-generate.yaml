@@ -44,11 +44,11 @@ on:
         required: true
         type: string
     secrets:
-      COZYSTACK_CI_APP_ID:
-        description: "App id for the CozyStack CI GitHub App (mints the read-only token)."
-        required: true
-      COZYSTACK_CI_PRIVATE_KEY:
-        description: "Private key for the CozyStack CI GitHub App."
+      # An environment secret: the caller passes it by name, and only the job
+      # below, which runs in the release environment, receives its value. Left
+      # out by a caller, it would arrive as an empty string.
+      RELEASE_APP_PRIVATE_KEY:
+        description: "Private key of the cozystack-release App (mints the read-only token)."
         required: true
       COPILOT_GITHUB_TOKEN:
         description: "Token the Copilot CLI authenticates the AI model with."
@@ -65,6 +65,7 @@ permissions:
 
 jobs:
   changelog:
+    environment: release
     name: Generate changelog
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -81,9 +82,10 @@ jobs:
         id: app-token-read
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
           permission-contents: read
           permission-pull-requests: read
           permission-metadata: read
