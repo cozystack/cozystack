@@ -11,6 +11,10 @@ kube-ovn:
   MASTER_NODES_LABEL: "node-role.kubernetes.io/control-plane"
   networking:
     ENABLE_SSL: true
+    # Unset means "auto", which asks kube-proxy on localhost:10249 for its
+    # mode. Cilium replaces kube-proxy here, so every 3s gateway pass fails
+    # that probe and writes a Warning Event on the node.
+    GATEWAY_NETFILTER_MODE: iptables
   cni_conf:
     CNI_CONFIG_PRIORITY: "10"
     MOUNT_LOCAL_BIN_DIR: false
@@ -18,8 +22,8 @@ kube-ovn:
   # place them under /etc/origin, which a Talos node cannot create: its root
   # filesystem is read-only, so the container fails at create time with
   # "mkdir /etc/origin: read-only file system". Keep them under the writable
-  # /var/lib. OVN_IPSEC_KEY_DIR only takes effect with func.ENABLE_OVN_IPSEC
-  # on, where its absence leaves the node without ESP security associations.
+  # /var/lib. kube-ovn-cni mounts OVN_IPSEC_KEY_DIR with IPsec off too: the
+  # ipsec-cleanup init container reads it when func.ENABLE_OVN_IPSEC is off.
   OPENVSWITCH_DIR: "/var/lib/openvswitch"
   OVN_IPSEC_KEY_DIR: "/var/lib/ovs_ipsec_keys"
   OVN_DIR: "/var/lib/ovn"
@@ -79,4 +83,4 @@ global:
   images:
     kubeovn:
       repository: kubeovn
-      tag: v1.15.26@sha256:741299cbd0081a786a6b60c460fa3156b3a42a38141c559dd8ac031f50c5504f
+      tag: v1.17.4@sha256:741299cbd0081a786a6b60c460fa3156b3a42a38141c559dd8ac031f50c5504f
