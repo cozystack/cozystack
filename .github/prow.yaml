@@ -1,0 +1,15 @@
+# Configuration of cncf/prow-github-actions, which .github/workflows/hold.yaml
+# runs for the /hold comment commands. The action reads this file from the
+# default branch, so a pull request cannot change it for itself.
+# Reference: https://github.com/cncf/prow-github-actions/blob/v3.5.0/docs/configuration.md
+
+# The action's default lets anyone /hold and, worse, /hold cancel.
+# `members` admits organization members and repository collaborators.
+authorization:
+  hold: members
+
+# After every label command the action evaluates its own merge gate, which by
+# default merges a pull request labeled `lgtm` and strips an `lgtm` it did not
+# apply itself. This repository has an `lgtm` label and merges by hand.
+tide:
+  merge_on_events: false

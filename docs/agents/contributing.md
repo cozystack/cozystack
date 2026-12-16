@@ -341,6 +341,7 @@ A check whose only source is a test plan or how the tree looks today, or one ove
 - Keep the PR description aligned with the template: fill in every section that applies, from `## What this PR does` to the `release-note` block.
 - Before posting a claim about a set ("all callers", "the only user", "never happens"), grep for the counterexample, or state the mechanism instead.
 - Disagreement carries a mechanism: a code path, a number, a spec clause, a failing test. Time spent and urgency are not arguments.
+- A pull request that has to wait, for a second reviewer or a design decision, is held with a `/hold <reason>` comment rather than with a request in prose, and a pull request whose `hold` status is red is not merged. See [Holding a pull request](../../CONTRIBUTING.md#holding-a-pull-request).
 - Answer the point directly and explain why it is accepted or declined. Read brief feedback literally rather than inferring tone, and avoid unnecessary notifications. Follow the [prose guidance](../../AGENTS.md#working-principles).
 
 ## Collecting Review Feedback
