@@ -504,6 +504,70 @@ load test_helper
   rm -rf "$w"
 }
 
+# kube-ovn keeps its registry host in global.registry.address, beside a bare
+# repository, and its `make image` stamps that key along with the tag. Read as
+# config, the address line costs the file its overlay, and the PR then runs the
+# committed digest, which a chart bump does not restamp, so its binary can lag
+# behind the flags the chart passes. The artifact copy goes through yq because
+# the re-emission is part of what the overlay compares.
+@test "a registry host kept in its own address key is a reference" {
+  root=$(pwd)
+  w=$(mktemp -d)
+  mkdir -p "$w/packages/system/hostkey" "$w/main/system/hostkey"
+  printf 'global:\n  registry:\n    address: ghcr.io/cozystack/cozystack\n  images:\n    kubeovn:\n      repository: kubeovn\n      tag: v1.5.0@sha256:aaaa\n' \
+    > "$w/packages/system/hostkey/values.yaml"
+  cp "$w/packages/system/hostkey/values.yaml" "$w/main/system/hostkey/values.yaml"
+  yq -i '.global.registry.address = "iad.ocir.io/x/cozystack" | .global.images.kubeovn.tag = "main@sha256:bbbb"' \
+    "$w/main/system/hostkey/values.yaml"
+  ( cd "$w" && "$root/hack/overlay-main-images.sh" main '[]' ) > "$w/out.txt"
+  grep -q 'overlay: packages/system/hostkey/values.yaml' "$w/out.txt"
+  grep -q 'drift=0' "$w/out.txt"
+  grep -q '^    address: iad.ocir.io/x/cozystack$' "$w/packages/system/hostkey/values.yaml"
+  grep -q '^      tag: main@sha256:bbbb$' "$w/packages/system/hostkey/values.yaml"
+  rm -rf "$w"
+}
+
+# A top-level key, two spaces before the value and a host with a hyphen and a
+# digit are all legal, and the kube-ovn line above has none of them.
+@test "an address on another registry host is a ref" {
+  root=$(pwd)
+  w=$(mktemp -d)
+  mkdir -p "$w/packages/system/reg" "$w/main/system/reg"
+  printf 'address: ghcr.io/cozystack/cozystack\n'         > "$w/packages/system/reg/values.yaml"
+  printf 'address:  registry-2.example.com/cozystack\n'   > "$w/main/system/reg/values.yaml"
+  ( cd "$w" && "$root/hack/overlay-main-images.sh" main '[]' ) > "$w/out.txt"
+  grep -q 'overlay: packages/system/reg/values.yaml' "$w/out.txt"
+  rm -rf "$w"
+}
+
+# Only an `address:` key holding a registry path is a ref. A host, a URL
+# (keycloak's Vault address takes one) and an interface address in CIDR
+# notation are configuration, and the last two contain a `/` too; so is a key
+# that merely ends in `address`. The host line carries a comment with a `/` in
+# it, which a pattern scanning past the host would match. One file per shape,
+# each differing only on that line, so each is classified on its own.
+@test "an address that is not a registry path is still a config change" {
+  root=$(pwd)
+  w=$(mktemp -d)
+  for p in host url cidr suffix; do
+    mkdir -p "$w/packages/system/$p" "$w/main/system/$p"
+  done
+  printf 'server:\n  address: db.example.com  # see docs/db.md\n'  > "$w/packages/system/host/values.yaml"
+  printf 'server:\n  address: db2.example.com  # see docs/db.md\n' > "$w/main/system/host/values.yaml"
+  printf 'vault:\n  address: https://vault.example.com:8200\n'   > "$w/packages/system/url/values.yaml"
+  printf 'vault:\n  address: https://vault2.example.com:8200\n'  > "$w/main/system/url/values.yaml"
+  printf 'peer:\n  address: 192.0.2.1/24\n'                      > "$w/packages/system/cidr/values.yaml"
+  printf 'peer:\n  address: 192.0.2.2/24\n'                      > "$w/main/system/cidr/values.yaml"
+  printf 'mirror_address: mirror.example.com/library\n'          > "$w/packages/system/suffix/values.yaml"
+  printf 'mirror_address: mirror2.example.com/library\n'         > "$w/main/system/suffix/values.yaml"
+  ( cd "$w" && "$root/hack/overlay-main-images.sh" main '[]' ) > "$w/out.txt"
+  grep -q 'drift (non-ref change) in packages/system/host/values.yaml' "$w/out.txt"
+  grep -q 'drift (non-ref change) in packages/system/url/values.yaml' "$w/out.txt"
+  grep -q 'drift (non-ref change) in packages/system/cidr/values.yaml' "$w/out.txt"
+  grep -q 'drift (non-ref change) in packages/system/suffix/values.yaml' "$w/out.txt"
+  rm -rf "$w"
+}
+
 # A drifted file keeps its committed refs, and for a digest-pinned ref that is
 # a pullable older image. A bare <repo>:<tag> is the first commit of a new image
 # (docs/agents/image-refs.md) and names a tag no registry serves, so keeping it
