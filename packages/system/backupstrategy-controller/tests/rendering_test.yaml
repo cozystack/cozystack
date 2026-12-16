@@ -308,6 +308,16 @@ tests:
           value: true
         template: templates/strategy-mongodb-default.yaml
 
+  - it: "the MongoDB strategy normalises a string insecureSkipTLSVerify to a boolean"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: "yes"
+    asserts:
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: true
+        template: templates/strategy-mongodb-default.yaml
+
   - it: "external S3 (provisionBucket=false): Strategy CRs render against the configured bucketName, no Bucket CR is created"
     # The CRDs are reported Established, as on any render after the first: the
     # CRD gate is what holds these CRs back on the first one.

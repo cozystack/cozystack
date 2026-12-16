@@ -225,3 +225,14 @@ false
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+  backupStorage.insecureSkipTLSVerify as "true" or "false" (null reads as
+  "false"). Every consumer renders this rather than the raw value: the Velero
+  BSL and the MongoDB strategy accept any boolean spelling, while the Redis and
+  Kubernetes strategy scripts compare the string with "true", so a raw "True"
+  would skip verification for some drivers and not for others.
+*/}}
+{{- define "backupstrategy-controller.insecureSkipTLSVerify" -}}
+{{- include "backupstrategy-controller.bool" (list "backupStorage.insecureSkipTLSVerify" .Values.backupStorage.insecureSkipTLSVerify) | default "false" -}}
+{{- end -}}
