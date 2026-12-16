@@ -19,6 +19,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -462,5 +463,78 @@ func TestValidateTenantResourceQuotas_ExactKey(t *testing.T) {
 	sibling.Spec.Values.Raw = []byte(`{"resourceQuotas":{"cpu":"3"},"ResourceQuotas":{"cpu":"0"}}`)
 	if errs := newTenantREST(t, parent, sibling).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"})); len(errs) == 0 {
 		t.Fatalf("a sibling rendering cpu=3 leaves 1 of the parent's 4; cpu=2 must be refused")
+	}
+}
+
+// TestParseDeclaredQuotas_ValueLengthBounded pins the length guard on a single
+// resourceQuotas value literal. A resource.Quantity literal is at most a few
+// dozen characters, yet parsing one is superlinear in its length, so the value
+// is bounded before it reaches the parser. The bound rejects an over-long
+// literal in both its forms (a JSON string and a bare JSON number) and leaves
+// ordinary values untouched.
+func TestParseDeclaredQuotas_ValueLengthBounded(t *testing.T) {
+	// "1." followed by many zeros is numerically 1 but arbitrarily long: a value
+	// the carve-out arithmetic would otherwise accept and store verbatim.
+	longDigits := "1." + strings.Repeat("0", 20000)
+
+	cases := []struct {
+		name      string
+		raw       string
+		wantError bool
+	}{
+		{
+			name:      "ordinary values parse",
+			raw:       `{"resourceQuotas":{"cpu":"4","memory":"16Gi","requests.storage":"1000Gi"}}`,
+			wantError: false,
+		},
+		{
+			name:      "over-long string literal is refused",
+			raw:       `{"resourceQuotas":{"cpu":"` + longDigits + `"}}`,
+			wantError: true,
+		},
+		{
+			name:      "over-long number literal is refused",
+			raw:       `{"resourceQuotas":{"cpu":` + longDigits + `}}`,
+			wantError: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			quotas, err := parseDeclaredQuotas([]byte(tc.raw))
+			switch {
+			case tc.wantError && err == nil:
+				t.Fatalf("expected an error for an over-long value literal, got none")
+			case !tc.wantError && err != nil:
+				t.Fatalf("ordinary values must parse, got error: %v", err)
+			}
+			if !tc.wantError {
+				got := quotas["cpu"]
+				if got.Cmp(resource.MustParse("4")) != 0 {
+					t.Fatalf("cpu quota: want 4, got %s", got.String())
+				}
+			}
+		})
+	}
+}
+
+// TestValidateTenantResourceQuotas_ValueLengthBounded is the admission-level
+// counterpart: a child declaring an over-long literal is refused, and an
+// already-stored tenant carrying one does not block an unrelated tenant write
+// (it is treated as declaring nothing, like any other unparseable tenant).
+func TestValidateTenantResourceQuotas_ValueLengthBounded(t *testing.T) {
+	longDigits := "1." + strings.Repeat("0", 20000)
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
+
+	child := childApplication(t, "bar", "tenant-foo", nil)
+	child.Spec.Raw = []byte(`{"resourceQuotas":{"cpu":"` + longDigits + `"}}`)
+	if errs := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), child); len(errs) == 0 {
+		t.Fatalf("a child declaring an over-long cpu literal must be refused")
+	}
+
+	poisoned := tenantHelmRelease(t, "qux", "tenant-foo", nil)
+	poisoned.Spec.Values.Raw = []byte(`{"resourceQuotas":{"cpu":"` + longDigits + `"}}`)
+	if errs := newTenantREST(t, parent, poisoned).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"})); len(errs) != 0 {
+		t.Fatalf("a stored over-long sibling must not block an unrelated write: %v", errs)
 	}
 }

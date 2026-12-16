@@ -44,6 +44,18 @@ const rootTenantNamespace = "tenant-root"
 // in sync with packages/apps/tenant/values.yaml (`resourceQuotas`).
 const resourceQuotasField = "resourceQuotas"
 
+// maxQuotaValueLen bounds a single resourceQuotas value literal, measured on the
+// raw JSON token (a string including its quotes, or a bare number). A
+// resource.Quantity literal in canonical form is at most a few dozen characters,
+// so 100 is a generous ceiling for any real quota. The bound matters because
+// resource.Quantity parses a decimal literal into a big integer in time
+// superlinear in the literal's length, and declaredQuotasByNamespace re-parses
+// every tenant's declared quotas on each Tenant admission; an unbounded literal
+// would let one stored value dominate that work. Capping the literal keeps the
+// per-value parse cost bounded, so re-parsing every tenant's quotas scales with
+// the number of tenants and not with a declared literal's length.
+const maxQuotaValueLen = 100
+
 // parseDeclaredQuotas extracts spec.resourceQuotas from a tenant values JSON
 // blob. The quota keys are kept verbatim as the operator writes them (e.g.
 // "cpu", "memory", "requests.storage", "count/services") — the same vocabulary
@@ -61,17 +73,31 @@ func parseDeclaredQuotas(raw []byte) (map[string]resource.Quantity, error) {
 	if err := json.Unmarshal(raw, &values); err != nil {
 		return nil, fmt.Errorf("decode tenant values: %w", err)
 	}
-	var quotas map[string]resource.Quantity
-	if declared, ok := values[resourceQuotasField]; ok {
-		if err := json.Unmarshal(declared, &quotas); err != nil {
+	declared, ok := values[resourceQuotasField]
+	if !ok {
+		return nil, nil
+	}
+	// Decode value by value so each literal can be length-checked before it
+	// reaches the quantity parser (see maxQuotaValueLen), rather than unmarshaled
+	// straight into map[string]resource.Quantity.
+	var rawQuotas map[string]json.RawMessage
+	if err := json.Unmarshal(declared, &rawQuotas); err != nil {
+		return nil, fmt.Errorf("decode tenant values: %w", err)
+	}
+	quotas := make(map[string]resource.Quantity, len(rawQuotas))
+	for key, rawValue := range rawQuotas {
+		if len(rawValue) > maxQuotaValueLen {
+			return nil, fmt.Errorf("resourceQuotas[%s]: value literal is %d bytes, over the %d-byte limit", key, len(rawValue), maxQuotaValueLen)
+		}
+		var amount resource.Quantity
+		if err := json.Unmarshal(rawValue, &amount); err != nil {
 			return nil, fmt.Errorf("decode tenant values: %w", err)
 		}
-	}
-	// A negative amount would add to the budget its owner has left.
-	for key, amount := range quotas {
+		// A negative amount would add to the budget its owner has left.
 		if amount.Sign() < 0 {
 			return nil, fmt.Errorf("resourceQuotas[%s]: %s is negative", key, amount.String())
 		}
+		quotas[key] = amount
 	}
 	return quotas, nil
 }
