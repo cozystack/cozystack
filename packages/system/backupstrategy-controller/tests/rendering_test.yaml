@@ -308,6 +308,39 @@ tests:
           value: true
         template: templates/strategy-mongodb-default.yaml
 
+  # The Kubernetes strategy script compares the env value with "true", so a
+  # forwarded "True" must arrive normalised or the Pod keeps verifying while
+  # the Velero half of the same backup skips it.
+  - it: "the Kubernetes strategy normalises a string insecureSkipTLSVerify"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: "True"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
+        template: templates/strategy-kubernetes-default.yaml
+
+  # An override that nulls the knob deletes it from the merged values; it must
+  # read as off, not as an empty env value or a null boolean.
+  - it: "a nulled insecureSkipTLSVerify reads as false"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "false"
+        template: templates/strategy-kubernetes-default.yaml
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: false
+        template: templates/strategy-mongodb-default.yaml
+
   - it: "the MongoDB strategy normalises a string insecureSkipTLSVerify to a boolean"
     set:
       backupStorage.bucketNameOverride: test-bucket
