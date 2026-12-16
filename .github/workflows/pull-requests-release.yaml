@@ -25,6 +25,7 @@ permissions:
 
 jobs:
   finalize:
+    environment: release
     name: Finalize Release
     # Runs skopeo + helm against GHCR (the promotion's registry side effects),
     # so it needs an ephemeral VM runner with those tools, not the self-hosted
@@ -38,13 +39,14 @@ jobs:
     # registry side effects (retag rc->stable, move :latest, publish the stable
     # chart), so restrict who can trigger it: the PR must be merged, carry the
     # `release` label, AND be authored by the release bot (promote-rc.yaml opens
-    # it as cozystack-ci[bot]). Merge rights already gate this; asserting the
+    # it as cozystack-release[bot]; one opened before that App existed carries
+    # cozystack-ci[bot]). Merge rights already gate this; asserting the
     # author additionally closes the "name a branch release-X.Y.Z, get the label
     # applied, merge it" hole.
     if: |
       github.event.pull_request.merged == true &&
       contains(github.event.pull_request.labels.*.name, 'release') &&
-      github.event.pull_request.user.login == 'cozystack-ci[bot]'
+      contains(fromJSON('["cozystack-release[bot]", "cozystack-ci[bot]"]'), github.event.pull_request.user.login)
 
     # One finalize at a time across release PRs. Each decides `latest` from the
     # releases already published, then moves it on the release page, the image
@@ -55,7 +57,7 @@ jobs:
     # its turn: by default GitHub keeps one pending job per group and cancels
     # the older one when a third arrives.
     concurrency:
-      group: ${{ (github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'release') && github.event.pull_request.user.login == 'cozystack-ci[bot]') && 'release-finalize' || format('release-finalize-skipped-{0}', github.event.pull_request.number) }}
+      group: ${{ (github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'release') && contains(fromJSON('["cozystack-release[bot]", "cozystack-ci[bot]"]'), github.event.pull_request.user.login)) && 'release-finalize' || format('release-finalize-skipped-{0}', github.event.pull_request.number) }}
       cancel-in-progress: false
       queue: max
 
@@ -70,9 +72,11 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
 
       # Extract tag from branch name  (branch = release-X.Y.Z*)
       - name: Extract tag from branch name
@@ -192,8 +196,8 @@ jobs:
           TAG: ${{ steps.get_tag.outputs.tag }}
           SHA: ${{ github.sha }}
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}
           EXISTING="$(git ls-remote --tags origin "refs/tags/${TAG}" | awk '{print $1}')"
           if [ -z "$EXISTING" ]; then
@@ -228,8 +232,8 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           SUBTAG="api/apps/v1alpha1/${VTAG}"
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}
           # The submodule tag points at the same commit as the stable tag created
           # above — github.sha, the merge commit. Resolve from SHA directly (not

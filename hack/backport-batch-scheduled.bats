@@ -151,7 +151,7 @@ notify --line release-1.6 --push" ]
   [ "$status" -eq 0 ]
 }
 
-@test "the workflow runs Monday and Thursday as the cozystack-ci App and never with the job's token" {
+@test "the workflow runs Monday and Thursday as the cozystack-backport App and never with the job's token" {
   [ "$(yq -r '.on.schedule[0].cron' "$WF")" = "23 6 * * 1,4" ]
   [ "$(yq -r '.on.schedule | length' "$WF")" -eq 1 ]
   [ "$(yq -o=json -I=0 '.permissions' "$WF")" = "{}" ]
@@ -166,6 +166,11 @@ notify --line release-1.6 --push" ]
   # requests and nothing else: no workflows, no packages.
   mint='.jobs.batch.steps[] | select(.id == "app-token")'
   [ "$(yq -r "$mint | .uses" "$WF")" = "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1" ]
+  # The App's key is held by the backport environment, which hands it only to
+  # the job that declares it.
+  [ "$(yq -r '.jobs.batch.environment' "$WF")" = "backport" ]
+  [ "$(yq -r "$mint | .with.\"app-id\"" "$WF")" = '${{ vars.BACKPORT_APP_ID }}' ]
+  [ "$(yq -r "$mint | .with.\"private-key\"" "$WF")" = '${{ secrets.BACKPORT_APP_PRIVATE_KEY }}' ]
   [ "$(yq -r "$mint | .with.owner" "$WF")" = "cozystack" ]
   [ "$(yq -r "$mint | .with.repositories" "$WF")" = "cozystack" ]
   [ "$(yq -r "$mint | .with | to_entries | map(select(.key | test(\"^permission-\"))) | map(.key + \"=\" + .value) | join(\",\")" "$WF")" = "permission-contents=write,permission-pull-requests=write" ]

@@ -5,16 +5,16 @@ name: Backport batch
 # docs/release/backports.md describes. The steps live in
 # hack/backport-batch-scheduled.sh, which a maintainer can also run by hand.
 #
-# The batch runs as the cozystack-ci App, with a token minted for this
+# The batch runs as the cozystack-backport App, with a token minted for this
 # repository alone with Contents and Pull requests write. It has no
 # workflows permission, so an original that changes .github/workflows/
 # waits on the batch for a maintainer (--no-workflow-files). Its pushes,
 # unlike GITHUB_TOKEN's, start CI on the batch pull request.
 #
 # Repository settings it reads; none is created here:
-#   secret   COZYSTACK_CI_APP_ID, COZYSTACK_CI_PRIVATE_KEY
-#                                  the cozystack-ci App, shared with the
-#                                  release workflows. Required.
+#   environment backport           holds the cozystack-backport App: variable
+#                                  BACKPORT_APP_ID, secret
+#                                  BACKPORT_APP_PRIVATE_KEY. Required.
 #   variable BACKPORT_ALERT_TEAM   the team or person the batch's comment
 #                                  mentions, org/team or a login.
 #
@@ -38,6 +38,7 @@ concurrency:
 
 jobs:
   batch:
+    environment: backport
     name: Backport batch
     if: github.repository == 'cozystack/cozystack'
     runs-on: ubuntu-latest
@@ -50,13 +51,13 @@ jobs:
       # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
       GOPROXY: "https://proxy.golang.org|direct"
     steps:
-      - name: Require the cozystack-ci App
+      - name: Require the cozystack-backport App
         env:
-          APP_ID: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          APP_KEY: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          APP_ID: ${{ vars.BACKPORT_APP_ID }}
+          APP_KEY: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
         run: |
           if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
-            echo "::error::COZYSTACK_CI_APP_ID or COZYSTACK_CI_PRIVATE_KEY is not set. The batch pushes and opens pull requests as the cozystack-ci App only; see docs/release/backports.md#the-scheduled-run."
+            echo "::error::BACKPORT_APP_ID or BACKPORT_APP_PRIVATE_KEY is not set in the backport environment. The batch pushes and opens pull requests as the cozystack-backport App only; see docs/release/backports.md#the-scheduled-run."
             exit 1
           fi
 
@@ -79,8 +80,8 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          app-id: ${{ vars.BACKPORT_APP_ID }}
+          private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
           owner: cozystack
           repositories: cozystack
           permission-contents: write
