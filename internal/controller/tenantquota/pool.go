@@ -235,8 +235,10 @@ func ScaleResourceList(rl corev1.ResourceList, percent int64) corev1.ResourceLis
 	ratio := inf.NewDec(percent, 2)
 	out := make(corev1.ResourceList, len(rl))
 	for name, qty := range rl {
-		dec := qty.AsDec()
-		dec.Mul(dec, ratio)
+		// Multiply into a fresh decimal: AsDec returns the input's own decimal
+		// pointer for decimal-backed quantities, so an in-place Mul would rewrite
+		// the caller's ResourceList.
+		dec := new(inf.Dec).Mul(qty.AsDec(), ratio)
 		out[name] = *resource.NewDecimalQuantity(*dec, qty.Format)
 	}
 	return out

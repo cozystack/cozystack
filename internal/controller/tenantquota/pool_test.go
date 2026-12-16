@@ -238,8 +238,12 @@ func TestScaleResourceListLargeByteQuantities(t *testing.T) {
 		{in: "1Pi", want: "1228.8Ti"},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
-			got := ScaleResourceList(rl(map[string]string{"requests.storage": tc.in}), 120)
+			in := rl(map[string]string{"requests.storage": tc.in})
+			got := ScaleResourceList(in, 120)
 			quantityEqual(t, got, "requests.storage", tc.want)
+			// Scaling must not rewrite the caller's quantities: the inputs are
+			// decimal-backed, so an in-place decimal multiply would mutate them.
+			quantityEqual(t, in, "requests.storage", tc.in)
 		})
 	}
 }
