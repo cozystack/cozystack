@@ -15,7 +15,7 @@ velero:
   upgradeCRDs: false
   initContainers:
     - name: velero-plugin-for-aws
-      image: velero/velero-plugin-for-aws:v1.14.4
+      image: velero/velero-plugin-for-aws:v1.14.5
       imagePullPolicy: IfNotPresent
       volumeMounts:
         - mountPath: /target
@@ -55,6 +55,15 @@ velero:
     # Increase timeout for item operations to 24 hours to prevent timeouts
     # during backups of very large volumes. The Velero default is 4 hours.
     defaultItemOperationTimeout: 24h
+    # A BSL with checksumAlgorithm: "" still got CRC32 on multipart uploads:
+    # the SDK defaults to computing a checksum whenever the operation supports
+    # one. when_required leaves only the checksum a BSL asks for, and the AWS
+    # plugin asks for CRC32 unless checksumAlgorithm says otherwise, so every
+    # other BSL keeps its checksum. The plugin hands this setting to its
+    # multipart uploader only from v1.14.5 on.
+    extraEnvVars:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
 
   # Velero binds its metrics/health endpoint (:8085, http-monitoring) only after
   # the server finishes loading plugins and connecting to the API server. Under a

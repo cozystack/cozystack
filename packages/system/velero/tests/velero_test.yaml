@@ -32,7 +32,19 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.initContainers[0].image
-          value: velero/velero-plugin-for-aws:v1.14.4
+          value: velero/velero-plugin-for-aws:v1.14.5
+
+  - it: computes S3 request checksums only where a BSL asks for one
+    template: charts/velero/templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: velero
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AWS_REQUEST_CHECKSUM_CALCULATION
+            value: when_required
 
   # The release build stamps its own rebuild over the upstream ref, so only the
   # repository name is common to both.
