@@ -12,6 +12,10 @@ KAFKA_INTEGER=$'^[\001- ]*([+-]?)0*([0-9]+)[\001- ]*$'
 # at a per-test path so runs cannot read back a previous test's records. The Job
 # never sets it.
 file="${METADATA_FILE:-/tmp/kafka-metadata.txt}"
+# The directory the private-CA bundle is mounted at. Overridable for the same
+# reason as BIN: the bats test points the CA probe at a stub dir; the Job mounts
+# endpointCASecretName at /etc/s3-ca and never sets this.
+CA_DIR="${S3_CA_DIR:-/etc/s3-ca}"
 
 # Validate MODE up front and fail closed on anything unexpected. internal/
 # template renders the input unchanged when it fails, so a broken env render
@@ -81,8 +85,19 @@ hmac() { printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "$1" -r | cut
 # and 7.76.1-43.el9 (Strimzi 1.3.1) carries a RHEL backport of the S3 payload
 # handling that lists x-amz-content-sha256 in SignedHeaders without ever
 # sending the header. Either way the backend answers every request with 403.
-# No -k: TLS is verified against the endpoint's certificate (the platform
-# endpoint is the ACME-valid ingress), matching strategy-rabbitmq-default.yaml.
+#
+# TLS verification is on by default against the image CA store; a private-CA
+# endpoint is honoured via the optional /etc/s3-ca mount (endpointCASecretName),
+# and -k only on explicit insecureSkipTLSVerify opt-in, never as a fallback.
+TLS=""
+case "${scheme}" in
+  https)
+    if [ -f "${CA_DIR}/ca.crt" ]; then TLS="--cacert ${CA_DIR}/ca.crt";
+    elif [ -f "${CA_DIR}/tls.crt" ]; then TLS="--cacert ${CA_DIR}/tls.crt";
+    elif [ "${S3_INSECURE_SKIP_VERIFY:-false}" = "true" ]; then TLS="-k";
+    fi
+    ;;
+esac
 s3() {
   local method=$1 payload=$2 now day scope creq sts k sig
   shift 2
@@ -99,7 +114,8 @@ s3() {
   sig=$(hmac "hexkey:${k}" "${sts}")
   # --path-as-is: curl would otherwise resolve dot segments in a key and send
   # a path other than the one signed.
-  curl --path-as-is -X "${method}" \
+  # shellcheck disable=SC2086 # TLS is empty or "--cacert <path>" / "-k"; the split into argv is intended.
+  curl --path-as-is ${TLS} -X "${method}" \
     -H "x-amz-date: ${now}" \
     -H "x-amz-content-sha256: ${payload}" \
     -H "Authorization: AWS4-HMAC-SHA256 Credential=${AWS_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}" \
