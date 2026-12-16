@@ -38,6 +38,24 @@ tests:
           path: spec.config.checksumAlgorithm
           value: CRC32C
 
+  # false would read as "turn checksums off" to an admin, but the plugin
+  # rejects "false" as an algorithm name and the BSL goes Unavailable.
+  - it: "a boolean checksumAlgorithm fails the render"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "backupStorage.checksumAlgorithm must be unset, empty, or an uppercase AWS SDK checksum name"
+
+  - it: "a lowercase checksumAlgorithm fails the render"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: crc32
+    asserts:
+      - failedTemplate:
+          errorPattern: "backupStorage.checksumAlgorithm must be unset, empty, or an uppercase AWS SDK checksum name"
+
   - it: "insecureSkipTLSVerify flows into the BSL config as a quoted string"
     set:
       backupStorage.bucketNameOverride: test-bucket
@@ -46,3 +64,21 @@ tests:
       - equal:
           path: spec.config.insecureSkipTLSVerify
           value: "true"
+
+  # The platform Package forwards values verbatim, so a quoted "false" arrives
+  # as a string; Go-template truthiness would read it as true.
+  - it: "insecureSkipTLSVerify given as the string \"false\" keeps verification on"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: "false"
+    asserts:
+      - notExists:
+          path: spec.config.insecureSkipTLSVerify
+
+  - it: "insecureSkipTLSVerify that is not a boolean fails the render"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: maybe
+    asserts:
+      - failedTemplate:
+          errorPattern: "backupStorage.insecureSkipTLSVerify must be a boolean or unset"

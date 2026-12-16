@@ -161,8 +161,9 @@ backupStorage:
   # nothing, so the plugin keeps its own default of CRC32. An empty string is
   # a distinct, explicit value that turns checksums off, for an S3
   # implementation that rejects the CRC32 trailer (NetApp ONTAP answers such
-  # an upload with 400 InvalidArgument). A named algorithm (CRC32, CRC32C,
-  # SHA1, SHA256) selects that one instead.
+  # an upload with 400 InvalidArgument). A named algorithm, spelled as the AWS
+  # SDK spells it (CRC32, CRC32C, SHA1, SHA256, CRC64NVME, ...), selects that
+  # one instead; a boolean, a number or a lowercase name fails the render.
   checksumAlgorithm: null
   # systemNamespaces — namespaces where the controller eagerly projects
   # cozy-backups-creds so long-lived static references (Velero BSL, FDB
