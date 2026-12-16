@@ -93,11 +93,46 @@ tests:
             name: DrbdOptions/Net/verify-alg
             value: "crc32c"
 
-  - it: "the reused linstor-csi image pin is preserved on the CSI podTemplates"
+  - it: "blockstor-csi runs on the CSI podTemplates in place of linstor-csi"
     asserts:
       - matchRegex:
           path: spec.csiController.podTemplate.spec.containers[0].image
-          pattern: "^ghcr\\.io/cozystack/cozystack/linstor-csi:"
+          pattern: "^ghcr\\.io/cozystack/blockstor-csi:"
       - matchRegex:
           path: spec.csiNode.podTemplate.spec.containers[0].image
-          pattern: "^ghcr\\.io/cozystack/cozystack/linstor-csi:"
+          pattern: "^ghcr\\.io/cozystack/blockstor-csi:"
+
+  # cryptsetup locks under /run/cryptsetup, and the node plugin's root
+  # filesystem is read-only: without the host directory every luksFormat
+  # of a tenant-key volume fails.
+  - it: "gives the blockstor-csi node plugin a writable /run/cryptsetup"
+    asserts:
+      - contains:
+          path: spec.csiNode.podTemplate.spec.containers[0].volumeMounts
+          content:
+            name: run-cryptsetup
+            mountPath: /run/cryptsetup
+      - contains:
+          path: spec.csiNode.podTemplate.spec.volumes
+          content:
+            name: run-cryptsetup
+            hostPath:
+              path: /run/cryptsetup
+              type: DirectoryOrCreate
+
+  - it: "mounts an API token in the blockstor-csi node plugin for its open and close Events"
+    asserts:
+      - equal:
+          path: spec.csiNode.podTemplate.spec.automountServiceAccountToken
+          value: true
+
+  - it: "leaves linstor-csi's node plugin as it is"
+    set:
+      backend: linstor
+    asserts:
+      - isNull:
+          path: spec.csiNode.podTemplate.spec.automountServiceAccountToken
+      - isNull:
+          path: spec.csiNode.podTemplate.spec.volumes
+      - isNull:
+          path: spec.csiNode.podTemplate.spec.containers[0].volumeMounts

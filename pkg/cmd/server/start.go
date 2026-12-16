@@ -35,6 +35,7 @@ import (
 	sdnv1alpha1 "github.com/cozystack/cozystack/pkg/apis/sdn/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/apiserver"
 	"github.com/cozystack/cozystack/pkg/config"
+	"github.com/cozystack/cozystack/pkg/encryptionkey/driver"
 	credentialstorage "github.com/cozystack/cozystack/pkg/registry/core/credential"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
@@ -85,6 +86,10 @@ type CozyServerOptions struct {
 	// with a new grant or with the old one gone, before it answers a retryable
 	// timeout.
 	CredentialsCOSIWait time.Duration
+
+	// EncryptionKeyDrivers names the storage drivers that encrypt volumes
+	// under a tenant's key on this cluster. Without one a key cannot be set.
+	EncryptionKeyDrivers []string
 }
 
 // NewCozyServerOptions returns a new instance of CozyServerOptions
@@ -189,6 +194,9 @@ func NewCommandStartCozyServer(ctx context.Context, defaults *CozyServerOptions)
 
 	flags.BoolVar(&o.ServeSDN, "serve-sdn", o.ServeSDN,
 		"Serve the sdn.cozystack.io API group. Turn off where another aggregated API server owns the group.")
+	flags.StringSliceVar(&o.EncryptionKeyDrivers, "encryption-key-drivers", o.EncryptionKeyDrivers,
+		"Storage drivers that encrypt volumes under a tenant's key on this cluster ("+strings.Join(driver.Known(), ", ")+"). "+
+			"With none, a tenant cannot set a key, since it would encrypt nothing.")
 
 	// Note: KEP-4330 component versioning functionality (k8s.io/apiserver/pkg/util/version)
 	// is not available in Kubernetes v0.34.1. The component versioning code has been removed.
@@ -505,11 +513,17 @@ func (o *CozyServerOptions) Config() (*apiserver.Config, error) {
 		return nil, err
 	}
 
+	drivers, err := driver.New(o.EncryptionKeyDrivers, nil)
+	if err != nil {
+		return nil, err
+	}
+
 	config := &apiserver.Config{
-		GenericConfig:       serverConfig,
-		ResourceConfig:      o.ResourceConfig,
-		ServeSDN:            o.ServeSDN,
-		CredentialsCOSIWait: o.CredentialsCOSIWait,
+		GenericConfig:        serverConfig,
+		ResourceConfig:       o.ResourceConfig,
+		ServeSDN:             o.ServeSDN,
+		CredentialsCOSIWait:  o.CredentialsCOSIWait,
+		EncryptionKeyDrivers: drivers,
 	}
 	return config, nil
 }

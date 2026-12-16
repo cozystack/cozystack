@@ -180,9 +180,9 @@ linstor:
     enabled: true
     minutes: 30
     allowCleanup: true
-# linstor-csi is REUSED unchanged — blockstor serves the same CSI
-# wire-shape, so the existing StorageClasses (provisioner
-# linstor.csi.linbit.com) keep working.
+# linstor-csi runs wherever LINSTOR serves the storage API, and through a
+# blockstorMigration. Where blockstor serves it, blockstorCSI below runs in
+# its place.
 linstorCSI:
   ## Constrain provisioning to the node the scheduler actually picked.
   ##
@@ -224,6 +224,34 @@ linstorCSI:
   image:
     repository: ghcr.io/cozystack/cozystack/linstor-csi
     tag: v1.6.0@sha256:ae854423de62e94fb89b59d92c20da8939196e643e83b2d60d9f6915d5b0e55c
+# blockstor-csi replaces linstor-csi where blockstor serves the storage API
+# (backend blockstor, no blockstorMigration in progress). It is a fork of
+# linstor-csi that keeps the provisioner name linstor.csi.linbit.com, so
+# existing StorageClasses and volumes move over unchanged. A class that sets
+# blockstor.cozystack.io/encryption: tenant-key has its volumes encrypted with
+# LUKS above DRBD on the node they are attached to, under the key of the
+# claim's namespace; README.md has an example class. Rolling back to
+# linstor-csi once such a volume exists is not supported.
+#
+# provisionerImage is external-provisioner with the fork's patch: for a claim
+# in one of platformNamespaces, where CDI clones golden images and Velero
+# restores, the PV names the Secret of the tenant namespace the driver
+# resolves from the CDI or Velero objects behind the claim.
+#
+# Released from cozystack/blockstor-csi and component-versioned like the
+# blockstor images above. Until the fork publishes a release they are its
+# pull-request builds, pinned by digest so the tag moving does not change
+# what runs.
+blockstorCSI:
+  image:
+    repository: ghcr.io/cozystack/blockstor-csi
+    tag: pr-1@sha256:f566155984f8dcf300a90254c5bb38b7b9ed955e884398ef148fb81c5c2ad43c
+  provisionerImage:
+    repository: ghcr.io/cozystack/blockstor-csi-provisioner
+    tag: pr-1@sha256:cfe2564da33e2680a8a4f1f4d4db265d277bdca1004cbd681f6234c8c5815470
+  platformNamespaces:
+    - cozy-public
+    - cozy-velero
 controller:
   # Resource requests for the linstor-controller JVM. Requests (not limits) are
   # set on purpose: a CPU request guarantees CPU shares so the JVM can answer its

@@ -1,0 +1,85 @@
+suite: tenant encryption key drivers follow the storage backend
+templates:
+  - templates/bundles/system.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  # Only blockstor-csi encrypts under a tenant key. Under LINSTOR, and while a
+  # blockstorMigration keeps CSI on LINSTOR, the API must refuse a key and
+  # the controller has no driver to count with.
+  - it: leaves both off under linstor
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - notExists:
+          path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys
+      - notExists:
+          path: spec.components.cozystack-api.values.cozystackAPI.encryptionKeyDrivers
+
+  - it: turns both on where blockstor serves the API
+    set:
+      storage:
+        backend: blockstor
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys.drivers
+          value: [blockstor-csi]
+      - equal:
+          path: spec.components.cozystack-api.values.cozystackAPI.encryptionKeyDrivers
+          value: [blockstor-csi]
+      - equal:
+          path: spec.components.lineage-controller-webhook.values.lineageControllerWebhook.encryptionKeyDrivers
+          value: [blockstor-csi]
+
+  - it: keeps the generic variant's cozystack-api nodeSelector beside it
+    set:
+      storage:
+        backend: blockstor
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.cozystack-api.values.cozystackAPI.encryptionKeyDrivers
+          value: [blockstor-csi]
+      - equal:
+          path: spec.components.cozystack-api.values.cozystackAPI.nodeSelector["node-role.kubernetes.io/control-plane"]
+          value: "true"
+
+  - it: leaves both off while a blockstorMigration is in progress
+    set:
+      storage:
+        backend: blockstor
+        blockstorMigration: hold
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - notExists:
+          path: spec.components.cozystack-controller.values.cozystackController.encryptionKeys
+      - notExists:
+          path: spec.components.cozystack-api.values.cozystackAPI.encryptionKeyDrivers
+      - notExists:
+          path: spec.components.lineage-controller-webhook
