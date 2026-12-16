@@ -57,4 +57,22 @@ type ConfigSpec struct {
 	// Define resource quotas for the tenant.
 	// +kubebuilder:default:={}
 	ResourceQuotas map[string]resource.Quantity `json:"resourceQuotas,omitempty"`
+	// Volume encryption key of the tenant. It is set on the Tenant, which lives in the parent tenant's namespace, so it is set by whoever manages the Tenant there.
+	// +kubebuilder:default:={}
+	Encryption Encryption `json:"encryption"`
 }
+
+type Encryption struct {
+	// `platform`: cozystack-controller writes the key when the tenant's first volume in a tenant-key class appears, and applies `state` to it. `external`: someone else writes the key Secret, and cozystack-controller never creates, moves or deletes it. A key Secret the controller did not write is left alone in either mode.
+	// +kubebuilder:default:="platform"
+	Mode EncryptionMode `json:"mode"`
+	// For a platform key. `Active`: volumes open with the key. `Locked`: the key is withheld from kubelet, so no volume opens again until `Active`; open volumes stay open until their pod stops. `Destroyed`: locked at once and deleted 7 days later, but never while a volume under it is open; `Active` within the 7 days cancels it. After deletion nothing under the key opens again.
+	// +kubebuilder:default:="Active"
+	State EncryptionState `json:"state"`
+}
+
+// +kubebuilder:validation:Enum="platform";"external"
+type EncryptionMode string
+
+// +kubebuilder:validation:Enum="Active";"Locked";"Destroyed"
+type EncryptionState string
