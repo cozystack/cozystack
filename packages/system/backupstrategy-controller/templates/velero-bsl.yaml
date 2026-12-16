@@ -33,7 +33,7 @@ spec:
     region: {{ .Values.backupStorage.region | quote }}
     s3ForcePathStyle: {{ include "backupstrategy-controller.forcePathStyle" . | quote }}
     s3Url: {{ include "backupstrategy-controller.endpoint" . | quote }}
-    {{- if eq (include "backupstrategy-controller.bool" (list "backupStorage.insecureSkipTLSVerify" .Values.backupStorage.insecureSkipTLSVerify)) "true" }}
+    {{- if eq (include "backupstrategy-controller.insecureSkipTLSVerify" .) "true" }}
     insecureSkipTLSVerify: "true"
     {{- end }}
     {{- /* A rendered key with an empty value turns the checksum off; an absent
