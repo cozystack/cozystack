@@ -33,6 +33,7 @@ import (
 
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/apis/apps/validation"
+	"github.com/cozystack/cozystack/pkg/registry"
 )
 
 // rootTenantNamespace is the namespace of the cluster's root tenant. The root
@@ -130,10 +131,16 @@ func (r *REST) declaredQuotasByNamespace(ctx context.Context) (map[string]map[st
 // ("a tenant must not, via quota, claim more space than it was allocated"). It
 // runs inside the aggregated apiserver where Tenant writes are served, with full
 // client access to the parent and sibling HelmReleases.
-func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alpha1.Application) field.ErrorList {
+//
+// The returned error is reserved for an internal failure (a client read that
+// did not complete), which the caller surfaces as a server error. It is kept
+// separate from the field.ErrorList so that such a failure is not reported to
+// the client as an input-validation error: a declaration the gate never
+// finished reading is not thereby invalid.
+func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alpha1.Application) (field.ErrorList, error) {
 	allErrs := field.ErrorList{}
 	if r.kindName != validation.TenantKind {
-		return allErrs
+		return allErrs, nil
 	}
 	fldPath := field.NewPath("spec").Child(resourceQuotasField)
 
@@ -143,16 +150,16 @@ func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alph
 	}
 	childQuota, err := parseDeclaredQuotas(raw)
 	if err != nil {
-		return append(allErrs, field.Invalid(fldPath, "", err.Error()))
+		return append(allErrs, field.Invalid(fldPath, "", err.Error())), nil
 	}
 	if len(childQuota) == 0 {
 		// Unbounded child: shares the parent pool, allowed at declaration time.
-		return allErrs
+		return allErrs, nil
 	}
 
 	declared, err := r.declaredQuotasByNamespace(ctx)
 	if err != nil {
-		return append(allErrs, field.InternalError(fldPath, err))
+		return nil, registry.WrapPreservingStatus("failed to list tenant quotas", err, r.gvr.GroupResource(), app.Name)
 	}
 	// The incoming declaration replaces the stored one, so that the child's
 	// sub-tree draws what the child declares from the child.
@@ -183,7 +190,7 @@ func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alph
 		// never evicted) — the tenant-quota controller is the runtime backstop.
 		poolUsed, err := r.parentPoolUsage(ctx, owner, res, declared)
 		if err != nil {
-			return append(allErrs, field.InternalError(fldPath, err))
+			return nil, registry.WrapPreservingStatus("failed to read tenant quota usage", err, r.gvr.GroupResource(), app.Name)
 		}
 		used := poolUsed[usageKey(res)]
 		remaining := parentLimit.DeepCopy()
@@ -195,7 +202,7 @@ func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alph
 					want.String(), res, remaining.String(), owner, parentLimit.String(), allocated.String(), used.String())))
 		}
 	}
-	return allErrs
+	return allErrs, nil
 }
 
 // addQuotas adds src into dst in place, per resource key.

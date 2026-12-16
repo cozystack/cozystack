@@ -19,11 +19,13 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -272,7 +274,7 @@ func TestValidateTenantResourceQuotas(t *testing.T) {
 			r := newTenantREST(t, objects...)
 
 			app := childApplication(t, tc.childName, tc.childNS, tc.childQuotas)
-			errs := r.validateTenantResourceQuotas(context.Background(), app)
+			errs, _ := r.validateTenantResourceQuotas(context.Background(), app)
 			gotDenied := len(errs) > 0
 			if gotDenied != tc.wantDenied {
 				t.Fatalf("validateTenantResourceQuotas denied=%v, want %v (errors: %v)", gotDenied, tc.wantDenied, errs)
@@ -292,13 +294,13 @@ func TestValidateTenantResourceQuotas_UpdateExcludesSelf(t *testing.T) {
 	r := newTenantREST(t, parent, self)
 
 	app := childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "9"})
-	if errs := r.validateTenantResourceQuotas(context.Background(), app); len(errs) > 0 {
+	if errs, _ := r.validateTenantResourceQuotas(context.Background(), app); len(errs) > 0 {
 		t.Fatalf("update of own quota within parent budget should be allowed, got: %v", errs)
 	}
 
 	// Raising bar above the full parent budget is still rejected.
 	appOver := childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "11"})
-	if errs := r.validateTenantResourceQuotas(context.Background(), appOver); len(errs) == 0 {
+	if errs, _ := r.validateTenantResourceQuotas(context.Background(), appOver); len(errs) == 0 {
 		t.Fatalf("update of own quota above parent budget should be denied")
 	}
 }
@@ -314,11 +316,11 @@ func TestValidateTenantResourceQuotas_PoolUsage(t *testing.T) {
 		used := usageQuota(t, "tenant-foo", "tenant-quota", map[string]string{"limits.cpu": "8"})
 		r := newTenantREST(t, parent, used)
 
-		denied := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "10"}))
+		denied, _ := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "10"}))
 		if len(denied) == 0 {
 			t.Fatalf("child cpu=10 should be denied when parent pool already uses 8 of 10")
 		}
-		allowed := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"}))
+		allowed, _ := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"}))
 		if len(allowed) > 0 {
 			t.Fatalf("child cpu=2 should be allowed (2 left), got: %v", allowed)
 		}
@@ -335,7 +337,7 @@ func TestValidateTenantResourceQuotas_PoolUsage(t *testing.T) {
 
 		// Raising bar to 9 must still be allowed: bar's own usage is in its own
 		// pool, and as the tenant being updated it is excluded anyway.
-		if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "9"})); len(errs) > 0 {
+		if errs, _ := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "9"})); len(errs) > 0 {
 			t.Fatalf("raising own quota within budget must be allowed, got: %v", errs)
 		}
 	})
@@ -345,7 +347,7 @@ func TestValidateTenantResourceQuotas_PoolUsage(t *testing.T) {
 		used := usageQuota(t, "tenant-foo", "tenant-quota", map[string]string{"requests.example.com/device": "2"})
 		r := newTenantREST(t, parent, used)
 
-		if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"example.com/device": "1"})); len(errs) == 0 {
+		if errs, _ := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"example.com/device": "1"})); len(errs) == 0 {
 			t.Fatalf("child example.com/device=1 should be denied when the parent pool already uses 2 of 2")
 		}
 	})
@@ -355,7 +357,7 @@ func TestValidateTenantResourceQuotas_PoolUsage(t *testing.T) {
 		used := usageQuota(t, "tenant-foo", "tenant-quota", map[string]string{"requests.example.com/device": "1"})
 		r := newTenantREST(t, parent, used)
 
-		if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"example.com/device": "1"})); len(errs) > 0 {
+		if errs, _ := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"example.com/device": "1"})); len(errs) > 0 {
 			t.Fatalf("child example.com/device=1 should be allowed when the parent pool uses 1 of 2, got: %v", errs)
 		}
 	})
@@ -365,7 +367,7 @@ func TestValidateTenantResourceQuotas_PoolUsage(t *testing.T) {
 	t.Run("absent usage degrades to budget-only check", func(t *testing.T) {
 		parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "10"})
 		r := newTenantREST(t, parent)
-		if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "10"})); len(errs) > 0 {
+		if errs, _ := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "10"})); len(errs) > 0 {
 			t.Fatalf("with no recorded usage a full-budget child must be allowed, got: %v", errs)
 		}
 	})
@@ -427,7 +429,7 @@ func TestValidateTenantResourceQuotas_PerResourceOwner(t *testing.T) {
 	}}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			errs := newTenantREST(t, tc.objects...).validateTenantResourceQuotas(context.Background(), tc.child)
+			errs, _ := newTenantREST(t, tc.objects...).validateTenantResourceQuotas(context.Background(), tc.child)
 			if denied := len(errs) > 0; denied != tc.denied {
 				t.Fatalf("validateTenantResourceQuotas denied=%v, want %v (errors: %v)", denied, tc.denied, errs)
 			}
@@ -439,11 +441,11 @@ func TestValidateTenantResourceQuotas_PerResourceOwner(t *testing.T) {
 // pass admission, and one already stored must not free budget for others.
 func TestValidateTenantResourceQuotas_NegativeAmount(t *testing.T) {
 	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
-	if errs := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "-1000"})); len(errs) == 0 {
+	if errs, _ := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "-1000"})); len(errs) == 0 {
 		t.Fatalf("a negative cpu amount must be refused")
 	}
 	stored := tenantHelmRelease(t, "qux", "tenant-foo", map[string]string{"cpu": "-1000"})
-	if errs := newTenantREST(t, parent, stored).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "5"})); len(errs) == 0 {
+	if errs, _ := newTenantREST(t, parent, stored).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "5"})); len(errs) == 0 {
 		t.Fatalf("a stored negative cpu amount must not raise the parent's remaining 4")
 	}
 }
@@ -455,12 +457,87 @@ func TestValidateTenantResourceQuotas_ExactKey(t *testing.T) {
 	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
 	child := childApplication(t, "bar", "tenant-foo", nil)
 	child.Spec.Raw = []byte(`{"resourceQuotas":{"cpu":"100"},"resourcequotas":{"cpu":"1"}}`)
-	if errs := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), child); len(errs) == 0 {
+	if errs, _ := newTenantREST(t, parent).validateTenantResourceQuotas(context.Background(), child); len(errs) == 0 {
 		t.Fatalf("a child rendering cpu=100 under a parent with cpu=4 must be refused")
 	}
 	sibling := tenantHelmRelease(t, "qux", "tenant-foo", nil)
 	sibling.Spec.Values.Raw = []byte(`{"resourceQuotas":{"cpu":"3"},"ResourceQuotas":{"cpu":"0"}}`)
-	if errs := newTenantREST(t, parent, sibling).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"})); len(errs) == 0 {
+	if errs, _ := newTenantREST(t, parent, sibling).validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"})); len(errs) == 0 {
 		t.Fatalf("a sibling rendering cpu=3 leaves 1 of the parent's 4; cpu=2 must be refused")
+	}
+}
+
+// failListClient makes List return listErr for the object lists failList
+// selects, and delegates every other call to the wrapped client. It embeds
+// client.WithWatch so one wrapper fits both REST client fields (c
+// client.Client, w client.WithWatch).
+type failListClient struct {
+	client.WithWatch
+	failList func(client.ObjectList) bool
+	listErr  error
+}
+
+func (c failListClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if c.failList(list) {
+		return c.listErr
+	}
+	return c.WithWatch.List(ctx, list, opts...)
+}
+
+func isHelmReleaseList(l client.ObjectList) bool { _, ok := l.(*helmv2.HelmReleaseList); return ok }
+func isResourceQuotaList(l client.ObjectList) bool {
+	_, ok := l.(*corev1.ResourceQuotaList)
+	return ok
+}
+
+// TestValidateTenantResourceQuotas_InternalErrorNotInvalid: when a client read
+// backing the quota check fails, the gate returns a server error and no field
+// errors. A read that never completed cannot prove the declaration invalid, so
+// the failure must not reach the client as an input-validation error (HTTP 422
+// via apierrors.NewInvalid). A typed backend status (e.g. 503) is preserved; an
+// untyped error is wrapped and surfaces as a generic server error (HTTP 500).
+func TestValidateTenantResourceQuotas_InternalErrorNotInvalid(t *testing.T) {
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "4"})
+	child := childApplication(t, "bar", "tenant-foo", map[string]string{"cpu": "2"})
+
+	// (a) the tenant listing fails (declaredQuotasByNamespace, via r.c) with a
+	// typed backend status; the status (and thus its retryable class) is kept,
+	// not flattened, and it is never reported as Invalid.
+	ra := newTenantREST(t, parent)
+	ra.c = failListClient{
+		WithWatch: ra.w,
+		failList:  isHelmReleaseList,
+		listErr:   apierrors.NewServiceUnavailable("backend unavailable"),
+	}
+	errs, err := ra.validateTenantResourceQuotas(context.Background(), child)
+	if len(errs) != 0 {
+		t.Fatalf("an internal failure must not produce field errors, got: %v", errs)
+	}
+	if apierrors.IsInvalid(err) {
+		t.Fatalf("an internal failure must not be reported as Invalid, got: %v", err)
+	}
+	if !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("a typed backend status must be preserved, got: %v", err)
+	}
+
+	// (b) reading pool usage fails (parentPoolUsage, via r.w) with an untyped
+	// error, reached only after the tenant listing succeeds and an owner is
+	// found; it surfaces as a non-Invalid server error wrapping the cause.
+	sentinel := errors.New("synthetic list failure")
+	rb := newTenantREST(t, parent)
+	rb.w = failListClient{
+		WithWatch: rb.w,
+		failList:  isResourceQuotaList,
+		listErr:   sentinel,
+	}
+	errs, err = rb.validateTenantResourceQuotas(context.Background(), child)
+	if len(errs) != 0 {
+		t.Fatalf("an internal failure must not produce field errors, got: %v", errs)
+	}
+	if err == nil || apierrors.IsInvalid(err) {
+		t.Fatalf("an untyped internal failure must return a non-Invalid error, got: %v", err)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("the wrapped error must preserve the cause, got: %v", err)
 	}
 }
