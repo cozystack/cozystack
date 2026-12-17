@@ -1,0 +1,100 @@
+suite: Kafka and RabbitMQ strategies — S3 endpoint CA and skip-verify wiring
+
+# The scripts choose the curl TLS flag from what the chart mounts and passes:
+# a CA at /etc/s3-ca wins, -k only on the explicit opt-in. These pin the chart
+# side of that contract for both strategies.
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+set:
+  backupStorage.bucketNameOverride: test-bucket
+
+tests:
+  - it: "kafka default: no S3 CA volume, skip-verify off"
+    template: templates/strategy-kafka-default.yaml
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes
+      - notExists:
+          path: spec.template.spec.containers[0].volumeMounts
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "false"
+
+  - it: "kafka endpointCASecretName: optional CA volume mounted at /etc/s3-ca"
+    template: templates/strategy-kafka-default.yaml
+    set:
+      backupStorage.endpointCASecretName: my-s3-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: s3-ca
+            secret:
+              secretName: my-s3-ca
+              optional: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: s3-ca
+            mountPath: /etc/s3-ca
+            readOnly: true
+
+  - it: "kafka insecureSkipTLSVerify=true reaches the Pod as the explicit opt-in"
+    template: templates/strategy-kafka-default.yaml
+    set:
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
+
+  - it: "rabbitmq default: no S3 CA volume, skip-verify off"
+    template: templates/strategy-rabbitmq-default.yaml
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes
+      - notExists:
+          path: spec.template.spec.containers[0].volumeMounts
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "false"
+
+  - it: "rabbitmq endpointCASecretName: optional CA volume mounted at /etc/s3-ca"
+    template: templates/strategy-rabbitmq-default.yaml
+    set:
+      backupStorage.endpointCASecretName: my-s3-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: s3-ca
+            secret:
+              secretName: my-s3-ca
+              optional: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: s3-ca
+            mountPath: /etc/s3-ca
+            readOnly: true
+
+  - it: "rabbitmq insecureSkipTLSVerify=true reaches the Pod as the explicit opt-in"
+    template: templates/strategy-rabbitmq-default.yaml
+    set:
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
+
