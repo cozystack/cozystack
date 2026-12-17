@@ -465,6 +465,13 @@ write_backup_object() {
   grep -qE -- '(^| )-k( |$)' "$STATE/curl_args"
 }
 
+@test "a Secret carrying only tls.crt is used as the CA" {
+  init_stubs
+  cadir="$STATE/s3-ca"; mkdir -p "$cadir"; printf 'ca\n' > "$cadir/tls.crt"
+  MODE=cleanup DELETE_CODE=204 S3_ENDPOINT="https://s3.example.org" S3_CA_DIR="$cadir" bash "$SCRIPT"
+  grep -qF -- "--cacert $cadir/tls.crt" "$STATE/curl_args"
+}
+
 @test "a mounted CA wins over insecureSkipTLSVerify" {
   init_stubs
   cadir="$STATE/s3-ca"; mkdir -p "$cadir"; printf 'ca\n' > "$cadir/ca.crt"
