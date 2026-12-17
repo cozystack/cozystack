@@ -1,0 +1,143 @@
+suite: backups of the own-bucket flow are released from delete-backup on uninstall
+
+# The operator needs <release>-s3-creds to honour percona.com/delete-backup
+# once the cluster is gone, and helm uninstall deletes that Secret, so a
+# post-delete hook takes the finalizer off the release's backups. The script
+# itself is exercised in hack/mongodb-backup-finalizers-hook_test.bats.
+
+templates:
+  - templates/hooks/backup-finalizers.yaml
+
+release:
+  name: test-mongodb
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cozy.local
+
+tests:
+  - it: renders with backups off, since backups taken earlier still point at the old Secret
+    asserts:
+      - hasDocuments:
+          count: 4
+
+  - it: runs the Job as a post-delete hook after its account and role
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-delete
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "10"
+        documentSelector:
+          path: kind
+          value: Job
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "0"
+        documentSelector:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "5"
+        documentSelector:
+          path: kind
+          value: Role
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "5"
+        documentSelector:
+          path: kind
+          value: RoleBinding
+
+  - it: selects the backups by the release's Secret in the release's namespace
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CREDENTIALS_SECRET
+            value: test-mongodb-s3-creds
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE
+            value: tenant-test
+
+  - it: bounds the Job and lets it reach the apiserver as its own account
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 270
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: test-mongodb-backup-finalizers
+      - equal:
+          path: spec.template.metadata.labels["policy.cozystack.io/allow-to-apiserver"]
+          value: "true"
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ^clastix/kubectl:v[0-9]+\.[0-9]+(\.[0-9]+)?@sha256:[0-9a-f]{64}$
+
+  - it: grants only reading and patching backups, and nothing on Secrets
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["psmdb.percona.com"]
+              resources: ["perconaservermongodbbackups"]
+              verbs: ["get", "list", "patch"]
+
+  - it: binds the role to the hook's account in the release namespace
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: test-mongodb-backup-finalizers
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: test-mongodb-backup-finalizers
+              namespace: tenant-test
+
+  - it: keeps the hook's name within the 63 characters of a Job name for the longest release name
+    release:
+      name: mongodb-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mongodb-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-backup-fi
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: mongodb-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-backup-fi
+        documentSelector:
+          path: kind
+          value: Job
+      - equal:
+          path: roleRef.name
+          value: mongodb-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-backup-fi
+        documentSelector:
+          path: kind
+          value: RoleBinding
+      - equal:
+          path: subjects[0].name
+          value: mongodb-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-backup-fi
+        documentSelector:
+          path: kind
+          value: RoleBinding
