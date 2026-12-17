@@ -168,6 +168,7 @@ databases: {}
 ## @field {bool} [insecureSkipTLSVerify] - Skip TLS verification for the S3 endpoint (self-signed, e.g. in-cluster seaweedfs). Ignored when useSystemBucket is true (the platform backupStorage knob applies instead).
 ## @field {string} [s3AccessKey] - Access key for S3 authentication. Ignored when useSystemBucket is true (credentials come from the projected cozy-backups-creds).
 ## @field {string} [s3SecretKey] - Secret key for S3 authentication. Ignored when useSystemBucket is true (credentials come from the projected cozy-backups-creds).
+## @field {Resources} [resources] - CPU and memory for the backup agent (pbm-agent) in each MongoDB pod, applied the same way as `resources`. When omitted, the agent gets requests of 100m CPU and 256Mi memory and limits of 1 CPU and 1Gi memory. pbm-agent restores half as many collections at once as the node has CPUs, so a large database on a node with many cores can need more than 1Gi.
 
 ## @param {Backup} backup - Backup configuration.
 ## @x-kubernetes-validations [{rule: "!(has(self.useSystemBucket) && self.useSystemBucket) || (has(self.enabled) && self.enabled)", message: "backup.useSystemBucket requires backup.enabled: the percona-backup-mongodb agents only run when backups are enabled"}]
@@ -181,6 +182,7 @@ backup:
   insecureSkipTLSVerify: false
   s3AccessKey: ""
   s3SecretKey: ""
+  resources: {}
 
 ##
 ## @section Bootstrap (recovery) parameters

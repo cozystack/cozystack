@@ -259,6 +259,22 @@ spec:
     enabled: {{ .Values.backup.enabled | default false }}
     image: percona/percona-backup-mongodb:2.11.0
     {{- /*
+      Explicit resources for the backup-agent (pbm-agent) container. Left
+      unset, a tenant with resourceQuotas gives it the 128Mi LimitRange
+      default, and pbm-agent is OOM-killed within seconds of a logical
+      restore (the restore then stays running for good) or of a backup of a
+      few hundred megabytes. A restore of a 160 MB database peaked at 735Mi.
+      backup.resources overrides the defaults for a larger database, sized
+      the same way as the MongoDB replicas. cpu and memory fall back to their
+      defaults separately, so setting only cpu keeps the memory default.
+    */}}
+    {{- $agentResources := dict "requests" (dict "cpu" "100m" "memory" "256Mi") "limits" (dict "cpu" "1" "memory" "1Gi") }}
+    {{- with .Values.backup.resources }}
+    {{-   $agentResources = include "cozy-lib.yaml.fromYaml" (list (include "cozy-lib.resources.sanitize" (list . $)) "backup.resources") | fromJson | mergeOverwrite $agentResources }}
+    {{- end }}
+    resources:
+      {{- toYaml $agentResources | nindent 6 }}
+    {{- /*
       useSystemBucket: keep enabled (so the pbm agents run) but omit the static
       storage/tasks/pitr. The chart cannot know the platform bucket/endpoint at
       render time, so the cozy-default BackupClass driver SSA-injects
