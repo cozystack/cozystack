@@ -13,7 +13,7 @@ Project-side conventions for commits, branches, and pull requests in Cozystack.
 - [ ] If the change implements a design proposal, the PR stays draft until the proposal is merged in cozystack/community ([CONTRIBUTING.md](../../CONTRIBUTING.md#where-do-i-file))
 - [ ] Every new or changed test was seen to fail without the change it covers, or under a mutation of the behaviour it pins, and the commit body says how; if an e2e failure could not be observed locally or in CI, the commit body says so and why, for the reviewer to decide (see [New Tests and Checks](#new-tests-and-checks))
 - [ ] Filled in "New checks" in the PR template for anything that can fail somebody else's change, or wrote "None"
-- [ ] Walked the [Downstream Repositories](#downstream-repositories) trigger map against the diff, and linked a follow-up (a PR, or an issue when the PR is out of scope) in every repository the change reaches
+- [ ] Walked the [Satellite Repositories](#satellite-repositories) trigger map against the diff, and linked a follow-up (a PR, or an issue when the PR is out of scope) in every repository the change reaches
 - [ ] Every downstream patch the PR adds or changes links its upstream counterpart, or the PR says why there is none (see [Patches to other projects' code](../../CONTRIBUTING.md#patches-to-other-projects-code))
 
 ## Regenerate Artifacts Before Committing
@@ -178,7 +178,7 @@ git push --force origin my-feature
 
 ## Pull Request Body
 
-Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block, the "New checks" section, which takes an entry per check or "None" (see [New Tests and Checks](#new-tests-and-checks)), and the [Downstream Repositories](#downstream-repositories) checklist.
+Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block, the "New checks" section, which takes an entry per check or "None" (see [New Tests and Checks](#new-tests-and-checks)), and the [Satellite Repositories](#satellite-repositories) checklist.
 
 Link the issues the PR addresses in its body. Use `Closes #N` when it fully resolves an issue, or `Closes owner/repository#N` for another repository; link partial work without a closing keyword. A closing keyword in a commit can close the issue on merge into the default branch, but does not create the PR's linked-issue entry. Put the reference in the PR body even when the commit already carries it.
 
@@ -202,9 +202,11 @@ The PR body is read once, next to those commits, so it does not repeat them. Its
 
 Size a commit body against accepted commits touching the same files, not against a fixed line cap, which cuts the answers before the narrative. After shortening any of these texts, check that every must-keep fact survived, that every number still sits next to the version or setup it was measured on, that nothing new was added, and that a claim about a set ("every caller", "never happens") is backed by a grep or rewritten as a mechanism.
 
-## Downstream Repositories
+<a id="downstream-repositories"></a>
 
-Cozystack is upstream for repositories that are **not** kept in sync with it automatically. A change here can break them silently, because nothing in CI compares the two sides.
+## Satellite Repositories
+
+Satellite repositories build on Cozystack or restate parts of it, and **none** of them is kept in sync with it automatically. A change here can break them silently, because nothing in CI compares the two sides.
 
 The failure is structural, not hypothetical. The website's docs generator works from an app list hardcoded in its own `Makefile`, and a package that nobody adds to that list is simply skipped, in silence. `packages/apps/opensearch` ships today with a `README.md` and a `values.schema.json` and has no reference page on the site at all; `packages/apps/bucket` has only a hand-written page, which no generator keeps in step with its values. Nobody broke either of them — the coupling just had no owner.
 
@@ -309,9 +311,9 @@ Not coupled to the API: it holds Terraform that provisions bare nodes, with no C
 Its contributor onboarding, `contributors/README.md`, restates this repository's commit and PR conventions for people rather than agents, by hand and with no check against this file.
 
 - Change the commit convention in this file (the types, the scopes, the sign-off, the `Assisted-by: LLM` trailer) → its "Commit" section restates all of them, the attribution trailer included, and needs the same change.
-- Change the PR template or the downstream checklist → its "Open the pull request" section restates how to fill the template in.
+- Change the PR template or the satellite checklist → its "Open the pull request" section restates how to fill the template in.
 
-### Not a downstream repository
+### Not a satellite repository
 
 `cozystack-ui` is archived. The console was vendored into `packages/system/dashboard/images/console`, so a UI change belongs in this repo, in the same PR.
 

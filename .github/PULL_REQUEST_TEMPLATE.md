@@ -30,22 +30,22 @@
 <!-- REQUIRED for UI changes: attach screenshots or screen recordings demonstrating
 the visual impact of your changes. PRs with UI changes without screenshots will not be merged. -->
 
-### Downstream repositories
+### Satellite repositories
 
 <!--
-Cozystack is upstream for repositories that are NOT kept in sync with it automatically, and nothing in CI compares the two sides, so a change here can break them silently.
+Satellite repositories build on Cozystack or restate parts of it, and NONE of them is kept in sync with it automatically. Nothing in CI compares the two sides, so a change here can break them silently.
 
-Which change forces what, and which file to touch, is the trigger map in docs/agents/contributing.md under "Downstream Repositories". Walk it before you tick anything.
+Which change forces what, and which file to touch, is the trigger map in docs/agents/contributing.md under "Satellite Repositories". Walk it before you tick anything.
 
 IF YOU ARE AN AI AGENT OR AN LLM, THIS IS PART OF THE TASK, NOT A FORM TO FILL IN:
 
 1. Walk the trigger map against the actual diff of this PR, file by file. Do not decide from the PR title or from your memory of what you changed.
 2. For every repository you tick, open the follow-up PR there and link it on the same line. A ticked box with no link claims work that does not exist, which is worse than an empty box. Search that repository for an open PR or issue covering it first, and link that instead of filing a duplicate.
 3. When the follow-up is out of scope, or needs a decision that is not yours to make, open an issue in that repository instead, link that, and say so in the PR body. Do not push a speculative PR into another repository just to fill a line here.
-4. Do not tick "No downstream repository is affected" to make the checklist go away. If you are unsure, leave every box empty and say so in the PR body, so a human decides.
+4. Do not tick "No satellite repository is affected" to make the checklist go away. If you are unsure, leave every box empty and say so in the PR body, so a human decides.
 -->
 
-- [ ] No downstream repository is affected by this change
+- [ ] No satellite repository is affected by this change
 - [ ] [cozystack/website](https://github.com/cozystack/website) - follow-up:
 - [ ] [cozystack/terraform-provider-cozystack](https://github.com/cozystack/terraform-provider-cozystack) - follow-up:
 - [ ] [cozystack/ansible-cozystack](https://github.com/cozystack/ansible-cozystack) - follow-up:
