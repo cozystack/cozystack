@@ -1938,3 +1938,275 @@ func TestReconcileAltinityRestore_DoesNotReuseAJobItDoesNotControl(t *testing.T)
 		}
 	}
 }
+
+// onSystemBucket returns app with spec.backup.useSystemBucket set.
+func onSystemBucket(t *testing.T, app *unstructured.Unstructured, on bool) *unstructured.Unstructured {
+	t.Helper()
+	if err := unstructured.SetNestedField(app.Object, on, "spec", "backup", "useSystemBucket"); err != nil {
+		t.Fatalf("set useSystemBucket: %v", err)
+	}
+	return app
+}
+
+func endpointCASecret(namespace string, data map[string][]byte) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "s3-ca"}, Data: data}
+}
+
+// The sidecar of a useSystemBucket application trusts the platform CA only
+// through the projection, which carries nothing when the namespace lacks the
+// Secret; the job would then die on an x509 error inside clickhouse-backup.
+func TestReconcileAltinity_RefusesABackupTheEndpointCACannotReach(t *testing.T) {
+	pemCA := testCertPEM(t, true, time.Now().Add(time.Hour))
+	cases := []struct {
+		name            string
+		caSecretName    string
+		useSystemBucket bool
+		secret          *corev1.Secret
+		insecure        string
+		wantFailed      bool
+	}{
+		{name: "CA Secret present", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"ca.crt": pemCA})},
+		{name: "CA Secret missing", caSecretName: "s3-ca", useSystemBucket: true, wantFailed: true},
+		{name: "CA Secret missing with skip-verify", caSecretName: "s3-ca", useSystemBucket: true, insecure: "true"},
+		{name: "CA Secret missing with skip-verify off", caSecretName: "s3-ca", useSystemBucket: true, insecure: "false", wantFailed: true},
+		{name: "CA Secret with tls.crt only", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"tls.crt": pemCA})},
+		{name: "CA Secret without a bundle", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"tls.key": []byte("KEY")}), wantFailed: true},
+		{name: "CA Secret with an empty ca.crt", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"ca.crt": {}}), wantFailed: true},
+		{name: "CA Secret whose ca.crt holds no certificate", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"ca.crt": []byte("not a PEM bundle")}), wantFailed: true},
+		{name: "application on its own bucket", caSecretName: "s3-ca"},
+		{name: "no platform CA", useSystemBucket: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := metav1.Now()
+			backupJob := &backupsv1alpha1.BackupJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+				Spec: backupsv1alpha1.BackupJobSpec{
+					ApplicationRef:  newAltinityClickHouseRef("ch-test"),
+					BackupClassName: "clickhouse-backup",
+				},
+				Status: backupsv1alpha1.BackupJobStatus{StartedAt: &now},
+			}
+			objs := []client.Object{backupJob, newAltinityStrategy("clickhouse-strategy")}
+			if tc.secret != nil {
+				objs = append(objs, tc.secret)
+			}
+			app := onSystemBucket(t, newAltinityClickHouseApp("ch-test", "tenant-test"), tc.useSystemBucket)
+			r, _, _ := newAltinityTestEnv(t, app, clientfake.NewClientBuilder().WithObjects(objs...))
+			r.CredentialsConfig.EndpointCASecretName = tc.caSecretName
+			r.CredentialsConfig.InsecureSkipTLSVerify = tc.insecure
+			resolved := &ResolvedBackupConfig{
+				StrategyRef: corev1.TypedLocalObjectReference{
+					APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+					Kind:     strategyv1alpha1.AltinityStrategyKind,
+					Name:     "clickhouse-strategy",
+				},
+			}
+			ctx := context.Background()
+			j := &backupsv1alpha1.BackupJob{}
+			if err := r.Get(ctx, client.ObjectKeyFromObject(backupJob), j); err != nil {
+				t.Fatalf("get BackupJob: %v", err)
+			}
+			if _, err := r.reconcileAltinity(ctx, j, resolved); err != nil {
+				t.Fatalf("reconcileAltinity: %v", err)
+			}
+			jobs := &batchv1.JobList{}
+			if err := r.List(ctx, jobs, client.InNamespace("tenant-test")); err != nil {
+				t.Fatalf("list Jobs: %v", err)
+			}
+			if !tc.wantFailed {
+				if len(jobs.Items) != 1 || j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
+					t.Errorf("got %d strategy Jobs and phase %q, want the Job to run", len(jobs.Items), j.Status.Phase)
+				}
+				return
+			}
+			if len(jobs.Items) != 0 {
+				t.Errorf("a strategy Job was created although the sidecar cannot verify the endpoint")
+			}
+			if j.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(j.Status.Message, "s3-ca") {
+				t.Errorf("phase %q, message %q: want Failed naming the Secret", j.Status.Phase, j.Status.Message)
+			}
+		})
+	}
+}
+
+// The projection runs before the check; a CA Secret that appears between
+// the two is in the namespace but not yet in the file the sidecar mounts,
+// so the Job waits for the next projection and its propagation instead of
+// starting a sidecar that cannot verify the endpoint.
+func TestReconcileAltinity_WaitsForTheCAToBeProjected(t *testing.T) {
+	for name, projectFirst := range map[string]bool{
+		"credentials Secret without the CA": true,
+		"credentials Secret not projected":  false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := metav1.Now()
+			backupJob := &backupsv1alpha1.BackupJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+				Spec: backupsv1alpha1.BackupJobSpec{
+					ApplicationRef:  newAltinityClickHouseRef("ch-test"),
+					BackupClassName: "clickhouse-backup",
+				},
+				Status: backupsv1alpha1.BackupJobStatus{StartedAt: &now},
+			}
+			app := onSystemBucket(t, newAltinityClickHouseApp("ch-test", "tenant-test"), true)
+			r, _, _ := newAltinityTestEnv(t, app,
+				clientfake.NewClientBuilder().WithObjects(backupJob, newAltinityStrategy("clickhouse-strategy"), altinityPlatformSource()))
+			r.CredentialsConfig = altinityTestCredentials
+			r.CredentialsConfig.EndpointCASecretName = "s3-ca"
+			resolved := &ResolvedBackupConfig{
+				StrategyRef: corev1.TypedLocalObjectReference{
+					APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+					Kind:     strategyv1alpha1.AltinityStrategyKind,
+					Name:     "clickhouse-strategy",
+				},
+			}
+			ctx := context.Background()
+			if projectFirst {
+				settleProjectionWithoutCA(t, r.Client, r.CredentialsConfig)
+			}
+			if err := r.Create(ctx, endpointCASecret("tenant-test", map[string][]byte{"ca.crt": testCertPEM(t, true, time.Now().Add(time.Hour))})); err != nil {
+				t.Fatalf("create CA Secret: %v", err)
+			}
+			j := &backupsv1alpha1.BackupJob{}
+			if err := r.Get(ctx, client.ObjectKeyFromObject(backupJob), j); err != nil {
+				t.Fatalf("get BackupJob: %v", err)
+			}
+			res, err := r.reconcileAltinity(ctx, j, resolved)
+			if err != nil {
+				t.Fatalf("reconcileAltinity: %v", err)
+			}
+			jobs := &batchv1.JobList{}
+			if err := r.List(ctx, jobs, client.InNamespace("tenant-test")); err != nil {
+				t.Fatalf("list Jobs: %v", err)
+			}
+			if len(jobs.Items) != 0 {
+				t.Errorf("a strategy Job was created before the CA reached the credentials Secret")
+			}
+			if j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed || res.RequeueAfter <= 0 {
+				t.Errorf("phase %q, RequeueAfter %s: want the backup held, not failed", j.Status.Phase, res.RequeueAfter)
+			}
+		})
+	}
+}
+
+func TestReconcileAltinityRestore_WaitsForTheCAToBeProjected(t *testing.T) {
+	now := metav1.Now()
+	backup := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: "ch-backup", Namespace: "tenant-test"},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: newAltinityClickHouseRef("ch-test"),
+			StrategyRef: corev1.TypedLocalObjectReference{
+				APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+				Kind:     strategyv1alpha1.AltinityStrategyKind,
+				Name:     "clickhouse-strategy",
+			},
+			TakenAt: now,
+		},
+	}
+	restoreJob := &backupsv1alpha1.RestoreJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test"},
+		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup.Name}},
+		Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &now, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
+	}
+	app := onSystemBucket(t, newAltinityClickHouseApp("ch-test", "tenant-test"), true)
+	_, rr, _ := newAltinityTestEnv(t, app,
+		clientfake.NewClientBuilder().WithObjects(newAltinityStrategy("clickhouse-strategy"), backup, restoreJob, altinityPlatformSource()))
+	rr.CredentialsConfig = altinityTestCredentials
+	rr.CredentialsConfig.EndpointCASecretName = "s3-ca"
+	ctx := context.Background()
+	settleProjectionWithoutCA(t, rr.Client, rr.CredentialsConfig)
+	if err := rr.Create(ctx, endpointCASecret("tenant-test", map[string][]byte{"ca.crt": testCertPEM(t, true, time.Now().Add(time.Hour))})); err != nil {
+		t.Fatalf("create CA Secret: %v", err)
+	}
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := rr.Get(ctx, client.ObjectKeyFromObject(restoreJob), rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	res, err := rr.reconcileAltinityRestore(ctx, rj, backup)
+	if err != nil {
+		t.Fatalf("reconcileAltinityRestore: %v", err)
+	}
+	jobs := &batchv1.JobList{}
+	if err := rr.List(ctx, jobs, client.InNamespace("tenant-test")); err != nil {
+		t.Fatalf("list Jobs: %v", err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Errorf("a restore Job was created before the CA reached the credentials Secret")
+	}
+	if rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed || res.RequeueAfter <= 0 {
+		t.Errorf("phase %q, RequeueAfter %s: want the restore held, not failed", rj.Status.Phase, res.RequeueAfter)
+	}
+}
+
+func altinityPlatformSource() *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "platform-creds", Namespace: "cozy-system"},
+		Data: map[string][]byte{
+			"accessKey": []byte("AK"), "secretKey": []byte("SK"),
+			"endpoint": []byte("s3.example.com"), "bucketName": []byte("bucket-a"),
+		},
+	}
+}
+
+// settleProjectionWithoutCA projects the credentials into tenant-test
+// before any CA Secret exists there, with a stamp old enough that the
+// propagation wait does not hold the job.
+func settleProjectionWithoutCA(t *testing.T, c client.Client, cfg BackupCredentialsConfig) {
+	t.Helper()
+	ctx := context.Background()
+	if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-test"); err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	projected := &corev1.Secret{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-test", Name: "cozy-backups-creds"}, projected); err != nil {
+		t.Fatalf("get projected Secret: %v", err)
+	}
+	projected.Annotations[credentialsUpdatedAtAnnotation] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	if err := c.Update(ctx, projected); err != nil {
+		t.Fatalf("age the stamp: %v", err)
+	}
+}
+
+func TestReconcileAltinityRestore_RefusesARestoreTheEndpointCACannotReach(t *testing.T) {
+	now := metav1.Now()
+	backup := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: "ch-backup", Namespace: "tenant-test"},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: newAltinityClickHouseRef("ch-test"),
+			StrategyRef: corev1.TypedLocalObjectReference{
+				APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+				Kind:     strategyv1alpha1.AltinityStrategyKind,
+				Name:     "clickhouse-strategy",
+			},
+			TakenAt: now,
+		},
+	}
+	restoreJob := &backupsv1alpha1.RestoreJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test"},
+		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup.Name}},
+		Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &now, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
+	}
+	app := onSystemBucket(t, newAltinityClickHouseApp("ch-test", "tenant-test"), true)
+	_, rr, _ := newAltinityTestEnv(t, app,
+		clientfake.NewClientBuilder().WithObjects(newAltinityStrategy("clickhouse-strategy"), backup, restoreJob))
+	rr.CredentialsConfig.EndpointCASecretName = "s3-ca"
+	ctx := context.Background()
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := rr.Get(ctx, client.ObjectKeyFromObject(restoreJob), rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	if _, err := rr.reconcileAltinityRestore(ctx, rj, backup); err != nil {
+		t.Fatalf("reconcileAltinityRestore: %v", err)
+	}
+	jobs := &batchv1.JobList{}
+	if err := rr.List(ctx, jobs, client.InNamespace("tenant-test")); err != nil {
+		t.Fatalf("list Jobs: %v", err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Errorf("a restore Job was created although the sidecar cannot verify the endpoint")
+	}
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "s3-ca") {
+		t.Errorf("phase %q, message %q: want Failed naming the Secret", rj.Status.Phase, rj.Status.Message)
+	}
+}

@@ -3,6 +3,7 @@ package backupcontroller
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,19 @@ type BackupCredentialsConfig struct {
 	// charts cannot read backupStorage.* directly, so the ClickHouse
 	// sidecar takes it from there.
 	ForcePathStyle string
+	// EndpointCASecretName is backupStorage.endpointCASecretName: a Secret
+	// with key ca.crt in each application namespace. Its bundle is
+	// projected under clickHouseBackupCAKey, because the ClickHouse chart
+	// mounts the credentials Secret but cannot name a platform one.
+	EndpointCASecretName string
+	// InsecureSkipTLSVerify is backupStorage.insecureSkipTLSVerify as the
+	// chart renders it. It turns certificate verification off in the
+	// clickhouse-backup.yml of a namespace without the EndpointCASecretName
+	// bundle, as the other strategies fall back to -k where no CA is
+	// mounted: a CA the namespace has is never traded for no verification.
+	// Nor is a ClickHouse release's own backup.endpointCA, which the
+	// projector cannot see: the chart overrides the setting there.
+	InsecureSkipTLSVerify string
 }
 
 // IsEnabled reports whether credentials projection is configured. When
@@ -182,13 +196,17 @@ func ProjectBackupCredentials(ctx context.Context, c client.Client, cfg BackupCr
 	}
 
 	cloud := buildVeleroCredentialsFile(creds.accessKey, creds.secretKey)
-	clickHouseConfig, pathStyleErr, err := buildClickHouseBackupConfig(creds, cfg.ForcePathStyle)
-	if pathStyleErr != nil {
+	caBundle, err := clickHouseEndpointCA(ctx, c, cfg.EndpointCASecretName, targetNamespace)
+	if err != nil {
+		return err
+	}
+	clickHouseConfig, skipped, err := buildClickHouseBackupConfig(creds, cfg, len(caBundle) > 0)
+	for _, s := range skipped {
 		// The chart refuses such a value at render time, so only an env set
 		// around it gets here. It concerns the ClickHouse file alone, and
 		// failing the projection would take every other driver's
 		// credentials down with it.
-		log.FromContext(ctx).Error(pathStyleErr, "left force_path_style out of "+clickHouseBackupConfigKey, "namespace", targetNamespace)
+		log.FromContext(ctx).Error(s.err, "left "+s.key+" out of "+clickHouseBackupConfigKey, "namespace", targetNamespace)
 	}
 	if err != nil {
 		return &ProjectionError{
@@ -274,6 +292,7 @@ func ProjectBackupCredentials(ctx context.Context, c client.Client, cfg BackupCr
 		// S3_FORCE_PATH_STYLE because the app chart cannot see
 		// backupStorage.* directly.
 		setOrDelete(target.Data, "forcePathStyle", cfg.ForcePathStyle)
+		setOrDelete(target.Data, clickHouseBackupCAKey, string(caBundle))
 		if !maps.EqualFunc(before, target.Data, bytes.Equal) {
 			if target.Annotations == nil {
 				target.Annotations = map[string]string{}
@@ -456,11 +475,62 @@ const credentialsUpdatedAtAnnotation = "backups.cozystack.io/credentials-updated
 // after the pod started, or rotated since, reach a running sidecar.
 const clickHouseBackupConfigKey = "clickhouse-backup.yml"
 
+// clickHouseBackupCAKey holds the bundle of cfg.EndpointCASecretName. The
+// ClickHouse chart mounts it into a directory on the sidecar's SSL_CERT_DIR:
+// clickhouse-backup has no CA setting for S3 and trusts the process-wide
+// pool, which Go loads once, at the sidecar's first TLS handshake.
+const clickHouseBackupCAKey = "clickhouse-backup-ca.crt"
+
+// clickHouseSkipsVerification reports whether clickhouse-backup.yml turns
+// certificate verification off where a namespace has no CA bundle.
+func (c BackupCredentialsConfig) clickHouseSkipsVerification() bool {
+	insecure, err := strconv.ParseBool(c.InsecureSkipTLSVerify)
+	return err == nil && insecure
+}
+
+// clickHouseEndpointCA reads the CA bundle of the Secret name in namespace. A
+// missing Secret, or one with no certificate Go would load, projects no
+// bundle rather than failing every driver's credentials over it: the
+// ClickHouse strategy refuses its jobs instead (see
+// altinityEndpointCAMissing).
+func clickHouseEndpointCA(ctx context.Context, c client.Client, name, namespace string) ([]byte, error) {
+	if name == "" {
+		return nil, nil
+	}
+	secret := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, &ProjectionError{
+			Reason:  ReasonAPIError,
+			Message: fmt.Sprintf("read endpoint CA Secret %s/%s: %v", namespace, name, err),
+		}
+	}
+	if ca := secret.Data[defaultEndpointCAKey]; x509.NewCertPool().AppendCertsFromPEM(ca) {
+		return ca, nil
+	}
+	// A cert-manager Secret of a self-signed CA carries it as tls.crt.
+	if ca := secret.Data[corev1.TLSCertKey]; x509.NewCertPool().AppendCertsFromPEM(ca) {
+		return ca, nil
+	}
+	return nil, nil
+}
+
+// skippedSetting is a platform value left out of clickhouse-backup.yml
+// because it does not parse.
+type skippedSetting struct {
+	key string
+	err error
+}
+
 // buildClickHouseBackupConfig renders that file. The projected endpoint is
 // a bare host, and clickhouse-backup's S3 client rejects one without a
-// scheme. A forcePathStyle that is not a boolean is left out of the file
-// and reported in pathStyleErr; err is a failure to render the file at all.
-func buildClickHouseBackupConfig(creds parsedCreds, forcePathStyle string) (config []byte, pathStyleErr, err error) {
+// scheme. haveCA tells that the namespace's CA bundle is projected beside
+// the file. A setting whose platform value is not a boolean is left out of
+// the file and reported in skipped; err is a failure to render the file at
+// all.
+func buildClickHouseBackupConfig(creds parsedCreds, cfg BackupCredentialsConfig, haveCA bool) (config []byte, skipped []skippedSetting, err error) {
 	s3 := map[string]any{
 		"bucket":     creds.bucket,
 		"endpoint":   "https://" + creds.endpoint,
@@ -472,15 +542,22 @@ func buildClickHouseBackupConfig(creds parsedCreds, forcePathStyle string) (conf
 	if creds.region != "" {
 		s3["region"] = creds.region
 	}
-	if forcePathStyle != "" {
-		if pathStyle, perr := strconv.ParseBool(forcePathStyle); perr != nil {
-			pathStyleErr = fmt.Errorf("forcePathStyle %q is not a boolean", forcePathStyle)
+	if cfg.ForcePathStyle != "" {
+		if pathStyle, perr := strconv.ParseBool(cfg.ForcePathStyle); perr != nil {
+			skipped = append(skipped, skippedSetting{"force_path_style", fmt.Errorf("forcePathStyle %q is not a boolean", cfg.ForcePathStyle)})
 		} else {
 			s3["force_path_style"] = pathStyle
 		}
 	}
+	if cfg.InsecureSkipTLSVerify != "" && !haveCA {
+		if insecure, perr := strconv.ParseBool(cfg.InsecureSkipTLSVerify); perr != nil {
+			skipped = append(skipped, skippedSetting{"disable_cert_verification", fmt.Errorf("insecureSkipTLSVerify %q is not a boolean", cfg.InsecureSkipTLSVerify)})
+		} else if insecure {
+			s3["disable_cert_verification"] = true
+		}
+	}
 	config, err = yaml.Marshal(map[string]any{"s3": s3})
-	return config, pathStyleErr, err
+	return config, skipped, err
 }
 
 // stripScheme returns the endpoint stripped of any leading scheme prefix

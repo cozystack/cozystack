@@ -69,6 +69,13 @@ tests:
             items:
               - key: clickhouse-backup.yml
                 path: config.yml
+              # The platform's CA bundle, when it configures one; optional
+              # covers a projection without it.
+              - key: clickhouse-backup-ca.crt
+                path: ca/ca.crt
+      - equal:
+          path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="SSL_CERT_DIR")].value
+          value: /etc/clickhouse-backup-s3/ca:/etc/ssl/certs
 
   - it: "useSystemBucket=true: no S3 setting is fixed in the sidecar environment"
     template: templates/clickhouse.yaml
@@ -95,6 +102,10 @@ tests:
           path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="S3_SECRET_KEY")]
       - notExists:
           path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="S3_FORCE_PATH_STYLE")]
+      # Without its own endpointCA the release follows the platform's
+      # insecureSkipTLSVerify through the projected config.
+      - notExists:
+          path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="S3_DISABLE_CERT_VERIFICATION")]
 
   - it: "useSystemBucket=true: chart-managed backup Secrets are skipped"
     set:
@@ -245,13 +256,17 @@ tests:
     asserts:
       - equal:
           path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="SSL_CERT_DIR")].value
-          value: /etc/ssl/cozy-s3-ca:/etc/ssl/certs
+          value: /etc/ssl/cozy-s3-ca:/etc/clickhouse-backup-s3/ca:/etc/ssl/certs
       - equal:
           path: spec.templates.podTemplates[0].spec.volumes[?(@.name=="backup-s3-ca")].secret.secretName
           value: my-s3-ca
       - equal:
           path: spec.templates.podTemplates[0].spec.volumes[?(@.name=="backup-s3-config")].secret.secretName
           value: cozy-backups-creds
+      # Its own CA keeps verification on whatever the projected config says.
+      - equal:
+          path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="S3_DISABLE_CERT_VERIFICATION")].value
+          value: "false"
 
   # backup.enabled=false renders no sidecar at all, so the CA must not leak a
   # volume onto the Pod either.

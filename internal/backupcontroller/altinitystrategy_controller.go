@@ -2,6 +2,7 @@
 package backupcontroller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,6 +132,47 @@ func validateAltinityApplicationRef(ref corev1.TypedLocalObjectReference) error 
 // its sync period (a minute by default) plus the Secret cache. About 75s was
 // measured; the margin covers the rest.
 const altinityCredentialsPropagation = 2 * time.Minute
+
+// altinityEndpointCAMissing explains why the clickhouse-backup sidecar of a
+// useSystemBucket application in namespace cannot verify the platform S3
+// endpoint: backupStorage.endpointCASecretName names a Secret the namespace
+// lacks, so the projection carries no bundle for it. It returns "" when the
+// application does not use the system bucket, nothing is missing, or the
+// platform's insecureSkipTLSVerify turns verification off where the bundle
+// is missing.
+//
+// unprojected reports that the credentials Secret the sidecar mounts does
+// not match the namespace yet: it lacks the bundle the namespace has, or
+// still carries one the namespace dropped. The caller holds the Job until a
+// projection has rewritten it and stamped the Secret, which starts
+// credentialsPropagationWait.
+func altinityEndpointCAMissing(ctx context.Context, c client.Client, cfg BackupCredentialsConfig, app map[string]any, namespace string) (missing string, unprojected bool, err error) {
+	if cfg.EndpointCASecretName == "" {
+		return "", false, nil
+	}
+	if useSystemBucket, _, _ := unstructured.NestedBool(app, "spec", "backup", "useSystemBucket"); !useSystemBucket {
+		return "", false, nil
+	}
+	ca, err := clickHouseEndpointCA(ctx, c, cfg.EndpointCASecretName, namespace)
+	if err != nil {
+		return "", false, err
+	}
+	if len(ca) == 0 && !cfg.clickHouseSkipsVerification() {
+		return fmt.Sprintf("the platform trusts the backup S3 endpoint through the ca.crt (or tls.crt) key of Secret %s, which namespace %s lacks; create it there so the clickhouse-backup sidecar can verify the endpoint",
+			cfg.EndpointCASecretName, namespace), false, nil
+	}
+	if !cfg.IsEnabled() {
+		return "", false, nil
+	}
+	projected := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cfg.TargetSecretName}, projected); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", true, nil
+		}
+		return "", false, err
+	}
+	return "", !bytes.Equal(projected.Data[clickHouseBackupCAKey], ca), nil
+}
 
 // credentialsPropagationWait returns how long to hold back creating the
 // strategy Job named jobName in namespace, so that the clickhouse-backup
@@ -407,6 +449,14 @@ func (r *BackupJobReconciler) reconcileAltinity(ctx context.Context, j *backupsv
 	)
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Altinity strategy: %v", err))
+	}
+
+	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, j.Namespace); err != nil {
+		return ctrl.Result{}, err
+	} else if missing != "" {
+		return r.markBackupJobFailed(ctx, j, missing)
+	} else if unprojected {
+		return ctrl.Result{RequeueAfter: altinityPollInterval}, nil
 	}
 
 	wait, err := credentialsPropagationWait(ctx, r.Client, r.CredentialsConfig.TargetSecretName, j.Namespace, jobNameForBackupJob(j))
@@ -917,6 +967,14 @@ func (r *RestoreJobReconciler) reconcileAltinityRestore(ctx context.Context, res
 	)
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to template Altinity strategy: %v", err))
+	}
+
+	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, targetNamespace); err != nil {
+		return ctrl.Result{}, err
+	} else if missing != "" {
+		return r.markRestoreJobFailed(ctx, restoreJob, missing)
+	} else if unprojected {
+		return ctrl.Result{RequeueAfter: altinityPollInterval}, nil
 	}
 
 	wait, err := credentialsPropagationWait(ctx, r.Client, r.CredentialsConfig.TargetSecretName, targetNamespace, jobNameForRestoreJob(restoreJob))

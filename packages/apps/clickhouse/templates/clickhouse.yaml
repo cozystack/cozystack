@@ -330,14 +330,28 @@ spec:
                 - name: S3_SECRET_KEY
                   valueFrom: { secretKeyRef: { name: {{ $sidecarSecretName | quote }}, key: {{ $secretKeyKey | quote }} } }
                 {{- end }}
-{{- if $endpointCAName }}
-                # Trust the mounted private-CA bundle for the S3 endpoint (see
-                # the `backup.endpointCA` field in values.yaml). SSL_CERT_DIR,
-                # not AWS_CA_BUNDLE: Go reads it in addition to the system store,
-                # so a private and a public endpoint both verify, whereas
-                # AWS_CA_BUNDLE replaces the trust pool and breaks public S3.
+{{- $caDirs := list }}
+{{- if $endpointCAName }}{{ $caDirs = append $caDirs "/etc/ssl/cozy-s3-ca" }}{{ end }}
+{{- if .Values.backup.useSystemBucket }}{{ $caDirs = append $caDirs "/etc/clickhouse-backup-s3/ca" }}{{ end }}
+{{- if $caDirs }}
+                # Trust the mounted private-CA bundles for the S3 endpoint: the
+                # `backup.endpointCA` field in values.yaml, and on useSystemBucket
+                # the platform's, which cozy-backups-creds carries when the
+                # platform configures one. SSL_CERT_DIR, not AWS_CA_BUNDLE: Go
+                # reads it in addition to the system store, so a private and a
+                # public endpoint both verify, whereas AWS_CA_BUNDLE replaces the
+                # trust pool and breaks public S3.
                 - name: SSL_CERT_DIR
-                  value: /etc/ssl/cozy-s3-ca:/etc/ssl/certs
+                  value: {{ append $caDirs "/etc/ssl/certs" | join ":" }}
+{{- end }}
+{{- if and $endpointCAName .Values.backup.useSystemBucket }}
+                # The projected config turns verification off where the
+                # namespace lacks the platform's CA Secret and the platform
+                # sets insecureSkipTLSVerify; it cannot see that this release
+                # trusts the endpoint through its own CA. clickhouse-backup
+                # applies the environment after the config file.
+                - name: S3_DISABLE_CERT_VERIFICATION
+                  value: "false"
 {{- end }}
               resources:
                 requests:
@@ -406,6 +420,8 @@ spec:
                 items:
                   - key: clickhouse-backup.yml
                     path: config.yml
+                  - key: clickhouse-backup-ca.crt
+                    path: ca/ca.crt
 {{- end }}
 {{- end }}
 {{- end }}
