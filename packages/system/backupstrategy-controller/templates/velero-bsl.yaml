@@ -23,6 +23,15 @@ spec:
   objectStorage:
     bucket: {{ $bucketName | quote }}
     prefix: velero
+    {{- /* Velero resolves caCertRef in the BSL's own namespace, for the object
+           store plugin and the data mover alike. Not optional: a missing
+           Secret turns the BSL Unavailable with the reason, instead of quietly
+           verifying against the system CA store. */}}
+    {{- with .Values.backupStorage.endpointCASecretName }}
+    caCertRef:
+      name: {{ . | quote }}
+      key: ca.crt
+    {{- end }}
   credential:
     # cozy-backups-creds in cozy-velero is refreshed by the
     # SystemCredentialsProjector runnable on a 1-minute tick. The `cloud`

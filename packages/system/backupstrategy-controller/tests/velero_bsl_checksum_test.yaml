@@ -82,3 +82,21 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "backupStorage.insecureSkipTLSVerify must be a boolean or unset"
+
+  - it: "no endpointCASecretName leaves caCertRef out"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+    asserts:
+      - notExists:
+          path: spec.objectStorage.caCertRef
+
+  - it: "endpointCASecretName becomes a caCertRef on ca.crt"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.endpointCASecretName: s3-ca
+    asserts:
+      - equal:
+          path: spec.objectStorage.caCertRef
+          value:
+            name: s3-ca
+            key: ca.crt
