@@ -182,6 +182,50 @@ func TestInstallPlatformPackageSource_RefusesForeignOwner(t *testing.T) {
 	}
 }
 
+// TestInstallPlatformPackageSource_TakesOverClientSideApply asserts that the
+// client-side-apply ownership a `kubectl apply` leaves on .spec.variants does
+// not block the operator for ever: the apply takes the field over from that
+// manager, so an upgrade keeps converging instead of crash-looping at startup.
+func TestInstallPlatformPackageSource_TakesOverClientSideApply(t *testing.T) {
+	s := newTestScheme()
+	// A client-side `kubectl apply` records a FieldsV1 set rather than the
+	// smd-managed one an Apply writes, and only managedFields distinguishes it
+	// from the before-first-apply owner the foreign-owner test covers.
+	csaOwned := &cozyv1alpha1.PackageSource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "cozystack.cozystack-platform",
+			ManagedFields: []metav1.ManagedFieldsEntry{{
+				Manager:    clientSideApplyManager,
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: cozyv1alpha1.GroupVersion.String(),
+				FieldsType: "FieldsV1",
+				FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:variants":{}}}`),
+			}},
+		},
+		Spec: cozyv1alpha1.PackageSourceSpec{
+			SourceRef: &cozyv1alpha1.PackageSourceRef{Kind: "OCIRepository", Name: "cozystack-platform", Namespace: "cozy-system", Path: "/"},
+		},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(s).WithObjects(csaOwned).WithReturnManagedFields().Build()
+
+	if err := installPlatformPackageSource(context.Background(), k8sClient, "cozystack-platform", "OCIRepository"); err != nil {
+		t.Fatalf("an upgrade must take .spec.variants over from client-side apply, got %v", err)
+	}
+
+	ps := &cozyv1alpha1.PackageSource{}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "cozystack.cozystack-platform"}, ps); err != nil {
+		t.Fatal(err)
+	}
+	if len(ps.Spec.Variants) != 7 {
+		t.Errorf("expected the platform variants to be applied, got %d", len(ps.Spec.Variants))
+	}
+	for _, entry := range ps.ManagedFields {
+		if entry.Manager == clientSideApplyManager {
+			t.Errorf("the client-side apply owner must be gone after the takeover, still present: %+v", entry)
+		}
+	}
+}
+
 func TestParsePlatformSourceURL(t *testing.T) {
 	tests := []struct {
 		name     string
