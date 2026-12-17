@@ -141,8 +141,10 @@ backupStorage:
   # nothing projects the Secret, so it has to be created in every app
   # namespace that backs up to such an endpoint; where it is missing the Pod
   # verifies against the image CA store, which fails for a private CA rather
-  # than skipping verification. Empty by default: the projected endpoint is
-  # always https and the platform bucket's ACME cert verifies against the
+  # than skipping verification. Set it only for a private-CA endpoint: a
+  # mounted CA replaces the image CA store for that Pod, so a publicly
+  # trusted endpoint stops verifying. Empty by default: the projected endpoint
+  # is always https and the platform bucket's ACME cert verifies against the
   # image's system CA store unaided.
   endpointCASecretName: ""
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
