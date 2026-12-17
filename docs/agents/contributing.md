@@ -13,7 +13,7 @@ Project-side conventions for commits, branches, and pull requests in Cozystack.
 - [ ] If the change implements a design proposal, the PR stays draft until the proposal is merged in cozystack/community ([CONTRIBUTING.md](../../CONTRIBUTING.md#where-do-i-file))
 - [ ] Every new or changed test was seen to fail without the change it covers, or under a mutation of the behaviour it pins, and the commit body says how; if an e2e failure could not be observed locally or in CI, the commit body says so and why, for the reviewer to decide (see [New Tests and Checks](#new-tests-and-checks))
 - [ ] Filled in "New checks" in the PR template for anything that can fail somebody else's change, or wrote "None"
-- [ ] Walked the [Satellite Repositories](#satellite-repositories) trigger map against the diff, and linked a follow-up (a PR, or an issue when the PR is out of scope) in every repository the change reaches
+- [ ] Walked the [Satellite Repositories](#satellite-repositories) trigger map against the diff, and linked a pull request carrying the change, open or already merged, in every repository the change reaches, or wrote in the PR body why it reaches none
 - [ ] Every downstream patch the PR adds or changes links its upstream counterpart, or the PR says why there is none (see [Patches to other projects' code](../../CONTRIBUTING.md#patches-to-other-projects-code))
 
 ## Regenerate Artifacts Before Committing
@@ -178,7 +178,7 @@ git push --force origin my-feature
 
 ## Pull Request Body
 
-Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block, the "New checks" section, which takes an entry per check or "None" (see [New Tests and Checks](#new-tests-and-checks)), and the [Satellite Repositories](#satellite-repositories) checklist.
+Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block, the "New checks" section, which takes an entry per check or "None" (see [New Tests and Checks](#new-tests-and-checks)), and the satellite section, which takes the pull requests the change needs in satellite repositories, or the reason it needs none (see [Satellite Repositories](#satellite-repositories)).
 
 Link the issues the PR addresses in its body. Use `Closes #N` when it fully resolves an issue, or `Closes owner/repository#N` for another repository; link partial work without a closing keyword. A closing keyword in a commit can close the issue on merge into the default branch, but does not create the PR's linked-issue entry. Put the reference in the PR body even when the commit already carries it.
 
@@ -186,7 +186,7 @@ GitHub interprets closing keywords in a PR description only when it targets the 
 
 Create the PR with `gh pr create --title "type(scope): brief description" --body-file <file>`.
 
-`--body` and `--body-file` replace the body wholesale, so the template is not applied and its checklists are silently dropped. Start the body file from the template instead:
+`--body` and `--body-file` replace the body wholesale, so the template is not applied and its sections and instructions are silently dropped. Start the body file from the template instead:
 
 ```bash
 cp .github/PULL_REQUEST_TEMPLATE.md /tmp/pr-body.md
@@ -210,7 +210,13 @@ Satellite repositories build on Cozystack or restate parts of it, and **none** o
 
 The failure is structural, not hypothetical. The website's docs generator works from an app list hardcoded in its own `Makefile`, and a package that nobody adds to that list is simply skipped, in silence. `packages/apps/opensearch` ships today with a `README.md` and a `values.schema.json` and has no reference page on the site at all; `packages/apps/bucket` has only a hand-written page, which no generator keeps in step with its values. Nobody broke either of them — the coupling just had no owner.
 
-Walk the trigger map below against the **diff**, not against the PR title, and tick the matching boxes in the PR template. Tick a repository only after opening the follow-up PR there and linking it: a ticked box with no link claims work that does not exist. Search the target repository for an open PR or issue covering it first, and link that rather than filing a duplicate. When the follow-up is genuinely out of scope, or when it needs a decision that is not yours to make, open an issue there instead, link that, and say so in the PR body.
+Walk the trigger map below against the **diff**, not against the PR title. For every satellite repository the change reaches, link a pull request there that carries the change itself, open or already merged, in the satellite section of the PR body; when it reaches none, write why. A draft counts. Nothing else answers the section: not an issue, not an empty section. Search the target repository for a pull request covering the change first, open or merged, and link that rather than opening a duplicate.
+
+The follow-up is a pull request, not an issue, because an issue records the intent but ships nothing, and nothing compares the repositories automatically, so the gap stays open until someone notices it. A pull request carries the change itself, and finishing someone else's code is easier for a satellite's maintainer than working out from an issue what changed. It does not have to be ready to merge. Satellites do not branch the way this repository does but follow its minor and major releases, so a satellite pull request may wait and merge in time for the satellite's matching release. Review reads the pull request and the satellite pull requests it links as one set, and enforces this rule; no CI job checks it. When the set has to merge in a particular order, each pull request that has to wait says what it waits for: the Cozystack one, a satellite one, or a release.
+
+When the satellite change needs a decision from that repository's maintainers, the pull request is opened all the same, and the reviewers of the two repositories settle it there. When the author uncomments the help line in the satellite section of the PR body, the reviewing maintainer walks them through opening the satellite pull requests, and the Cozystack pull request still waits until they are opened.
+
+The rule covers pull requests that a person opens and that land on `main`, stacked ones included. A backport to a `release-*` branch, the backport batch included, takes the answer of the pull requests it carries. A bot pull request with no original, such as one from Renovate, is answered by the maintainer who takes it, in a comment on that pull request.
 
 ### What is already automated
 
@@ -235,7 +241,9 @@ Everything else is manual and unguarded, bar the odd version pin Renovate carrie
 
 ### cozystack/terraform-provider-cozystack
 
-The provider is hand-written: every Kind carries a hand-maintained Terraform schema and its own expand/flatten pair, with no codegen from `values.schema.json`. A test guard there catches new top-level spec fields, but only once someone bumps its `api/apps/v1alpha1` pin, and it sees neither nested fields nor enums nor defaults.
+The provider is hand-written: every Kind carries a hand-maintained Terraform schema and its own expand/flatten pair, with no codegen from `values.schema.json`. A test guard there compares the spec fields the provider sends with the json tags of the pinned `api/apps/v1alpha1` types, nested structs included, so it catches a new or removed field outside the blocks a kind's test omits, but only once someone bumps that pin. Map and list elements are checked only where a test guards them separately, and it sees neither enums nor defaults.
+
+A provider pull request does not wait for a release to build against the change: pin `api/apps/v1alpha1` to the head commit of the Cozystack pull request with `go get github.com/cozystack/cozystack/api/apps/v1alpha1@<commit>` (Go rejects a branch name with a slash as a version), and move the pin to the released tag when the release is out. On such a pin the guard also reports what `main` gained since the release the provider is pinned to, not only the change of this pull request. A Cozystack pull request from a fork needs a `replace` directive pointing at the fork instead, which the provider's golangci-lint rejects until its `gomoddirectives` settings allow that module.
 
 - Add an app under `packages/apps/` → a new resource and data source, written from scratch.
 - Add, remove or rename a field in an app's `values.schema.json` → the schema, the model, and the expand/flatten pair.
@@ -311,7 +319,7 @@ Not coupled to the API: it holds Terraform that provisions bare nodes, with no C
 Its contributor onboarding, `contributors/README.md`, restates this repository's commit and PR conventions for people rather than agents, by hand and with no check against this file.
 
 - Change the commit convention in this file (the types, the scopes, the sign-off, the `Assisted-by: LLM` trailer) → its "Commit" section restates all of them, the attribution trailer included, and needs the same change.
-- Change the PR template or the satellite checklist → its "Open the pull request" section restates how to fill the template in.
+- Change the sections of the PR template or the satellite rule → its "Open the pull request" section lists the template's sections and sums up the satellite rule, the help a contributor can ask for included, with a link here.
 
 ### Not a satellite repository
 
