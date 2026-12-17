@@ -137,21 +137,28 @@ const altinityCredentialsPropagation = 2 * time.Minute
 // useSystemBucket application in namespace cannot verify the platform S3
 // endpoint: backupStorage.endpointCASecretName names a Secret the namespace
 // lacks, so the projection carries no bundle for it. It returns "" when the
-// application does not use the system bucket, nothing is missing, or the
+// application does not use the system bucket, nothing is missing, the
 // platform's insecureSkipTLSVerify turns verification off where the bundle
-// is missing.
+// is missing, or the strategy Job jobName already exists: a run under way
+// is left to finish. jobs must read past the cache, which may not show a
+// Job created a moment ago.
 //
 // unprojected reports that the credentials Secret the sidecar mounts does
 // not match the namespace yet: it lacks the bundle the namespace has, or
 // still carries one the namespace dropped. The caller holds the Job until a
 // projection has rewritten it and stamped the Secret, which starts
 // credentialsPropagationWait.
-func altinityEndpointCAMissing(ctx context.Context, c client.Client, cfg BackupCredentialsConfig, app map[string]any, namespace string) (missing string, unprojected bool, err error) {
+func altinityEndpointCAMissing(ctx context.Context, c client.Client, jobs client.Reader, cfg BackupCredentialsConfig, app map[string]any, namespace, jobName string) (missing string, unprojected bool, err error) {
 	if cfg.EndpointCASecretName == "" {
 		return "", false, nil
 	}
 	if useSystemBucket, _, _ := unstructured.NestedBool(app, "spec", "backup", "useSystemBucket"); !useSystemBucket {
 		return "", false, nil
+	}
+	if err := jobs.Get(ctx, types.NamespacedName{Namespace: namespace, Name: jobName}, &batchv1.Job{}); err == nil {
+		return "", false, nil
+	} else if !apierrors.IsNotFound(err) {
+		return "", false, err
 	}
 	ca, err := clickHouseEndpointCA(ctx, c, cfg.EndpointCASecretName, namespace)
 	if err != nil {
@@ -451,7 +458,7 @@ func (r *BackupJobReconciler) reconcileAltinity(ctx context.Context, j *backupsv
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Altinity strategy: %v", err))
 	}
 
-	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, j.Namespace); err != nil {
+	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.apiReader(), r.CredentialsConfig, app, j.Namespace, jobNameForBackupJob(j)); err != nil {
 		return ctrl.Result{}, err
 	} else if missing != "" {
 		return r.markBackupJobFailed(ctx, j, missing)
@@ -969,7 +976,7 @@ func (r *RestoreJobReconciler) reconcileAltinityRestore(ctx context.Context, res
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to template Altinity strategy: %v", err))
 	}
 
-	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, targetNamespace); err != nil {
+	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.apiReader(), r.CredentialsConfig, app, targetNamespace, jobNameForRestoreJob(restoreJob)); err != nil {
 		return ctrl.Result{}, err
 	} else if missing != "" {
 		return r.markRestoreJobFailed(ctx, restoreJob, missing)

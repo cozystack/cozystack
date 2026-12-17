@@ -283,6 +283,17 @@ spec:
                 {{- if .Values.backup.useSystemBucket }}
                 - name: CLICKHOUSE_BACKUP_CONFIG
                   value: /etc/clickhouse-backup-s3/config.yml
+                {{- /*
+                  Go loads the system trust pool once, at the first TLS
+                  handshake. With metrics on, clickhouse-backup lists the
+                  remote backups as its server starts, so a Pod started
+                  before the platform CA is projected keeps a pool without
+                  it. Off, the first S3 call is the strategy's, made after
+                  the projection. Nothing in the platform scrapes these
+                  metrics.
+                */}}
+                - name: API_ENABLE_METRICS
+                  value: "false"
                 {{- else if or (not (eq (default "" .Values.backup.s3CredentialsSecret.name) "")) .Values.backup.endpoint }}
                 - name: S3_FORCE_PATH_STYLE
                   value: "true"
