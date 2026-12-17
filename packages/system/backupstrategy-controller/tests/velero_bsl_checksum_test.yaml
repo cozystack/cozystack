@@ -100,3 +100,15 @@ tests:
           value:
             name: s3-ca
             key: ca.crt
+
+  - it: "endpointCASecretName wins over insecureSkipTLSVerify on the BSL"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.endpointCASecretName: s3-ca
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - equal:
+          path: spec.objectStorage.caCertRef.name
+          value: s3-ca
+      - notExists:
+          path: spec.config.insecureSkipTLSVerify
