@@ -210,7 +210,11 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 		}
 		// Enforce hierarchical quota allocation: a child tenant's declared
 		// quota may not exceed its parent's remaining (un-carved) quota.
-		if qErrs := r.validateTenantResourceQuotas(ctx, app); len(qErrs) > 0 {
+		qErrs, err := r.validateTenantResourceQuotas(ctx, app)
+		if err != nil {
+			return nil, err
+		}
+		if len(qErrs) > 0 {
 			return nil, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, qErrs)
 		}
 	}
@@ -641,7 +645,11 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 	// child tenant's declared quota above its parent's remaining budget is
 	// rejected the same way as on create.
 	if r.kindName == "Tenant" {
-		if qErrs := r.validateTenantResourceQuotas(ctx, app); len(qErrs) > 0 {
+		qErrs, err := r.validateTenantResourceQuotas(ctx, app)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(qErrs) > 0 {
 			return nil, false, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, qErrs)
 		}
 	}
