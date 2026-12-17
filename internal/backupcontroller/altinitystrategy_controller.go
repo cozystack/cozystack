@@ -136,13 +136,19 @@ const altinityCredentialsPropagation = 2 * time.Minute
 // useSystemBucket application in namespace cannot verify the platform S3
 // endpoint: backupStorage.endpointCASecretName names a Secret the namespace
 // lacks, so the projection carries no bundle for it. It returns "" when the
-// application does not use the system bucket or nothing is missing.
-func altinityEndpointCAMissing(ctx context.Context, c client.Client, cfg BackupCredentialsConfig, app map[string]any, namespace string) (string, error) {
+// application does not use the system bucket, nothing is missing, or the
+// strategy Job jobName already exists: a run under way is left to finish.
+func altinityEndpointCAMissing(ctx context.Context, c client.Client, cfg BackupCredentialsConfig, app map[string]any, namespace, jobName string) (string, error) {
 	if cfg.EndpointCASecretName == "" {
 		return "", nil
 	}
 	if useSystemBucket, _, _ := unstructured.NestedBool(app, "spec", "backup", "useSystemBucket"); !useSystemBucket {
 		return "", nil
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: jobName}, &batchv1.Job{}); err == nil {
+		return "", nil
+	} else if !apierrors.IsNotFound(err) {
+		return "", err
 	}
 	ca, err := clickHouseEndpointCA(ctx, c, cfg.EndpointCASecretName, namespace)
 	if err != nil {
@@ -432,7 +438,7 @@ func (r *BackupJobReconciler) reconcileAltinity(ctx context.Context, j *backupsv
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Altinity strategy: %v", err))
 	}
 
-	if missing, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, j.Namespace); err != nil {
+	if missing, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, j.Namespace, jobNameForBackupJob(j)); err != nil {
 		return ctrl.Result{}, err
 	} else if missing != "" {
 		return r.markBackupJobFailed(ctx, j, missing)
@@ -948,7 +954,7 @@ func (r *RestoreJobReconciler) reconcileAltinityRestore(ctx context.Context, res
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to template Altinity strategy: %v", err))
 	}
 
-	if missing, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, targetNamespace); err != nil {
+	if missing, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, targetNamespace, jobNameForRestoreJob(restoreJob)); err != nil {
 		return ctrl.Result{}, err
 	} else if missing != "" {
 		return r.markRestoreJobFailed(ctx, restoreJob, missing)

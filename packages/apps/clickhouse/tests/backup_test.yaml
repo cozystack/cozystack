@@ -76,6 +76,10 @@ tests:
       - equal:
           path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="SSL_CERT_DIR")].value
           value: /etc/clickhouse-backup-s3/ca:/etc/ssl/certs
+      # A startup S3 call would load the trust pool before the CA arrives.
+      - equal:
+          path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="API_ENABLE_METRICS")].value
+          value: "false"
 
   - it: "useSystemBucket=true: no S3 setting is fixed in the sidecar environment"
     template: templates/clickhouse.yaml
