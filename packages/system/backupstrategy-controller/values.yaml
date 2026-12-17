@@ -134,18 +134,26 @@ backupStorage:
   # tolerates the raw COSI Secret format (single BucketInfo JSON key) so a
   # cluster that wires an external S3 Secret manually still works.
   systemSecretName: bucket-cozy-backups-system-credentials
-  # endpointCASecretName — optional Secret (key ca.crt) in the app namespace
-  # that the Redis strategy Pod trusts when the S3 endpoint is https with a
-  # self-signed cert (e.g. SeaweedFS). Empty by default: the projected endpoint
+  # endpointCASecretName — optional Secret (key ca.crt) with the CA of a
+  # private-CA S3 endpoint (e.g. a self-signed SeaweedFS). The redis, kafka,
+  # rabbitmq and kubernetes strategy Pods mount it from the app namespace at
+  # /etc/s3-ca and verify the endpoint against it. The mount is optional and
+  # nothing projects the Secret, so it has to be created in every app
+  # namespace that backs up to such an endpoint; where it is missing the Pod
+  # verifies against the image CA store, which fails for a private CA rather
+  # than skipping verification. Set it only for a private-CA endpoint: a
+  # mounted CA replaces the image CA store for that Pod, so a publicly
+  # trusted endpoint stops verifying. Empty by default: the projected endpoint
   # is always https and the platform bucket's ACME cert verifies against the
-  # image's system CA store unaided, so no CA override is needed. Set it only for
-  # a private-CA endpoint. When set, the Secret is required — a missing one fails
-  # the Pod loudly rather than silently skipping verification.
+  # image's system CA store unaided.
   endpointCASecretName: ""
-  # insecureSkipTLSVerify disables S3 certificate verification (curl -k). Off by
-  # default and an explicit opt-in, never a fallback: leaving it false keeps an
-  # untrusted-cert endpoint failing closed instead of silently insecure. Prefer
-  # endpointCASecretName for a self-signed endpoint.
+  # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
+  # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
+  # mounted, for any endpoint, the platform bucket included. The MongoDB
+  # strategy, which mounts no CA, passes it to its driver as is. Off by
+  # default and an explicit opt-in, never a fallback: leaving it false keeps
+  # an untrusted-cert endpoint failing closed instead of silently insecure.
+  # Prefer endpointCASecretName for a self-signed endpoint.
   insecureSkipTLSVerify: false
   # systemNamespaces — namespaces where the controller eagerly projects
   # cozy-backups-creds so long-lived static references (Velero BSL, FDB
