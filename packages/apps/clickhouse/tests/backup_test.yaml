@@ -69,6 +69,13 @@ tests:
             items:
               - key: clickhouse-backup.yml
                 path: config.yml
+              # The platform's CA bundle, when it configures one; optional
+              # covers a projection without it.
+              - key: clickhouse-backup-ca.crt
+                path: ca/ca.crt
+      - equal:
+          path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="SSL_CERT_DIR")].value
+          value: /etc/clickhouse-backup-s3/ca:/etc/ssl/certs
 
   - it: "useSystemBucket=true: no S3 setting is fixed in the sidecar environment"
     template: templates/clickhouse.yaml
@@ -245,7 +252,7 @@ tests:
     asserts:
       - equal:
           path: spec.templates.podTemplates[0].spec.containers[?(@.name=="clickhouse-backup")].env[?(@.name=="SSL_CERT_DIR")].value
-          value: /etc/ssl/cozy-s3-ca:/etc/ssl/certs
+          value: /etc/ssl/cozy-s3-ca:/etc/clickhouse-backup-s3/ca:/etc/ssl/certs
       - equal:
           path: spec.templates.podTemplates[0].spec.volumes[?(@.name=="backup-s3-ca")].secret.secretName
           value: my-s3-ca

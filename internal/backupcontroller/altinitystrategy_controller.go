@@ -132,6 +132,29 @@ func validateAltinityApplicationRef(ref corev1.TypedLocalObjectReference) error 
 // measured; the margin covers the rest.
 const altinityCredentialsPropagation = 2 * time.Minute
 
+// altinityEndpointCAMissing explains why the clickhouse-backup sidecar of a
+// useSystemBucket application in namespace cannot verify the platform S3
+// endpoint: backupStorage.endpointCASecretName names a Secret the namespace
+// lacks, so the projection carries no bundle for it. It returns "" when the
+// application does not use the system bucket or nothing is missing.
+func altinityEndpointCAMissing(ctx context.Context, c client.Client, cfg BackupCredentialsConfig, app map[string]any, namespace string) (string, error) {
+	if cfg.EndpointCASecretName == "" {
+		return "", nil
+	}
+	if useSystemBucket, _, _ := unstructured.NestedBool(app, "spec", "backup", "useSystemBucket"); !useSystemBucket {
+		return "", nil
+	}
+	ca, err := clickHouseEndpointCA(ctx, c, cfg.EndpointCASecretName, namespace)
+	if err != nil {
+		return "", err
+	}
+	if len(ca) > 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("the platform trusts the backup S3 endpoint through the ca.crt (or tls.crt) key of Secret %s, which namespace %s lacks; create it there so the clickhouse-backup sidecar can verify the endpoint",
+		cfg.EndpointCASecretName, namespace), nil
+}
+
 // credentialsPropagationWait returns how long to hold back creating the
 // strategy Job named jobName in namespace, so that the clickhouse-backup
 // sidecar, which reads the projected credentials from a mounted file, sees
@@ -407,6 +430,12 @@ func (r *BackupJobReconciler) reconcileAltinity(ctx context.Context, j *backupsv
 	)
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Altinity strategy: %v", err))
+	}
+
+	if missing, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, j.Namespace); err != nil {
+		return ctrl.Result{}, err
+	} else if missing != "" {
+		return r.markBackupJobFailed(ctx, j, missing)
 	}
 
 	wait, err := credentialsPropagationWait(ctx, r.Client, r.CredentialsConfig.TargetSecretName, j.Namespace, jobNameForBackupJob(j))
@@ -917,6 +946,12 @@ func (r *RestoreJobReconciler) reconcileAltinityRestore(ctx context.Context, res
 	)
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to template Altinity strategy: %v", err))
+	}
+
+	if missing, err := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app, targetNamespace); err != nil {
+		return ctrl.Result{}, err
+	} else if missing != "" {
+		return r.markRestoreJobFailed(ctx, restoreJob, missing)
 	}
 
 	wait, err := credentialsPropagationWait(ctx, r.Client, r.CredentialsConfig.TargetSecretName, targetNamespace, jobNameForRestoreJob(restoreJob))

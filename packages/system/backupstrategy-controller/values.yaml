@@ -146,16 +146,22 @@ backupStorage:
   # store for that Pod, so a publicly trusted endpoint stops verifying. Empty
   # by default: the projected endpoint is always https and the platform
   # bucket's ACME cert verifies against the image's system CA store unaided.
+  # ClickHouse applications on useSystemBucket get the bundle (ca.crt, else
+  # tls.crt) from their namespace through cozy-backups-creds; their backup
+  # and restore jobs fail while the namespace lacks it. The sidecar loads it
+  # at its first S3 call, so a CA added or rotated later takes effect once
+  # the ClickHouse Pod restarts.
   endpointCASecretName: ""
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
   # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
   # mounted, for any endpoint, the platform bucket included, and in the
   # cozy-default Velero BSL, object-store plugin and data mover alike, unless
-  # endpointCASecretName is set. The MongoDB strategy, which mounts no CA,
-  # passes it to its driver as is. Off by default and an explicit opt-in,
-  # never a fallback: leaving it false keeps an untrusted-cert endpoint
-  # failing closed instead of silently insecure. Prefer endpointCASecretName
-  # for a self-signed endpoint.
+  # endpointCASecretName is set. ClickHouse applications on useSystemBucket
+  # get it as s3.disable_cert_verification, also unless endpointCASecretName
+  # is set. The MongoDB strategy, which mounts no CA, passes it to its driver
+  # as is. Off by default and an explicit opt-in, never a fallback: leaving it
+  # false keeps an untrusted-cert endpoint failing closed instead of silently
+  # insecure. Prefer endpointCASecretName for a self-signed endpoint.
   insecureSkipTLSVerify: false
   # checksumAlgorithm is passed to the cozy-default Velero
   # BackupStorageLocation and controls the per-object checksum

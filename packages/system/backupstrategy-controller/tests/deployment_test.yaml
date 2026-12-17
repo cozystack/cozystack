@@ -63,3 +63,21 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'backupStorage\.forcePathStyle must be a boolean or unset, got "maybe"'
+
+  # The ClickHouse sidecar cannot read backupStorage.*: the controller carries
+  # these two into the clickhouse-backup.yml and CA it projects for it.
+  - it: "endpoint TLS settings reach the projector"
+    set:
+      backupStorage.endpointCASecretName: s3-ca
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_ENDPOINT_CA_SECRET_NAME
+            value: s3-ca
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_INSECURE_SKIP_TLS_VERIFY
+            value: "true"
