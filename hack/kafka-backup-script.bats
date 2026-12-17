@@ -465,6 +465,14 @@ write_backup_object() {
   grep -qE -- '(^| )-k( |$)' "$STATE/curl_args"
 }
 
+@test "a mounted CA wins over insecureSkipTLSVerify" {
+  init_stubs
+  cadir="$STATE/s3-ca"; mkdir -p "$cadir"; printf 'ca\n' > "$cadir/ca.crt"
+  MODE=cleanup DELETE_CODE=204 S3_ENDPOINT="https://s3.example.org" S3_CA_DIR="$cadir" S3_INSECURE_SKIP_VERIFY=true bash "$SCRIPT"
+  grep -qF -- "--cacert $cadir/ca.crt" "$STATE/curl_args"
+  if grep -qE -- '(^| )-k( |$)' "$STATE/curl_args"; then echo "FAIL: -k sent while a CA is mounted" >&2; false; fi
+}
+
 @test "verification is on by default: neither -k nor --cacert" {
   init_stubs
   cadir="$STATE/empty-ca"; mkdir -p "$cadir"
