@@ -233,10 +233,20 @@ controller:
       cpu: 250m
       memory: 700Mi
   # Liveness-probe timing for the linstor-controller container. Only these timing
-  # fields are overridden; the httpGet target (GET /health on the api port) is
-  # supplied by piraeus-operator and intentionally left untouched. Relaxed from
-  # the operator defaults (timeoutSeconds 1, failureThreshold 3) so a JVM GC
-  # pause or CPU contention does not trip a kubelet liveness kill.
+  # fields are overridden; the probe body is supplied by piraeus-operator and
+  # intentionally left untouched. Since v2.12.0 the operator renders the controller
+  # liveness probe as an exec script that does more than curl the local /health
+  # endpoint: it also detects TLS-certificate rotation by invoking `keytool` to
+  # read each keystore and comparing the loaded certificate with the PEM on disk.
+  # /health answers in milliseconds, but every keytool call is a JVM cold start
+  # (about 2.5s observed) and the script runs two of them, so the exec reaches
+  # roughly 5s on an idle node and exceeds it under load, killing a healthy
+  # controller; each false restart aborts in-flight LINSTOR operations. The
+  # operator's own default for this exec probe is timeoutSeconds 10 (periodSeconds
+  # 30); the override of 5 here predated the v2.12.0 bump, when the probe was still
+  # httpGet /health, and afterwards sat below even that 10. 15 restores headroom
+  # over the two keytool starts. It does not slow genuine hang detection, which is
+  # periodSeconds * failureThreshold.
   livenessProbe:
-    timeoutSeconds: 5
+    timeoutSeconds: 15
     failureThreshold: 6

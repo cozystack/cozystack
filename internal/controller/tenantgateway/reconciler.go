@@ -48,7 +48,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	gatewayv1alpha1 "github.com/cozystack/cozystack/api/gateway/v1alpha1"
 )
@@ -842,7 +841,7 @@ func (r *Reconciler) collectHostnameClaims(ctx context.Context, tgw *gatewayv1al
 		}
 	}
 
-	tlsRoutes := &gatewayv1alpha2.TLSRouteList{}
+	tlsRoutes := &gatewayv1.TLSRouteList{}
 	if err := r.List(ctx, tlsRoutes); err != nil {
 		return nil, nil, fmt.Errorf("list TLSRoutes: %w", err)
 	}
@@ -918,7 +917,7 @@ func (r *Reconciler) collectHostnameClaims(ctx context.Context, tgw *gatewayv1al
 // route is served on, only whether the route attaches at all, which
 // servableOn answers for a substituted hostname exactly as it does for
 // a declared one.
-func tlsRouteClaims(route *gatewayv1alpha2.TLSRoute, ref gatewayv1.ParentReference, rendered []passthroughListener, tenantNamespace string) []string {
+func tlsRouteClaims(route *gatewayv1.TLSRoute, ref gatewayv1.ParentReference, rendered []passthroughListener, tenantNamespace string) []string {
 	if len(route.Spec.Hostnames) > 0 {
 		out := make([]string, 0, len(route.Spec.Hostnames))
 		for _, h := range route.Spec.Hostnames {
@@ -1815,7 +1814,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			r.routeToTenantGateway(),
 		).
 		Watches(
-			&gatewayv1alpha2.TLSRoute{},
+			&gatewayv1.TLSRoute{},
 			r.routeToTenantGateway(),
 		).
 		Watches(
