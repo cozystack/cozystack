@@ -46,6 +46,7 @@ import (
 	localsdnv1alpha1 "github.com/cozystack/cozystack/api/localsdn/v1alpha1"
 	cozystackiov1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 	"github.com/cozystack/cozystack/internal/controller"
+	"github.com/cozystack/cozystack/internal/controller/bucketcredentials"
 	"github.com/cozystack/cozystack/internal/controller/cacert"
 	"github.com/cozystack/cozystack/internal/controller/endpointattachment"
 	"github.com/cozystack/cozystack/internal/controller/tenantgateway"
@@ -302,6 +303,14 @@ func main() {
 		Client: mgr.GetClient(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TenantLogRouting")
+		os.Exit(1)
+	}
+
+	if err = (&bucketcredentials.Reconciler{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "BucketCredentials")
 		os.Exit(1)
 	}
 
