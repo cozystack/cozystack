@@ -18,7 +18,7 @@ release:
 
 set:
   addons.monitoringAgents.enabled: true
-  _namespace.monitoring: tenant-root
+  _namespace.monitoring: tenant-mon
   _cluster:
     cluster-domain: cozy.local
 
@@ -29,7 +29,7 @@ tests:
           path: spec.values.vmagent.remoteWrite
           value:
             urls:
-              - http://vminsert-shortterm.tenant-root.svc.cozy.local:8480/insert/0/prometheus
+              - http://vminsert-shortterm.tenant-mon.svc.cozy.local:8480/insert/0/prometheus
 
   - it: labels series with the tenant that owns the cluster, not the monitoring tenant
     asserts:
@@ -47,7 +47,7 @@ tests:
         vmagent:
           remoteWrite:
             urls:
-              - http://vminsert-shortterm.tenant-root.svc.cozy.local:8480/insert/0/prometheus
+              - http://vminsert-shortterm.tenant-mon.svc.cozy.local:8480/insert/0/prometheus
               - https://metrics.example.org/api/v1/write
         fluent-bit:
           config:
@@ -59,7 +59,7 @@ tests:
       - equal:
           path: spec.values.vmagent.remoteWrite.urls
           value:
-            - http://vminsert-shortterm.tenant-root.svc.cozy.local:8480/insert/0/prometheus
+            - http://vminsert-shortterm.tenant-mon.svc.cozy.local:8480/insert/0/prometheus
             - https://metrics.example.org/api/v1/write
       - equal:
           path: spec.values.fluent-bit.config.outputs
@@ -95,14 +95,14 @@ tests:
       - equal:
           path: spec.values.vmagent.remoteWrite.urls
           value:
-            - http://vminsert-shortterm.tenant-root.svc.cozy.local:8480/insert/0/prometheus
+            - http://vminsert-shortterm.tenant-mon.svc.cozy.local:8480/insert/0/prometheus
       - equal:
           path: spec.values.vmagent.extraRemoteWrite
           value:
             - url: https://metrics.example.org/api/v1/write
       - matchRegex:
           path: spec.values.fluent-bit.config.outputs
-          pattern: 'Host vlinsert-generic\.tenant-root\.svc\.cozy\.local'
+          pattern: 'Host vlinsert-generic\.tenant-mon\.svc\.cozy\.local'
       # The outputs string is rendered again by the fluent-bit subchart,
       # which is where extraOutputs gets appended.
       - matchRegex:
@@ -170,3 +170,42 @@ tests:
       - matchRegex:
           path: spec.values.fluent-bit.config.extraOutputs
           pattern: 'Host logs-b\.example\.org'
+
+  - it: ships nothing when the tenant has no monitoring of its own and drops its telemetry
+    set:
+      _namespace.monitoringFallback: drop
+    asserts:
+      - equal:
+          path: spec.values.vmagent.remoteWrite.urls
+          value: []
+      - matchRegex:
+          path: spec.values.fluent-bit.config.outputs
+          pattern: '\[OUTPUT\]\n\s+Name null\n\s+Match \*\n'
+      - notMatchRegex:
+          path: spec.values.fluent-bit.config.outputs
+          pattern: 'vlinsert'
+
+  - it: ships to the tenant's own monitoring whatever its fallback
+    set:
+      _namespace.monitoring: tenant-a
+      _namespace.monitoringFallback: drop
+    asserts:
+      - equal:
+          path: spec.values.vmagent.remoteWrite.urls
+          value:
+            - http://vminsert-shortterm.tenant-a.svc.cozy.local:8480/insert/0/prometheus
+      - matchRegex:
+          path: spec.values.fluent-bit.config.outputs
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\.cozy\.local\n'
+
+  - it: ships nothing to tenant-root, which takes nothing of another tenant
+    set:
+      _namespace.monitoring: tenant-root
+      _namespace.monitoringFallback: ancestor
+    asserts:
+      - equal:
+          path: spec.values.vmagent.remoteWrite.urls
+          value: []
+      - notMatchRegex:
+          path: spec.values.fluent-bit.config.outputs
+          pattern: 'vlinsert'
