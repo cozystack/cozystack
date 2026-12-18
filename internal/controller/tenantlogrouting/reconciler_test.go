@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 func namespace(name string, labels map[string]string) *corev1.Namespace {
@@ -167,5 +168,47 @@ func TestDigest_DependsOnValueNotOrder(t *testing.T) {
 	emptied := *namespace("tenant-b", monitoredBy(""))
 	if Digest([]corev1.Namespace{a, b}) == Digest([]corev1.Namespace{a, emptied}) {
 		t.Errorf("emptying a label did not move the digest")
+	}
+}
+
+func TestDigest_FollowsTheFallbackLabel(t *testing.T) {
+	ancestor := *namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "ancestor"})
+	drop := *namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "drop"})
+	unset := *namespace("tenant-a", monitoredBy("tenant-root"))
+	if Digest([]corev1.Namespace{ancestor}) == Digest([]corev1.Namespace{drop}) {
+		t.Errorf("changing the fallback did not move the digest")
+	}
+	if Digest([]corev1.Namespace{ancestor}) == Digest([]corev1.Namespace{unset}) {
+		t.Errorf("adding the fallback label did not move the digest")
+	}
+	onlyFallback := *namespace("tenant-a", map[string]string{FallbackLabel: "drop"})
+	if Digest([]corev1.Namespace{onlyFallback}) == Digest(nil) {
+		t.Errorf("a namespace with only the fallback label is not digested")
+	}
+}
+
+func TestReconcile_ForcesUpgradeWhenATenantDropsItsFallback(t *testing.T) {
+	before := *namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "ancestor"})
+	nsA := namespace("tenant-a", map[string]string{MonitoringLabel: "tenant-root", FallbackLabel: "drop"})
+	hr := reconcileOnce(t, newReconciler(t, nsA, release(map[string]string{DigestAnnotation: Digest([]corev1.Namespace{before})})))
+	assertForced(t, hr, Digest([]corev1.Namespace{*nsA}))
+}
+
+// The digest reads both routing labels, so a namespace event that changes
+// only the fallback label must reach Reconcile too.
+func TestRoutingLabelsChanged_PassesAFallbackOnlyChange(t *testing.T) {
+	owned := map[string]string{MonitoringLabel: "tenant-a"}
+	dropping := map[string]string{MonitoringLabel: "tenant-a", FallbackLabel: "drop"}
+	if !routingLabelsChanged.Update(event.UpdateEvent{ObjectOld: namespace("tenant-b", owned), ObjectNew: namespace("tenant-b", dropping)}) {
+		t.Error("an update that sets only the fallback label was filtered out")
+	}
+	if !routingLabelsChanged.Update(event.UpdateEvent{ObjectOld: namespace("tenant-b", dropping), ObjectNew: namespace("tenant-b", owned)}) {
+		t.Error("an update that removes only the fallback label was filtered out")
+	}
+	if !routingLabelsChanged.Create(event.CreateEvent{Object: namespace("tenant-b", map[string]string{FallbackLabel: "drop"})}) {
+		t.Error("a namespace created with only the fallback label was filtered out")
+	}
+	if routingLabelsChanged.Update(event.UpdateEvent{ObjectOld: namespace("tenant-b", dropping), ObjectNew: namespace("tenant-b", map[string]string{MonitoringLabel: "tenant-a", FallbackLabel: "drop", "other": "x"})}) {
+		t.Error("an update that changes no routing label passed")
 	}
 }

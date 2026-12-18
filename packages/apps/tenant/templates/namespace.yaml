@@ -99,6 +99,9 @@ metadata:
     namespace.cozystack.io/ingress: {{ $ingress | quote }}
     namespace.cozystack.io/gateway: {{ $gateway | quote }}
     namespace.cozystack.io/monitoring: {{ $monitoring | quote }}
+    {{- /* This tenant's own choice, not inherited: the collectors apply it
+           only while the namespace has no Monitoring of its own. */}}
+    namespace.cozystack.io/monitoring-fallback: {{ .Values.monitoringFallback | default "ancestor" | quote }}
     namespace.cozystack.io/seaweedfs: {{ $seaweedfs | quote }}
     namespace.cozystack.io/host: {{ $computedHost | quote }}
     {{- with $schedulingClass }}
@@ -142,6 +145,12 @@ stringData:
       {{- if include "tenant.tracingCentralEgress" . }}
       tracingCentral: true
       {{- end }}
+      {{- /* This tenant's own Monitoring settings, built from its values
+             alone so a child tenant never inherits them. JSON keeps each
+             one a single YAML scalar inside this block. */}}
+      monitoringStorage: {{ .Values.monitoringStorage | default dict | toJson }}
+      monitoringComponents: {{ .Values.monitoringComponents | default dict | toJson }}
+      monitoringFallback: {{ .Values.monitoringFallback | default "ancestor" | quote }}
       {{- with $schedulingClass }}
       schedulingClass: {{ . | quote }}
       {{- end }}
