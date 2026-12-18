@@ -37,6 +37,8 @@
       {{- $goldenRestarts := dig "status" "restartCount" 0 $golden | int }}
       {{- if eq $goldenPhase "Failed" }}
         {{- fail (printf "source.image %q: golden DataVolume %q in cozy-public failed to import (phase Failed), so a clone of it would never complete. Ask the platform administrator to check the importer pod in cozy-public, then delete that DataVolume to retry the import." .Values.source.image.name $desiredSource.pvc.name) }}
+      {{- else if eq (dig "status" "phase" "" ($goldenPVC | default dict) | toString) "Lost" }}
+        {{- fail (printf "source.image %q: golden PVC %q in cozy-public is Lost, so there is no volume to clone. Ask the platform administrator to restore its volume, or to delete the PVC and import the image again." .Values.source.image.name $desiredSource.pvc.name) }}
       {{- else if and (ne $goldenPhase "Succeeded") (ge $goldenRestarts 3) }}
         {{- fail (printf "source.image %q: golden DataVolume %q in cozy-public has not finished importing after %d importer restarts, so a clone of it would not complete while the import keeps failing. The refusal lifts by itself once the import succeeds. The importer is retried with a growing back-off, so after the source is fixed the refusal lasts for the current back-off delay plus the full image download. Ask the platform administrator to check the importer pod logs in cozy-public." .Values.source.image.name $desiredSource.pvc.name $goldenRestarts) }}
       {{- else if and (not $golden) (not $goldenPVC) (lookup "v1" "Namespace" "" .Release.Namespace) }}

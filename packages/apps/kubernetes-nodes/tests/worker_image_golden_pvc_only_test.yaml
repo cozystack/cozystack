@@ -69,6 +69,10 @@ kubernetesProvider:
       spec:
         storageClassName: replicated
         resources: {requests: {storage: 6Gi}}
+    - kind: PersistentVolumeClaim
+      apiVersion: v1
+      metadata: {name: talos-worker-lost-v1.13.6, namespace: cozy-public}
+      status: {phase: Lost}
 
 tests:
   - it: clones a golden that has a PVC and no DataVolume
@@ -114,3 +118,13 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'diskSize 4Gi is smaller than golden image "talos-worker-pvconly-v1\.13\.6" storage 6Gi'
+
+  - it: refuses a golden PVC that is Lost
+    set:
+      osImage:
+        builtin:
+          schematicID: lost
+          version: v1.13.6
+    asserts:
+      - failedTemplate:
+          errorPattern: 'golden PVC "talos-worker-lost-v1\.13\.6" in cozy-public is Lost'

@@ -443,7 +443,10 @@ spec:
       {{-     range (dig "status" "conditions" (list) $goldenDV) }}
       {{-       if eq (dig "type" "" . | toString) "Running" }}{{- $goldenRunning = dig "status" "" . | toString }}{{- end }}
       {{-     end }}
-      {{-     if and (eq $goldenPhase "Failed") (not $poolCloned) }}
+      {{-     $goldenPVCPhase := dig "status" "phase" "" (lookup "v1" "PersistentVolumeClaim" "cozy-public" $goldenName | default dict) | toString }}
+      {{-     if and (eq $goldenPVCPhase "Lost") (not $poolCloned) }}
+      {{-       fail (printf "nodeGroup %q: golden PVC %q in cozy-public is Lost, so there is no volume to clone and this pool's workers would not get a disk. Restore its volume, or delete the PVC and import the image again." .groupName $goldenName) }}
+      {{-     else if and (eq $goldenPhase "Failed") (not $poolCloned) }}
       {{-       fail (printf "nodeGroup %q: golden DataVolume %q in cozy-public failed to import (phase Failed) — cloning it would block this pool's workers indefinitely. Check the importer pod in cozy-public, then delete the DataVolume to retry the import." .groupName $goldenName) }}
       {{-     else if and (ne $goldenPhase "Succeeded") (ge $goldenRestarts 3) (eq $goldenRunning "False") (not $poolCloned) }}
       {{-       fail (printf "nodeGroup %q: golden DataVolume %q in cozy-public keeps failing to import (%d importer restarts) — cloning it would block this pool's workers while it does. The refusal lifts by itself while a new import attempt is running, and for good once one succeeds. The importer is retried with a growing back-off, and a recreated importer pod counts as not running until its container starts, so after the source is fixed the refusal lasts at least until the current back-off delay ends and the next importer starts. Check the importer pod logs in cozy-public." .groupName $goldenName $goldenRestarts) }}

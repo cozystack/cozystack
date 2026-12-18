@@ -120,6 +120,23 @@ tests:
       - failedTemplate:
           errorPattern: 'source.image "nosuch": golden image "vm-default-images-nosuch" not found in cozy-public'
 
+  - it: refuses a new disk on a golden PVC that is Lost
+    set:
+      source: {image: {name: ubuntu}}
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata: {name: tenant-test}
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: vm-default-images-ubuntu, namespace: cozy-public}
+          status: {phase: Lost}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'golden PVC "vm-default-images-ubuntu" in cozy-public is Lost'
+
   - it: clones a golden PVC that has no DataVolume
     set:
       source: {image: {name: ubuntu}}
