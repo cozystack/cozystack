@@ -1,0 +1,161 @@
+{{- $ingress := (.Values._namespace | default dict).ingress }}
+{{- $clusterDomain := (index (.Values._cluster | default dict) "cluster-domain") | default "cozy.local" }}
+{{- $host := include "cozy-lib.ns-host-required" . }}
+{{- $s3Host := .Values.host | default (printf "s3.%s" $host) }}
+{{- $solver := (index (.Values._cluster | default dict) "solver") | default "http01" }}
+{{- $clusterIssuer := (index (.Values._cluster | default dict) "issuer-name") | default "letsencrypt-prod" }}
+{{- $wildcardSecret := (index (.Values._cluster | default dict) "wildcard-secret-name") | default "" }}
+{{- /* Platform-level, test clusters only: see rustfs.relaxedPlacement in the platform values. */}}
+{{- $relaxedPlacement := eq (toString (index (.Values._cluster | default dict) "rustfs-relaxed-placement")) "true" }}
+{{- /* Upstream minimum for a distributed cluster; the chart's required anti-affinity also needs as many nodes. */}}
+{{- if lt (int .Values.replicas) 4 }}
+{{-   fail "Invalid value for .Values.replicas. RustFS distributed mode needs at least 4 nodes." }}
+{{- end }}
+
+{{- /* The StatefulSet and the erasure-coded drive layout are fixed at first deploy. */}}
+{{- $existing := lookup "apps/v1" "StatefulSet" .Release.Namespace .Release.Name }}
+{{- if and $existing (ne (int $existing.spec.replicas) (int .Values.replicas)) }}
+{{-   fail (printf "Not allowed to change replicas after the first deployment: %d" (int $existing.spec.replicas)) }}
+{{- end }}
+
+{{- /* Keep the credentials already issued: the nodes read them at start and nothing restarts them on a Secret change. */}}
+{{- $name := printf "%s-credentials" .Release.Name }}
+{{- $accessKey := randAlphaNum 20 | b64enc }}
+{{- $secretKey := randAlphaNum 40 | b64enc }}
+{{- with lookup "v1" "Secret" .Release.Namespace $name }}
+{{-   $accessKey = dig "data" "RUSTFS_ACCESS_KEY" $accessKey . }}
+{{-   $secretKey = dig "data" "RUSTFS_SECRET_KEY" $secretKey . }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+type: Opaque
+data:
+  RUSTFS_ACCESS_KEY: {{ $accessKey }}
+  RUSTFS_SECRET_KEY: {{ $secretKey }}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: {{ .Release.Name }}-system
+  labels:
+    sharding.fluxcd.io/key: tenants
+spec:
+  chartRef:
+    kind: ExternalArtifact
+    name: cozystack-rustfs-application-default-rustfs-system
+    namespace: cozy-system
+  interval: 5m
+  timeout: 10m
+  install:
+    remediation:
+      retries: -1
+  upgrade:
+    force: true
+    remediation:
+      retries: -1
+  valuesFrom:
+  - kind: Secret
+    name: cozystack-values
+  values:
+    rustfs:
+      fullnameOverride: {{ .Release.Name }}
+      replicaCount: {{ .Values.replicas }}
+      clusterDomain: {{ $clusterDomain }}
+      secret:
+        existingSecret: {{ $name }}
+      # One drive per node, so `size` is the capacity of a node.
+      drivesPerNode: 1
+      {{- if $relaxedPlacement }}
+      affinity:
+        podAntiAffinity:
+          enabled: false
+      {{- end }}
+      storageclass:
+        # An empty name selects the cluster default StorageClass.
+        name: {{ .Values.storageClass }}
+        dataStorageSize: {{ .Values.size | quote }}
+        logStorageSize: 1Gi
+      resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
+      ingress:
+        enabled: {{ not (empty $ingress) }}
+        className: {{ $ingress }}
+        annotations:
+          nginx.ingress.kubernetes.io/proxy-body-size: "0"
+          nginx.ingress.kubernetes.io/proxy-buffering: "off"
+          nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+          nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+          nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+          {{- /* Operator wildcard mode: nginx serves the default SSL cert, so skip per-host ACME. */}}
+          {{- if not $wildcardSecret }}
+          {{- if eq $solver "http01" }}
+          acme.cert-manager.io/http01-ingress-ingressclassname: {{ $ingress }}
+          {{- end }}
+          cert-manager.io/cluster-issuer: {{ $clusterIssuer }}
+          {{- end }}
+        # Only the S3 endpoint is exposed; the console stays in-cluster.
+        hosts:
+        - host: {{ $s3Host }}
+          paths:
+          - path: /
+            pathType: Prefix
+            servicePort: endpoint
+        tls:
+          enabled: true
+          existingSecret:
+            enabled: true
+            name: {{ .Release.Name }}-s3-ingress-tls
+---
+apiVersion: cozystack.io/v1alpha1
+kind: WorkloadMonitor
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicas }}
+  minReplicas: {{ div .Values.replicas 2 | add1 }}
+  kind: rustfs
+  type: rustfs
+  selector:
+    app.kubernetes.io/name: rustfs
+    app.kubernetes.io/instance: {{ .Release.Name }}-system
+  version: {{ .Chart.Version }}
+{{- if $ingress }}
+{{- /*
+Port 9000 serves the admin API, internode RPC and console routes next to S3
+(rustfs/src/server/prefix.rs). The longer prefixes here win over "/" on the
+same host and go to a Service without endpoints, so they answer 503 from
+outside. Re-check the list against prefix.rs on every chart bump. The dotted
+gRPC path cannot be a Prefix under ingress-nginx strict path validation; bucket
+names cannot hold "_", so its plain prefix match blocks no bucket.
+*/}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-blocked
+spec:
+  ports:
+  - name: http
+    port: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-blocked
+spec:
+  ingressClassName: {{ $ingress }}
+  rules:
+  - host: {{ $s3Host | quote }}
+    http:
+      paths:
+      {{- range list "/rustfs/admin" "/minio/admin" "/rustfs/rpc" "/rustfs/peer" "/node_service.NodeService" "/profile" "/iceberg/v1" "/_iceberg/v1" "/console" "/management/console" "/health-dashboard" "/version" "/license" }}
+      - path: {{ . }}
+        pathType: {{ ternary "ImplementationSpecific" "Prefix" (contains "." .) }}
+        backend:
+          service:
+            name: {{ $.Release.Name }}-blocked
+            port:
+              name: http
+      {{- end }}
+{{- end }}

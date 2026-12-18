@@ -71,6 +71,11 @@
 {{- $seaweedfs = $tenantName }}
 {{- end }}
 
+{{- $rustfs := $parentNamespace.rustfs | default "" }}
+{{- if .Values.rustfs }}
+{{- $rustfs = $tenantName }}
+{{- end }}
+
 {{/* SchedulingClass: inherited from parent, can be set if parent has none */}}
 {{- $schedulingClass := $parentNamespace.schedulingClass | default "" }}
 {{- if and (not $schedulingClass) .Values.schedulingClass }}
@@ -100,6 +105,7 @@ metadata:
     namespace.cozystack.io/gateway: {{ $gateway | quote }}
     namespace.cozystack.io/monitoring: {{ $monitoring | quote }}
     namespace.cozystack.io/seaweedfs: {{ $seaweedfs | quote }}
+    namespace.cozystack.io/rustfs: {{ $rustfs | quote }}
     namespace.cozystack.io/host: {{ $computedHost | quote }}
     {{- with $schedulingClass }}
     scheduler.cozystack.io/scheduling-class: {{ . | quote }}
@@ -138,6 +144,7 @@ stringData:
       gateway: {{ $gateway | quote }}
       monitoring: {{ $monitoring | quote }}
       seaweedfs: {{ $seaweedfs | quote }}
+      rustfs: {{ $rustfs | quote }}
       host: {{ $computedHost | quote }}
       {{- if include "tenant.tracingCentralEgress" . }}
       tracingCentral: true
