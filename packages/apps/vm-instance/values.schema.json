@@ -107,6 +107,28 @@
       "items": {
         "type": "object",
         "properties": {
+          "extraAddresses": {
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface, so the guest adds these itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "ip": {
+                  "description": "Address to request, such as 10.0.0.6, written in canonical form. Empty lets the network assign one when the VM next starts. It cannot be changed while the address exists: to use another, remove the address and add one under another name.",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Address name, unique among the VM's addresses and networks. The address's PortClaim is named \u003cVM\u003e-\u003cname\u003e on the first network and \u003cVM\u003e-\u003cnetwork\u003e-\u003cname\u003e on a further one.",
+                  "type": "string",
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                }
+              }
+            }
+          },
           "ip": {
             "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.",
             "type": "string"
@@ -130,6 +152,28 @@
       "items": {
         "type": "object",
         "properties": {
+          "extraAddresses": {
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface, so the guest adds these itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "ip": {
+                  "description": "Address to request, such as 10.0.0.6, written in canonical form. Empty lets the network assign one when the VM next starts. It cannot be changed while the address exists: to use another, remove the address and add one under another name.",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Address name, unique among the VM's addresses and networks. The address's PortClaim is named \u003cVM\u003e-\u003cname\u003e on the first network and \u003cVM\u003e-\u003cnetwork\u003e-\u003cname\u003e on a further one.",
+                  "type": "string",
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                }
+              }
+            }
+          },
           "ip": {
             "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.",
             "type": "string"

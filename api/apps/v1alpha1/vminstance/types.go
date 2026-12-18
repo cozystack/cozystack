@@ -91,6 +91,15 @@ type ConfigSpec struct {
 	SchedulingClass string `json:"schedulingClass"`
 }
 
+type Address struct {
+	// Address to request, such as 10.0.0.6, written in canonical form. Empty lets the network assign one when the VM next starts. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
+	Ip string `json:"ip,omitempty"`
+	// Address name, unique among the VM's addresses and networks. The address's PortClaim is named <VM>-<name> on the first network and <VM>-<network>-<name> on a further one.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	Name string `json:"name"`
+}
+
 type Disk struct {
 	// Boot priority of the disk, 1 being tried first. Unset falls back to the disk's position in `disks` (the first disk gets 1), so set it to boot from a disk other than the first, such as an attached installer or rescue ISO, without reordering the list. Effective boot orders must be unique across disks: when one disk is given a value that another takes from its position, set both.
 	// +kubebuilder:validation:Minimum=1
@@ -124,6 +133,8 @@ type GPU struct {
 }
 
 type Network struct {
+	// Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface, so the guest adds these itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.
+	ExtraAddresses []Address `json:"extraAddresses,omitempty"`
 	// Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.
 	Ip string `json:"ip,omitempty"`
 	// Network attachment name.

@@ -24,6 +24,13 @@
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: network}
 ## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.
+## @field {[]Address} [extraAddresses] - Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface, so the guest adds these itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.
+
+## @typedef {struct} Address - A further address on a VM's interface.
+## @field {string} name - Address name, unique among the VM's addresses and networks. The address's PortClaim is named <VM>-<name> on the first network and <VM>-<network>-<name> on a further one.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+## @field {string} [ip] - Address to request, such as 10.0.0.6, written in canonical form. Empty lets the network assign one when the VM next starts. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
 
 ## @typedef {struct} GPU - GPU device configuration.
 ## @field {string} name - The name of the GPU resource to attach.
@@ -101,6 +108,8 @@ networks: []
 ## Example:
 ## networks:
 ##   - name: subnet-84dbec17
+##     extraAddresses:
+##       - name: web
 ##   - name: subnet-aa8896b5
 ##     ip: 10.20.0.15
 
