@@ -44,7 +44,8 @@ type BackupJobReconciler struct {
 	// sizes; nil means a real minio client. Set by unit tests.
 	newS3ObjectLister func(conn s3Connection) (s3ObjectLister, error)
 
-	// now is a test seam for the clock that paces Velero deletion retries.
+	// now overrides the clock used for controller timestamps. Tests use it to
+	// distinguish writes that happen in separate reconcile attempts.
 	now func() time.Time
 }
 
