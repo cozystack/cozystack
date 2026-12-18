@@ -144,6 +144,12 @@ spec:
         runAsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
+      {{- /* mode=None exits before any tenant call; an image pull it never
+             uses could only leave this hook hanging and fail the release. */}}
+      {{- if ne .Values.oidc.mode "None" }}
+      initContainers:
+        {{- include "kubernetes.tenantKubectlInitContainer" . | nindent 8 }}
+      {{- end }}
       containers:
         - name: bootstrap
           image: {{ include "cozy-lib.image" (list (.Files.Get "images/kubectl.tag" | trim) $) | quote }}
@@ -269,17 +275,17 @@ spec:
               # kubectl apply fails on a file with no objects, and a release with
               # no users has none.
               if [ -s "$BINDINGS/crbs.yaml" ]; then
-                kubectl --kubeconfig "$KUBECONFIG_TENANT" apply --filename "$BINDINGS/crbs.yaml"
+                /tenant-bin/kubectl --kubeconfig "$KUBECONFIG_TENANT" apply --filename "$BINDINGS/crbs.yaml"
               fi
 
               echo "Pruning stale ClusterRoleBindings labelled by this release..."
-              EXISTING=$(kubectl --kubeconfig "$KUBECONFIG_TENANT" get clusterrolebindings \
+              EXISTING=$(/tenant-bin/kubectl --kubeconfig "$KUBECONFIG_TENANT" get clusterrolebindings \
                 --selector=app.kubernetes.io/managed-by=cozystack-oidc,app.kubernetes.io/instance=$RELEASE \
                 --output=jsonpath='{.items[*].metadata.name}')
               for crb in $EXISTING; do
                 if ! grep -x -q -F "$crb" "$BINDINGS/desired.txt"; then
                   echo "  removing $crb"
-                  kubectl --kubeconfig "$KUBECONFIG_TENANT" delete clusterrolebinding "$crb" --ignore-not-found
+                  /tenant-bin/kubectl --kubeconfig "$KUBECONFIG_TENANT" delete clusterrolebinding "$crb" --ignore-not-found
                 fi
               done
 
@@ -342,7 +348,16 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- if ne .Values.oidc.mode "None" }}
+            - name: tenant-bin
+              mountPath: /tenant-bin
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- if ne .Values.oidc.mode "None" }}
+        - name: tenant-bin
+          emptyDir: {}
+        {{- end }}
         - name: kubeconfig
           secret:
             secretName: {{ .Release.Name }}-admin-kubeconfig
@@ -392,7 +407,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: cleanup
-          image: {{ include "cozy-lib.image" (list (.Files.Get "images/kubectl.tag" | trim) $) | quote }}
+          image: {{ include "kubernetes.tenantKubectlImage" . | quote }}
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

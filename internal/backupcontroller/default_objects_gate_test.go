@@ -1329,7 +1329,6 @@ func TestCheckForcesStaleCredentialsWhenObjectsUnreadable(t *testing.T) {
 	}
 }
 
-
 // snapshotDefault is the default Snapshot strategy as the gate is configured
 // for it: bound by its own class, so listed in Strategies rather than routed
 // to by cozy-default.
