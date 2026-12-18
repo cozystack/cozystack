@@ -330,7 +330,10 @@ load test_helper
   #     assertion of the kairos class's default repository, which carries no
   #     tag or digest; the default itself is in the package's values.yaml,
   #     which is enumerated.
+  #   - kairos-worker-nvidia/Dockerfile: the default of a build argument in a
+  #     recipe built by hand, not a runtime ref; no release stamps it.
   cat > "$tmp/allow" <<'ALLOW'
+packages/apps/kubernetes-nodes/images/kairos-worker-nvidia/Dockerfile
 packages/apps/kubernetes/images/talos-csr-signer/Dockerfile
 packages/system/capi-providers-cpprovider/files/control-plane-components.yaml
 packages/system/kubernetes-worker-classes/tests/kairos_class_test.yaml
