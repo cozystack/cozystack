@@ -103,9 +103,6 @@
 {{- if ne ($root.Values.substrate | default "kubevirt") "kubevirt" -}}
 {{- fail (printf "WorkerClass %q selects Kairos workers, which are supported on the kubevirt substrate only" .name) -}}
 {{- end -}}
-{{- if $root.Values.gpus -}}
-{{- fail (printf "WorkerClass %q: gpus: Kairos workers have no NVIDIA driver path; use a Talos class for a GPU pool" .name) -}}
-{{- end -}}
 {{- if gt (len .keys) 1 -}}
 {{- fail (printf "sshKeys has %d keys, and a pool on the Kairos WorkerClass %q takes one: the Kairos bootstrap provider authorizes a single key" (len .keys) .name) -}}
 {{- end -}}

@@ -1,0 +1,22 @@
+[Unit]
+Description=Load the NVIDIA driver and create its device nodes
+After=systemd-modules-load.service
+Before=kubelet.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=120
+# A worker without an NVIDIA display controller skips the unit instead of
+# failing it.
+ExecCondition=/bin/sh -c 'grep -qx 0x10de /sys/bus/pci/devices/*/vendor'
+ExecStart=/sbin/modprobe nvidia
+ExecStart=/sbin/modprobe nvidia-uvm
+# udev does not create the nodes: the modules load outside a uevent it
+# handles. nvidia-modprobe -u -c N would skip /dev/nvidiaN. $$ is a literal $
+# to systemd.
+ExecStart=/bin/sh -c 'n=0; for d in /sys/bus/pci/devices/*; do grep -qx 0x10de "$$d/vendor" && grep -q "^0x03" "$$d/class" || continue; /usr/bin/nvidia-modprobe -c "$$n"; n=$$((n + 1)); done; /usr/bin/nvidia-modprobe -u'
+ExecStart=/usr/bin/nvidia-ctk system create-dev-char-symlinks --create-all
+
+[Install]
+WantedBy=multi-user.target

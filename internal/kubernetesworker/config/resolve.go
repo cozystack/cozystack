@@ -260,9 +260,6 @@ func kairos(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved, 
 	if class.Image == nil {
 		return nil, fmt.Errorf("bootstrap kairos needs an image")
 	}
-	if nonempty(pool["gpus"]) {
-		return nil, PoolError{fmt.Errorf("gpus: Kairos workers have no NVIDIA driver path; use a Talos class for a GPU pool")}
-	}
 	if substrate := Substrate(pool); substrate != "kubevirt" {
 		return nil, PoolError{fmt.Errorf("bootstrap kairos requires substrate kubevirt, not %q", substrate)}
 	}

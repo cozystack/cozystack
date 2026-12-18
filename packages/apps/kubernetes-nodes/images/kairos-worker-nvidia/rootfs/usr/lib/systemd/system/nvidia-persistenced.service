@@ -1,0 +1,13 @@
+[Unit]
+Description=NVIDIA Persistence Daemon
+After=nvidia-driver.service
+ConditionPathExists=/dev/nvidiactl
+
+[Service]
+Type=forking
+# Hadron has no nvidia-persistenced user for --user.
+ExecStart=/usr/bin/nvidia-persistenced --verbose
+ExecStopPost=/bin/rm -rf /var/run/nvidia-persistenced
+
+[Install]
+WantedBy=multi-user.target
