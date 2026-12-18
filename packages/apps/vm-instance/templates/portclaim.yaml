@@ -1,4 +1,4 @@
-{{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
+{{- if and (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") (ne (include "virtual-machine.substrate" .) "proxmox") }}
 {{- $interfaces := include "virtual-machine.interfaces" . | fromJson }}
 {{- $additional := $interfaces.additional | default list }}
 {{- $primary := $interfaces.primary }}

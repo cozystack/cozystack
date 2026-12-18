@@ -4,8 +4,15 @@ metadata:
   name: {{ $.Release.Name }}
   namespace: {{ $.Release.Namespace }}
 spec:
+  {{- /* shortcut: a Proxmox machine has no pod to count, so the monitor
+         reports no replicas; upgrade when it can read the kubemox status. */}}
+  {{- if eq (include "virtual-machine.substrate" .) "proxmox" }}
+  replicas: 0
+  minReplicas: 0
+  {{- else }}
   replicas: 1
   minReplicas: 1
+  {{- end }}
   kind: virtual-machine
   type: virtual-machine
   selector:

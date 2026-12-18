@@ -1,0 +1,47 @@
+suite: on the proxmox substrate the KubeVirt-only objects stay out
+
+# A Proxmox machine has no launcher pod: no PortClaim binds one, and the
+# WorkloadMonitor has no pod to count.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/portclaim.yaml
+  - templates/workloadmonitor.yaml
+set:
+  fullnameOverride: test-vm
+  networks:
+    - name: mynet
+  _cluster:
+    vm-substrate: proxmox
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+tests:
+  - it: renders no PortClaim on cozyplane
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: the WorkloadMonitor expects no pod
+    template: templates/workloadmonitor.yaml
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0
+      - equal:
+          path: spec.minReplicas
+          value: 0
+
+  - it: on kubevirt the WorkloadMonitor still expects the launcher pod
+    template: templates/workloadmonitor.yaml
+    set:
+      _cluster:
+        vm-substrate: kubevirt
+    asserts:
+      - equal:
+          path: spec.minReplicas
+          value: 1
