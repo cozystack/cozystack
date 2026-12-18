@@ -21,6 +21,22 @@ observabilityProxy:
     # tenant namespace through exported_namespace, and the series is then
     # part of that namespace's metrics. Empty disables it.
     platformNamespacePrefix: cozy-
+  # Request limits, by the proxy's own flag names. An unset key keeps the
+  # proxy's default, listed here. The per-user limits apply to each
+  # authenticated user, so a ServiceAccount token shared by many readers
+  # shares one set of them.
+  #   request-timeout: 1m           metrics-max-range: 720h
+  #   max-concurrent-per-user: 10   metrics-max-points: 11000
+  #   rate-limit-per-user: 10       metrics-max-timeout: 30s
+  #   rate-limit-burst: 20          logs-max-range: 168h
+  #   max-tails-per-user: 5         logs-default-range: 1h
+  #   max-tails: 200                logs-default-limit: 1000
+  #                                 logs-max-limit: 10000
+  # Durations need a unit (60s, not 60). The proxy exits at startup when
+  # metrics-max-timeout is not below request-timeout (unless that is 0),
+  # logs-default-limit is above logs-max-limit, or logs-default-range is
+  # above logs-max-range, so change both of a pair together.
+  limits: {}
   resources:
     requests:
       cpu: 10m

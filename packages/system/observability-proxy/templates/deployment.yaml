@@ -47,6 +47,28 @@ spec:
         - --metrics-shortterm-retention={{ .Values.observabilityProxy.metrics.shorttermRetention }}
         - --metrics-app-lookback={{ .Values.observabilityProxy.metrics.appLookback }}
         - --metrics-platform-namespace-prefix={{ .Values.observabilityProxy.metrics.platformNamespacePrefix }}
+        {{- /* Values hold numbers as floats, which render a large integer
+               in exponent form that the proxy's integer flags refuse. int64
+               turns anything it cannot parse into 0, which switches several
+               caps off, so only a whole number or a string of digits gets
+               that far. */}}
+        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "logs-default-limit" "logs-max-limit" }}
+        {{- $others := list "request-timeout" "rate-limit-per-user" "metrics-max-range" "metrics-max-timeout" "logs-default-range" "logs-max-range" }}
+        {{- $limits := .Values.observabilityProxy.limits | default dict }}
+        {{- range $flag := keys $limits | sortAlpha }}
+        {{- $value := index $limits $flag }}
+        {{- if has $flag $integers }}
+        {{- $whole := and (or (kindIs "float64" $value) (kindIs "int" $value) (kindIs "int64" $value)) (eq (floor $value) (float64 $value)) }}
+        {{- if not (or $whole (and (kindIs "string" $value) (regexMatch "^[0-9]+$" $value))) }}
+        {{- fail (printf "observabilityProxy.limits: %s must be a whole number, got %v" $flag $value) }}
+        {{- end }}
+        - {{ printf "--%s=%d" $flag (int64 $value) | quote }}
+        {{- else if has $flag $others }}
+        - {{ printf "--%s=%v" $flag $value | quote }}
+        {{- else }}
+        {{- fail (printf "observabilityProxy.limits: unknown limit %q" $flag) }}
+        {{- end }}
+        {{- end }}
         ports:
         - name: http
           containerPort: 8080
