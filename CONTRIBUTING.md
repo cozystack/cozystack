@@ -73,3 +73,17 @@ Two things reviewers will ask about, so it saves a round to answer them up front
 **Say what a new check protects.** A test that reads files outside its own package or chart, a lint, a validator, a schema restriction or a CI gate can fail somebody else's change, so it becomes a rule for the whole repository once it merges. In the "New checks" section of the pull request template, name the requirement of the system's behaviour it protects, with a link to where it is stated, and the code that reads the artifact it checks. A test plan, including the Testing section of a design proposal, is not such a requirement. If the only source is a test plan or how the tree looks today, or nothing reads that artifact yet, agree the rule first in an issue or an accepted design proposal, before you open the pull request that adds the check. Approving that pull request is not the discussion.
 
 The full conventions, written for AI agents and equally valid for people, are in [`docs/agents/contributing.md`](docs/agents/contributing.md#new-tests-and-checks).
+
+## Holding a pull request
+
+A pull request that must not merge yet, because it waits for a second reviewer, a design decision or another change, is put on hold with a comment, the way Kubernetes projects do it:
+
+```text
+/hold waiting for the API review
+```
+
+The comment adds the `do-not-merge/hold` label, and the `hold` status of the pull request turns red. The status names who held the pull request and why, and links to the comment. The command starts a line of the comment, and the reason is the rest of that line. `/hold cancel` or `/unhold` releases the hold.
+
+Organization members and repository collaborators can hold and release. A command from anyone else changes nothing.
+
+Every `do-not-merge/*` label holds a pull request the same way: `do-not-merge/work-in-progress`, and a `do-not-merge/hold` set by hand or by Renovate, which opens all of its pull requests held. A label set by hand carries no reason, so prefer the comment.
