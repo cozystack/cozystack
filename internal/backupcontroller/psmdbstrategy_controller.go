@@ -705,11 +705,11 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 		switch liveState {
 		case "", psmdbtypes.StateWaiting:
 			// Not handed to pbm: "" means the operator has not observed the CR,
-			// waiting means it is queued behind another backup. At v1.22.0 the
+			// waiting means it is queued behind another backup. At v1.23.0 the
 			// operator returns for a CR with a deletion timestamp before it
 			// dispatches, so the delete below prevents the late run.
 		case psmdbtypes.StateRequested:
-			// Dispatched: at v1.22.0 `requested` is set right after the command is
+			// Dispatched: at v1.23.0 `requested` is set right after the command is
 			// sent to pbm, so pbm already holds it and deleting the CR cannot recall
 			// it — a late dump would then land with no CR to own it. Leave the CR
 			// (its finalizer stays the handle to whatever pbm writes) and fail.
@@ -1171,7 +1171,7 @@ func (r *BackupJobReconciler) recordMongoDBStorageRaceRetry(ctx context.Context,
 
 // psmdbErrorIsUnresolvedStorage reports whether a PerconaServerMongoDBBackup
 // error is the operator failing to resolve the named storage — the message the
-// v1.22.0 backup reconciler sets ("unable to get storage '<name>'") when it
+// v1.23.0 backup reconciler sets ("unable to get storage '<name>'") when it
 // reads a cluster cache that has not yet observed the driver's storage
 // injection. That is the residual half of the injection race, retryable rather
 // than a tenant failure. The match is against upstream's wording at the
