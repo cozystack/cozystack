@@ -27,6 +27,8 @@ func main() {
 		"Label selector of the vGPU device plugin pods to restart after a profile change.")
 	flag.StringVar(&a.SysfsRoot, "sysfs-root", "/sys/bus/pci/devices", "Directory of PCI devices in sysfs.")
 	flag.DurationVar(&resync, "resync", 30*time.Second, "How often to reapply profiles without a node change.")
+	flag.StringVar(&a.StateDir, "state-dir", "",
+		"Directory that keeps a pending plugin restart across agent restarts but not across a reboot. Empty restarts the plugin on every start.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
