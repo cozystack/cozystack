@@ -76,7 +76,7 @@ type ConfigSpec struct {
 	// Cloud-init user data.
 	// +kubebuilder:default:=""
 	CloudInit string `json:"cloudInit"`
-	// Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot.
+	// Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot. cloud-init applies network-data on a first boot only; the user-data this chart renders for `sshKeys` asks it to do so on every boot, so that further addresses (extraAddresses) bound after the first boot reach the guest. A VM with its own `cloudInit` needs `updates: {network: {when: [boot]}}` in it for that.
 	// +kubebuilder:default:=false
 	NetplanDhcp bool `json:"netplanDhcp"`
 	// Seed string to generate SMBIOS UUID for the VM.
@@ -133,7 +133,7 @@ type GPU struct {
 }
 
 type Network struct {
-	// Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface, so the guest adds these itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.
+	// Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data once cozyplane has bound them, which it does when the VM starts, so a new address reaches the guest at the boot after that; any other guest adds them itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.
 	ExtraAddresses []Address `json:"extraAddresses,omitempty"`
 	// Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.
 	Ip string `json:"ip,omitempty"`
