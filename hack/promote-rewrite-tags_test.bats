@@ -326,7 +326,10 @@ load test_helper
   #     documented gzip gap. The chart ships files/components.gz built from it,
   #     so rewriting only this copy would diverge the two. kamaji is
   #     component-versioned, so no tag rewrite is owed.
+  #   - kairos-worker-nvidia/Dockerfile: the default of a build argument in a
+  #     recipe built by hand, not a runtime ref; no release stamps it.
   cat > "$tmp/allow" <<'ALLOW'
+packages/apps/kubernetes-nodes/images/kairos-worker-nvidia/Dockerfile
 packages/apps/kubernetes/images/talos-csr-signer/Dockerfile
 packages/system/capi-providers-cpprovider/files/control-plane-components.yaml
 ALLOW
