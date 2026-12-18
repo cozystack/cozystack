@@ -86,6 +86,9 @@ type ConfigSpec struct {
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=63
 	SchedulingClass string `json:"schedulingClass"`
+	// Proxmox substrate settings.
+	// +kubebuilder:default:={}
+	Proxmox ProxmoxInstance `json:"proxmox"`
 }
 
 type Disk struct {
@@ -123,6 +126,15 @@ type Network struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Name string `json:"name,omitempty"`
+}
+
+type ProxmoxInstance struct {
+	// Create the machine without a network card when `networks` is empty, instead of falling back to the catalog's default network. For bulk or compute-only machines; the guest agent still reports the OS, but no address.
+	// +kubebuilder:default:=false
+	NoNetwork bool `json:"noNetwork,omitempty"`
+	// Proxmox node the machine runs on. Empty takes the node of its first disk, which is where all its disks have to be.
+	// +kubebuilder:default:=""
+	Node string `json:"node,omitempty"`
 }
 
 type Resources struct {
