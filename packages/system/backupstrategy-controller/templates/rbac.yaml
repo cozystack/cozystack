@@ -198,6 +198,12 @@ rules:
   # https://cozystack.io/docs/v1/operations/services/backup-classes/.
   verbs: ["get", "list", "watch", "create", "delete", "patch"]
 - apiGroups: ["psmdb.percona.com"]
+  resources: ["perconaservermongodbbackups/status"]
+  # patch: before pruning an archive behind a private CA, let the operator,
+  # whose Pod mounts no caBundle, skip verification on the delete. See
+  # letPSMDBOperatorPruneBehindCA.
+  verbs: ["patch"]
+- apiGroups: ["psmdb.percona.com"]
   resources: ["perconaservermongodbrestores"]
   verbs: ["get", "list", "watch", "create"]
 # FoundationDB strategy: read the operator-side FoundationDBCluster CR to
