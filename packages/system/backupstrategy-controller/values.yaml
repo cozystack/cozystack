@@ -154,9 +154,11 @@ backupStorage:
   # bucket's ACME cert verifies against the image's system CA store unaided.
   # ClickHouse applications on useSystemBucket get the bundle (ca.crt, else
   # tls.crt) from their namespace through cozy-backups-creds; while the
-  # namespace lacks it, their backup and restore jobs fail, unless
-  # insecureSkipTLSVerify is set, in which case they skip verification there
-  # as the strategy Pods do without a mounted CA. The sidecar loads it at its
+  # namespace lacks it, their backup and restore jobs fail and deleting a
+  # Backup leaves it in deletion with an ArtifactCleanupHeld Warning Event,
+  # so that its archive is not orphaned, unless insecureSkipTLSVerify is set,
+  # in which case they skip verification there as the strategy Pods do
+  # without a mounted CA. The sidecar loads it at its
   # first S3 call, so a CA added or rotated later takes effect once the
   # ClickHouse Pod restarts.
   endpointCASecretName: ""
