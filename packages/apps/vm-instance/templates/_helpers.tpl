@@ -354,3 +354,42 @@ network).
 {{- printf "%s-%s" (include "virtual-machine.fullname" $root) $net.name -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+Refuse an address requested for a VPC interface or a secondary address that
+cozyplane's API server would refuse, or that is of the other family than the
+range the VPC allocates from. Call as (list $ <field path> <ip> <network>);
+renders nothing.
+*/}}
+{{- define "virtual-machine.checkAddress" -}}
+{{- $root := index . 0 -}}
+{{- $field := index . 1 -}}
+{{- $ip := index . 2 -}}
+{{- $network := index . 3 -}}
+{{- $parsed := include "virtual-machine.parseIP" $ip | fromJson -}}
+{{- if not $parsed.canonical -}}
+  {{- fail (printf "%s (%s) must be an IPv4 or IPv6 address, such as 10.0.0.5 or fd00::5, with no prefix length" $field $ip) -}}
+{{- end -}}
+{{- if ne $parsed.canonical $ip -}}
+  {{- fail (printf "%s (%s) must be written in canonical form, as %s" $field $ip $parsed.canonical) -}}
+{{- end -}}
+{{- $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $root.Release.Namespace (printf "virtualprivatecloud-%s" $network) | default dict -}}
+{{- with (dig "spec" "cidrs" (list) $vpc) -}}
+  {{- $cidr := toString (first .) -}}
+  {{- $vpcFamily := ternary 6 4 (contains ":" $cidr) -}}
+  {{- if ne (int $parsed.family) $vpcFamily -}}
+    {{- fail (printf "%s (%s) is an IPv%d address, but VirtualPrivateCloud %q gives interfaces IPv%d addresses, from its first range %s" $field $ip (int $parsed.family) $network $vpcFamily $cidr) -}}
+  {{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The name of the PortClaim of a secondary address: the claim of the interface
+it is added to, then the address's name. EndpointAttachment's
+endpoint.address finds the claim by this name, so it must not change. Call as
+(list $ <network index> <network> <address>).
+*/}}
+{{- define "virtual-machine.addressClaimName" -}}
+{{- $root := index . 0 -}}
+{{- printf "%s-%s" (include "virtual-machine.portClaimName" (list $root (index . 1) (index . 2))) (index . 3).name -}}
+{{- end }}
