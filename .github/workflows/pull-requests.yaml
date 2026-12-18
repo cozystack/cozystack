@@ -250,7 +250,7 @@ jobs:
     timeout-minutes: 30
     if: |
       contains(github.event.pull_request.labels.*.name, 'release')
-      && github.event.pull_request.user.login == 'cozystack-ci[bot]'
+      && contains(fromJSON('["cozystack-release[bot]", "cozystack-ci[bot]"]'), github.event.pull_request.user.login)
       && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'release')
     permissions:
       contents: read
@@ -962,19 +962,12 @@ jobs:
     if: |
       contains(github.event.pull_request.labels.*.name, 'release')
       && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork))
+    # A draft release is listed only to a token with push access, so the
+    # workflow token gets contents: write here; a pull request run has no
+    # access to the release App's key, which only the release environment holds.
     permissions:
-      contents: read
+      contents: write
     steps:
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
-          owner: cozystack
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-
       - name: Checkout code
         if: contains(github.event.pull_request.labels.*.name, 'release')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1006,7 +999,6 @@ jobs:
         if: contains(github.event.pull_request.labels.*.name, 'release')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const tag = '${{ steps.get_tag.outputs.tag }}';
             const releases = await github.rest.repos.listReleases({
