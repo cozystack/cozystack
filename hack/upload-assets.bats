@@ -177,3 +177,27 @@ cleanup() {
     fi
     cleanup
 }
+
+@test "every workflow that uploads the assets attests their provenance after the upload" {
+    # Scorecard counts a release as signed only by an asset named *.intoto.jsonl
+    # or *.asc/.minisig/.sig/.sign, never by the .sigstore.json bundle, so each
+    # release job uploads the build provenance too: tags.yaml for a pre-release,
+    # promote-rc.yaml for a stable one. The checksums it attests exist only once
+    # `make upload_assets` has run, so the attestation comes after it.
+    workflows="$REPO_ROOT/.github/workflows"
+    files="$(grep --recursive --files-with-matches --extended-regexp '^[[:space:]]*([^#[:space:]].*)?make upload_assets' "$workflows")"
+    [ "$(printf '%s\n' "$files" | grep --count .)" -eq 2 ] || { printf '%s\n' "$files"; false; }
+    for f in $files; do
+        order="$(awk '
+            /^[[:space:]]*#/ { next }
+            /attestations: write/ { print "permission" }
+            /make upload_assets/ { print "upload" }
+            /subject-checksums: _out\/assets\/cozystack-checksums\.txt$/ { print "attest" }
+            /gh release upload --clobber "\$TAG" _out\/assets\/cozystack-provenance\.intoto\.jsonl$/ { print "asset" }
+        ' "$f" | tr '\n' ' ')"
+        if [ "$order" != "permission upload attest asset " ]; then
+            printf '%s: %s\n' "$f" "$order" >&2
+            exit 1
+        fi
+    done
+}
