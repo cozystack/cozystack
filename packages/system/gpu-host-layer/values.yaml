@@ -8,9 +8,12 @@ devicePlugin:
   # the file the vGPU plugin pod does not start, and the node's whole GPUs
   # are not advertised either.
   hostNVMLLibrary: /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
+  # Also used by the GPU host agent, which runs on the same nodes.
   tolerations:
     - key: nvidia.com/gpu
       operator: Exists
       effect: NoSchedule
     - key: CriticalAddonsOnly
       operator: Exists
+agent:
+  image: ghcr.io/cozystack/cozystack/gpu-host-agent:v0.0.0

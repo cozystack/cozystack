@@ -5,6 +5,7 @@ module github.com/cozystack/cozystack
 go 1.27.2
 
 require (
+	github.com/NVIDIA/go-nvml v0.13.0-1
 	github.com/cert-manager/cert-manager v1.21.2
 	github.com/cozystack/cozystack-scheduler/pkg/apis v0.1.1
 	github.com/emicklei/dot v1.11.0
