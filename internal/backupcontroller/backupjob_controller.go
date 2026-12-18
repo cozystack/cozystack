@@ -327,6 +327,13 @@ func (r *BackupJobReconciler) handleProjectionError(ctx context.Context, j *back
 
 // markBackupJobFailed records a terminal Failed phase on the BackupJob.
 func (r *BackupJobReconciler) markBackupJobFailed(ctx context.Context, backupJob *backupsv1alpha1.BackupJob, message string) (ctrl.Result, error) {
+	return r.markBackupJobFailedReason(ctx, backupJob, "BackupFailed", message)
+}
+
+// markBackupJobFailedReason is markBackupJobFailed with a caller-chosen
+// Ready-condition Reason, for a failure the operator fixes somewhere other
+// than the job.
+func (r *BackupJobReconciler) markBackupJobFailedReason(ctx context.Context, backupJob *backupsv1alpha1.BackupJob, reason, message string) (ctrl.Result, error) {
 	logger := getLogger(ctx)
 	now := metav1.Now()
 	backupJob.Status.CompletedAt = &now
@@ -341,7 +348,7 @@ func (r *BackupJobReconciler) markBackupJobFailed(ctx context.Context, backupJob
 	meta.SetStatusCondition(&backupJob.Status.Conditions, metav1.Condition{
 		Type:    "Ready",
 		Status:  metav1.ConditionFalse,
-		Reason:  "BackupFailed",
+		Reason:  reason,
 		Message: message,
 	})
 

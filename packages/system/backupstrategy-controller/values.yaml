@@ -161,6 +161,13 @@ backupStorage:
   # without a mounted CA. The sidecar loads it at its
   # first S3 call, so a CA added or rotated later takes effect once the
   # ClickHouse Pod restarts.
+  # The MongoDB strategy hands it to the psmdb operator as the caBundle of the
+  # storage it injects, looked up in the app namespace too. The operator mounts
+  # it into every replica set Pod and points percona-backup-mongodb at it
+  # through SSL_CERT_FILE, which replaces the system CA store in the same way;
+  # the mount is not optional, so the driver holds a BackupJob until the Secret
+  # with ca.crt exists, unless insecureSkipTLSVerify is set, and the first
+  # backup with it set restarts the replica set Pods.
   endpointCASecretName: ""
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
   # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
@@ -172,10 +179,15 @@ backupStorage:
   # applications on useSystemBucket get it as s3.disable_cert_verification
   # wherever their namespace lacks that Secret, except a release that trusts
   # the endpoint through its own backup.endpointCA, which keeps verifying.
-  # The MongoDB strategy, which mounts no CA, passes it to its driver as is.
+  # The storage the MongoDB driver injects skips verification the same way.
   # Off by default and an explicit opt-in, never a fallback: leaving it
   # false keeps an untrusted-cert endpoint failing closed instead of silently
-  # insecure. Prefer endpointCASecretName for a self-signed endpoint.
+  # insecure. The one exception is the psmdb operator deleting a MongoDB
+  # archive: its own Pod mounts no CA, so it skips verification on that
+  # delete for every https endpoint whatever this flag says, and the driver
+  # marks an archive behind a CA the same way so the delete still works once
+  # the application is gone. Prefer endpointCASecretName for a self-signed
+  # endpoint.
   insecureSkipTLSVerify: false
   # checksumAlgorithm is passed to the cozy-default Velero
   # BackupStorageLocation and controls the per-object checksum

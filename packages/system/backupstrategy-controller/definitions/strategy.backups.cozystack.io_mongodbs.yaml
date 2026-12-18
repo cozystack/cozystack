@@ -99,6 +99,13 @@ spec:
                           CredentialsSecret names the Secret carrying AWS_ACCESS_KEY_ID /
                           AWS_SECRET_ACCESS_KEY. Defaults to cozy-backups-creds when empty.
                         type: string
+                      endpointCASecretName:
+                        description: |-
+                          EndpointCASecretName names a Secret in the application namespace whose
+                          ca.crt the endpoint certificate is verified against. The psmdb operator
+                          hands it to percona-backup-mongodb as SSL_CERT_FILE, which replaces the
+                          system trust store, so set it only for an endpoint behind a private CA.
+                        type: string
                       endpointUrl:
                         description: EndpointURL is the full S3 endpoint URL including
                           scheme.
@@ -107,8 +114,11 @@ spec:
                         description: ForcePathStyle selects path-style S3 addressing.
                         type: boolean
                       insecureSkipTLSVerify:
-                        description: InsecureSkipTLSVerify disables S3 endpoint certificate
-                          verification.
+                        description: |-
+                          InsecureSkipTLSVerify disables S3 endpoint certificate verification.
+                          Ignored in a namespace where the EndpointCASecretName Secret holds a
+                          ca.crt; where it does not, the storage goes without the CA instead of
+                          waiting for the Secret.
                         type: boolean
                       prefix:
                         description: Prefix scopes this release's backups under the
