@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -170,7 +171,7 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to request an upgrade of HelmRelease %s: %v", dv.DataVolumeName, err))
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
-	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, opts); err != nil || !res.IsZero() {
+	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, backup.Status.UnderlyingResources, opts); err != nil || !res.IsZero() {
 		return res, err
 	}
 	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
@@ -278,19 +279,20 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "StartVM", fmt.Sprintf("Failed to start VM %s: %v", vmName, err))
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
-	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, opts); err != nil || !res.IsZero() {
+	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, backup.Status.UnderlyingResources, opts); err != nil || !res.IsZero() {
 		return res, err
 	}
 	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
 }
 
 // dropPreRevertCopies deletes the <disk>-orig-<hash> claims the preparation
-// of a successful revert kept aside, after giving each one's PV back the
-// reclaim policy it had before the rename moved it to Retain. For a revert
-// that copy only matters while the revert can still fail: the VolumeSnapshot
-// is the recovery point, and a kept copy is a full-size disk nothing ever
-// reclaims. Only an explicit keepOriginalPVC=true keeps it, and a claim
-// another RestoreJob kept under the same name is never touched.
+// of a successful revert or Velero restore kept aside, after giving each
+// one's PV back the reclaim policy it had before the rename moved it to
+// Retain. That copy only matters while the restore can still fail: the
+// VolumeSnapshot or the Velero backup is the recovery point, and a kept copy
+// is a full-size disk nothing ever reclaims. Only an explicit
+// keepOriginalPVC=true keeps it, and a claim another RestoreJob kept under
+// the same name is never touched. ur names the disks the preparation renamed.
 //
 // It runs before the job is marked Succeeded, and the caller requeues until
 // it returns a zero result: a finished RestoreJob is not reconciled again, so
@@ -298,11 +300,11 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 // repeat, so a crash between restoring the policy and deleting the claim is
 // finished by the next pass, which reaches here again because the revert
 // recognises its own earlier work.
-func (r *RestoreJobReconciler) dropPreRevertCopies(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, opts RestoreOptions) (ctrl.Result, error) {
+func (r *RestoreJobReconciler) dropPreRevertCopies(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, opts RestoreOptions) (ctrl.Result, error) {
 	if opts.KeepOriginalPVC != nil && *opts.KeepOriginalPVC {
 		return ctrl.Result{}, nil
 	}
-	disks := restoreDisks(backup, backup.Status.UnderlyingResources)
+	disks := restoreDisks(backup, ur)
 	if disks == nil {
 		return ctrl.Result{}, nil
 	}
@@ -576,7 +578,9 @@ func (r *RestoreJobReconciler) cleanupSnapshotRestore(ctx context.Context, resto
 // release whose chart and values did not change is not upgraded again, so
 // without it the DataVolume stays deleted: the claim is left with no owner
 // and outlives the VMDisk. The token is the RestoreJob's UID, so later passes
-// of the same job do not ask again.
+// of the same job do not ask again. The release's state at the request is
+// recorded next to it, see upgradeBaselineAnnotation; the update is refused on
+// a conflict, so that state is exactly the one the request follows.
 func (r *RestoreJobReconciler) forceHelmReleaseUpgrade(ctx context.Context, ns, name, token string) error {
 	// helm-controller writes the release right after it is resumed, so a single read-update loses the race often enough to warn for nothing.
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -593,6 +597,7 @@ func (r *RestoreJobReconciler) forceHelmReleaseUpgrade(ctx context.Context, ns, 
 		}
 		ann["reconcile.fluxcd.io/requestedAt"] = token
 		ann["reconcile.fluxcd.io/forceAt"] = token
+		ann[upgradeBaselineAnnotation] = upgradeBaselineOf(hr, token)
 		hr.SetAnnotations(ann)
 		_, err = r.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{})
 		return err

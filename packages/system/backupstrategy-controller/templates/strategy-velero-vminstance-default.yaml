@@ -23,6 +23,11 @@ spec:
         - helmreleases.helm.toolkit.fluxcd.io
         - virtualmachines.kubevirt.io
         - virtualmachineinstances.kubevirt.io
+        # cozyplane PortClaims pin the VM's address and MAC. Velero restores
+        # them before the VirtualMachine (resources outside its priority list
+        # go in name order), so the launcher pod binds the restored claim.
+        # On a cluster without the API the entry resolves to nothing.
+        - portclaims.sdn.cozystack.io
         - pods
         - persistentvolumeclaims
         - configmaps
@@ -44,6 +49,11 @@ spec:
         - helmreleases.helm.toolkit.fluxcd.io
         - virtualmachines.kubevirt.io
         - virtualmachineinstances.kubevirt.io
+        # cozyplane PortClaims pin the VM's address and MAC. Velero restores
+        # them before the VirtualMachine (resources outside its priority list
+        # go in name order), so the launcher pod binds the restored claim.
+        # On a cluster without the API the entry resolves to nothing.
+        - portclaims.sdn.cozystack.io
         - pods
         - datavolumes.cdi.kubevirt.io
         - persistentvolumeclaims

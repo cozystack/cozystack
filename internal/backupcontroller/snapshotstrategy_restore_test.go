@@ -405,7 +405,7 @@ func TestDropPreRevertCopies_LeavesAForeignCopy(t *testing.T) {
 	rj := snapshotRestoreJob("", nil)
 	r := newSnapshotRestoreReconciler(append(keptCopy("data", "another-restore"), backup, rj))
 
-	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, backup.Status.UnderlyingResources, RestoreOptions{}); err != nil || !res.IsZero() {
 		t.Fatalf("dropPreRevertCopies = %v, %v", res, err)
 	}
 	assertPreRevertCopyKept(t, r, "data")
@@ -423,7 +423,7 @@ func TestDropPreRevertCopies_ResumesAndRepeats(t *testing.T) {
 	r := newSnapshotRestoreReconciler(append(objs, backup, rj))
 
 	for pass := range 3 {
-		if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+		if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, backup.Status.UnderlyingResources, RestoreOptions{}); err != nil || !res.IsZero() {
 			t.Fatalf("pass %d: dropPreRevertCopies = %v, %v", pass, res, err)
 		}
 		assertPreRevertCopyDropped(t, r, "data")
@@ -437,7 +437,7 @@ func TestDropPreRevertCopies_LeavesAPVBoundElsewhere(t *testing.T) {
 	objs[1].(*corev1.PersistentVolume).Spec.ClaimRef.Name = "someone-else"
 	r := newSnapshotRestoreReconciler(append(objs, backup, rj))
 
-	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, backup.Status.UnderlyingResources, RestoreOptions{}); err != nil || !res.IsZero() {
 		t.Fatalf("dropPreRevertCopies = %v, %v", res, err)
 	}
 	if pv := getPV(t, r, "data"); pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
