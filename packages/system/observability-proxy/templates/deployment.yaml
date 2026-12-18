@@ -55,7 +55,7 @@ spec:
                that far. A string is parsed with base prefixes, so a leading
                zero would read it as octal, and a value past int64 overflows
                to 0 as well: both are refused, with headroom below 2^63. */}}
-        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "logs-default-limit" "logs-max-limit" }}
+        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "metrics-export-max-series" "logs-default-limit" "logs-max-limit" }}
         {{- $others := list "request-timeout" "rate-limit-per-user" "metrics-max-range" "metrics-max-timeout" "logs-default-range" "logs-max-range" }}
         {{- $limits := .Values.observabilityProxy.limits | default dict }}
         {{- range $flag := keys $limits | sortAlpha }}
