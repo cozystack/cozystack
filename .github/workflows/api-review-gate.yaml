@@ -120,7 +120,6 @@ jobs:
           # Diff against the PR's actual merge base, not the base branch tip:
           # otherwise unrelated commits landing on the base branch while the PR
           # is open would invent or hide API findings.
-          git fetch --no-tags origin "${BASE_REF}"
           merge_base="$(git merge-base "${HEAD_SHA}" "origin/${BASE_REF}")"
           echo "Merge base: ${merge_base}"
           git worktree add --detach "${RUNNER_TEMP}/base" "${merge_base}"
