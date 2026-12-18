@@ -59,6 +59,9 @@ const (
 	etcdBackupRegionKey         = "etcd.aenix.io/region"
 	etcdBackupForcePathStyleKey = "etcd.aenix.io/force-path-style"
 	etcdBackupCredsSecretKey    = "etcd.aenix.io/credentials-secret-name"
+	etcdBackupCASecretNameKey   = "etcd.aenix.io/ca-secret-name"
+	etcdBackupCASecretKeyKey    = "etcd.aenix.io/ca-secret-key"
+	etcdBackupInsecureTLSKey    = "etcd.aenix.io/insecure-skip-tls-verify"
 	etcdBackupNameKey           = "etcd.aenix.io/backup-name"
 
 	// Polling cadence for both the EtcdSnapshot status loop and the restore
@@ -521,6 +524,13 @@ func (r *BackupJobReconciler) createEtcdBackupArtifact(
 			driverMD[etcdBackupForcePathStyleKey] = fmt.Sprintf("%t", *s.ForcePathStyle)
 		}
 		driverMD[etcdBackupCredsSecretKey] = s.CredentialsSecretRef.Name
+		if s.CASecretRef != nil {
+			driverMD[etcdBackupCASecretNameKey] = s.CASecretRef.Name
+			driverMD[etcdBackupCASecretKeyKey] = s.CASecretRef.Key
+		}
+		if s.InsecureSkipTLSVerify {
+			driverMD[etcdBackupInsecureTLSKey] = "true"
+		}
 	}
 
 	underlyingResources, err := marshalEtcdBackupSnapshot(rendered, resolved.Parameters)
@@ -1028,6 +1038,15 @@ func etcdBackupDestinationToUnstructured(d etcdtypes.EtcdBackupDestination) map[
 		if s.ForcePathStyle != nil {
 			s3["forcePathStyle"] = *s.ForcePathStyle
 		}
+		if s.CASecretRef != nil {
+			s3["caSecretRef"] = map[string]any{
+				"name": s.CASecretRef.Name,
+				"key":  s.CASecretRef.Key,
+			}
+		}
+		if s.InsecureSkipTLSVerify {
+			s3["insecureSkipTLSVerify"] = true
+		}
 		out["s3"] = s3
 	}
 	// PVC is intentionally not handled here: the strategy CR rejects
@@ -1080,12 +1099,14 @@ func resolveEtcdRestoreDestination(backup *backupsv1alpha1.Backup, snap *etcdBac
 		}
 		dest := etcdtypes.EtcdBackupDestination{
 			S3: &etcdtypes.EtcdBackupS3{
-				Bucket:               s.Bucket,
-				Endpoint:             s.Endpoint,
-				Key:                  key,
-				Region:               s.Region,
-				ForcePathStyle:       fps,
-				CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: s.CredentialsSecretRef.Name},
+				Bucket:                s.Bucket,
+				Endpoint:              s.Endpoint,
+				Key:                   key,
+				Region:                s.Region,
+				ForcePathStyle:        fps,
+				CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: s.CredentialsSecretRef.Name},
+				CASecretRef:           s.CASecretRef.DeepCopy(),
+				InsecureSkipTLSVerify: s.InsecureSkipTLSVerify,
 			},
 		}
 		return dest, true
@@ -1118,13 +1139,17 @@ func resolveEtcdRestoreDestination(backup *backupsv1alpha1.Backup, snap *etcdBac
 	}
 	dest := etcdtypes.EtcdBackupDestination{
 		S3: &etcdtypes.EtcdBackupS3{
-			Bucket:               bucket,
-			Endpoint:             endpoint,
-			Key:                  key,
-			Region:               md[etcdBackupRegionKey],
-			ForcePathStyle:       fps,
-			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: credsName},
+			Bucket:                bucket,
+			Endpoint:              endpoint,
+			Key:                   key,
+			Region:                md[etcdBackupRegionKey],
+			ForcePathStyle:        fps,
+			CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: credsName},
+			InsecureSkipTLSVerify: md[etcdBackupInsecureTLSKey] == "true",
 		},
+	}
+	if name, key := md[etcdBackupCASecretNameKey], md[etcdBackupCASecretKeyKey]; name != "" && key != "" {
+		dest.S3.CASecretRef = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}
 	}
 	return dest, true
 }
@@ -1371,6 +1396,9 @@ func validateRenderedEtcdDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 	if d.S3.CredentialsSecretRef.Name == "" {
 		return errors.New("destination.s3.credentialsSecretRef.name is empty after templating")
 	}
+	if d.S3.CASecretRef != nil && d.S3.CASecretRef.Name == "" {
+		return errors.New("destination.s3.caSecretRef.name is empty after templating")
+	}
 	return nil
 }
 
@@ -1390,12 +1418,14 @@ func strategyToEtcdBackupDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 	}
 	return etcdtypes.EtcdBackupDestination{
 		S3: &etcdtypes.EtcdBackupS3{
-			Bucket:               d.S3.Bucket,
-			Endpoint:             d.S3.Endpoint,
-			Key:                  d.S3.Key,
-			Region:               d.S3.Region,
-			ForcePathStyle:       fps,
-			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
+			Bucket:                d.S3.Bucket,
+			Endpoint:              d.S3.Endpoint,
+			Key:                   d.S3.Key,
+			Region:                d.S3.Region,
+			ForcePathStyle:        fps,
+			CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
+			CASecretRef:           d.S3.CASecretRef.DeepCopy(),
+			InsecureSkipTLSVerify: d.S3.InsecureSkipTLSVerify,
 		},
 	}, nil
 }

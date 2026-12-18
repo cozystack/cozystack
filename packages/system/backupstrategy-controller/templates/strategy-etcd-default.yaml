@@ -23,4 +23,14 @@ spec:
         # either side's key names ever change.
         credentialsSecretRef:
           name: cozy-backups-creds
+        {{- if .Values.backupStorage.endpointCASecretName }}
+        # Not optional, unlike the CA mounts of the curl-based strategies:
+        # the operator refuses an optional caSecretRef, so an EtcdSnapshot
+        # whose namespace lacks the Secret waits for it and then fails.
+        caSecretRef:
+          name: {{ .Values.backupStorage.endpointCASecretName | quote }}
+          key: ca.crt
+        {{- else if eq (include "backupstrategy-controller.insecureSkipTLSVerify" .) "true" }}
+        insecureSkipTLSVerify: true
+        {{- end }}
 {{- end -}}
