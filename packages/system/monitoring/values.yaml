@@ -51,6 +51,14 @@ logsStorages:
   storage: 10Gi
   storageClassName: ""
 
+# Components besides the stores. Alerta receives alerts only from
+# Alertmanager, so alerta needs alerting.
+components:
+  grafana: true
+  alerta: true
+  # VMAlert and Alertmanager.
+  alerting: true
+
 tracingStorages: []
 tracingCentralHost: false
 

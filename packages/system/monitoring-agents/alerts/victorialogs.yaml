@@ -28,7 +28,7 @@ spec:
       expr: |-
         sum by (cluster, namespace, job, pod) (vl_data_size_bytes)
           /
-        max by (cluster, namespace, job, pod) (vl_max_disk_space_usage_bytes)
+        max by (cluster, namespace, job, pod) (vl_max_disk_space_usage_bytes{retention_cap="bytes"})
           > 0.9
       for: 15m
       labels:

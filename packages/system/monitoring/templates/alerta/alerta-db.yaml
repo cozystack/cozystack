@@ -1,3 +1,4 @@
+{{- if .Values.components.alerta }}
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -36,3 +37,4 @@ spec:
   inheritedMetadata:
     labels:
       policy.cozystack.io/allow-to-apiserver: "true"
+{{- end }}

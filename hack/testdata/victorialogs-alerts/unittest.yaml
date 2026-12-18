@@ -56,7 +56,7 @@ tests:
         values: '200000000x60'
       - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
         values: '6000000000x9 7100000000x50'
-      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data"}'
+      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data", retention_cap="bytes"}'
         values: '8000000000x60'
     alert_rule_test:
       - eval_time: 20m
@@ -90,7 +90,7 @@ tests:
     input_series:
       - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
         values: '4000000000x60'
-      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data"}'
+      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data", retention_cap="bytes"}'
         values: '8000000000x60'
     alert_rule_test:
       - eval_time: 60m
@@ -102,6 +102,20 @@ tests:
     input_series:
       - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
         values: '9000000000x60'
+    alert_rule_test:
+      - eval_time: 60m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageAtDiskCap
+
+  # A store without a byte cap drops its oldest days at 80% of its volume and
+  # reports that as its cap too; sitting near it is how it is meant to run.
+  - name: a logs store at its percentage cap
+    interval: 1m
+    input_series:
+      - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
+        values: '7900000000x60'
+      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data", retention_cap="percent"}'
+        values: '8000000000x60'
     alert_rule_test:
       - eval_time: 60m
         groupname: victorialogs
