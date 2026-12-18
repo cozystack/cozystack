@@ -57,7 +57,11 @@ func main() {
 		log.Error(err, "creating the manager")
 		os.Exit(1)
 	}
-	if err := (&labeler.Reconciler{Client: mgr.GetClient(), Layout: layout}).SetupWithManager(mgr); err != nil {
+	if err := (&labeler.Reconciler{
+		Client:   mgr.GetClient(),
+		Layout:   layout,
+		Recorder: mgr.GetEventRecorder("gpu-host-labeler"),
+	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the labeler")
 		os.Exit(1)
 	}
