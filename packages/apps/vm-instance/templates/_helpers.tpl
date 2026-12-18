@@ -383,3 +383,61 @@ is rendered back as it is until the instance stops using it.
 {{- end -}}
 {{- $out | toJson -}}
 {{- end }}
+
+{{/*
+Refuse an address requested for a VPC interface or a secondary address that
+cozyplane's API server would refuse, or that is of the other family than the
+range the VPC allocates from. Call as (list $ <field path> <ip> <network>);
+renders nothing.
+*/}}
+{{- define "virtual-machine.checkAddress" -}}
+{{- $root := index . 0 -}}
+{{- $field := index . 1 -}}
+{{- $ip := index . 2 -}}
+{{- $network := index . 3 -}}
+{{- $parsed := include "virtual-machine.parseIP" $ip | fromJson -}}
+{{- if not $parsed.canonical -}}
+  {{- fail (printf "%s (%s) must be an IPv4 or IPv6 address, such as 10.0.0.5 or fd00::5, with no prefix length" $field $ip) -}}
+{{- end -}}
+{{- if ne $parsed.canonical $ip -}}
+  {{- fail (printf "%s (%s) must be written in canonical form, as %s" $field $ip $parsed.canonical) -}}
+{{- end -}}
+{{- $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $root.Release.Namespace (printf "virtualprivatecloud-%s" $network) | default dict -}}
+{{- with (dig "spec" "cidrs" (list) $vpc) -}}
+  {{- $cidr := toString (first .) -}}
+  {{- $vpcFamily := ternary 6 4 (contains ":" $cidr) -}}
+  {{- if ne (int $parsed.family) $vpcFamily -}}
+    {{- fail (printf "%s (%s) is an IPv%d address, but VirtualPrivateCloud %q gives interfaces IPv%d addresses, from its first range %s" $field $ip (int $parsed.family) $network $vpcFamily $cidr) -}}
+  {{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The PortClaims of the further addresses on one of the VM's interfaces, as JSON
+keyed by address name: {"<address>": {"name": ..., "spec": ..., "status": ...}}.
+Call as (list $ <interface claim name> <network>). A further address is a
+claim whose parentRef names the interface's claim, labelled with the address
+name; the chart and EndpointAttachment's endpoint.address find it by those,
+not by its name, which for a new claim is a hash, so that no address name can
+collide with another claim's. Every address of the network gets an entry;
+"spec" and "status" are the live claim's, absent for a new one.
+*/}}
+{{- define "virtual-machine.addressClaims" -}}
+{{- $root := index . 0 -}}
+{{- $parent := index . 1 -}}
+{{- $net := index . 2 -}}
+{{- $vm := include "virtual-machine.fullname" $root -}}
+{{- $existing := dict -}}
+{{- $claims := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace "" | default dict -}}
+{{- range $c := ($claims.items | default list) -}}
+{{-   $name := dig "metadata" "labels" "vm-instance.cozystack.io/address" "" $c -}}
+{{-   if and $name (eq (dig "metadata" "labels" "app.kubernetes.io/instance" "" $c) $root.Release.Name) (eq (dig "spec" "parentRef" "name" "" $c) $parent) -}}
+{{-     $_ := set $existing $name (dict "name" $c.metadata.name "spec" $c.spec "status" ($c.status | default dict)) -}}
+{{-   end -}}
+{{- end -}}
+{{- $out := dict -}}
+{{- range $addr := ($net.extraAddresses | default list) -}}
+{{-   $_ := set $out $addr.name (get $existing $addr.name | default (dict "name" (printf "%s-%s" $vm (sha256sum (printf "%s/%s/%s" $vm $net.name $addr.name) | trunc 10)))) -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end }}

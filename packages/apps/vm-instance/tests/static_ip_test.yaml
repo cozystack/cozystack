@@ -191,6 +191,17 @@ tests:
       - failedTemplate:
           errorPattern: 'networks\[0\]\.ip \(10\.20\.0\.15\) pins the VM''s address in VirtualPrivateCloud "mynet" through a cozyplane PortClaim, but the cluster does not serve sdn\.cozystack\.io'
 
+  - it: refuses extra addresses outside the cozyplane variant
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: mynet
+          extraAddresses:
+            - name: web
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses adds addresses .* but the cluster does not serve sdn\.cozystack\.io'
+
   - it: renders networks without an address outside the cozyplane variant
     template: templates/vm.yaml
     set:

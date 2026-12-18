@@ -57,9 +57,22 @@ const (
 	// endpoint Service it was bound for. A stopped VM has no pod to say which
 	// endpoint a binding serves, so it is read from here.
 	endpointAnnotation = "cozystack.io/endpoint-attachment-endpoint"
+	// addressAnnotation records the endpoint.address a FloatingIP was bound
+	// for, absent for the interface's own address, so that a stopped VM's
+	// binding to one address is not kept for another.
+	addressAnnotation = "cozystack.io/endpoint-attachment-address"
+	// portClaimAnnotation names the PortClaim that binds the pod's primary
+	// interface; secondary addresses are its children.
+	portClaimAnnotation = "sdn.cozystack.io/port-claim"
+	// addressLabel carries the name a VMInstance lists a further address
+	// under, on the PortClaim the vm-instance chart renders for it.
+	addressLabel = "vm-instance.cozystack.io/address"
 )
 
-var floatingIPGVK = schema.GroupVersion{Group: "sdn.cozystack.io", Version: "v1alpha1"}.WithKind("FloatingIP")
+var (
+	floatingIPGVK = schema.GroupVersion{Group: "sdn.cozystack.io", Version: "v1alpha1"}.WithKind("FloatingIP")
+	portClaimGVK  = schema.GroupVersion{Group: "sdn.cozystack.io", Version: "v1alpha1"}.WithKind("PortClaim")
+)
 
 func newFloatingIP() *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
@@ -89,11 +102,52 @@ type vpcBackends struct {
 	Waiting []string
 	// Foreign names a VPC owned by another namespace, as "<ns>/<vpc>".
 	Foreign string
+	// NoAddress names VPC backends whose interface carries no further
+	// address by the name endpoint.address gives.
+	NoAddress []string
+}
+
+// secondaryAddress finds the further address endpoint.address names on the
+// pod's primary interface: the PortClaim the vm-instance chart labels with
+// the address name, whose parentRef is the claim that interface is bound by.
+// It is found by those two rather than by name, since a name built from the
+// interface claim and the address can belong to another VM's claim. found is
+// false when the interface carries no such address; a found one with no IP
+// has not been bound yet, which cozyplane does when the pod starts. The VPC
+// comes back as "<ns>/<vpc>" when the claim names another namespace's.
+func (r *Reconciler) secondaryAddress(ctx context.Context, pod *corev1.Pod, address string) (t vpcTarget, found bool, err error) {
+	parent := pod.Annotations[portClaimAnnotation]
+	if parent == "" {
+		return t, false, nil
+	}
+	claims := &unstructured.UnstructuredList{}
+	claims.SetGroupVersionKind(portClaimGVK.GroupVersion().WithKind(portClaimGVK.Kind + "List"))
+	if err := r.List(ctx, claims, client.InNamespace(pod.Namespace), client.MatchingLabels{addressLabel: address}); err != nil {
+		if isNoKindMatch(err) {
+			return t, false, nil
+		}
+		return t, false, err
+	}
+	for i := range claims.Items {
+		claim := &claims.Items[i]
+		if p, _, _ := unstructured.NestedString(claim.Object, "spec", "parentRef", "name"); p != parent {
+			continue
+		}
+		t.VPC, _, _ = unstructured.NestedString(claim.Object, "spec", "vpcRef", "name")
+		if ns, _, _ := unstructured.NestedString(claim.Object, "spec", "vpcRef", "namespace"); ns != "" && ns != pod.Namespace {
+			t.VPC = ns + "/" + t.VPC
+		}
+		t.IP, _, _ = unstructured.NestedString(claim.Object, "status", "ip")
+		return t, true, nil
+	}
+	return t, false, nil
 }
 
 // resolveVPCBackends reads the endpoint's backend pods. Not-ready endpoints
 // count, so that a booting VM is recognised before its first readiness probe;
-// terminating ones do not.
+// terminating ones do not. With endpoint.address set, each pod's target is
+// that further address of its primary interface rather than the interface's
+// own.
 func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment, svc *corev1.Service) (vpcBackends, error) {
 	var out vpcBackends
 	slices := &discoveryv1.EndpointSliceList{}
@@ -101,6 +155,7 @@ func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.En
 		client.MatchingLabels{discoveryv1.LabelServiceName: svc.Name}); err != nil {
 		return out, err
 	}
+	address := ea.Spec.Endpoint.Address
 	seenPods := map[string]bool{}
 	seenTargets := map[vpcTarget]bool{}
 	outside := 0
@@ -127,6 +182,18 @@ func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.En
 				continue
 			}
 			out.InVPC = true
+			ip := pod.Annotations[vpcIPAnnotation]
+			if address != "" {
+				t, found, err := r.secondaryAddress(ctx, pod, address)
+				if err != nil {
+					return out, err
+				}
+				if !found {
+					out.NoAddress = append(out.NoAddress, pod.Name)
+					continue
+				}
+				ref, ip = t.VPC, t.IP
+			}
 			vpc := ref
 			if ns, name, cut := strings.Cut(ref, "/"); cut {
 				if ns != ea.Namespace {
@@ -134,7 +201,6 @@ func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.En
 				}
 				vpc = name
 			}
-			ip := pod.Annotations[vpcIPAnnotation]
 			if ip == "" {
 				out.Waiting = append(out.Waiting, pod.Name)
 				continue
@@ -149,6 +215,7 @@ func (r *Reconciler) resolveVPCBackends(ctx context.Context, ea *cozyv1alpha1.En
 	out.Mixed = out.InVPC && outside > 0
 	sort.Slice(out.Targets, func(i, j int) bool { return out.Targets[i].IP < out.Targets[j].IP })
 	sort.Strings(out.Waiting)
+	sort.Strings(out.NoAddress)
 	return out, nil
 }
 
@@ -196,11 +263,29 @@ func (r *Reconciler) withdrawFloatingIP(ctx context.Context, ea *cozyv1alpha1.En
 	return nil
 }
 
-// bindsEndpoint reports whether a FloatingIP was bound for this endpoint. One
-// without the record was made before it existed, for an endpoint that can no
-// longer be told, so it is not kept on that alone.
-func bindsEndpoint(fip *unstructured.Unstructured, endpoint string) bool {
-	return fip.GetAnnotations()[endpointAnnotation] == endpoint
+// bindsEndpoint reports whether a FloatingIP was bound for this endpoint and
+// address. One without the endpoint record was made before it existed, for an
+// endpoint that can no longer be told, so it is not kept on that alone. One
+// without the address record was bound to the interface's own address, which
+// is what an empty address selects.
+func bindsEndpoint(fip *unstructured.Unstructured, endpoint, address string) bool {
+	ann := fip.GetAnnotations()
+	return ann[endpointAnnotation] == endpoint && ann[addressAnnotation] == address
+}
+
+// bindingAnnotations sets the endpoint and address records on a FloatingIP.
+func bindingAnnotations(fip *unstructured.Unstructured, endpoint, address string) {
+	ann := fip.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[endpointAnnotation] = endpoint
+	if address == "" {
+		delete(ann, addressAnnotation)
+	} else {
+		ann[addressAnnotation] = address
+	}
+	fip.SetAnnotations(ann)
 }
 
 // floatingIPGenerateName leaves one character more than other children do:
@@ -231,6 +316,7 @@ func floatingIPSpec(t vpcTarget, claim, lbClass string) map[string]interface{} {
 func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment, own *corev1.Service,
 	fip *unstructured.Unstructured, served bool, vb vpcBackends, view claimView, lbClass, endpoint string) (ctrl.Result, error) {
 	lb := ea.Spec.LoadBalancer
+	address := ea.Spec.Endpoint.Address
 	// The claim has one consumer at a time, and the FloatingIP's own Service
 	// is that consumer here. A Service this attachment rendered earlier goes
 	// first, and nothing new is created until it has gone: an accepted delete
@@ -265,6 +351,13 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 			fmt.Sprintf("the backend is attached to VPC %s; a FloatingIP binds a VPC in its own namespace only, and must sit beside claim %s in %s", vb.Foreign, view.Name, ea.Namespace))
 		return ctrl.Result{}, r.withdrawFloatingIP(ctx, ea, fip)
 	}
+	if len(vb.NoAddress) > 0 {
+		// The child claim is not watched, so a VM restarted with the address
+		// is picked up on the backstop requeue.
+		setUnprovisioned(ea, cozyv1alpha1.ReasonAddressNotFound,
+			fmt.Sprintf("endpoint.address %s names no further address on the primary interface of %s; list it under primaryNetwork's extraAddresses in the VMInstance, or clear endpoint.address to bind the interface's own address", address, strings.Join(vb.NoAddress, ",")))
+		return ctrl.Result{RequeueAfter: requeueBackstop}, r.withdrawFloatingIP(ctx, ea, fip)
+	}
 	if len(vb.Targets) > 1 || vb.Mixed {
 		what := describeTargets(vb.Targets)
 		if vb.Mixed {
@@ -280,14 +373,17 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 		// stays as it is; nothing is created or re-pointed until every
 		// backend has its address, since an unstamped one may turn out to
 		// hold a different one.
-		if fip != nil && bindsEndpoint(fip, endpoint) {
+		if fip != nil && bindsEndpoint(fip, endpoint, address) {
 			return r.reportFloatingIP(ea, fip, view), nil
 		}
 		if err := r.withdrawFloatingIP(ctx, ea, fip); err != nil {
 			return ctrl.Result{}, err
 		}
-		setUnprovisioned(ea, cozyv1alpha1.ReasonWaitingForVPCAddress,
-			fmt.Sprintf("waiting for cozyplane to assign a VPC address to %s", strings.Join(vb.Waiting, ",")))
+		msg := fmt.Sprintf("waiting for cozyplane to assign a VPC address to %s", strings.Join(vb.Waiting, ","))
+		if address != "" {
+			msg = fmt.Sprintf("waiting for cozyplane to bind address %s of %s; it binds a further address when the VM starts, so a VM that was running when the address was added needs a restart", address, strings.Join(vb.Waiting, ","))
+		}
+		setUnprovisioned(ea, cozyv1alpha1.ReasonWaitingForVPCAddress, msg)
 		return ctrl.Result{RequeueAfter: requeueBackstop}, nil
 	}
 
@@ -297,7 +393,7 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 		u.SetNamespace(ea.Namespace)
 		u.SetGenerateName(floatingIPGenerateName(ea.Name))
 		u.SetLabels(map[string]string{OwnerLabel: ownerLabelValue(ea.Name)})
-		u.SetAnnotations(map[string]string{endpointAnnotation: endpoint})
+		bindingAnnotations(u, endpoint, address)
 		u.SetOwnerReferences([]metav1.OwnerReference{controllerOwnerReference(ea)})
 		u.Object["spec"] = desired
 		if err := r.Create(ctx, u); err != nil {
@@ -306,14 +402,9 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 		}
 		r.event(ea, corev1.EventTypeNormal, "Rendered", "created FloatingIP %s binding %s in VPC %s", u.GetName(), vb.Targets[0].IP, vb.Targets[0].VPC)
 		fip = u
-	} else if current, _, _ := unstructured.NestedMap(fip.Object, "spec"); !floatingIPSpecMatches(current, desired) || fip.GetAnnotations()[endpointAnnotation] != endpoint {
+	} else if current, _, _ := unstructured.NestedMap(fip.Object, "spec"); !floatingIPSpecMatches(current, desired) || !bindsEndpoint(fip, endpoint, address) {
 		fip.Object["spec"] = desired
-		ann := fip.GetAnnotations()
-		if ann == nil {
-			ann = map[string]string{}
-		}
-		ann[endpointAnnotation] = endpoint
-		fip.SetAnnotations(ann)
+		bindingAnnotations(fip, endpoint, address)
 		if err := r.Update(ctx, fip); err != nil {
 			setUnprovisioned(ea, cozyv1alpha1.ReasonRenderFailed, fmt.Sprintf("updating FloatingIP %s failed: %v", fip.GetName(), err))
 			return ctrl.Result{}, fmt.Errorf("update FloatingIP %s: %w", fip.GetName(), err)

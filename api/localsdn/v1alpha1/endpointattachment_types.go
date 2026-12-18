@@ -45,6 +45,20 @@ type EndpointReference struct {
 	// attachment's namespace.
 	// +kubebuilder:validation:MinLength=1
 	ServiceName string `json:"serviceName"`
+
+	// Address selects one of the further addresses a VM carries on its
+	// primary interface, by the name the VMInstance lists it under in
+	// primaryNetwork's extraAddresses. Empty binds the interface's own
+	// address. It applies only to method WholeIP on a backend in a cozyplane
+	// VPC, where the address is the PortClaim labelled
+	// vm-instance.cozystack.io/address=<address> whose parentRef is the claim
+	// the VM's interface is bound by; the controller reports
+	// AddressUnsupported anywhere else. Changing it re-points the binding
+	// without releasing the public address.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +optional
+	Address string `json:"address,omitempty"`
 }
 
 // AddressFamily is the IP family an address claim requests.
@@ -193,6 +207,13 @@ const (
 	ReasonWaitingForVPCAddress      = "WaitingForVPCAddress"
 	ReasonFloatingIPNotReady        = "FloatingIPNotReady"
 	ReasonDualStackUnsupportedInVPC = "DualStackUnsupportedInVPC"
+	// ReasonAddressUnsupported: endpoint.address is set where it cannot
+	// select an address, a method other than WholeIP or a backend outside a
+	// cozyplane VPC.
+	ReasonAddressUnsupported = "AddressUnsupported"
+	// ReasonAddressNotFound: a backend pod's interface carries no further
+	// address by the name endpoint.address gives.
+	ReasonAddressNotFound = "AddressNotFound"
 )
 
 // EndpointAttachmentStatus defines the observed state of EndpointAttachment.
