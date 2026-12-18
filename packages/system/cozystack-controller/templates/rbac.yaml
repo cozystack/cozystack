@@ -51,6 +51,8 @@ rules:
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # TenantLogRoutingReconciler patches the forced-upgrade request annotations on
 # cozy-monitoring/monitoring-agents when a namespace monitoring label changes.
+# BucketCredentialsReconciler patches the same annotations on a tenant's
+# <bucket>-system release when a user's credentials Secret was never rendered.
 - apiGroups: ["helm.toolkit.fluxcd.io"]
   resources: ["helmreleases"]
   verbs: ["get", "list", "watch", "patch", "update"]
