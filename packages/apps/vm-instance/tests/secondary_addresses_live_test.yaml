@@ -1,0 +1,87 @@
+suite: a secondary address keeps the address its PortClaim was created with
+
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/VPC":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: vpcs
+      namespaced: true
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: portclaims
+      namespaced: true
+  objects:
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata:
+        name: virtualprivatecloud-front
+        namespace: tenant-test
+      spec:
+        cidrs: ["10.10.0.0/24"]
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm-web
+        namespace: tenant-test
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-front
+        parentRef:
+          name: test-vm
+      status:
+        ip: 10.10.0.7
+tests:
+  - it: keeps an address the network assigned
+    set:
+      networks:
+        - name: front
+          extraAddresses:
+            - name: web
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses pinning an address that already has a claim
+    set:
+      networks:
+        - name: front
+          extraAddresses:
+            - name: web
+              ip: 10.10.0.8
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses\[0\]\.ip cannot change: address "web" already has PortClaim test-vm-web, holding 10\.10\.0\.7'
+
+  - it: checks the family of a secondary address against its VPC
+    set:
+      networks:
+        - name: front
+          extraAddresses:
+            - name: mail
+              ip: fd00::9
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses\[0\]\.ip \(fd00::9\) is an IPv6 address, but VirtualPrivateCloud "front" gives interfaces IPv4 addresses'

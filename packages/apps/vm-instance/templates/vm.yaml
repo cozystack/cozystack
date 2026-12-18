@@ -72,21 +72,7 @@
 {{-     if not $cozyplaneSDN }}
 {{-       fail (printf "networks[%d].ip (%s) pins the VM's address in VirtualPrivateCloud %q through a cozyplane PortClaim, but the cluster does not serve sdn.cozystack.io: a fixed address needs the cozyplane networking variant. Remove ip from the network." $i $ip $net.name) }}
 {{-     end }}
-{{-     $parsed := include "virtual-machine.parseIP" $ip | fromJson }}
-{{-     if not $parsed.canonical }}
-{{-       fail (printf "networks[%d].ip (%s) must be an IPv4 or IPv6 address, such as 10.0.0.5 or fd00::5, with no prefix length" $i $ip) }}
-{{-     end }}
-{{-     if ne $parsed.canonical $ip }}
-{{-       fail (printf "networks[%d].ip (%s) must be written in canonical form, as %s" $i $ip $parsed.canonical) }}
-{{-     end }}
-{{-     $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $.Release.Namespace $vpcName | default dict }}
-{{-     with (dig "spec" "cidrs" (list) $vpc) }}
-{{-       $cidr := toString (first .) }}
-{{-       $vpcFamily := ternary 6 4 (contains ":" $cidr) }}
-{{-       if ne (int $parsed.family) $vpcFamily }}
-{{-         fail (printf "networks[%d].ip (%s) is an IPv%d address, but VirtualPrivateCloud %q gives interfaces IPv%d addresses, from its first range %s" $i $ip (int $parsed.family) $net.name $vpcFamily $cidr) }}
-{{-       end }}
-{{-     end }}
+{{-     include "virtual-machine.checkAddress" (list $ (printf "networks[%d].ip" $i) $ip $net.name) }}
 {{-   end }}
 {{-   if $cozyplaneSDN }}
 {{-     $claimName := include "virtual-machine.portClaimName" (list $ $i $net) }}
@@ -102,6 +88,44 @@
 {{-   end }}
 {{- end }}
 
+{{- /* Secondary addresses are PortClaims whose parentRef names the claim of an
+       interface; cozyplane binds them when the launcher pod starts, at most
+       8 per interface. A claim's spec is immutable, so a requested address
+       cannot change while the claim exists: changing it means removing the
+       address and adding it under another name. Every claim the VM owns is
+       named after the VM, so names are checked for clashes across all of
+       them: a primary address named b and a network named b would both be
+       <vm>-b. */}}
+{{- $claimNames := dict }}
+{{- range $i, $net := ($networks | default list) }}
+{{-   $_ := set $claimNames (include "virtual-machine.portClaimName" (list $ $i $net)) (printf "networks[%d]" $i) }}
+{{- end }}
+{{- range $i, $net := ($networks | default list) }}
+{{-   $addrs := $net.extraAddresses | default list }}
+{{-   if and $addrs (not $cozyplaneSDN) }}
+{{-     fail (printf "networks[%d].extraAddresses adds addresses to the VM's interface in VirtualPrivateCloud %q through cozyplane PortClaims, but the cluster does not serve sdn.cozystack.io: secondary addresses need the cozyplane networking variant. Remove extraAddresses from the network." $i $net.name) }}
+{{-   end }}
+{{-   if gt (len $addrs) 8 }}
+{{-     fail (printf "networks[%d].extraAddresses lists %d addresses; cozyplane adds at most 8 to an interface" $i (len $addrs)) }}
+{{-   end }}
+{{-   range $j, $addr := $addrs }}
+{{-     $field := printf "networks[%d].extraAddresses[%d]" $i $j }}
+{{-     $claimName := include "virtual-machine.addressClaimName" (list $ $i $net $addr) }}
+{{-     with (index $claimNames $claimName) }}
+{{-       fail (printf "%s is named %q, and its PortClaim %s would take the name %s already uses; give the address another name" $field $addr.name $claimName .) }}
+{{-     end }}
+{{-     $_ := set $claimNames $claimName $field }}
+{{-     $ip := toString ($addr.ip | default "") }}
+{{-     if $ip }}
+{{-       include "virtual-machine.checkAddress" (list $ (printf "%s.ip" $field) $ip $net.name) }}
+{{-     end }}
+{{-     $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $.Release.Namespace $claimName | default dict }}
+{{-     if and $claim (ne (dig "spec" "ip" "" $claim) $ip) }}
+{{-       $held := dig "status" "ip" "" $claim | default (dig "spec" "ip" "" $claim) }}
+{{-       fail (printf "%s.ip cannot change: address %q already has PortClaim %s%s, and a PortClaim cannot be changed. To use another address, remove this one and add it under another name." $field $addr.name $claimName (ternary (printf ", holding %s" $held) "" (ne $held ""))) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
 apiVersion: kubevirt.io/v1
 kind: VirtualMachine
 metadata:
