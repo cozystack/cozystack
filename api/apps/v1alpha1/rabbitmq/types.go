@@ -20,6 +20,7 @@ type Config struct {
 type ConfigSpec struct {
 	// Number of RabbitMQ replicas.
 	// +kubebuilder:default:=3
+	// +kubebuilder:validation:Minimum=1
 	Replicas int `json:"replicas"`
 	// Explicit CPU and memory configuration for each RabbitMQ replica. Every resource left unset here is taken from `resourcesPreset`.
 	// +kubebuilder:default:={}
