@@ -1318,7 +1318,7 @@ func TestReconcileMongoDB_InjectsSystemStorageBeforePrecondition(t *testing.T) {
 			Backup:  psmdbtypes.PerconaServerMongoDBBackupConfig{Enabled: true},
 			Secrets: &psmdbtypes.PerconaServerMongoDBSecrets{SSL: "mongodb-app1-ssl"},
 		},
-		Status: psmdbtypes.PerconaServerMongoDBStatus{Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
+		Status: psmdbtypes.PerconaServerMongoDBStatus{State: psmdbtypes.StateReady, Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
 	}
 
 	c := newMongoDBStrategyTestClient(t, job, strategy, app, cluster)
@@ -1432,7 +1432,7 @@ func mongodbInjectFixture(enabled bool) (*backupsv1alpha1.BackupJob, *strategyv1
 	cluster := &psmdbtypes.PerconaServerMongoDB{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "mongodb-app1"},
 		Spec:       psmdbtypes.PerconaServerMongoDBSpec{Backup: psmdbtypes.PerconaServerMongoDBBackupConfig{Enabled: enabled}},
-		Status:     psmdbtypes.PerconaServerMongoDBStatus{Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
+		Status:     psmdbtypes.PerconaServerMongoDBStatus{State: psmdbtypes.StateReady, Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
 	}
 	resolved := &ResolvedBackupConfig{
 		StrategyRef: corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.MongoDBStrategyKind, Name: "cozy-default-mongodb"},
@@ -4842,6 +4842,21 @@ func TestReconcileMongoDB_MintWaitsForPBMConfig(t *testing.T) {
 		}, 0)
 		if minted != 1 {
 			t.Errorf("with the config applied the CR must be minted, got %d", minted)
+		}
+	})
+	t.Run("config applied but the replica set is still rolling: held", func(t *testing.T) {
+		res, minted, p := run(t, func(c *psmdbtypes.PerconaServerMongoDB) { c.Status.State = "initializing" }, 0)
+		if res.RequeueAfter == 0 || minted != 0 {
+			t.Fatalf("a CR minted mid-roll misses the operator's starting deadline, got res=%+v minted=%d", res, minted)
+		}
+		if cond := apimeta.FindStatusCondition(p.Status.Conditions, "Ready"); cond == nil || cond.Reason != psmdbReasonClusterNotReady {
+			t.Errorf("expected Ready=False %s, got %+v", psmdbReasonClusterNotReady, cond)
+		}
+	})
+	t.Run("never ready past the deadline: fails, nothing minted", func(t *testing.T) {
+		_, minted, p := run(t, func(c *psmdbtypes.PerconaServerMongoDB) { c.Status.State = "initializing" }, 2*psmdbDefaultBackupDeadline)
+		if minted != 0 || p.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(p.Status.Message, "did not become ready") {
+			t.Errorf("got minted=%d phase=%q msg=%q", minted, p.Status.Phase, p.Status.Message)
 		}
 	})
 	t.Run("never applied past the deadline: fails, nothing minted", func(t *testing.T) {

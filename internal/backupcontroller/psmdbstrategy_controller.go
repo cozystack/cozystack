@@ -130,6 +130,7 @@ const (
 
 	psmdbReasonFullReplayed      = "FullRestoreReplayed"
 	psmdbReasonBackupAgentTooOld = "PerconaServerMongoDBBackupAgentTooOld"
+	psmdbReasonClusterNotReady   = "PerconaServerMongoDBNotReady"
 	psmdbReasonSelectiveReplayed = "SelectiveRestoreReplayed"
 	psmdbReasonWaitingForTarget  = "WaitingForTargetReady"
 	psmdbReasonTargetNotReady    = "TargetNotReadyAfterRestore"
@@ -502,6 +503,19 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 				return r.requeueMongoDBBackupWaiting(ctx, j, "PerconaServerMongoDBPBMConfigPending",
 					fmt.Sprintf("waiting for the operator to push spec.backup into pbm (observedGeneration %d of %d, %s %s) before starting the backup",
 						cluster.Status.ObservedGeneration, cluster.Generation, psmdbtypes.ConditionPBMReady, psmdbConditionStatus(cluster, psmdbtypes.ConditionPBMReady)))
+			}
+			// A caBundle, and a chart upgrade that brings the agents minio, roll
+			// the replica set, and the operator lets a backup CR wait only
+			// startingDeadlineSeconds for agents to pick it up; minted mid-roll it
+			// fails as "starting deadline seconds exceeded".
+			if cluster.Status.State != psmdbtypes.StateReady {
+				if psmdbBackupDeadlineExceeded(j.Status.StartedAt) {
+					return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
+						"psmdb.percona.com/PerconaServerMongoDB %s/%s did not become ready (state %q) within %s",
+						j.Namespace, psmdbName, cluster.Status.State, psmdbDefaultBackupDeadline))
+				}
+				return r.requeueMongoDBBackupWaiting(ctx, j, psmdbReasonClusterNotReady,
+					fmt.Sprintf("waiting for psmdb.percona.com/PerconaServerMongoDB %s/%s to become ready (state %q) before starting the backup", j.Namespace, psmdbName, cluster.Status.State))
 			}
 		}
 		if msg := psmdbBackupPrecondition(cluster, storageName); msg != "" {
