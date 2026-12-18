@@ -629,3 +629,12 @@ the two.
       "proxmox" .Values.proxmox
     | toYaml -}}
 {{- end -}}
+
+{{- /* The policies are Cilium objects, so they render only when the cluster
+       serves the cilium.io/v2 CiliumNetworkPolicy API. The platform variant
+       does not say which CNI is installed, so the check is on the API. */ -}}
+{{- define "kubernetes-nodes.ciliumPolicies" -}}
+{{- if .Capabilities.APIVersions.Has "cilium.io/v2/CiliumNetworkPolicy" -}}
+true
+{{- end -}}
+{{- end -}}
