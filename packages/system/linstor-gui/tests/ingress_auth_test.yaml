@@ -255,6 +255,7 @@ tests:
     set:
       _cluster:
         root-host: example.org
+        oidc-enabled: "true"
     asserts:
       - hasDocuments:
           count: 3
@@ -284,11 +285,31 @@ tests:
           path: spec.redirectUris
           content: "https://linstor-gui.example.org/oauth2/callback/*"
 
+  - it: skips the KeycloakClient CRD when OIDC is disabled even if the API is present
+    template: templates/keycloakclient.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster:
+        root-host: example.org
+        oidc-enabled: "false"
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        isKind:
+          of: Secret
+      - documentIndex: 1
+        isKind:
+          of: Secret
+
   - it: skips the KeycloakClient CRD when the API is absent, still creates Secrets
     template: templates/keycloakclient.yaml
     set:
       _cluster:
         root-host: example.org
+        oidc-enabled: "true"
     asserts:
       - hasDocuments:
           count: 2

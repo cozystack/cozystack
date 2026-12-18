@@ -1,5 +1,6 @@
 {{- $host := index .Values._cluster "root-host" }}
 {{- $extraRedirectUris := splitList "," ((index .Values._cluster "extra-keycloak-redirect-uri-for-dashboard") | default "") }}
+{{- $oidcEnabled := index .Values._cluster "oidc-enabled" }}
 
 {{- $existingDashboardSecret := lookup "v1" "Secret" .Release.Namespace "dashboard-client" }}
 
@@ -43,7 +44,7 @@ data:
 
 ---
 
-{{- if .Capabilities.APIVersions.Has "v1.edp.epam.com/v1" }}
+{{- if and (eq $oidcEnabled "true") (.Capabilities.APIVersions.Has "v1.edp.epam.com/v1") }}
 ---
 apiVersion: v1.edp.epam.com/v1
 kind: KeycloakClient
