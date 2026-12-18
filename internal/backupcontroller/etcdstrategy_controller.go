@@ -59,6 +59,9 @@ const (
 	etcdBackupRegionKey         = "etcd.aenix.io/region"
 	etcdBackupForcePathStyleKey = "etcd.aenix.io/force-path-style"
 	etcdBackupCredsSecretKey    = "etcd.aenix.io/credentials-secret-name"
+	etcdBackupCASecretNameKey   = "etcd.aenix.io/ca-secret-name"
+	etcdBackupCASecretKeyKey    = "etcd.aenix.io/ca-secret-key"
+	etcdBackupInsecureTLSKey    = "etcd.aenix.io/insecure-skip-tls-verify"
 	etcdBackupNameKey           = "etcd.aenix.io/backup-name"
 
 	// Polling cadence for both the EtcdSnapshot status loop and the restore
@@ -521,6 +524,13 @@ func (r *BackupJobReconciler) createEtcdBackupArtifact(
 			driverMD[etcdBackupForcePathStyleKey] = fmt.Sprintf("%t", *s.ForcePathStyle)
 		}
 		driverMD[etcdBackupCredsSecretKey] = s.CredentialsSecretRef.Name
+		if s.CASecretRef != nil {
+			driverMD[etcdBackupCASecretNameKey] = s.CASecretRef.Name
+			driverMD[etcdBackupCASecretKeyKey] = s.CASecretRef.Key
+		}
+		if s.InsecureSkipTLSVerify {
+			driverMD[etcdBackupInsecureTLSKey] = "true"
+		}
 	}
 
 	underlyingResources, err := marshalEtcdBackupSnapshot(rendered, resolved.Parameters)
@@ -1129,13 +1139,17 @@ func resolveEtcdRestoreDestination(backup *backupsv1alpha1.Backup, snap *etcdBac
 	}
 	dest := etcdtypes.EtcdBackupDestination{
 		S3: &etcdtypes.EtcdBackupS3{
-			Bucket:               bucket,
-			Endpoint:             endpoint,
-			Key:                  key,
-			Region:               md[etcdBackupRegionKey],
-			ForcePathStyle:       fps,
-			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: credsName},
+			Bucket:                bucket,
+			Endpoint:              endpoint,
+			Key:                   key,
+			Region:                md[etcdBackupRegionKey],
+			ForcePathStyle:        fps,
+			CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: credsName},
+			InsecureSkipTLSVerify: md[etcdBackupInsecureTLSKey] == "true",
 		},
+	}
+	if name, key := md[etcdBackupCASecretNameKey], md[etcdBackupCASecretKeyKey]; name != "" && key != "" {
+		dest.S3.CASecretRef = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}
 	}
 	return dest, true
 }
