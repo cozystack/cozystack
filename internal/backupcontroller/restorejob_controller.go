@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
@@ -211,6 +212,8 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.reconcileKafkaRestore(ctx, restoreJob, backup)
 	case strategyv1alpha1.KubernetesStrategyKind:
 		return r.reconcileKubernetesRestore(ctx, restoreJob, backup)
+	case strategyv1alpha1.SnapshotStrategyKind:
+		return r.reconcileSnapshotRestore(ctx, restoreJob, backup)
 	default:
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("StrategyRef.Kind not supported: %s", backup.Spec.StrategyRef.Kind))
 	}
@@ -395,6 +398,9 @@ func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *
 		r.cleanupVeleroRestore(ctx, restoreJob)
 		r.cleanupKubernetesRestore(ctx, restoreJob)
 
+	case strategyv1alpha1.SnapshotStrategyKind:
+		r.cleanupSnapshotRestore(ctx, restoreJob)
+
 	case strategyv1alpha1.CNPGStrategyKind, strategyv1alpha1.JobStrategyKind, strategyv1alpha1.AltinityStrategyKind, strategyv1alpha1.MariaDBStrategyKind, strategyv1alpha1.MongoDBStrategyKind, strategyv1alpha1.FoundationDBStrategyKind, strategyv1alpha1.EtcdStrategyKind, strategyv1alpha1.RabbitmqStrategyKind, strategyv1alpha1.RedisStrategyKind, strategyv1alpha1.KafkaStrategyKind:
 		// Nothing to clean up: these drivers don't materialise namespaced
 		// artifacts that outlive the RestoreJob. (Etcd: the operator-side
@@ -490,4 +496,27 @@ func (r *RestoreJobReconciler) deleteVeleroRestoreArtifacts(ctx context.Context,
 	if err := r.DeleteAllOf(ctx, &corev1.ConfigMap{}, opts...); err != nil {
 		logger.Error(err, "failed to delete resourceModifiers ConfigMap(s)")
 	}
+}
+
+// setHelmReleaseSuspended sets spec.suspend on a HelmRelease to suspend. A
+// HelmRelease that does not exist is left alone. Idempotent.
+func (r *RestoreJobReconciler) setHelmReleaseSuspended(ctx context.Context, namespace, name string, suspend bool) error {
+	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	current, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
+	if current == suspend {
+		return nil
+	}
+	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
+		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	return nil
 }
