@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: Apache-2.0
+package backupcontroller
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
+)
+
+const snapRestoreUID = "rj-uid"
+
+func snapshotBackup(kind, app, objKind string, res snapshotResources) *backupsv1alpha1.Backup {
+	raw, _ := json.Marshal(res)
+	return &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: "bk", Namespace: snapNS},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: new("apps.cozystack.io"), Kind: kind, Name: app},
+			StrategyRef: corev1.TypedLocalObjectReference{APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+				Kind: strategyv1alpha1.SnapshotStrategyKind, Name: "cozy-default-snapshot"},
+			DriverMetadata: map[string]string{snapshotKindMetadataKey: objKind, snapshotNameMetadataKey: "bj"},
+		},
+		Status: backupsv1alpha1.BackupStatus{Phase: backupsv1alpha1.BackupPhaseReady, UnderlyingResources: &runtime.RawExtension{Raw: raw}},
+	}
+}
+
+func diskResources(names ...string) snapshotResources {
+	mode := corev1.PersistentVolumeBlock
+	var res snapshotResources
+	for _, n := range names {
+		res.DataVolumes = append(res.DataVolumes, backupsv1alpha1.DataVolumeResource{DataVolumeName: vmDiskNamePrefix + n, ApplicationName: n})
+		res.Volumes = append(res.Volumes, snapshotVolume{
+			PVCName: vmDiskNamePrefix + n, StorageClassName: "replicated", Size: "10Gi",
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}, VolumeMode: &mode,
+		})
+	}
+	return res
+}
+
+func snapshotRestoreJob(opts string, target *corev1.TypedLocalObjectReference) *backupsv1alpha1.RestoreJob {
+	rj := &backupsv1alpha1.RestoreJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "rj", Namespace: snapNS, UID: snapRestoreUID},
+		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}, TargetApplicationRef: target},
+	}
+	if opts != "" {
+		rj.Spec.Options = &runtime.RawExtension{Raw: []byte(opts)}
+	}
+	return rj
+}
+
+func readyVolumeSnapshot(ready bool) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "snapshot.storage.k8s.io/v1", "kind": volumeSnapshotKind,
+		"metadata": map[string]any{"name": "bj", "namespace": snapNS},
+		"status":   map[string]any{"readyToUse": ready, "restoreSize": "12Gi"},
+	}}
+}
+
+func readyVMSnapshot() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "snapshot.kubevirt.io/v1beta1", "kind": vmSnapshotKind,
+		"metadata": map[string]any{"name": "bj", "namespace": snapNS},
+		"status":   map[string]any{"phase": "Succeeded", "readyToUse": true},
+	}}
+}
+
+func newSnapshotRestoreReconciler(objs []client.Object, dyn ...runtime.Object) *RestoreJobReconciler {
+	s := snapshotTestScheme()
+	c := clientfake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+		WithStatusSubresource(&backupsv1alpha1.RestoreJob{}).Build()
+	return &RestoreJobReconciler{Client: c, Interface: snapshotDynamic(s, dyn...), Scheme: s, Recorder: record.NewFakeRecorder(100)}
+}
+
+// runSnapshotRestore reconciles until the job finishes or stops asking to be
+// requeued, up to a bound.
+func runSnapshotRestore(t *testing.T, r *RestoreJobReconciler, backup *backupsv1alpha1.Backup, passes int) *backupsv1alpha1.RestoreJob {
+	t.Helper()
+	rj := &backupsv1alpha1.RestoreJob{}
+	for range passes {
+		if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj); err != nil {
+			t.Fatalf("get RestoreJob: %v", err)
+		}
+		if rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded || rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
+			return rj
+		}
+		res, err := r.reconcileSnapshotRestore(context.Background(), rj, backup)
+		if err != nil {
+			t.Fatalf("reconcileSnapshotRestore: %v", err)
+		}
+		if res.IsZero() {
+			break
+		}
+	}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	return rj
+}
+
+// snapHRForcedUpgrade reports whether the release was asked for a one-off upgrade, which is what brings back the DataVolume the preparation deleted.
+func snapHRForcedUpgrade(t *testing.T, r *RestoreJobReconciler, name string) bool {
+	t.Helper()
+	hr, err := r.Resource(helmReleaseGVR).Namespace(snapNS).Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get HelmRelease %s: %v", name, err)
+	}
+	ann := hr.GetAnnotations()
+	return ann["reconcile.fluxcd.io/forceAt"] != "" && ann["reconcile.fluxcd.io/forceAt"] == ann["reconcile.fluxcd.io/requestedAt"]
+}
+
+func snapHRSuspended(t *testing.T, r *RestoreJobReconciler, name string) bool {
+	t.Helper()
+	hr, err := r.Resource(helmReleaseGVR).Namespace(snapNS).Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get HelmRelease %s: %v", name, err)
+	}
+	s, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
+	return s
+}
+
+func TestSnapshotRestore_VMDiskRevertsInPlace(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	objs := append(diskClaim("data"), backup, snapshotRestoreJob("", nil))
+	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+
+	rj := runSnapshotRestore(t, r, backup, 10)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	if c := meta.FindStatusCondition(rj.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready condition %+v after the revert, want True", c)
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "vm-disk-data"}, pvc); err != nil {
+		t.Fatalf("the disk has no claim after the revert: %v", err)
+	}
+	if ds := pvc.Spec.DataSource; ds == nil || ds.Kind != volumeSnapshotKind || ds.Name != "bj" {
+		t.Errorf("dataSource %+v, want VolumeSnapshot bj", pvc.Spec.DataSource)
+	}
+	if pvc.Annotations[cdiPopulatedForAnnotation] != "vm-disk-data" {
+		t.Errorf("annotations %v, want the claim marked populated for its DataVolume", pvc.Annotations)
+	}
+	if got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; got.Cmp(resource.MustParse("12Gi")) != 0 {
+		t.Errorf("size %s, want the snapshot's restore size", got.String())
+	}
+	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != "replicated" {
+		t.Errorf("storage class %v, want the recorded one", pvc.Spec.StorageClassName)
+	}
+	assertPreRevertCopyDropped(t, r, "data")
+	if snapHRSuspended(t, r, "vm-disk-data") {
+		t.Errorf("the disk's HelmRelease is still suspended")
+	}
+	if !snapHRForcedUpgrade(t, r, "vm-disk-data") {
+		t.Errorf("the disk's HelmRelease was not asked to upgrade, so its DataVolume stays deleted")
+	}
+}
+
+func TestSnapshotRestore_UnreadySnapshotChangesNothing(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	objs := append(diskClaim("data"), backup, snapshotRestoreJob("", nil))
+	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(false), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+
+	rj := runSnapshotRestore(t, r, backup, 5)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "nothing was changed") {
+		t.Fatalf("job %q %q, want Failed with nothing changed", rj.Status.Phase, rj.Status.Message)
+	}
+	if snapHRSuspended(t, r, "vm-disk-data") {
+		t.Errorf("the disk's HelmRelease was suspended for a restore that could not run")
+	}
+}
+
+func TestSnapshotRestore_RefusesWhatItDoesNotSupport(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		opts   string
+		target *corev1.TypedLocalObjectReference
+		want   string
+	}{
+		{name: "a VM under another name", kind: vmInstanceKind, target: &corev1.TypedLocalObjectReference{Kind: vmInstanceKind, Name: "copy"}, want: "not supported"},
+		{name: "into another namespace", kind: vmDiskAppKind, opts: `{"targetNamespace":"tenant-other"}`, want: "its own namespace"},
+		{name: "a new disk in another namespace", kind: vmDiskAppKind, opts: `{"targetNamespace":"tenant-other"}`,
+			target: &corev1.TypedLocalObjectReference{Kind: vmDiskAppKind, Name: "copy"}, want: "its own namespace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objKind := volumeSnapshotKind
+			if tc.kind == vmInstanceKind {
+				objKind = vmSnapshotKind
+			}
+			backup := snapshotBackup(tc.kind, "data", objKind, diskResources("data"))
+			r := newSnapshotRestoreReconciler([]client.Object{backup, snapshotRestoreJob(tc.opts, tc.target)})
+			rj := runSnapshotRestore(t, r, backup, 3)
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, tc.want) {
+				t.Fatalf("job %q %q, want Failed containing %q", rj.Status.Phase, rj.Status.Message, tc.want)
+			}
+		})
+	}
+}
+
+func vmRevertFixture(t *testing.T) (*RestoreJobReconciler, *backupsv1alpha1.Backup) {
+	t.Helper()
+	backup := snapshotBackup(vmInstanceKind, "web", vmSnapshotKind, diskResources("root"))
+	objs := append(diskClaim("root"), backup, snapshotRestoreJob("", nil))
+	r := newSnapshotRestoreReconciler(objs, readyVMSnapshot(),
+		virtualMachine("vm-instance-web", "RerunOnFailure"),
+		makeUnstructuredHelmRelease("vm-instance-web", snapNS, nil),
+		makeUnstructuredHelmRelease("vm-disk-root", snapNS, nil))
+	return r, backup
+}
+
+func getVMRestore(t *testing.T, r *RestoreJobReconciler) *unstructured.Unstructured {
+	t.Helper()
+	vmr, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("VirtualMachineRestore not created: %v", err)
+	}
+	return vmr
+}
+
+func TestSnapshotRestore_VMInstanceRevertsInPlace(t *testing.T) {
+	r, backup := vmRevertFixture(t)
+
+	rj := runSnapshotRestore(t, r, backup, 10)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase %q (%s), want Running", rj.Status.Phase, rj.Status.Message)
+	}
+	vmr := getVMRestore(t, r)
+	for path, want := range map[string]string{
+		"spec.virtualMachineSnapshotName": "bj",
+		"spec.target.name":                "vm-instance-web",
+		"spec.volumeRestorePolicy":        "InPlace",
+		"spec.volumeOwnershipPolicy":      "None",
+	} {
+		if got, _, _ := unstructured.NestedString(vmr.Object, strings.Split(path, ".")...); got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	if rj.Annotations[vmRunStrategyAnnotation] != "RerunOnFailure" {
+		t.Errorf("recorded run strategy %q, want the one the VM ran with", rj.Annotations[vmRunStrategyAnnotation])
+	}
+	vm, _ := r.Resource(virtualMachineGVR).Namespace(snapNS).Get(context.Background(), "vm-instance-web", metav1.GetOptions{})
+	if s, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); s != "Halted" {
+		t.Errorf("VM runStrategy %q during the revert, want Halted", s)
+	}
+	if !snapHRSuspended(t, r, "vm-instance-web") || !snapHRSuspended(t, r, "vm-disk-root") {
+		t.Errorf("releases not suspended during the revert")
+	}
+
+	// KubeVirt restores the claim under its name and completes.
+	if err := r.Create(context.Background(), &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "vm-disk-root", Namespace: snapNS},
+	}); err != nil {
+		t.Fatalf("create restored claim: %v", err)
+	}
+	vmr.Object["status"] = map[string]any{"complete": true}
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Update(context.Background(), vmr, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("complete VirtualMachineRestore: %v", err)
+	}
+
+	rj = runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	_ = r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "vm-disk-root"}, pvc)
+	if pvc.Annotations[cdiPopulatedForAnnotation] != "vm-disk-root" {
+		t.Errorf("restored claim annotations %v, want it marked populated for its DataVolume", pvc.Annotations)
+	}
+	if snapHRSuspended(t, r, "vm-instance-web") || snapHRSuspended(t, r, "vm-disk-root") {
+		t.Errorf("releases still suspended after the revert")
+	}
+	if !snapHRForcedUpgrade(t, r, "vm-disk-root") {
+		t.Errorf("the disk's HelmRelease was not asked to upgrade, so its DataVolume stays deleted")
+	}
+	vm, _ = r.Resource(virtualMachineGVR).Namespace(snapNS).Get(context.Background(), "vm-instance-web", metav1.GetOptions{})
+	if s, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); s != "RerunOnFailure" {
+		t.Errorf("VM runStrategy %q after the revert, want the recorded RerunOnFailure", s)
+	}
+	assertPreRevertCopyDropped(t, r, "root")
+}
+
+func TestSnapshotRestore_VMRestoreFailureNamesLeftovers(t *testing.T) {
+	r, backup := vmRevertFixture(t)
+	runSnapshotRestore(t, r, backup, 10)
+	vmr := getVMRestore(t, r)
+	vmr.Object["status"] = map[string]any{"conditions": []any{
+		map[string]any{"type": "Failure", "status": "True", "reason": "VolumeSnapshot missing"},
+	}}
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Update(context.Background(), vmr, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("fail VirtualMachineRestore: %v", err)
+	}
+
+	rj := runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("phase %q, want Failed", rj.Status.Phase)
+	}
+	for _, want := range []string{"VolumeSnapshot missing", "suspended HelmRelease", "vm-disk-root-orig-"} {
+		if !strings.Contains(rj.Status.Message, want) {
+			t.Errorf("message %q does not mention %q", rj.Status.Message, want)
+		}
+	}
+	if strings.Contains(rj.Status.Message, "Velero") {
+		t.Errorf("message %q speaks of Velero", rj.Status.Message)
+	}
+	// The copy the message names is the way back, so a failed revert keeps it.
+	assertPreRevertCopyKept(t, r, "root")
+}
+
+func TestCleanupSnapshotRestore(t *testing.T) {
+	r, backup := vmRevertFixture(t)
+	runSnapshotRestore(t, r, backup, 10)
+	rj := &backupsv1alpha1.RestoreJob{}
+	_ = r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj)
+	r.cleanupSnapshotRestore(context.Background(), rj)
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); err == nil {
+		t.Fatalf("the VirtualMachineRestore of a deleted RestoreJob was kept")
+	}
+}
+
+func origClaimName(disk string) string { return vmDiskNamePrefix + disk + "-orig-" + shortHash("rj") }
+
+func getPV(t *testing.T, r *RestoreJobReconciler, disk string) *corev1.PersistentVolume {
+	t.Helper()
+	pv := &corev1.PersistentVolume{}
+	if err := r.Get(context.Background(), client.ObjectKey{Name: "pv-" + disk}, pv); err != nil {
+		t.Fatalf("get PV of %s: %v", disk, err)
+	}
+	return pv
+}
+
+// assertPreRevertCopyDropped checks that the claim kept aside during the
+// revert is gone and its PV is back on the policy it had, so the PV
+// controller reclaims the volume instead of leaving it on Retain for good.
+func assertPreRevertCopyDropped(t *testing.T, r *RestoreJobReconciler, disk string) {
+	t.Helper()
+	err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: origClaimName(disk)}, &corev1.PersistentVolumeClaim{})
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("the claim kept aside during the revert outlived its success: %v", err)
+	}
+	pv := getPV(t, r, disk)
+	if pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimDelete {
+		t.Errorf("PV of %s left on %s, want its original Delete", disk, pv.Spec.PersistentVolumeReclaimPolicy)
+	}
+	if _, ok := pv.Annotations[originalReclaimPolicyAnnotation]; ok {
+		t.Errorf("PV of %s still records an original policy: %v", disk, pv.Annotations)
+	}
+}
+
+func assertPreRevertCopyKept(t *testing.T, r *RestoreJobReconciler, disk string) {
+	t.Helper()
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: origClaimName(disk)}, &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Errorf("the claim kept aside during the revert is gone: %v", err)
+	}
+	if pv := getPV(t, r, disk); pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
+		t.Errorf("PV of the kept copy on %s, want Retain", pv.Spec.PersistentVolumeReclaimPolicy)
+	}
+}
+
+func TestSnapshotRestore_ExplicitKeepOriginalPVCKeepsTheCopy(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	objs := append(diskClaim("data"), backup, snapshotRestoreJob(`{"keepOriginalPVC":true}`, nil))
+	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+
+	rj := runSnapshotRestore(t, r, backup, 10)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	assertPreRevertCopyKept(t, r, "data")
+}
+
+// keptCopy is the state a revert's preparation leaves: the old claim under
+// its -orig name, its PV moved to Retain with the old policy recorded.
+func keptCopy(disk, uid string) []client.Object {
+	objs := diskClaim(disk)
+	pvc := objs[0].(*corev1.PersistentVolumeClaim)
+	pvc.Name = origClaimName(disk)
+	pvc.Annotations = map[string]string{
+		originalReclaimPolicyAnnotation: string(corev1.PersistentVolumeReclaimDelete),
+		origPVCRestoreJobUIDAnnotation:  uid,
+	}
+	pv := objs[1].(*corev1.PersistentVolume)
+	pv.Annotations = map[string]string{originalReclaimPolicyAnnotation: string(corev1.PersistentVolumeReclaimDelete)}
+	pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+	pv.Spec.ClaimRef.Name = pvc.Name
+	return objs
+}
+
+func TestDropPreRevertCopies_LeavesAForeignCopy(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	rj := snapshotRestoreJob("", nil)
+	r := newSnapshotRestoreReconciler(append(keptCopy("data", "another-restore"), backup, rj))
+
+	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+		t.Fatalf("dropPreRevertCopies = %v, %v", res, err)
+	}
+	assertPreRevertCopyKept(t, r, "data")
+}
+
+func TestDropPreRevertCopies_ResumesAndRepeats(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	rj := snapshotRestoreJob("", nil)
+	objs := keptCopy("data", snapRestoreUID)
+	// A pass that crashed after giving the PV its policy back but before
+	// deleting the claim.
+	pv := objs[1].(*corev1.PersistentVolume)
+	pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimDelete
+	pv.Annotations = nil
+	r := newSnapshotRestoreReconciler(append(objs, backup, rj))
+
+	for pass := range 3 {
+		if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+			t.Fatalf("pass %d: dropPreRevertCopies = %v, %v", pass, res, err)
+		}
+		assertPreRevertCopyDropped(t, r, "data")
+	}
+}
+
+func TestDropPreRevertCopies_LeavesAPVBoundElsewhere(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	rj := snapshotRestoreJob("", nil)
+	objs := keptCopy("data", snapRestoreUID)
+	objs[1].(*corev1.PersistentVolume).Spec.ClaimRef.Name = "someone-else"
+	r := newSnapshotRestoreReconciler(append(objs, backup, rj))
+
+	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+		t.Fatalf("dropPreRevertCopies = %v, %v", res, err)
+	}
+	if pv := getPV(t, r, "data"); pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
+		t.Errorf("a PV bound to another claim was switched to %s", pv.Spec.PersistentVolumeReclaimPolicy)
+	}
+}
