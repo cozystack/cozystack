@@ -35,6 +35,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list", "delete"]
+  # Narrowed to the agent's own pod, and among its conditions to the
+  # layout condition, by the gpu-host-agent-layout-condition admission
+  # policy.
+  - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -44,6 +50,31 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: gpu-host-agent
+subjects:
+  - kind: ServiceAccount
+    name: gpu-host-agent
+    namespace: {{ .Release.Namespace }}
+---
+# Events about a node live in the default namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cozy-gpu-host-agent-events
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cozy-gpu-host-agent-events
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cozy-gpu-host-agent-events
 subjects:
   - kind: ServiceAccount
     name: gpu-host-agent
@@ -93,6 +124,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:

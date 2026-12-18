@@ -21,7 +21,8 @@ func main() {
 	a := &agent.Agent{}
 	var resync time.Duration
 	flag.StringVar(&a.NodeName, "node-name", os.Getenv("NODE_NAME"), "Name of the node the agent runs on.")
-	flag.StringVar(&a.Namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace of the device plugin pods.")
+	flag.StringVar(&a.Namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace of the agent's own pod and of the device plugin pods.")
+	flag.StringVar(&a.PodName, "pod-name", os.Getenv("POD_NAME"), "Name of the agent's own pod, which carries the layout condition.")
 	flag.StringVar(&a.PluginSelector, "plugin-selector",
 		"app.kubernetes.io/name=kubevirt-gpu-device-plugin,app.kubernetes.io/component=vgpu",
 		"Label selector of the vGPU device plugin pods to restart after a profile change.")

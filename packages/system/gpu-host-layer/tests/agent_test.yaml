@@ -3,6 +3,7 @@ suite: GPU host agent
 templates:
   - templates/agent.yaml
   - templates/agent-admission-policy.yaml
+  - templates/agent-status-admission-policy.yaml
 
 release:
   namespace: cozy-gpu-host-layer
@@ -39,6 +40,13 @@ tests:
             valueFrom:
               fieldRef:
                 fieldPath: spec.nodeName
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -150,11 +158,11 @@ tests:
               resources: ["nodes"]
               verbs: ["get", "list", "watch"]
 
-  - it: may only list and delete pods in its own namespace
+  - it: may only list and delete pods and patch pod status in its own namespace
     template: templates/agent.yaml
     documentSelector:
-      path: kind
-      value: Role
+      path: rules[1].resources[0]
+      value: pods/status
     asserts:
       - equal:
           path: rules
@@ -162,6 +170,44 @@ tests:
             - apiGroups: [""]
               resources: ["pods"]
               verbs: ["list", "delete"]
+            - apiGroups: [""]
+              resources: ["pods/status"]
+              verbs: ["patch"]
+
+  - it: may record events in the default namespace, where a node's events live
+    template: templates/agent.yaml
+    documentSelector:
+      path: rules[0].resources[0]
+      value: events
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: default
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["events"]
+              verbs: ["create"]
+
+  - it: binds the namespace's agent service account to the events Role
+    template: templates/agent.yaml
+    documentSelector:
+      path: roleRef.name
+      value: cozy-gpu-host-agent-events
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: default
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: gpu-host-agent
+              namespace: cozy-gpu-host-layer
+      - equal:
+          path: roleRef.name
+          value: cozy-gpu-host-agent-events
 
   - it: binds the namespace's agent service account
     template: templates/agent.yaml
@@ -179,8 +225,8 @@ tests:
   - it: binds the namespace's agent service account to its Role
     template: templates/agent.yaml
     documentSelector:
-      path: kind
-      value: RoleBinding
+      path: roleRef.name
+      value: gpu-host-agent
     asserts:
       - equal:
           path: subjects
@@ -195,8 +241,8 @@ tests:
   - it: scopes the restart policy to the agent of this release
     template: templates/agent-admission-policy.yaml
     documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+      path: spec.matchConstraints.resourceRules[0].resources[0]
+      value: pods
     asserts:
       - equal:
           path: spec.matchConditions[0].expression
@@ -208,8 +254,8 @@ tests:
   - it: denies what the restart policy refuses
     template: templates/agent-admission-policy.yaml
     documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicyBinding
+      path: spec.policyName
+      value: gpu-host-agent-plugin-restart
     asserts:
       - equal:
           path: spec.validationActions
@@ -217,3 +263,32 @@ tests:
       - equal:
           path: spec.policyName
           value: gpu-host-agent-plugin-restart
+
+  - it: scopes the condition policy to status patches by the agent of this release
+    template: templates/agent-status-admission-policy.yaml
+    documentSelector:
+      path: spec.matchConstraints.resourceRules[0].resources[0]
+      value: pods/status
+    asserts:
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: request.userInfo.username == "system:serviceaccount:cozy-gpu-host-layer:gpu-host-agent"
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].resources
+          value: ["pods/status"]
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+
+  - it: denies what the condition policy refuses
+    template: templates/agent-status-admission-policy.yaml
+    documentSelector:
+      path: spec.policyName
+      value: gpu-host-agent-layout-condition
+    asserts:
+      - equal:
+          path: spec.validationActions
+          value: ["Deny"]
+      - equal:
+          path: spec.policyName
+          value: gpu-host-agent-layout-condition
