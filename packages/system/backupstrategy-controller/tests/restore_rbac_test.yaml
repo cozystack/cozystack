@@ -21,3 +21,14 @@ tests:
             apiGroups: ["cdi.kubevirt.io"]
             resources: ["datavolumes"]
             verbs: ["get", "list", "delete"]
+
+  # A backup lists the VM's PortClaims; an in-place restore deletes one that
+  # holds another identity. Nothing creates or changes a claim.
+  - it: "ClusterRole can read, list and delete cozyplane PortClaims"
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["sdn.cozystack.io"]
+            resources: ["portclaims"]
+            verbs: ["get", "list", "delete"]
