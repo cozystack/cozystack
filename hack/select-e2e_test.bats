@@ -739,7 +739,8 @@ assert_full_suite() {
         packages/tests/cozy-lib-tests/templates/tests/quota.yaml \
         packages/system/.gitattributes \
         packages/system/backup-controller/definitions/.gitattributes \
-        packages/system/backupstrategy-controller/definitions/.gitattributes > "$tmp/diff"
+        packages/system/backupstrategy-controller/definitions/.gitattributes \
+        packages/system/cozystack-controller/definitions/.gitattributes > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     [ -z "$output" ]
     # The .gitattributes rule is an ENUMERATION and must stay one. The
