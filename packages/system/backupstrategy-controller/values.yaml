@@ -142,6 +142,10 @@ backupStorage:
   # so it has to be created in each of those namespaces; where a strategy
   # Pod's optional mount finds none, the Pod verifies against the image CA
   # store, which fails for a private CA rather than skipping verification.
+  # The etcd strategy hands the Secret to etcd-operator as caSecretRef, which
+  # is not optional: an etcd snapshot in a namespace without it waits for
+  # the Secret and then fails, and the CA is trusted alongside the system
+  # roots rather than instead of them.
   # Set it only for a private-CA endpoint: a mounted CA replaces the image CA
   # store for that Pod, so a publicly trusted endpoint stops verifying. Empty
   # by default: the projected endpoint is always https and the platform
@@ -150,8 +154,8 @@ backupStorage:
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
   # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
   # mounted, for any endpoint, the platform bucket included, and in the
-  # cozy-default Velero BSL, object-store plugin and data mover alike, unless
-  # endpointCASecretName is set. The MongoDB strategy, which mounts no CA,
+  # cozy-default Velero BSL, object-store plugin and data mover and the etcd
+  # snapshot and restore agents alike, unless endpointCASecretName is set. The MongoDB strategy, which mounts no CA,
   # passes it to its driver as is. Off by default and an explicit opt-in,
   # never a fallback: leaving it false keeps an untrusted-cert endpoint
   # failing closed instead of silently insecure. Prefer endpointCASecretName
