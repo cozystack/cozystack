@@ -198,12 +198,22 @@ true
   field that Helm decodes as YAML 1.1 (so "yes" or "off" is a boolean there),
   and the Kafka and RabbitMQ scripts compare the string with "false".
   Normalising it here means a spelling cannot mean path style to some drivers
-  and not to others. The spellings accepted are those of strconv.ParseBool and
-  of YAML 1.1 booleans, a superset of the boolean spellings the etcd and
-  MongoDB strategies accepted; any other value fails the render.
+  and not to others.
 */}}
 {{- define "backupstrategy-controller.forcePathStyle" -}}
-{{- $value := .Values.backupStorage.forcePathStyle -}}
+{{- include "backupstrategy-controller.bool" (list "backupStorage.forcePathStyle" .Values.backupStorage.forcePathStyle) -}}
+{{- end -}}
+
+{{/*
+  A boolean-ish value as "true", "false", or "" when null or empty. Takes
+  (list "<values path>" <value>); the path only names the knob in the error.
+  The spellings accepted are those of strconv.ParseBool and of YAML 1.1
+  booleans; any other value fails the render, so a quoted "false" can never
+  read as true the way Go-template truthiness would read it.
+*/}}
+{{- define "backupstrategy-controller.bool" -}}
+{{- $name := index . 0 -}}
+{{- $value := index . 1 -}}
 {{- if not (kindIs "invalid" $value) -}}
 {{- $raw := toString $value -}}
 {{- if has $raw (list "1" "t" "T" "true" "True" "TRUE" "y" "Y" "yes" "Yes" "YES" "on" "On" "ON") -}}
@@ -211,7 +221,18 @@ true
 {{- else if has $raw (list "0" "f" "F" "false" "False" "FALSE" "n" "N" "no" "No" "NO" "off" "Off" "OFF") -}}
 false
 {{- else if ne $raw "" -}}
-{{- fail (printf "backupStorage.forcePathStyle must be a boolean or unset, got %q" $raw) -}}
+{{- fail (printf "%s must be a boolean or unset, got %q" $name $raw) -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+  backupStorage.insecureSkipTLSVerify as "true" or "false" (null reads as
+  "false"). Every consumer renders this rather than the raw value: the Velero
+  BSL and the MongoDB strategy accept any boolean spelling, while the Redis and
+  Kubernetes strategy scripts compare the string with "true", so a raw "True"
+  would skip verification for some drivers and not for others.
+*/}}
+{{- define "backupstrategy-controller.insecureSkipTLSVerify" -}}
+{{- include "backupstrategy-controller.bool" (list "backupStorage.insecureSkipTLSVerify" .Values.backupStorage.insecureSkipTLSVerify) | default "false" -}}
 {{- end -}}

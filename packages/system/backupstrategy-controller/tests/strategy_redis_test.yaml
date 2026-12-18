@@ -92,3 +92,15 @@ tests:
           content:
             name: S3_INSECURE_SKIP_VERIFY
             value: "true"
+
+  # The Pod script compares the string with "true", so a forwarded "True"
+  # would keep verifying while the Velero BSL skips it.
+  - it: "insecureSkipTLSVerify spelled \"True\" reaches the Pod as \"true\""
+    set:
+      backupStorage.insecureSkipTLSVerify: "True"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
