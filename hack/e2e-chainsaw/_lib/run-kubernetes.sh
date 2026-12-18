@@ -19,8 +19,9 @@ cozy_e2e_storage_class() {
 }
 
 # talos_spec_block: emit the tenant KubernetesNodes CR `spec.talos` block with the Talos
-# OS image cache (imageFactoryURL) when the in-sandbox cache is up. Prints nothing
-# when it falls back to the public default, so the chart default applies.
+# OS image cache (imageFactoryURL) when the in-sandbox cache is up, and the worker Talos
+# release when the caller pins one. A pinned release the cache does not hold gets no
+# imageFactoryURL. Prints nothing when neither applies, so the chart default applies.
 # Indented for insertion directly under `spec:` in the heredoc below.
 #
 # No trailing newline, unlike the single-key helper this replaced: the caller reads
@@ -28,11 +29,21 @@ cozy_e2e_storage_class() {
 # of its own in the heredoc, which supplies the break before the next `spec` key.
 # An empty result therefore leaves a blank line, which is valid YAML.
 talos_spec_block() {
+  local version="${1:-}"
   local url
   url=$(resolve_talos_image_factory_url)
-  [ -n "$url" ] || return 0
+  if [ -n "$url" ] && [ -n "$version" ] && ! grep --quiet --line-regexp --fixed-strings -- "$version" "$_TALOS_IMAGE_CACHE_RELEASES_FILE" 2>/dev/null; then
+    echo "talos-image-cache does not hold Talos ${version}; workers pinned to it import from the public factory" >&2
+    url=""
+  fi
+  [ -n "$url" ] || [ -n "$version" ] || return 0
   printf '  talos:\n'
-  printf '    imageFactoryURL: %s\n' "$url"
+  if [ -n "$version" ]; then
+    printf '    version: %s\n' "$version"
+  fi
+  if [ -n "$url" ]; then
+    printf '    imageFactoryURL: %s\n' "$url"
+  fi
   return 0
 }
 
@@ -5819,6 +5830,7 @@ run_kubernetes_test() {
     # coverage, not a compatibility matrix that justifies another upgrade.
     local enable_oidc="${5:-}"
     local toggle_monitoring_agents="${6:-}"
+    local talos_version="${7:-}"
     # The previous suite's baseline must not survive into this suite's cleanup
     # when this run fails before recording its own.
     rm -f -- "$(_cozy_linstor_pool_baseline_file)" || return 1
@@ -5909,10 +5921,10 @@ YAML
   # Point worker DataVolume imports at the in-sandbox Talos OS image cache when it
   # is up, falling back to the public factory otherwise. Worker image pulls use
   # the chart's public-registry default. Emitted right under spec: of the
-  # KubernetesNodes pool below as `talos: { imageFactoryURL: ... }`, or nothing
-  # when the default applies. The Kubernetes CR takes no worker image field.
+  # KubernetesNodes pool below, with the optional worker OS pin. The Kubernetes
+  # CR takes no worker image field.
   local talos_block
-  talos_block=$(talos_spec_block)
+  talos_block=$(talos_spec_block "$talos_version")
 
   kubectl apply -f - <<EOF
 apiVersion: apps.cozystack.io/v1alpha1

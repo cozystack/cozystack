@@ -11,17 +11,14 @@
   clusterName. Pools adopted by migration 56 keep running on objects of exactly
   these names and this content: the machine template is content-hash-named, so
   any drift in its text would roll every live worker VM.
-
-  Talos -> Kubernetes support matrix, against the pool default. The pool can also
-  reach a different Talos release through osImage.builtin.version /
-  osImage.factory.version, and that override is checked against the same matrix at
-  the point it is resolved, below. Both call sites share one table, in
-  templates/_helpers.tpl.
 */}}
+{{- /* Kubevirt pools check the release osImage resolves to, in the machine template below; the proxmox template resolves no osImage, which proxmox refuses, so its Talos release is talos.version. */}}
+{{- if eq (.Values.substrate | default "kubevirt") "proxmox" }}
 {{- include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
       "talosVersion" .Values.talos.version
       "kubernetesVersion" .Values.version
-      "remedy" "Bump 'version' or set talos.version explicitly.") }}
+      "remedy" "Choose a Kubernetes version this Talos release supports, or set talos.version to a Talos release that supports it.") }}
+{{- end }}
 {{- $clusterName := include "kubernetes-nodes.clusterName" . }}
 {{- $groupName := include "kubernetes-nodes.groupName" . }}
 {{- include "kubernetes-nodes.assertNoForeignPool" . }}
@@ -306,20 +303,14 @@ spec:
       {{- $reqVersion := $resolved.version }}
       {{- $reqFactoryURL := $resolved.imageFactoryURL }}
       {{- $useClone := $resolved.clone }}
-      {{- /* The guard at the top of this file keys on .Values.talos.version. An
-             image override moves the Talos release this pool actually boots and
-             installs, so re-run the same matrix against the resolved version;
-             without this a pool could keep a supported talos.version and still
-             boot a Talos minor whose kubelet window excludes .Values.version,
-             which is exactly the silently-broken pairing the guard exists to
-             refuse. No-op when osImage pins nothing, since the resolved version is
-             then the one already checked above. */}}
-      {{- if ne ($reqVersion | toString) ($.Values.talos.version | toString) }}
-      {{-   include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
-              "talosVersion" $reqVersion
-              "kubernetesVersion" $.Values.version
-              "remedy" (printf "nodeGroup %s reaches this Talos release through its osImage override, not through talos.version. Bump 'version', change the osImage version, or drop the override so the pool follows talos.version." .groupName)) }}
+      {{- $remedy := "Choose a Kubernetes version this Talos release supports, or set talos.version to a Talos release that supports it." }}
+      {{- if $resolved.versionFromOsImage }}
+      {{-   $remedy = printf "nodeGroup %s reaches this Talos release through its osImage override, not through talos.version. Choose a Kubernetes version this Talos release supports, or set the osImage version to a Talos release that supports it." .groupName }}
       {{- end }}
+      {{- include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
+            "talosVersion" $reqVersion
+            "kubernetesVersion" $.Values.version
+            "remedy" $remedy) }}
       {{- $httpURL := printf "%s/image/%s/%s/openstack-amd64.raw.xz" ($reqFactoryURL | trimSuffix "/") $reqSchematicID $reqVersion }}
       {{- $goldenName := printf "talos-worker-%s-%s" $reqSchematicID $reqVersion }}
       {{- /* A builtin pool whose golden is absent, failed to import, or on a
