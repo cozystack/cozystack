@@ -1,0 +1,136 @@
+suite: Monitoring follows its Tenant's settings
+templates:
+  - templates/helmrelease.yaml
+  - templates/workloadmonitors.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-foo
+
+tests:
+  - it: keeps the store sizes and retention when the Tenant sets none
+    template: templates/helmrelease.yaml
+    asserts:
+      - equal:
+          path: spec.values.metricsStorages[0].storage
+          value: 10Gi
+      - equal:
+          path: spec.values.metricsStorages[1].retentionPeriod
+          value: 14d
+      - equal:
+          path: spec.values.components
+          value:
+            grafana: true
+            alerta: true
+            alerting: true
+
+  - it: sizes the stores as the Tenant sets them
+    template: templates/helmrelease.yaml
+    set:
+      _namespace:
+        monitoringStorage:
+          shortterm:
+            size: 6Gi
+          longterm:
+            size: 8Gi
+            retention: 30d
+          logs:
+            size: 12Gi
+            retention: 14d
+    asserts:
+      - equal:
+          path: spec.values.metricsStorages[0].storage
+          value: 6Gi
+      - equal:
+          path: spec.values.metricsStorages[0].retentionPeriod
+          value: 3d
+      - equal:
+          path: spec.values.metricsStorages[1].storage
+          value: 8Gi
+      - equal:
+          path: spec.values.metricsStorages[1].retentionPeriod
+          value: 30d
+      - equal:
+          path: spec.values.logsStorages[0].storage
+          value: 12Gi
+      - equal:
+          path: spec.values.logsStorages[0].retentionPeriod
+          value: 14d
+
+  - it: leaves stores outside the standard layout alone
+    template: templates/helmrelease.yaml
+    set:
+      metricsStorages:
+        - name: extra
+          retentionPeriod: 1d
+          deduplicationInterval: 15s
+          storage: 5Gi
+      _namespace:
+        monitoringStorage:
+          shortterm:
+            size: 6Gi
+    asserts:
+      - equal:
+          path: spec.values.metricsStorages[0].storage
+          value: 5Gi
+
+  - it: passes the Tenant's components on
+    template: templates/helmrelease.yaml
+    set:
+      _namespace:
+        monitoringComponents:
+          grafana: false
+          alerta: false
+    asserts:
+      - equal:
+          path: spec.values.components
+          value:
+            grafana: false
+            alerta: false
+            alerting: true
+
+  - it: refuses Alerta without alerting
+    template: templates/workloadmonitors.yaml
+    set:
+      _namespace:
+        monitoringComponents:
+          alerting: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "monitoringComponents.alerta requires monitoringComponents.alerting: Alerta receives alerts only from Alertmanager"
+
+  - it: watches only the components that run
+    template: templates/workloadmonitors.yaml
+    set:
+      _namespace:
+        monitoringComponents:
+          grafana: false
+          alerta: false
+          alerting: false
+    asserts:
+      - hasDocuments:
+          count: 9
+      - notEqual:
+          path: spec.kind
+          value: grafana
+      - notEqual:
+          path: spec.type
+          value: grafana
+      - notEqual:
+          path: spec.type
+          value: alerta
+      - notEqual:
+          path: spec.type
+          value: alertmanager
+      - notEqual:
+          path: spec.type
+          value: vmalert
+      - notEqual:
+          path: spec.type
+          value: postgres
+
+  - it: watches every component by default
+    template: templates/workloadmonitors.yaml
+    asserts:
+      - hasDocuments:
+          count: 15
