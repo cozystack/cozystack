@@ -251,3 +251,12 @@ backupStorage:
 velero:
   bslEnabled: true
   namespace: cozy-velero
+# snapshot configures the default Snapshot strategy, cozy-default-snapshot,
+# which the snapshot BackupClass routes VMInstance and VMDisk to.
+snapshot:
+  # VolumeSnapshotClass of a VMDisk snapshot. Empty selects the default class
+  # of the disk's CSI driver.
+  volumeSnapshotClassName: ""
+  # How long KubeVirt may take to snapshot a VMInstance, the guest filesystems
+  # frozen included, before it fails the snapshot and thaws the guest.
+  failureDeadline: 5m
