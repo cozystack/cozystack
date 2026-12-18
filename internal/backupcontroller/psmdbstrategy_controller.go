@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/version"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -128,6 +129,7 @@ const (
 	psmdbRestoreCondReplayed = "OperatorRestoreCompleted"
 
 	psmdbReasonFullReplayed      = "FullRestoreReplayed"
+	psmdbReasonBackupAgentTooOld = "PerconaServerMongoDBBackupAgentTooOld"
 	psmdbReasonSelectiveReplayed = "SelectiveRestoreReplayed"
 	psmdbReasonWaitingForTarget  = "WaitingForTargetReady"
 	psmdbReasonTargetNotReady    = "TargetNotReadyAfterRestore"
@@ -432,6 +434,12 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 					}
 					return r.requeueMongoDBBackupWaiting(ctx, j, "EndpointCASecretMissing", msg)
 				}
+			}
+			if msg := psmdbBackupAgentTooOldForMinio(cluster); msg != "" {
+				if psmdbBackupDeadlineExceeded(j.Status.StartedAt) {
+					return r.markBackupJobFailed(ctx, j, fmt.Sprintf("%s (%s after the job started)", msg, psmdbDefaultBackupDeadline))
+				}
+				return r.requeueMongoDBBackupWaiting(ctx, j, psmdbReasonBackupAgentTooOld, msg)
 			}
 			storageSettled := psmdbStorageEntrySettled(cluster.Spec.Backup.Storages[storageName], rendered.S3)
 			injected, err := applyMongoDBSystemStorage(ctx, r.Client, j.Namespace, psmdbName, storageName, rendered.S3)
@@ -1097,6 +1105,25 @@ func applyMongoDBSystemStorage(ctx context.Context, c client.Client, namespace, 
 
 // psmdbEndpointCAMissing returns why the endpoint CA Secret cannot back the
 // injected caBundle, or "" when it can.
+// psmdbMinMinioBackupVersion is the first percona-backup-mongodb release that
+// knows the minio storage type.
+var psmdbMinMinioBackupVersion = version.MustParseGeneric("2.12.0")
+
+// psmdbBackupAgentTooOldForMinio names a cluster whose backup agents cannot
+// read a minio storage. Injecting one there leaves the agents failing their
+// storage check and the cluster initializing until its release renders a newer
+// PBM, which happens during a platform upgrade when a BackupJob runs before
+// the application's chart catches up. An unreported or unparsable version is
+// not held: the operator fills it only once the agents are up.
+func psmdbBackupAgentTooOldForMinio(cluster *psmdbtypes.PerconaServerMongoDB) string {
+	v, err := version.ParseGeneric(cluster.Status.BackupVersion)
+	if err != nil || v.AtLeast(psmdbMinMinioBackupVersion) {
+		return ""
+	}
+	return fmt.Sprintf("the backup agents of psmdb.percona.com/PerconaServerMongoDB %s/%s run pbm %s, which cannot use the minio storage this strategy injects (pbm %s or later); waiting for the application's release to render the newer backup image",
+		cluster.Namespace, cluster.Name, cluster.Status.BackupVersion, psmdbMinMinioBackupVersion)
+}
+
 func psmdbEndpointCAMissing(ctx context.Context, c client.Reader, namespace, name string) (string, error) {
 	secret := &corev1.Secret{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, secret); err != nil {
@@ -2041,6 +2068,9 @@ func (r *RestoreJobReconciler) ensureMongoDBRestoreTargetStorage(ctx context.Con
 		if err != nil || msg != "" {
 			return "EndpointCASecretMissing", msg, err
 		}
+	}
+	if msg := psmdbBackupAgentTooOldForMinio(cluster); msg != "" {
+		return psmdbReasonBackupAgentTooOld, msg, nil
 	}
 	storageName := psmdbStorageNameOrDefault(rendered.StorageName)
 	settled := psmdbStorageEntrySettled(cluster.Spec.Backup.Storages[storageName], rendered.S3)

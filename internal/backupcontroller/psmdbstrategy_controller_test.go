@@ -1551,6 +1551,52 @@ func TestReconcileMongoDB_EndpointCASecretGatesInjection(t *testing.T) {
 	}
 }
 
+// A minio storage injected into a cluster whose backup agents predate it leaves
+// them failing their storage check and the cluster initializing until its
+// release renders a newer PBM, so the driver holds the job instead. An
+// unreported version is not held: the operator fills it only once the agents
+// are up.
+func TestReconcileMongoDB_OldBackupAgentGatesInjection(t *testing.T) {
+	for _, tc := range []struct {
+		backupVersion string
+		wantReason    string
+	}{
+		{backupVersion: "2.11.0", wantReason: psmdbReasonBackupAgentTooOld},
+		{backupVersion: "2.12.0", wantReason: "PerconaServerMongoDBStorageInjected"},
+		{backupVersion: "2.15.0", wantReason: "PerconaServerMongoDBStorageInjected"},
+		{backupVersion: "", wantReason: "PerconaServerMongoDBStorageInjected"},
+	} {
+		t.Run("pbm "+tc.backupVersion, func(t *testing.T) {
+			job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
+			cluster.Status.BackupVersion = tc.backupVersion
+			c := newMongoDBStrategyTestClient(t, job, strategy, app, cluster)
+			r := &BackupJobReconciler{Client: c, Scheme: c.Scheme()}
+
+			res, err := r.reconcileMongoDB(context.Background(), job.DeepCopy(), resolved)
+			if err != nil {
+				t.Fatalf("reconcileMongoDB: %v", err)
+			}
+			if res.RequeueAfter == 0 {
+				t.Fatalf("expected a named wait, got %+v", res)
+			}
+			persisted := &backupsv1alpha1.BackupJob{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: job.Name}, persisted); err != nil {
+				t.Fatalf("get job: %v", err)
+			}
+			if cond := apimeta.FindStatusCondition(persisted.Status.Conditions, "Ready"); cond == nil || cond.Reason != tc.wantReason {
+				t.Fatalf("expected Ready=False %s, got %+v", tc.wantReason, cond)
+			}
+			got := &psmdbtypes.PerconaServerMongoDB{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: "mongodb-app1"}, got); err != nil {
+				t.Fatalf("get cluster: %v", err)
+			}
+			if _, injected := got.Spec.Backup.Storages["s3-storage"]; injected == (tc.wantReason == psmdbReasonBackupAgentTooOld) {
+				t.Errorf("pbm %q: storage injected=%v", tc.backupVersion, injected)
+			}
+		})
+	}
+}
+
 // A cluster that can never service a backup (backup.enabled=false) must not be
 // mutated: injection is gated on Enabled so the disabled cluster fails the
 // precondition on the enabled check without the driver having written storage
@@ -5171,6 +5217,27 @@ func TestReconcileMongoDBRestore_InjectsPlatformStorageIntoTarget(t *testing.T) 
 		}
 		if raw := targetStorage(t, c); raw != "" {
 			t.Fatalf("nothing may be injected without the CA Secret, got %s", raw)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 0 {
+			t.Fatalf("no restore may reach the operator, got %d", n)
+		}
+	})
+
+	t.Run("target still on a pbm without minio: no injection, no restore", func(t *testing.T) {
+		r, c, backup, rj := build(t, nil, newMinio, true, true)
+		cluster := &psmdbtypes.PerconaServerMongoDB{}
+		if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: mongodbNameForApp("target")}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		cluster.Status.BackupVersion = "2.11.0"
+		if err := c.Update(context.Background(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != psmdbReasonBackupAgentTooOld {
+			t.Fatalf("expected %s, got %+v", psmdbReasonBackupAgentTooOld, cond)
+		}
+		if raw := targetStorage(t, c); raw != "" {
+			t.Fatalf("a minio storage must not reach agents that cannot read it, got %s", raw)
 		}
 		if n := len(mongodbRestoresIn(t, c)); n != 0 {
 			t.Fatalf("no restore may reach the operator, got %d", n)
