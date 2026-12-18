@@ -1,0 +1,108 @@
+suite: trivy storageClass follows the live StatefulSet template
+
+release:
+  name: harbor
+  namespace: tenant-test
+
+# The default-StorageClass admission stamps the class onto the PVCs the trivy
+# StatefulSet creates, not onto the StatefulSet's volumeClaimTemplate. Reading
+# the PVC rendered that stamped class into an immutable template that was
+# created without one, and the next upgrade of the release failed with
+# "updates to statefulset spec for fields other than ... are forbidden".
+set:
+  _namespace:
+    host: example.org
+    ingress: nginx
+    gateway: ""
+    seaweedfs: seaweedfs
+  _cluster:
+    solver: http01
+scheme: &scheme
+  "apps/v1/StatefulSet":
+    gvr:
+      group: apps
+      version: v1
+      resource: statefulsets
+    namespaced: true
+  "v1/PersistentVolumeClaim":
+    gvr:
+      group: ""
+      version: v1
+      resource: persistentvolumeclaims
+    namespaced: true
+stsWithoutClass: &stsWithoutClass
+  apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: harbor-trivy
+    namespace: tenant-test
+  spec:
+    volumeClaimTemplates:
+      - metadata:
+          name: data
+        spec:
+          accessModes: [ReadWriteOnce]
+stsWithClass: &stsWithClass
+  apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: harbor-trivy
+    namespace: tenant-test
+  spec:
+    volumeClaimTemplates:
+      - metadata:
+          name: data
+        spec:
+          accessModes: [ReadWriteOnce]
+          storageClassName: replicated
+defaultedPvc: &defaultedPvc
+  apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: data-harbor-trivy-0
+    namespace: tenant-test
+  spec:
+    accessModes: [ReadWriteOnce]
+    storageClassName: local
+
+tests:
+  - it: keeps the class omitted when the live template has none, whatever the PVC got
+    template: templates/harbor.yaml
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*stsWithoutClass, *defaultedPvc]
+    asserts:
+      - notExists:
+          path: spec.values.harbor.persistence.persistentVolumeClaim.trivy.storageClass
+
+  - it: keeps the class omitted even when storageClass is set later
+    template: templates/harbor.yaml
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    set:
+      storageClass: local-3rep
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*stsWithoutClass, *defaultedPvc]
+    asserts:
+      - notExists:
+          path: spec.values.harbor.persistence.persistentVolumeClaim.trivy.storageClass
+
+  - it: keeps the class the live template carries
+    template: templates/harbor.yaml
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    set:
+      storageClass: local-3rep
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*stsWithClass, *defaultedPvc]
+    asserts:
+      - equal:
+          path: spec.values.harbor.persistence.persistentVolumeClaim.trivy.storageClass
+          value: replicated
