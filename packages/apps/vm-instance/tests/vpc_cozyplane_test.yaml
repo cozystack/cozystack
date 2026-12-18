@@ -45,7 +45,7 @@ tests:
           path: spec.template.spec.networks[0].name
           value: default
 
-  - it: refuses one network twice on cozyplane
+  - it: refuses more than one network on cozyplane
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -53,10 +53,9 @@ tests:
       networks:
         - name: one
         - name: two
-        - name: one
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[2\] repeats network "one": the cozyplane networking variant joins a VM to a VPC through one interface'
+          errorPattern: 'cozyplane networking variant joins a VM to exactly one VPC'
 
   - it: carries no VPC annotation without networks
     capabilities:

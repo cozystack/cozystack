@@ -44,32 +44,4 @@ spec:
 {{- else }}
 spec: {}
 {{- end }}
-{{- /* One claim per secondary interface, in that interface's VPC, so it keeps
-       its address and MAC across restarts and migrations as the pod interface
-       does. vm.yaml lists them in sdn.cozystack.io/port-claims; cozyplane
-       matches each to the interface in the VPC its vpcRef names. Removing a
-       network deletes its claim, which is how its address changes. */}}
-{{- range $i, $net := $networks }}
-{{- if gt $i 0 }}
-{{- $claimName := include "virtual-machine.portClaimName" (list $ $i $net) }}
-{{- $restored := include "virtual-machine.restoredPortClaim" (list $ $net $claimName) | fromJson }}
----
-apiVersion: sdn.cozystack.io/v1alpha1
-kind: PortClaim
-metadata:
-  name: {{ $claimName }}
-  labels:
-    {{- include "virtual-machine.labels" $ | nindent 4 }}
-spec:
-  vpcRef:
-    namespace: {{ $.Release.Namespace }}
-    name: {{ printf "virtualprivatecloud-%s" $net.name | quote }}
-  {{- with ($net.ip | default $restored.ip) }}
-  ip: {{ toString . | quote }}
-  {{- end }}
-  {{- with $restored.mac }}
-  mac: {{ . | quote }}
-  {{- end }}
-{{- end }}
-{{- end }}
 {{- end }}
