@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
+	"k8s.io/client-go/dynamic"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -1316,7 +1317,7 @@ func psmdbConditionStatus(cluster *psmdbtypes.PerconaServerMongoDB, condType str
 // the manager's cache otherwise.
 func (r *BackupJobReconciler) psmdbClusterForMint(ctx context.Context, namespace, name string) (*psmdbtypes.PerconaServerMongoDB, error) {
 	if r.Interface != nil {
-		return r.psmdbClusterLive(ctx, namespace, name)
+		return psmdbClusterLive(ctx, r.Interface, namespace, name)
 	}
 	cluster := &psmdbtypes.PerconaServerMongoDB{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, cluster); err != nil {
@@ -1348,8 +1349,8 @@ var psmdbClusterGVR = schema.GroupVersionResource{
 
 // psmdbClusterLive reads the PerconaServerMongoDB straight from the apiserver,
 // bypassing the informer cache, and decodes the fields the driver reads.
-func (r *BackupJobReconciler) psmdbClusterLive(ctx context.Context, namespace, name string) (*psmdbtypes.PerconaServerMongoDB, error) {
-	u, err := r.Interface.Resource(psmdbClusterGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+func psmdbClusterLive(ctx context.Context, dyn dynamic.Interface, namespace, name string) (*psmdbtypes.PerconaServerMongoDB, error) {
+	u, err := dyn.Resource(psmdbClusterGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -1990,6 +1991,65 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		return r.requeueMongoDBRestoreWaiting(ctx, restoreJob, "TargetPerconaServerMongoDBNotReady", msg)
 	}
 
+	// An in-place restore puts the cluster back as the backup has it, users
+	// included. A to-copy restore must not, see mongodbToCopySelective. A
+	// refusal comes before the target's storage is touched, so the target is
+	// left as it was.
+	var selective *psmdbtypes.SelectiveRestoreOpts
+	if existingRestore == nil && toCopy {
+		app := &mongodbapp.MongoDB{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: target.Namespace, Name: target.AppName}, app); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, err
+			}
+			return r.markRestoreJobFailedReason(ctx, restoreJob, mongodbReasonToCopyRefused, fmt.Sprintf(
+				"target MongoDB application %s/%s not found. A to-copy restore copies the databases the target application declares under spec.databases, so it needs the application and not only its PerconaServerMongoDB",
+				target.Namespace, target.AppName))
+		}
+		sharded := targetCluster.Spec.Sharding != nil && targetCluster.Spec.Sharding.Enabled
+		if selective, err = mongodbToCopySelective(app, sharded, pitr != nil); err != nil {
+			return r.markRestoreJobFailedReason(ctx, restoreJob, mongodbReasonToCopyRefused, err.Error())
+		}
+	}
+
+	// A minio source reaches the agents whether or not the target's storage is
+	// prepared below, so its version check cannot wait for that.
+	if existingRestore == nil && source.Minio != nil {
+		if msg := psmdbBackupAgentTooOldForMinio(targetCluster); msg != "" {
+			deadline := options.effectiveRestoreDeadline()
+			if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+				return r.markRestoreJobFailedReason(ctx, restoreJob, psmdbReasonBackupAgentTooOld, fmt.Sprintf("%s; not resolved within %s", msg, deadline))
+			}
+			return r.requeueMongoDBRestoreWaiting(ctx, restoreJob, psmdbReasonBackupAgentTooOld, msg)
+		}
+	}
+
+	if existingRestore == nil {
+		reason, msg, err := r.ensureMongoDBRestoreTargetStorage(ctx, backup, source, targetCluster, target.AppName)
+		deadline := options.effectiveRestoreDeadline()
+		pastDeadline := restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline
+		if err != nil {
+			// Retried with backoff like any transient read or apply, but
+			// one that recurs on every attempt must not keep the job
+			// Running past its deadline.
+			if pastDeadline {
+				return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+					"failed to prepare the backup storage of psmdb.percona.com/PerconaServerMongoDB %s/%s within %s: %v",
+					target.Namespace, targetPSMDBName, deadline, err))
+			}
+			return ctrl.Result{}, err
+		}
+		if reason == psmdbReasonEndpointUnsupported {
+			return r.markRestoreJobFailedReason(ctx, restoreJob, reason, msg)
+		}
+		if reason != "" {
+			if pastDeadline {
+				return r.markRestoreJobFailedReason(ctx, restoreJob, reason, fmt.Sprintf("%s; not resolved within %s", msg, deadline))
+			}
+			return r.requeueMongoDBRestoreWaiting(ctx, restoreJob, reason, msg)
+		}
+	}
+
 	// Re-point the restore at the TARGET cluster's own S3 credentials when a safe
 	// swap applies. On the legacy flow the backupSource carries the SOURCE
 	// release's -s3-creds Secret, which is deleted together with the source app —
@@ -2034,25 +2094,6 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		}
 	}
 
-	// An in-place restore puts the cluster back as the backup has it, users
-	// included. A to-copy restore must not, see mongodbToCopySelective.
-	var selective *psmdbtypes.SelectiveRestoreOpts
-	if existingRestore == nil && toCopy {
-		app := &mongodbapp.MongoDB{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: target.Namespace, Name: target.AppName}, app); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, err
-			}
-			return r.markRestoreJobFailedReason(ctx, restoreJob, mongodbReasonToCopyRefused, fmt.Sprintf(
-				"target MongoDB application %s/%s not found. A to-copy restore copies the databases the target application declares under spec.databases, so it needs the application and not only its PerconaServerMongoDB",
-				target.Namespace, target.AppName))
-		}
-		sharded := targetCluster.Spec.Sharding != nil && targetCluster.Spec.Sharding.Enabled
-		if selective, err = mongodbToCopySelective(app, sharded, pitr != nil); err != nil {
-			return r.markRestoreJobFailedReason(ctx, restoreJob, mongodbReasonToCopyRefused, err.Error())
-		}
-	}
-
 	// The restore found above is the one followed. Looking it up again could
 	// miss it if it was deleted since, and then create a restore without the
 	// selective options, which were checked only for a new one.
@@ -2087,6 +2128,151 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		}
 		return ctrl.Result{RequeueAfter: psmdbPollInterval}, nil
 	}
+}
+
+// ensureMongoDBRestoreTargetStorage gives a restore of a platform-bucket backup
+// the same storage entry the target's own BackupJob would inject, and reports a
+// wait reason and message until the operator has acted on it; "" means the
+// restore may be created. pbm-agent reads the archive with the trust store of
+// its own Pod, and the operator mounts an endpoint CA there only for a storage
+// on the cluster's spec carrying it, so a target that has never run a BackupJob
+// cannot verify a private-CA endpoint otherwise. The gates mirror the backup
+// path: only a target whose app opted into useSystemBucket and whose cluster
+// no longer carries the chart's own tasks or pitr is touched, so an
+// application's own bucket storage is never written over, and a restore of a
+// backup from such a bucket is left exactly as before.
+func (r *RestoreJobReconciler) ensureMongoDBRestoreTargetStorage(ctx context.Context, backup *backupsv1alpha1.Backup, source *psmdbtypes.BackupSource, cluster *psmdbtypes.PerconaServerMongoDB, targetAppName string) (reason, message string, err error) {
+	snap, _ := unmarshalMongoDBBackupSnapshot(backup.Status.UnderlyingResources)
+	if !(snap != nil && snap.UseSystemBucket) && source.Minio == nil {
+		return "", "", nil
+	}
+	app := &mongodbapp.MongoDB{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: targetAppName}, app); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Nothing says the target opted into the system bucket; the to-copy
+			// checks name a missing application on their own.
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	if !app.Spec.Backup.UseSystemBucket {
+		return "", "", r.psmdbRestoreSourceWithoutTargetCA(ctx, backup, source, app)
+	}
+	// The cached cluster can lag a re-render that brought the chart's tasks
+	// back, and the apply below would then force-own the storage they name.
+	if r.Interface != nil {
+		if cluster, err = psmdbClusterLive(ctx, r.Interface, cluster.Namespace, cluster.Name); err != nil {
+			return "", "", err
+		}
+	}
+	if psmdbClusterHasLegacyRender(cluster) {
+		return "", "", r.psmdbRestoreSourceWithoutTargetCA(ctx, backup, source, app)
+	}
+	strategy := &strategyv1alpha1.MongoDB{}
+	if err := r.Get(ctx, client.ObjectKey{Name: backup.Spec.StrategyRef.Name}, strategy); err != nil {
+		if apierrors.IsNotFound(err) {
+			// A strategy removed or renamed since the backup cannot say what
+			// to inject, and waiting for it would fail a restore the recorded
+			// backupSource can still serve. Restore without injection: a
+			// target that has backed up already carries the storage, and one
+			// behind a private CA that has not fails in pbm, as before
+			// injection existed.
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	var parameters map[string]string
+	if snap != nil {
+		parameters = snap.Parameters
+	}
+	rendered, err := renderMongoDBTemplate(strategy.Spec.Template, app, parameters)
+	if err != nil {
+		return "MongoDBStrategyNotReady", fmt.Sprintf("failed to template MongoDB strategy: %v", err), nil
+	}
+	if rendered.S3 == nil {
+		return "", "", nil
+	}
+	if _, _, err := psmdbMinioEndpoint(rendered.S3.EndpointURL); err != nil {
+		return psmdbReasonEndpointUnsupported, psmdbEndpointUnsupportedMessage(strategy.Name, err), nil
+	}
+	injectS3, msg, err := psmdbResolveEndpointCA(ctx, r.Client, cluster.Namespace, rendered.S3)
+	if err != nil {
+		return "", "", err
+	}
+	if msg != "" {
+		return "EndpointCASecretMissing", msg, nil
+	}
+	if msg := psmdbBackupAgentTooOldForMinio(cluster); msg != "" {
+		return psmdbReasonBackupAgentTooOld, msg, nil
+	}
+	if err := psmdbRestoreSourceTrust(source, injectS3); err != nil {
+		return "", "", err
+	}
+	storageName := psmdbStorageNameOrDefault(rendered.StorageName)
+	settled := psmdbStorageEntrySettled(cluster.Spec.Backup.Storages[storageName], injectS3)
+	injected, err := applyMongoDBSystemStorage(ctx, r.Client, cluster.Namespace, cluster.Name, storageName, injectS3)
+	if err != nil {
+		return "", "", err
+	}
+	if !settled {
+		return "PerconaServerMongoDBStorageInjected",
+			fmt.Sprintf("injected storage %q into the target so its backup agents trust the S3 endpoint; waiting for the cluster to reflect it before starting the restore", storageName), nil
+	}
+	if !psmdbPBMConfigApplied(injected) {
+		return "PerconaServerMongoDBPBMConfigPending",
+			fmt.Sprintf("waiting for the operator to push spec.backup into pbm (observedGeneration %d of %d, %s %s) before starting the restore",
+				injected.Status.ObservedGeneration, injected.Generation, psmdbtypes.ConditionPBMReady, psmdbConditionStatus(injected, psmdbtypes.ConditionPBMReady)), nil
+	}
+	return "", "", nil
+}
+
+// psmdbRestoreSourceWithoutTargetCA lets a minio source recorded with a CA be
+// read by a target that gets no injected storage, and so mounts no endpoint
+// CA, where the strategy opts into insecureSkipTLSVerify. Without the opt-in
+// the source keeps what the backup recorded.
+func (r *RestoreJobReconciler) psmdbRestoreSourceWithoutTargetCA(ctx context.Context, backup *backupsv1alpha1.Backup, source *psmdbtypes.BackupSource, app *mongodbapp.MongoDB) error {
+	if source.Minio == nil || source.Minio.CABundle == nil {
+		return nil
+	}
+	strategy := &strategyv1alpha1.MongoDB{}
+	if err := r.Get(ctx, client.ObjectKey{Name: backup.Spec.StrategyRef.Name}, strategy); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	var parameters map[string]string
+	if snap, _ := unmarshalMongoDBBackupSnapshot(backup.Status.UnderlyingResources); snap != nil {
+		parameters = snap.Parameters
+	}
+	rendered, err := renderMongoDBTemplate(strategy.Spec.Template, app, parameters)
+	if err != nil || rendered.S3 == nil || !rendered.S3.InsecureSkipTLSVerify {
+		return nil
+	}
+	if _, _, err := psmdbMinioEndpoint(rendered.S3.EndpointURL); err != nil {
+		return nil
+	}
+	skip := *rendered.S3
+	skip.EndpointCASecretName = ""
+	return psmdbRestoreSourceTrust(source, &skip)
+}
+
+// psmdbRestoreSourceTrust gives a minio restore source on the strategy's
+// endpoint the trust the target namespace resolves to now rather than the one
+// the backup recorded: the agents reading it trust only the CA mounted from
+// the target's storage, so a CA recorded at backup time whose Secret is gone
+// since would fail verification even with insecureSkipTLSVerify set.
+func psmdbRestoreSourceTrust(source *psmdbtypes.BackupSource, s3 *strategyv1alpha1.MongoDBStorageS3) error {
+	if source.Minio == nil {
+		return nil
+	}
+	st, err := psmdbSystemMinioStorage(s3)
+	if err != nil {
+		return err
+	}
+	if source.Minio.EndpointURL != st.EndpointURL {
+		return nil
+	}
+	source.Minio.CABundle = st.CABundle
+	source.Minio.InsecureSkipTLSVerify = st.InsecureSkipTLSVerify
+	return nil
 }
 
 // requeueMongoDBRestoreWaiting records a transient Ready=False condition on the
