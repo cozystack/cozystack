@@ -1,0 +1,30 @@
+suite: CoreDNS replicas prefer separate nodes
+templates:
+  - charts/coredns/templates/deployment.yaml
+  # deployment.yaml checksums the ConfigMap, so it renders only with it.
+  - charts/coredns/templates/configmap.yaml
+release:
+  name: coredns
+  namespace: kube-system
+tests:
+  - it: prefers, without requiring, one replica per node
+    template: charts/coredns/templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution
+          value:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+                topologyKey: kubernetes.io/hostname
+      - notExists:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+
+  - it: selects the pods the Deployment creates
+    template: charts/coredns/templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["k8s-app"]
+          value: kube-dns
