@@ -16,8 +16,8 @@ ingress-nginx:
       certManager:
         enabled: false
     {{- end }}
-  nodeSelector:
-    node-role.kubernetes.io/ingress-nginx: ""
+    nodeSelector:
+      node-role.kubernetes.io/ingress-nginx: ""
 {{- end }}
 
 {{- if .Values.addons.ingressNginx.enabled }}
