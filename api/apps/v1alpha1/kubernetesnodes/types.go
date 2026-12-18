@@ -29,7 +29,7 @@ type ConfigSpec struct {
 	// Minimum number of replicas in this pool. Used as the cluster-autoscaler floor.
 	// +kubebuilder:default:=0
 	MinReplicas int `json:"minReplicas"`
-	// Maximum number of replicas in this pool. Used as the cluster-autoscaler ceiling.
+	// Maximum number of replicas in this pool. Used as the cluster-autoscaler ceiling. 0 pauses the pool: its workers are scaled down to zero.
 	// +kubebuilder:default:=10
 	MaxReplicas int `json:"maxReplicas"`
 	// Virtual machine instance type.
