@@ -36,6 +36,7 @@ import (
 	"github.com/cozystack/cozystack/pkg/apiserver"
 	"github.com/cozystack/cozystack/pkg/config"
 	credentialstorage "github.com/cozystack/cozystack/pkg/registry/core/credential"
+	"github.com/cozystack/cozystack/pkg/registry/core/tenantnamespace"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -80,6 +81,9 @@ type CozyServerOptions struct {
 	// aggregated server owns it.
 	ServeSDN bool
 
+	// ClusterAdminGroup is the group that sees every tenant namespace.
+	ClusterAdminGroup string
+
 	// CredentialsCOSIWait bounds how long a mint or a revoke of an
 	// engine-issued credential waits for cozystack-controller to serve it,
 	// with a new grant or with the old one gone, before it answers a retryable
@@ -108,6 +112,7 @@ func NewCozyServerOptions(out, errOut io.Writer) *CozyServerOptions {
 		HelmReleaseUpgradeTimeout: "10m",
 		HelmReleaseMaxHistory:     5,
 		ServeSDN:                  true,
+		ClusterAdminGroup:         tenantnamespace.DefaultClusterAdminGroup,
 	}
 	o.RecommendedOptions.Etcd = nil
 	disableUnsyncableAdmissionPlugins(o.RecommendedOptions.Admission)
@@ -186,6 +191,9 @@ func NewCommandStartCozyServer(ctx context.Context, defaults *CozyServerOptions)
 	flags.DurationVar(&o.CredentialsCOSIWait, "credentials-cosi-wait", credentialstorage.DefaultCOSIWait,
 		"How long a mint or a revoke of a credential whose keys a COSI driver issues waits for "+
 			"cozystack-controller to serve it before it answers a retryable timeout.")
+
+	flags.StringVar(&o.ClusterAdminGroup, "cluster-admin-group", o.ClusterAdminGroup,
+		"Group whose members see every tenant namespace.")
 
 	flags.BoolVar(&o.ServeSDN, "serve-sdn", o.ServeSDN,
 		"Serve the sdn.cozystack.io API group. Turn off where another aggregated API server owns the group.")
@@ -509,6 +517,7 @@ func (o *CozyServerOptions) Config() (*apiserver.Config, error) {
 		GenericConfig:       serverConfig,
 		ResourceConfig:      o.ResourceConfig,
 		ServeSDN:            o.ServeSDN,
+		ClusterAdminGroup:   o.ClusterAdminGroup,
 		CredentialsCOSIWait: o.CredentialsCOSIWait,
 	}
 	return config, nil

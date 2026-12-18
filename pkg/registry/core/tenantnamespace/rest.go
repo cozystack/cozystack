@@ -52,19 +52,35 @@ var (
 	_ rest.SingularNameProvider = &REST{}
 )
 
+// DefaultClusterAdminGroup is the group that sees every tenant namespace unless
+// cozystack-api is told otherwise.
+const DefaultClusterAdminGroup = "cozystack-cluster-admin"
+
 type REST struct {
-	c   client.Client
-	w   client.WithWatch
-	gvr schema.GroupVersionResource
+	c                 client.Client
+	w                 client.WithWatch
+	gvr               schema.GroupVersionResource
+	clusterAdminGroup string
+}
+
+// adminGroup falls back to the default so that an unset value never locks the
+// default administrators out.
+func (r *REST) adminGroup() string {
+	if r.clusterAdminGroup == "" {
+		return DefaultClusterAdminGroup
+	}
+	return r.clusterAdminGroup
 }
 
 func NewREST(
 	c client.Client,
 	w client.WithWatch,
+	clusterAdminGroup string,
 ) *REST {
 	return &REST{
-		c: c,
-		w: w,
+		c:                 c,
+		w:                 w,
+		clusterAdminGroup: clusterAdminGroup,
 		gvr: schema.GroupVersionResource{
 			Group:    corev1alpha1.GroupName,
 			Version:  "v1alpha1",
@@ -451,7 +467,7 @@ func (r *REST) filterAccessible(
 	if _, ok = groups["system:masters"]; ok {
 		return names, nil
 	}
-	if _, ok = groups["cozystack-cluster-admin"]; ok {
+	if _, ok = groups[r.adminGroup()]; ok {
 		return names, nil
 	}
 	nameSet := make(map[string]struct{})
@@ -517,7 +533,7 @@ func (r *REST) hasAccessToNamespaceForUser(
 	if _, ok := groups["system:masters"]; ok {
 		return true, nil
 	}
-	if _, ok := groups["cozystack-cluster-admin"]; ok {
+	if _, ok := groups[r.adminGroup()]; ok {
 		return true, nil
 	}
 

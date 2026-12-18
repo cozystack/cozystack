@@ -34,6 +34,9 @@ spec:
         {{- if not .Values.cozystackAPI.serveSDN }}
         - --serve-sdn=false
         {{- end }}
+        {{- with .Values.cozystackAPI.clusterAdminGroup }}
+        - {{ printf "--cluster-admin-group=%s" . | quote }}
+        {{- end }}
         image: "{{ .Values.cozystackAPI.image }}"
         ports:
         - containerPort: 443
