@@ -86,6 +86,7 @@
 {{-     end }}
 {{-   end }}
 {{- end }}
+{{- $gpus := include "cozy-lib.gpu.entries" (list .Values.gpus .Values._cluster) | fromJson }}
 
 {{- /* Secondary addresses are PortClaims whose parentRef names the claim of an
        interface; cozyplane binds them when the launcher pod starts, at most
@@ -179,8 +180,14 @@ spec:
         sdn.cozystack.io/route-table: {{ . | quote }}
         {{- end }}
         {{- end }}
+        {{- with $gpus.classes }}
+        cozystack.io/gpus: {{ toJson . | quote }}
+        {{- end }}
       labels:
         {{- include "virtual-machine.labels" . | nindent 8 }}
+        {{- if $gpus.classes }}
+        cozystack.io/gpu-reference: "true"
+        {{- end }}
     spec:
       domain:
         {{- $domainRes := include "virtual-machine.domainResources" . | fromJson -}}
@@ -208,11 +215,11 @@ spec:
             enabled: true
         {{- end }}
         devices:
-          {{- if .Values.gpus }}
+          {{- with $gpus.names }}
           gpus:
-          {{- range $i, $gpu := .Values.gpus }}
+          {{- range $i, $name := . }}
           - name: gpu{{ add $i 1 }}
-            deviceName: {{ $gpu.name | quote }}
+            deviceName: {{ $name | quote }}
           {{- end }}
           {{- end }}
           disks:{{ if not (or .Values.disks .Values.cloudInit .Values.sshKeys .Values.netplanDhcp) }} []{{ end }}

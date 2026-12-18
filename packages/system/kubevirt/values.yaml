@@ -50,10 +50,13 @@ externalNetResourceInjection: false
 #
 # Filled by the platform with NVIDIA PCI vendor:device → resourceName
 # pairs (vendor 10DE) when gpu-operator runs in vfio passthrough mode,
-# and with mediatedDevices entries when it runs in vGPU mode.
+# and with mediatedDevices entries when it runs in vGPU mode. With
+# gpu.layout set, vGPU mode gets the passthrough pairs plus one entry per
+# layout profile instead, and no mediatedDevices.
 # externalResourceProvider: true is required because the resource names
-# are published by gpu-operator's nvidia-sandbox-device-plugin DaemonSet,
-# not by KubeVirt itself.
+# are published by a device plugin DaemonSet, not by KubeVirt itself:
+# gpu-operator's nvidia-sandbox-device-plugin, or the patched build of the
+# same plugin in the gpu-host-layer package.
 #
 # Shape (subset of kubevirt.io/v1 PermittedHostDevices):
 #   pciHostDevices:

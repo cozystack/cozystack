@@ -193,6 +193,23 @@ tests:
       - failedTemplate:
           errorPattern: "at least one nodeGroup must carry roles"
 
+  - it: refuses a GPU class entry in a pool
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: ""
+              className: l40s-24c
+              count: 8
+    asserts:
+      - failedTemplate:
+          errorPattern: "nodeGroup \"md0\" gpus\\[0\\] names a GPU class"
+
   - it: accepts nodeGroups when any group carries the ingress-nginx role
     documentSelector:
       path: metadata.name

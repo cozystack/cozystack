@@ -464,3 +464,17 @@ func TestValidateTenantResourceQuotas_ExactKey(t *testing.T) {
 		t.Fatalf("a sibling rendering cpu=3 leaves 1 of the parent's 4; cpu=2 must be refused")
 	}
 }
+
+// GPU class budgets are reservations that the GPU admission checks, so the
+// ordinary carve-out rules neither count nor refuse them.
+func TestValidateTenantResourceQuotas_IgnoresGPUBudgetKeys(t *testing.T) {
+	const total, class = "gpuclass.cozystack.io/devices", "l40s.gpuclass.cozystack.io/devices"
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{total: "1", class: "1", "cpu": "4"})
+	r := newTenantREST(t, parent)
+	if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{total: "3", class: "3", "cpu": "1"})); len(errs) != 0 {
+		t.Fatalf("GPU budget keys were checked as ordinary quota: %v", errs)
+	}
+	if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{total: "3", "cpu": "5"})); len(errs) == 0 {
+		t.Fatalf("an ordinary key next to a GPU budget key must still be checked")
+	}
+}
