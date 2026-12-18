@@ -290,16 +290,21 @@ tests:
       - failedTemplate:
           errorPattern: 'pool: kernelModules is set by the WorkerClass "acme-kairos" and cannot be set on a pool'
 
-  # No NVIDIA driver path for Kairos workers is documented yet, so a GPU pool
-  # is refused rather than booted without a driver.
-  - it: refuses GPUs on a Kairos pool
-    template: templates/talos-reconcile-job.yaml
+  # The driver comes from the class's disk, so the pool only attaches the GPUs.
+  - it: attaches GPUs to the workers of a Kairos pool
+    template: templates/nodegroup.yaml
     set:
       gpus:
         - name: nvidia.com/GA102GL_A10
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
     asserts:
-      - failedTemplate:
-          errorPattern: 'gpus: Kairos workers have no NVIDIA driver path'
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.domain.devices.gpus
+          value:
+            - name: gpu1
+              deviceName: nvidia.com/GA102GL_A10
 
   - it: accepts an empty gpus list
     template: templates/nodegroup.yaml

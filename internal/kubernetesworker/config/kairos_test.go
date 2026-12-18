@@ -42,7 +42,6 @@ func TestAKairosPoolRefusesWhatItsWorkersCannotRun(t *testing.T) {
 	}{
 		{"two SSH keys", "v1.35.2", map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA one", "ssh-ed25519 AAAA two"}}, "a Kairos worker authorizes a single key, got 2"},
 		{"a multi-line SSH key", "v1.35.2", map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA\nrm"}}, "a key must be a single non-empty line"},
-		{"a GPU", "v1.35.2", map[string]any{"gpus": []any{map[string]any{"name": "nvidia.com/GA102GL_A10"}}}, "Kairos workers have no NVIDIA driver path"},
 		{"the Proxmox substrate", "v1.35.2", map[string]any{"substrate": "proxmox"}, `requires substrate kubevirt, not "proxmox"`},
 		{"an image of another minor", "v1.34.3", map[string]any{"version": "v1.35"}, "image.kubernetesVersion v1.34.3 is not a release of the pool's version v1.35"},
 		{"a pool below the Kairos minimum on a class above it", "v1.35.2", map[string]any{"version": "v1.34"}, "version v1.34: Kairos workers need Kubernetes v1.35 or later; raise the pool's version"},
@@ -141,5 +140,12 @@ func TestTheChartCopyOfTheKairosDefaultsIsCurrent(t *testing.T) {
 	}
 	if !bytes.Equal(chart, kairosJSON) {
 		t.Fatal("packages/apps/kubernetes-nodes/files/kairos-defaults.json differs from kairos.json; run hack/update-codegen.sh")
+	}
+}
+
+func TestAKairosPoolTakesGPUs(t *testing.T) {
+	pool := map[string]any{ClassField: "acme-kairos", "version": "v1.35", "gpus": []any{map[string]any{"name": "nvidia.com/GA102GL_A10"}}}
+	if _, err := Resolve(kairosClass("v1.35.2"), pool); err != nil {
+		t.Fatalf("Resolve: %v", err)
 	}
 }
