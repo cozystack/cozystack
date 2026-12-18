@@ -1135,6 +1135,19 @@ gpu:
   #           gpu.example.com/pool: l40s-24c
   #       profiles:
   #         "10de:26b9": NVIDIA_L40S-24C
+  # A node's cozystack.io/gpu-<vendor>-<device> label is the profile the
+  # layout asks for, not what its GPUs carry. The cozystack.io/GPULayoutApplied
+  # condition of the gpu-host-agent pod on the node says whether they do:
+  #   kubectl get pods --namespace cozy-gpu-host-layer \
+  #     --selector app.kubernetes.io/name=gpu-host-agent \
+  #     --field-selector spec.nodeName=<node> \
+  #     --output jsonpath='{.items[*].status.conditions[?(@.type=="cozystack.io/GPULayoutApplied")]}'
+  # A failure is also an event on the node. A change that waits for GPU VMs
+  # to stop or for a reboot shows as the cozystack.io/gpu-layout-pending label
+  # and an event on the node instead. A model moved to passthrough keeps its
+  # vGPU profile on the VFs until that reboot, and the condition does not
+  # report it. Events expire with the API server's event TTL, an hour by
+  # default; the labels and the condition stay.
   layout:
     nodes: []
   # Path of libnvidia-ml.so.1 on the vGPU hosts, for the host layer's device
