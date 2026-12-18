@@ -1170,24 +1170,7 @@ func (r *RestoreJobReconciler) markEtcdRestoreFailedAndResumeHR(
 // while a RestoreJob is mid-flight has bigger problems than the
 // finalizer; the controller should not get stuck on it.
 func (r *RestoreJobReconciler) setEtcdRestoreHRSuspended(ctx context.Context, namespace, name string, suspend bool) error {
-	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("get HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	current, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
-	if current == suspend {
-		return nil
-	}
-	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
-		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	return nil
+	return r.setHelmReleaseSuspended(ctx, namespace, name, suspend)
 }
 
 // etcdClusterFullyGone returns true when the chart-rendered EtcdCluster
