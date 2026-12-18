@@ -72,4 +72,28 @@ spec:
   {{- end }}
 {{- end }}
 {{- end }}
+{{- /* One claim per secondary address, a child of the claim of the interface
+       it is added to. cozyplane finds them by parentRef when the launcher pod
+       starts, so the pod lists none of them, and an address added or removed
+       reaches the VM at its next start. */}}
+{{- range $i, $net := $networks }}
+{{- range $addr := ($net.extraAddresses | default list) }}
+---
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ include "virtual-machine.addressClaimName" (list $ $i $net $addr) }}
+  labels:
+    {{- include "virtual-machine.labels" $ | nindent 4 }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ printf "virtualprivatecloud-%s" $net.name | quote }}
+  parentRef:
+    name: {{ include "virtual-machine.portClaimName" (list $ $i $net) }}
+  {{- with $addr.ip }}
+  ip: {{ toString . | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
