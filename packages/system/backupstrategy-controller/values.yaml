@@ -150,9 +150,10 @@ backupStorage:
   # storage it injects, looked up in the app namespace too. The operator mounts
   # it into every replica set Pod and points percona-backup-mongodb at it
   # through SSL_CERT_FILE, which replaces the system CA store in the same way;
-  # the mount is not optional, so the driver holds a BackupJob until the Secret
-  # with ca.crt exists, and the first backup with it set restarts the replica
-  # set Pods.
+  # the mount is not optional, so the driver holds a BackupJob, or a RestoreJob
+  # into a useSystemBucket app that has not backed up yet, until the Secret
+  # with ca.crt exists, and the first backup or restore with it set restarts
+  # the replica set Pods.
   endpointCASecretName: ""
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
   # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is

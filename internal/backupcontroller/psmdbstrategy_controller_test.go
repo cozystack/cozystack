@@ -5013,3 +5013,178 @@ func TestReconcileMongoDBRestore_ReplayLatchIsSavedBeforeTheHealthCheck(t *testi
 		t.Fatalf("a retry must keep the latched transition time %v, got %+v", aged, again)
 	}
 }
+
+// A target that has never run a BackupJob carries no injected storage, so the
+// operator mounts no endpoint CA into its backup agents and pbm-agent cannot
+// read a platform-bucket archive behind a private CA. The restore path must
+// inject the storage the target's own BackupJob would, wait until it has
+// settled, and only then hand the restore to the operator, for backups of both
+// storage generations. A target on its own bucket is left alone.
+func TestReconcileMongoDBRestore_InjectsPlatformStorageIntoTarget(t *testing.T) {
+	apps := mongodbapp.GroupName
+	strategyGroup := strategyv1alpha1.GroupVersion.Group
+	oldS3 := &psmdbtypes.BackupStorageS3{Bucket: "cozy-backups", CredentialsSecret: "cozy-backups-creds", EndpointURL: "https://s3.example", Prefix: "tenant/src"}
+	newMinio := &psmdbtypes.BackupStorageMinio{
+		Bucket: "cozy-backups", CredentialsSecret: "cozy-backups-creds", EndpointURL: "s3.example", Secure: true, Prefix: "tenant/src",
+		CABundle: &psmdbtypes.SecretKeySelector{Name: "s3-ca", Key: "ca.crt"},
+	}
+	ownStorage := `{"type":"s3","s3":{"bucket":"tenant-own","credentialsSecret":"cozy-backups-creds"}}`
+	build := func(t *testing.T, s3 *psmdbtypes.BackupStorageS3, minio *psmdbtypes.BackupStorageMinio, targetUsesSystemBucket, withCASecret bool) (*RestoreJobReconciler, client.Client, *backupsv1alpha1.Backup, *backupsv1alpha1.RestoreJob) {
+		t.Helper()
+		raw, err := marshalMongoDBBackupSnapshot(&psmdbtypes.PerconaServerMongoDBBackup{Status: psmdbtypes.PerconaServerMongoDBBackupStatus{
+			Destination: "s3://cozy-backups/tenant/src/2026-12-01T00:00:00Z", S3: s3, Minio: minio,
+		}}, &strategyv1alpha1.MongoDBTemplate{Type: "logical"}, "s3-storage", nil, true)
+		if err != nil {
+			t.Fatalf("marshal snapshot: %v", err)
+		}
+		backup := &backupsv1alpha1.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "src-backup"},
+			Spec: backupsv1alpha1.BackupSpec{
+				ApplicationRef: corev1.TypedLocalObjectReference{Kind: "MongoDB", Name: "src", APIGroup: &apps},
+				StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.MongoDBStrategyKind, Name: "cozy-default-mongodb"},
+			},
+			Status: backupsv1alpha1.BackupStatus{UnderlyingResources: raw},
+		}
+		strategy := &strategyv1alpha1.MongoDB{
+			ObjectMeta: metav1.ObjectMeta{Name: "cozy-default-mongodb"},
+			Spec: strategyv1alpha1.MongoDBSpec{Template: strategyv1alpha1.MongoDBTemplate{
+				StorageName: "s3-storage", Type: "logical",
+				S3: &strategyv1alpha1.MongoDBStorageS3{
+					Bucket: "cozy-backups", EndpointURL: "https://s3.example", CredentialsSecret: "cozy-backups-creds",
+					Prefix:               "{{ .Application.metadata.namespace }}/{{ .Application.metadata.name }}",
+					EndpointCASecretName: "s3-ca",
+				},
+			}},
+		}
+		app := &mongodbapp.MongoDB{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "target"},
+			Spec: mongodbapp.MongoDBSpec{
+				Backup:    mongodbapp.MongoDBBackupSpec{UseSystemBucket: targetUsesSystemBucket},
+				Databases: &runtime.RawExtension{Raw: []byte(`{"demo":{}}`)},
+			},
+		}
+		cluster := &psmdbtypes.PerconaServerMongoDB{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: mongodbNameForApp("target")},
+			Spec:       psmdbtypes.PerconaServerMongoDBSpec{Backup: psmdbtypes.PerconaServerMongoDBBackupConfig{Enabled: true}},
+			Status: psmdbtypes.PerconaServerMongoDBStatus{
+				State: psmdbtypes.StateReady, BackupVersion: "2.15.0",
+				Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}},
+			},
+		}
+		if !targetUsesSystemBucket {
+			cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{"s3-storage": {Raw: []byte(ownStorage)}}
+		}
+		rj := newMongoDBRestoreJob("rj-ca", "tenant")
+		rj.Spec.TargetApplicationRef = &corev1.TypedLocalObjectReference{Kind: "MongoDB", Name: "target", APIGroup: &apps}
+		rj.Status.StartedAt = &metav1.Time{Time: time.Now()}
+		rj.Status.Phase = backupsv1alpha1.RestoreJobPhaseRunning
+		objs := []client.Object{backup, rj, strategy, app, cluster,
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "cozy-backups-creds"}}}
+		if withCASecret {
+			objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "s3-ca"}, Data: map[string][]byte{"ca.crt": []byte("x")}})
+		}
+		c := newMongoDBStrategyTestClient(t, objs...)
+		return &RestoreJobReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}, c, backup, rj
+	}
+	reconcile := func(t *testing.T, r *RestoreJobReconciler, c client.Client, backup *backupsv1alpha1.Backup, rj *backupsv1alpha1.RestoreJob) *metav1.Condition {
+		t.Helper()
+		ctx := context.Background()
+		if err := c.Get(ctx, client.ObjectKeyFromObject(rj), rj); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.reconcileMongoDBRestore(ctx, rj.DeepCopy(), backup); err != nil {
+			t.Fatalf("reconcileMongoDBRestore: %v", err)
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(rj), rj); err != nil {
+			t.Fatal(err)
+		}
+		return apimeta.FindStatusCondition(rj.Status.Conditions, "Ready")
+	}
+	targetStorage := func(t *testing.T, c client.Client) string {
+		t.Helper()
+		cluster := &psmdbtypes.PerconaServerMongoDB{}
+		if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: mongodbNameForApp("target")}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		return string(cluster.Spec.Backup.Storages["s3-storage"].Raw)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		s3    *psmdbtypes.BackupStorageS3
+		minio *psmdbtypes.BackupStorageMinio
+	}{
+		{name: "new backup on minio storage", minio: newMinio},
+		{name: "old backup on s3 storage", s3: oldS3},
+	} {
+		t.Run(tc.name+": injected, settled, then restored", func(t *testing.T) {
+			r, c, backup, rj := build(t, tc.s3, tc.minio, true, true)
+			if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != "PerconaServerMongoDBStorageInjected" {
+				t.Fatalf("expected the restore to wait for the injected storage, got %+v", cond)
+			}
+			if n := len(mongodbRestoresIn(t, c)); n != 0 {
+				t.Fatalf("no restore may reach the operator before the injected storage settles, got %d", n)
+			}
+			var entry struct {
+				Type  string                        `json:"type"`
+				Minio psmdbtypes.BackupStorageMinio `json:"minio"`
+			}
+			if raw := targetStorage(t, c); json.Unmarshal([]byte(raw), &entry) != nil || entry.Type != "minio" ||
+				entry.Minio.CABundle == nil || entry.Minio.CABundle.Name != "s3-ca" || entry.Minio.Prefix != "tenant/target" {
+				t.Fatalf("target must carry the minio storage its own BackupJob would inject, got %s", raw)
+			}
+			reconcile(t, r, c, backup, rj)
+			restores := mongodbRestoresIn(t, c)
+			if len(restores) != 1 {
+				t.Fatalf("a settled target must get exactly one restore, got %d", len(restores))
+			}
+			src := restores[0].Spec.BackupSource
+			if tc.minio != nil && (src.Minio == nil || src.S3 != nil) || tc.s3 != nil && (src.S3 == nil || src.Minio != nil) {
+				t.Fatalf("backupSource must keep the backup's own storage block, got s3=%#v minio=%#v", src.S3, src.Minio)
+			}
+		})
+	}
+
+	t.Run("settled entry the operator has not pushed into pbm: waits", func(t *testing.T) {
+		r, c, backup, rj := build(t, nil, newMinio, true, true)
+		reconcile(t, r, c, backup, rj)
+		cluster := &psmdbtypes.PerconaServerMongoDB{}
+		if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: mongodbNameForApp("target")}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		cluster.Status.Conditions = []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "False"}}
+		if err := c.Update(context.Background(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != "PerconaServerMongoDBPBMConfigPending" {
+			t.Fatalf("expected PerconaServerMongoDBPBMConfigPending, got %+v", cond)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 0 {
+			t.Fatalf("no restore may reach the operator before pbm holds the storage, got %d", n)
+		}
+	})
+
+	t.Run("CA Secret missing: no injection, no restore", func(t *testing.T) {
+		r, c, backup, rj := build(t, nil, newMinio, true, false)
+		if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != "EndpointCASecretMissing" {
+			t.Fatalf("expected EndpointCASecretMissing, got %+v", cond)
+		}
+		if raw := targetStorage(t, c); raw != "" {
+			t.Fatalf("nothing may be injected without the CA Secret, got %s", raw)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 0 {
+			t.Fatalf("no restore may reach the operator, got %d", n)
+		}
+	})
+
+	t.Run("target on its own bucket is left alone", func(t *testing.T) {
+		r, c, backup, rj := build(t, oldS3, nil, false, true)
+		reconcile(t, r, c, backup, rj)
+		if raw := targetStorage(t, c); raw != ownStorage {
+			t.Fatalf("the target's own storage must not be written over, got %s", raw)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 1 {
+			t.Fatalf("the restore must proceed as before, got %d restores", n)
+		}
+	})
+}

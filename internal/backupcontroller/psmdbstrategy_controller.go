@@ -422,7 +422,7 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 			// one that is missing would roll the first Pod into ContainerCreating,
 			// so hold the job until it exists.
 			if caSecret := rendered.S3.EndpointCASecretName; caSecret != "" {
-				msg, err := r.psmdbEndpointCAMissing(ctx, j.Namespace, caSecret)
+				msg, err := psmdbEndpointCAMissing(ctx, r.Client, j.Namespace, caSecret)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
@@ -434,7 +434,7 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 				}
 			}
 			storageSettled := psmdbStorageEntrySettled(cluster.Spec.Backup.Storages[storageName], rendered.S3)
-			injected, err := r.applyMongoDBSystemStorage(ctx, j.Namespace, psmdbName, storageName, rendered.S3)
+			injected, err := applyMongoDBSystemStorage(ctx, r.Client, j.Namespace, psmdbName, storageName, rendered.S3)
 			if err != nil {
 				// A server-side apply can fail transiently — an apiserver hiccup, or a
 				// conflict while the psmdb operator writes the same cluster — so requeue
@@ -1073,7 +1073,7 @@ func buildMongoDBSystemStorageEntry(s3 *strategyv1alpha1.MongoDBStorageS3) (map[
 // back into the patch object, so the caller reads the injected storage straight
 // from the return value instead of a follow-up Get, which would hit the
 // informer cache and see the pre-patch cluster.
-func (r *BackupJobReconciler) applyMongoDBSystemStorage(ctx context.Context, namespace, psmdbName, storageName string, s3 *strategyv1alpha1.MongoDBStorageS3) (*psmdbtypes.PerconaServerMongoDB, error) {
+func applyMongoDBSystemStorage(ctx context.Context, c client.Client, namespace, psmdbName, storageName string, s3 *strategyv1alpha1.MongoDBStorageS3) (*psmdbtypes.PerconaServerMongoDB, error) {
 	desired, err := buildMongoDBSystemStorageEntry(s3)
 	if err != nil {
 		return nil, err
@@ -1089,7 +1089,7 @@ func (r *BackupJobReconciler) applyMongoDBSystemStorage(ctx context.Context, nam
 	patch.Spec.Backup.Storages = map[string]runtime.RawExtension{
 		storageName: {Raw: entry},
 	}
-	if err := r.Patch(ctx, patch, client.Apply, client.FieldOwner(psmdbFieldManager), client.ForceOwnership); err != nil {
+	if err := c.Patch(ctx, patch, client.Apply, client.FieldOwner(psmdbFieldManager), client.ForceOwnership); err != nil {
 		return nil, err
 	}
 	return patch, nil
@@ -1097,9 +1097,9 @@ func (r *BackupJobReconciler) applyMongoDBSystemStorage(ctx context.Context, nam
 
 // psmdbEndpointCAMissing returns why the endpoint CA Secret cannot back the
 // injected caBundle, or "" when it can.
-func (r *BackupJobReconciler) psmdbEndpointCAMissing(ctx context.Context, namespace, name string) (string, error) {
+func psmdbEndpointCAMissing(ctx context.Context, c client.Reader, namespace, name string) (string, error) {
 	secret := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, secret); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Sprintf("the S3 endpoint CA Secret %q (backupStorage.endpointCASecretName) does not exist in namespace %s; create it with the CA under %s before backing up", name, namespace, psmdbEndpointCAKey), nil
 		}
@@ -1877,6 +1877,20 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		return r.requeueMongoDBRestoreWaiting(ctx, restoreJob, "TargetPerconaServerMongoDBNotReady", msg)
 	}
 
+	if existingRestore == nil {
+		reason, msg, err := r.ensureMongoDBRestoreTargetStorage(ctx, backup, source, targetCluster, target.AppName)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if reason != "" {
+			deadline := options.effectiveRestoreDeadline()
+			if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+				return r.markRestoreJobFailedReason(ctx, restoreJob, reason, fmt.Sprintf("%s; not resolved within %s", msg, deadline))
+			}
+			return r.requeueMongoDBRestoreWaiting(ctx, restoreJob, reason, msg)
+		}
+	}
+
 	// Re-point the restore at the TARGET cluster's own S3 credentials when a safe
 	// swap applies. On the legacy flow the backupSource carries the SOURCE
 	// release's -s3-creds Secret, which is deleted together with the source app —
@@ -1974,6 +1988,76 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		}
 		return ctrl.Result{RequeueAfter: psmdbPollInterval}, nil
 	}
+}
+
+// ensureMongoDBRestoreTargetStorage gives a restore of a platform-bucket backup
+// the same storage entry the target's own BackupJob would inject, and reports a
+// wait reason and message until the operator has acted on it; "" means the
+// restore may be created. pbm-agent reads the archive with the trust store of
+// its own Pod, and the operator mounts an endpoint CA there only for a storage
+// on the cluster's spec carrying it, so a target that has never run a BackupJob
+// cannot verify a private-CA endpoint otherwise. The gates mirror the backup
+// path: only a target whose app opted into useSystemBucket and whose cluster
+// no longer carries the chart's own tasks or pitr is touched, so an
+// application's own bucket storage is never written over, and a restore of a
+// backup from such a bucket is left exactly as before.
+func (r *RestoreJobReconciler) ensureMongoDBRestoreTargetStorage(ctx context.Context, backup *backupsv1alpha1.Backup, source *psmdbtypes.BackupSource, cluster *psmdbtypes.PerconaServerMongoDB, targetAppName string) (reason, message string, err error) {
+	snap, _ := unmarshalMongoDBBackupSnapshot(backup.Status.UnderlyingResources)
+	if !(snap != nil && snap.UseSystemBucket) && source.Minio == nil {
+		return "", "", nil
+	}
+	app := &mongodbapp.MongoDB{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: targetAppName}, app); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Nothing says the target opted into the system bucket; the to-copy
+			// checks below name a missing application on their own.
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	if !app.Spec.Backup.UseSystemBucket || psmdbClusterHasLegacyRender(cluster) {
+		return "", "", nil
+	}
+	strategy := &strategyv1alpha1.MongoDB{}
+	if err := r.Get(ctx, client.ObjectKey{Name: backup.Spec.StrategyRef.Name}, strategy); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "MongoDBStrategyNotReady", fmt.Sprintf("waiting for MongoDB strategy %s to exist", backup.Spec.StrategyRef.Name), nil
+		}
+		return "", "", err
+	}
+	var parameters map[string]string
+	if snap != nil {
+		parameters = snap.Parameters
+	}
+	rendered, err := renderMongoDBTemplate(strategy.Spec.Template, app, parameters)
+	if err != nil {
+		return "MongoDBStrategyNotReady", fmt.Sprintf("failed to template MongoDB strategy: %v", err), nil
+	}
+	if rendered.S3 == nil {
+		return "", "", nil
+	}
+	if caSecret := rendered.S3.EndpointCASecretName; caSecret != "" {
+		msg, err := psmdbEndpointCAMissing(ctx, r.Client, cluster.Namespace, caSecret)
+		if err != nil || msg != "" {
+			return "EndpointCASecretMissing", msg, err
+		}
+	}
+	storageName := psmdbStorageNameOrDefault(rendered.StorageName)
+	settled := psmdbStorageEntrySettled(cluster.Spec.Backup.Storages[storageName], rendered.S3)
+	injected, err := applyMongoDBSystemStorage(ctx, r.Client, cluster.Namespace, cluster.Name, storageName, rendered.S3)
+	if err != nil {
+		return "", "", err
+	}
+	if !settled {
+		return "PerconaServerMongoDBStorageInjected",
+			fmt.Sprintf("injected storage %q into the target so its backup agents trust the S3 endpoint; waiting for the cluster to reflect it before starting the restore", storageName), nil
+	}
+	if !psmdbPBMConfigApplied(injected) {
+		return "PerconaServerMongoDBPBMConfigPending",
+			fmt.Sprintf("waiting for the operator to push spec.backup into pbm (observedGeneration %d of %d, %s %s) before starting the restore",
+				injected.Status.ObservedGeneration, injected.Generation, psmdbtypes.ConditionPBMReady, psmdbConditionStatus(injected, psmdbtypes.ConditionPBMReady)), nil
+	}
+	return "", "", nil
 }
 
 // requeueMongoDBRestoreWaiting records a transient Ready=False condition on the
