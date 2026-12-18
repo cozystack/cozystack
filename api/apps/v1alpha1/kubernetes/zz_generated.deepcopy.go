@@ -32,6 +32,11 @@ func (in *APIServer) DeepCopyInto(out *APIServer) {
 		*out = make([]AdmissionController, len(*in))
 		copy(*out, *in)
 	}
+	if in.CertSANs != nil {
+		in, out := &in.CertSANs, &out.CertSANs
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.ExtraArgs != nil {
 		in, out := &in.ExtraArgs, &out.ExtraArgs
 		*out = make([]string, len(*in))

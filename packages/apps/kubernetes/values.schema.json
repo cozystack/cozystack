@@ -36,7 +36,7 @@
       ]
     },
     "host": {
-      "description": "External hostname for Kubernetes cluster. Defaults to `kubernetes-\u003ccluster-name\u003e.\u003ctenant-host\u003e` if empty.",
+      "description": "External hostname of the Kubernetes API. With `controlPlane.exposeMethod: Proxied` it is the ingress hostname, and defaults to `kubernetes-\u003ccluster-name\u003e.\u003ctenant-host\u003e` if empty. With `None` it has no default; when set, it is added to the apiserver certificate and is the endpoint the OIDC kubeconfig names, on port 6443, so that a DNS record pointing at an address attached to the apiserver Service can be used.",
       "type": "string",
       "default": "",
       "maxLength": 253,
@@ -526,6 +526,14 @@
                 ]
               }
             },
+            "certSANs": {
+              "description": "Extra DNS names and IP addresses added to the tenant apiserver certificate, for a client that reaches the API through a name or an address the chart does not know, such as an address attached to the apiserver Service with an EndpointAttachment. An entry with a port is refused. Empty by default.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            },
             "extraArgs": {
               "description": "Extra command-line flags appended to the tenant kube-apiserver, passed through to KamajiControlPlane `spec.apiServer.extraArgs`. For OIDC use `spec.oidc.mode` — this passthrough is the escape hatch for unrelated apiserver flags. The tenant control plane sets each of the following flags itself and drops an entry naming one before the apiserver sees it. The chart moves an `--enable-admission-plugins=` entry into `controlPlane.apiServer.admissionControllers` and a `--kubelet-preferred-address-types=` entry into `controlPlane.kubelet.preferredAddressTypes` while that field is empty, and refuses any other entry naming one of them: `--advertise-address`, `--client-ca-file`, `--enable-admission-plugins`, `--service-cluster-ip-range`, `--kubelet-client-certificate`, `--kubelet-client-key`, `--kubelet-preferred-address-types`, `--proxy-client-cert-file`, `--proxy-client-key-file`, `--requestheader-allowed-names`, `--requestheader-client-ca-file`, `--secure-port`, `--service-account-key-file`, `--service-account-signing-key-file`, `--tls-cert-file`, `--tls-private-key-file`, `--etcd-servers`, `--etcd-cafile`, `--etcd-certfile`, `--etcd-keyfile`, `--etcd-prefix`, `--etcd-compaction-interval`, `--egress-selector-config-file`. When `spec.oidc.mode` is not `None` the chart also renders OIDC flags here, reads what you have written on them, and refuses some combinations outright; the Aggregated API servers section of the Kubernetes OIDC guide on cozystack.io carries which flags, which combinations, and why. Do NOT add legacy `--oidc-*` flags here when `spec.oidc.mode` is not `None`; the chart injects `--authentication-config` and the apiserver refuses to boot with both. Empty by default.",
               "type": "array",
@@ -738,6 +746,15 @@
               ]
             }
           }
+        },
+        "exposeMethod": {
+          "description": "How the tenant kube-apiserver is published outside its in-cluster Service. `Proxied` routes it through the tenant's ingress controller with TLS passthrough, on `host`. `None` creates no Ingress and leaves the apiserver reachable on its Service only; a dedicated address, public or private, is an EndpointAttachment on the apiserver Service, with its address or name listed in `controlPlane.apiServer.certSANs`. The worker nodes and the platform's own components dial the in-cluster Service name with either value. `substrate: proxmox` accepts only `Proxied`.",
+          "type": "string",
+          "default": "Proxied",
+          "enum": [
+            "Proxied",
+            "None"
+          ]
         },
         "konnectivity": {
           "description": "Konnectivity configuration.",

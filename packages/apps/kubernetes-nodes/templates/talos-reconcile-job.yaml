@@ -9,11 +9,14 @@
   The ClusterIP certSAN is a best-effort extra, not a worker-join requirement:
   Talos workers dial the apiserver by DNS name (endpoint https://<release>.<ns>.svc
   plus extraHostEntries below), so a cluster with zero pools — which never runs
-  this Job — is fine without the IP in the cert. A parent upgrade array-replaces
-  certSANs back to the two DNS names (a KamajiControlPlane merge-patch limitation
-  that predates the split); the next pool reconcile re-adds the ClusterIP. If a
-  future consumer ever needs the IP SAN on a pool-less control plane, that patch
-  belongs in the control-plane (kubernetes) chart, not here.
+  this Job — is fine without the IP in the cert. The control-plane release owns
+  every other entry of certSANs (its two DNS names, host and the tenant's
+  controlPlane.apiServer.certSANs), so this Job only appends the ClusterIP when
+  it is missing and never writes back entries it read. A parent upgrade resets
+  the list to what the values say; the next pool reconcile appends the
+  ClusterIP again. If a future consumer ever needs the IP SAN on a pool-less
+  control plane, that patch belongs in the control-plane (kubernetes) chart,
+  not here.
 
   The Talos worker machineconfig needs values that only exist AFTER the parent
   control-plane release has applied: the apiserver Service ClusterIP (emitted by
@@ -391,15 +394,20 @@ spec:
               echo "[$(date -u +%H:%M:%S)] advertising the apiserver VIP ${SVC_IP}"
               {{- end }}
 
-              # Patch KamajiControlPlane.spec.network.certSANs so the apiserver
-              # TLS cert covers the live Service ClusterIP that Talos workers
-              # dial. JSON-merge-patch is array-replace semantics, which is what
-              # we want here — Kamaji owns the full SAN list.
-              kubectl -n "$NS" patch kamajicontrolplane "$RELEASE" --type=merge --patch "$(
-                cat <<JSON
-              {"spec":{"network":{"certSANs":["${RELEASE}.${NS}.svc","${RELEASE}.${NS}.svc.{{ .dnsDomain }}","${SVC_IP}"]}}}
-              JSON
-              )"
+              # BEGIN certSAN append
+              # Make the apiserver TLS cert cover the address the Talos workers
+              # dial. The control-plane release owns every other entry of
+              # certSANs, names the tenant declared included, so append the
+              # address when it is missing instead of replacing the list.
+              CERT_SANS=$(kubectl -n "$NS" get kamajicontrolplane "$RELEASE" -o jsonpath='{range .spec.network.certSANs[*]}{@}{"\n"}{end}')
+              if printf '%s\n' "$CERT_SANS" | grep -qxF -- "$SVC_IP"; then
+                echo "[$(date -u +%H:%M:%S)] certSANs already cover ${SVC_IP}"
+              elif [ -n "$CERT_SANS" ]; then
+                kubectl -n "$NS" patch kamajicontrolplane "$RELEASE" --type=json --patch "[{\"op\":\"add\",\"path\":\"/spec/network/certSANs/-\",\"value\":\"${SVC_IP}\"}]"
+              else
+                kubectl -n "$NS" patch kamajicontrolplane "$RELEASE" --type=json --patch "[{\"op\":\"add\",\"path\":\"/spec/network/certSANs\",\"value\":[\"${SVC_IP}\"]}]"
+              fi
+              # END certSAN append
 
               KCP_UID=$(kubectl -n "$NS" get kamajicontrolplane "$RELEASE" -o jsonpath='{.metadata.uid}')
 

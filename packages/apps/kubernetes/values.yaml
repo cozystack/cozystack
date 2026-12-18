@@ -81,7 +81,7 @@ storageClass: replicated
 version: "v1.35"
 
 
-## @param {string} host - External hostname for Kubernetes cluster. Defaults to `kubernetes-<cluster-name>.<tenant-host>` if empty.
+## @param {string} host - External hostname of the Kubernetes API. With `controlPlane.exposeMethod: Proxied` it is the ingress hostname, and defaults to `kubernetes-<cluster-name>.<tenant-host>` if empty. With `None` it has no default; when set, it is added to the apiserver certificate and is the endpoint the OIDC kubeconfig names, on port 6443, so that a DNS record pointing at an address attached to the apiserver Service can be used.
 ## @maxLength 253
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 host: ""
@@ -308,6 +308,7 @@ addons:
 ## @field {[]AdmissionController} admissionControllers - Admission plugins the tenant kube-apiserver enables, passed through to KamajiControlPlane `spec.admissionControllers`, which the control plane renders as `--enable-admission-plugins`. A non-empty list replaces the control plane's default set instead of adding to it. The kube-apiserver enables these plugins in addition to its own default ones, so leaving a plugin out does not turn it off; to turn one off, name it in `--disable-admission-plugins` in `controlPlane.apiServer.extraArgs` and keep it out of this list, since the apiserver refuses to start with a plugin in both, and the control plane's default set names several. Empty by default, which keeps that default set, taken from the TenantControlPlane CRD: CertificateApproval, CertificateSigning, CertificateSubjectRestriction, DefaultIngressClass, DefaultStorageClass, DefaultTolerationSeconds, LimitRanger, MutatingAdmissionWebhook, NamespaceLifecycle, PersistentVolumeClaimResize, Priority, ResourceQuota, RuntimeClass, ServiceAccount, StorageObjectInUseProtection, TaintNodesByCondition, ValidatingAdmissionWebhook. `NodeRestriction` is not in it.
 ## @field {[]object} extraVolumes - Extra volumes added to the control-plane Deployment, passed through to KamajiControlPlane `spec.deployment.extraVolumes`. Use to mount a ConfigMap or Secret holding an AuthenticationConfiguration file referenced by `extraArgs`. Each item is a core/v1 Volume, but because the control-plane pod runs on the management cluster only `configMap` and `secret` sources are allowed (host-reaching sources like `hostPath`/`csi` and token-projection via `projected` are rejected); each volume must have a unique, non-empty name and exactly one source. The names `talos-ca` and `talos-tls-cert` are reserved by the chart. Empty by default.
 ## @field {[]object} extraVolumeMounts - Extra volume mounts added to the tenant kube-apiserver container, passed through to KamajiControlPlane `spec.apiServer.extraVolumeMounts`. Each `name` must reference a volume declared in `extraVolumes`; the chart-managed talos secret volumes cannot be mounted. Each item is a core/v1 VolumeMount. Empty by default.
+## @field {[]string} certSANs - Extra DNS names and IP addresses added to the tenant apiserver certificate, for a client that reaches the API through a name or an address the chart does not know, such as an address attached to the apiserver Service with an EndpointAttachment. An entry with a port is refused. Empty by default.
 
 ## @typedef {struct} ControllerManager - Controller Manager configuration.
 ## @field {Resources} resources - CPU and memory resources for Controller Manager.
@@ -327,8 +328,13 @@ addons:
 ## @typedef {struct} Kubelet - Kubelet connection settings of the tenant control plane.
 ## @field {[]NodeAddressType} preferredAddressTypes - Node address types the tenant kube-apiserver tries, in order, when it connects to a kubelet, passed through to KamajiControlPlane `spec.kubelet.preferredAddressTypes`, which the control plane renders as `--kubelet-preferred-address-types`. The KamajiControlPlane CRD rejects a repeated name. Empty by default, which renders `InternalIP`, `ExternalIP`, or the list of a `--kubelet-preferred-address-types=` entry in `controlPlane.apiServer.extraArgs` when there is one.
 
+## @enum {string} ControlPlaneExposeMethod - How the tenant kube-apiserver is published.
+## @value Proxied
+## @value None
+
 ## @typedef {struct} ControlPlane - Kubernetes control plane configuration.
 ## @field {int} replicas=2 - Number of control-plane replicas.
+## @field {ControlPlaneExposeMethod} [exposeMethod] - How the tenant kube-apiserver is published outside its in-cluster Service. `Proxied` routes it through the tenant's ingress controller with TLS passthrough, on `host`. `None` creates no Ingress and leaves the apiserver reachable on its Service only; a dedicated address, public or private, is an EndpointAttachment on the apiserver Service, with its address or name listed in `controlPlane.apiServer.certSANs`. The worker nodes and the platform's own components dial the in-cluster Service name with either value. `substrate: proxmox` accepts only `Proxied`.
 ## @field {APIServer} apiServer - API Server configuration.
 ## @field {ControllerManager} controllerManager - Controller Manager configuration.
 ## @field {Scheduler} scheduler - Scheduler configuration.
@@ -338,6 +344,7 @@ addons:
 ## @param {ControlPlane} controlPlane - Kubernetes control-plane configuration.
 controlPlane:
   replicas: 2
+  exposeMethod: Proxied
   apiServer:
     resources: {}
     resourcesPreset: "c1.medium"
@@ -345,6 +352,7 @@ controlPlane:
     admissionControllers: []
     extraVolumes: []
     extraVolumeMounts: []
+    certSANs: []
   controllerManager:
     resources: {}
     resourcesPreset: "t1.micro"

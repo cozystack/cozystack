@@ -48,6 +48,31 @@
 {{- include "kubernetes.assertDnsServersAreAddresses" . }}
 {{- end }}
 {{- include "kubernetes.assertSubstrateUnchanged" . }}
+{{- $exposeMethod := .Values.controlPlane.exposeMethod | default "Proxied" }}
+{{- if not (has $exposeMethod (list "Proxied" "None")) }}
+{{- fail (printf "controlPlane.exposeMethod %q is not supported; use \"Proxied\" or \"None\"" $exposeMethod) }}
+{{- end }}
+{{- /* Workers never dial the ingress: they reach <release>.<namespace>.svc,
+       pinned through extraHostEntries, and only the address behind that name
+       differs per substrate (the ClusterIP on kubevirt, the VIP in a VPC, the
+       Service's load-balancer address on proxmox), so None leaves them where
+       they are. Proxmox stays on Proxied for another reason: dropping the
+       ingress moves the control plane endpoint to the Service address, and
+       the control-plane provider refuses that on a ProxmoxCluster whose
+       endpoint is already set ("provisioned with a mismatching host"),
+       leaving the KamajiControlPlane unreconciled. */}}
+{{- if and $isProxmox (ne $exposeMethod "Proxied") }}
+{{- fail (printf "controlPlane.exposeMethod %q is not supported on substrate proxmox, which accepts only \"Proxied\"" $exposeMethod) }}
+{{- end }}
+{{- $proxied := eq $exposeMethod "Proxied" }}
+{{- /* The control-plane provider rejects a SAN that carries a port, and
+       would leave the KamajiControlPlane unreconciled; refuse it here with
+       the entry named. */}}
+{{- range (.Values.controlPlane.apiServer.certSANs | default list) }}
+{{- if or (regexMatch "^[^:\\[\\]]+:[0-9]+$" .) (regexMatch "^\\[.*\\]:[0-9]+$" .) }}
+{{- fail (printf "controlPlane.apiServer.certSANs: %q carries a port; list the name or address only" .) }}
+{{- end }}
+{{- end }}
 {{- $infraKind := ternary "ProxmoxCluster" "KubevirtCluster" $isProxmox }}
 {{- /* Worker node pools (KubevirtMachineTemplate, MachineDeployment,
        MachineHealthCheck, worker WorkloadMonitor) and the Talos
@@ -752,11 +777,13 @@ spec:
     serviceAnnotations:
       sdn.cozystack.io/vpc: {{ . | quote }}
     {{- end }}
+    {{- if $proxied }}
     ingress:
       extraAnnotations:
         nginx.ingress.kubernetes.io/ssl-passthrough: "true"
       hostname: {{ printf "%s:443" (.Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .))) | quote }}
       className: "{{ $ingress }}"
+    {{- end }}
     additionalServicePorts:
       - name: talos-trustd
         port: 50001
@@ -765,16 +792,26 @@ spec:
     {{- /* Initial render lists only the DNS SANs because the apiserver
            Service ClusterIP is not yet allocated when Helm executes the
            template. Since the worker split, the talos-reconcile Job that
-           re-patches certSANs with the live ClusterIP (after which Kamaji
+           appends the live ClusterIP to certSANs (after which Kamaji
            re-issues the apiserver TLS cert) runs in each kubernetes-nodes
            pool release, not in this chart: a cluster with at least one pool
            gains the ClusterIP SAN once Kamaji emits the Service, while a
            pool-less cluster keeps DNS SANs only. That is a best-effort
            extra, not a dependency -- workers dial the apiserver by DNS name
-           via extraHostEntries, so nothing requires the IP SAN. */}}
+           via extraHostEntries, so nothing requires the IP SAN. The Job
+           only appends, so every other entry, host and the tenant's
+           certSANs included, is owned by this release. */}}
     certSANs:
       - {{ printf "%s.%s.svc" .Release.Name .Release.Namespace }}
       - {{ printf "%s.%s.svc.%s" .Release.Name .Release.Namespace (include "kubernetes.tenantClusterDomain" .) }}
+      {{- /* Kamaji adds an ingress hostname to the certificate by itself;
+             without an ingress nothing else puts host there. */}}
+      {{- if and (not $proxied) .Values.host }}
+      - {{ .Values.host | quote }}
+      {{- end }}
+      {{- range (.Values.controlPlane.apiServer.certSANs | default list) }}
+      - {{ . | quote }}
+      {{- end }}
   deployment:
     podAdditionalMetadata:
       {{- with $vpc }}
