@@ -100,15 +100,57 @@
         }
       }
     },
+    "primaryNetwork": {
+      "description": "VirtualPrivateCloud for the VM's pod interface, the one with the default route. Empty keeps the pod interface on the default network. Needs the cozyplane networking variant, and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "extraAddresses": {
+          "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address (on primaryNetwork). KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "ip": {
+                "description": "Address to request, such as 10.0.0.6, written in canonical form. Empty lets the network assign one when the VM next starts. It cannot be changed while the address exists: to use another, remove the address and add one under another name.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Address name, unique among the addresses of its network. EndpointAttachment's endpoint.address selects an address on primaryNetwork by this name.",
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              }
+            }
+          }
+        },
+        "ip": {
+          "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Network attachment name.",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "x-cozystack-options": {
+            "source": "network"
+          }
+        }
+      }
+    },
     "networks": {
-      "description": "Networks to attach the VM to. On the cozyplane networking variant each entry names a VirtualPrivateCloud the VM joins, each one once, at most 17. The first is the VM's pod interface and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks. Each further one is a secondary interface with no default route, which the guest configures over DHCP (see netplanDhcp); secondary interfaces are fixed while the VM runs and change on its restart.",
+      "description": "Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name, so it holds only letters, digits, - and _. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. KubeVirt attaches a network added to a running VM at once when the cluster live-updates VMs, with an address from the VPC's pool; the interface takes the address requested here at the VM's next restart.",
       "type": "array",
       "default": [],
       "items": {
         "type": "object",
         "properties": {
           "extraAddresses": {
-            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address (on primaryNetwork). KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
             "type": "array",
             "items": {
               "type": "object",
@@ -121,7 +163,7 @@
                   "type": "string"
                 },
                 "name": {
-                  "description": "Address name, unique among the VM's addresses and networks. The address's PortClaim is named \u003cVM\u003e-\u003cname\u003e on the first network and \u003cVM\u003e-\u003cnetwork\u003e-\u003cname\u003e on a further one.",
+                  "description": "Address name, unique among the addresses of its network. EndpointAttachment's endpoint.address selects an address on primaryNetwork by this name.",
                   "type": "string",
                   "maxLength": 63,
                   "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
@@ -130,7 +172,7 @@
             }
           },
           "ip": {
-            "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.",
+            "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.",
             "type": "string"
           },
           "name": {
@@ -153,7 +195,7 @@
         "type": "object",
         "properties": {
           "extraAddresses": {
-            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address (on primaryNetwork). KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
             "type": "array",
             "items": {
               "type": "object",
@@ -166,7 +208,7 @@
                   "type": "string"
                 },
                 "name": {
-                  "description": "Address name, unique among the VM's addresses and networks. The address's PortClaim is named \u003cVM\u003e-\u003cname\u003e on the first network and \u003cVM\u003e-\u003cnetwork\u003e-\u003cname\u003e on a further one.",
+                  "description": "Address name, unique among the addresses of its network. EndpointAttachment's endpoint.address selects an address on primaryNetwork by this name.",
                   "type": "string",
                   "maxLength": 63,
                   "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
@@ -175,7 +217,7 @@
             }
           },
           "ip": {
-            "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.",
+            "description": "Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.",
             "type": "string"
           },
           "name": {
@@ -191,7 +233,7 @@
       }
     },
     "routeTable": {
-      "description": "Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `networks`.",
+      "description": "Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `primaryNetwork`.",
       "type": "string",
       "default": "",
       "maxLength": 253,

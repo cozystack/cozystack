@@ -27,8 +27,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     asserts:
       - hasDocuments:
           count: 1
@@ -51,8 +51,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     asserts:
       - equal:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claim"]
@@ -102,11 +102,11 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: "mynet\n---\nkind: ClusterRoleBinding"
+      primaryNetwork:
+        name: "mynet\n---\nkind: ClusterRoleBinding"
     asserts:
       - failedTemplate:
-          errorPattern: 'networks/0/name'
+          errorPattern: 'primaryNetwork/name'
 
   # cozyplane refuses any change to a claim's spec, so the render refuses a
   # network change against the claim the VM already holds.
@@ -116,8 +116,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     kubernetesProvider: &defaultClaim
       scheme:
         "sdn.cozystack.io/v1alpha1/PortClaim":
@@ -130,7 +130,7 @@ tests:
           spec: {}
     asserts:
       - failedTemplate:
-          errorPattern: 'PortClaim test-vm pins it to the default network, and networks now asks for network mynet\. Delete the VM instance'
+          errorPattern: 'PortClaim test-vm pins it to the default network, and primaryNetwork now asks for network mynet\. Delete the VM instance'
 
   - it: refuses moving a VM out of its VPC
     template: templates/portclaim.yaml
@@ -150,7 +150,7 @@ tests:
             vpcRef: {namespace: tenant-test, name: virtualprivatecloud-mynet}
     asserts:
       - failedTemplate:
-          errorPattern: 'PortClaim test-vm pins it to network mynet, and networks now asks for the default network'
+          errorPattern: 'PortClaim test-vm pins it to network mynet, and primaryNetwork now asks for the default network'
 
   - it: refuses moving a VM to another VPC
     template: templates/portclaim.yaml
@@ -158,12 +158,12 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: othernet
+      primaryNetwork:
+        name: othernet
     kubernetesProvider: *vpcClaim
     asserts:
       - failedTemplate:
-          errorPattern: 'PortClaim test-vm pins it to network mynet, and networks now asks for network othernet'
+          errorPattern: 'PortClaim test-vm pins it to network mynet, and primaryNetwork now asks for network othernet'
 
   - it: keeps a VPC VM's claim when its network is unchanged
     template: templates/portclaim.yaml
@@ -171,8 +171,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     kubernetesProvider: *vpcClaim
     asserts:
       - equal:
@@ -186,8 +186,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      subnets:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     kubernetesProvider: *vpcClaim
     asserts:
       - equal:
@@ -204,3 +204,18 @@ tests:
       - equal:
           path: spec
           value: {}
+
+  # Before primaryNetwork, the first entry of networks was the pod
+  # interface's VPC. The refusal tells the user where that entry went.
+  - it: points a VM written for the old networks shape to primaryNetwork
+    template: templates/portclaim.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      networks:
+        - name: mynet
+    kubernetesProvider: *vpcClaim
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pins it to network mynet, and primaryNetwork now asks for the default network\. networks lists only the VM''s additional interfaces now: move network mynet from networks to primaryNetwork'

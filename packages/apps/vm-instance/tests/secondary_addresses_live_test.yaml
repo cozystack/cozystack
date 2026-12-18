@@ -5,6 +5,7 @@ release:
   namespace: tenant-test
 templates:
   - templates/vm.yaml
+  - templates/portclaim.yaml
 capabilities:
   apiVersions:
     - sdn.cozystack.io/v1alpha1/VPC
@@ -46,6 +47,9 @@ kubernetesProvider:
       metadata:
         name: test-vm-web
         namespace: tenant-test
+        labels:
+          app.kubernetes.io/instance: test-vm
+          vm-instance.cozystack.io/address: web
       spec:
         vpcRef:
           namespace: tenant-test
@@ -56,32 +60,52 @@ kubernetesProvider:
         ip: 10.10.0.7
 tests:
   - it: keeps an address the network assigned
+    template: templates/vm.yaml
     set:
-      networks:
-        - name: front
-          extraAddresses:
-            - name: web
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - name: web
     asserts:
       - notFailedTemplate: {}
 
   - it: refuses pinning an address that already has a claim
+    template: templates/vm.yaml
     set:
-      networks:
-        - name: front
-          extraAddresses:
-            - name: web
-              ip: 10.10.0.8
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - name: web
+            ip: 10.10.0.8
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses\[0\]\.ip cannot change: address "web" already has PortClaim test-vm-web, holding 10\.10\.0\.7'
+          errorPattern: 'primaryNetwork\.extraAddresses\[0\]\.ip cannot change: address "web" already has PortClaim test-vm-web, holding 10\.10\.0\.7'
 
   - it: checks the family of a secondary address against its VPC
+    template: templates/vm.yaml
     set:
-      networks:
-        - name: front
-          extraAddresses:
-            - name: mail
-              ip: fd00::9
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - name: mail
+            ip: fd00::9
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses\[0\]\.ip \(fd00::9\) is an IPv6 address, but VirtualPrivateCloud "front" gives interfaces IPv4 addresses'
+          errorPattern: 'primaryNetwork\.extraAddresses\[0\]\.ip \(fd00::9\) is an IPv6 address, but VirtualPrivateCloud "front" gives interfaces IPv4 addresses'
+
+  # The claim keeps the name it was created with; the chart finds it by its
+  # parent and the address label.
+  - it: renders the existing address claim under its own name
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.labels["vm-instance.cozystack.io/address"]
+      value: web
+    set:
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - name: web
+    asserts:
+      - equal:
+          path: metadata.name
+          value: test-vm-web
