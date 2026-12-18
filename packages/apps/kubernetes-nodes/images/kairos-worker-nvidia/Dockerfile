@@ -31,7 +31,12 @@ RUN --mount=type=bind,from=nvidia,source=.,target=/src \
     && sh "/src/${NVIDIA_RUN}" --extract-only --target /driver > /dev/null \
     && test -d /driver/kernel-open
 
-FROM ${HADRON_TOOLCHAIN_IMAGE} AS modules
+FROM --platform=$BUILDPLATFORM ${HADRON_TOOLCHAIN_IMAGE} AS modules
+# The toolchain builds for the kernel it runs on, so the recipe is amd64 to
+# amd64 only; fail early instead of building modules for the wrong kernel.
+ARG BUILDARCH
+ARG TARGETARCH
+RUN test "${BUILDARCH}" = amd64 && test "${TARGETARCH}" = amd64
 # kbuild reads ARCH, and the toolchain exports ARCH=x86-64, which it does not
 # know.
 ENV ARCH=x86_64
