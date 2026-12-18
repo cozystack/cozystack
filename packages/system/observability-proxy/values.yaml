@@ -41,8 +41,11 @@ observabilityProxy:
   #   rate-limit-burst: 20          logs-max-range: 168h
   #   max-tails-per-user: 5         logs-default-range: 1h
   #   max-tails: 200                logs-default-limit: 1000
-  #                                 logs-max-limit: 10000
-  # Durations need a unit (60s, not 60). The proxy exits at startup when
+  #   metrics-export-max-series: 10000  logs-max-limit: 10000
+  # metrics-export-max-series is counted by vmselect, which refuses a count
+  # past its own -search.maxSeries (30000 by default), so a cap above that
+  # answers the store's error instead of 422. Durations need a unit (60s,
+  # not 60). The proxy exits at startup when
   # metrics-max-timeout is not below request-timeout (unless that is 0),
   # logs-default-limit is above logs-max-limit, or logs-default-range is
   # above logs-max-range, so change both of a pair together.
