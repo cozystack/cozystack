@@ -19,14 +19,20 @@ package application
 import (
 	"context"
 	"errors"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -50,6 +56,10 @@ func TestWorkloadMemoryAdmission(t *testing.T) {
 		{"nested component", "kubernetes", "", `{"controlPlane":{"apiServer":{"resources":{"memory":"1023Ki"}}}}`, false, true},
 		{"quota zero", "tenant", "", `{"resourceQuotas":{"memory":0}}`, false, false},
 		{"free form config", "nats", "", `{"config":{"merge":{"resourcesPreset":"example","resources":{"memory":8}}}}`, false, false},
+		{"vm below minimum", "vm-instance", "", `{"resources":{"cpu":1,"memory":"500Ki"}}`, false, true},
+		{"vm minimum", "vm-instance", "", `{"resources":{"cpu":1,"memory":"1Mi"}}`, false, false},
+		{"node pool below minimum", "kubernetes-nodes", "", `{"resources":{"cpu":2,"memory":"500Ki"}}`, false, true},
+		{"node pool unchanged", "kubernetes-nodes", `{"resources":{"cpu":2,"memory":"500Ki"}}`, `{"resources":{"cpu":2,"memory":"500Ki"},"other":true}`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := &appsv1alpha1.Application{
@@ -175,5 +185,47 @@ func TestWorkloadMemoryRecheckedAgainstLiveRelease(t *testing.T) {
 				t.Fatalf("stored values %s, want %s", got.Spec.Values.Raw, tc.want)
 			}
 		})
+	}
+}
+
+// Every resources.memory an application schema declares, under a named field or
+// inside a typed map such as node groups or storage pools, ends up in a release that
+// fails to render below 1Mi, so the floor has to reach each of them.
+func TestWorkloadMemoryFloorCoversEverySchema(t *testing.T) {
+	files, err := filepath.Glob("../../../../packages/system/*-rd/cozyrds/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no application definitions found: %v", err)
+	}
+	var walk func(schema *structuralschema.Structural, path []string) [][]string
+	walk = func(schema *structuralschema.Structural, path []string) [][]string {
+		var found [][]string
+		for _, key := range slices.Sorted(maps.Keys(schema.Properties)) {
+			child := schema.Properties[key]
+			next := append(slices.Clone(path), key)
+			if _, memory := child.Properties["memory"]; key == "resources" && memory {
+				found = append(found, next)
+				continue
+			}
+			found = append(found, walk(&child, next)...)
+		}
+		if schema.AdditionalProperties != nil && schema.AdditionalProperties.Structural != nil {
+			found = append(found, walk(schema.AdditionalProperties.Structural, append(slices.Clone(path), "example"))...)
+		}
+		return found
+	}
+	for _, file := range files {
+		schema, err := buildSpecSchema(readEmbeddedOpenAPISchema(t, file))
+		if err != nil {
+			t.Fatalf("build %s schema: %v", file, err)
+		}
+		for _, path := range walk(schema, nil) {
+			values := map[string]any{"cpu": "1", "memory": "500Ki"}
+			for i := len(path) - 1; i >= 0; i-- {
+				values = map[string]any{path[i]: values}
+			}
+			if errs := changedWorkloadMemory(values, nil, schema, field.NewPath("spec")); len(errs) != 1 {
+				t.Errorf("%s: spec.%s.memory below 1Mi: got %v", filepath.Base(file), strings.Join(path, "."), errs)
+			}
+		}
 	}
 }
