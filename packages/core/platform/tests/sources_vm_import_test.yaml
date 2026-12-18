@@ -1,0 +1,98 @@
+suite: VM import packages have sources to install from
+# Regression guard: templates/bundles/iaas.yaml renders Packages named
+# cozystack.forklift-operator, cozystack.forklift and
+# cozystack.migration-controller once they are listed in
+# bundles.enabledPackages, but no PackageSource of those names existed, so
+# every one of them stayed unresolved and VM import could not be turned on.
+# The dependsOn edges order a fresh install: the CRD and operator first, then
+# the ForkliftController (which needs cert-manager, KubeVirt and CDI), then the
+# controller that drives Forklift.
+templates:
+  - templates/sources.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  - it: ships a PackageSource for every package the VM import opt-in renders
+    asserts:
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: PackageSource
+          name: cozystack.forklift-operator
+          any: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: PackageSource
+          name: cozystack.forklift
+          any: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: PackageSource
+          name: cozystack.migration-controller
+          any: true
+
+  - it: installs the Forklift operator from its chart into cozy-forklift
+    documentSelector:
+      path: metadata.name
+      value: cozystack.forklift-operator
+    asserts:
+      - equal:
+          path: spec.variants[0].name
+          value: default
+      - equal:
+          path: spec.variants[0].components[0]
+          value:
+            name: forklift-operator
+            path: system/forklift-operator
+            install:
+              namespace: cozy-forklift
+              releaseName: forklift-operator
+
+  - it: applies the ForkliftController only after the operator and the stack it drives
+    documentSelector:
+      path: metadata.name
+      value: cozystack.forklift
+    asserts:
+      - equal:
+          path: spec.variants[0].name
+          value: default
+      - equal:
+          path: spec.variants[0].components[0]
+          value:
+            name: forklift
+            path: system/forklift
+            install:
+              namespace: cozy-forklift
+              releaseName: forklift
+      - contains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.forklift-operator
+      - contains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.cert-manager
+      - contains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.kubevirt
+      - contains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.kubevirt-cdi
+
+  - it: starts the migration controller only once Forklift is installed
+    documentSelector:
+      path: metadata.name
+      value: cozystack.migration-controller
+    asserts:
+      - equal:
+          path: spec.variants[0].name
+          value: default
+      - equal:
+          path: spec.variants[0].components[0]
+          value:
+            name: migration-controller
+            path: system/migration-controller
+            install:
+              namespace: cozy-migration-controller
+              releaseName: migration-controller
+      - contains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.forklift

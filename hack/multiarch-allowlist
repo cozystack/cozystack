@@ -2,3 +2,9 @@
 # One repository per line, no tag or digest, each with a `# reason`: why the
 # image cannot be built for both architectures, not that it has not been yet.
 ghcr.io/cozystack/cozystack/e2e-sandbox  # CI harness only, an x86 KVM sandbox (packages/core/testing pins linux/amd64); never runs on a user cluster
+ghcr.io/cozystack/cozystack/forklift-operator  # re-host of quay.io/kubev2v Forklift, which upstream publishes for linux/amd64 only (packages/system/forklift-operator pins linux/amd64)
+ghcr.io/cozystack/cozystack/forklift-controller  # re-host of quay.io/kubev2v Forklift, which upstream publishes for linux/amd64 only (packages/system/forklift-operator pins linux/amd64)
+ghcr.io/cozystack/cozystack/forklift-api  # re-host of quay.io/kubev2v Forklift, which upstream publishes for linux/amd64 only (packages/system/forklift-operator pins linux/amd64)
+ghcr.io/cozystack/cozystack/forklift-validation  # re-host of quay.io/kubev2v Forklift, which upstream publishes for linux/amd64 only (packages/system/forklift-operator pins linux/amd64)
+ghcr.io/cozystack/cozystack/forklift-populator-controller  # re-host of quay.io/kubev2v Forklift, which upstream publishes for linux/amd64 only (packages/system/forklift-operator pins linux/amd64)
+ghcr.io/cozystack/cozystack/forklift-ova-proxy  # re-host of quay.io/kubev2v Forklift, which upstream publishes for linux/amd64 only (packages/system/forklift-operator pins linux/amd64)

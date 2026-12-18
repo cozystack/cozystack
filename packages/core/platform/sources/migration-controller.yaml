@@ -1,0 +1,23 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.migration-controller
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-packages
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    # The controller renders Forklift Providers, Plans and Migrations, so the
+    # Forklift CRDs and a running Forklift have to exist first.
+    dependsOn:
+    - cozystack.forklift
+    components:
+    - name: migration-controller
+      path: system/migration-controller
+      install:
+        namespace: cozy-migration-controller
+        releaseName: migration-controller

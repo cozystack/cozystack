@@ -18,3 +18,22 @@ tests:
       - equal:
           path: spec.feature_volume_populator
           value: "true"
+
+  # The operator writes the controller's inventory host, the policy agent URL
+  # and every certificate DNS name under this domain. Left at upstream's
+  # cluster.local on a cozy.local cluster, every import stalled on
+  # StorageMapNotReady with `no such host`.
+  - it: hands the operator the platform's cluster domain
+    set:
+      _cluster:
+        cluster-domain: example.internal
+    asserts:
+      - equal:
+          path: spec.cluster_domain
+          value: example.internal
+
+  - it: falls back to the Cozystack default domain when the platform passes none
+    asserts:
+      - equal:
+          path: spec.cluster_domain
+          value: cozy.local
