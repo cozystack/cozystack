@@ -73,6 +73,11 @@ spec:
       default.replication.factor: 3
       min.insync.replicas: 2
       {{- end }}
+      {{- /* The JDK defaults still accept static-RSA and CBC suites, which have no
+             forward secrecy. The TLS 1.3 suites must stay listed, or TLS 1.3 would
+             have no cipher to negotiate. */}}
+      ssl.enabled.protocols: TLSv1.3,TLSv1.2
+      ssl.cipher.suites: TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
     template:
       pod:
         metadata:
