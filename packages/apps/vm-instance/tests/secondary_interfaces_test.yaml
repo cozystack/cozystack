@@ -1,0 +1,173 @@
+suite: a cozyplane VM joins further VPCs through secondary interfaces
+
+# The first network stays on the pod interface, joined by annotation. Each
+# further one is a bridge interface on a multus network whose name is the VPC:
+# KubeVirt copies it into the pod's networks annotation and the cozyplane CNI
+# attaches it, with no NetworkAttachmentDefinition. Each secondary interface
+# keeps its identity through a PortClaim of its own, listed on the pod.
+release:
+  name: test-vm
+  namespace: tenant-test
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+  networks:
+    - name: front
+      ip: 10.10.0.5
+    - name: back
+      ip: 10.20.0.5
+    - name: storage
+tests:
+  - it: keeps the first network on the pod interface
+    template: templates/vm.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-front
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claim"]
+          value: test-vm
+      - equal:
+          path: spec.template.spec.networks[0]
+          value:
+            name: default
+            pod: {}
+
+  - it: renders a bridge interface on a VPC-named multus network for each further network
+    template: templates/vm.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces
+          value:
+            - name: default
+              bridge: {}
+            - name: back
+              bridge: {}
+            - name: storage
+              bridge: {}
+      - equal:
+          path: spec.template.spec.networks
+          value:
+            - name: default
+              pod: {}
+            - name: back
+              multus:
+                networkName: tenant-test/virtualprivatecloud-back
+            - name: storage
+              multus:
+                networkName: tenant-test/virtualprivatecloud-storage
+
+  - it: lists the secondary claims on the pod
+    template: templates/vm.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+          value: test-vm-back,test-vm-storage
+
+  - it: lists no secondary claims for one network
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: front
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+
+  - it: claims each interface in its own VPC, with the address asked for
+    template: templates/portclaim.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: test-vm
+        documentIndex: 0
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-front
+            ip: 10.10.0.5
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: test-vm-back
+        documentIndex: 1
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-back
+            ip: 10.20.0.5
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: test-vm-storage
+        documentIndex: 2
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-storage
+        documentIndex: 2
+
+  - it: checks the address of a secondary network like the first one
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: front
+        - name: back
+          ip: 10.20.0.05
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[1\]\.ip \(10\.20\.0\.05\) must be an IPv4 or IPv6 address'
+
+  - it: refuses a secondary network named after the pod interface
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: front
+        - name: default
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[1\] is named default'
+
+  - it: refuses more networks than cozyplane attaches
+    template: templates/vm.yaml
+    set:
+      networks:
+        - {name: n0}
+        - {name: n1}
+        - {name: n2}
+        - {name: n3}
+        - {name: n4}
+        - {name: n5}
+        - {name: n6}
+        - {name: n7}
+        - {name: n8}
+        - {name: n9}
+        - {name: n10}
+        - {name: n11}
+        - {name: n12}
+        - {name: n13}
+        - {name: n14}
+        - {name: n15}
+        - {name: n16}
+        - {name: n17}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'at most 17 VPCs, one on its pod interface and 16 on secondary interfaces, got 18 networks'
