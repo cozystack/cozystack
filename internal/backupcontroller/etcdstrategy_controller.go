@@ -1028,6 +1028,15 @@ func etcdBackupDestinationToUnstructured(d etcdtypes.EtcdBackupDestination) map[
 		if s.ForcePathStyle != nil {
 			s3["forcePathStyle"] = *s.ForcePathStyle
 		}
+		if s.CASecretRef != nil {
+			s3["caSecretRef"] = map[string]any{
+				"name": s.CASecretRef.Name,
+				"key":  s.CASecretRef.Key,
+			}
+		}
+		if s.InsecureSkipTLSVerify {
+			s3["insecureSkipTLSVerify"] = true
+		}
 		out["s3"] = s3
 	}
 	// PVC is intentionally not handled here: the strategy CR rejects
@@ -1080,12 +1089,14 @@ func resolveEtcdRestoreDestination(backup *backupsv1alpha1.Backup, snap *etcdBac
 		}
 		dest := etcdtypes.EtcdBackupDestination{
 			S3: &etcdtypes.EtcdBackupS3{
-				Bucket:               s.Bucket,
-				Endpoint:             s.Endpoint,
-				Key:                  key,
-				Region:               s.Region,
-				ForcePathStyle:       fps,
-				CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: s.CredentialsSecretRef.Name},
+				Bucket:                s.Bucket,
+				Endpoint:              s.Endpoint,
+				Key:                   key,
+				Region:                s.Region,
+				ForcePathStyle:        fps,
+				CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: s.CredentialsSecretRef.Name},
+				CASecretRef:           etcdCASecretRef(s.CASecretRef),
+				InsecureSkipTLSVerify: s.InsecureSkipTLSVerify,
 			},
 		}
 		return dest, true
@@ -1371,6 +1382,9 @@ func validateRenderedEtcdDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 	if d.S3.CredentialsSecretRef.Name == "" {
 		return errors.New("destination.s3.credentialsSecretRef.name is empty after templating")
 	}
+	if d.S3.CASecretRef != nil && d.S3.CASecretRef.Name == "" {
+		return errors.New("destination.s3.caSecretRef.name is empty after templating")
+	}
 	return nil
 }
 
@@ -1390,14 +1404,23 @@ func strategyToEtcdBackupDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 	}
 	return etcdtypes.EtcdBackupDestination{
 		S3: &etcdtypes.EtcdBackupS3{
-			Bucket:               d.S3.Bucket,
-			Endpoint:             d.S3.Endpoint,
-			Key:                  d.S3.Key,
-			Region:               d.S3.Region,
-			ForcePathStyle:       fps,
-			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
+			Bucket:                d.S3.Bucket,
+			Endpoint:              d.S3.Endpoint,
+			Key:                   d.S3.Key,
+			Region:                d.S3.Region,
+			ForcePathStyle:        fps,
+			CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
+			CASecretRef:           etcdCASecretRef(d.S3.CASecretRef),
+			InsecureSkipTLSVerify: d.S3.InsecureSkipTLSVerify,
 		},
 	}, nil
+}
+
+func etcdCASecretRef(ref *strategyv1alpha1.EtcdSecretKeySelector) *etcdtypes.EtcdSecretKeySelector {
+	if ref == nil {
+		return nil
+	}
+	return &etcdtypes.EtcdSecretKeySelector{Name: ref.Name, Key: ref.Key}
 }
 
 // EtcdRestoreOptions is the typed shape of RestoreJob.Spec.Options for

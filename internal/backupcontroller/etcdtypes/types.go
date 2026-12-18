@@ -237,6 +237,18 @@ type EtcdBackupS3 struct {
 	Region               string                   `json:"region,omitempty"`
 	ForcePathStyle       *bool                    `json:"forcePathStyle,omitempty"`
 	CredentialsSecretRef EtcdLocalObjectReference `json:"credentialsSecretRef"`
+	CASecretRef          *EtcdSecretKeySelector   `json:"caSecretRef,omitempty"`
+	// InsecureSkipTLSVerify is omitted when false so a snapshot rendered
+	// for an operator without the field keeps its old shape.
+	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
+}
+
+// EtcdSecretKeySelector mirrors the name/key part of
+// corev1.SecretKeySelector that S3SnapshotLocation.caSecretRef accepts;
+// optional is left out because the operator refuses it.
+type EtcdSecretKeySelector struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
 // EtcdBackupPVC mirrors etcd-operator.cozystack.io/v1alpha2

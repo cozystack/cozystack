@@ -90,6 +90,29 @@ spec:
                               supported.
                             minLength: 1
                             type: string
+                          caSecretRef:
+                            description: |-
+                              CASecretRef selects a PEM CA bundle, in a Secret in the
+                              application's namespace, that the etcd-operator agent trusts in
+                              addition to the system roots when verifying the endpoint. The
+                              Secret must exist when the snapshot or restore runs: the operator
+                              waits for it and fails the snapshot if it never appears.
+                              Templating is supported on Name.
+                            properties:
+                              key:
+                                description: Key is the key in the Secret holding
+                                  the PEM bundle.
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name is the Secret name. Templating is
+                                  supported.
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            - name
+                            type: object
                           credentialsSecretRef:
                             description: |-
                               CredentialsSecretRef references a Secret containing
@@ -121,6 +144,11 @@ spec:
                               S3-compatible providers (MinIO, Ceph, seaweedfs-s3) require path
                               style.
                             type: boolean
+                          insecureSkipTLSVerify:
+                            description: |-
+                              InsecureSkipTLSVerify turns off verification of the endpoint's
+                              certificate. Prefer CASecretRef; the two cannot be combined.
+                            type: boolean
                           key:
                             description: |-
                               Key is the key prefix (directory path) within the bucket. The
@@ -137,6 +165,11 @@ spec:
                         - credentialsSecretRef
                         - endpoint
                         type: object
+                        x-kubernetes-validations:
+                        - message: caSecretRef and insecureSkipTLSVerify are mutually
+                            exclusive
+                          rule: '!(has(self.caSecretRef) && has(self.insecureSkipTLSVerify)
+                            && self.insecureSkipTLSVerify)'
                     required:
                     - s3
                     type: object

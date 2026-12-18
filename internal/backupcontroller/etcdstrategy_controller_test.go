@@ -1884,3 +1884,124 @@ func TestEffectiveRestoreDeadline_NegativeFallsBack(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Private-CA trust: strategy -> EtcdSnapshot -> persisted snapshot -> restore
+// ---------------------------------------------------------------------------
+
+func TestEtcdS3CASecretRef_ReachesSnapshotAndRestore(t *testing.T) {
+	app := &etcdapp.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "etcd-src", Namespace: "tenant-root"}}
+	in := strategyv1alpha1.EtcdTemplate{
+		Destination: strategyv1alpha1.EtcdDestinationTemplate{
+			S3: &strategyv1alpha1.EtcdS3Template{
+				Bucket:               "b",
+				Endpoint:             "https://e",
+				Key:                  "etcd-src/",
+				CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+				CASecretRef: &strategyv1alpha1.EtcdSecretKeySelector{
+					Name: "{{ .Application.metadata.name }}-s3-ca",
+					Key:  "ca.crt",
+				},
+			},
+		},
+	}
+	rendered, err := renderEtcdTemplate(in, app, nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	dest, err := strategyToEtcdBackupDestination(rendered.Destination)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	want := etcdtypes.EtcdSecretKeySelector{Name: "etcd-src-s3-ca", Key: "ca.crt"}
+	if dest.S3.CASecretRef == nil || *dest.S3.CASecretRef != want {
+		t.Fatalf("snapshot destination caSecretRef: got %+v want %+v", dest.S3.CASecretRef, want)
+	}
+	raw, err := json.Marshal(dest.S3)
+	if err != nil {
+		t.Fatalf("marshal destination: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal destination: %v", err)
+	}
+	if _, ok := wire["insecureSkipTLSVerify"]; ok {
+		t.Errorf("insecureSkipTLSVerify must be omitted when false: %s", raw)
+	}
+
+	persisted, err := marshalEtcdBackupSnapshot(rendered, nil)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	snap, err := decodeEtcdBackupSnapshot(persisted)
+	if err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	backup := &backupsv1alpha1.Backup{Spec: backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{etcdBackupNameKey: "etcd-src-1"}}}
+	restore, ok := resolveEtcdRestoreDestination(backup, snap)
+	if !ok || restore.S3 == nil {
+		t.Fatalf("expected an S3 restore source, got %+v ok=%v", restore, ok)
+	}
+	if restore.S3.CASecretRef == nil || *restore.S3.CASecretRef != want {
+		t.Fatalf("restore source caSecretRef: got %+v want %+v", restore.S3.CASecretRef, want)
+	}
+	s3 := etcdBackupDestinationToUnstructured(restore)["s3"].(map[string]any)
+	ca, ok := s3["caSecretRef"].(map[string]any)
+	if !ok || ca["name"] != want.Name || ca["key"] != want.Key {
+		t.Errorf("EtcdCluster restore source caSecretRef: got %v", s3["caSecretRef"])
+	}
+	if _, ok := s3["insecureSkipTLSVerify"]; ok {
+		t.Errorf("insecureSkipTLSVerify must be omitted when false: %v", s3)
+	}
+}
+
+func TestEtcdS3InsecureSkipTLSVerify_ReachesSnapshotAndRestore(t *testing.T) {
+	rendered := &strategyv1alpha1.EtcdTemplate{
+		Destination: strategyv1alpha1.EtcdDestinationTemplate{
+			S3: &strategyv1alpha1.EtcdS3Template{
+				Bucket:                "b",
+				Endpoint:              "https://e",
+				CredentialsSecretRef:  strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+				InsecureSkipTLSVerify: true,
+			},
+		},
+	}
+	dest, err := strategyToEtcdBackupDestination(rendered.Destination)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if !dest.S3.InsecureSkipTLSVerify || dest.S3.CASecretRef != nil {
+		t.Fatalf("snapshot destination: %+v", dest.S3)
+	}
+	persisted, err := marshalEtcdBackupSnapshot(rendered, nil)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	snap, err := decodeEtcdBackupSnapshot(persisted)
+	if err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	restore, ok := resolveEtcdRestoreDestination(&backupsv1alpha1.Backup{}, snap)
+	if !ok {
+		t.Fatalf("expected an S3 restore source")
+	}
+	s3 := etcdBackupDestinationToUnstructured(restore)["s3"].(map[string]any)
+	if s3["insecureSkipTLSVerify"] != true {
+		t.Errorf("EtcdCluster restore source insecureSkipTLSVerify: got %v", s3["insecureSkipTLSVerify"])
+	}
+	if _, ok := s3["caSecretRef"]; ok {
+		t.Errorf("caSecretRef must be omitted when unset: %v", s3)
+	}
+}
+
+func TestValidateRenderedEtcdDestination_RejectsEmptyCASecretName(t *testing.T) {
+	d := strategyv1alpha1.EtcdDestinationTemplate{S3: &strategyv1alpha1.EtcdS3Template{
+		Bucket:               "b",
+		Endpoint:             "https://e",
+		CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+		CASecretRef:          &strategyv1alpha1.EtcdSecretKeySelector{Key: "ca.crt"},
+	}}
+	if err := validateRenderedEtcdDestination(d); err == nil {
+		t.Fatal("expected an error for a caSecretRef whose name templated to empty")
+	}
+}
