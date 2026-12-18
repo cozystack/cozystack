@@ -145,6 +145,7 @@ tests:
         max-tails: 1000000
         max-tails-per-user: 1000000
         metrics-max-points: 1000000
+        metrics-export-max-series: 1000000
         rate-limit-burst: 1000000
         logs-default-range: 1h
         logs-max-range: 168h
@@ -171,6 +172,9 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --metrics-max-points=1000000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-export-max-series=1000000
       - contains:
           path: spec.template.spec.containers[0].args
           content: --rate-limit-burst=1000000

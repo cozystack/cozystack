@@ -18,7 +18,9 @@ package observabilityproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +48,14 @@ var errTailIdle = fmt.Errorf("tail idle: %w", context.DeadlineExceeded)
 // cutting the connection, so a client sees a broken body instead of a
 // complete one with lines missing.
 var errAborted = &HTTPError{Code: http.StatusBadGateway, Message: "response aborted"}
+
+// errExportCut aborts an export that outgrew its series cap after
+// checkExportSeries counted it; it is counted under code "cut" so that
+// truncated exports show apart from the 200s they started as.
+var errExportCut = &HTTPError{Code: http.StatusBadGateway, Message: "export cut at its series cap"}
+
+// errSeriesCap is the write error of a lineCap at its cap.
+var errSeriesCap = errors.New("export exceeded its series cap")
 
 // maxFormBytes bounds a POST body; LogsQL queries are a few KiB at most.
 const maxFormBytes = 1 << 20
@@ -154,7 +164,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if herr == nil {
 		herr = s.serve(rec, r, route)
 	}
-	if herr != nil && herr != errAborted {
+	aborted := herr == errAborted || herr == errExportCut
+	if herr != nil && !aborted {
 		// net/http drains up to 256 KiB of an unread body before it sends
 		// the headers; closing the connection instead answers a refusal at
 		// once rather than after a body that may never come.
@@ -163,8 +174,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(rec, herr)
 	}
-	s.requests.WithLabelValues(route.Kind.String(), strconv.Itoa(rec.code)).Inc()
-	if herr == errAborted {
+	code := strconv.Itoa(rec.code)
+	if herr == errExportCut {
+		code = "cut"
+	}
+	s.requests.WithLabelValues(route.Kind.String(), code).Inc()
+	if aborted {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -326,6 +341,13 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		}
 		req.setScope(selectors)
 	}
+	maxSeries := 0
+	if req.path == exportEndpoint {
+		maxSeries = s.cfg.Metrics.Limits.MaxExportSeries
+		if herr := s.checkExportSeries(ctx, r, store, req, maxSeries); herr != nil {
+			return herr
+		}
+	}
 	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/"+req.path, req.params, "metrics store", nil)
 	if herr != nil {
 		return herr
@@ -340,11 +362,178 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		_ = http.NewResponseController(w).SetWriteDeadline(deadline)
 	}
 	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	var out io.Writer = w
+	if maxSeries > 0 && resp.StatusCode == http.StatusOK {
+		out = &lineCap{w: w, left: maxSeries}
+	}
+	if _, err := io.Copy(out, resp.Body); err != nil {
+		if errors.Is(err, errSeriesCap) {
+			slog.Warn("export cut at its series cap", "namespace", route.Namespace, "cap", maxSeries)
+			return errExportCut
+		}
 		slog.Debug("copying upstream response", "error", err)
 		return errAborted
 	}
 	return nil
+}
+
+// checkExportSeries refuses an export that matches more than limit series
+// before any of it is sent, so the client gets a status it can act on
+// instead of a cut stream. vmselect searches every matching series and
+// only then cuts the list at limit, so the count costs a full series
+// search; the answer is read as a stream and its elements are counted, not
+// kept, so a list of large label sets under the cap is not refused for its
+// size.
+func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, limit int) *HTTPError {
+	params := url.Values{}
+	for _, k := range []string{"match[]", "extra_filters[]", "start", "end", "timeout"} {
+		params[k] = req.params[k]
+	}
+	params.Set("limit", strconv.Itoa(limit+1))
+	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/api/v1/series", params, "metrics store", nil)
+	if herr != nil {
+		return herr
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		// The store's own refusal, a bad selector among them, reaches the
+		// client as the export itself would have answered it.
+		return errorf(resp.StatusCode, "%s", readErrorMessage(resp.Body))
+	}
+	status, partial, count, err := countSeries(json.NewDecoder(resp.Body), limit)
+	if err != nil {
+		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			return errorf(http.StatusGatewayTimeout, "metrics store did not answer in time")
+		}
+		return errorf(http.StatusBadGateway, "reading the export's series count: %v", err)
+	}
+	switch {
+	case count > limit:
+		return errorf(http.StatusUnprocessableEntity, "the export matches more than %d series; narrow match[] or the window", limit)
+	case status != "success":
+		return errorf(http.StatusBadGateway, "metrics store answered status %q", status)
+	case partial:
+		return errorf(http.StatusBadGateway, "metrics store answered a partial series list")
+	}
+	return nil
+}
+
+// countSeries reads a /api/v1/series answer token by token and counts the
+// elements of data, stopping once there are more than limit.
+func countSeries(dec *json.Decoder, limit int) (status string, partial bool, count int, err error) {
+	if err := expectDelim(dec, '{'); err != nil {
+		return "", false, 0, err
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", false, 0, err
+		}
+		switch tok {
+		case "status":
+			err = dec.Decode(&status)
+		case "isPartial":
+			err = dec.Decode(&partial)
+		case "data":
+			if err = expectDelim(dec, '['); err != nil {
+				return "", false, 0, err
+			}
+			for dec.More() {
+				if count++; count > limit {
+					return status, partial, count, nil
+				}
+				if err = skipValue(dec); err != nil {
+					return "", false, 0, err
+				}
+			}
+			err = expectDelim(dec, ']')
+		default:
+			err = skipValue(dec)
+		}
+		if err != nil {
+			return "", false, 0, err
+		}
+	}
+	return status, partial, count, expectDelim(dec, '}')
+}
+
+func expectDelim(dec *json.Decoder, want json.Delim) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != want {
+		return fmt.Errorf("expected %v, got %v", want, tok)
+	}
+	return nil
+}
+
+// skipValue reads one JSON value without keeping it.
+func skipValue(dec *json.Decoder) error {
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		}
+		if depth == 0 {
+			return nil
+		}
+	}
+}
+
+// readErrorMessage takes the error of a Prometheus API answer, or its
+// first bytes when it is not one.
+func readErrorMessage(body io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, 64<<10))
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &answer) == nil && answer.Error != "" {
+		return answer.Error
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// lineCap fails the write that would start line left+1, so an export that
+// grew past the cap after checkExportSeries counted it is cut, not sent
+// in full.
+type lineCap struct {
+	w    io.Writer
+	left int
+	// open is set inside a line, after its first byte.
+	open bool
+}
+
+func (c *lineCap) Write(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		if !c.open {
+			if c.left == 0 {
+				return n, errSeriesCap
+			}
+			c.left--
+			c.open = true
+		}
+		i := bytes.IndexByte(p, '\n')
+		chunk := p
+		if i >= 0 {
+			chunk, c.open = p[:i+1], false
+		}
+		m, err := c.w.Write(chunk)
+		n += m
+		if err != nil {
+			return n, err
+		}
+		p = p[len(chunk):]
+	}
+	return n, nil
 }
 
 func (s *Server) applicationKind(plural string) (string, *HTTPError) {
