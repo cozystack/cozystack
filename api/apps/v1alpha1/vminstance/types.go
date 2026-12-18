@@ -112,10 +112,14 @@ type Firmware struct {
 }
 
 type GPU struct {
-	// The name of the GPU resource to attach.
+	// GPUClass to take GPUs of.
+	ClassName string `json:"className,omitempty"`
+	// For class entries, a whole number of at least 1; omit count to use 1. All class entries of one VM together may not exceed 1024 GPUs. A raw-name entry is one GPU and ignores count; the API refuses count on it when the gpus list is written.
+	Count int `json:"count,omitempty"`
+	// Resource name of the GPU to request directly.
 	// +kubebuilder:validation:MaxLength=317
 	// +kubebuilder:validation:Pattern="^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
-	Name string `json:"name"`
+	Name string `json:"name,omitempty"`
 }
 
 type Network struct {

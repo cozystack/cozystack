@@ -97,13 +97,16 @@ rules:
 - apiGroups: [""]
   resources: ["events"]
   verbs: ["create", "patch"]
-# Two reconcilers share this one Secret write grant on the platform controller's
-# own ServiceAccount; it widens no tenant's RBAC. WildcardSecretReconciler
-# replicates the operator wildcard TLS Secret into each tenant namespace;
-# CACertReconciler writes — and withdraws — the key-free "<release>.tenant-ca"
-# projection, deleting only a projection it owns by owner reference, never a
-# foreign Secret. Read was already covered by the catch-all rule below;
-# create/update/patch/delete are the new grants.
+# Several reconcilers share this one Secret write grant on the platform
+# controller's own ServiceAccount; it widens no tenant's RBAC.
+# WildcardSecretReconciler replicates the operator wildcard TLS Secret into each
+# tenant namespace; CACertReconciler writes — and withdraws — the key-free
+# "<release>.tenant-ca" projection, deleting only a projection it owns by owner
+# reference, never a foreign Secret; the GPU license copier writes the
+# gpuclass-<class>-license copies labelled cozystack.io/gpuclass into namespaces
+# entitled to vGPU and deletes the copies no longer due, every one of them when
+# GPU features are off. Read was already covered by the catch-all rule
+# below; create/update/patch/delete are the new grants.
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

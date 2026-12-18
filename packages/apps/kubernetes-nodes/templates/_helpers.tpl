@@ -148,7 +148,24 @@ the open-kernel-modules extension, since the proprietary one loads, creates
 {{-   end -}}
 {{- else -}}
 {{-   range $group.gpus | default list -}}
-{{-     if hasPrefix "nvidia.com/" (.name | default "") -}}
+{{-     $nvidia := hasPrefix "nvidia.com/" (.name | default "") -}}
+{{-     with .className -}}
+{{- /* The apps API stores each class's vendor with the pool when the pool
+               is written, so a pool whose class was deleted still renders. Only a
+               release written before that falls back to the live class. Vendor is
+               immutable for the class's lifetime; a resource name is a mutable
+               plugin name and says nothing about the vendor. */ -}}
+{{-       $vendor := dig . "vendor" "" ($group.gpuClasses | default dict) -}}
+{{-       if not $vendor -}}
+{{-         $class := lookup "cozystack.io/v1alpha1" "GPUClass" "" . -}}
+{{-         if not $class -}}
+{{-           fail (printf "GPUClass %s does not exist; its vendor is needed to select worker kernel modules" .) -}}
+{{-         end -}}
+{{-         $vendor = dig "spec" "vendor" "" $class -}}
+{{-       end -}}
+{{-       $nvidia = eq $vendor "nvidia" -}}
+{{-     end -}}
+{{-     if $nvidia -}}
 {{-       $modules = list (dict "name" "nvidia" "parameters" (list "NVreg_NvLinkDisable=1")) (dict "name" "nvidia_uvm") (dict "name" "nvidia_drm") (dict "name" "nvidia_modeset") -}}
 {{-     end -}}
 {{-   end -}}
@@ -627,5 +644,6 @@ the two.
       "podCpuRequest" .Values.podCpuRequest
       "kernelModules" .Values.kernelModules
       "proxmox" .Values.proxmox
+      "gpuClasses" .Values._gpuClasses
     | toYaml -}}
 {{- end -}}

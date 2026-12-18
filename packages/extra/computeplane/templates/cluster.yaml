@@ -56,6 +56,15 @@
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name) }}
 {{- fail (printf "computeplane: nodeGroup key %q is not a valid RFC-1123 label (lowercase alphanumeric and '-', must start and end alphanumeric); it would render an invalid pool HelmRelease name. Rename the pool." $name) }}
 {{- end }}
+{{- /* A pool takes GPU name entries only: the GPU typedef of this module has no
+       className, and the checks that go with a class entry run in the apps API,
+       which the module's child releases do not pass through. An entry that names
+       a class, even beside an empty name, is refused here. */}}
+{{- range $i, $gpu := default (list) $group.gpus }}
+{{- if and (kindIs "map" $gpu) (ne (toString (default "" $gpu.className)) "") }}
+{{- fail (printf "computeplane: nodeGroup %q gpus[%d] names a GPU class; GPU classes are not supported in ComputePlane pools yet, list GPUs by name instead" $name $i) }}
+{{- end }}
+{{- end }}
 {{- /* Helm caps a HelmRelease name at 53 chars. Every pool renders
        kubernetes-nodes-<clusterRelease>-<pool>; with clusterRelease
        "computeplane-cluster" that is a 38-char fixed prefix, so a pool key longer
@@ -211,8 +220,10 @@ spec:
            named here on purpose rather than merely absent: a ComputePlane pool
            takes the module's worker OS image and cannot opt into the golden-image
            clone or repoint itself at another Image Factory, both of which are
-           operator decisions about the platform's own images. Keep this list in
-           sync with the kubernetes-nodes values schema's pool-shape params. */}}
+           operator decisions about the platform's own images. gpus is passed on as
+           written, and only name entries reach it: the check above refuses a class
+           entry. Keep this list in sync with the kubernetes-nodes values schema's
+           pool-shape params. */}}
     {{- with pick $group "minReplicas" "maxReplicas" "instanceType" "diskSize" "storageClass" "roles" "resources" "gpus" "kubelet" "logSerialConsole" "maxUnhealthy" "nodeStartupTimeout" "readyUnknownTimeout" "readyFalseTimeout" "podCpuLimit" "podCpuRequest" "maxNodeProvisionTime" "maxUnavailable" }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
