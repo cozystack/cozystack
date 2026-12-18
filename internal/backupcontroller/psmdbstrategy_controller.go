@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -67,8 +69,13 @@ const (
 	// reverted by the app's Helm/Flux field manager on re-render.
 	psmdbFieldManager = "cozystack-psmdb-backup-driver"
 
+	// psmdbEndpointCAKey is the key of the strategy's endpointCASecretName
+	// Secret the injected storage's caBundle selects, the same key every other
+	// engine reads the platform's endpoint CA from.
+	psmdbEndpointCAKey = "ca.crt"
+
 	// Driver-metadata keys persisted on Cozystack Backup artifacts. The
-	// restore path reads Destination (+ the S3 snapshot) to drive the operator
+	// restore path reads Destination (+ the storage snapshot) to drive the operator
 	// Restore CR's backupSource, so a restore-to-differently-named instance
 	// works without the source PerconaServerMongoDBBackup CR still existing.
 	psmdbBackupNameKey      = "psmdb.percona.com/backup-name"
@@ -409,6 +416,23 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 		// a cluster that can never service a backup should not be mutated just to
 		// fail the precondition below on the enabled check anyway.
 		if cluster.Spec.Backup.Enabled && shouldInjectMongoDBSystemStorage(useSystemBucket, rendered) {
+			// The operator mounts a caBundle Secret into every replica set Pod
+			// through a projected volume that is not optional, and nothing
+			// projects this Secret into the namespace. Injecting a reference to
+			// one that is missing would roll the first Pod into ContainerCreating,
+			// so hold the job until it exists.
+			if caSecret := rendered.S3.EndpointCASecretName; caSecret != "" {
+				msg, err := r.psmdbEndpointCAMissing(ctx, j.Namespace, caSecret)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				if msg != "" {
+					if psmdbBackupDeadlineExceeded(j.Status.StartedAt) {
+						return r.markBackupJobFailed(ctx, j, fmt.Sprintf("%s (%s after the job started)", msg, psmdbDefaultBackupDeadline))
+					}
+					return r.requeueMongoDBBackupWaiting(ctx, j, "EndpointCASecretMissing", msg)
+				}
+			}
 			storageSettled := psmdbStorageEntrySettled(cluster.Spec.Backup.Storages[storageName], rendered.S3)
 			injected, err := r.applyMongoDBSystemStorage(ctx, j.Namespace, psmdbName, storageName, rendered.S3)
 			if err != nil {
@@ -453,7 +477,7 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 			}
 			// The entry is on the spec; whether pbm holds it is the operator's to
 			// say. At the pinned version the backup reconciler hands pbm only a
-			// storage name and records status.s3 from the spec entry it read,
+			// storage name and records status.minio from the spec entry it read,
 			// while the storage pbm writes to is what the cluster reconciler last
 			// pushed into pbm's own config (reconcilePBM: PBMReady goes False, the
 			// config is set, then True; observedGeneration is stamped when that
@@ -489,7 +513,7 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 		// The useSystemBucket term is shadowed by the opt-out case below, which
 		// refuses first whenever the flag is off and the entry carries the injected
 		// credential; it stays as the statement of intent should that case narrow.
-		bucket, cred := psmdbStorageS3(cluster.Spec.Backup.Storages[storageName])
+		bucket, cred := psmdbStorageBucket(cluster.Spec.Backup.Storages[storageName])
 		platformStorage = useSystemBucket && rendered.S3 != nil && bucket == rendered.S3.Bucket && cred == psmdbInjectedCredentialsSecret(rendered.S3)
 
 		switch {
@@ -800,7 +824,7 @@ func psmdbTargetCredentialsSecret(cluster *psmdbtypes.PerconaServerMongoDB, pref
 		return ""
 	}
 	credOnWantBucket := func(raw runtime.RawExtension) string {
-		bucket, cred := psmdbStorageS3(raw)
+		bucket, cred := psmdbStorageBucket(raw)
 		if cred != "" && bucket == wantBucket {
 			return cred
 		}
@@ -840,37 +864,64 @@ func psmdbTargetCredentialsSecret(cluster *psmdbtypes.PerconaServerMongoDB, pref
 //     discoverable the source reference is kept (in-place restore into the
 //     still-present source resolves to the same Secret, so this is a no-op).
 //
-// Returns "" only when the source carries no s3 reference at all.
+// Returns "" only when the source carries no storage block at all.
 func mongodbRestoreCredentialsSecret(source *psmdbtypes.BackupSource, targetCluster *psmdbtypes.PerconaServerMongoDB) string {
-	if source == nil || source.S3 == nil {
+	bucket, credRef := psmdbSourceStorage(source)
+	if credRef == nil {
 		return ""
 	}
-	current := source.S3.CredentialsSecret
+	current := *credRef
 	if current == psmdbDefaultCredentialsSecret {
 		return current
 	}
-	if cred := psmdbTargetCredentialsSecret(targetCluster, source.StorageName, source.S3.Bucket); cred != "" {
+	if cred := psmdbTargetCredentialsSecret(targetCluster, source.StorageName, bucket); cred != "" {
 		return cred
 	}
 	return current
 }
 
-// psmdbStorageS3 extracts .s3.bucket and .s3.credentialsSecret from one psmdb
-// spec.backup.storages entry. Returns ("","") for an empty/non-object entry or
-// a non-s3 storage. The bucket lets the restore path refuse to hand a restore a
-// credential for a storage on a different bucket than the archive.
-func psmdbStorageS3(raw runtime.RawExtension) (bucket, credentialsSecret string) {
+// psmdbSourceStorage returns the bucket of the storage block a backupSource
+// carries and a pointer to its credentialsSecret, so the restore path can
+// re-point either generation of backup: minio for one taken on the storage the
+// driver injects now, s3 for one taken before. The pointer is nil when the
+// source carries neither.
+func psmdbSourceStorage(source *psmdbtypes.BackupSource) (bucket string, credentialsSecret *string) {
+	switch {
+	case source == nil:
+		return "", nil
+	case source.Minio != nil:
+		return source.Minio.Bucket, &source.Minio.CredentialsSecret
+	case source.S3 != nil:
+		return source.S3.Bucket, &source.S3.CredentialsSecret
+	}
+	return "", nil
+}
+
+// psmdbStorageBucket extracts the bucket and credentialsSecret from one psmdb
+// spec.backup.storages entry, out of the minio block for a minio storage (what
+// the driver injects) and the s3 block otherwise (what the chart renders and
+// what the driver injected before it switched). Returns ("","") for an
+// empty/non-object entry or one of another type. The bucket lets the restore
+// path refuse to hand a restore a credential for a storage on a different
+// bucket than the archive.
+func psmdbStorageBucket(raw runtime.RawExtension) (bucket, credentialsSecret string) {
 	if len(raw.Raw) == 0 {
 		return "", ""
 	}
+	type block struct {
+		Bucket            string `json:"bucket"`
+		CredentialsSecret string `json:"credentialsSecret"`
+	}
 	var st struct {
-		S3 struct {
-			Bucket            string `json:"bucket"`
-			CredentialsSecret string `json:"credentialsSecret"`
-		} `json:"s3"`
+		Type  string `json:"type"`
+		S3    block  `json:"s3"`
+		Minio block  `json:"minio"`
 	}
 	if err := json.Unmarshal(raw.Raw, &st); err != nil {
 		return "", ""
+	}
+	if st.Type == psmdbStorageTypeMinio {
+		return st.Minio.Bucket, st.Minio.CredentialsSecret
 	}
 	return st.S3.Bucket, st.S3.CredentialsSecret
 }
@@ -912,26 +963,101 @@ func shouldInjectMongoDBSystemStorage(useSystemBucket bool, rendered *strategyv1
 	return useSystemBucket && rendered.S3 != nil
 }
 
-// buildMongoDBSystemStorageEntry constructs the psmdb spec.backup.storages
-// entry the driver injects on the useSystemBucket flow. Factored out of the
-// SSA path so the defaulting (empty credentialsSecret → cozy-backups-creds),
-// the forcePathStyle omit-when-nil (a nil pointer must not surface as a
-// forcePathStyle:false the app never chose), and the {"type":"s3","s3":{…}}
-// shape are exercised without a live apiserver.
-func buildMongoDBSystemStorageEntry(s3 *strategyv1alpha1.MongoDBStorageS3) map[string]interface{} {
-	cred := psmdbInjectedCredentialsSecret(s3)
-	s3Cfg := map[string]interface{}{
-		"bucket":                s3.Bucket,
-		"endpointUrl":           s3.EndpointURL,
-		"region":                s3.Region,
-		"prefix":                s3.Prefix,
-		"credentialsSecret":     cred,
-		"insecureSkipTLSVerify": s3.InsecureSkipTLSVerify,
+// psmdbStorageTypeMinio is the psmdb storage type the driver injects. Unlike
+// type s3 it takes a caBundle, which the operator mounts into the backup agents
+// (crVersion >= 1.22.0) and which operator 1.23.0 honours when it reaches the
+// storage itself to validate a restore source or prune an archive.
+const psmdbStorageTypeMinio = "minio"
+
+// psmdbOptionalStorageKeys are the keys the injected minio block carries only
+// when the strategy sets them; everything else is written even at its zero
+// value.
+var psmdbOptionalStorageKeys = []string{"forcePathStyle", "caBundle"}
+
+// psmdbSystemMinioStorage translates the strategy's S3 coordinates into the
+// minio storage block the driver injects and the snapshot falls back to. A CA
+// wins over insecureSkipTLSVerify, as it does for every other engine: with a
+// caBundle the backup agents verify against it, and turning verification off
+// as well would only hide a wrong CA.
+func psmdbSystemMinioStorage(s3 *strategyv1alpha1.MongoDBStorageS3) (*psmdbtypes.BackupStorageMinio, error) {
+	host, secure, err := psmdbMinioEndpoint(s3.EndpointURL)
+	if err != nil {
+		return nil, err
+	}
+	st := &psmdbtypes.BackupStorageMinio{
+		Bucket:                s3.Bucket,
+		CredentialsSecret:     psmdbInjectedCredentialsSecret(s3),
+		EndpointURL:           host,
+		Prefix:                s3.Prefix,
+		Region:                s3.Region,
+		Secure:                secure,
+		InsecureSkipTLSVerify: s3.InsecureSkipTLSVerify && s3.EndpointCASecretName == "",
 	}
 	if s3.ForcePathStyle != nil {
-		s3Cfg["forcePathStyle"] = *s3.ForcePathStyle
+		v := *s3.ForcePathStyle
+		st.ForcePathStyle = &v
 	}
-	return map[string]interface{}{"type": "s3", "s3": s3Cfg}
+	if s3.EndpointCASecretName != "" {
+		st.CABundle = &psmdbtypes.SecretKeySelector{Name: s3.EndpointCASecretName, Key: psmdbEndpointCAKey}
+	}
+	return st, nil
+}
+
+// psmdbMinioEndpoint splits the strategy's endpoint URL into the bare
+// host[:port] minio-go accepts (it rejects a scheme or a path) and whether to
+// use TLS. An endpoint without a scheme is https, as the aws-sdk client of an
+// s3 storage reads it.
+func psmdbMinioEndpoint(endpointURL string) (host string, secure bool, err error) {
+	if !strings.Contains(endpointURL, "://") {
+		return strings.TrimSuffix(endpointURL, "/"), true, nil
+	}
+	u, err := url.Parse(endpointURL)
+	if err != nil {
+		return "", false, fmt.Errorf("parse S3 endpoint %q: %w", endpointURL, err)
+	}
+	switch u.Scheme {
+	case "https":
+		secure = true
+	case "http":
+	default:
+		return "", false, fmt.Errorf("S3 endpoint %q: scheme %q is neither http nor https", endpointURL, u.Scheme)
+	}
+	if u.Host == "" {
+		return "", false, fmt.Errorf("S3 endpoint %q has no host", endpointURL)
+	}
+	if strings.Trim(u.Path, "/") != "" || u.RawQuery != "" {
+		return "", false, fmt.Errorf("S3 endpoint %q has a path or query, which a minio storage cannot address", endpointURL)
+	}
+	return u.Host, secure, nil
+}
+
+// buildMongoDBSystemStorageEntry constructs the psmdb spec.backup.storages
+// entry the driver injects on the useSystemBucket flow, as the
+// {"type":"minio","minio":{…}} map the server-side apply sends. Zero values
+// are written rather than omitted so the apply owns them, and an operator that
+// later drops one still reads as settled; the optional keys are omitted when
+// unset so a nil forcePathStyle never surfaces as a false the app never chose.
+func buildMongoDBSystemStorageEntry(s3 *strategyv1alpha1.MongoDBStorageS3) (map[string]interface{}, error) {
+	st, err := psmdbSystemMinioStorage(s3)
+	if err != nil {
+		return nil, err
+	}
+	cfg := map[string]interface{}{
+		"bucket":                st.Bucket,
+		"endpointUrl":           st.EndpointURL,
+		"secure":                st.Secure,
+		"region":                st.Region,
+		"prefix":                st.Prefix,
+		"credentialsSecret":     st.CredentialsSecret,
+		"insecureSkipTLSVerify": st.InsecureSkipTLSVerify,
+	}
+	if st.ForcePathStyle != nil {
+		cfg["forcePathStyle"] = *st.ForcePathStyle
+	}
+	if st.CABundle != nil {
+		cfg["caBundle"] = map[string]interface{}{"name": st.CABundle.Name, "key": st.CABundle.Key}
+	}
+	return map[string]interface{}{"type": psmdbStorageTypeMinio, psmdbStorageTypeMinio: cfg}, nil
 }
 
 // applyMongoDBSystemStorage SSA-injects the system-bucket S3 storage onto the
@@ -948,7 +1074,11 @@ func buildMongoDBSystemStorageEntry(s3 *strategyv1alpha1.MongoDBStorageS3) map[s
 // from the return value instead of a follow-up Get, which would hit the
 // informer cache and see the pre-patch cluster.
 func (r *BackupJobReconciler) applyMongoDBSystemStorage(ctx context.Context, namespace, psmdbName, storageName string, s3 *strategyv1alpha1.MongoDBStorageS3) (*psmdbtypes.PerconaServerMongoDB, error) {
-	entry, err := json.Marshal(buildMongoDBSystemStorageEntry(s3))
+	desired, err := buildMongoDBSystemStorageEntry(s3)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := json.Marshal(desired)
 	if err != nil {
 		return nil, err
 	}
@@ -963,6 +1093,22 @@ func (r *BackupJobReconciler) applyMongoDBSystemStorage(ctx context.Context, nam
 		return nil, err
 	}
 	return patch, nil
+}
+
+// psmdbEndpointCAMissing returns why the endpoint CA Secret cannot back the
+// injected caBundle, or "" when it can.
+func (r *BackupJobReconciler) psmdbEndpointCAMissing(ctx context.Context, namespace, name string) (string, error) {
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("the S3 endpoint CA Secret %q (backupStorage.endpointCASecretName) does not exist in namespace %s; create it with the CA under %s before backing up", name, namespace, psmdbEndpointCAKey), nil
+		}
+		return "", err
+	}
+	if len(secret.Data[psmdbEndpointCAKey]) == 0 {
+		return fmt.Sprintf("the S3 endpoint CA Secret %s/%s (backupStorage.endpointCASecretName) has no %s key", namespace, name, psmdbEndpointCAKey), nil
+	}
+	return "", nil
 }
 
 // psmdbBackupDeadlineExceeded reports whether enough wall-clock time elapsed
@@ -1028,35 +1174,39 @@ func psmdbStorageEntrySettled(raw runtime.RawExtension, s3 *strategyv1alpha1.Mon
 	if len(raw.Raw) == 0 {
 		return false
 	}
-	var live struct {
-		Type string                 `json:"type"`
-		S3   map[string]interface{} `json:"s3"`
-	}
+	var live map[string]interface{}
 	if err := json.Unmarshal(raw.Raw, &live); err != nil {
 		return false
 	}
-	desired := buildMongoDBSystemStorageEntry(s3)
-	if want, _ := desired["type"].(string); live.Type != want {
+	desired, err := buildMongoDBSystemStorageEntry(s3)
+	if err != nil {
 		return false
 	}
-	want := desired["s3"].(map[string]interface{})
+	typ, _ := desired["type"].(string)
+	if live["type"] != typ {
+		return false
+	}
+	liveCfg, _ := live[typ].(map[string]interface{})
+	want := desired[typ].(map[string]interface{})
 	for k, v := range want {
-		got, ok := live.S3[k]
+		got, ok := liveCfg[k]
 		if !ok {
 			if v != "" && v != false {
 				return false
 			}
 			continue
 		}
-		if got != v {
+		if !reflect.DeepEqual(got, v) {
 			return false
 		}
 	}
-	// forcePathStyle is the one driver field the apply omits when the strategy
-	// leaves it unset; an entry still carrying it is about to lose it.
-	if _, live := live.S3["forcePathStyle"]; live {
-		if _, wanted := want["forcePathStyle"]; !wanted {
-			return false
+	// The apply omits these when the strategy leaves them unset; an entry
+	// still carrying one is about to lose it.
+	for _, k := range psmdbOptionalStorageKeys {
+		if _, present := liveCfg[k]; present {
+			if _, wanted := want[k]; !wanted {
+				return false
+			}
 		}
 	}
 	return true
@@ -1736,11 +1886,11 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 	// names the projected cozy-backups-creds; adopt a target credential only on
 	// the same bucket as the archive); it is unit-tested across the four flow
 	// combinations.
-	if source.S3 != nil {
-		if cred := mongodbRestoreCredentialsSecret(source, targetCluster); cred != "" && cred != source.S3.CredentialsSecret {
+	if sourceBucket, sourceCred := psmdbSourceStorage(source); sourceCred != nil {
+		if cred := mongodbRestoreCredentialsSecret(source, targetCluster); cred != "" && cred != *sourceCred {
 			logger.Debug("re-pointing MongoDB restore credentials at target cluster storage",
-				"restorejob", restoreJob.Name, "from", source.S3.CredentialsSecret, "to", cred)
-			source.S3.CredentialsSecret = cred
+				"restorejob", restoreJob.Name, "from", *sourceCred, "to", cred)
+			*sourceCred = cred
 		}
 		// The reference must resolve before the operator sees it. After an app opts
 		// into useSystemBucket the chart prunes the legacy <release>-s3-creds while
@@ -1752,15 +1902,15 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		// the operator restore exists the reference is the operator's, and a Secret
 		// pruned mid-replay is its error to report, not grounds to mark a restore
 		// still in progress Failed.
-		if source.S3.CredentialsSecret != "" {
+		if *sourceCred != "" {
 			if existingRestore == nil {
-				if err := r.Get(ctx, types.NamespacedName{Namespace: target.Namespace, Name: source.S3.CredentialsSecret}, &corev1.Secret{}); err != nil {
+				if err := r.Get(ctx, types.NamespacedName{Namespace: target.Namespace, Name: *sourceCred}, &corev1.Secret{}); err != nil {
 					if !apierrors.IsNotFound(err) {
 						return ctrl.Result{}, err
 					}
 					msg := fmt.Sprintf(
 						"credentialsSecret %q for bucket %q does not exist in namespace %s (a release's <release>-s3-creds goes away with the release, or when it opts into useSystemBucket); re-create a Secret by that name holding credentials for that bucket, or restore into a target whose storage declares that bucket",
-						source.S3.CredentialsSecret, source.S3.Bucket, target.Namespace)
+						*sourceCred, sourceBucket, target.Namespace)
 					deadline := options.effectiveRestoreDeadline()
 					if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
 						return r.markRestoreJobFailedReason(ctx, restoreJob, "RestoreCredentialsMissing", fmt.Sprintf("%s; not resolved within %s", msg, deadline))
@@ -1959,10 +2109,11 @@ var errTransientRestoreSource = errors.New("transient backup-source resolution e
 // wrapped in errTransientRestoreSource so the caller can requeue instead.
 func (r *RestoreJobReconciler) resolveMongoDBBackupSource(ctx context.Context, backup *backupsv1alpha1.Backup) (*psmdbtypes.BackupSource, error) {
 	// Snapshot persisted at backup time. Decoded up front so the live path can
-	// backfill an S3 block the operator status omits. The pinned psmdb operator
-	// (v1.22.0) always echoes status.s3 once a backup reaches a destination
-	// (reconcilePBMConfig resolves the storage), so on that operator the live
-	// path already carries coordinates and this backfill is a defensive guard —
+	// backfill a storage block the operator status omits. The pinned psmdb
+	// operator (v1.23.0) always echoes the storage, as status.s3 or status.minio
+	// after its type, once a backup reaches a destination, so on that operator
+	// the live path already carries coordinates and this backfill is a defensive
+	// guard —
 	// an operator that reported a bare destination would otherwise strand a
 	// system-bucket restore, whose target has no chart-declared storage to
 	// resolve from (injection runs only on the BackupJob path). It keeps the
@@ -1980,10 +2131,10 @@ func (r *RestoreJobReconciler) resolveMongoDBBackupSource(ctx context.Context, b
 					Type:        psmdbBackupTypeOrDefault(live.Status.Type),
 					Destination: live.Status.Destination,
 					StorageName: live.Status.StorageName,
-					S3:          live.Status.S3.DeepCopy(),
 				}
-				if src.S3 == nil && snap != nil {
-					src.S3 = snap.S3.DeepCopy()
+				setMongoDBSourceStorage(src, live.Status.S3, live.Status.Minio)
+				if src.S3 == nil && src.Minio == nil && snap != nil {
+					setMongoDBSourceStorage(src, snap.S3, snap.Minio)
 					if src.StorageName == "" {
 						src.StorageName = snap.StorageName
 					}
@@ -2016,9 +2167,22 @@ func (r *RestoreJobReconciler) resolveMongoDBBackupSource(ctx context.Context, b
 			src.Type = snap.Type
 		}
 		src.StorageName = snap.StorageName
-		src.S3 = snap.S3.DeepCopy()
+		setMongoDBSourceStorage(src, snap.S3, snap.Minio)
 	}
 	return src, nil
+}
+
+// setMongoDBSourceStorage copies the storage block a backup was taken on into
+// a restore backupSource. A backup carries one of the two, after the storage
+// type it ran on: s3 before the driver injected minio, minio since. Minio is
+// preferred should both appear, and the other is dropped, because the operator
+// reads an s3 block first and would otherwise ignore the minio caBundle.
+func setMongoDBSourceStorage(src *psmdbtypes.BackupSource, s3 *psmdbtypes.BackupStorageS3, minio *psmdbtypes.BackupStorageMinio) {
+	if minio != nil {
+		src.Minio, src.S3 = minio.DeepCopy(), nil
+		return
+	}
+	src.S3, src.Minio = s3.DeepCopy(), nil
 }
 
 // findMongoDBRestoreForJob returns the PerconaServerMongoDBRestore labelled with
@@ -2171,10 +2335,10 @@ func mongodbToCopySelective(app *mongodbapp.MongoDB, sharded, pitr bool) (*psmdb
 // SECRET-HANDLING CONTRACT (plaintext-readable to anyone with read access to
 // backups.cozystack.io/Backups):
 //
-//   - S3 carries only a Secret NAME (CredentialsSecret) plus non-secret
-//     coordinates (bucket, endpoint, prefix, region) — the psmdb storage shape
-//     has no field for a raw credential, so the snapshot can never contain an
-//     access key. The operator dereferences CredentialsSecret at restore time
+//   - S3/Minio carry only Secret NAMES (CredentialsSecret, and the caBundle
+//     Secret key reference) plus non-secret coordinates (bucket, endpoint,
+//     prefix, region) — the psmdb storage shape has no field for a raw
+//     credential, so the snapshot can never contain an access key. The operator dereferences CredentialsSecret at restore time
 //     against the apiserver's Secret cache in the restore namespace.
 //   - Parameters lands here verbatim from BackupClassStrategy.parameters.
 //     Callers MUST NOT put credentials in Parameters.
@@ -2185,7 +2349,10 @@ type mongodbBackupSnapshot struct {
 	Type        string                      `json:"type,omitempty"`
 	StorageName string                      `json:"storageName,omitempty"`
 	S3          *psmdbtypes.BackupStorageS3 `json:"s3,omitempty"`
-	Parameters  map[string]string           `json:"parameters,omitempty"`
+	// Minio replaces S3 for a backup taken on the minio storage the driver
+	// injects; a snapshot carries at most one of the two.
+	Minio      *psmdbtypes.BackupStorageMinio `json:"minio,omitempty"`
+	Parameters map[string]string              `json:"parameters,omitempty"`
 	// UseSystemBucket records the flow the backup was taken on, so the restore
 	// path can identify a system-bucket backup directly rather than inferring it
 	// from the resolved credentialsSecret name (which a BackupClass may set to
@@ -2201,8 +2368,12 @@ func marshalMongoDBBackupSnapshot(mdbBackup *psmdbtypes.PerconaServerMongoDBBack
 		Type:            psmdbBackupTypeOrDefault(rendered.Type),
 		StorageName:     storageName,
 		S3:              mdbBackup.Status.S3.DeepCopy(),
+		Minio:           mdbBackup.Status.Minio.DeepCopy(),
 		Parameters:      parameters,
 		UseSystemBucket: useSystemBucket,
+	}
+	if snap.Minio != nil {
+		snap.S3 = nil
 	}
 	// On the useSystemBucket flow the driver injected the storage, so fall back
 	// to those coordinates when the operator's status echo is empty - the
@@ -2214,20 +2385,12 @@ func marshalMongoDBBackupSnapshot(mdbBackup *psmdbtypes.PerconaServerMongoDBBack
 	// strategy, so rendered.S3 is non-nil for a legacy app too, and recording
 	// the platform bucket for an archive written to the tenant's own bucket
 	// would send restore to the wrong place.
-	if useSystemBucket && snap.S3 == nil && rendered.S3 != nil {
-		cred := rendered.S3.CredentialsSecret
-		if cred == "" {
-			cred = psmdbDefaultCredentialsSecret
+	if useSystemBucket && snap.S3 == nil && snap.Minio == nil && rendered.S3 != nil {
+		st, err := psmdbSystemMinioStorage(rendered.S3)
+		if err != nil {
+			return nil, err
 		}
-		snap.S3 = &psmdbtypes.BackupStorageS3{
-			Bucket:                rendered.S3.Bucket,
-			CredentialsSecret:     cred,
-			EndpointURL:           rendered.S3.EndpointURL,
-			Prefix:                rendered.S3.Prefix,
-			Region:                rendered.S3.Region,
-			ForcePathStyle:        rendered.S3.ForcePathStyle,
-			InsecureSkipTLSVerify: rendered.S3.InsecureSkipTLSVerify,
-		}
+		snap.Minio = st
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {

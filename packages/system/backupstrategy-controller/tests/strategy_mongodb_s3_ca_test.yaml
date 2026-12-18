@@ -1,0 +1,57 @@
+suite: MongoDB strategy — S3 endpoint CA and skip-verify wiring
+
+# The driver turns spec.template.s3 into the psmdb minio storage it injects:
+# endpointCASecretName becomes the storage's caBundle and insecureSkipTLSVerify
+# its skip flag. A CA wins over the skip flag, as it does for the other engines.
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+templates:
+  - templates/strategy-mongodb-default.yaml
+
+set:
+  backupStorage.bucketNameOverride: test-bucket
+
+tests:
+  - it: "neither: no CA, verification on"
+    asserts:
+      - notExists:
+          path: spec.template.s3.endpointCASecretName
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: false
+
+  - it: "insecureSkipTLSVerify only: verification off"
+    set:
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - notExists:
+          path: spec.template.s3.endpointCASecretName
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: true
+
+  - it: "endpointCASecretName only: the CA reaches the strategy, verification on"
+    set:
+      backupStorage.endpointCASecretName: my-s3-ca
+    asserts:
+      - equal:
+          path: spec.template.s3.endpointCASecretName
+          value: my-s3-ca
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: false
+
+  - it: "both: the CA wins and verification stays on"
+    set:
+      backupStorage.endpointCASecretName: my-s3-ca
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - equal:
+          path: spec.template.s3.endpointCASecretName
+          value: my-s3-ca
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: false

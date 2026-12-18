@@ -223,6 +223,10 @@ func (in *PerconaServerMongoDBBackupStatus) DeepCopyInto(out *PerconaServerMongo
 		out.S3 = new(BackupStorageS3)
 		in.S3.DeepCopyInto(out.S3)
 	}
+	if in.Minio != nil {
+		out.Minio = new(BackupStorageMinio)
+		in.Minio.DeepCopyInto(out.Minio)
+	}
 }
 
 func (in *PerconaServerMongoDBBackupStatus) DeepCopy() *PerconaServerMongoDBBackupStatus {
@@ -358,6 +362,10 @@ func (in *BackupSource) DeepCopyInto(out *BackupSource) {
 		out.S3 = new(BackupStorageS3)
 		in.S3.DeepCopyInto(out.S3)
 	}
+	if in.Minio != nil {
+		out.Minio = new(BackupStorageMinio)
+		in.Minio.DeepCopyInto(out.Minio)
+	}
 }
 
 func (in *BackupSource) DeepCopy() *BackupSource {
@@ -382,6 +390,27 @@ func (in *BackupStorageS3) DeepCopy() *BackupStorageS3 {
 		return nil
 	}
 	out := new(BackupStorageS3)
+	in.DeepCopyInto(out)
+	return out
+}
+
+func (in *BackupStorageMinio) DeepCopyInto(out *BackupStorageMinio) {
+	*out = *in
+	if in.ForcePathStyle != nil {
+		out.ForcePathStyle = new(bool)
+		*out.ForcePathStyle = *in.ForcePathStyle
+	}
+	if in.CABundle != nil {
+		out.CABundle = new(SecretKeySelector)
+		*out.CABundle = *in.CABundle
+	}
+}
+
+func (in *BackupStorageMinio) DeepCopy() *BackupStorageMinio {
+	if in == nil {
+		return nil
+	}
+	out := new(BackupStorageMinio)
 	in.DeepCopyInto(out)
 	return out
 }

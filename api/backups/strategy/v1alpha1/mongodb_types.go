@@ -118,9 +118,10 @@ type MongoDBTemplate struct {
 	S3 *MongoDBStorageS3 `json:"s3,omitempty"`
 }
 
-// MongoDBStorageS3 mirrors the psmdb spec.backup.storages[<name>].s3 block the
-// driver injects. String fields support templating (e.g. Prefix uses
-// {{ .Application.metadata.namespace }}/{{ .Application.metadata.name }}).
+// MongoDBStorageS3 carries the S3 coordinates the driver injects as a psmdb
+// storage of type minio (spec.backup.storages[<name>].minio), the storage type
+// that can trust a private CA. String fields support templating (e.g. Prefix
+// uses {{ .Application.metadata.namespace }}/{{ .Application.metadata.name }}).
 type MongoDBStorageS3 struct {
 	// Bucket is the S3 bucket name (the COSI-assigned system bucket).
 	// +optional
@@ -142,8 +143,15 @@ type MongoDBStorageS3 struct {
 	// +optional
 	ForcePathStyle *bool `json:"forcePathStyle,omitempty"`
 	// InsecureSkipTLSVerify disables S3 endpoint certificate verification.
+	// Ignored when EndpointCASecretName is set.
 	// +optional
 	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
+	// EndpointCASecretName names a Secret in the application namespace whose
+	// ca.crt the endpoint certificate is verified against. The psmdb operator
+	// hands it to percona-backup-mongodb as SSL_CERT_FILE, which replaces the
+	// system trust store, so set it only for an endpoint behind a private CA.
+	// +optional
+	EndpointCASecretName string `json:"endpointCASecretName,omitempty"`
 }
 
 // MongoDBStatus reports observed state for the strategy CR. Driver controllers
