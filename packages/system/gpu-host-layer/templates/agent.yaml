@@ -82,6 +82,8 @@ spec:
       containers:
         - name: agent
           image: {{ .Values.agent.image | quote }}
+          args:
+            - --state-dir=/run/gpu-host-agent
           securityContext:
             # Writes current_vgpu_type in sysfs, which a privileged container
             # gets read-write, and opens /dev/nvidia* through NVML.
@@ -101,7 +103,15 @@ spec:
             - name: nvml-lib
               mountPath: /host-driver-lib/libnvidia-ml.so.1
               readOnly: true
+            - name: state
+              mountPath: /run/gpu-host-agent
       volumes:
+        # A pending plugin restart has to survive the agent's own restart and
+        # die with the boot, when the plugin starts fresh anyway.
+        - name: state
+          hostPath:
+            path: /run/cozystack-gpu-host-agent
+            type: DirectoryOrCreate
         - name: nvml-lib
           hostPath:
             path: {{ required "devicePlugin.hostNVMLLibrary is required" .Values.devicePlugin.hostNVMLLibrary | quote }}

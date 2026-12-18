@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -29,16 +31,36 @@ type Agent struct {
 	Namer          TypeNamer
 	Log            logr.Logger
 
-	// pluginCurrent is false until the plugin has been restarted once by this
-	// process: a write whose restart failed before the agent itself restarted
-	// leaves no trace in sysfs, so every start restarts the plugin once.
+	// StateDir holds a marker for a profile write whose plugin restart has
+	// not happened yet. It has to outlive the agent's container and must not
+	// outlive the node's boot, as a directory under the host's /run does.
+	// Empty means no marker, and then every start restarts the plugin once,
+	// since a write whose restart was lost leaves no trace in sysfs.
+	StateDir string
+
+	started       bool
 	pluginCurrent bool
 }
+
+const pendingRestartFile = "plugin-restart-pending"
 
 // Sync applies the node's profiles once.
 func (a *Agent) Sync(ctx context.Context) error {
 	node, err := a.Client.CoreV1().Nodes().Get(ctx, a.NodeName, metav1.GetOptions{})
 	if err != nil {
+		return err
+	}
+	if !a.started {
+		pending, err := a.restartPending()
+		if err != nil {
+			return err
+		}
+		a.pluginCurrent = a.StateDir != "" && !pending
+		a.started = true
+	}
+	// Recorded before any write, so an agent that dies between a write and
+	// the restart leaves the marker for the next one.
+	if err := a.recordPendingRestart(); err != nil {
 		return err
 	}
 	changed, applyErr := Apply(a.SysfsRoot, DesiredProfiles(node.Labels), a.Namer, a.Log)
@@ -51,7 +73,43 @@ func (a *Agent) Sync(ctx context.Context) error {
 		}
 		a.pluginCurrent = true
 	}
-	return applyErr
+	return errors.Join(applyErr, a.clearPendingRestart())
+}
+
+func (a *Agent) restartPending() (bool, error) {
+	if a.StateDir == "" {
+		return false, nil
+	}
+	_, err := os.Stat(filepath.Join(a.StateDir, pendingRestartFile))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking for a pending plugin restart: %w", err)
+	}
+	return true, nil
+}
+
+func (a *Agent) recordPendingRestart() error {
+	if a.StateDir == "" {
+		return nil
+	}
+	f, err := os.OpenFile(filepath.Join(a.StateDir, pendingRestartFile), os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("recording a pending plugin restart: %w", err)
+	}
+	return f.Close()
+}
+
+func (a *Agent) clearPendingRestart() error {
+	if a.StateDir == "" {
+		return nil
+	}
+	err := os.Remove(filepath.Join(a.StateDir, pendingRestartFile))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clearing the pending plugin restart: %w", err)
+	}
+	return nil
 }
 
 func (a *Agent) restartPlugin(ctx context.Context) error {

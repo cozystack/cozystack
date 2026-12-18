@@ -68,6 +68,28 @@ tests:
           path: spec.template.spec.serviceAccountName
           value: gpu-host-agent
 
+  - it: keeps a pending plugin restart in the host's /run, which a reboot clears
+    template: templates/agent.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --state-dir=/run/gpu-host-agent
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: state
+            hostPath:
+              path: /run/cozystack-gpu-host-agent
+              type: DirectoryOrCreate
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: state
+            mountPath: /run/gpu-host-agent
+
   - it: keeps an NVML library path with a space and a hash as one string
     template: templates/agent.yaml
     documentSelector:
