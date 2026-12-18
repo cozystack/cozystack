@@ -81,3 +81,13 @@ tests:
           content:
             name: BACKUP_STORAGE_INSECURE_SKIP_TLS_VERIFY
             value: "true"
+
+  - it: hands the controller insecureSkipTLSVerify normalised, as every strategy gets it
+    set:
+      backupStorage.insecureSkipTLSVerify: "True"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_INSECURE_SKIP_TLS_VERIFY
+            value: "true"
