@@ -1,3 +1,4 @@
+{{- if .Values.components.grafana }}
 {{- /*
   OIDC user reconcile Job — runs as Helm post-install,post-upgrade
   hook and syncs `spec.oidc.users` into the release's Grafana org via
@@ -313,4 +314,5 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+{{- end }}
 {{- end }}

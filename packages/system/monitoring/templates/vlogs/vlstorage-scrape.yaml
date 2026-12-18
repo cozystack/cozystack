@@ -11,6 +11,13 @@ spec:
     relabelConfigs:
     - sourceLabels: [__meta_kubernetes_pod_node_name]
       targetLabel: node
+    {{- /* vlstorage reports its effective cap under one name for both
+           limits; the cap alert concerns only the byte cap a store chose. */}}
+    metricRelabelConfigs:
+    - sourceLabels: [__name__]
+      regex: vl_max_disk_space_usage_bytes
+      targetLabel: retention_cap
+      replacement: {{ ternary "bytes" "percent" (not (empty .retentionDiskUsage)) }}
   selector:
     matchLabels:
       app.kubernetes.io/component: monitoring
