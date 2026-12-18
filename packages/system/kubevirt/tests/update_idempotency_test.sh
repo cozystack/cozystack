@@ -127,7 +127,8 @@ missing_dfg="$tmpdir/missing-dfg.yaml"
 sed "$DFG_BLOCK_RANGE{/^      featureGates:\$/!d}" "$src" >"$missing_dfg"
 assert_absent "$DFG" "$missing_dfg"
 assert_absent '      - Template' "$missing_dfg"
-assert_absent '      - ExternalNetResourceInjection' "$missing_dfg"
+# The featureGates block lists the gate too when cozyplane turns it on.
+assert_count 1 '      - ExternalNetResourceInjection' "$missing_dfg"
 assert_absent '      # Template is Beta' "$missing_dfg"
 assert_present '{{- range .Values.extraFeatureGates }}' "$missing_dfg"
 if ! run_update "$missing_dfg"; then
@@ -135,7 +136,7 @@ if ! run_update "$missing_dfg"; then
 fi
 assert_count 1 "$DFG" "$missing_dfg"
 assert_count 1 '      - Template' "$missing_dfg"
-assert_count 1 '      - ExternalNetResourceInjection' "$missing_dfg"
+assert_count 2 '      - ExternalNetResourceInjection' "$missing_dfg"
 assert_count 1 '{{- range .Values.extraFeatureGates }}' "$missing_dfg"
 
 # --- case 6: the block the sed rebuilds must equal the one committed in the
