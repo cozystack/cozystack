@@ -147,6 +147,7 @@ When the MongoDB release is uninstalled, the operator finalizers reclaim release
 - `<release>-ssl-old` and `<release>-ssl-internal-old`, only if a rotation was interrupted. These are operator scratch state, not residue: the operator snapshots the previous leaf certificates under these names when it rotates the cert-manager chain, and deletes them itself in the same pass once the merged CA has landed in the live secrets. They are created with no ownerReference, so a rotation interrupted between the snapshot and the merge can leave them behind, and those stragglers do survive uninstall.
 
   > **Do not delete these while a rotation is in flight.** The operator reads the previous CA back out of exactly these two names to build the merged trust bundle that keeps pods on old and new certificates talking to each other during the rolling restart. Removing them mid-rotation destroys the only copy of the old CA. Sweep them only if they are still present long after the cluster has settled, which indicates an interrupted rotation rather than one in progress.
+- `PerconaServerMongoDBBackup` objects and their archives in the bucket: backups outlive the release. For backups taken to the release's own bucket, a post-delete hook removes the operator's `percona.com/delete-backup` finalizer. Once the cluster is gone the operator needs `<release>-s3-creds` to honour it, and `helm uninstall` has deleted that Secret, so deleting such a backup, or the namespace that holds it, would hang. Deleting a released backup therefore leaves its archive in the bucket. Backups taken to the system bucket keep the finalizer.
 
 **Recovery from a stuck deletion:**
 
@@ -157,6 +158,12 @@ kubectl --namespace <namespace> patch psmdb <release> --type merge --patch '{"me
 ```
 
 Note that this skips the operator-driven cleanup — PVCs and operator-managed secrets will remain orphaned and must be removed manually.
+
+A release uninstalled without that hook, for example before it existed, can leave backups that hang in `Terminating` while the operator logs that `<release>-s3-creds` is not found. Clear their finalizers the same way; the archives stay in the bucket:
+
+```bash
+kubectl --namespace <namespace> patch psmdb-backup <backup> --type merge --patch '{"metadata":{"finalizers":[]}}'
+```
 
 If you need to retain data, take a backup before deletion. Refer to the [Percona Operator for MongoDB documentation](https://docs.percona.com/percona-operator-for-mongodb/) for backup/restore workflows.
 
