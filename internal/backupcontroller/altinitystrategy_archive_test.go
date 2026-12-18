@@ -1579,3 +1579,68 @@ func TestCleanupAltinityBackup_WaitsForADeletingJob(t *testing.T) {
 		t.Error("expected a requeue while the Job is being deleted, not a release on its stale completion")
 	}
 }
+
+// An archive delete can be the sidecar's first S3 call since its Pod
+// started, which fixes the trust pool it keeps: with a platform CA, the
+// delete waits for the namespace's CA Secret and projects it before the Job.
+func TestCleanupAltinityBackup_ProjectsThePlatformCAFirst(t *testing.T) {
+	for name, withCA := range map[string]bool{"CA Secret missing": false, "CA Secret present": true} {
+		t.Run(name, func(t *testing.T) {
+			backup := altinityCleanupBackup("ch-bk")
+			backup.Spec.DriverMetadata[altinityBucketKey] = "bucket-a"
+			creds := altinityCredsSecret("bucket-a")
+			creds.Labels = map[string]string{managedByLabel: managedByValue}
+			source := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "platform-creds", Namespace: "cozy-system"},
+				Data: map[string][]byte{
+					"accessKey": []byte("AK"), "secretKey": []byte("SK"),
+					"endpoint": []byte("s3.example.com"), "bucketName": []byte("bucket-a"),
+				},
+			}
+			objs := append(altinityCleanupFixtures(backup), creds, source)
+			if withCA {
+				objs = append(objs, &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "s3-ca", Namespace: "tenant-test"},
+					Data:       map[string][]byte{"ca.crt": []byte("PEM")},
+				})
+			}
+			c, s := newAltinityCleanupClient(objs...)
+			cfg := altinityTestCredentials
+			cfg.EndpointCASecretName = "s3-ca"
+			r := &BackupReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10), CredentialsConfig: cfg}
+			if !withCA {
+				// Settle the projection long ago, so that only the missing CA
+				// can hold the delete.
+				ctx := context.Background()
+				if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-test"); err != nil {
+					t.Fatalf("project: %v", err)
+				}
+				settled := &corev1.Secret{}
+				if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-test", Name: "cozy-backups-creds"}, settled); err != nil {
+					t.Fatalf("get projected Secret: %v", err)
+				}
+				settled.Annotations[credentialsUpdatedAtAnnotation] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+				if err := c.Update(ctx, settled); err != nil {
+					t.Fatalf("age the stamp: %v", err)
+				}
+			}
+			res, err := r.cleanupOnDelete(context.Background(), backup)
+			if err != nil {
+				t.Fatalf("cleanupOnDelete: %v", err)
+			}
+			if jobs := listJobs(t, c); len(jobs) != 0 {
+				t.Errorf("a cleanup Job was created before the platform CA reached the sidecar")
+			}
+			if res.RequeueAfter <= 0 {
+				t.Errorf("RequeueAfter = %s, want the delete held", res.RequeueAfter)
+			}
+			got := &corev1.Secret{}
+			if err := c.Get(context.Background(), client.ObjectKey{Namespace: "tenant-test", Name: "cozy-backups-creds"}, got); err != nil {
+				t.Fatalf("get projected Secret: %v", err)
+			}
+			if _, projected := got.Data[clickHouseBackupCAKey]; projected != withCA {
+				t.Errorf("%s projected = %v, want %v", clickHouseBackupCAKey, projected, withCA)
+			}
+		})
+	}
+}

@@ -1961,6 +1961,7 @@ func TestReconcileAltinity_RefusesABackupTheEndpointCACannotReach(t *testing.T) 
 		caSecretName    string
 		useSystemBucket bool
 		secret          *corev1.Secret
+		ownCA           bool
 		wantFailed      bool
 	}{
 		{name: "CA Secret present", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"ca.crt": []byte("PEM")})},
@@ -1969,6 +1970,7 @@ func TestReconcileAltinity_RefusesABackupTheEndpointCACannotReach(t *testing.T) 
 		{name: "CA Secret without a bundle", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"tls.key": []byte("KEY")}), wantFailed: true},
 		{name: "CA Secret with an empty ca.crt", caSecretName: "s3-ca", useSystemBucket: true, secret: endpointCASecret("tenant-test", map[string][]byte{"ca.crt": {}}), wantFailed: true},
 		{name: "application on its own bucket", caSecretName: "s3-ca"},
+		{name: "application with its own endpointCA", caSecretName: "s3-ca", useSystemBucket: true, ownCA: true},
 		{name: "no platform CA", useSystemBucket: true},
 	}
 	for _, tc := range cases {
@@ -1987,6 +1989,11 @@ func TestReconcileAltinity_RefusesABackupTheEndpointCACannotReach(t *testing.T) 
 				objs = append(objs, tc.secret)
 			}
 			app := onSystemBucket(t, newAltinityClickHouseApp("ch-test", "tenant-test"), tc.useSystemBucket)
+			if tc.ownCA {
+				if err := unstructured.SetNestedField(app.Object, "my-s3-ca", "spec", "backup", "endpointCA", "name"); err != nil {
+					t.Fatalf("set endpointCA: %v", err)
+				}
+			}
 			r, _, _ := newAltinityTestEnv(t, app, clientfake.NewClientBuilder().WithObjects(objs...))
 			r.CredentialsConfig.EndpointCASecretName = tc.caSecretName
 			resolved := &ResolvedBackupConfig{

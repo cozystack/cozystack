@@ -194,8 +194,8 @@ func ProjectBackupCredentials(ctx context.Context, c client.Client, cfg BackupCr
 	cloud := buildVeleroCredentialsFile(creds.accessKey, creds.secretKey)
 	clickHouseConfig, skipped, err := buildClickHouseBackupConfig(creds, cfg)
 	for _, s := range skipped {
-		// The chart refuses such a value at render time, so only an env set
-		// around it gets here. It concerns the ClickHouse file alone, and
+		// A value the chart passes through verbatim, or an env set around
+		// the chart, gets here. It concerns the ClickHouse file alone, and
 		// failing the projection would take every other driver's
 		// credentials down with it.
 		log.FromContext(ctx).Error(s.err, "left "+s.key+" out of "+clickHouseBackupConfigKey, "namespace", targetNamespace)

@@ -951,7 +951,7 @@ func TestProject_CarriesTheEndpointCAForClickHouse(t *testing.T) {
 	if v := string(get().Data[clickHouseBackupCAKey]); v != "PEM" {
 		t.Errorf("%s = %q, want the ca.crt of the CA Secret", clickHouseBackupCAKey, v)
 	}
-	ca.Data = map[string][]byte{"tls.crt": []byte("TLS PEM")}
+	ca.Data = map[string][]byte{"ca.crt": {}, "tls.crt": []byte("TLS PEM")}
 	if err := c.Update(ctx, ca); err != nil {
 		t.Fatalf("update CA Secret: %v", err)
 	}
@@ -959,7 +959,7 @@ func TestProject_CarriesTheEndpointCAForClickHouse(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if v := string(get().Data[clickHouseBackupCAKey]); v != "TLS PEM" {
-		t.Errorf("%s = %q, want the tls.crt of a Secret without ca.crt", clickHouseBackupCAKey, v)
+		t.Errorf("%s = %q, want the tls.crt of a Secret with an empty ca.crt", clickHouseBackupCAKey, v)
 	}
 	if err := c.Delete(ctx, ca); err != nil {
 		t.Fatalf("delete CA Secret: %v", err)

@@ -136,13 +136,19 @@ const altinityCredentialsPropagation = 2 * time.Minute
 // useSystemBucket application in namespace cannot verify the platform S3
 // endpoint: backupStorage.endpointCASecretName names a Secret the namespace
 // lacks, so the projection carries no bundle for it. It returns "" when the
-// application does not use the system bucket, nothing is missing, or the
-// strategy Job jobName already exists: a run under way is left to finish.
+// application does not use the system bucket or trusts its own
+// backup.endpointCA, nothing is missing, or the Job jobName already exists:
+// a run under way is left to finish.
 func altinityEndpointCAMissing(ctx context.Context, c client.Client, cfg BackupCredentialsConfig, app map[string]any, namespace, jobName string) (string, error) {
 	if cfg.EndpointCASecretName == "" {
 		return "", nil
 	}
 	if useSystemBucket, _, _ := unstructured.NestedBool(app, "spec", "backup", "useSystemBucket"); !useSystemBucket {
+		return "", nil
+	}
+	// The application's own backup.endpointCA is on the sidecar's trust path
+	// too, and backups that verify through it must keep running.
+	if own, _, _ := unstructured.NestedString(app, "spec", "backup", "endpointCA", "name"); own != "" {
 		return "", nil
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: jobName}, &batchv1.Job{}); err == nil {
@@ -1178,6 +1184,20 @@ func (r *BackupReconciler) cleanupAltinityBackup(ctx context.Context, backup *ba
 		}
 		if wait := altinityCleanupRetryWait(ctx, backup, time.Now()); wait > 0 {
 			return ctrl.Result{RequeueAfter: wait}, nil
+		}
+		// The delete may be the sidecar's first S3 call since its Pod started,
+		// and that call fixes its trust pool for good: a platform CA must be
+		// projected, and reach the sidecar, before it.
+		if r.CredentialsConfig.EndpointCASecretName != "" {
+			if perr := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, backup.Namespace); perr != nil {
+				return ctrl.Result{}, perr
+			}
+		}
+		if missing, merr := altinityEndpointCAMissing(ctx, r.Client, r.CredentialsConfig, app.Object, backup.Namespace, jobKey.Name); merr != nil {
+			return ctrl.Result{}, merr
+		} else if missing != "" {
+			logger.Info("holding the Altinity archive delete", "backup", backup.Name, "reason", missing)
+			return ctrl.Result{RequeueAfter: altinityCredentialsPropagation}, nil
 		}
 		// A sidecar that has not taken up the projected credentials yet still
 		// serves the bucket before them and answers "not found" there.
