@@ -65,12 +65,12 @@ tests:
   # (cr.CompareVersion("1.22.0") >= 0 in pkg/psmdb/tls/tls.go)
   ############################################################
 
-  - it: crVersion is hardcoded to 1.22.0
+  - it: crVersion is hardcoded to 1.23.0
     documentIndex: 0
     asserts:
       - equal:
           path: spec.crVersion
-          value: 1.22.0
+          value: 1.23.0
 
   ############################################################
   # splitHorizons: per-pod external hostnames for external TLS

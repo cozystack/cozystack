@@ -18,7 +18,7 @@ CR. The operator creates the full certificate chain itself:
      rather than bake it into an image or ConfigMap.
   3. CA-backed Issuer
   4. Leaf server+client cert, lifetime left to the operator's own
-     certValidityDuration default (90 days at 1.22.0 — an operator default this
+     certValidityDuration default (90 days at 1.23.0 — an operator default this
      chart deliberately does not pin, so treat the number as informational) and
      reissued by it without client action, with a SAN
      list covering the per-replset service (short, namespace, FQDN), the
@@ -79,7 +79,7 @@ spec:
     paired with re-checking that wording in internal/backupcontroller/
     psmdbstrategy_controller.go (psmdbErrorIsUnresolvedStorage).
   */}}
-  crVersion: 1.22.0
+  crVersion: 1.23.0
   clusterServiceDNSSuffix: svc.{{ $clusterDomain }}
   secrets:
     users: {{ .Release.Name }}-percona-server-mongodb-users
@@ -288,7 +288,7 @@ spec:
 
   backup:
     enabled: {{ .Values.backup.enabled | default false }}
-    image: percona/percona-backup-mongodb:2.11.0
+    image: percona/percona-backup-mongodb:2.15.0
     {{- /*
       useSystemBucket: keep enabled (so the pbm agents run) but omit the static
       storage/tasks/pitr. The chart cannot know the platform bucket/endpoint at
