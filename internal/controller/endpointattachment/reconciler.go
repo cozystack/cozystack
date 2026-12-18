@@ -205,16 +205,34 @@ func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAtt
 			fmt.Sprintf("Service %s has no selector: its endpoints are managed by hand, and a mirror carries the selector, not the endpoints", endpoint.Name))
 		return ctrl.Result{}, r.withdrawAll(ctx, ea)
 	}
+	// endpoint.address picks one VPC address of a VM, which only a
+	// FloatingIP can bind: cozy-proxy and a mirrored Service reach the pod's
+	// own address alone.
+	address := ea.Spec.Endpoint.Address
+	if address != "" && lb.Method != cozyv1alpha1.ExposureMethodWholeIP {
+		method := string(lb.Method)
+		if method == "" {
+			method = "unset"
+		}
+		setUnprovisioned(ea, cozyv1alpha1.ReasonAddressUnsupported,
+			fmt.Sprintf("endpoint.address %s selects one of a VM's VPC addresses, which only method WholeIP binds; method is %s", address, method))
+		return ctrl.Result{}, r.withdrawAll(ctx, ea)
+	}
 	var vb vpcBackends
 	vpcPath := false
 	if lb.Method != "" {
 		if vb, err = r.resolveVPCBackends(ctx, ea, endpoint); err != nil {
 			return ctrl.Result{}, err
 		}
+		if address != "" && vb.Pods > 0 && !vb.InVPC {
+			setUnprovisioned(ea, cozyv1alpha1.ReasonAddressUnsupported,
+				fmt.Sprintf("endpoint.address %s selects a further address in a cozyplane VPC, and the backends of Service %s are not in a cozyplane VPC; clear endpoint.address", address, endpoint.Name))
+			return ctrl.Result{}, r.withdrawAll(ctx, ea)
+		}
 		// A stopped VM has no backend pod to read; a binding it already has
 		// for this endpoint stays, rather than flipping to a cozy-proxy
 		// Service until it starts.
-		vpcPath = vb.InVPC || (vb.Pods == 0 && fip != nil && bindsEndpoint(fip, endpoint.Name))
+		vpcPath = vb.InVPC || (vb.Pods == 0 && fip != nil && bindsEndpoint(fip, endpoint.Name, address))
 		if !vpcPath && !r.CozyProxyContractImplemented {
 			setUnprovisioned(ea, cozyv1alpha1.ReasonDatapathUnavailable,
 				fmt.Sprintf("method %s needs a datapath implementing the %s Service contract, which this platform does not declare; no Service is rendered so the address is not attracted", lb.Method, ServiceProxyName))
