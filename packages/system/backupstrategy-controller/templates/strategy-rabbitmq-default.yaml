@@ -120,7 +120,7 @@ spec:
             # Skip-verify is an explicit opt-in, never a silent fallback; off by
             # default so the platform bucket's ACME cert verifies unaided.
             - name: S3_INSECURE_SKIP_VERIFY
-              value: {{ .Values.backupStorage.insecureSkipTLSVerify | quote }}
+              value: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |

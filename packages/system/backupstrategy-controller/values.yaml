@@ -137,24 +137,37 @@ backupStorage:
   # endpointCASecretName — optional Secret (key ca.crt) with the CA of a
   # private-CA S3 endpoint (e.g. a self-signed SeaweedFS). The redis, kafka,
   # rabbitmq and kubernetes strategy Pods mount it from the app namespace at
-  # /etc/s3-ca and verify the endpoint against it. The mount is optional and
-  # nothing projects the Secret, so it has to be created in every app
-  # namespace that backs up to such an endpoint; where it is missing the Pod
-  # verifies against the image CA store, which fails for a private CA rather
-  # than skipping verification. Set it only for a private-CA endpoint: a
-  # mounted CA replaces the image CA store for that Pod, so a publicly
-  # trusted endpoint stops verifying. Empty by default: the projected endpoint
-  # is always https and the platform bucket's ACME cert verifies against the
-  # image's system CA store unaided.
+  # /etc/s3-ca and verify the endpoint against it, and the cozy-default
+  # Velero BSL reads it from velero.namespace. Nothing projects the Secret,
+  # so it has to be created in each of those namespaces; where a strategy
+  # Pod's optional mount finds none, the Pod verifies against the image CA
+  # store, which fails for a private CA rather than skipping verification.
+  # Set it only for a private-CA endpoint: a mounted CA replaces the image CA
+  # store for that Pod, so a publicly trusted endpoint stops verifying. Empty
+  # by default: the projected endpoint is always https and the platform
+  # bucket's ACME cert verifies against the image's system CA store unaided.
   endpointCASecretName: ""
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
   # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
-  # mounted, for any endpoint, the platform bucket included. The MongoDB
-  # strategy, which mounts no CA, passes it to its driver as is. Off by
-  # default and an explicit opt-in, never a fallback: leaving it false keeps
-  # an untrusted-cert endpoint failing closed instead of silently insecure.
-  # Prefer endpointCASecretName for a self-signed endpoint.
+  # mounted, for any endpoint, the platform bucket included, and in the
+  # cozy-default Velero BSL, object-store plugin and data mover alike, unless
+  # endpointCASecretName is set. The MongoDB strategy, which mounts no CA,
+  # passes it to its driver as is. Off by default and an explicit opt-in,
+  # never a fallback: leaving it false keeps an untrusted-cert endpoint
+  # failing closed instead of silently insecure. Prefer endpointCASecretName
+  # for a self-signed endpoint.
   insecureSkipTLSVerify: false
+  # checksumAlgorithm is passed to the cozy-default Velero
+  # BackupStorageLocation and controls the per-object checksum
+  # velero-plugin-for-aws adds to uploads. Unset (null, the default) renders
+  # nothing, so the plugin keeps its own default of CRC32. An empty string is
+  # a distinct, explicit value that turns checksums off, multipart uploads
+  # included (that half needs velero-plugin-for-aws v1.14.5 or later, which
+  # the velero package pins), for an S3 implementation that rejects the CRC32
+  # trailer (NetApp ONTAP answers such an upload with 400 InvalidArgument). A named algorithm, spelled as the AWS
+  # SDK spells it (CRC32, CRC32C, SHA1, SHA256, CRC64NVME, ...), selects that
+  # one instead; a boolean, a number or a lowercase name fails the render.
+  checksumAlgorithm: null
   # systemNamespaces — namespaces where the controller eagerly projects
   # cozy-backups-creds so long-lived static references (Velero BSL, FDB
   # operator deployments) keep finding the Secret without on-demand

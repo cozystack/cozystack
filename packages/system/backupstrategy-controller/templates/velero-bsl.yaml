@@ -23,6 +23,15 @@ spec:
   objectStorage:
     bucket: {{ $bucketName | quote }}
     prefix: velero
+    {{- /* Velero resolves caCertRef in the BSL's own namespace, for the object
+           store plugin and the data mover alike. Not optional: a missing
+           Secret turns the BSL Unavailable with the reason, instead of quietly
+           verifying against the system CA store. */}}
+    {{- with .Values.backupStorage.endpointCASecretName }}
+    caCertRef:
+      name: {{ . | quote }}
+      key: ca.crt
+    {{- end }}
   credential:
     # cozy-backups-creds in cozy-velero is refreshed by the
     # SystemCredentialsProjector runnable on a 1-minute tick. The `cloud`
@@ -33,5 +42,22 @@ spec:
     region: {{ .Values.backupStorage.region | quote }}
     s3ForcePathStyle: {{ include "backupstrategy-controller.forcePathStyle" . | quote }}
     s3Url: {{ include "backupstrategy-controller.endpoint" . | quote }}
+    {{- if and (eq (include "backupstrategy-controller.insecureSkipTLSVerify" .) "true") (not .Values.backupStorage.endpointCASecretName) }}
+    insecureSkipTLSVerify: "true"
+    {{- end }}
+    {{- /* A rendered key with an empty value turns the checksum off; an absent
+           value (null) lets the plugin keep its CRC32 default. kindIs "invalid"
+           is how a null is told from the empty string an admin sets on purpose.
+           The plugin fails Init on a name the AWS SDK does not know, which
+           leaves the BSL Unavailable, so a value that cannot be an SDK name
+           (a boolean, a number, lowercase) fails the render instead. The SDK's
+           list itself is not repeated here: it grows with plugin bumps. */}}
+    {{- $checksum := .Values.backupStorage.checksumAlgorithm }}
+    {{- if not (kindIs "invalid" $checksum) }}
+    {{- if not (and (kindIs "string" $checksum) (regexMatch "^([A-Z][A-Z0-9]*)?$" $checksum)) }}
+    {{- fail (printf "backupStorage.checksumAlgorithm must be unset, empty, or an uppercase AWS SDK checksum name such as CRC32C, got %v" $checksum) }}
+    {{- end }}
+    checksumAlgorithm: {{ $checksum | quote }}
+    {{- end }}
 {{- end }}
 {{- end }}
