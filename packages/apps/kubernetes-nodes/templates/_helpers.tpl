@@ -164,7 +164,9 @@ the open-kernel-modules extension, since the proprietary one loads, creates
 {{-         end -}}
 {{-         $vendor = dig "spec" "vendor" "" $class -}}
 {{-       end -}}
-{{-       $nvidia = eq $vendor "nvidia" -}}
+{{- /* GPUClass.spec.vendor is free text, and NVIDIA is as likely as
+               nvidia; the module rule must not depend on how it was typed. */ -}}
+{{-       $nvidia = eq (lower $vendor) "nvidia" -}}
 {{-     end -}}
 {{-     if $nvidia -}}
 {{-       $modules = list (dict "name" "nvidia" "parameters" (list "NVreg_NvLinkDisable=1")) (dict "name" "nvidia_uvm") (dict "name" "nvidia_drm") (dict "name" "nvidia_modeset") -}}
