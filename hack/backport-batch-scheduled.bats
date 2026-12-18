@@ -169,7 +169,9 @@ notify --line release-1.6 --push" ]
   # The App's key is held by the backport environment, which hands it only to
   # the job that declares it.
   [ "$(yq -r '.jobs.batch.environment' "$WF")" = "backport" ]
-  [ "$(yq -r "$mint | .with.\"app-id\"" "$WF")" = '${{ vars.BACKPORT_APP_ID }}' ]
+  # The action deprecated app-id for client-id.
+  [ "$(yq -r "$mint | .with.\"client-id\"" "$WF")" = '${{ vars.BACKPORT_CLIENT_ID }}' ]
+  [ "$(yq -r "$mint | .with | has(\"app-id\")" "$WF")" = "false" ]
   [ "$(yq -r "$mint | .with.\"private-key\"" "$WF")" = '${{ secrets.BACKPORT_APP_PRIVATE_KEY }}' ]
   [ "$(yq -r "$mint | .with.owner" "$WF")" = "cozystack" ]
   [ "$(yq -r "$mint | .with.repositories" "$WF")" = "cozystack" ]
