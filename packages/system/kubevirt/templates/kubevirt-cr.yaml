@@ -56,9 +56,6 @@
 {{- $staticDisabledFeatureGates = append $staticDisabledFeatureGates "ImageVolume" -}}
 {{- end -}}
 {{- $enabledGates := concat $staticFeatureGates (.Values.extraFeatureGates | default list) -}}
-{{- if .Values.externalNetResourceInjection -}}
-{{- $enabledGates = append $enabledGates "ExternalNetResourceInjection" -}}
-{{- end -}}
 {{- $disabledGates := concat $staticDisabledFeatureGates (.Values.disabledFeatureGates | default list) -}}
 {{- range $gate := $disabledGates -}}
 {{- if has $gate $enabledGates -}}
@@ -121,11 +118,6 @@ spec:
       - CPUManager
       - GPU
       - VMExport
-      {{- if .Values.externalNetResourceInjection }}
-      # Listed rather than left to its Beta default, so the disabledFeatureGates
-      # value cannot switch it off under a VM whose networks need it.
-      - ExternalNetResourceInjection
-      {{- end }}
       {{- range .Values.extraFeatureGates }}
       - {{ . }}
       {{- end }}
