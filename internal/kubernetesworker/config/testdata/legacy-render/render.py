@@ -3,7 +3,7 @@ case and mode: "legacy" renders the stored values, "classed" renders the pool
 moved onto its migration class from classes.json. The class, renderer and defaults
 annotations in top-level MachineDeployment metadata are left out of the
 digest: the class-aware chart adds them outside every worker template. So are
-the autoscaler's capacity label and taint hints, which the chart before
+the autoscaler's capacity label, taint and GPU hints, which the chart before
 WorkerClass never rendered and the rollback proof skips too.
 
 Usage: render.py CHART_DIR FIXTURES TEMP MODE[,MODE]"""
@@ -76,7 +76,7 @@ def strip(node):
     if isinstance(node, dict):
         return {k: strip(v) for k, v in node.items()}
     if isinstance(node, str) and '\nkind: MachineDeployment\n' in '\n' + node:
-        ignored = ('    workerclasses.cozystack.io/class:', '    workerclasses.cozystack.io/renderer:', '    workerclasses.cozystack.io/defaults:', '    capacity.cluster-autoscaler.kubernetes.io/labels:', '    capacity.cluster-autoscaler.kubernetes.io/taints:')
+        ignored = ('    workerclasses.cozystack.io/class:', '    workerclasses.cozystack.io/renderer:', '    workerclasses.cozystack.io/defaults:', '    capacity.cluster-autoscaler.kubernetes.io/labels:', '    capacity.cluster-autoscaler.kubernetes.io/taints:', '    capacity.cluster-autoscaler.kubernetes.io/gpu-type:', '    capacity.cluster-autoscaler.kubernetes.io/gpu-count:')
         return '\n'.join(line for line in node.split('\n') if not line.startswith(ignored))
     return node
 
@@ -88,7 +88,7 @@ assert strip(_probe).count('workerclasses.cozystack.io/class:') == 1
 assert '        workerclasses.cozystack.io/class: c' in strip(_probe)
 assert len(strip(_probe)) < len(_probe)
 assert strip(_probe.replace('MachineDeployment', 'KubevirtMachineTemplate')) == _probe.replace('MachineDeployment', 'KubevirtMachineTemplate')
-for _hint in ('capacity.cluster-autoscaler.kubernetes.io/labels', 'capacity.cluster-autoscaler.kubernetes.io/taints'):
+for _hint in ('capacity.cluster-autoscaler.kubernetes.io/labels', 'capacity.cluster-autoscaler.kubernetes.io/taints', 'capacity.cluster-autoscaler.kubernetes.io/gpu-type', 'capacity.cluster-autoscaler.kubernetes.io/gpu-count'):
     _hinted = _probe.replace('  annotations:\n', '  annotations:\n    ' + _hint + ': x\n', 1)
     assert strip(_hinted) == strip(_probe), _hint
 
