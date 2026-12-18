@@ -37,7 +37,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if m.ShortTermStore != "shortterm" || m.LongTermStore != "longterm" || m.ShortTermRetention != 72*time.Hour {
 		t.Errorf("metrics store defaults changed: %+v", m)
 	}
-	if m.Limits.MaxRange != 30*24*time.Hour || m.Limits.MaxPoints != 11000 || m.Limits.MaxTimeout != 30*time.Second {
+	if m.Limits.MaxRange != 30*24*time.Hour || m.Limits.MaxPoints != 11000 || m.Limits.MaxTimeout != 30*time.Second || m.Limits.MaxExportSeries != 10000 {
 		t.Errorf("metrics limit defaults changed: %+v", m.Limits)
 	}
 	if m.App.Lookback != 30*24*time.Hour || m.App.MaxPods != 500 || m.App.MaxPVCs != 500 {
@@ -119,6 +119,7 @@ func TestParseFlagsInvalid(t *testing.T) {
 		{"--metrics-shortterm-retention=0s"},
 		{"--metrics-max-range=0s"},
 		{"--metrics-max-points=1"},
+		{"--metrics-export-max-series=0"},
 		{"--metrics-max-timeout=0s"},
 		{"--metrics-app-lookback=-1h"},
 		// Every query reads some time before its window, so a zero lookback
