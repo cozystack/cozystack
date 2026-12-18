@@ -31,6 +31,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/cozystack/cozystack/internal/gpu/model"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/apis/apps/validation"
 )
@@ -63,8 +64,23 @@ func parseDeclaredQuotas(raw []byte) (map[string]resource.Quantity, error) {
 	}
 	var quotas map[string]resource.Quantity
 	if declared, ok := values[resourceQuotasField]; ok {
-		if err := json.Unmarshal(declared, &quotas); err != nil {
+		var entries map[string]json.RawMessage
+		if err := json.Unmarshal(declared, &entries); err != nil {
 			return nil, fmt.Errorf("decode tenant values: %w", err)
+		}
+		quotas = make(map[string]resource.Quantity, len(entries))
+		for key, entry := range entries {
+			// validateTenantGPUBudget carves these out of their owners, with
+			// usage counted from release entries; no ResourceQuota reports
+			// it, so they are not ordinary quotas.
+			if model.IsGPUQuotaKey(corev1.ResourceName(key)) {
+				continue
+			}
+			var amount resource.Quantity
+			if err := json.Unmarshal(entry, &amount); err != nil {
+				return nil, fmt.Errorf("decode tenant values: %w", err)
+			}
+			quotas[key] = amount
 		}
 	}
 	// A negative amount would add to the budget its owner has left.
