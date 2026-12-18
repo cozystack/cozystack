@@ -1,0 +1,53 @@
+{
+  "title": "Chart Values",
+  "type": "object",
+  "properties": {
+    "defaultWorkerClass": {
+      "description": "Class assigned to a new standalone worker pool created without one, by the pool's `substrate` (a pool that sets none is on `kubevirt`), shipped as `{kubevirt: talos}`. `talos` names the platform Talos class; a custom class name is used as is. A substrate without an entry has no default, and a pool created on it must name its class. An empty class leaves its substrate without a default, as a missing entry does. A key is not checked against the substrates pools use, so a misspelt one is accepted and matches no pool. The platform class carries no Proxmox template, so a Proxmox default is a class the hoster publishes with `substrates.proxmox`. Changing it moves no existing pool.",
+      "type": "object",
+      "default": {
+        "kubevirt": "talos"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "platform": {
+      "description": "Platform OS settings. The controller generates the platform Talos class `talos-\u003chash\u003e` from `platform.talos` over the Talos release, schematic, factory URL and installer repository this version ships. Any change gives a new class for new pools; existing pools keep theirs.",
+      "type": "object",
+      "default": {
+        "talos": {}
+      },
+      "x-kubernetes-preserve-unknown-fields": true
+    },
+    "valuesNamespaces": {
+      "description": "Existing namespaces whose every Secret and ConfigMap the controller may GET. Without an entry it may read only Secrets named `cozystack-values`, which an Application's HelmRelease reads its values from; a pool whose HelmRelease takes values from other Secrets or ConfigMaps needs a Role granting GET on them to the `kubernetes-worker-classes` ServiceAccount in `cozy-system`, or the controller reports that it cannot resolve the pool's values. Empty grants no additional namespaces.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "replicas": {
+      "description": "Admission replicas. Controllers use leader election. Admission fails closed, so with one replica a node drain evicts the only webhook pod and every pool write fails until it runs again.",
+      "type": "integer",
+      "default": 2,
+      "minimum": 1
+    },
+    "resources": {
+      "description": "Controller and webhook resource requests and limits.",
+      "type": "object",
+      "default": {
+        "limits": {
+          "cpu": "500m",
+          "memory": "256Mi"
+        },
+        "requests": {
+          "cpu": "10m",
+          "memory": "64Mi"
+        }
+      },
+      "x-kubernetes-preserve-unknown-fields": true
+    }
+  }
+}

@@ -1,0 +1,435 @@
+[
+  {
+    "name": "Endpoints case",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "Endpoints": [
+              "https://mirror.example.com"
+            ]
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "SkipFallback case",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "SkipFallback": true,
+            "endpoints": [
+              "https://mirror.example.com"
+            ]
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "absent mirrors",
+    "values": {
+      "cluster": "k",
+      "talos": {},
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "both key spellings",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "Endpoints": [
+              "https://other.example.com"
+            ],
+            "endpoints": [
+              "https://mirror.example.com"
+            ]
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "empty mirror entry",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {}
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "empty mirrors",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {}
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "endpoint element null",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              null
+            ]
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "endpoints absent",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "skipFallback": false
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "endpoints empty",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": []
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "endpoints null",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": null
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "explicit false flags",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              "https://mirror.example.com"
+            ],
+            "overridePath": false,
+            "skipFallback": false
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "explicit true flags",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              "https://mirror.example.com"
+            ],
+            "overridePath": true,
+            "skipFallback": true
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "mirror entry null",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": null
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "null mirrors",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": null
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "ordinary mirror",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              "https://mirror.example.com"
+            ]
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": true
+  },
+  {
+    "name": "overridePath null",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              "https://mirror.example.com"
+            ],
+            "overridePath": null
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "skipFallback null",
+    "values": {
+      "cluster": "k",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              "https://mirror.example.com"
+            ],
+            "skipFallback": null
+          }
+        }
+      },
+      "version": "v1.35"
+    },
+    "accept": false
+  },
+  {
+    "name": "unknown member",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              "https://mirror.example.com"
+            ],
+            "unknown": "private-value"
+          }
+        }
+      }
+    },
+    "accept": false
+  },
+  {
+    "name": "unknown member null",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "talos": {
+        "registryMirrors": {
+          "ghcr.io": {
+            "endpoints": [
+              "https://mirror.example.com"
+            ],
+            "unknown": null
+          }
+        }
+      }
+    },
+    "accept": false
+  },
+  {
+    "name": "case Sysctls",
+    "values": {
+      "talos": {
+        "Sysctls": {
+          "a.b": "private-value"
+        }
+      }
+    },
+    "accept": false
+  },
+  {
+    "name": "factory Version",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "osImage": {
+        "factory": {
+          "Version": "v1.13.6"
+        }
+      }
+    },
+    "accept": false
+  },
+  {
+    "name": "factory imageFactoryUrl",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "osImage": {
+        "factory": {
+          "imageFactoryUrl": "https://factory.example.com"
+        }
+      }
+    },
+    "accept": false
+  },
+  {
+    "name": "builtin SchematicID",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "osImage": {
+        "builtin": {
+          "SchematicID": "abc",
+          "version": "v1.13.12"
+        }
+      }
+    },
+    "accept": true
+  },
+  {
+    "name": "kernelModules Name",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "kernelModules": [
+        {
+          "Name": "br_netfilter"
+        }
+      ]
+    },
+    "accept": false
+  },
+  {
+    "name": "kernelModules Parameters",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "kernelModules": [
+        {
+          "name": "nvidia",
+          "Parameters": [
+            "NVreg_X=1"
+          ]
+        }
+      ]
+    },
+    "accept": false
+  },
+  {
+    "name": "factory exact",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "osImage": {
+        "factory": {
+          "version": "v1.13.6",
+          "imageFactoryURL": "https://factory.example.com"
+        }
+      }
+    },
+    "accept": true
+  },
+  {
+    "name": "builtin without version",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "osImage": {
+        "builtin": {
+          "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515"
+        }
+      }
+    },
+    "accept": true
+  },
+  {
+    "name": "kernelModules exact",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "kernelModules": [
+        {
+          "name": "nvidia",
+          "parameters": [
+            "NVreg_X=1"
+          ]
+        }
+      ]
+    },
+    "accept": true
+  },
+  {
+    "name": "kernelModules empty",
+    "values": {
+      "cluster": "k",
+      "version": "v1.35",
+      "kernelModules": []
+    },
+    "accept": true
+  }
+]
