@@ -37,6 +37,14 @@ extraFeatureGates: []
 # extraFeatureGates below 1.35 and accepted from 1.35 on.
 disabledFeatureGates: []
 
+# Leave the ExternalNetResourceInjection gate on (Beta, on by default since
+# 1.9) instead of pinning it off. With it off, virt-controller looks up every
+# multus network of a VM as a NetworkAttachmentDefinition to read its resource
+# requests, and fails the VM when there is none. On the cozyplane networking
+# variant a multus network name is a VPC that cozyplane attaches itself, with
+# no NetworkAttachmentDefinition, so the platform sets this there.
+externalNetResourceInjection: false
+
 # Permitted host devices the KubeVirt admission webhook accepts under
 # spec.template.spec.domain.devices.hostDevices / gpus on a VirtualMachine.
 # Empty by default — leaves the CR's permittedHostDevices unset.

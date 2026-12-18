@@ -38,6 +38,18 @@ tests:
       - notExists:
           path: spec.configuration.migrations
 
+  - it: leaves ExternalNetResourceInjection on when the platform asks for it
+    set:
+      externalNetResourceInjection: true
+    asserts:
+      - equal:
+          path: spec.configuration.developerConfiguration.disabledFeatureGates
+          value:
+          - Template
+      - notContains:
+          path: spec.configuration.developerConfiguration.featureGates
+          content: ExternalNetResourceInjection
+
   - it: sets the cluster evictionStrategy to LiveMigrateIfPossible
     asserts:
       - equal:
