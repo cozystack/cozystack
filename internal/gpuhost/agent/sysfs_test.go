@@ -267,6 +267,98 @@ func TestApplyReportsAnUnreadableCatalog(t *testing.T) {
 	}
 }
 
+func TestApplyReportsACatalogItCannotRead(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s12C, creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil || !strings.Contains(err.Error(), "0000:41:00.4") {
+		t.Fatalf("Apply returned %v, want an error naming the VF whose catalog it cannot read", err)
+	}
+	if !changed {
+		t.Error("changed = false after clearing a VF, so the plugin would keep advertising the old profile")
+	}
+}
+
+func TestApplyWritesTheOtherVFsWhenOneCatalogCannotBeRead(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: "0", creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil {
+		t.Fatal("no error for the VF whose catalog cannot be read")
+	}
+	if got := current(t, root, "0000:41:00.5"); got != l40s24C {
+		t.Errorf("the next VF has %s, want %s: one unreadable catalog stopped the card", got, l40s24C)
+	}
+}
+
+func TestApplyKeepsEarlierFailuresWhenWriteAccessIsLost(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: "0", creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refuseWrites(t, syscall.EACCES, "0000:41:00.5")
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil || !strings.Contains(err.Error(), "0000:41:00.4") || !strings.Contains(err.Error(), "0000:41:00.5") {
+		t.Errorf("Apply returned %v, want both the unreadable catalog and the refused write", err)
+	}
+}
+
+// The fixture is creatable_vgpu_types read from an L40S whose two VFs carry
+// 24C, which takes the whole frame buffer: the header line and nothing else.
+func TestApplyLeavesAFullCardAlone(t *testing.T) {
+	full, err := os.ReadFile(filepath.Join("testdata", "creatable-l40s-full-card"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s24C},
+		vf{addr: "0000:41:00.5", current: l40s24C},
+		vf{addr: "0000:41:00.6", current: "0"},
+	)
+	for _, addr := range []string{"0000:41:00.4", "0000:41:00.5", "0000:41:00.6"} {
+		writeCatalog(t, root, addr, string(full))
+	}
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || current(t, root, "0000:41:00.6") != "0" {
+		t.Error("a full card was written to")
+	}
+}
+
 func TestApplyStopsACardWhenAClearFails(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the file mode that makes the write fail")

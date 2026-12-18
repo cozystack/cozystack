@@ -41,9 +41,9 @@ var (
 // removes VFs and never resets a GPU. A VF carrying another profile is cleared
 // first. A VF whose creatable_vgpu_types no longer lists the profile, or whose
 // driver refuses the write, is left unconfigured and is not an error: the card
-// cannot take another instance. Losing write access to sysfs, or a catalog
-// line in neither known format, is an error. Apply reports whether it wrote
-// anything, also when it returns an error for another card.
+// cannot take another instance. Losing write access to sysfs, a catalog that
+// cannot be read, or a catalog line in neither known format, is an error.
+// Apply reports whether it wrote anything, also when it returns an error.
 func Apply(root string, want map[string]string, namer TypeNamer, log logr.Logger) (bool, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -103,17 +103,19 @@ func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, l
 		log.Info("cleared vGPU type", "vf", vf, "type", cur)
 	}
 
+	var errs []error
 	for _, vf := range vfs {
 		cur, err := readTrimmed(currentFile(root, vf))
 		if err != nil {
-			return changed, err
+			return changed, errors.Join(append(errs, err)...)
 		}
 		if cur != unconfigured {
 			continue
 		}
 		ok, err := creatable(root, vf, wantID)
 		if err != nil {
-			return changed, err
+			errs = append(errs, err)
+			continue
 		}
 		if !ok {
 			continue
@@ -122,7 +124,7 @@ func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, l
 			// EPERM stays the card's refusal: which errno the driver picks for a
 			// type that does not fit is not documented.
 			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EROFS) {
-				return changed, fmt.Errorf("setting vGPU type %s on %s: %w", wantID, vf, err)
+				return changed, errors.Join(append(errs, fmt.Errorf("setting vGPU type %s on %s: %w", wantID, vf, err))...)
 			}
 			log.Info("the card refused another instance of the profile", "vf", vf, "error", err.Error())
 			break
@@ -130,7 +132,7 @@ func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, l
 		changed = true
 		log.Info("set vGPU type", "vf", vf, "type", wantID)
 	}
-	return changed, nil
+	return changed, errors.Join(errs...)
 }
 
 // pciID returns "<vendor>:<device>" of a PCI function without the 0x prefix
@@ -182,7 +184,7 @@ func vendorVFs(root, pf string) []string {
 func creatable(root, vf, id string) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(root, vf, "nvidia", "creatable_vgpu_types"))
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	found := false
 	for line := range strings.SplitSeq(string(data), "\n") {
