@@ -20,6 +20,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -106,6 +107,10 @@ const (
 	// the grace window is exhausted. Without it the RestoreJob sits non-terminal
 	// for up to the whole window with nothing on .status explaining the wait.
 	restoreCondBootstrapDisablePending = "BootstrapDisablePending"
+
+	// Ready reason on a RestoreJob while Helm is still installing or upgrading
+	// the target app, so the restore has not touched it yet.
+	cnpgReasonWaitingForTargetInstall = "WaitingForTargetInstall"
 
 	// Default deadline on the time a RestoreJob can spend waiting for the
 	// target Cluster to reach a healthy state. Tenants override this via
@@ -2104,6 +2109,54 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				Message: walMessage,
 			})
 		}
+		// Suspending a HelmRelease stops helm-controller from starting
+		// a new action but does not abort one already running. A copy
+		// restore into an app created moments ago would otherwise purge
+		// the Cluster under its first install, which then waits out its
+		// whole timeout for a Cluster that never comes back before the
+		// recovery render can run - longer than the restore deadline
+		// when the install timeout is the bigger of the two.
+		//
+		// The app gets this restore's server name right after the
+		// HelmRelease is suspended and before the purge. Once it carries
+		// it, the target is already being replaced, and waiting on Helm
+		// would only hold the HelmRelease suspended over a half-purged
+		// target.
+		busy, busyMessage := false, ""
+		if targetApp.Spec.Bootstrap.NewServerName != restoredServerName(clusterName, restoreJob.UID) {
+			busy, busyMessage, err = r.cnpgTargetHelmActionInFlight(ctx, target.Namespace, postgresAppPrefix+target.AppName)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if busy {
+			if deadline := options.effectiveRestoreDeadline(); restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+				// A previous pass may have suspended the HelmRelease and
+				// stopped before patching the app. Resume it as the patch and
+				// purge failures below do; like them and the success path,
+				// this also lifts a suspend an operator set.
+				_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, postgresAppPrefix+target.AppName, false)
+				return r.markRestoreJobFailedReason(ctx, restoreJob, "TargetInstallTimeout", fmt.Sprintf(
+					"Postgres app %s/%s was still being installed or upgraded by Helm when the %s restore deadline passed (%s); the target was left untouched (override via spec.options.restoreTimeoutSeconds)",
+					target.Namespace, target.AppName, deadline, busyMessage))
+			}
+			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+				Type:    "Ready",
+				Status:  metav1.ConditionFalse,
+				Reason:  cnpgReasonWaitingForTargetInstall,
+				Message: fmt.Sprintf("waiting for Helm to finish its current action on Postgres app %s/%s before replacing its data: %s", target.Namespace, target.AppName, busyMessage),
+			})
+			if err := r.Status().Update(ctx, restoreJob); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+		}
+		if cond := apimeta.FindStatusCondition(restoreJob.Status.Conditions, "Ready"); cond != nil && cond.Reason == cnpgReasonWaitingForTargetInstall {
+			apimeta.RemoveStatusCondition(&restoreJob.Status.Conditions, "Ready")
+			if err := r.Status().Update(ctx, restoreJob); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		// Suspend the target's HelmRelease before mutating the Postgres
 		// app spec. helm-controller observes Postgres CR changes
 		// asynchronously; if it sees bootstrap.enabled=true while the
@@ -2784,6 +2837,46 @@ func (r *RestoreJobReconciler) purgeExistingCluster(ctx context.Context, namespa
 // bootstrap.recovery on a clean slate. Idempotent.
 func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, namespace, name string, suspend bool) error {
 	return r.setHelmReleaseSuspended(ctx, namespace, name, suspend)
+}
+
+// cnpgTargetHelmActionInFlight reports whether helm-controller is running,
+// or is about to run, a release action on the target app's HelmRelease. It
+// deliberately does not require Ready=True: an in-place restore is how a
+// broken database gets repaired, and its HelmRelease is often Ready=False
+// with no action running, which is safe to suspend. helm-controller sets
+// Ready=Unknown before each install or upgrade and keeps it there until the
+// action ends; a HelmRelease it has not reconciled yet has no Ready at all;
+// a pending-* release in history covers a status write that has not landed.
+// A missing HelmRelease is left to the existing flow, which tolerates it.
+func (r *RestoreJobReconciler) cnpgTargetHelmActionInFlight(ctx context.Context, namespace, name string) (bool, string, error) {
+	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, "", nil
+		}
+		return false, "", fmt.Errorf("get HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	history, _, _ := unstructured.NestedSlice(hr.Object, "status", "history")
+	if len(history) > 0 {
+		if latest, ok := history[0].(map[string]any); ok {
+			if status, _ := latest["status"].(string); strings.HasPrefix(status, "pending-") {
+				return true, fmt.Sprintf("HelmRelease %s/%s latest release is %s", namespace, name, status), nil
+			}
+		}
+	}
+	conditions, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
+	for _, c := range conditions {
+		cond, ok := c.(map[string]any)
+		if !ok || cond["type"] != "Ready" {
+			continue
+		}
+		if cond["status"] == string(metav1.ConditionUnknown) {
+			msg, _ := cond["message"].(string)
+			return true, fmt.Sprintf("HelmRelease %s/%s is progressing: %s", namespace, name, msg), nil
+		}
+		return false, "", nil
+	}
+	return true, fmt.Sprintf("HelmRelease %s/%s has not been reconciled yet", namespace, name), nil
 }
 
 // cnpgClusterFullyGone returns true when the named cnpg.io/Cluster and
