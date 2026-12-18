@@ -1,0 +1,212 @@
+suite: a secondary interface against the PortClaims and the instance that exist
+
+# The chart finds a secondary interface's claim by its VPC and the release
+# label, not by its name: a name made of the VM's and the network's names is
+# not unique ("web" with network "db" against "web-db"), and claims the chart
+# created before keep the names they were given.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+  - templates/portclaim.yaml
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+  primaryNetwork:
+    name: front
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/VPC":
+      gvr: {group: sdn.cozystack.io, version: v1alpha1, resource: vpcs}
+      namespaced: true
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr: {group: sdn.cozystack.io, version: v1alpha1, resource: portclaims}
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachineInstance":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachineinstances}
+      namespaced: true
+  objects:
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata: {name: virtualprivatecloud-back, namespace: tenant-test}
+      spec:
+        cidrs: ["10.20.0.0/24"]
+    # The VM's claim in back, under the name an earlier chart gave it.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm-back
+        namespace: tenant-test
+        labels: {app.kubernetes.io/instance: test-vm}
+      spec:
+        vpcRef: {namespace: tenant-test, name: virtualprivatecloud-back}
+        ip: 10.20.0.15
+        mac: 02:00:00:00:00:15
+      status:
+        ip: 10.20.0.15
+    # Another VM's claim whose name this VM's network db would collide with:
+    # VM test-vm-db, pod interface claim.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm-db
+        namespace: tenant-test
+        labels: {app.kubernetes.io/instance: test-vm-db}
+      spec:
+        vpcRef: {namespace: tenant-test, name: virtualprivatecloud-db}
+      status:
+        ip: 10.30.0.7
+    - apiVersion: kubevirt.io/v1
+      kind: VirtualMachineInstance
+      metadata: {name: test-vm, namespace: tenant-test}
+      spec:
+        networks:
+          - name: default
+            pod: {}
+          - name: back
+            multus: {networkName: tenant-test/virtualprivatecloud-back}
+tests:
+  - it: finds the claim it created before by its VPC and keeps its name
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.15
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+          value: test-vm-back
+
+  - it: renders the found claim's spec back, with its MAC
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-back
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.15
+    asserts:
+      - equal:
+          path: spec
+          value:
+            vpcRef: {namespace: tenant-test, name: virtualprivatecloud-back}
+            ip: 10.20.0.15
+            mac: 02:00:00:00:00:15
+
+  - it: leaves another VM's claim alone when the names would collide
+    template: templates/portclaim.yaml
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.15
+        - name: db
+    asserts:
+      - hasDocuments:
+          count: 3
+      - notEqual:
+          path: metadata.name
+          value: test-vm-db
+
+  - it: refuses a new address on a secondary interface
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.16
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "back" holds 10\.20\.0\.15, and that PortClaim cannot be changed\. The interface keeps its address while the VM is in the network; to give it another one, remove the network, restart the VM, and add the network back'
+
+  - it: checks the family of a secondary address against its VPC
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: back
+          ip: fd00:20::15
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip \(fd00:20::15\) is an IPv6 address, but VirtualPrivateCloud "back" gives interfaces IPv4 addresses'
+
+  # Removing a network changes the VM's template, which takes effect at the
+  # restart: the running instance, and the target pod of a live migration,
+  # still name the claim, so it stays until the instance stops using it.
+  - it: keeps the claim of a removed network while the running instance uses it
+    template: templates/portclaim.yaml
+    set:
+      networks: []
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: spec
+          value:
+            vpcRef: {namespace: tenant-test, name: virtualprivatecloud-back}
+            ip: 10.20.0.15
+            mac: 02:00:00:00:00:15
+        documentSelector:
+          path: metadata.name
+          value: test-vm-back
+
+  - it: drops the removed network from the VM's template at once
+    template: templates/vm.yaml
+    set:
+      networks: []
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+      - equal:
+          path: spec.template.spec.networks
+          value:
+            - name: default
+              pod: {}
+
+  - it: drops the claim once the instance no longer uses it
+    template: templates/portclaim.yaml
+    release:
+      name: other-vm
+    set:
+      fullnameOverride: other-vm
+      networks: []
+    kubernetesProvider:
+      scheme:
+        "sdn.cozystack.io/v1alpha1/PortClaim":
+          gvr: {group: sdn.cozystack.io, version: v1alpha1, resource: portclaims}
+          namespaced: true
+        "kubevirt.io/v1/VirtualMachineInstance":
+          gvr: {group: kubevirt.io, version: v1, resource: virtualmachineinstances}
+          namespaced: true
+      objects:
+        - apiVersion: sdn.cozystack.io/v1alpha1
+          kind: PortClaim
+          metadata:
+            name: other-vm-back
+            namespace: tenant-test
+            labels: {app.kubernetes.io/instance: other-vm}
+          spec:
+            vpcRef: {namespace: tenant-test, name: virtualprivatecloud-back}
+        - apiVersion: kubevirt.io/v1
+          kind: VirtualMachineInstance
+          metadata: {name: other-vm, namespace: tenant-test}
+          spec:
+            networks:
+              - name: default
+                pod: {}
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: other-vm

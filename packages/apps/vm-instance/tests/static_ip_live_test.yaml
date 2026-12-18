@@ -69,29 +69,29 @@ kubernetesProvider:
 tests:
   - it: refuses an IPv6 address in a VPC that gives IPv4 addresses
     set:
-      networks:
-        - name: four
-          ip: fd00:20::15
+      primaryNetwork:
+        name: four
+        ip: fd00:20::15
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip \(fd00:20::15\) is an IPv6 address, but VirtualPrivateCloud "four" gives interfaces IPv4 addresses, from its first range 10\.20\.0\.0/24'
+          errorPattern: 'primaryNetwork\.ip \(fd00:20::15\) is an IPv6 address, but VirtualPrivateCloud "four" gives interfaces IPv4 addresses, from its first range 10\.20\.0\.0/24'
 
   # cozyplane's CNI allocates from the first range only, so in a dual-stack
   # VPC an address from the second range would never be granted.
   - it: checks the family against the first range of a dual-stack VPC
     set:
-      networks:
-        - name: dual
-          ip: 10.30.0.7
+      primaryNetwork:
+        name: dual
+        ip: 10.30.0.7
     asserts:
       - failedTemplate:
           errorPattern: 'is an IPv4 address, but VirtualPrivateCloud "dual" gives interfaces IPv6 addresses, from its first range fd00:30::/64'
 
   - it: accepts an address of the VPC's family
     set:
-      networks:
-        - name: dual
-          ip: fd00:30::7
+      primaryNetwork:
+        name: dual
+        ip: fd00:30::7
     asserts:
       - notFailedTemplate: {}
 
@@ -99,43 +99,43 @@ tests:
   # family is left to cozyplane, which refuses it when the VM starts.
   - it: leaves the family to cozyplane when the VPC is not found
     set:
-      networks:
-        - name: missing
-          ip: fd00:40::7
+      primaryNetwork:
+        name: missing
+        ip: fd00:40::7
     asserts:
       - notFailedTemplate: {}
 
   - it: keeps the address a running VM's claim was created with
     set:
-      networks:
-        - name: four
-          ip: 10.20.0.15
+      primaryNetwork:
+        name: four
+        ip: 10.20.0.15
     asserts:
       - notFailedTemplate: {}
 
   - it: refuses a new address for a running VM
     set:
-      networks:
-        - name: four
-          ip: 10.20.0.16
+      primaryNetwork:
+        name: four
+        ip: 10.20.0.16
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.15, and that PortClaim cannot be changed\. The interface keeps its address for the life of the VM'
+          errorPattern: 'primaryNetwork\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.15, and that PortClaim cannot be changed\. The interface keeps its address for the life of the VM'
 
   - it: refuses dropping the address of a running VM
     set:
-      networks:
-        - name: four
+      primaryNetwork:
+        name: four
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip cannot be removed while the interface was created with 10\.20\.0\.15'
+          errorPattern: 'primaryNetwork\.ip cannot be removed while the interface was created with 10\.20\.0\.15'
 
   # A claim in another VPC is a different interface; the address check does
   # not speak for it.
   - it: does not compare against a claim held in another VPC
     set:
-      networks:
-        - name: dual
-          ip: fd00:30::9
+      primaryNetwork:
+        name: dual
+        ip: fd00:30::9
     asserts:
       - notFailedTemplate: {}
