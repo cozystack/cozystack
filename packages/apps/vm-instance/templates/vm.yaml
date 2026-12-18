@@ -20,12 +20,28 @@
 {{-   fail "Either instanceType or resources (cpu, sockets, memory) must be specified" }}
 {{- end }}
 {{- $networks := .Values.networks | default .Values.subnets }}
-{{- /* On the cozyplane networking variant a VM joins its VPC through a pod
-       annotation: no multus, no secondary interfaces, and exactly one VPC per
-       pod — so more than one network cannot be honored and must not render. */ -}}
+{{- /* On the cozyplane networking variant a VM joins its first VPC through a
+       pod annotation, on its default pod interface. Every further network is a
+       secondary interface the cozyplane CNI attaches itself: KubeVirt lists it
+       as a multus network, and cozyplane reads the name as a VPC, so no
+       NetworkAttachmentDefinition exists. cozyplane gives a pod one interface
+       per VPC and at most 16 secondary ones, and refuses the pod otherwise,
+       after the VM is created; the same limits are refused here first. */ -}}
 {{- $cozyplaneSDN := .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
-{{- if and $cozyplaneSDN (gt (len ($networks | default list)) 1) }}
-{{- fail (printf "the cozyplane networking variant joins a VM to exactly one VPC, got %d networks" (len $networks)) }}
+{{- if $cozyplaneSDN }}
+{{-   if gt (len ($networks | default list)) 17 }}
+{{-     fail (printf "the cozyplane networking variant joins a VM to at most 17 VPCs, one on its pod interface and 16 on secondary interfaces, got %d networks" (len $networks)) }}
+{{-   end }}
+{{-   $seen := dict }}
+{{-   range $i, $net := ($networks | default list) }}
+{{-     if hasKey $seen $net.name }}
+{{-       fail (printf "networks[%d] repeats network %q: the cozyplane networking variant joins a VM to a VPC through one interface" $i $net.name) }}
+{{-     end }}
+{{-     $_ := set $seen $net.name true }}
+{{-     if and (gt $i 0) (eq $net.name "default") }}
+{{-       fail (printf "networks[%d] is named default, which is the name of the VM's pod interface; a secondary network needs another name" $i) }}
+{{-     end }}
+{{-   end }}
 {{- end }}
 {{- $routeTable := .Values.routeTable | default "" }}
 {{- if $routeTable }}
@@ -72,9 +88,10 @@
 {{-     end }}
 {{-   end }}
 {{-   if $cozyplaneSDN }}
-{{-     $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $.Release.Namespace (include "virtual-machine.fullname" $) | default dict }}
+{{-     $claimName := include "virtual-machine.portClaimName" (list $ $i $net) }}
+{{-     $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $.Release.Namespace $claimName | default dict }}
 {{-     $liveIP := dig "spec" "ip" "" $claim }}
-{{-     $restored := include "virtual-machine.restoredPortClaim" (list $ $net) | fromJson }}
+{{-     $restored := include "virtual-machine.restoredPortClaim" (list $ $net $claimName) | fromJson }}
 {{-     if and $claim (eq (dig "spec" "vpcRef" "name" "" $claim) $vpcName) (ne $liveIP $ip) (not (and (eq $ip "") $restored.ip)) }}
 {{-       $held := dig "status" "ip" "" $claim }}
 {{-       $state := ternary (printf "holds %s" $held) "already has a PortClaim" (ne $held "") }}
@@ -121,6 +138,15 @@ spec:
         {{- end }}
         {{- if $cozyplaneSDN }}
         sdn.cozystack.io/port-claim: {{ include "virtual-machine.fullname" . }}
+        {{- if gt (len ($networks | default list)) 1 }}
+        {{- $secondaryClaims := list }}
+        {{- range $i, $net := $networks }}
+        {{- if gt $i 0 }}
+        {{- $secondaryClaims = append $secondaryClaims (include "virtual-machine.portClaimName" (list $ $i $net)) }}
+        {{- end }}
+        {{- end }}
+        sdn.cozystack.io/port-claims: {{ join "," $secondaryClaims | quote }}
+        {{- end }}
         {{- end }}
         {{- if and $cozyplaneSDN (gt (len ($networks | default list)) 0) }}
         {{- /* The VPC lives in the VM's own namespace, so the bare release name
@@ -206,8 +232,8 @@ spec:
           interfaces:
           - name: default
             bridge: {}
-          {{- if not $cozyplaneSDN }}
           {{- range $i, $net := $networks }}
+          {{- if or (not $cozyplaneSDN) (gt $i 0) }}
           - name: {{ $net.name | quote }}
             bridge: {}
           {{- end }}
@@ -260,10 +286,17 @@ spec:
       networks:
       - name: default
         pod: {}
-      {{- if not $cozyplaneSDN }}
       {{- range $i, $net := $networks }}
+      {{- if not $cozyplaneSDN }}
       - name: {{ $net.name | quote }}
         multus:
           networkName: {{ printf "%s/%s" $.Release.Namespace $net.name | quote }}
+      {{- else if gt $i 0 }}
+      {{- /* A VPC reference, not a NetworkAttachmentDefinition: KubeVirt only
+             copies it into the pod's networks annotation, which cozyplane reads.
+             KubeVirt looks no NAD up while ExternalNetResourceInjection is on. */}}
+      - name: {{ $net.name | quote }}
+        multus:
+          networkName: {{ printf "%s/virtualprivatecloud-%s" $.Release.Namespace $net.name | quote }}
       {{- end }}
       {{- end }}
