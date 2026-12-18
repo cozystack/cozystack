@@ -48,10 +48,7 @@
   which is what makes a name dropped from a copy visible.
 */ -}}
 {{- $staticFeatureGates := list "DeclarativeHotplugVolumes" "ExpandDisks" "LiveMigration" "AutoResourceLimitsGate" "CPUManager" "GPU" "VMExport" -}}
-{{- $staticDisabledFeatureGates := list "Template" -}}
-{{- if not .Values.externalNetResourceInjection -}}
-{{- $staticDisabledFeatureGates = append $staticDisabledFeatureGates "ExternalNetResourceInjection" -}}
-{{- end -}}
+{{- $staticDisabledFeatureGates := list "Template" "ExternalNetResourceInjection" -}}
 {{- if semverCompare "<1.35-0" .Capabilities.KubeVersion.Version -}}
 {{- $staticDisabledFeatureGates = append $staticDisabledFeatureGates "ImageVolume" -}}
 {{- end -}}
@@ -87,15 +84,11 @@ spec:
       # deploy the virt-template aggregated API server, which nothing here uses.
       # ExternalNetResourceInjection hands NAD resourceName requests to an
       # injector the platform does not deploy; off keeps virt-controller doing it.
-      # On cozyplane the multus network names are VPCs, not NADs, so the gate
-      # stays on and virt-controller looks no NAD up.
       # ImageVolume needs the Kubernetes gate of the same name, which is off by
       # default below 1.35 and strips the launcher's image volumes in silence.
       disabledFeatureGates:
       - Template
-      {{- if not .Values.externalNetResourceInjection }}
       - ExternalNetResourceInjection
-      {{- end }}
       {{- if semverCompare "<1.35-0" .Capabilities.KubeVersion.Version }}
       - ImageVolume
       {{- end }}

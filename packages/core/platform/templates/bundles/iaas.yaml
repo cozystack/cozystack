@@ -29,12 +29,6 @@
 {{- with (.Values.kubevirt).migrations -}}
 {{- $_ := set $kubevirtValues "migrations" . -}}
 {{- end -}}
-{{- /* On cozyplane a VM's further networks are VPCs the CNI attaches, named
-       as multus networks with no NetworkAttachmentDefinition behind them, so
-       virt-controller must not look one up. */ -}}
-{{- if eq (.Values.bundles.system.networkingVariant | default "kubeovn-cilium") "cozyplane" -}}
-{{- $_ := set $kubevirtValues "externalNetResourceInjection" true -}}
-{{- end -}}
 {{- /*
   When cozystack.gpu-operator is enabled the platform mirrors the variant
   into the KubeVirt CR: the HostDevices feature gate, without which the
