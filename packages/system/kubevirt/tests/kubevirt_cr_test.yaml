@@ -37,6 +37,8 @@ tests:
           path: spec.configuration.mediatedDevicesConfiguration
       - notExists:
           path: spec.configuration.migrations
+      - notExists:
+          path: spec.configuration.additionalGuestMemoryOverheadRatio
 
   - it: sets the cluster evictionStrategy to LiveMigrateIfPossible
     asserts:
@@ -51,6 +53,73 @@ tests:
           value:
           - LiveMigrate
           - Evict
+
+  - it: renders additionalGuestMemoryOverheadRatio as the string KubeVirt expects
+    set:
+      additionalGuestMemoryOverheadRatio: "2.0"
+    asserts:
+      - equal:
+          path: spec.configuration.additionalGuestMemoryOverheadRatio
+          value: "2.0"
+
+  - it: quotes an additionalGuestMemoryOverheadRatio given as a number, which the CRD would otherwise reject
+    set:
+      additionalGuestMemoryOverheadRatio: 2
+    asserts:
+      - equal:
+          path: spec.configuration.additionalGuestMemoryOverheadRatio
+          value: "2"
+
+  - it: accepts the 1.0 lower bound KubeVirt allows
+    set:
+      additionalGuestMemoryOverheadRatio: "1.0"
+    asserts:
+      - equal:
+          path: spec.configuration.additionalGuestMemoryOverheadRatio
+          value: "1.0"
+
+  - it: stops the render on an additionalGuestMemoryOverheadRatio below 1.0, which the KubeVirt update webhook refuses
+    set:
+      additionalGuestMemoryOverheadRatio: "0.5"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'additionalGuestMemoryOverheadRatio must be a decimal number of at least 1.0, such as "2.0", got "0.5"'
+
+  - it: stops the render on an additionalGuestMemoryOverheadRatio that is not a number
+    set:
+      additionalGuestMemoryOverheadRatio: "two"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'additionalGuestMemoryOverheadRatio must be a decimal number of at least 1.0, such as "2.0", got "two"'
+
+  - it: stops the render on a numeric zero additionalGuestMemoryOverheadRatio instead of treating it as unset
+    set:
+      additionalGuestMemoryOverheadRatio: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: 'additionalGuestMemoryOverheadRatio must be a decimal number of at least 1.0, such as "2.0", got "0"'
+
+  - it: stops the render on a NaN additionalGuestMemoryOverheadRatio, which no comparison with 1.0 rejects
+    set:
+      additionalGuestMemoryOverheadRatio: "NaN"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'additionalGuestMemoryOverheadRatio must be a decimal number of at least 1.0, such as "2.0", got "NaN"'
+
+  - it: stops the render on an infinite additionalGuestMemoryOverheadRatio
+    set:
+      additionalGuestMemoryOverheadRatio: "+Inf"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'additionalGuestMemoryOverheadRatio must be a decimal number of at least 1.0, such as "2.0", got "+Inf"'
+
+  - it: renders a numeric 1.5 additionalGuestMemoryOverheadRatio as a string
+    set:
+      additionalGuestMemoryOverheadRatio: 1.5
+    asserts:
+      - equal:
+          path: spec.configuration.additionalGuestMemoryOverheadRatio
+          value: "1.5"
 
   - it: omits migrations when explicitly empty
     set:
