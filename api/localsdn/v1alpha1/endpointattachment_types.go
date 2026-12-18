@@ -47,13 +47,14 @@ type EndpointReference struct {
 	ServiceName string `json:"serviceName"`
 
 	// Address selects one of the further addresses a VM carries on its
-	// primary interface, by the name the VMInstance lists it under in the
-	// first network's extraAddresses. Empty binds the interface's own
+	// primary interface, by the name the VMInstance lists it under in
+	// primaryNetwork's extraAddresses. Empty binds the interface's own
 	// address. It applies only to method WholeIP on a backend in a cozyplane
-	// VPC, where the address is the PortClaim <interface claim>-<address>,
-	// a child of the claim the VM's interface is bound by; the controller
-	// reports AddressUnsupported anywhere else. Changing it re-points the
-	// binding without releasing the public address.
+	// VPC, where the address is the PortClaim labelled
+	// vm-instance.cozystack.io/address=<address> whose parentRef is the claim
+	// the VM's interface is bound by; the controller reports
+	// AddressUnsupported anywhere else. Changing it re-points the binding
+	// without releasing the public address.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional

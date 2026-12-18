@@ -64,6 +64,9 @@ const (
 	// portClaimAnnotation names the PortClaim that binds the pod's primary
 	// interface; secondary addresses are its children.
 	portClaimAnnotation = "sdn.cozystack.io/port-claim"
+	// addressLabel carries the name a VMInstance lists a further address
+	// under, on the PortClaim the vm-instance chart renders for it.
+	addressLabel = "vm-instance.cozystack.io/address"
 )
 
 var (
@@ -105,34 +108,39 @@ type vpcBackends struct {
 }
 
 // secondaryAddress finds the further address endpoint.address names on the
-// pod's primary interface: the PortClaim the vm-instance chart names
-// <interface claim>-<address>, whose parentRef is the claim that interface
-// is bound by. found is false when the interface carries no such address; a
-// found one with no IP has not been bound yet, which cozyplane does when the
-// pod starts. The VPC comes back as "<ns>/<vpc>" when the claim names
-// another namespace's.
+// pod's primary interface: the PortClaim the vm-instance chart labels with
+// the address name, whose parentRef is the claim that interface is bound by.
+// It is found by those two rather than by name, since a name built from the
+// interface claim and the address can belong to another VM's claim. found is
+// false when the interface carries no such address; a found one with no IP
+// has not been bound yet, which cozyplane does when the pod starts. The VPC
+// comes back as "<ns>/<vpc>" when the claim names another namespace's.
 func (r *Reconciler) secondaryAddress(ctx context.Context, pod *corev1.Pod, address string) (t vpcTarget, found bool, err error) {
 	parent := pod.Annotations[portClaimAnnotation]
 	if parent == "" {
 		return t, false, nil
 	}
-	claim := &unstructured.Unstructured{}
-	claim.SetGroupVersionKind(portClaimGVK)
-	if err := r.Get(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: parent + "-" + address}, claim); err != nil {
-		if apierrors.IsNotFound(err) || isNoKindMatch(err) {
+	claims := &unstructured.UnstructuredList{}
+	claims.SetGroupVersionKind(portClaimGVK.GroupVersion().WithKind(portClaimGVK.Kind + "List"))
+	if err := r.List(ctx, claims, client.InNamespace(pod.Namespace), client.MatchingLabels{addressLabel: address}); err != nil {
+		if isNoKindMatch(err) {
 			return t, false, nil
 		}
 		return t, false, err
 	}
-	if p, _, _ := unstructured.NestedString(claim.Object, "spec", "parentRef", "name"); p != parent {
-		return t, false, nil
+	for i := range claims.Items {
+		claim := &claims.Items[i]
+		if p, _, _ := unstructured.NestedString(claim.Object, "spec", "parentRef", "name"); p != parent {
+			continue
+		}
+		t.VPC, _, _ = unstructured.NestedString(claim.Object, "spec", "vpcRef", "name")
+		if ns, _, _ := unstructured.NestedString(claim.Object, "spec", "vpcRef", "namespace"); ns != "" && ns != pod.Namespace {
+			t.VPC = ns + "/" + t.VPC
+		}
+		t.IP, _, _ = unstructured.NestedString(claim.Object, "status", "ip")
+		return t, true, nil
 	}
-	t.VPC, _, _ = unstructured.NestedString(claim.Object, "spec", "vpcRef", "name")
-	if ns, _, _ := unstructured.NestedString(claim.Object, "spec", "vpcRef", "namespace"); ns != "" && ns != pod.Namespace {
-		t.VPC = ns + "/" + t.VPC
-	}
-	t.IP, _, _ = unstructured.NestedString(claim.Object, "status", "ip")
-	return t, true, nil
+	return t, false, nil
 }
 
 // resolveVPCBackends reads the endpoint's backend pods. Not-ready endpoints
@@ -347,7 +355,7 @@ func (r *Reconciler) reconcileVPCAttachment(ctx context.Context, ea *cozyv1alpha
 		// The child claim is not watched, so a VM restarted with the address
 		// is picked up on the backstop requeue.
 		setUnprovisioned(ea, cozyv1alpha1.ReasonAddressNotFound,
-			fmt.Sprintf("endpoint.address %s names no further address on the primary interface of %s; list it under the first network's extraAddresses in the VMInstance, or clear endpoint.address to bind the interface's own address", address, strings.Join(vb.NoAddress, ",")))
+			fmt.Sprintf("endpoint.address %s names no further address on the primary interface of %s; list it under primaryNetwork's extraAddresses in the VMInstance, or clear endpoint.address to bind the interface's own address", address, strings.Join(vb.NoAddress, ",")))
 		return ctrl.Result{RequeueAfter: requeueBackstop}, r.withdrawFloatingIP(ctx, ea, fip)
 	}
 	if len(vb.Targets) > 1 || vb.Mixed {

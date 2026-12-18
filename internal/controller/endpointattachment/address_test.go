@@ -48,14 +48,18 @@ func newPortClaimClient(t *testing.T, objs ...client.Object) client.Client {
 		Build()
 }
 
-// childClaim is a secondary address the vm-instance chart renders: a
-// PortClaim named after the interface's claim and the address, whose
-// parentRef is that claim. ip is what cozyplane binds when the VM starts.
-func childClaim(name, parent, ip string) *unstructured.Unstructured {
+// childClaim is a further address the vm-instance chart renders: a
+// PortClaim labelled with the address name, whose parentRef is the
+// interface's claim. An empty address leaves the label off. ip is what
+// cozyplane binds when the VM starts.
+func childClaim(name, parent, address, ip string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(portClaimGVK)
 	u.SetNamespace(ns)
 	u.SetName(name)
+	if address != "" {
+		u.SetLabels(map[string]string{addressLabel: address})
+	}
 	u.Object["spec"] = map[string]interface{}{
 		"vpcRef":    map[string]interface{}{"namespace": ns, "name": vpcName},
 		"parentRef": map[string]interface{}{"name": parent},
@@ -79,7 +83,7 @@ func addressVM(t *testing.T, address string, extra ...client.Object) (client.Cli
 }
 
 func TestAddressBindsTheChildClaim(t *testing.T) {
-	c, ea := addressVM(t, "web", childClaim(interfaceClaim+"-web", interfaceClaim, secondaryIP))
+	c, ea := addressVM(t, "web", childClaim("vm-instance-box-8e9de4e3a7", interfaceClaim, "web", secondaryIP))
 	run(t, c, nil, ea)
 	fip := onlyFloatingIP(t, c, ea)
 	if v, _, _ := unstructured.NestedString(fip.Object, "spec", "target"); v != secondaryIP {
@@ -95,7 +99,7 @@ func TestAddressBindsTheChildClaim(t *testing.T) {
 
 func TestAddressRepointsABindingInPlace(t *testing.T) {
 	ea, _ := wholeIPVM(cozyv1alpha1.ExposureMethodWholeIP)
-	c, ea := addressVM(t, "web", childClaim(interfaceClaim+"-web", interfaceClaim, secondaryIP), existingFloatingIP(ea, vpcIP))
+	c, ea := addressVM(t, "web", childClaim("vm-instance-box-8e9de4e3a7", interfaceClaim, "web", secondaryIP), existingFloatingIP(ea, vpcIP))
 	run(t, c, nil, ea)
 	fip := onlyFloatingIP(t, c, ea)
 	if fip.GetName() != "box-ip-fip01" {
@@ -113,8 +117,10 @@ func TestAddressRefusals(t *testing.T) {
 		reason string
 	}{
 		{"no such address", nil, cozyv1alpha1.ReasonAddressNotFound},
-		{"a claim of another interface", []client.Object{childClaim(interfaceClaim+"-web", "vm-instance-other", secondaryIP)}, cozyv1alpha1.ReasonAddressNotFound},
-		{"an address not bound yet", []client.Object{childClaim(interfaceClaim+"-web", interfaceClaim, "")}, cozyv1alpha1.ReasonWaitingForVPCAddress},
+		{"a claim of another interface", []client.Object{childClaim("vm-instance-box-8e9de4e3a7", "vm-instance-other", "web", secondaryIP)}, cozyv1alpha1.ReasonAddressNotFound},
+		{"an address not bound yet", []client.Object{childClaim("vm-instance-box-8e9de4e3a7", interfaceClaim, "web", "")}, cozyv1alpha1.ReasonWaitingForVPCAddress},
+		// The name alone does not make a claim an address of this interface.
+		{"a claim named like the address but not labelled", []client.Object{childClaim(interfaceClaim+"-web", interfaceClaim, "", secondaryIP)}, cozyv1alpha1.ReasonAddressNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,7 +140,7 @@ func TestAddressNeedsWholeIP(t *testing.T) {
 	c := newPortClaimClient(t, append(objs,
 		launcherPod("virt-launcher-box", vpcName, vpcIP, map[string]string{portClaimAnnotation: interfaceClaim}),
 		endpointSlice("vm-instance-box-1", "vm-instance-box", true, "virt-launcher-box"),
-		childClaim(interfaceClaim+"-web", interfaceClaim, secondaryIP))...)
+		childClaim("vm-instance-box-8e9de4e3a7", interfaceClaim, "web", secondaryIP))...)
 	got := run(t, c, nil, ea)
 	expectCondition(t, got, cozyv1alpha1.ConditionProvisioned, metav1.ConditionFalse, cozyv1alpha1.ReasonAddressUnsupported)
 }
