@@ -1,7 +1,7 @@
 cozyplane:
   # The cozyplane release's image by tag and digest, for mirroring and
   # promotion; the vendored chart pins a digest only.
-  image: ghcr.io/lllamnyp/cozyplane:v0.1.6@sha256:45df9d4fd5a9988f90c4227f7d2e3a957d475e3e09c59287602d581faf10a292
+  image: ghcr.io/lllamnyp/cozyplane:secif-ef4e03d@sha256:db0f165e9f7280f98f38876b4d3e91f3e58c841699c9f867a0709df30b37e8ad
   # 00- sorts before any co-installed CNI's conflist, so the container
   # runtime picks cozyplane's conflist first.
   cniConfName: "00-cozyplane.conflist"
