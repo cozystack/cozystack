@@ -11,7 +11,7 @@ its system store, refuses it with "x509: certificate signed by unknown
 authority". The DataVolume API has carried source.http.certConfigMap for
 exactly this since the beginning; this chart just had no way to fill it in.
 
-Rendered on the HTTP import path with the value set. Proxmox keeps its
+Rendered for a Talos pool on the HTTP import path with the value set. Proxmox keeps its
 historical ConfigMap too, although its template clone does not consume it.
 A pool on osImage.builtin gets no ConfigMap, and an unset CA renders none.
 
@@ -23,6 +23,7 @@ cert directory and reads every file in it — so ca.pem follows the upstream
 example in kubevirt/containerized-data-importer manifests/example/cert-configmap.yaml.
 */}}
 {{- include "kubernetes-nodes.workerContext" . }}
+{{- if eq .workerClass.bootstrap "talos" }}
 {{- $resolved := dict "clone" false -}}
 {{- if ne (.Values.substrate | default "kubevirt") "proxmox" -}}
 {{- include "kubernetes-nodes.resolveOsImage" (dict
@@ -42,5 +43,6 @@ metadata:
 data:
   ca.pem: |
     {{- . | nindent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}

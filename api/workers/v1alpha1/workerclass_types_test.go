@@ -13,6 +13,7 @@ func TestPresenceSurvivesJSON(t *testing.T) {
 		`{"bootstrap":"talos","kernelModules":[],"talos":{"version":"v1.13.9","schematicID":"s","imageFactoryURL":"https://f.example.com","installerRepository":"r.example.com/installer"}}`,
 		`{"bootstrap":"talos","talos":{"version":"v1.13.9","schematicID":"s","imageFactoryURL":"https://f.example.com","installerRepository":"r.example.com/installer","sysctls":{"user.max_user_namespaces":"11255"}}}`,
 		`{"bootstrap":"talos","talos":{"version":"v1.13.9","schematicID":"s","imageFactoryURL":"https://f.example.com","installerRepository":"r.example.com/installer","registryMirrors":{"ghcr.io":{"endpoints":[],"skipFallback":false,"overridePath":false}}}}`,
+		`{"bootstrap":"kairos","image":{"kubernetesVersion":"v1.35.2","reference":"registry.example.com/kairos/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111"}}`,
 	} {
 		var spec WorkerClassSpec
 		if err := json.Unmarshal([]byte(raw), &spec); err != nil {
