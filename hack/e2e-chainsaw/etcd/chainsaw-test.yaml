@@ -258,9 +258,10 @@ spec:
 #     BackupClass; in CI that is the s3.example.org placeholder, which the
 #     in-cluster snapshot Job can neither route to nor TLS-validate;
 #   - the in-cluster seaweedfs-s3.<ns>.svc:8333 endpoint serves HTTPS with a
-#     self-signed cert and has no plaintext-http S3 port; the EtcdSnapshot
-#     CRD accepts caSecretRef and insecureSkipTLSVerify, but the Etcd
-#     strategy does not pass either to it, so the snapshot agent verifies
+#     self-signed cert and has no plaintext-http S3 port; the Etcd strategy
+#     can pass caSecretRef or insecureSkipTLSVerify to the EtcdSnapshot, but
+#     the strategy this test applies (examples/backups/etcd/
+#     01-create-strategy.sh) sets neither, so the snapshot agent verifies
 #     against the image's system trust store and cannot trust that cert;
 #   - the strategy driver intentionally forbids a PVC destination
 #     (api/backups/strategy/v1alpha1/etcd_types.go, CEL has(self.s3)), so
