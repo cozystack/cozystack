@@ -80,4 +80,35 @@ spec:
   mac: {{ . | quote }}
   {{- end }}
 {{- end }}
+{{- /* One claim per further address, a child of the claim of the interface
+       it is added to, labelled with the address name. cozyplane finds them
+       by parentRef when the launcher pod starts, so the pod lists none of
+       them, and an address added reaches the VM at its next start. */}}
+{{- $parents := list }}
+{{- if $vpc }}{{ $parents = append $parents (dict "claim" $vmName "net" $primary) }}{{ end }}
+{{- range $net := $networks }}
+{{- $parents = append $parents (dict "claim" (get $claims (printf "virtualprivatecloud-%s" $net.name)).name "net" $net) }}
+{{- end }}
+{{- range $p := $parents }}
+{{- $children := include "virtual-machine.addressClaims" (list $ $p.claim $p.net) | fromJson }}
+{{- range $addr := ($p.net.extraAddresses | default list) }}
+---
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ (get $children $addr.name).name }}
+  labels:
+    {{- include "virtual-machine.labels" $ | nindent 4 }}
+    vm-instance.cozystack.io/address: {{ $addr.name | quote }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ printf "virtualprivatecloud-%s" $p.net.name | quote }}
+  parentRef:
+    name: {{ $p.claim }}
+  {{- with $addr.ip }}
+  ip: {{ toString . | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
