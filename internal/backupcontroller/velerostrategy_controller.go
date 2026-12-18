@@ -61,6 +61,9 @@ const (
 	// How long preparation may wait (VM shutdown, Pods releasing the disks, the
 	// DataVolume and a recreated PVC going away) before the RestoreJob fails.
 	restorePreparationDeadline = 30 * time.Minute
+	// How long the releases resumed after a completed Velero Restore may take
+	// to recreate the disks' DataVolumes before the RestoreJob fails.
+	restoreReleasesDeadline = 30 * time.Minute
 	// Velero requires API objects and secrets to be in the cozy-velero namespace
 	veleroNamespace                  = "cozy-velero"
 	veleroBackupNameMetadataKey      = "velero.io/backup-name"
@@ -122,8 +125,8 @@ type RestoreOptions struct {
 	// KeepOriginalPVC renames the original PVC to <name>-orig-<hash> before restore;
 	// when false, the original PVC is deleted so that Velero recreates it.
 	// Only effective for an in-place VMInstance or VMDisk restore (no targetNamespace). Defaults to true when omitted.
-	// The Snapshot strategy keeps the copy only until its revert succeeds,
-	// unless this is set to true explicitly.
+	// The copy is kept only until the restore succeeds, unless this is set to
+	// true explicitly; a failed restore always keeps it.
 	KeepOriginalPVC *bool `json:"keepOriginalPVC,omitempty"`
 	// KeepOriginalIpAndMac preserves the original IP and MAC address via OVN
 	// annotations. Only effective for VMInstance restores. Defaults to true when omitted.
@@ -214,6 +217,9 @@ type vmInstanceResources struct {
 	DataVolumes []backupsv1alpha1.DataVolumeResource `json:"dataVolumes,omitempty"`
 	IP          string                               `json:"ip,omitempty"`
 	MAC         string                               `json:"mac,omitempty"`
+	// PortClaims are the cozyplane counterpart of IP and MAC: the identity
+	// each of the VM's interfaces pinned, one claim per network.
+	PortClaims []portClaimResource `json:"portClaims,omitempty"`
 }
 
 // marshalUnderlyingResources serializes application-specific data into a
@@ -238,7 +244,7 @@ func getVMInstanceResources(ur *runtime.RawExtension) *vmInstanceResources {
 	if err := json.Unmarshal(ur.Raw, &res); err != nil {
 		return nil
 	}
-	if len(res.DataVolumes) == 0 && res.IP == "" && res.MAC == "" {
+	if len(res.DataVolumes) == 0 && res.IP == "" && res.MAC == "" && len(res.PortClaims) == 0 {
 		return nil
 	}
 	return &res
@@ -399,11 +405,11 @@ func (r *BackupJobReconciler) collectUnderlyingResources(ctx context.Context, ap
 	// A standalone VMDisk is its own underlying disk. Capturing it lets the
 	// restore controller prepare it as it prepares a VMInstance's disks: keep
 	// the live PVC aside and delete the DataVolume, so the restored PVC is
-	// created fresh under the original name. The HelmRelease is suspended only
-	// until Velero restores it; Flux then recreates the DataVolume and CDI
-	// adopts the restored PVC because the vm-disk chart sets allowClaimAdoption
-	// on that DataVolume. A standalone VMDisk has no VM, so there is no IP/MAC
-	// to collect.
+	// created fresh under the original name. Once Velero is done the restore
+	// resumes the HelmRelease and forces an upgrade of it, which recreates the
+	// DataVolume, and CDI adopts the restored PVC because the vm-disk chart
+	// sets allowClaimAdoption on that DataVolume. A standalone VMDisk has no
+	// VM, so there is no IP/MAC to collect.
 	if appKind == vmDiskAppKind {
 		return marshalUnderlyingResources(vmInstanceResources{
 			DataVolumes: []backupsv1alpha1.DataVolumeResource{{
@@ -497,6 +503,18 @@ func (r *BackupJobReconciler) createVeleroBackup(ctx context.Context, backupJob 
 	if err != nil {
 		logger.Error(err, "failed to collect underlying resources, proceeding without them")
 		// Non-fatal: proceed with backup even if collection fails
+	}
+	// Only the Velero strategy restores PortClaims, so only it records them.
+	if backupJob.Spec.ApplicationRef.Kind == vmInstanceKind {
+		claims, err := r.collectPortClaims(ctx, app, backupJob.Namespace)
+		if err != nil {
+			// Non-fatal like the OVN address: the restored VM gets a new identity.
+			logger.Error(err, "failed to collect PortClaims, proceeding without them")
+		} else if ur, err := withPortClaims(underlyingResources, claims); err != nil {
+			logger.Error(err, "failed to record PortClaims, proceeding without them")
+		} else {
+			underlyingResources = ur
+		}
 	}
 
 	templateContext := map[string]any{
@@ -795,6 +813,23 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		if err != nil {
 			return failBeforeRestore(fmt.Sprintf("pre-restore preparation failed: %v", err))
 		}
+		// With the VM halted, free the recorded PortClaim names that hold
+		// another identity. This is Velero's step alone: the snapshot strategy
+		// shares prepareForRestore but has nothing that would recreate them.
+		if ready && keepsPortClaims(backup, target, restoreOpts) {
+			if vmRes := getVMInstanceResources(ur); vmRes != nil && len(vmRes.PortClaims) > 0 {
+				released, err := r.releaseStalePortClaims(ctx, restoreJob, restoreJob.Namespace, vmRes.PortClaims)
+				if err != nil {
+					r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "PrepareForRestore", err.Error())
+					result = ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}
+				} else if !released {
+					r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "PrepareForRestore",
+						"Waiting for PortClaims holding another address to be deleted")
+					result = ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}
+				}
+				ready = err == nil && released
+			}
+		}
 		if !ready {
 			if cond := meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondPreparationStarted); cond != nil &&
 				cond.Status == metav1.ConditionTrue && time.Since(cond.LastTransitionTime.Time) > restorePreparationDeadline {
@@ -846,6 +881,42 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		// Clean up resource modifier ConfigMaps now that the restore is complete.
 		r.cleanupResourceModifierConfigMaps(ctx, restoreJob)
 
+		ur := r.restoredUnderlyingResources(ctx, backup, veleroBackupName)
+		waiting, err := r.resumeRestoredReleases(ctx, restoreJob, backup, ur, target)
+		if err != nil {
+			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", err.Error())
+			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+		}
+		if len(waiting) > 0 {
+			if done := veleroRestore.Status.CompletionTimestamp; done != nil && time.Since(done.Time) > restoreReleasesDeadline {
+				return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
+					"Velero restored the data, but HelmRelease %s did not recreate its DataVolume within %s of the restore; the VM cannot start until it does",
+					strings.Join(waiting, ", "), restoreReleasesDeadline)+
+					r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts)+
+					r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace))
+			}
+			r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "ResumeRelease",
+				fmt.Sprintf("Waiting for HelmRelease %s to recreate its DataVolume", strings.Join(waiting, ", ")))
+			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+		}
+		// The forced upgrades are only requested above; a release that
+		// fails to render or apply leaves the application broken, so the
+		// job succeeds only once each one is Ready again.
+		leftovers := func() string {
+			return r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts) +
+				r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace)
+		}
+		if done, res, err := r.awaitRestoredReleases(ctx, restoreJob, target.Namespace, restoredReleases(backup, ur, target), leftovers); !done {
+			return res, err
+		}
+		// The application is back, so the disks kept aside for a failed
+		// restore are no longer needed; a copy renamed nothing.
+		if !target.IsCopy {
+			if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, ur, restoreOpts); err != nil || !res.IsZero() {
+				return res, err
+			}
+		}
+
 		now := metav1.Now()
 		restoreJob.Status.CompletedAt = &now
 		restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
@@ -871,11 +942,60 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 			message = fmt.Sprintf("%s: %s", message, strings.Join(veleroRestore.Status.ValidationErrors, "; "))
 		}
 		return r.markPreparedRestoreFailed(ctx, restoreJob, message+
-			r.preparedRestoreLeftovers(ctx, restoreJob, backup, r.restoredUnderlyingResources(ctx, backup, veleroBackupName), target, restoreOpts))
+			r.preparedRestoreLeftovers(ctx, restoreJob, backup, r.restoredUnderlyingResources(ctx, backup, veleroBackupName), target, restoreOpts)+
+			r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace))
 	}
 
 	// Still in progress (InProgress, New, etc.)
 	return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+}
+
+// resumeRestoredReleases brings the restored disks and VM back under Flux
+// once the Velero Restore completed, and returns the disk releases whose
+// DataVolume is not there yet.
+//
+// Preparation suspended the releases and deleted the DataVolumes, and the
+// restore leaves DataVolumes out. A release whose chart and values did not
+// change is not upgraded when resumed, so nothing would recreate them: the
+// disk chart's DataVolume would stay missing and the vm-instance chart, which
+// looks each disk up, would fail with it, along with everything else it
+// renders, such as the VM's network ports. Each disk release is therefore
+// resumed and forced to upgrade, as the snapshot strategy does, and the VM's
+// release follows only once every DataVolume exists again.
+func (r *RestoreJobReconciler) resumeRestoredReleases(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, target restoreTarget) ([]string, error) {
+	ns := target.Namespace
+	token := string(restoreJob.UID)
+	var waiting []string
+	if disks := restoreDisks(backup, ur); disks != nil {
+		for _, dv := range disks.DataVolumes {
+			if err := r.resumeAndUpgrade(ctx, ns, dv.DataVolumeName, token); err != nil {
+				return nil, err
+			}
+			_, err := r.Resource(dataVolumeGVR).Namespace(ns).Get(ctx, dv.DataVolumeName, metav1.GetOptions{})
+			switch {
+			case errors.IsNotFound(err):
+				waiting = append(waiting, dv.DataVolumeName)
+			case err != nil:
+				return nil, fmt.Errorf("get DataVolume %s: %w", dv.DataVolumeName, err)
+			}
+		}
+	}
+	if len(waiting) > 0 || backup.Spec.ApplicationRef.Kind != vmInstanceKind {
+		return waiting, nil
+	}
+	return nil, r.resumeAndUpgrade(ctx, ns, vmNamePrefix+target.AppName, token)
+}
+
+// resumeAndUpgrade resumes a HelmRelease and has helm-controller upgrade it
+// once for this restore. A release that does not exist is left alone.
+func (r *RestoreJobReconciler) resumeAndUpgrade(ctx context.Context, ns, name, token string) error {
+	if err := r.setHelmReleaseSuspended(ctx, ns, name, false); err != nil {
+		return fmt.Errorf("failed to resume HelmRelease %s: %w", name, err)
+	}
+	if err := r.forceHelmReleaseUpgrade(ctx, ns, name, token); err != nil {
+		return fmt.Errorf("failed to request an upgrade of HelmRelease %s: %w", name, err)
+	}
+	return nil
 }
 
 // Velero resource modifier types (local mirrors of the internal Velero types).
@@ -920,6 +1040,7 @@ func marshalPatchData(v any) (string, error) {
 // createResourceModifiersConfigMap creates a Velero resource modifiers ConfigMap
 // that patches VM resources during restore:
 //   - OVN IP/MAC: sets OVN annotations on the VirtualMachine for correct ssh access to restored VM.
+//   - PortClaims: sets spec.ip/spec.mac on the restored cozyplane PortClaims.
 //
 // It returns nil when there is nothing to patch: Velero fails validation of a
 // Restore whose resource modifier has no rules.
@@ -988,6 +1109,19 @@ func (r *RestoreJobReconciler) createResourceModifiersConfigMap(ctx context.Cont
 				},
 				MergePatches: []mergePatch{{PatchData: vmPatch}},
 			})
+		}
+	}
+
+	// PortClaim spec.ip/spec.mac, the cozyplane counterpart of the OVN
+	// annotations above. Never for a copy, which must not take the source
+	// VM's address.
+	if keepsPortClaims(backup, target, opts) {
+		if vmRes := getVMInstanceResources(ur); vmRes != nil && len(vmRes.PortClaims) > 0 {
+			pcRules, err := r.portClaimModifierRules(ctx, targetNS, vmRes.PortClaims)
+			if err != nil {
+				return nil, err
+			}
+			rules = append(rules, pcRules...)
 		}
 	}
 
