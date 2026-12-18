@@ -192,3 +192,42 @@ func TestWatch_PlainWatch_EmitsNoInitialEventsEndBookmark(t *testing.T) {
 		t.Fatalf("expected [ADDED MODIFIED], got %v", types)
 	}
 }
+
+// TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject
+// pins the watch-list resume a reflector makes after a broken watch:
+// sendInitialEvents with the last resourceVersion it saw. The replay must
+// carry every object, including those not changed since that version, because
+// the initial-events-end bookmark tells the client its state is complete. An
+// application left out reads as deleted, and the garbage collector removes
+// whatever names it as owner.
+func TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject(t *testing.T) {
+	r := newWatchTestREST(t)
+	ctx, cancel := context.WithCancel(request.WithNamespace(context.Background(), "tenant-a"))
+	defer cancel()
+
+	sendInitialEvents := true
+	w, err := r.Watch(ctx, &metainternalversion.ListOptions{
+		SendInitialEvents:   &sendInitialEvents,
+		AllowWatchBookmarks: true,
+		ResourceVersion:     "1000000000",
+	})
+	if err != nil {
+		t.Fatalf("Watch returned error: %v", err)
+	}
+	defer w.Stop()
+	driveCreateAndUpdate(ctx, t, r)
+
+	evs := collectWatchEvents(w, 2, 2*time.Second)
+	if len(evs) < 2 {
+		t.Fatalf("expected at least 2 events (Added, Bookmark), got %d: %+v", len(evs), evs)
+	}
+	if evs[0].Type != watch.Added {
+		t.Fatalf("event[0]: expected Added for the unchanged application, got %s", evs[0].Type)
+	}
+	if app, ok := evs[0].Object.(*appsv1alpha1.Application); !ok || app.Name != "cache" {
+		t.Fatalf("event[0]: expected application cache, got %+v", evs[0].Object)
+	}
+	if evs[1].Type != watch.Bookmark {
+		t.Fatalf("event[1]: expected the initial-events-end Bookmark, got %s", evs[1].Type)
+	}
+}

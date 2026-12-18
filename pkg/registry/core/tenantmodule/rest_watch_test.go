@@ -210,3 +210,79 @@ func TestWatch_PlainWatch_EmitsNoInitialEventsEndBookmark(t *testing.T) {
 		t.Fatalf("expected [ADDED MODIFIED], got %v", types)
 	}
 }
+
+// TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject
+// pins the watch-list resume a reflector makes after a broken watch:
+// sendInitialEvents with the last resourceVersion it saw. The replay must
+// carry every object, including those not changed since that version,
+// because the initial-events-end bookmark tells the client its state is
+// complete and anything left out reads as deleted.
+func TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := helmv2.AddToScheme(scheme); err != nil {
+		t.Fatalf("add helmv2 to scheme: %v", err)
+	}
+	fc := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := NewREST(fc, fc)
+
+	ctx, cancel := context.WithCancel(request.WithNamespace(context.Background(), testNamespace))
+	defer cancel()
+
+	sendInitialEvents := true
+	w, err := r.Watch(ctx, &metainternalversion.ListOptions{SendInitialEvents: &sendInitialEvents, AllowWatchBookmarks: true, ResourceVersion: "1000000000"})
+	if err != nil {
+		t.Fatalf("Watch returned error: %v", err)
+	}
+	defer w.Stop()
+
+	hr := &helmv2.HelmRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "module-a",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				TenantModuleLabelKey: TenantModuleLabelValue,
+			},
+		},
+	}
+	if err := r.c.Create(ctx, hr); err != nil {
+		t.Fatalf("create HelmRelease: %v", err)
+	}
+	hr.Annotations = map[string]string{"touched": "1"}
+	if err := r.c.Update(ctx, hr); err != nil {
+		t.Fatalf("update HelmRelease: %v", err)
+	}
+
+	evs := collectEvents(t, w, 3, 2*time.Second)
+	if len(evs) < 3 {
+		t.Fatalf("expected at least 3 events (Added, Bookmark, Modified), got %d: %+v", len(evs), evs)
+	}
+
+	if evs[0].Type != watch.Added {
+		t.Fatalf("event[0]: expected Added, got %s", evs[0].Type)
+	}
+	added, ok := evs[0].Object.(*corev1alpha1.TenantModule)
+	if !ok {
+		t.Fatalf("event[0]: expected *TenantModule, got %T", evs[0].Object)
+	}
+	if added.Name != "module-a" {
+		t.Fatalf("event[0]: expected name module-a, got %q", added.Name)
+	}
+
+	if evs[1].Type != watch.Bookmark {
+		t.Fatalf("event[1]: expected Bookmark, got %s", evs[1].Type)
+	}
+	bookmark, ok := evs[1].Object.(*corev1alpha1.TenantModule)
+	if !ok {
+		t.Fatalf("event[1]: expected *TenantModule, got %T", evs[1].Object)
+	}
+	if got := bookmark.Annotations[metav1.InitialEventsAnnotationKey]; got != "true" {
+		t.Fatalf("event[1]: expected annotation %s=true, got %q", metav1.InitialEventsAnnotationKey, got)
+	}
+	if bookmark.ResourceVersion == "" {
+		t.Fatal("event[1]: expected non-empty resourceVersion on bookmark")
+	}
+
+	if evs[2].Type != watch.Modified {
+		t.Fatalf("event[2]: expected Modified after bookmark, got %s", evs[2].Type)
+	}
+}
