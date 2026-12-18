@@ -63,7 +63,9 @@ type Config struct {
 	TailIdleTimeout time.Duration
 }
 
-// StoreLookup resolves a request namespace to the namespace of its store.
+// StoreLookup resolves a request namespace to the tenant namespace whose
+// stores hold its logs, and its metrics where MetricsConfig.TenantStores is
+// set.
 type StoreLookup interface {
 	Resolve(namespace string) (string, error)
 }
@@ -88,9 +90,9 @@ func NewServer(cfg Config, auth *Authorizer, stores StoreLookup, kinds KindLooku
 		}
 	}
 	if cfg.Metrics.UpstreamURL == nil {
-		domain, root := cfg.ClusterDomain, cfg.Metrics.RootTenant
-		cfg.Metrics.UpstreamURL = func(store string) string {
-			return fmt.Sprintf("http://vmselect-%s.%s.svc.%s:8481/select/0/prometheus", store, root, domain)
+		domain := cfg.ClusterDomain
+		cfg.Metrics.UpstreamURL = func(tenant, store string) string {
+			return fmt.Sprintf("http://vmselect-%s.%s.svc.%s:8481/select/0/prometheus", store, tenant, domain)
 		}
 	}
 	s := &Server{
@@ -223,8 +225,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route Route) *HTT
 
 	store, err := s.stores.Resolve(route.Namespace)
 	if err != nil {
-		slog.Error("resolving log store", "namespace", route.Namespace, "error", err)
-		return errorf(http.StatusServiceUnavailable, "cannot resolve the log store")
+		return storeError(route.Namespace, "log", err)
 	}
 
 	ctx, cancel := context.WithCancelCause(r.Context())
@@ -308,7 +309,16 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		ctx, cancel = context.WithTimeout(ctx, s.cfg.RequestTimeout)
 		defer cancel()
 	}
-	store := s.cfg.Metrics.store(req.start, now)
+	// Resolved with tenant stores off as well: a namespace without a store
+	// is refused rather than read from the root tenant's.
+	tenant, err := s.stores.Resolve(route.Namespace)
+	if err != nil {
+		return storeError(route.Namespace, "metrics", err)
+	}
+	store := metricsStore{tenant: s.cfg.Metrics.RootTenant, name: s.cfg.Metrics.store(req.start, now)}
+	if s.cfg.Metrics.TenantStores {
+		store.tenant = tenant
+	}
 	if kind != "" {
 		selectors, herr := s.applicationScope(ctx, r, store, req, route.Namespace, kind, route.Name)
 		if herr != nil {
@@ -316,7 +326,7 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		}
 		req.setScope(selectors)
 	}
-	resp, herr := s.post(ctx, r, s.cfg.Metrics.UpstreamURL(store)+"/"+req.path, req.params, "metrics store", nil)
+	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/"+req.path, req.params, "metrics store", nil)
 	if herr != nil {
 		return herr
 	}
@@ -490,4 +500,14 @@ func (s *Server) streamLines(w http.ResponseWriter, rc *http.ResponseController,
 			return
 		}
 	}
+}
+
+// storeError tells a namespace without a store (409, so a client can show
+// that the project has to create one) from a lookup that failed (503).
+func storeError(namespace, signal string, err error) *HTTPError {
+	if errors.Is(err, ErrNoStore) {
+		return errorf(http.StatusConflict, "%s", ErrNoStore)
+	}
+	slog.Error("resolving "+signal+" store", "namespace", namespace, "error", err)
+	return errorf(http.StatusServiceUnavailable, "cannot resolve the %s store", signal)
 }
