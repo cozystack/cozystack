@@ -80,9 +80,9 @@ jobs:
       # prompt's instructions. The caller owns every write.
       - name: Generate read-only GitHub App token
         id: app-token-read
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
           repositories: ${{ github.event.repository.name }}
