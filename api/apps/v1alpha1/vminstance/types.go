@@ -45,7 +45,7 @@ type ConfigSpec struct {
 	// List of disks to attach.
 	// +kubebuilder:default:={}
 	Disks []Disk `json:"disks,omitempty"`
-	// Networks to attach the VM to. On the cozyplane networking variant the single entry names the VirtualPrivateCloud the VM joins (at most one; the VM keeps its one pod interface), and the network cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
+	// Networks to attach the VM to. On the cozyplane networking variant each entry names a VirtualPrivateCloud the VM joins, each one once, at most 17. The first is the VM's pod interface and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks. Each further one is a secondary interface with no default route, which the guest configures over DHCP (see netplanDhcp); secondary interfaces are fixed while the VM runs and change on its restart.
 	// +kubebuilder:default:={}
 	Networks []Network `json:"networks,omitempty"`
 	// Deprecated: use networks instead.
@@ -129,7 +129,7 @@ type GPU struct {
 }
 
 type Network struct {
-	// Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed once the VM has joined the network: it lasts as long as the VM.
+	// Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.
 	Ip string `json:"ip,omitempty"`
 	// Network attachment name.
 	// +kubebuilder:validation:MaxLength=253

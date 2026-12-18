@@ -232,8 +232,9 @@ affinity:
 {{- end -}}
 
 {{/*
-The identity a backup restore pinned on the VM's PortClaim. Call as
-(list $ <network>). A restore recreates the VM's claim with the recorded
+The identity a backup restore pinned on a PortClaim of the VM. Call as
+(list $ <network>) for the VM's own claim, or (list $ <network> <claim name>)
+for the claim of a secondary interface. A restore recreates the VM's claim with the recorded
 address and MAC in spec and marks it with the annotation
 sdn.cozystack.io/address-origin: restored. The values never named that
 address, so the chart renders the claim's spec back instead of reading it as
@@ -244,9 +245,11 @@ in another VPC, otherwise {"ip": ..., "mac": ...} with what its spec holds.
 {{- define "virtual-machine.restoredPortClaim" -}}
 {{- $root := index . 0 -}}
 {{- $net := index . 1 -}}
+{{- $claimName := include "virtual-machine.fullname" $root -}}
+{{- if gt (len .) 2 }}{{ $claimName = index . 2 }}{{ end -}}
 {{- $out := dict -}}
 {{- if $root.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
-  {{- $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace (include "virtual-machine.fullname" $root) | default dict -}}
+  {{- $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace $claimName | default dict -}}
   {{- if and (eq (dig "metadata" "annotations" "sdn.cozystack.io/address-origin" "" $claim) "restored") (eq (dig "spec" "vpcRef" "name" "" $claim) (printf "virtualprivatecloud-%s" $net.name)) -}}
     {{- with dig "spec" "ip" "" $claim }}{{ $_ := set $out "ip" . }}{{ end -}}
     {{- with dig "spec" "mac" "" $claim }}{{ $_ := set $out "mac" . }}{{ end -}}
@@ -348,5 +351,22 @@ met, and since its spec cannot change, spec.ip stays unset. Call as
 {{- $ip := toString (index . 1 | default "") -}}
 {{- if and $ip (eq (dig "spec" "ip" "" $claim) "") (eq (dig "status" "ip" "" $claim) $ip) -}}
 true
+{{- end -}}
+{{- end }}
+
+{{/*
+The PortClaim that keeps the address and MAC of a VM's interface in a
+cozyplane VPC: the VM's own name for its first network, the one on the pod
+interface, and "<vm>-<network>" for each secondary one. Takes (list root index
+network).
+*/}}
+{{- define "virtual-machine.portClaimName" -}}
+{{- $root := index . 0 -}}
+{{- $i := index . 1 -}}
+{{- $net := index . 2 -}}
+{{- if eq (int $i) 0 -}}
+{{- include "virtual-machine.fullname" $root -}}
+{{- else -}}
+{{- printf "%s-%s" (include "virtual-machine.fullname" $root) $net.name -}}
 {{- end -}}
 {{- end }}
