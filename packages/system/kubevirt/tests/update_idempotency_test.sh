@@ -62,6 +62,7 @@ PHD='{{- with .Values.permittedHostDevices }}'
 MDC='{{- with .Values.mediatedDevicesConfiguration }}'
 DFG='{{- range .Values.disabledFeatureGates }}'
 MIG='{{- with .Values.migrations }}'
+ENRI='{{- if .Values.externalNetResourceInjection }}'
 
 # The disabledFeatureGates block, comment lines included, ending on the
 # featureGates: line that follows it. Cases below either delete this range or
@@ -107,12 +108,29 @@ run_update "$missing_mdev"
 for guard in \
 	'{{- if .Values.cpuAllocationRatio }}' \
 	'{{- range .Values.extraFeatureGates }}' \
+	"$ENRI" \
 	"$DFG" \
 	"$PHD" \
 	"$MDC" \
 	"$MIG"; do
 	assert_count 1 "$guard" "$missing_mdev"
 done
+
+# --- case 4b: a hand-merge dropped ONLY the ExternalNetResourceInjection
+# entry of featureGates. It shares the VMExport anchor with the
+# extraFeatureGates range, which stays, so it needs a guard of its own and must
+# come back in its committed place.
+missing_enri="$tmpdir/missing-enri.yaml"
+sed "/^      $ENRI\$/,/{{- end }}/d" "$src" >"$missing_enri"
+assert_absent "$ENRI" "$missing_enri"
+assert_present '{{- range .Values.extraFeatureGates }}' "$missing_enri"
+if ! run_update "$missing_enri"; then
+	fail "make update exited non-zero on a template missing only the ExternalNetResourceInjection gate"
+fi
+assert_count 1 "$ENRI" "$missing_enri"
+if ! diff -u "$src" "$missing_enri" >/dev/null; then
+	fail "make update rebuilt the ExternalNetResourceInjection gate differently from the committed template: $(diff -u "$src" "$missing_enri")"
+fi
 
 # --- case 5: a hand-merge dropped ONLY the disabledFeatureGates block. Its
 # insert keys off the featureGates: line the other gate directive leaves
