@@ -1,9 +1,10 @@
-{{- $networks := .Values.networks | default .Values.subnets }}
 {{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
+{{- $networks := .Values.networks | default .Values.subnets | default list }}
+{{- $primary := .Values.primaryNetwork | default dict }}
 {{- $vmName := include "virtual-machine.fullname" . }}
 {{- $vpc := "" }}
-{{- if $networks }}
-{{- $vpc = printf "virtualprivatecloud-%s" (index $networks 0).name }}
+{{- if $primary.name }}
+{{- $vpc = printf "virtualprivatecloud-%s" $primary.name }}
 {{- end }}
 {{- /* cozyplane refuses any change to a claim's spec, so a changed network
        would otherwise fail the upgrade later, as an immutable-spec error. */}}
@@ -13,8 +14,18 @@
 {{- if ne $pinned $vpc }}
 {{- $describe := dict "" "the default network" }}
 {{- if $pinned }}{{ $_ := set $describe $pinned (printf "network %s" (trimPrefix "virtualprivatecloud-" $pinned)) }}{{ end }}
-{{- if $vpc }}{{ $_ := set $describe $vpc (printf "network %s" (index $networks 0).name) }}{{ end }}
-{{- fail (printf "the VM's network cannot change on the cozyplane networking variant: its PortClaim %s pins it to %s, and networks now asks for %s. Delete the VM instance and create it again with the new network; its disks are separate vm-disk applications and are kept" $vmName (index $describe $pinned) (index $describe $vpc)) }}
+{{- if $vpc }}{{ $_ := set $describe $vpc (printf "network %s" $primary.name) }}{{ end }}
+{{- $hint := "Delete the VM instance and create it again with the new network; its disks are separate vm-disk applications and are kept" }}
+{{- /* Before primaryNetwork existed, the first entry of networks was the pod
+       interface's VPC. Such a VM now asks for the default network. */}}
+{{- if and $pinned (not $vpc) }}
+{{- range $net := $networks }}
+{{- if eq (printf "virtualprivatecloud-%s" $net.name) $pinned }}
+{{- $hint = printf "networks lists only the VM's additional interfaces now: move network %s from networks to primaryNetwork to keep the VM's pod interface in it" $net.name }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- fail (printf "the VM's pod interface cannot change network on the cozyplane networking variant: its PortClaim %s pins it to %s, and primaryNetwork now asks for %s. %s" $vmName (index $describe $pinned) (index $describe $vpc) $hint) }}
 {{- end }}
 {{- end }}
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
@@ -40,9 +51,9 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ $vpc | quote }}
-  {{- $restored := include "virtual-machine.restoredPortClaim" (list . (index $networks 0)) | fromJson }}
-  {{- if ne (include "virtual-machine.pinsHeldAddress" (list $existing (index $networks 0).ip)) "true" }}
-  {{- with ((index $networks 0).ip | default $restored.ip) }}
+  {{- $restored := include "virtual-machine.restoredPortClaim" (list . $primary) | fromJson }}
+  {{- if ne (include "virtual-machine.pinsHeldAddress" (list $existing $primary.ip)) "true" }}
+  {{- with ($primary.ip | default $restored.ip) }}
   ip: {{ toString . | quote }}
   {{- end }}
   {{- end }}
@@ -52,32 +63,35 @@ spec:
 {{- else }}
 spec: {}
 {{- end }}
-{{- /* One claim per secondary interface, in that interface's VPC, so it keeps
+{{- /* One claim per additional interface, in that interface's VPC, so it keeps
        its address and MAC across restarts and migrations as the pod interface
-       does. vm.yaml lists them in sdn.cozystack.io/port-claims; cozyplane
-       matches each to the interface in the VPC its vpcRef names. Removing a
-       network deletes its claim, which is how its address changes. */}}
-{{- range $i, $net := $networks }}
-{{- if gt $i 0 }}
-{{- $claimName := include "virtual-machine.portClaimName" (list $ $i $net) }}
-{{- $restored := include "virtual-machine.restoredPortClaim" (list $ $net $claimName) | fromJson }}
+       does. vm.yaml lists them in sdn.cozystack.io/port-claims, and cozyplane
+       matches each to the interface in the VPC its vpcRef names; see
+       virtual-machine.secondaryClaims for how the chart finds them again. An
+       existing claim's spec is rendered back as it is, so the requested address
+       and the MAC it was given stay, and a claim the running VM still uses
+       after its network left the values stays until the VM restarts. */}}
+{{- $claims := include "virtual-machine.secondaryClaims" . | fromJson }}
+{{- range $vpcName := (keys $claims | sortAlpha) }}
+{{- $claim := get $claims $vpcName }}
+{{- $net := dict }}
+{{- range $n := $networks }}{{ if eq (printf "virtualprivatecloud-%s" $n.name) $vpcName }}{{ $net = $n }}{{ end }}{{ end }}
 ---
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
-  name: {{ $claimName }}
+  name: {{ $claim.name }}
   labels:
     {{- include "virtual-machine.labels" $ | nindent 4 }}
 spec:
   vpcRef:
     namespace: {{ $.Release.Namespace }}
-    name: {{ printf "virtualprivatecloud-%s" $net.name | quote }}
-  {{- with ($net.ip | default $restored.ip) }}
+    name: {{ $vpcName | quote }}
+  {{- with ($net.ip | default (dig "spec" "ip" "" $claim)) }}
   ip: {{ toString . | quote }}
   {{- end }}
-  {{- with $restored.mac }}
+  {{- with (dig "spec" "mac" "" $claim) }}
   mac: {{ . | quote }}
   {{- end }}
-{{- end }}
 {{- end }}
 {{- end }}

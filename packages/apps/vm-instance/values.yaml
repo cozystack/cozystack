@@ -23,7 +23,7 @@
 ## @maxLength 253
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: network}
-## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: on the first network it lasts as long as the VM, on a further one until the network is removed from the VM.
+## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.
 
 ## @typedef {struct} GPU - GPU configuration. Set exactly one of name and className; a list holds either only name entries or only className entries.
 ## @field {string} [name] - Resource name of the GPU to request directly.
@@ -99,18 +99,24 @@ disks: []
 ##   bus: scsi
 ##   hotpluggable: true
 
-## @param {[]Network} networks - Networks to attach the VM to. On the cozyplane networking variant each entry names a VirtualPrivateCloud the VM joins, each one once, at most 17. The first is the VM's pod interface and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks. Each further one is a secondary interface with no default route, which the guest configures over DHCP (see netplanDhcp); secondary interfaces are fixed while the VM runs and change on its restart.
+## @param {Network} [primaryNetwork] - VirtualPrivateCloud for the VM's pod interface, the one with the default route. Empty keeps the pod interface on the default network. Needs the cozyplane networking variant, and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
+primaryNetwork: {}
+## Example:
+## primaryNetwork:
+##   name: subnet-84dbec17
+##   ip: 10.10.0.5
+
+## @param {[]Network} networks - Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name, so it holds only letters, digits, - and _. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. KubeVirt attaches a network added to a running VM at once when the cluster live-updates VMs, with an address from the VPC's pool; the interface takes the address requested here at the VM's next restart.
 networks: []
 ## Example:
 ## networks:
-##   - name: subnet-84dbec17
 ##   - name: subnet-aa8896b5
 ##     ip: 10.20.0.15
 
 ## @param {[]Network} subnets - Deprecated: use networks instead.
 subnets: []
 
-## @param {string} routeTable - Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `networks`.
+## @param {string} routeTable - Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `primaryNetwork`.
 ## @maxLength 253
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 routeTable: ""
