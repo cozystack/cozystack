@@ -99,6 +99,8 @@ type Disk struct {
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern="^[a-z0-9]*$"
 	Bus string `json:"bus,omitempty"`
+	// Allow attaching and detaching the disk while the VM is running. Requires the DeclarativeHotplugVolumes feature gate on the cluster, and bus to be "scsi" or "virtio".
+	Hotpluggable bool `json:"hotpluggable,omitempty"`
 	// Disk name.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
