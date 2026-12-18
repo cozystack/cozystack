@@ -194,8 +194,6 @@ func (r *BackupReconciler) cleanupOnDelete(ctx context.Context, backup *backupsv
 		return r.cleanupKubernetesBackup(ctx, backup)
 	case strategyv1alpha1.VeleroStrategyKind:
 		return ctrl.Result{}, r.cleanupVeleroBackup(ctx, backup)
-	case strategyv1alpha1.SnapshotStrategyKind:
-		return ctrl.Result{}, r.cleanupSnapshotBackup(ctx, backup)
 	default:
 		// Unknown or empty strategy. Conservative path: try the Velero
 		// cleanup since it is keyed on a metadata field that only Velero

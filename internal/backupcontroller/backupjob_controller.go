@@ -68,10 +68,10 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// re-running dispatch on every requeue, which would otherwise
 	// materialise cozy-backups-creds in tenant namespaces long after the
 	// BackupJob is done and pin needless work on the apiserver. A Failed
-	// one only has what its run left behind deleted.
+	// one only has the failed Velero backups it left behind deleted.
 	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
-		logger.V(1).Info("BackupJob already terminal, cleaning up what its run left behind", "phase", j.Status.Phase)
-		return r.sweepFailedJob(ctx, j)
+		logger.V(1).Info("BackupJob already terminal, cleaning up its Velero Backups", "phase", j.Status.Phase)
+		return r.deleteFailedJobVeleroBackups(ctx, j)
 	}
 	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseSucceeded {
 		logger.V(1).Info("BackupJob already terminal, skipping", "phase", j.Status.Phase)
@@ -224,8 +224,6 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.reconcileKafka(ctx, j, resolved)
 	case strategyv1alpha1.KubernetesStrategyKind:
 		return r.reconcileKubernetes(ctx, j, resolved)
-	case strategyv1alpha1.SnapshotStrategyKind:
-		return r.reconcileSnapshot(ctx, j, resolved)
 	default:
 		logger.V(1).Info("BackupJob resolved StrategyRef.Kind not supported, skipping",
 			"backupjob", j.Name,
@@ -253,24 +251,7 @@ func supportedBackupStrategyKinds() []string {
 		strategyv1alpha1.RedisStrategyKind,
 		strategyv1alpha1.KafkaStrategyKind,
 		strategyv1alpha1.KubernetesStrategyKind,
-		strategyv1alpha1.SnapshotStrategyKind,
 	}
-}
-
-// sweepFailedJob removes what the run of a Failed job left behind. The class
-// may have changed or gone since the job failed; then the job is offered to
-// the Velero cleanup, whose leftovers are found by the job's labels alone.
-func (r *BackupJobReconciler) sweepFailedJob(ctx context.Context, j *backupsv1alpha1.BackupJob) (ctrl.Result, error) {
-	resolved, err := ResolveBackupClass(ctx, r.Client, j.Spec.BackupClassName, j.Spec.ApplicationRef)
-	switch {
-	case err == nil:
-		if resolved.StrategyRef.Kind == strategyv1alpha1.SnapshotStrategyKind {
-			return r.deleteFailedJobSnapshot(ctx, j)
-		}
-	case !apierrors.IsNotFound(err) && !errors.Is(err, ErrNoMatchingStrategy):
-		return ctrl.Result{}, err
-	}
-	return r.deleteFailedJobVeleroBackups(ctx, j)
 }
 
 // SetupWithManager registers our controller with the Manager and sets up watches.

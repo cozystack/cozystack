@@ -28,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
@@ -152,10 +151,6 @@ type DefaultObjectsGate struct {
 	// BackupClassName is the platform BackupClass whose strategyRefs
 	// enumerate the objects that must exist. Empty disables the gate.
 	BackupClassName string
-	// Strategies lists default Strategy objects to check besides the ones
-	// the BackupClass routes to: the Snapshot strategy is bound by its own
-	// class, and its default object is rendered behind the same CRD lookup.
-	Strategies []corev1.TypedLocalObjectReference
 	// HelmRelease is the release that renders those objects and is forced
 	// when they are missing. Empty name disables the gate.
 	HelmRelease types.NamespacedName
@@ -401,9 +396,6 @@ func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) 
 		}
 		return needed, forced, errors.Join(append(errs, fmt.Errorf("get BackupClass %s: %w", g.BackupClassName, err))...)
 	}
-	for _, ref := range g.Strategies {
-		backupClass.Spec.Strategies = append(backupClass.Spec.Strategies, backupsv1alpha1.BackupClassStrategy{StrategyRef: ref})
-	}
 
 	// With provisionBucket=false (no bucket release) the chart renders
 	// backupStorage.endpoint rather than the Secret's, so the two may
@@ -628,11 +620,7 @@ func (g *DefaultObjectsGate) inspectObjects(ctx context.Context, backupClass *ba
 		obj, err := g.Resource(mapping.Resource).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case err == nil:
-			// A Snapshot writes nothing to the bucket, so the chart renders
-			// no endpoint on it and there is nothing to compare.
-			if kind != strategyv1alpha1.SnapshotStrategyKind {
-				g.staleEndpoint(&state, key, obj, want)
-			}
+			g.staleEndpoint(&state, key, obj, want)
 		case apierrors.IsNotFound(err):
 			state.missing = append(state.missing, key)
 		default:
