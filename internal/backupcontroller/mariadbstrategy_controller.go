@@ -821,7 +821,7 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 	// The dump is chosen once, as the operator Restore is created; one that
 	// already exists has made its choice.
 	if mdbRestore == nil {
-		targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup)
+		targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup, options)
 		var refused mariadbRestoreRefused
 		if errors.As(err, &refused) {
 			return r.markRestoreJobFailed(ctx, restoreJob, refused.Error())
@@ -876,9 +876,16 @@ func (e mariadbRestoreRefused) Error() string { return string(e) }
 // Restore for backup: the timestamp in the name of the dump backup
 // records. mariadb-operator restores the dump whose timestamp equals the
 // target and, when there is none, the nearest one, so the dump is first
-// checked to still exist. A Backup that records no dump is resolved by
+// checked to still exist, and the same contest the delete path runs
+// (contestedMariaDBDump) is run on the name: the size probe that recorded
+// it let only runs finished by then contest the attribution, so a run
+// still uploading when the probe passed can be the one that wrote it.
+// A dump another run could own fails the RestoreJob rather than restoring
+// it, unless the RestoreJob sets spec.options.bestEffortDump, which
+// restores the dump with the BestEffortDump warning legacy Backups already
+// get. A Backup that records no dump is resolved by
 // legacyMariaDBRestoreTargetTime.
-func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, src *mariadbtypes.Backup) (string, error) {
+func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, src *mariadbtypes.Backup, options MariaDBRestoreOptions) (string, error) {
 	// Deleting a Backup deletes its dump, and the operator restores the
 	// nearest other dump once its own is gone, so a restore must not start
 	// from a Backup being deleted. The copy in hand can predate the delete;
@@ -911,15 +918,41 @@ func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj 
 	if !ok {
 		return "", mariadbRestoreRefused(fmt.Sprintf("Backup driverMetadata %s=%q is not the name of a mariadb-operator dump", mariadbDumpFileKey, name))
 	}
-	exists, err := mariadbDumpExists(ctx, r.objectStore(), src, name)
+	lister, s3, err := mariadbStorage(ctx, r.objectStore(), src)
 	if err != nil {
-		return "", fmt.Errorf("cannot check that dump %s of k8s.mariadb.com/Backup %s/%s still exists in storage: %w", name, src.Namespace, src.Name, err)
+		return "", fmt.Errorf("cannot read the storage of k8s.mariadb.com/Backup %s/%s to check dump %s: %w", src.Namespace, src.Name, name, err)
 	}
-	if !exists {
-		s3 := src.Spec.Storage.S3
+	other, found, err := contestedMariaDBDump(ctx, lister, r.apiReader(), src, name)
+	if err != nil {
+		return "", fmt.Errorf("cannot check that dump %s of k8s.mariadb.com/Backup %s/%s is its own and still in storage: %w", name, src.Namespace, src.Name, err)
+	}
+	if !found {
 		return "", mariadbRestoreRefused(fmt.Sprintf(
 			"dump %s of k8s.mariadb.com/Backup %s/%s no longer exists in storage (s3://%s/%s); restoring now would bring back a different dump",
 			name, src.Namespace, src.Name, s3.Bucket, mariadbOperatorS3Prefix(s3.Prefix)))
+	}
+	if other != "" {
+		// The name was recorded by the size probe, which let only runs
+		// finished by then contest it, so the run named here uploaded the
+		// same dump while still unfinished and may be the one that wrote
+		// it. Refusing leaves the Backup restorable later on the other
+		// side of a decision the tenant has to make, since the dump does
+		// exist and the operator would restore it as the nearest one.
+		// A refused RestoreJob is never reconciled again, so the way
+		// forward is a new RestoreJob, not an edit of this one. The run is
+		// matched on bucket and prefix alone, as neighbourMariaDBRuns
+		// explains, so the location is named for a tenant whose own store
+		// only shares them by name.
+		location := fmt.Sprintf("s3://%s/%s", s3.Bucket, mariadbOperatorS3Prefix(s3.Prefix))
+		if !options.BestEffortDump {
+			return "", mariadbRestoreRefused(fmt.Sprintf(
+				"dump %s in %s of k8s.mariadb.com/Backup %s/%s also falls in the lifetime of k8s.mariadb.com/Backup %s, which may have written it; create a new RestoreJob with spec.options.bestEffortDump=true to restore it anyway",
+				name, location, src.Namespace, src.Name, other))
+		}
+		getLogger(ctx).Info("restoring a MariaDB dump another run could own, on the tenant's instruction", "restorejob", rj.Name, "backup", backup.Name, "contestingRun", other)
+		r.Recorder.Eventf(rj, corev1.EventTypeWarning, "BestEffortDump",
+			"dump %s in %s of k8s.mariadb.com/Backup %s/%s also falls in the lifetime of k8s.mariadb.com/Backup %s, which may have written it; spec.options.bestEffortDump is set, so it is restored anyway",
+			name, location, src.Namespace, src.Name, other)
 	}
 	return ts.UTC().Format(time.RFC3339), nil
 }
@@ -1222,6 +1255,17 @@ type MariaDBRestoreOptions struct {
 	// Failed. Zero or unset falls back to mariadbDefaultRestoreDeadline.
 	// +optional
 	RestoreTimeoutSeconds int64 `json:"restoreTimeoutSeconds,omitempty"`
+
+	// BestEffortDump restores a dump that another backup run of the same
+	// application could also have written, instead of failing the
+	// RestoreJob. The dump a Backup records is the one the size probe
+	// attributed to it, and the probe let only runs finished by then
+	// contest it, so an overlapping run that was still uploading can be
+	// the one that wrote it. Unset keeps the safe default: the RestoreJob
+	// fails with the contending run named, and the tenant decides whether
+	// the dump is good enough to restore.
+	// +optional
+	BestEffortDump bool `json:"bestEffortDump,omitempty"`
 }
 
 func parseMariaDBRestoreOptions(opts *runtime.RawExtension) (MariaDBRestoreOptions, error) {

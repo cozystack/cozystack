@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -382,6 +383,65 @@ func TestReconcileMariaDBRestore_RecordedDump(t *testing.T) {
 		}
 		if got := f.restores(t); len(got) != 1 {
 			t.Errorf("%d operator Restores; want only the existing one", len(got))
+		}
+	})
+}
+
+// A run still unfinished when the size probe passed could upload the dump
+// the probe recorded on this Backup, so the restore contests the name the
+// way the delete path does. The default is to refuse: the dump exists, so
+// the operator would restore it as the nearest one, and only the tenant
+// can say whether a dump another run may have written is good enough.
+func TestReconcileMariaDBRestore_ContestedDump(t *testing.T) {
+	creds := s3CredsSecret("tenant", "creds")
+	dump := s3ObjectInfo{Key: mdbRestorePrefix + mdbRestoreDump, LastModified: mdbRestoreT0.Add(20 * time.Second)}
+
+	// contestingRun is an operator Backup of the same application, on the
+	// same bucket and prefix, whose run was still going when the probe
+	// passed: no Complete condition, created before the dump was written.
+	contestingRun := func() *mariadbtypes.Backup {
+		other := operatorBackupStoringTo(t, newRenderedMariaDBTemplate().Storage.S3, mdbRestoreT0.Add(10*time.Second))
+		other.Name = "op-other"
+		other.Spec.Storage.S3.Prefix = "tenant/src"
+		other.Status.Conditions = nil
+		return other
+	}
+
+	t.Run("a dump another unfinished run could own fails the RestoreJob by default", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, recordedDump(mdbRestoreDump), &fakeS3Lister{objects: []s3ObjectInfo{dump}}, creds, contestingRun())
+		f.reconcile(t)
+		// The refused RestoreJob is terminal and never reconciled again, so
+		// the message must send the tenant to a new one. Setting the option
+		// here would leave the retry without a trigger.
+		f.wantFailed(t, mdbRestoreDump, "s3://bkt/"+mdbRestorePrefix, "op-other", "create a new RestoreJob with spec.options.bestEffortDump=true")
+		if ev := drainEvents(f.events); len(ev) != 0 {
+			t.Errorf("events %q; want none without bestEffortDump", ev)
+		}
+	})
+
+	t.Run("bestEffortDump restores it with the warning and the same target time", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, recordedDump(mdbRestoreDump), &fakeS3Lister{objects: []s3ObjectInfo{dump}}, creds, contestingRun())
+		f.rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"bestEffortDump":true}`)}
+		f.reconcile(t)
+		f.wantRestore(t, mdbRestoreTime)
+		ev := drainEvents(f.events)
+		if len(ev) != 1 || !strings.HasPrefix(ev[0], "Warning BestEffortDump ") || !strings.Contains(ev[0], "op-other") {
+			t.Errorf("events %q; want one BestEffortDump warning naming the contending run", ev)
+		}
+	})
+
+	// A run that completed before the dump was written cannot have written
+	// it, whatever the probe saw.
+	t.Run("a run finished before the dump was written does not contest it", func(t *testing.T) {
+		finished := operatorBackupStoringTo(t, newRenderedMariaDBTemplate().Storage.S3, mdbRestoreT0.Add(-10*time.Minute))
+		finished.Name = "op-finished"
+		finished.Spec.Storage.S3.Prefix = "tenant/src"
+		finished.Status.Conditions = []metav1.Condition{mariadbBackupSucceeded(metav1.NewTime(mdbRestoreT0.Add(-5 * time.Minute)))}
+		f := newMariaDBRestoreFixture(t, recordedDump(mdbRestoreDump), &fakeS3Lister{objects: []s3ObjectInfo{dump}}, creds, finished)
+		f.reconcile(t)
+		f.wantRestore(t, mdbRestoreTime)
+		if ev := drainEvents(f.events); len(ev) != 0 {
+			t.Errorf("events %q; want none for a dump no other run can own", ev)
 		}
 	})
 }
