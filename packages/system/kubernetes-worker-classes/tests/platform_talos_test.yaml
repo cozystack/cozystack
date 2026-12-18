@@ -1,0 +1,61 @@
+suite: platform Talos settings file
+release:
+  name: kubernetes-worker-classes
+  namespace: cozy-system
+templates:
+  - templates/platform-talos.yaml
+tests:
+  - it: passes no platform Talos settings by default
+    asserts:
+      - equal:
+          path: data["talos.json"]
+          value: '{}'
+  - it: passes the platform Talos settings to the controller
+    set:
+      platform:
+        talos:
+          imageFactoryURL: https://factory.example.com
+          registryMirrors:
+            ghcr.io:
+              endpoints: [https://registry.example.com]
+    asserts:
+      - equal:
+          path: data["talos.json"]
+          value: '{"imageFactoryURL":"https://factory.example.com","registryMirrors":{"ghcr.io":{"endpoints":["https://registry.example.com"]}}}'
+  - it: passes an empty Image Factory URL on, which keeps the release default
+    set:
+      platform:
+        talos:
+          imageFactoryURL: ""
+    asserts:
+      - equal:
+          path: data["talos.json"]
+          value: '{"imageFactoryURL":""}'
+  - it: accepts an IPv6 literal Image Factory URL
+    set:
+      platform:
+        talos:
+          imageFactoryURL: http://[2001:db8::1]:8080
+    asserts:
+      - equal:
+          path: data["talos.json"]
+          value: '{"imageFactoryURL":"http://[2001:db8::1]:8080"}'
+  - it: accepts a complete platform Talos configuration
+    set:
+      platform:
+        talos:
+          version: v1.13.6
+          schematicID: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+          sysctls:
+            vm.max_map_count: "262144"
+          registryMirrors:
+            docker.io:
+              endpoints: [https://mirror.example.com]
+              overridePath: true
+              skipFallback: false
+    asserts:
+      - equal:
+          path: data["talos.json"]
+          value: '{"imageFactoryURL":"https://factory.example.com","installerRepository":"registry.example.com/installer","registryMirrors":{"docker.io":{"endpoints":["https://mirror.example.com"],"overridePath":true,"skipFallback":false}},"schematicID":"ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515","sysctls":{"vm.max_map_count":"262144"},"version":"v1.13.6"}'

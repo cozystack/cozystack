@@ -1,0 +1,8 @@
+{{- /* A file rather than an argument: one command-line argument is capped at
+       128 KiB, which a CA bundle can exceed. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-platform-talos
+data:
+  talos.json: {{ include "workerclasses.platformTalos" . | quote }}
