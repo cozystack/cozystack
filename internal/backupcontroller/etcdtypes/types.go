@@ -18,6 +18,7 @@
 package etcdtypes
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -231,24 +232,16 @@ type EtcdBackupDestination struct {
 // upstream bool) so an unset value is omitted from the rendered JSON and
 // the operator applies its own default.
 type EtcdBackupS3 struct {
-	Bucket               string                   `json:"bucket"`
-	Endpoint             string                   `json:"endpoint"`
-	Key                  string                   `json:"key,omitempty"`
-	Region               string                   `json:"region,omitempty"`
-	ForcePathStyle       *bool                    `json:"forcePathStyle,omitempty"`
-	CredentialsSecretRef EtcdLocalObjectReference `json:"credentialsSecretRef"`
-	CASecretRef          *EtcdSecretKeySelector   `json:"caSecretRef,omitempty"`
+	Bucket               string                    `json:"bucket"`
+	Endpoint             string                    `json:"endpoint"`
+	Key                  string                    `json:"key,omitempty"`
+	Region               string                    `json:"region,omitempty"`
+	ForcePathStyle       *bool                     `json:"forcePathStyle,omitempty"`
+	CredentialsSecretRef EtcdLocalObjectReference  `json:"credentialsSecretRef"`
+	CASecretRef          *corev1.SecretKeySelector `json:"caSecretRef,omitempty"`
 	// InsecureSkipTLSVerify is omitted when false so a snapshot rendered
 	// for an operator without the field keeps its old shape.
 	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
-}
-
-// EtcdSecretKeySelector mirrors the name/key part of
-// corev1.SecretKeySelector that S3SnapshotLocation.caSecretRef accepts;
-// optional is left out because the operator refuses it.
-type EtcdSecretKeySelector struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
 }
 
 // EtcdBackupPVC mirrors etcd-operator.cozystack.io/v1alpha2

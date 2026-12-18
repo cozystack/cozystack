@@ -1898,9 +1898,9 @@ func TestEtcdS3CASecretRef_ReachesSnapshotAndRestore(t *testing.T) {
 				Endpoint:             "https://e",
 				Key:                  "etcd-src/",
 				CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
-				CASecretRef: &strategyv1alpha1.EtcdSecretKeySelector{
-					Name: "{{ .Application.metadata.name }}-s3-ca",
-					Key:  "ca.crt",
+				CASecretRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "{{ .Application.metadata.name }}-s3-ca"},
+					Key:                  "ca.crt",
 				},
 			},
 		},
@@ -1913,7 +1913,7 @@ func TestEtcdS3CASecretRef_ReachesSnapshotAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
-	want := etcdtypes.EtcdSecretKeySelector{Name: "etcd-src-s3-ca", Key: "ca.crt"}
+	want := corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "etcd-src-s3-ca"}, Key: "ca.crt"}
 	if dest.S3.CASecretRef == nil || *dest.S3.CASecretRef != want {
 		t.Fatalf("snapshot destination caSecretRef: got %+v want %+v", dest.S3.CASecretRef, want)
 	}
@@ -1999,7 +1999,7 @@ func TestValidateRenderedEtcdDestination_RejectsEmptyCASecretName(t *testing.T) 
 		Bucket:               "b",
 		Endpoint:             "https://e",
 		CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
-		CASecretRef:          &strategyv1alpha1.EtcdSecretKeySelector{Key: "ca.crt"},
+		CASecretRef:          &corev1.SecretKeySelector{Key: "ca.crt"},
 	}}
 	if err := validateRenderedEtcdDestination(d); err == nil {
 		t.Fatal("expected an error for a caSecretRef whose name templated to empty")

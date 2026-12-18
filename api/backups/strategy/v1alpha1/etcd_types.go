@@ -6,6 +6,7 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -123,6 +124,8 @@ type EtcdDestinationTemplate struct {
 // resulting block onto EtcdCluster.spec.bootstrap.restore.source.s3 of the
 // target Etcd application.
 // +kubebuilder:validation:XValidation:rule="!(has(self.caSecretRef) && has(self.insecureSkipTLSVerify) && self.insecureSkipTLSVerify)",message="caSecretRef and insecureSkipTLSVerify are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!has(self.caSecretRef) || !has(self.caSecretRef.optional) || !self.caSecretRef.optional",message="caSecretRef cannot be optional: etcd-operator refuses it"
+// +kubebuilder:validation:XValidation:rule="!has(self.caSecretRef) || (has(self.caSecretRef.name) && size(self.caSecretRef.name) > 0 && size(self.caSecretRef.key) > 0)",message="caSecretRef needs a name and a key"
 type EtcdS3Template struct {
 	// Bucket is the S3 (or compatible) bucket name. Templating is
 	// supported.
@@ -166,26 +169,15 @@ type EtcdS3Template struct {
 	// addition to the system roots when verifying the endpoint. The
 	// Secret must exist when the snapshot or restore runs: the operator
 	// waits for it and fails the snapshot if it never appears.
-	// Templating is supported on Name.
+	// Templating is supported on Name; optional is refused, as by the
+	// operator.
 	// +optional
-	CASecretRef *EtcdSecretKeySelector `json:"caSecretRef,omitempty"`
+	CASecretRef *corev1.SecretKeySelector `json:"caSecretRef,omitempty"`
 
 	// InsecureSkipTLSVerify turns off verification of the endpoint's
 	// certificate. Prefer CASecretRef; the two cannot be combined.
 	// +optional
 	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
-}
-
-// EtcdSecretKeySelector selects one key of a Secret in the application
-// namespace.
-type EtcdSecretKeySelector struct {
-	// Name is the Secret name. Templating is supported.
-	// +kubebuilder:validation:MinLength=1
-	Name string `json:"name"`
-
-	// Key is the key in the Secret holding the PEM bundle.
-	// +kubebuilder:validation:MinLength=1
-	Key string `json:"key"`
 }
 
 // EtcdLocalObjectReference is a minimal local Secret reference. The driver

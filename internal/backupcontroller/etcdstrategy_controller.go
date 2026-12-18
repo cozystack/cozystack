@@ -1095,7 +1095,7 @@ func resolveEtcdRestoreDestination(backup *backupsv1alpha1.Backup, snap *etcdBac
 				Region:                s.Region,
 				ForcePathStyle:        fps,
 				CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: s.CredentialsSecretRef.Name},
-				CASecretRef:           etcdCASecretRef(s.CASecretRef),
+				CASecretRef:           s.CASecretRef.DeepCopy(),
 				InsecureSkipTLSVerify: s.InsecureSkipTLSVerify,
 			},
 		}
@@ -1410,17 +1410,10 @@ func strategyToEtcdBackupDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 			Region:                d.S3.Region,
 			ForcePathStyle:        fps,
 			CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
-			CASecretRef:           etcdCASecretRef(d.S3.CASecretRef),
+			CASecretRef:           d.S3.CASecretRef.DeepCopy(),
 			InsecureSkipTLSVerify: d.S3.InsecureSkipTLSVerify,
 		},
 	}, nil
-}
-
-func etcdCASecretRef(ref *strategyv1alpha1.EtcdSecretKeySelector) *etcdtypes.EtcdSecretKeySelector {
-	if ref == nil {
-		return nil
-	}
-	return &etcdtypes.EtcdSecretKeySelector{Name: ref.Name, Key: ref.Key}
 }
 
 // EtcdRestoreOptions is the typed shape of RestoreJob.Spec.Options for

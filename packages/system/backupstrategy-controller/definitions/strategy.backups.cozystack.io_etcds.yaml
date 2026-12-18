@@ -97,22 +97,30 @@ spec:
                               addition to the system roots when verifying the endpoint. The
                               Secret must exist when the snapshot or restore runs: the operator
                               waits for it and fails the snapshot if it never appears.
-                              Templating is supported on Name.
+                              Templating is supported on Name; optional is refused, as by the
+                              operator.
                             properties:
                               key:
-                                description: Key is the key in the Secret holding
-                                  the PEM bundle.
-                                minLength: 1
+                                description: The key of the secret to select from.  Must
+                                  be a valid secret key.
                                 type: string
                               name:
-                                description: Name is the Secret name. Templating is
-                                  supported.
-                                minLength: 1
+                                default: ""
+                                description: |-
+                                  Name of the referent.
+                                  This field is effectively required, but due to backwards compatibility is
+                                  allowed to be empty. Instances of this type with an empty value here are
+                                  almost certainly wrong.
+                                  More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
                                 type: string
+                              optional:
+                                description: Specify whether the Secret or its key
+                                  must be defined
+                                type: boolean
                             required:
                             - key
-                            - name
                             type: object
+                            x-kubernetes-map-type: atomic
                           credentialsSecretRef:
                             description: |-
                               CredentialsSecretRef references a Secret containing
@@ -170,6 +178,14 @@ spec:
                             exclusive
                           rule: '!(has(self.caSecretRef) && has(self.insecureSkipTLSVerify)
                             && self.insecureSkipTLSVerify)'
+                        - message: 'caSecretRef cannot be optional: etcd-operator
+                            refuses it'
+                          rule: '!has(self.caSecretRef) || !has(self.caSecretRef.optional)
+                            || !self.caSecretRef.optional'
+                        - message: caSecretRef needs a name and a key
+                          rule: '!has(self.caSecretRef) || (has(self.caSecretRef.name)
+                            && size(self.caSecretRef.name) > 0 && size(self.caSecretRef.key)
+                            > 0)'
                     required:
                     - s3
                     type: object
