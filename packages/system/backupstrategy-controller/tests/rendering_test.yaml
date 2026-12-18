@@ -556,24 +556,3 @@ tests:
       - hasDocuments:
           count: 1
         template: templates/strategy-etcd-default.yaml
-
-  - it: "the VMInstance Strategy backs up and restores the VM's cozyplane PortClaims"
-    # The restore pins the recorded address and MAC on the PortClaims it
-    # recreates; a claim missing from the backup is never recreated, and the
-    # Helm upgrade after the restore would give the VM a fresh identity.
-    set:
-      backupStorage.bucketNameOverride: test-bucket
-    template: templates/strategy-velero-vminstance-default.yaml
-    asserts:
-      - contains:
-          path: spec.template.spec.includedResources
-          content: portclaims.sdn.cozystack.io
-      - contains:
-          path: spec.template.restoreSpec.includedResources
-          content: portclaims.sdn.cozystack.io
-      # The claims carry the release label the selector already matches.
-      - contains:
-          path: spec.template.spec.orLabelSelectors
-          content:
-            matchLabels:
-              app.kubernetes.io/instance: 'vm-instance-{{ .Application.metadata.name }}'

@@ -63,12 +63,6 @@ rules:
 - apiGroups: ["cdi.kubevirt.io"]
   resources: ["datavolumes"]
   verbs: ["get", "list", "delete"]
-# A backup records the address and MAC each cozyplane PortClaim of the VM
-# pinned; an in-place restore deletes a claim that pins another identity, so
-# the restored one can pin the recorded identity again.
-- apiGroups: ["sdn.cozystack.io"]
-  resources: ["portclaims"]
-  verbs: ["get", "list", "delete"]
 # Kubernetes strategy: read where a tenant cluster keeps its etcd prefix, and
 # stop and resume its control plane, worker pools and cluster-autoscaler around
 # an in-place restore.
