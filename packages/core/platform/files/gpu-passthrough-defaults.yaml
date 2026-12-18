@@ -1,17 +1,18 @@
 # NVIDIA datacenter GPUs commonly used in passthrough VFIO mode. Used by
-# bundles/iaas.yaml when bundles.iaas.gpuOperatorVariant=default and
-# cozystack.gpu-operator is in bundles.enabledPackages. Auto-injected into
-# the KubeVirt CR at spec.configuration.permittedHostDevices.pciHostDevices.
+# bundles/iaas.yaml when cozystack.gpu-operator is in
+# bundles.enabledPackages and bundles.iaas.gpuOperatorVariant is default,
+# or vgpu with gpu.layout set. Auto-injected into the KubeVirt CR at
+# spec.configuration.permittedHostDevices.pciHostDevices.
 #
 # PCI vendor:device pairs are stable vendor-assigned identifiers under the
 # PCI-SIG-administered namespace and do not drift across driver versions.
 #
-# The resourceName is what nvidia-sandbox-device-plugin
-# (nvcr.io/nvidia/kubevirt-gpu-device-plugin, the image shipped by the
-# gpu-operator package) advertises on the node. The plugin derives it
-# mechanically from the device's PCI-IDs database name: uppercase the
-# name, turn "/", "." and whitespace into "_", then strip the remaining
-# non-alphanumerics (the "[" / "]" around the model). So
+# The resourceName is what kubevirt-gpu-device-plugin advertises on the
+# node: nvidia-sandbox-device-plugin of the gpu-operator package, or the
+# patched build of the same plugin in the gpu-host-layer package. The
+# plugin derives it mechanically from the device's PCI-IDs database name:
+# uppercase the name, turn "/", "." and whitespace into "_", then strip
+# the remaining non-alphanumerics (the "[" / "]" around the model). So
 # "TU104GL [Tesla T4]" becomes nvidia.com/TU104GL_TESLA_T4 and
 # "GA100GL [A30 PCIe]" becomes nvidia.com/GA100GL_A30_PCIE — the slug
 # carries every token the PCI-IDs string holds (die suffix "GL", the
@@ -23,7 +24,7 @@
 # / .Values.gpu.replaceDefaults when it differs.
 #
 # externalResourceProvider: true is mandatory here — the resource is
-# published by the sandbox-device-plugin DaemonSet, not by KubeVirt itself.
+# published by that plugin's DaemonSet, not by KubeVirt itself.
 pciHostDevices:
 # Hopper
 - pciVendorSelector: "10DE:2335"
