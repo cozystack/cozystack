@@ -46,9 +46,18 @@ tests:
           path: spec.configuration.developerConfiguration.disabledFeatureGates
           value:
           - Template
-      - notContains:
+      - contains:
           path: spec.configuration.developerConfiguration.featureGates
           content: ExternalNetResourceInjection
+
+  - it: refuses switching ExternalNetResourceInjection off while the platform needs it
+    set:
+      externalNetResourceInjection: true
+      disabledFeatureGates:
+      - ExternalNetResourceInjection
+    asserts:
+      - failedTemplate:
+          errorPattern: 'feature gate "ExternalNetResourceInjection" is named under both featureGates and disabledFeatureGates'
 
   - it: sets the cluster evictionStrategy to LiveMigrateIfPossible
     asserts:
