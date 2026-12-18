@@ -232,9 +232,8 @@ affinity:
 {{- end -}}
 
 {{/*
-The identity a backup restore pinned on a PortClaim of the VM. Call as
-(list $ <network>) for the VM's own claim, or (list $ <network> <claim name>)
-for the claim of a secondary interface. A restore recreates the VM's claim with the recorded
+The identity a backup restore pinned on the PortClaim of the VM's pod
+interface. Call as (list $ <primaryNetwork>). A restore recreates the claim with the recorded
 address and MAC in spec and marks it with the annotation
 sdn.cozystack.io/address-origin: restored. The values never named that
 address, so the chart renders the claim's spec back instead of reading it as
@@ -246,7 +245,6 @@ in another VPC, otherwise {"ip": ..., "mac": ...} with what its spec holds.
 {{- $root := index . 0 -}}
 {{- $net := index . 1 -}}
 {{- $claimName := include "virtual-machine.fullname" $root -}}
-{{- if gt (len .) 2 }}{{ $claimName = index . 2 }}{{ end -}}
 {{- $out := dict -}}
 {{- if $root.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
   {{- $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace $claimName | default dict -}}
@@ -339,18 +337,49 @@ address is written as plain IPv4.
 {{- end }}
 
 {{/*
-The PortClaim that keeps the address and MAC of a VM's interface in a
-cozyplane VPC: the VM's own name for its first network, the one on the pod
-interface, and "<vm>-<network>" for each secondary one. Takes (list root index
-network).
+The PortClaims of the VM's secondary interfaces, as JSON keyed by VPC name:
+{"virtualprivatecloud-<network>": {"name": ..., "spec": ...}}. cozyplane binds
+a secondary claim by its spec.vpcRef, so the chart finds its claims by that
+and by the release label, never by the name: a name derived from the VM and
+the network can belong to another VM ("web" with network "db" against VM
+"web-db"). The name of a claim that does not exist yet is a hash, unique and
+otherwise meaningless. "spec" is the live claim's spec, absent for a new one,
+and "restored" says a backup restore recreated it.
+
+Each network in the values gets an entry. So does a VPC the running
+VirtualMachineInstance still has an interface in after the network left the
+values: removing a network changes the VM's template, which takes effect at the
+VM's restart, and until then the launcher pod, and the target pod of a live
+migration, still name that claim. Its entry carries "keep": true, and the claim
+is rendered back as it is until the instance stops using it.
 */}}
-{{- define "virtual-machine.portClaimName" -}}
-{{- $root := index . 0 -}}
-{{- $i := index . 1 -}}
-{{- $net := index . 2 -}}
-{{- if eq (int $i) 0 -}}
-{{- include "virtual-machine.fullname" $root -}}
-{{- else -}}
-{{- printf "%s-%s" (include "virtual-machine.fullname" $root) $net.name -}}
+{{- define "virtual-machine.secondaryClaims" -}}
+{{- $vm := include "virtual-machine.fullname" . -}}
+{{- $out := dict -}}
+{{- $existing := dict -}}
+{{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
+{{-   $claims := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" .Release.Namespace "" | default dict -}}
+{{-   range $c := ($claims.items | default list) -}}
+{{-     if and (eq (dig "metadata" "labels" "app.kubernetes.io/instance" "" $c) $.Release.Name) (ne $c.metadata.name $vm) (not (dig "spec" "parentRef" "" $c)) -}}
+{{-       $vpc := dig "spec" "vpcRef" "name" "" $c -}}
+{{-       if and $vpc (not (hasKey $existing $vpc)) -}}
+{{-         $restored := eq (dig "metadata" "annotations" "sdn.cozystack.io/address-origin" "" $c) "restored" -}}
+{{-         $_ := set $existing $vpc (dict "name" $c.metadata.name "spec" $c.spec "status" ($c.status | default dict) "restored" $restored) -}}
+{{-       end -}}
+{{-     end -}}
+{{-   end -}}
 {{- end -}}
+{{- range $net := (.Values.networks | default .Values.subnets | default list) -}}
+{{-   $vpc := printf "virtualprivatecloud-%s" $net.name -}}
+{{-   $_ := set $out $vpc (get $existing $vpc | default (dict "name" (printf "%s-%s" $vm (sha256sum (printf "%s/%s" $vm $net.name) | trunc 10)))) -}}
+{{- end -}}
+{{- $vmi := lookup "kubevirt.io/v1" "VirtualMachineInstance" .Release.Namespace $vm | default dict -}}
+{{- range $n := (dig "spec" "networks" (list) $vmi) -}}
+{{-   $ref := dig "multus" "networkName" "" $n -}}
+{{-   $vpc := last (splitList "/" $ref) -}}
+{{-   if and $ref (hasKey $existing $vpc) (not (hasKey $out $vpc)) -}}
+{{-     $_ := set $out $vpc (merge (dict "keep" true) (get $existing $vpc)) -}}
+{{-   end -}}
+{{- end -}}
+{{- $out | toJson -}}
 {{- end }}
