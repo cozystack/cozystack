@@ -1,0 +1,141 @@
+suite: a pinned VPC address against the VPCs and PortClaims that exist
+
+# With the VPC in the cluster the chart knows which family cozyplane will give
+# the interface: the family of the VPC's first range. With a PortClaim already
+# in place the requested address is fixed, because cozyplane keeps the
+# claim's spec immutable; the chart says so instead of letting the upgrade
+# fail on the API server's bare "spec: Forbidden: immutable".
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/VPC":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: vpcs
+      namespaced: true
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: portclaims
+      namespaced: true
+  objects:
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata:
+        name: virtualprivatecloud-four
+        namespace: tenant-test
+      spec:
+        cidrs: ["10.20.0.0/24"]
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: VPC
+      metadata:
+        name: virtualprivatecloud-dual
+        namespace: tenant-test
+      spec:
+        cidrs: ["fd00:30::/64", "10.30.0.0/24"]
+    # The VM's primary claim, created with a requested address.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm
+        namespace: tenant-test
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-four
+        ip: 10.20.0.15
+      status:
+        ip: 10.20.0.15
+tests:
+  - it: refuses an IPv6 address in a VPC that gives IPv4 addresses
+    set:
+      networks:
+        - name: four
+          ip: fd00:20::15
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip \(fd00:20::15\) is an IPv6 address, but VirtualPrivateCloud "four" gives interfaces IPv4 addresses, from its first range 10\.20\.0\.0/24'
+
+  # cozyplane's CNI allocates from the first range only, so in a dual-stack
+  # VPC an address from the second range would never be granted.
+  - it: checks the family against the first range of a dual-stack VPC
+    set:
+      networks:
+        - name: dual
+          ip: 10.30.0.7
+    asserts:
+      - failedTemplate:
+          errorPattern: 'is an IPv4 address, but VirtualPrivateCloud "dual" gives interfaces IPv6 addresses, from its first range fd00:30::/64'
+
+  - it: accepts an address of the VPC's family
+    set:
+      networks:
+        - name: dual
+          ip: fd00:30::7
+    asserts:
+      - notFailedTemplate: {}
+
+  # Without the VPC (a dry run, or a VPC created in the same apply) the
+  # family is left to cozyplane, which refuses it when the VM starts.
+  - it: leaves the family to cozyplane when the VPC is not found
+    set:
+      networks:
+        - name: missing
+          ip: fd00:40::7
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: keeps the address a running VM's claim was created with
+    set:
+      networks:
+        - name: four
+          ip: 10.20.0.15
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a new address for a running VM
+    set:
+      networks:
+        - name: four
+          ip: 10.20.0.16
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.15, and that PortClaim cannot be changed\. The interface keeps its address for the life of the VM'
+
+  - it: refuses dropping the address of a running VM
+    set:
+      networks:
+        - name: four
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.ip cannot be removed while the interface was created with 10\.20\.0\.15'
+
+  # A claim in another VPC is a different interface; the address check does
+  # not speak for it.
+  - it: does not compare against a claim held in another VPC
+    set:
+      networks:
+        - name: dual
+          ip: fd00:30::9
+    asserts:
+      - notFailedTemplate: {}
