@@ -108,7 +108,7 @@
         "type": "object",
         "properties": {
           "extraAddresses": {
-            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data once cozyplane has bound them, which it does when the VM starts, so a new address reaches the guest at the boot after that; any other guest adds them itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
             "type": "array",
             "items": {
               "type": "object",
@@ -153,7 +153,7 @@
         "type": "object",
         "properties": {
           "extraAddresses": {
-            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data once cozyplane has bound them, which it does when the VM starts, so a new address reaches the guest at the boot after that; any other guest adds them itself. They are read when the VM starts: an address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, and anything that targets an address in the VPC can target it, such as an EndpointAttachment through endpoint.address. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added or removed reaches a running VM at its next restart. Needs the cozyplane networking variant.",
             "type": "array",
             "items": {
               "type": "object",
