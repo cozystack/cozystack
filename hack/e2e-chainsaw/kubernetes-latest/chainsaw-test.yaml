@@ -165,6 +165,83 @@ spec:
             name: etcd-probe-other-tenant
           status:
             phase: Succeeded
+    # A Kairos worker pool on the cluster the run_kubernetes_test op above left
+    # running and healthy, on the `e2e-kairos-<digest>` WorkerClass the step
+    # publishes from the worker disk this tree pins. Chainsaw skips it when that
+    # op or any op after it failed, and the `finally` below reaps it with the
+    # cluster.
+    #
+    # It runs inside the E2E job's cap, so its ceiling sits just above its
+    # worst path. Every wait passing just under its bound, and every read at
+    # its bound: a read is 20s, a release history read 25s with its kill
+    # grace, a serial console read 35s. In seconds, the waits up to Node
+    # Ready:
+    #     120 + 120 the class's existence + its finalizer
+    #   + 60 + 140  child HelmRelease existence + readiness (a 120s loop
+    #               whose last 20s read may start just before its end)
+    #   + 60 + 120  MachineDeployment existence + replicas
+    #   + 60 + 600  Machine existence + Running (disk import, boot, reset,
+    #               join)
+    #   + 60 + 90 + 60  tenant API LoadBalancer delete, address, healthz
+    #   + 180       Node Ready
+    #   = 1670. The three longest paths:
+    # a probe pod that turns Ready at its bound,
+    #     1670 + 120  the waits and the probe pod Ready
+    #   + 280    fourteen reads: the cluster version, the class apply, the
+    #            pool apply, the bootstrap kind, the class it renders, the
+    #            nodeRef, the LoadBalancer apply, its address, the kubeconfig
+    #            Secret, two Node identity reads, the hostname, the probe
+    #            apply, the probe's node
+    #   + 75     the release history guard: three reads when it fails, or
+    #            two and the LoadBalancer delete (70) when it passes
+    #   = 2145s, 35.8m;
+    # a probe pod that never gets Ready,
+    #     1670 + 120  the waits and the probe pod Ready
+    #   + 280    the first thirteen reads above and the probe describe
+    #   + 75     the release history, three reads when it carries a failure
+    #   = 2145s, 35.8m;
+    # and a Node that never gets Ready, which also collects the pool's state,
+    #     1670   the waits
+    #   + 200    the first nine reads above and the Node describe
+    #   + 160    the pool diagnostics, eight reads
+    #   + 75     the release history, three reads when it carries a failure
+    #   + 175    the pool's own serial console: the Pod list, its console,
+    #            the timeline, and when the console is silent or cut short a
+    #            Pod describe and an events read
+    #   = 2280s, 38.0m, under the 39m below.
+    # A Machine that never joins ends earlier, at 1790s, 29.8m, with its
+    # diagnostics. Every one of these is a red path, and a red step also runs
+    # the global error.catch of .chainsaw.yaml, up to 6m + 13m = 19m more, so
+    # a red run adds up to 38.0m + 19m = 57m to the job; a green one took
+    # 4m48s in job 142443879867. A red run whose catch runs long can push the
+    # job past its 265m cap and lose the report; .chainsaw.yaml already
+    # accepts that for late red steps.
+    # Not in that sum: a read running past its 20s, since --request-timeout
+    # bounds one HTTP request and a call can make several (discovery, a
+    # retry); kubectl_wait_retry re-attempting a wait after a
+    # transient apiserver error, a Chainsaw op overrunning its ceiling when a
+    # child it orphaned holds the pipe open (see .chainsaw.yaml), this Test's
+    # own catch (events and two etcd probe podLogs) on top of the global
+    # one, and a red teardown that also deletes this pool and waits in the
+    # drain barrier for its disk. 38.0m is an estimate of the worst path, not
+    # a bound: like every Chainsaw step this one has no hard limit, since its
+    # ceiling kills the shell and not a child holding the pipe, and the job's
+    # 265m timeout is the outer limit.
+    - script:
+        timeout: 39m
+        env:
+        # Not the test name: the op above already wrote its passing-path serial
+        # console baseline there, and a red pool's capture would overwrite it.
+        - name: COZY_SNAPSHOT_NAME
+          value: kubernetes-latest-kairos
+        content: |
+          set -eu
+          cd ../../..
+          . hack/e2e-chainsaw/_lib/run-kubernetes.sh
+          . hack/e2e-chainsaw/_lib/run-kubernetes-kairos.sh
+          run_kairos_pool_test 'test-latest-version'
+        check:
+          ($error == null): true
     finally:
     - description: reclaim the guest etcd maintenance job
       script:
