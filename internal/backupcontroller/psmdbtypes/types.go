@@ -112,10 +112,10 @@ type PerconaServerMongoDBSharding struct {
 
 // PerconaServerMongoDBBackupConfig mirrors the psmdb .spec.backup fields the
 // driver inspects. Storages is a name→config map whose values the driver decodes
-// only as far as .s3.bucket/.s3.credentialsSecret. Tasks and PITR are read for
-// presence alone: the mongodb chart renders them only without useSystemBucket,
-// so a cluster still carrying them was last rendered on the legacy flow whatever
-// the app CR's desired values say. Both stay opaque and omitempty so the
+// only as far as the bucket and credentialsSecret of their s3 or minio block.
+// Tasks and PITR are read for presence alone: the mongodb chart renders them
+// only without useSystemBucket, so a cluster still carrying them was last
+// rendered on the legacy flow whatever the app CR's desired values say. Both stay opaque and omitempty so the
 // driver's server-side apply never touches them.
 type PerconaServerMongoDBBackupConfig struct {
 	Enabled  bool                            `json:"enabled,omitempty"`
@@ -191,20 +191,22 @@ type PerconaServerMongoDBBackupSpec struct {
 
 // PerconaServerMongoDBBackupStatus mirrors the status fields the driver reads
 // to (a) drive the poll loop (State) and (b) build a restore backupSource
-// (Destination + S3). The operator populates S3 with the fully-resolved
-// storage config (bucket, endpoint, credentialsSecret, prefix, ...) it used,
-// which is exactly what a restore-to-differently-named needs.
+// (Destination + S3 or Minio). The operator copies the storage block it used
+// (bucket, endpoint, credentialsSecret, prefix, ...) into the field named after
+// the storage type, which is exactly what a restore-to-differently-named needs:
+// S3 for backups taken on an s3 storage, Minio for those taken on a minio one.
 type PerconaServerMongoDBBackupStatus struct {
-	State                string           `json:"state,omitempty"`
-	Destination          string           `json:"destination,omitempty"`
-	StorageName          string           `json:"storageName,omitempty"`
-	Type                 string           `json:"type,omitempty"`
-	PBMName              string           `json:"pbmName,omitempty"`
-	Error                string           `json:"error,omitempty"`
-	Completed            *metav1.Time     `json:"completed,omitempty"`
-	LastTransition       *metav1.Time     `json:"lastTransition,omitempty"`
-	LatestRestorableTime *metav1.Time     `json:"latestRestorableTime,omitempty"`
-	S3                   *BackupStorageS3 `json:"s3,omitempty"`
+	State                string              `json:"state,omitempty"`
+	Destination          string              `json:"destination,omitempty"`
+	StorageName          string              `json:"storageName,omitempty"`
+	Type                 string              `json:"type,omitempty"`
+	PBMName              string              `json:"pbmName,omitempty"`
+	Error                string              `json:"error,omitempty"`
+	Completed            *metav1.Time        `json:"completed,omitempty"`
+	LastTransition       *metav1.Time        `json:"lastTransition,omitempty"`
+	LatestRestorableTime *metav1.Time        `json:"latestRestorableTime,omitempty"`
+	S3                   *BackupStorageS3    `json:"s3,omitempty"`
+	Minio                *BackupStorageMinio `json:"minio,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -266,13 +268,14 @@ type PerconaServerMongoDBRestoreStatus struct {
 
 // BackupSource mirrors restore.spec.backupSource and the backup .status shape
 // it is copied from. Destination is the full backup URI (e.g.
-// s3://bucket/prefix/2024-...); S3 carries the storage config the operator
-// needs to reach it.
+// s3://bucket/prefix/2024-...); S3 or Minio, whichever the backup was taken
+// on, carries the storage config the operator needs to reach it.
 type BackupSource struct {
-	Type        string           `json:"type,omitempty"`
-	Destination string           `json:"destination,omitempty"`
-	StorageName string           `json:"storageName,omitempty"`
-	S3          *BackupStorageS3 `json:"s3,omitempty"`
+	Type        string              `json:"type,omitempty"`
+	Destination string              `json:"destination,omitempty"`
+	StorageName string              `json:"storageName,omitempty"`
+	S3          *BackupStorageS3    `json:"s3,omitempty"`
+	Minio       *BackupStorageMinio `json:"minio,omitempty"`
 }
 
 // BackupStorageS3 mirrors the psmdb s3 storage block as it appears both in
@@ -288,6 +291,30 @@ type BackupStorageS3 struct {
 	StorageClass          string `json:"storageClass,omitempty"`
 	ForcePathStyle        *bool  `json:"forcePathStyle,omitempty"`
 	InsecureSkipTLSVerify bool   `json:"insecureSkipTLSVerify,omitempty"`
+}
+
+// BackupStorageMinio mirrors the psmdb minio storage block as it appears in
+// spec.backup.storages, backup .status.minio and restore
+// .spec.backupSource.minio. EndpointURL is a bare host[:port]: minio-go rejects
+// a URL with a scheme, and Secure selects https instead. CABundle references a
+// Secret key in the CR's namespace, never the certificate itself.
+type BackupStorageMinio struct {
+	Bucket                string             `json:"bucket,omitempty"`
+	CredentialsSecret     string             `json:"credentialsSecret,omitempty"`
+	EndpointURL           string             `json:"endpointUrl,omitempty"`
+	Prefix                string             `json:"prefix,omitempty"`
+	Region                string             `json:"region,omitempty"`
+	Secure                bool               `json:"secure,omitempty"`
+	ForcePathStyle        *bool              `json:"forcePathStyle,omitempty"`
+	InsecureSkipTLSVerify bool               `json:"insecureSkipTLSVerify,omitempty"`
+	CABundle              *SecretKeySelector `json:"caBundle,omitempty"`
+}
+
+// SecretKeySelector mirrors corev1.SecretKeySelector as the psmdb CRD declares
+// it for minio.caBundle, where key is required.
+type SecretKeySelector struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
 // PITRSpec mirrors restore.spec.pitr. Type is "date" or "latest"; Date is

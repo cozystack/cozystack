@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -293,6 +294,21 @@ func TestMongoDBRestoreCredentialsSecret(t *testing.T) {
 			source: src("", "src-s3-creds"),
 			target: target(map[string]runtime.RawExtension{"only": s3Storage("", "empty-bucket-creds")}),
 			want:   "src-s3-creds",
+		},
+		{
+			// A backup taken on the injected minio storage carries its bucket and
+			// credentials in the minio block; the same-bucket swap must read them
+			// there and match a target storage of either type.
+			name:   "minio source -> target with same-bucket minio storage: swap to target creds",
+			source: &psmdbtypes.BackupSource{StorageName: "s3-storage", Minio: &psmdbtypes.BackupStorageMinio{Bucket: "shared-bucket", CredentialsSecret: "src-creds"}},
+			target: target(map[string]runtime.RawExtension{"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"shared-bucket","credentialsSecret":"target-creds"}}`)}}),
+			want:   "target-creds",
+		},
+		{
+			name:   "minio source -> target on a different bucket: keep source creds",
+			source: &psmdbtypes.BackupSource{StorageName: "s3-storage", Minio: &psmdbtypes.BackupStorageMinio{Bucket: "shared-bucket", CredentialsSecret: "src-creds"}},
+			target: target(map[string]runtime.RawExtension{"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"other-bucket","credentialsSecret":"target-creds"}}`)}}),
+			want:   "src-creds",
 		},
 	}
 	for _, tc := range cases {
@@ -635,10 +651,10 @@ func TestMarshalUnmarshalMongoDBBackupSnapshot_RoundTrip(t *testing.T) {
 }
 
 // TestMarshalMongoDBBackupSnapshot_SystemBucketFallback guards the
-// useSystemBucket restore path: when the operator Backup status carries no S3
-// echo, the snapshot must fall back to the strategy's injected coordinates
-// (rendered.S3) so restore can rebuild backupSource - with credentialsSecret
-// defaulting to cozy-backups-creds.
+// useSystemBucket restore path: when the operator Backup status carries no
+// storage echo, the snapshot must fall back to the minio storage the driver
+// injected from the strategy (rendered.S3) so restore can rebuild backupSource
+// - with credentialsSecret defaulting to cozy-backups-creds.
 func TestMarshalMongoDBBackupSnapshot_SystemBucketFallback(t *testing.T) {
 	mdbBackup := &psmdbtypes.PerconaServerMongoDBBackup{
 		Status: psmdbtypes.PerconaServerMongoDBBackupStatus{
@@ -664,14 +680,14 @@ func TestMarshalMongoDBBackupSnapshot_SystemBucketFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if snap.S3 == nil {
-		t.Fatal("snapshot S3 must be populated from rendered.S3 when the operator echo is empty")
+	if snap.S3 != nil || snap.Minio == nil {
+		t.Fatalf("snapshot must fall back to the injected minio storage when the operator echo is empty, got s3=%#v minio=%#v", snap.S3, snap.Minio)
 	}
-	if snap.S3.CredentialsSecret != "cozy-backups-creds" {
-		t.Errorf("credentialsSecret must default to cozy-backups-creds; got %q", snap.S3.CredentialsSecret)
+	if snap.Minio.CredentialsSecret != "cozy-backups-creds" {
+		t.Errorf("credentialsSecret must default to cozy-backups-creds; got %q", snap.Minio.CredentialsSecret)
 	}
-	if snap.S3.EndpointURL != "https://s3.example.org" || snap.S3.Bucket != "cozybkt" {
-		t.Errorf("snapshot S3 coords mismatch: %#v", snap.S3)
+	if snap.Minio.EndpointURL != "s3.example.org" || !snap.Minio.Secure || snap.Minio.Bucket != "cozybkt" {
+		t.Errorf("snapshot minio coords mismatch: %#v", snap.Minio)
 	}
 }
 
@@ -787,7 +803,78 @@ func TestResolveMongoDBBackupSource_SnapshotFallback(t *testing.T) {
 	}
 }
 
+// Backups taken before the driver injected a minio storage carry status.s3, and
+// those taken since carry status.minio with no s3 block. A restore must rebuild
+// the backupSource block of the generation it is handed, from the live operator
+// CR and from the snapshot alike: the operator resolves the storage from
+// whichever block is set, and a minio block is what carries the caBundle.
+func TestResolveMongoDBBackupSource_BothStorageGenerations(t *testing.T) {
+	oldS3 := &psmdbtypes.BackupStorageS3{Bucket: "cozy-backups", CredentialsSecret: "cozy-backups-creds", EndpointURL: "https://s3.example", InsecureSkipTLSVerify: true}
+	newMinio := &psmdbtypes.BackupStorageMinio{
+		Bucket: "cozy-backups", CredentialsSecret: "cozy-backups-creds", EndpointURL: "s3.example", Secure: true,
+		CABundle: &psmdbtypes.SecretKeySelector{Name: "s3-ca", Key: "ca.crt"},
+	}
+	newMinioInsecure := &psmdbtypes.BackupStorageMinio{
+		Bucket: "cozy-backups", CredentialsSecret: "cozy-backups-creds", EndpointURL: "s3.example", Secure: true, InsecureSkipTLSVerify: true,
+	}
+	for _, tc := range []struct {
+		name  string
+		s3    *psmdbtypes.BackupStorageS3
+		minio *psmdbtypes.BackupStorageMinio
+	}{
+		{name: "backup taken on s3 storage", s3: oldS3},
+		{name: "backup taken on minio storage with a CA", minio: newMinio},
+		{name: "backup taken on minio storage with insecureSkipTLSVerify", minio: newMinioInsecure},
+	} {
+		status := psmdbtypes.PerconaServerMongoDBBackupStatus{
+			State: psmdbtypes.StateReady, Type: "logical", Destination: "s3://cozy-backups/tenant/app1/2026",
+			StorageName: "s3-storage", S3: tc.s3, Minio: tc.minio,
+		}
+		check := func(t *testing.T, src *psmdbtypes.BackupSource) {
+			t.Helper()
+			if tc.minio != nil {
+				if src.S3 != nil || !reflect.DeepEqual(src.Minio, tc.minio) {
+					t.Fatalf("want backupSource.minio %#v and no s3, got s3=%#v minio=%#v", tc.minio, src.S3, src.Minio)
+				}
+				return
+			}
+			if src.Minio != nil || !reflect.DeepEqual(src.S3, tc.s3) {
+				t.Fatalf("want backupSource.s3 %#v and no minio, got s3=%#v minio=%#v", tc.s3, src.S3, src.Minio)
+			}
+		}
+		raw, err := marshalMongoDBBackupSnapshot(&psmdbtypes.PerconaServerMongoDBBackup{Status: status}, &strategyv1alpha1.MongoDBTemplate{Type: "logical"}, "s3-storage", nil, true)
+		if err != nil {
+			t.Fatalf("marshal snapshot: %v", err)
+		}
+		cozyBackup := &backupsv1alpha1.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "cozy-bk"},
+			Spec:       backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{psmdbBackupNameKey: "op-backup"}},
+			Status:     backupsv1alpha1.BackupStatus{UnderlyingResources: raw},
+		}
+		t.Run(tc.name+" from the live CR", func(t *testing.T) {
+			live := &psmdbtypes.PerconaServerMongoDBBackup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "op-backup"}, Status: status}
+			c := newMongoDBStrategyTestClient(t, live)
+			r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
+			src, err := r.resolveMongoDBBackupSource(context.Background(), cozyBackup)
+			if err != nil {
+				t.Fatalf("resolveMongoDBBackupSource: %v", err)
+			}
+			check(t, src)
+		})
+		t.Run(tc.name+" from the snapshot", func(t *testing.T) {
+			c := newMongoDBStrategyTestClient(t)
+			r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
+			src, err := r.resolveMongoDBBackupSource(context.Background(), cozyBackup)
+			if err != nil {
+				t.Fatalf("resolveMongoDBBackupSource: %v", err)
+			}
+			check(t, src)
+		})
+	}
+}
+
 func TestResolveMongoDBBackupSource_NoDestinationFails(t *testing.T) {
+
 	cozyBackup := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "cozy-bk"},
 		Spec:       backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{}},
@@ -982,62 +1069,118 @@ func TestShouldInjectMongoDBSystemStorage(t *testing.T) {
 }
 
 // TestBuildMongoDBSystemStorageEntry pins the injected storage-entry shape: the
-// {"type":"s3","s3":{…}} envelope, the empty-credentialsSecret default, and the
+// {"type":"minio","minio":{…}} envelope, the endpoint split into the bare host
+// minio-go takes plus secure, the empty-credentialsSecret default, the
 // forcePathStyle omit-when-nil (a nil pointer must not surface as
-// forcePathStyle:false the app never chose).
+// forcePathStyle:false the app never chose), and the CA-over-insecure rule.
 func TestBuildMongoDBSystemStorageEntry(t *testing.T) {
+	minioBlock := func(t *testing.T, s3 *strategyv1alpha1.MongoDBStorageS3) map[string]interface{} {
+		t.Helper()
+		entry, err := buildMongoDBSystemStorageEntry(s3)
+		if err != nil {
+			t.Fatalf("buildMongoDBSystemStorageEntry: %v", err)
+		}
+		if entry["type"] != "minio" {
+			t.Fatalf("type = %v, want minio", entry["type"])
+		}
+		if _, ok := entry["s3"]; ok {
+			t.Fatalf("a minio entry must not carry an s3 block: %#v", entry)
+		}
+		m, ok := entry["minio"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("minio block is not a map: %#v", entry["minio"])
+		}
+		return m
+	}
+
 	t.Run("defaults credentialsSecret and omits forcePathStyle when nil", func(t *testing.T) {
-		entry := buildMongoDBSystemStorageEntry(&strategyv1alpha1.MongoDBStorageS3{
+		m := minioBlock(t, &strategyv1alpha1.MongoDBStorageS3{
 			Bucket:      "sys-bucket",
-			EndpointURL: "https://s3.example",
+			EndpointURL: "https://s3.example:8443",
 			Region:      "us-east-1",
 			Prefix:      "mongodb-src",
 		})
-		if entry["type"] != "s3" {
-			t.Fatalf("type = %v, want s3", entry["type"])
-		}
-		s3, ok := entry["s3"].(map[string]interface{})
-		if !ok {
-			t.Fatalf("s3 block is not a map: %#v", entry["s3"])
-		}
-		if s3["credentialsSecret"] != "cozy-backups-creds" {
-			t.Errorf("credentialsSecret = %v, want cozy-backups-creds", s3["credentialsSecret"])
-		}
-		if _, present := s3["forcePathStyle"]; present {
-			t.Errorf("forcePathStyle must be omitted when the pointer is nil; got %v", s3["forcePathStyle"])
+		for _, k := range []string{"forcePathStyle", "caBundle"} {
+			if _, present := m[k]; present {
+				t.Errorf("%s must be omitted when the strategy leaves it unset; got %v", k, m[k])
+			}
 		}
 		for k, want := range map[string]interface{}{
 			"bucket":                "sys-bucket",
-			"endpointUrl":           "https://s3.example",
+			"endpointUrl":           "s3.example:8443",
+			"secure":                true,
 			"region":                "us-east-1",
 			"prefix":                "mongodb-src",
+			"credentialsSecret":     "cozy-backups-creds",
 			"insecureSkipTLSVerify": false,
 		} {
-			if s3[k] != want {
-				t.Errorf("s3[%q] = %v, want %v", k, s3[k], want)
+			if m[k] != want {
+				t.Errorf("minio[%q] = %v, want %v", k, m[k], want)
 			}
 		}
 	})
 
 	t.Run("honours explicit credentialsSecret and forcePathStyle", func(t *testing.T) {
 		fps := true
-		entry := buildMongoDBSystemStorageEntry(&strategyv1alpha1.MongoDBStorageS3{
-			Bucket:                "b",
-			CredentialsSecret:     "custom-creds",
-			ForcePathStyle:        &fps,
-			InsecureSkipTLSVerify: true,
+		m := minioBlock(t, &strategyv1alpha1.MongoDBStorageS3{
+			Bucket:            "b",
+			EndpointURL:       "http://seaweedfs-s3.tenant-root.svc:8333",
+			CredentialsSecret: "custom-creds",
+			ForcePathStyle:    &fps,
 		})
-		s3 := entry["s3"].(map[string]interface{})
-		if s3["credentialsSecret"] != "custom-creds" {
-			t.Errorf("credentialsSecret = %v, want custom-creds", s3["credentialsSecret"])
+		if m["credentialsSecret"] != "custom-creds" {
+			t.Errorf("credentialsSecret = %v, want custom-creds", m["credentialsSecret"])
 		}
-		if s3["forcePathStyle"] != true {
-			t.Errorf("forcePathStyle = %v, want true", s3["forcePathStyle"])
+		if m["forcePathStyle"] != true {
+			t.Errorf("forcePathStyle = %v, want true", m["forcePathStyle"])
 		}
-		if s3["insecureSkipTLSVerify"] != true {
-			t.Errorf("insecureSkipTLSVerify = %v, want true", s3["insecureSkipTLSVerify"])
+		if m["endpointUrl"] != "seaweedfs-s3.tenant-root.svc:8333" || m["secure"] != false {
+			t.Errorf("an http endpoint must become host:port with secure=false, got endpointUrl=%v secure=%v", m["endpointUrl"], m["secure"])
 		}
 	})
+
+	for _, tc := range []struct {
+		name         string
+		ca           string
+		insecure     bool
+		wantInsecure bool
+	}{
+		{name: "neither CA nor insecure", wantInsecure: false},
+		{name: "insecure only", insecure: true, wantInsecure: true},
+		{name: "CA only", ca: "s3-ca", wantInsecure: false},
+		{name: "CA wins over insecure", ca: "s3-ca", insecure: true, wantInsecure: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := minioBlock(t, &strategyv1alpha1.MongoDBStorageS3{
+				Bucket:                "b",
+				EndpointURL:           "https://s3.example",
+				InsecureSkipTLSVerify: tc.insecure,
+				EndpointCASecretName:  tc.ca,
+			})
+			if m["insecureSkipTLSVerify"] != tc.wantInsecure {
+				t.Errorf("insecureSkipTLSVerify = %v, want %v", m["insecureSkipTLSVerify"], tc.wantInsecure)
+			}
+			ca, present := m["caBundle"]
+			if tc.ca == "" {
+				if present {
+					t.Errorf("caBundle must be omitted without a CA, got %v", ca)
+				}
+				return
+			}
+			want := map[string]interface{}{"name": tc.ca, "key": "ca.crt"}
+			if !reflect.DeepEqual(ca, want) {
+				t.Errorf("caBundle = %#v, want %#v", ca, want)
+			}
+		})
+	}
+
+	for _, endpoint := range []string{"ftp://s3.example", "https://", "https://s3.example/bucket-path", "https://s3.example/?x=1"} {
+		t.Run("refuses endpoint "+endpoint, func(t *testing.T) {
+			if entry, err := buildMongoDBSystemStorageEntry(&strategyv1alpha1.MongoDBStorageS3{Bucket: "b", EndpointURL: endpoint}); err == nil {
+				t.Fatalf("expected an error for %q, got %#v", endpoint, entry)
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,7 +1318,7 @@ func TestReconcileMongoDB_InjectsSystemStorageBeforePrecondition(t *testing.T) {
 			Backup:  psmdbtypes.PerconaServerMongoDBBackupConfig{Enabled: true},
 			Secrets: &psmdbtypes.PerconaServerMongoDBSecrets{SSL: "mongodb-app1-ssl"},
 		},
-		Status: psmdbtypes.PerconaServerMongoDBStatus{Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
+		Status: psmdbtypes.PerconaServerMongoDBStatus{State: psmdbtypes.StateReady, Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
 	}
 
 	c := newMongoDBStrategyTestClient(t, job, strategy, app, cluster)
@@ -1217,19 +1360,20 @@ func TestReconcileMongoDB_InjectsSystemStorageBeforePrecondition(t *testing.T) {
 	// The whole entry must reach the cluster, the prefix above all: it is the
 	// only thing separating two tenants' archives inside the one shared bucket.
 	var persistedEntry struct {
-		Type string `json:"type"`
-		S3   struct {
+		Type  string `json:"type"`
+		Minio struct {
 			Bucket            string `json:"bucket"`
 			EndpointURL       string `json:"endpointUrl"`
+			Secure            bool   `json:"secure"`
 			Prefix            string `json:"prefix"`
 			CredentialsSecret string `json:"credentialsSecret"`
-		} `json:"s3"`
+		} `json:"minio"`
 	}
 	if err := json.Unmarshal(entry.Raw, &persistedEntry); err != nil {
 		t.Fatalf("decode injected entry %s: %v", entry.Raw, err)
 	}
-	if persistedEntry.Type != "s3" || persistedEntry.S3.Bucket != "cozy-backups" || persistedEntry.S3.EndpointURL != "https://s3.example" ||
-		persistedEntry.S3.CredentialsSecret != "cozy-backups-creds" || persistedEntry.S3.Prefix != "tenant/app1" {
+	if persistedEntry.Type != "minio" || persistedEntry.Minio.Bucket != "cozy-backups" || persistedEntry.Minio.EndpointURL != "s3.example" || !persistedEntry.Minio.Secure ||
+		persistedEntry.Minio.CredentialsSecret != "cozy-backups-creds" || persistedEntry.Minio.Prefix != "tenant/app1" {
 		t.Errorf("injected entry must carry the strategy coordinates with the per-application prefix resolved, got %s", entry.Raw)
 	}
 
@@ -1288,7 +1432,7 @@ func mongodbInjectFixture(enabled bool) (*backupsv1alpha1.BackupJob, *strategyv1
 	cluster := &psmdbtypes.PerconaServerMongoDB{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "mongodb-app1"},
 		Spec:       psmdbtypes.PerconaServerMongoDBSpec{Backup: psmdbtypes.PerconaServerMongoDBBackupConfig{Enabled: enabled}},
-		Status:     psmdbtypes.PerconaServerMongoDBStatus{Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
+		Status:     psmdbtypes.PerconaServerMongoDBStatus{State: psmdbtypes.StateReady, Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}}},
 	}
 	resolved := &ResolvedBackupConfig{
 		StrategyRef: corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.MongoDBStrategyKind, Name: "cozy-default-mongodb"},
@@ -1332,6 +1476,124 @@ func TestReconcileMongoDB_FirstInjectionRequeuesBeforeMinting(t *testing.T) {
 	cond := apimeta.FindStatusCondition(persisted.Status.Conditions, "Ready")
 	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "PerconaServerMongoDBStorageInjected" {
 		t.Errorf("expected Ready=False with reason PerconaServerMongoDBStorageInjected, got %+v", cond)
+	}
+}
+
+// The operator mounts the caBundle Secret into every replica set Pod through a
+// projected volume that is not optional, so the driver must not inject a
+// caBundle naming a Secret that does not exist or lacks ca.crt: the rolled Pod
+// would sit in ContainerCreating. Once the Secret is in place the injected
+// minio storage carries it and verification stays on.
+func TestReconcileMongoDB_EndpointCASecretGatesInjection(t *testing.T) {
+	caSecret := func(data map[string][]byte) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "s3-ca"}, Data: data}
+	}
+	for _, tc := range []struct {
+		name       string
+		secret     *corev1.Secret
+		wantReason string
+	}{
+		{name: "Secret missing", wantReason: "EndpointCASecretMissing"},
+		{name: "Secret without ca.crt", secret: caSecret(map[string][]byte{"tls.crt": []byte("x")}), wantReason: "EndpointCASecretMissing"},
+		{name: "Secret present", secret: caSecret(map[string][]byte{"ca.crt": []byte("x")}), wantReason: "PerconaServerMongoDBStorageInjected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
+			strategy.Spec.Template.S3.EndpointCASecretName = "s3-ca"
+			strategy.Spec.Template.S3.InsecureSkipTLSVerify = true
+			objs := []client.Object{job, strategy, app, cluster}
+			if tc.secret != nil {
+				objs = append(objs, tc.secret)
+			}
+			c := newMongoDBStrategyTestClient(t, objs...)
+			r := &BackupJobReconciler{Client: c, Scheme: c.Scheme()}
+
+			res, err := r.reconcileMongoDB(context.Background(), job.DeepCopy(), resolved)
+			if err != nil {
+				t.Fatalf("reconcileMongoDB: %v", err)
+			}
+			if res.RequeueAfter == 0 {
+				t.Fatalf("expected a named wait, got %+v", res)
+			}
+			persisted := &backupsv1alpha1.BackupJob{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: job.Name}, persisted); err != nil {
+				t.Fatalf("get job: %v", err)
+			}
+			if cond := apimeta.FindStatusCondition(persisted.Status.Conditions, "Ready"); cond == nil || cond.Reason != tc.wantReason {
+				t.Fatalf("expected Ready=False %s, got %+v", tc.wantReason, cond)
+			}
+			got := &psmdbtypes.PerconaServerMongoDB{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: "mongodb-app1"}, got); err != nil {
+				t.Fatalf("get cluster: %v", err)
+			}
+			entry, injected := got.Spec.Backup.Storages["s3-storage"]
+			if tc.wantReason == "EndpointCASecretMissing" {
+				if injected {
+					t.Fatalf("no storage may be injected while the CA Secret cannot back it, got %s", entry.Raw)
+				}
+				return
+			}
+			var persistedEntry struct {
+				Type  string `json:"type"`
+				Minio struct {
+					InsecureSkipTLSVerify bool                          `json:"insecureSkipTLSVerify"`
+					CABundle              *psmdbtypes.SecretKeySelector `json:"caBundle"`
+				} `json:"minio"`
+			}
+			if err := json.Unmarshal(entry.Raw, &persistedEntry); err != nil {
+				t.Fatalf("decode injected entry %s: %v", entry.Raw, err)
+			}
+			if persistedEntry.Type != "minio" || persistedEntry.Minio.CABundle == nil ||
+				*persistedEntry.Minio.CABundle != (psmdbtypes.SecretKeySelector{Name: "s3-ca", Key: "ca.crt"}) || persistedEntry.Minio.InsecureSkipTLSVerify {
+				t.Errorf("injected entry must carry the CA and keep verification on, got %s", entry.Raw)
+			}
+		})
+	}
+}
+
+// A minio storage injected into a cluster whose backup agents predate it leaves
+// them failing their storage check and the cluster initializing until its
+// release renders a newer PBM, so the driver holds the job instead. An
+// unreported version is not held: the operator fills it only once the agents
+// are up.
+func TestReconcileMongoDB_OldBackupAgentGatesInjection(t *testing.T) {
+	for _, tc := range []struct {
+		backupVersion string
+		wantReason    string
+	}{
+		{backupVersion: "2.11.0", wantReason: psmdbReasonBackupAgentTooOld},
+		{backupVersion: "2.12.0", wantReason: "PerconaServerMongoDBStorageInjected"},
+		{backupVersion: "2.15.0", wantReason: "PerconaServerMongoDBStorageInjected"},
+		{backupVersion: "", wantReason: "PerconaServerMongoDBStorageInjected"},
+	} {
+		t.Run("pbm "+tc.backupVersion, func(t *testing.T) {
+			job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
+			cluster.Status.BackupVersion = tc.backupVersion
+			c := newMongoDBStrategyTestClient(t, job, strategy, app, cluster)
+			r := &BackupJobReconciler{Client: c, Scheme: c.Scheme()}
+
+			res, err := r.reconcileMongoDB(context.Background(), job.DeepCopy(), resolved)
+			if err != nil {
+				t.Fatalf("reconcileMongoDB: %v", err)
+			}
+			if res.RequeueAfter == 0 {
+				t.Fatalf("expected a named wait, got %+v", res)
+			}
+			persisted := &backupsv1alpha1.BackupJob{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: job.Name}, persisted); err != nil {
+				t.Fatalf("get job: %v", err)
+			}
+			if cond := apimeta.FindStatusCondition(persisted.Status.Conditions, "Ready"); cond == nil || cond.Reason != tc.wantReason {
+				t.Fatalf("expected Ready=False %s, got %+v", tc.wantReason, cond)
+			}
+			got := &psmdbtypes.PerconaServerMongoDB{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: "mongodb-app1"}, got); err != nil {
+				t.Fatalf("get cluster: %v", err)
+			}
+			if _, injected := got.Spec.Backup.Storages["s3-storage"]; injected == (tc.wantReason == psmdbReasonBackupAgentTooOld) {
+				t.Errorf("pbm %q: storage injected=%v", tc.backupVersion, injected)
+			}
+		})
 	}
 }
 
@@ -1813,7 +2075,7 @@ func TestReconcileMongoDB_LegacyClusterNotPatched(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: "mongodb-app1"}, got); err != nil {
 		t.Fatalf("get cluster: %v", err)
 	}
-	bucket, _ := psmdbStorageS3(got.Spec.Backup.Storages["s3-storage"])
+	bucket, _ := psmdbStorageBucket(got.Spec.Backup.Storages["s3-storage"])
 	if bucket != "tenant-own" {
 		t.Errorf("legacy tenant's own s3-storage was overwritten: bucket=%q, want tenant-own", bucket)
 	}
@@ -2054,7 +2316,7 @@ func TestReconcileMongoDB_StorageRaceErrorRetried(t *testing.T) {
 	// Storage already declared so the reconcile skips the first-injection requeue
 	// and reaches the state switch.
 	cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-		"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+		"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 	}
 	errored := &psmdbtypes.PerconaServerMongoDBBackup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -2150,7 +2412,7 @@ func TestReconcileMongoDB_StorageRaceReMintsPastLingeringCR(t *testing.T) {
 	job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
 	job.Status.StartedAt = &metav1.Time{Time: time.Now()} // within deadline
 	cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-		"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+		"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 	}
 	// An errored CR from a previous retry, still carrying the finalizer.
 	lingering := &psmdbtypes.PerconaServerMongoDBBackup{
@@ -2240,7 +2502,7 @@ func TestReconcileMongoDB_TimedOutCancelUsesLiveState(t *testing.T) {
 		// Past the deadline but inside the live-read grace.
 		job.Status.StartedAt = &metav1.Time{Time: time.Now().Add(-psmdbDefaultBackupDeadline - psmdbLiveReadGrace/2)}
 		cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-			"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+			"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 		}
 		// Cached CR reads a not-started state (waiting) past the deadline.
 		cached := &psmdbtypes.PerconaServerMongoDBBackup{
@@ -2641,7 +2903,7 @@ func TestReconcileMongoDBRestore_FailsNamedWhenCredentialsSecretMissing(t *testi
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: mongodbNameForApp("app1")},
 			Spec: psmdbtypes.PerconaServerMongoDBSpec{Backup: psmdbtypes.PerconaServerMongoDBBackupConfig{
 				Enabled:  true,
-				Storages: map[string]runtime.RawExtension{"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)}},
+				Storages: map[string]runtime.RawExtension{"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)}},
 			}},
 			Status: psmdbtypes.PerconaServerMongoDBStatus{State: psmdbtypes.StateReady, BackupVersion: "2.11.0"},
 		}
@@ -3486,7 +3748,7 @@ func TestReconcileMongoDB_OptOutRefusesStalePlatformStorage(t *testing.T) {
 		job.Status.StartedAt = &metav1.Time{Time: startedAt}
 		// Live cluster still carries the entry the driver injected.
 		cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-			"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+			"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 		}
 		c := newMongoDBStrategyTestClient(t, job, strategy, app, cluster)
 		return &BackupJobReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}, c, resolved, job
@@ -3610,7 +3872,7 @@ func TestRequeueMongoDBBackupWaiting_WritesStatusOnlyOnChange(t *testing.T) {
 	job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
 	job.Status.StartedAt = &metav1.Time{Time: time.Now().Add(-4 * psmdbDefaultBackupDeadline)}
 	cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-		"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+		"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 	}
 	running := &psmdbtypes.PerconaServerMongoDBBackup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -3682,7 +3944,7 @@ func TestReconcileMongoDB_ArtifactRecordsTheCRsFlowNotTheFlag(t *testing.T) {
 	app.Spec.Backup.UseSystemBucket = false // flipped after the mint
 	job.Status.StartedAt = &metav1.Time{Time: time.Now()}
 	cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-		"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+		"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 	}
 	ready := &psmdbtypes.PerconaServerMongoDBBackup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -3797,7 +4059,7 @@ func TestReconcileMongoDB_LegacyRenderIsNotInjectedOver(t *testing.T) {
 		if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: "mongodb-app1"}, got); err != nil {
 			t.Fatalf("get cluster: %v", err)
 		}
-		if bucket, _ := psmdbStorageS3(got.Spec.Backup.Storages["s3-storage"]); bucket != "tenant-own" {
+		if bucket, _ := psmdbStorageBucket(got.Spec.Backup.Storages["s3-storage"]); bucket != "tenant-own" {
 			t.Errorf("a legacy-rendered cluster must not be injected over; storage now points at %q", bucket)
 		}
 		list := &psmdbtypes.PerconaServerMongoDBBackupList{}
@@ -3871,7 +4133,7 @@ func TestReconcileMongoDB_ForeignStorageIsNotOwned(t *testing.T) {
 			job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
 			job.Status.StartedAt = &metav1.Time{Time: time.Now()}
 			cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-				"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+				"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 			}
 			sch := runtime.NewScheme()
 			_ = scheme.AddToScheme(sch)
@@ -3993,7 +4255,7 @@ func TestReconcileMongoDB_ExistingCRIsNotInjectedOver(t *testing.T) {
 			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: "mongodb-app1"}, got); err != nil {
 				t.Fatalf("get cluster: %v", err)
 			}
-			if bucket, _ := psmdbStorageS3(got.Spec.Backup.Storages["s3-storage"]); bucket != "tenant-own" {
+			if bucket, _ := psmdbStorageBucket(got.Spec.Backup.Storages["s3-storage"]); bucket != "tenant-own" {
 				t.Errorf("the tenant's storage was rewritten to %q", bucket)
 			}
 			p := &backupsv1alpha1.BackupJob{}
@@ -4040,8 +4302,8 @@ func TestReconcileMongoDB_CoordinateChangeRequeuesBeforeMinting(t *testing.T) {
 		}
 		return res, len(list.Items), reason
 	}
-	asApplied := `{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`
-	movedBucket := `{"type":"s3","s3":{"bucket":"cozy-backups-old","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`
+	asApplied := `{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`
+	movedBucket := `{"type":"minio","minio":{"bucket":"cozy-backups-old","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`
 
 	t.Run("entry already as applied: mints in the same pass", func(t *testing.T) {
 		_, minted, reason := mint(t, asApplied)
@@ -4052,7 +4314,7 @@ func TestReconcileMongoDB_CoordinateChangeRequeuesBeforeMinting(t *testing.T) {
 	// forcePathStyle is omitted from the apply when the strategy leaves it
 	// unset, so an entry still carrying it is about to change too.
 	t.Run("strategy dropped forcePathStyle since the last injection: waits a poll first", func(t *testing.T) {
-		withPathStyle := `{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false,"forcePathStyle":true}}`
+		withPathStyle := `{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false,"forcePathStyle":true}}`
 		res, minted, reason := mint(t, withPathStyle)
 		if res.RequeueAfter == 0 || minted != 0 || reason != "PerconaServerMongoDBStorageInjected" {
 			t.Errorf("an entry about to lose forcePathStyle must wait a poll, got res=%+v minted=%d reason=%q", res, minted, reason)
@@ -4136,7 +4398,7 @@ func TestReconcileMongoDB_NonStorageErrorIsTerminal(t *testing.T) {
 	job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
 	job.Status.StartedAt = &metav1.Time{Time: time.Now()}
 	cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-		"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+		"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 	}
 	errored := &psmdbtypes.PerconaServerMongoDBBackup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -4180,7 +4442,7 @@ func TestReconcileMongoDB_StorageRaceRetryBudgetExhausted(t *testing.T) {
 	job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
 	job.Status.StartedAt = &metav1.Time{Time: time.Now()}
 	cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-		"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+		"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 	}
 	first := &psmdbtypes.PerconaServerMongoDBBackup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -4288,7 +4550,7 @@ func TestReconcileMongoDB_ArtifactCreateFailureRetriesThenNamesTheCR(t *testing.
 		job, strategy, app, cluster, resolved := mongodbInjectFixture(true)
 		job.Status.StartedAt = &metav1.Time{Time: time.Now().Add(-startedAgo)}
 		cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-			"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+			"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 		}
 		ready := &psmdbtypes.PerconaServerMongoDBBackup{
 			ObjectMeta: metav1.ObjectMeta{
@@ -4492,7 +4754,7 @@ func TestReconcileMongoDB_OptOutRefusalSurvivesStrategyWithoutS3(t *testing.T) {
 	strategy.Spec.Template.S3 = nil // platform dropped the coordinates after the opt-out
 	job.Status.StartedAt = &metav1.Time{Time: time.Now()}
 	cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{
-		"s3-storage": {Raw: []byte(`{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
+		"s3-storage": {Raw: []byte(`{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`)},
 	}
 	c := newMongoDBStrategyTestClient(t, job, strategy, app, cluster)
 	r := &BackupJobReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
@@ -4518,7 +4780,7 @@ func TestReconcileMongoDB_OptOutRefusalSurvivesStrategyWithoutS3(t *testing.T) {
 // settledPlatformEntry is the storage entry exactly as the driver applies it
 // for mongodbInjectFixture's strategy, so a cluster seeded with it mints
 // without the settle wait.
-const settledPlatformEntry = `{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`
+const settledPlatformEntry = `{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`
 
 // The entry on the spec is not the storage pbm writes to: the operator pushes
 // spec.backup into pbm's own config in the cluster reconcile, stamping
@@ -4580,6 +4842,21 @@ func TestReconcileMongoDB_MintWaitsForPBMConfig(t *testing.T) {
 		}, 0)
 		if minted != 1 {
 			t.Errorf("with the config applied the CR must be minted, got %d", minted)
+		}
+	})
+	t.Run("config applied but the replica set is still rolling: held", func(t *testing.T) {
+		res, minted, p := run(t, func(c *psmdbtypes.PerconaServerMongoDB) { c.Status.State = "initializing" }, 0)
+		if res.RequeueAfter == 0 || minted != 0 {
+			t.Fatalf("a CR minted mid-roll misses the operator's starting deadline, got res=%+v minted=%d", res, minted)
+		}
+		if cond := apimeta.FindStatusCondition(p.Status.Conditions, "Ready"); cond == nil || cond.Reason != psmdbReasonClusterNotReady {
+			t.Errorf("expected Ready=False %s, got %+v", psmdbReasonClusterNotReady, cond)
+		}
+	})
+	t.Run("never ready past the deadline: fails, nothing minted", func(t *testing.T) {
+		_, minted, p := run(t, func(c *psmdbtypes.PerconaServerMongoDB) { c.Status.State = "initializing" }, 2*psmdbDefaultBackupDeadline)
+		if minted != 0 || p.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(p.Status.Message, "did not become ready") {
+			t.Errorf("got minted=%d phase=%q msg=%q", minted, p.Status.Phase, p.Status.Message)
 		}
 	})
 	t.Run("never applied past the deadline: fails, nothing minted", func(t *testing.T) {
@@ -4678,7 +4955,14 @@ func TestReconcileMongoDB_ReadsBehindExistingCRDoNotFailAtDeadline(t *testing.T)
 // different type is a change, and a zero value the entry lacks is not.
 func TestPsmdbStorageEntrySettled(t *testing.T) {
 	s3 := &strategyv1alpha1.MongoDBStorageS3{Bucket: "cozy-backups", EndpointURL: "https://s3.example", Prefix: "tenant/app1", CredentialsSecret: "cozy-backups-creds"}
+	withCA := *s3
+	withCA.EndpointCASecretName = "s3-ca"
+	withCAAndInsecure := withCA
+	withCAAndInsecure.InsecureSkipTLSVerify = true
+	insecure := *s3
+	insecure.InsecureSkipTLSVerify = true
 	on := true
+	const caEntry = `{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false,"caBundle":{"name":"s3-ca","key":"ca.crt"}}}`
 	cases := []struct {
 		name string
 		live string
@@ -4686,12 +4970,19 @@ func TestPsmdbStorageEntrySettled(t *testing.T) {
 		want bool
 	}{
 		{"as applied", settledPlatformEntry, s3, true},
-		{"operator rewrote it without the empty region and the false flag", `{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, true},
-		{"entry lacks the endpoint the apply adds", `{"type":"s3","s3":{"bucket":"cozy-backups","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, false},
+		{"operator rewrote it without the empty region and the false flag", `{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, true},
+		{"entry lacks the endpoint the apply adds", `{"type":"minio","minio":{"bucket":"cozy-backups","secure":true,"prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, false},
 		{"entry lacks forcePathStyle the strategy now sets", settledPlatformEntry, &strategyv1alpha1.MongoDBStorageS3{Bucket: "cozy-backups", EndpointURL: "https://s3.example", Prefix: "tenant/app1", CredentialsSecret: "cozy-backups-creds", ForcePathStyle: &on}, false},
-		{"entry carries forcePathStyle the strategy dropped", `{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","forcePathStyle":true}}`, s3, false},
-		{"bucket moved", `{"type":"s3","s3":{"bucket":"old","endpointUrl":"https://s3.example","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, false},
-		{"different storage type", `{"type":"azure","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, false},
+		{"entry carries forcePathStyle the strategy dropped", `{"type":"minio","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","forcePathStyle":true}}`, s3, false},
+		{"bucket moved", `{"type":"minio","minio":{"bucket":"old","endpointUrl":"s3.example","secure":true,"prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, false},
+		{"different storage type", `{"type":"azure","minio":{"bucket":"cozy-backups","endpointUrl":"s3.example","secure":true,"prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds"}}`, s3, false},
+		{"entry the driver injected as type s3 before it switched to minio", `{"type":"s3","s3":{"bucket":"cozy-backups","endpointUrl":"https://s3.example","region":"","prefix":"tenant/app1","credentialsSecret":"cozy-backups-creds","insecureSkipTLSVerify":false}}`, s3, false},
+		{"CA as applied", caEntry, &withCA, true},
+		{"CA wins over insecure, as applied", caEntry, &withCAAndInsecure, true},
+		{"entry lacks the CA the strategy now sets", settledPlatformEntry, &withCA, false},
+		{"entry carries a CA the strategy dropped", caEntry, s3, false},
+		{"entry carries a CA the strategy replaced", strings.Replace(caEntry, `"s3-ca"`, `"old-ca"`, 1), &withCA, false},
+		{"entry verifies while the strategy now skips verification", settledPlatformEntry, &insecure, false},
 		{"absent", ``, s3, false},
 	}
 	for _, tc := range cases {
@@ -4782,4 +5073,200 @@ func TestReconcileMongoDBRestore_ReplayLatchIsSavedBeforeTheHealthCheck(t *testi
 	if again == nil || !again.LastTransitionTime.Equal(&aged) {
 		t.Fatalf("a retry must keep the latched transition time %v, got %+v", aged, again)
 	}
+}
+
+// A target that has never run a BackupJob carries no injected storage, so the
+// operator mounts no endpoint CA into its backup agents and pbm-agent cannot
+// read a platform-bucket archive behind a private CA. The restore path must
+// inject the storage the target's own BackupJob would, wait until it has
+// settled, and only then hand the restore to the operator, for backups of both
+// storage generations. A target on its own bucket is left alone.
+func TestReconcileMongoDBRestore_InjectsPlatformStorageIntoTarget(t *testing.T) {
+	apps := mongodbapp.GroupName
+	strategyGroup := strategyv1alpha1.GroupVersion.Group
+	oldS3 := &psmdbtypes.BackupStorageS3{Bucket: "cozy-backups", CredentialsSecret: "cozy-backups-creds", EndpointURL: "https://s3.example", Prefix: "tenant/src"}
+	newMinio := &psmdbtypes.BackupStorageMinio{
+		Bucket: "cozy-backups", CredentialsSecret: "cozy-backups-creds", EndpointURL: "s3.example", Secure: true, Prefix: "tenant/src",
+		CABundle: &psmdbtypes.SecretKeySelector{Name: "s3-ca", Key: "ca.crt"},
+	}
+	ownStorage := `{"type":"s3","s3":{"bucket":"tenant-own","credentialsSecret":"cozy-backups-creds"}}`
+	build := func(t *testing.T, s3 *psmdbtypes.BackupStorageS3, minio *psmdbtypes.BackupStorageMinio, targetUsesSystemBucket, withCASecret bool) (*RestoreJobReconciler, client.Client, *backupsv1alpha1.Backup, *backupsv1alpha1.RestoreJob) {
+		t.Helper()
+		raw, err := marshalMongoDBBackupSnapshot(&psmdbtypes.PerconaServerMongoDBBackup{Status: psmdbtypes.PerconaServerMongoDBBackupStatus{
+			Destination: "s3://cozy-backups/tenant/src/2026-12-01T00:00:00Z", S3: s3, Minio: minio,
+		}}, &strategyv1alpha1.MongoDBTemplate{Type: "logical"}, "s3-storage", nil, true)
+		if err != nil {
+			t.Fatalf("marshal snapshot: %v", err)
+		}
+		backup := &backupsv1alpha1.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "src-backup"},
+			Spec: backupsv1alpha1.BackupSpec{
+				ApplicationRef: corev1.TypedLocalObjectReference{Kind: "MongoDB", Name: "src", APIGroup: &apps},
+				StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.MongoDBStrategyKind, Name: "cozy-default-mongodb"},
+			},
+			Status: backupsv1alpha1.BackupStatus{UnderlyingResources: raw},
+		}
+		strategy := &strategyv1alpha1.MongoDB{
+			ObjectMeta: metav1.ObjectMeta{Name: "cozy-default-mongodb"},
+			Spec: strategyv1alpha1.MongoDBSpec{Template: strategyv1alpha1.MongoDBTemplate{
+				StorageName: "s3-storage", Type: "logical",
+				S3: &strategyv1alpha1.MongoDBStorageS3{
+					Bucket: "cozy-backups", EndpointURL: "https://s3.example", CredentialsSecret: "cozy-backups-creds",
+					Prefix:               "{{ .Application.metadata.namespace }}/{{ .Application.metadata.name }}",
+					EndpointCASecretName: "s3-ca",
+				},
+			}},
+		}
+		app := &mongodbapp.MongoDB{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "target"},
+			Spec: mongodbapp.MongoDBSpec{
+				Backup:    mongodbapp.MongoDBBackupSpec{UseSystemBucket: targetUsesSystemBucket},
+				Databases: &runtime.RawExtension{Raw: []byte(`{"demo":{}}`)},
+			},
+		}
+		cluster := &psmdbtypes.PerconaServerMongoDB{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: mongodbNameForApp("target")},
+			Spec:       psmdbtypes.PerconaServerMongoDBSpec{Backup: psmdbtypes.PerconaServerMongoDBBackupConfig{Enabled: true}},
+			Status: psmdbtypes.PerconaServerMongoDBStatus{
+				State: psmdbtypes.StateReady, BackupVersion: "2.15.0",
+				Conditions: []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "True"}},
+			},
+		}
+		if !targetUsesSystemBucket {
+			cluster.Spec.Backup.Storages = map[string]runtime.RawExtension{"s3-storage": {Raw: []byte(ownStorage)}}
+		}
+		rj := newMongoDBRestoreJob("rj-ca", "tenant")
+		rj.Spec.TargetApplicationRef = &corev1.TypedLocalObjectReference{Kind: "MongoDB", Name: "target", APIGroup: &apps}
+		rj.Status.StartedAt = &metav1.Time{Time: time.Now()}
+		rj.Status.Phase = backupsv1alpha1.RestoreJobPhaseRunning
+		objs := []client.Object{backup, rj, strategy, app, cluster,
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "cozy-backups-creds"}}}
+		if withCASecret {
+			objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "s3-ca"}, Data: map[string][]byte{"ca.crt": []byte("x")}})
+		}
+		c := newMongoDBStrategyTestClient(t, objs...)
+		return &RestoreJobReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}, c, backup, rj
+	}
+	reconcile := func(t *testing.T, r *RestoreJobReconciler, c client.Client, backup *backupsv1alpha1.Backup, rj *backupsv1alpha1.RestoreJob) *metav1.Condition {
+		t.Helper()
+		ctx := context.Background()
+		if err := c.Get(ctx, client.ObjectKeyFromObject(rj), rj); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.reconcileMongoDBRestore(ctx, rj.DeepCopy(), backup); err != nil {
+			t.Fatalf("reconcileMongoDBRestore: %v", err)
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(rj), rj); err != nil {
+			t.Fatal(err)
+		}
+		return apimeta.FindStatusCondition(rj.Status.Conditions, "Ready")
+	}
+	targetStorage := func(t *testing.T, c client.Client) string {
+		t.Helper()
+		cluster := &psmdbtypes.PerconaServerMongoDB{}
+		if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: mongodbNameForApp("target")}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		return string(cluster.Spec.Backup.Storages["s3-storage"].Raw)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		s3    *psmdbtypes.BackupStorageS3
+		minio *psmdbtypes.BackupStorageMinio
+	}{
+		{name: "new backup on minio storage", minio: newMinio},
+		{name: "old backup on s3 storage", s3: oldS3},
+	} {
+		t.Run(tc.name+": injected, settled, then restored", func(t *testing.T) {
+			r, c, backup, rj := build(t, tc.s3, tc.minio, true, true)
+			if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != "PerconaServerMongoDBStorageInjected" {
+				t.Fatalf("expected the restore to wait for the injected storage, got %+v", cond)
+			}
+			if n := len(mongodbRestoresIn(t, c)); n != 0 {
+				t.Fatalf("no restore may reach the operator before the injected storage settles, got %d", n)
+			}
+			var entry struct {
+				Type  string                        `json:"type"`
+				Minio psmdbtypes.BackupStorageMinio `json:"minio"`
+			}
+			if raw := targetStorage(t, c); json.Unmarshal([]byte(raw), &entry) != nil || entry.Type != "minio" ||
+				entry.Minio.CABundle == nil || entry.Minio.CABundle.Name != "s3-ca" || entry.Minio.Prefix != "tenant/target" {
+				t.Fatalf("target must carry the minio storage its own BackupJob would inject, got %s", raw)
+			}
+			reconcile(t, r, c, backup, rj)
+			restores := mongodbRestoresIn(t, c)
+			if len(restores) != 1 {
+				t.Fatalf("a settled target must get exactly one restore, got %d", len(restores))
+			}
+			src := restores[0].Spec.BackupSource
+			if tc.minio != nil && (src.Minio == nil || src.S3 != nil) || tc.s3 != nil && (src.S3 == nil || src.Minio != nil) {
+				t.Fatalf("backupSource must keep the backup's own storage block, got s3=%#v minio=%#v", src.S3, src.Minio)
+			}
+		})
+	}
+
+	t.Run("settled entry the operator has not pushed into pbm: waits", func(t *testing.T) {
+		r, c, backup, rj := build(t, nil, newMinio, true, true)
+		reconcile(t, r, c, backup, rj)
+		cluster := &psmdbtypes.PerconaServerMongoDB{}
+		if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: mongodbNameForApp("target")}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		cluster.Status.Conditions = []psmdbtypes.PerconaServerMongoDBCondition{{Type: psmdbtypes.ConditionPBMReady, Status: "False"}}
+		if err := c.Update(context.Background(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != "PerconaServerMongoDBPBMConfigPending" {
+			t.Fatalf("expected PerconaServerMongoDBPBMConfigPending, got %+v", cond)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 0 {
+			t.Fatalf("no restore may reach the operator before pbm holds the storage, got %d", n)
+		}
+	})
+
+	t.Run("CA Secret missing: no injection, no restore", func(t *testing.T) {
+		r, c, backup, rj := build(t, nil, newMinio, true, false)
+		if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != "EndpointCASecretMissing" {
+			t.Fatalf("expected EndpointCASecretMissing, got %+v", cond)
+		}
+		if raw := targetStorage(t, c); raw != "" {
+			t.Fatalf("nothing may be injected without the CA Secret, got %s", raw)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 0 {
+			t.Fatalf("no restore may reach the operator, got %d", n)
+		}
+	})
+
+	t.Run("target still on a pbm without minio: no injection, no restore", func(t *testing.T) {
+		r, c, backup, rj := build(t, nil, newMinio, true, true)
+		cluster := &psmdbtypes.PerconaServerMongoDB{}
+		if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: mongodbNameForApp("target")}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		cluster.Status.BackupVersion = "2.11.0"
+		if err := c.Update(context.Background(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		if cond := reconcile(t, r, c, backup, rj); cond == nil || cond.Reason != psmdbReasonBackupAgentTooOld {
+			t.Fatalf("expected %s, got %+v", psmdbReasonBackupAgentTooOld, cond)
+		}
+		if raw := targetStorage(t, c); raw != "" {
+			t.Fatalf("a minio storage must not reach agents that cannot read it, got %s", raw)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 0 {
+			t.Fatalf("no restore may reach the operator, got %d", n)
+		}
+	})
+
+	t.Run("target on its own bucket is left alone", func(t *testing.T) {
+		r, c, backup, rj := build(t, oldS3, nil, false, true)
+		reconcile(t, r, c, backup, rj)
+		if raw := targetStorage(t, c); raw != ownStorage {
+			t.Fatalf("the target's own storage must not be written over, got %s", raw)
+		}
+		if n := len(mongodbRestoresIn(t, c)); n != 1 {
+			t.Fatalf("the restore must proceed as before, got %d restores", n)
+		}
+	})
 }

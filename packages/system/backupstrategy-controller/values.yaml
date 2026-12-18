@@ -146,16 +146,24 @@ backupStorage:
   # store for that Pod, so a publicly trusted endpoint stops verifying. Empty
   # by default: the projected endpoint is always https and the platform
   # bucket's ACME cert verifies against the image's system CA store unaided.
+  # The MongoDB strategy hands it to the psmdb operator as the caBundle of the
+  # storage it injects, looked up in the app namespace too. The operator mounts
+  # it into every replica set Pod and points percona-backup-mongodb at it
+  # through SSL_CERT_FILE, which replaces the system CA store in the same way;
+  # the mount is not optional, so the driver holds a BackupJob, or a RestoreJob
+  # into a useSystemBucket app that has not backed up yet, until the Secret
+  # with ca.crt exists, and the first backup or restore with it set restarts
+  # the replica set Pods.
   endpointCASecretName: ""
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
   # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
   # mounted, for any endpoint, the platform bucket included, and in the
   # cozy-default Velero BSL, object-store plugin and data mover alike, unless
-  # endpointCASecretName is set. The MongoDB strategy, which mounts no CA,
-  # passes it to its driver as is. Off by default and an explicit opt-in,
-  # never a fallback: leaving it false keeps an untrusted-cert endpoint
-  # failing closed instead of silently insecure. Prefer endpointCASecretName
-  # for a self-signed endpoint.
+  # endpointCASecretName is set. The MongoDB strategy passes it to the storage
+  # its driver injects, likewise only without endpointCASecretName. Off by
+  # default and an explicit opt-in, never a fallback: leaving it false keeps
+  # an untrusted-cert endpoint failing closed instead of silently insecure.
+  # Prefer endpointCASecretName for a self-signed endpoint.
   insecureSkipTLSVerify: false
   # checksumAlgorithm is passed to the cozy-default Velero
   # BackupStorageLocation and controls the per-object checksum

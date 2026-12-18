@@ -185,7 +185,7 @@ tests:
   # CR Version     #
   ##################
 
-  - it: sets crVersion to 1.22.0
+  - it: sets crVersion to 1.23.0
     release:
       name: test-mongodb
       namespace: tenant-test
@@ -195,7 +195,7 @@ tests:
     asserts:
       - equal:
           path: spec.crVersion
-          value: "1.22.0"
+          value: "1.23.0"
         documentIndex: 0
 
   #####################
