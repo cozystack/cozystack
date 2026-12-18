@@ -23,6 +23,8 @@ import (
 // resources.
 func listKinds() map[schema.GroupVersionResource]string {
 	return map[schema.GroupVersionResource]string{
+		gvrGPUClasses:   "GPUClassList",
+		gvrNamespaces:   "NamespaceList",
 		gvrBackupClass:  "BackupClassList",
 		gvrPlans:        "PlanList",
 		gvrBackups:      "BackupList",
