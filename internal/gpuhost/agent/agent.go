@@ -75,8 +75,9 @@ func (a *Agent) Sync(ctx context.Context) error {
 		return err
 	}
 	err = a.syncProfiles(ctx, node)
-	a.report(ctx, node, err)
-	return withoutMissingVFs(err)
+	a.report(ctx, node, dropLeaves(err, isRestartRecordError))
+	// VFs appear a moment after a boot, and the condition reports them.
+	return dropLeaves(err, isMissingVFs)
 }
 
 func (a *Agent) syncProfiles(ctx context.Context, node *corev1.Node) error {
@@ -145,20 +146,36 @@ func forEachLeaf(err error, visit func(error)) {
 	visit(err)
 }
 
-// withoutMissingVFs drops the models without VFs from a sync error: VFs
-// appear a moment after a boot, and the condition reports them.
-func withoutMissingVFs(err error) error {
+func dropLeaves(err error, drop func(error) bool) error {
 	if err == nil {
 		return nil
 	}
 	var kept []error
 	forEachLeaf(err, func(e error) {
-		var n *NoVirtualFunctionsError
-		if !errors.As(e, &n) {
+		if !drop(e) {
 			kept = append(kept, e)
 		}
 	})
 	return errors.Join(kept...)
+}
+
+func isMissingVFs(err error) bool {
+	var n *NoVirtualFunctionsError
+	return errors.As(err, &n)
+}
+
+// restartRecordError is a pending-restart record that could not be cleared.
+// By then Apply has run and the plugin is current, so the record costs a
+// plugin restart on each agent start until it can be removed, and stays out
+// of the layout condition.
+type restartRecordError struct{ err error }
+
+func (e *restartRecordError) Error() string { return e.err.Error() }
+func (e *restartRecordError) Unwrap() error { return e.err }
+
+func isRestartRecordError(err error) bool {
+	var r *restartRecordError
+	return errors.As(err, &r)
 }
 
 // report writes a changed outcome to the agent's pod condition and a failure
@@ -288,7 +305,7 @@ func (a *Agent) clearPendingRestart() error {
 	}
 	err := os.Remove(filepath.Join(a.StateDir, pendingRestartFile))
 	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("clearing the pending plugin restart: %w", err)
+		return &restartRecordError{fmt.Errorf("clearing the pending plugin restart: %w", err)}
 	}
 	return nil
 }
