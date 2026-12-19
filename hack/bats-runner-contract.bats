@@ -59,6 +59,43 @@ brc_write_parallel_stub() {
   rm -rf "$tmp"
 }
 
+# nproc is GNU coreutils; macOS answers the same question through getconf.
+@test "the job count falls back to getconf where nproc is missing" {
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/bin"
+  printf '%s\n' '#!/bin/sh' 'exit 127' > "$tmp/bin/nproc"
+  chmod +x "$tmp/bin/nproc"
+  brc_write_parallel_stub "$tmp/bin" "GNU parallel 20260722"
+  jobs=$(cd "$BRC_REPO_ROOT" && env -u BATS_JOBS MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" make --no-print-directory -s print-bats-jobs)
+  [ "$jobs" = "$(getconf _NPROCESSORS_ONLN)" ]
+  rm -rf "$tmp"
+}
+
+# Without GNU parallel, `bats -j N` runs no test at all: it prints "parallel:
+# command not found" and "Executed 0 instead of expected M tests", and its TAP
+# carries no `not ok` line for anyone filtering on one.
+@test "an explicit BATS_JOBS above one needs GNU parallel, and one does not" {
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/bin"
+  printf '%s\n' '#!/bin/sh' 'exit 127' > "$tmp/bin/parallel"
+  printf '%s\n' '#!/bin/sh' ': > "$BRC_BATS_RAN"' > "$tmp/bin/bats"
+  chmod +x "$tmp/bin/parallel" "$tmp/bin/bats"
+
+  rc=0
+  out=$(cd "$BRC_REPO_ROOT" && MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" BRC_BATS_RAN="$tmp/ran" \
+    make --no-print-directory -s BATS_JOBS=4 "BATS_REPORT_DIR=$tmp/reports" bats-unit-tests 2>&1) || rc=$?
+  ran=0
+  [ -e "$tmp/ran" ] && ran=1
+  [ "$rc" -ne 0 ]
+  [ "$ran" -eq 0 ]
+  printf '%s\n' "$out" | grep -Fq 'BATS_JOBS=4 needs GNU parallel'
+
+  (cd "$BRC_REPO_ROOT" && MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" BRC_BATS_RAN="$tmp/ran" \
+    make --no-print-directory -s BATS_JOBS=1 "BATS_REPORT_DIR=$tmp/reports" bats-unit-tests)
+  [ -e "$tmp/ran" ]
+  rm -rf "$tmp"
+}
+
 @test "the complete local hook is manual and documented" {
   hook_entry=$(yq -r '.repos[].hooks[] | select(.id == "bats-unit-tests") | .entry' "$BRC_REPO_ROOT/.pre-commit-config.yaml")
   hook_stages=$(yq -r '.repos[].hooks[] | select(.id == "bats-unit-tests") | .stages | join(",")' "$BRC_REPO_ROOT/.pre-commit-config.yaml")
@@ -118,6 +155,25 @@ brc_write_parallel_stub() {
     echo "FAIL: a unit file with no production shell dependency entered the compatibility lane"
     false
   fi
+}
+
+# CI's /bin/sh is dash. A host whose /bin/sh is another shell, such as the
+# bash 3.2 macOS ships there, often has dash on PATH, and the lane must find it
+# without being told.
+@test "the POSIX compatibility lane runs under dash from PATH, else /bin/sh" {
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/bin" "$tmp/empty"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/dash"
+  chmod +x "$tmp/bin/dash"
+  out=$(cd "$BRC_REPO_ROOT" && env -u BATS_POSIX_SHELL MAKEFLAGS= MAKELEVEL= PATH="$tmp/bin:$PATH" \
+    make --no-print-directory -n bats-posix-compat-tests)
+  printf '%s\n' "$out" | grep -Fq "\"$tmp/bin/dash\" hack/cozytest.sh"
+
+  make=$(command -v make)
+  out=$(cd "$BRC_REPO_ROOT" && env -u BATS_POSIX_SHELL MAKEFLAGS= MAKELEVEL= PATH="$tmp/empty" \
+    "$make" --no-print-directory -n bats-posix-compat-tests 2>/dev/null)
+  printf '%s\n' "$out" | grep -Fq '"/bin/sh" hack/cozytest.sh'
+  rm -rf "$tmp"
 }
 
 @test "a failed compatibility file does not suppress later files" {

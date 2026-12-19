@@ -296,3 +296,33 @@ load test_helper
   echo "$out" | grep -q 'profiles/kernel-arm64.yaml'
   echo "$out" | grep -q 'profiles/initramfs-arm64.yaml'
 }
+
+# SED_INPLACE as an including Makefile sees it, with $1/bin first on PATH.
+ce_sed_inplace() {
+  printf '%s\n' "include $PWD/hack/common-envs.mk" 'print:' '	@printf "%s\n" "$(SED_INPLACE)"' > "$1/print.mk"
+  PATH="$1/bin:$PATH" MAKEFLAGS= MAKELEVEL= make --no-print-directory -s -f "$1/print.mk" COZYSTACK_VERSION=0 print
+}
+
+# The form depends on which sed answers, not on the OS: a Mac can have GNU sed
+# first on PATH, and GNU sed takes the '' after -i for an operand, not a suffix.
+@test "SED_INPLACE takes its form from the sed on PATH" {
+  tmp=$(mktemp -d)
+  mkdir "$tmp/bin"
+  printf '%s\n' '#!/bin/sh' 'echo "sed (GNU sed) 4.9"' > "$tmp/bin/sed"
+  chmod +x "$tmp/bin/sed"
+  [ "$(ce_sed_inplace "$tmp")" = "sed -i" ]
+
+  printf '%s\n' '#!/bin/sh' 'echo "sed: illegal option -- -" >&2' 'exit 1' > "$tmp/bin/sed"
+  [ "$(ce_sed_inplace "$tmp")" = "sed -i ''" ]
+  rm -rf "$tmp"
+}
+
+@test "SED_INPLACE edits a file in place with this host's sed" {
+  tmp=$(mktemp -d)
+  mkdir "$tmp/bin"
+  printf 'old\n' > "$tmp/file"
+  inplace=$(ce_sed_inplace "$tmp")
+  eval "$inplace -e s/old/new/ \"\$tmp/file\""
+  [ "$(cat "$tmp/file")" = new ]
+  rm -rf "$tmp"
+}

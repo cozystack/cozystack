@@ -22,8 +22,11 @@ EOF
   cat > "$work/bin/make" <<'EOF'
 #!/bin/sh
 unit="$2"
+# A mkdir lock rather than flock, which is util-linux and absent on macOS.
 add() {
-  flock "$WORK/lock" sh -c 'n=$(( $(cat "$1/active") + $2 )); echo "$n" > "$1/active"; echo "$n" >> "$1/running"' _ "$WORK" "$1"
+  until mkdir "$WORK/lock" 2>/dev/null; do sleep 0.01; done
+  n=$(( $(cat "$WORK/active") + $1 )); echo "$n" > "$WORK/active"; echo "$n" >> "$WORK/running"
+  rmdir "$WORK/lock"
 }
 echo "start $unit" >> "$WORK/order"
 echo "working on $unit"

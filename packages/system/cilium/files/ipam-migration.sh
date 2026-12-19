@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Moves a cluster installed under ipam.mode kubernetes onto the cluster-pool
 # allocation that values-kubeovn.yaml configures. Runs as a post-upgrade hook,
 # once the agents and the operator run in cluster-pool mode.
