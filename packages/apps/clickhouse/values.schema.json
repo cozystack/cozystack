@@ -2,6 +2,22 @@
   "title": "Chart Values",
   "type": "object",
   "properties": {
+    "primaryNetwork": {
+      "description": "VirtualPrivateCloud the ClickHouse and Keeper pods run in, as vm-instance's primaryNetwork. Its Services get addresses of the VPC and its names in the VPC's DNS, so clients in the network connect by the usual names. Empty keeps the pods on the default network. Needs the cozyplane networking variant, and cannot change after the application is created.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "name": {
+          "description": "Name of a VirtualPrivateCloud in this namespace, without the \"virtualprivatecloud-\" prefix.",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "x-cozystack-options": {
+            "source": "network"
+          }
+        }
+      }
+    },
     "replicas": {
       "description": "Number of ClickHouse replicas.",
       "type": "integer",

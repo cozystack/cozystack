@@ -17,6 +17,9 @@ type Config struct {
 }
 
 type ConfigSpec struct {
+	// VirtualPrivateCloud the ClickHouse and Keeper pods run in, as vm-instance's primaryNetwork. Its Services get addresses of the VPC and its names in the VPC's DNS, so clients in the network connect by the usual names. Empty keeps the pods on the default network. Needs the cozyplane networking variant, and cannot change after the application is created.
+	// +kubebuilder:default:={}
+	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
 	// Number of ClickHouse replicas.
 	// +kubebuilder:default:=2
 	Replicas int `json:"replicas"`
@@ -131,6 +134,13 @@ type EndpointCA struct {
 	Key string `json:"key,omitempty"`
 	// Name of the Secret in the application namespace. Empty (default) mounts nothing and leaves the sidecar on the system trust store only.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	Name string `json:"name,omitempty"`
+}
+
+type Network struct {
+	// Name of a VirtualPrivateCloud in this namespace, without the "virtualprivatecloud-" prefix.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Name string `json:"name,omitempty"`

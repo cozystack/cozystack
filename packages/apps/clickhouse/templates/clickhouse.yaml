@@ -1,6 +1,14 @@
 {{- $clusterDomain := (index .Values._cluster "cluster-domain") | default "cozy.local" }}
 {{- include "clickhouse.accountsGuard" $ }}
 {{- /*
+  The operator copies the installation's annotations onto its pods and
+  Services, so the VPC annotation there puts the pods in the VPC and
+  attaches every Service, the per-host ones the replicas reach each other
+  by included.
+*/}}
+{{- $liveCHI := lookup "clickhouse.altinity.com/v1" "ClickHouseInstallation" .Release.Namespace .Release.Name }}
+{{- include "cozy-lib.primaryNetwork.validate" (list $ $liveCHI (dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCHI | default dict))) }}
+{{- /*
   <release>-credentials holds only the platform's backup account, which the
   backup sidecar and the legacy CronJob log in with. It stays chart-generated
   and is kept from tenants: no ApplicationDefinition selects it, no Role
@@ -38,6 +46,10 @@ apiVersion: "clickhouse.altinity.com/v1"
 kind: "ClickHouseInstallation"
 metadata:
   name: "{{ .Release.Name }}"
+  {{- with include "cozy-lib.primaryNetwork.annotation" $ }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   namespaceDomainPattern:  "%s.svc.{{ $clusterDomain }}"
   defaults:

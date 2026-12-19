@@ -1,0 +1,120 @@
+suite: primaryNetwork puts ClickHouse and Keeper in a VPC
+
+templates:
+  - templates/clickhouse.yaml
+  - templates/chkeeper.yaml
+
+release:
+  name: ch
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cozy.local
+
+tests:
+  - it: annotates the installation, which the operator copies onto its pods and Services
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - equal:
+          path: metadata.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+
+  - it: annotates the Keeper installation too
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    template: templates/chkeeper.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseKeeperInstallation
+    asserts:
+      - equal:
+          path: metadata.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - equal:
+          path: metadata.annotations["prometheus.io/port"]
+          value: "7000"
+
+  - it: leaves the pods on the default network without primaryNetwork
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - notExists:
+          path: metadata.annotations
+
+  - it: refuses a VPC on a cluster without cozyplane
+    set:
+      primaryNetwork:
+        name: net-a
+    template: templates/clickhouse.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not serve sdn.cozystack.io"
+
+  - it: refuses moving a running installation into a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: clickhouse.altinity.com
+            version: v1
+            resource: clickhouseinstallations
+          namespaced: true
+      objects:
+        - apiVersion: clickhouse.altinity.com/v1
+          kind: ClickHouseInstallation
+          metadata:
+            name: ch
+            namespace: tenant-test
+    template: templates/clickhouse.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
+
+  - it: keeps a running installation in its VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: clickhouse.altinity.com
+            version: v1
+            resource: clickhouseinstallations
+          namespaced: true
+      objects:
+        - apiVersion: clickhouse.altinity.com/v1
+          kind: ClickHouseInstallation
+          metadata:
+            name: ch
+            namespace: tenant-test
+            annotations:
+              sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    template: templates/clickhouse.yaml
+    asserts:
+      - notFailedTemplate: {}
