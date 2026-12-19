@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -58,6 +59,7 @@ var (
 	gvrImportSource = schema.GroupVersionResource{Group: "forklift.cozystack.io", Version: "v1alpha1", Resource: "vmimportsources"}
 	gvrConfigMaps   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
 	gvrAppDefs      = schema.GroupVersionResource{Group: "cozystack.io", Version: "v1alpha1", Resource: "applicationdefinitions"}
+	gvrWorkerClass  = schema.GroupVersionResource{Group: "cozystack.io", Version: "v1alpha1", Resource: "workerclasses"}
 )
 
 const defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-class"
@@ -78,6 +80,7 @@ func DefaultProviders(dyn dynamic.Interface) map[string]providerFunc {
 		"plan":            nameListNamespacedProvider(dyn, gvrPlans),
 		"backup":          nameListNamespacedProvider(dyn, gvrBackups),
 		"appkind":         appKindProvider(dyn),
+		"workerclass":     workerClassProvider(dyn),
 		// Source connections a VMImportTask can reference. Namespaced, so a
 		// tenant only ever sees their own.
 		"vmimportsource": nameListNamespacedProvider(dyn, gvrImportSource),
@@ -149,6 +152,21 @@ func importVMProvider(dyn dynamic.Interface) paramProviderFunc {
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].Label < items[j].Label })
 		return items, nil
+	}
+}
+
+// workerClassProvider lists the WorkerClasses a pool can name. A legacy-
+// class holds the settings of one pool from before WorkerClass, which may
+// include another tenant's registry mirrors or CA, so it is never offered.
+func workerClassProvider(dyn dynamic.Interface) providerFunc {
+	return func(ctx context.Context, _ string) ([]corev1alpha1.OptionItem, error) {
+		list, err := dyn.Resource(gvrWorkerClass).List(ctx, listOpts())
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(itemsFromNames(list), func(item corev1alpha1.OptionItem) bool {
+			return strings.HasPrefix(item.Value, "legacy-")
+		}), nil
 	}
 }
 
