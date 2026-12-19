@@ -1,0 +1,104 @@
+#!/bin/sh
+# Fake kubectl for hack/migration-72-vm-primary-network.bats. It serves only
+# the calls migration 72 (and lib/cozystack-version.sh) make and appends one
+# line per call to $FAKE_CMDLOG.
+#
+#   FAKE_CMDLOG         file to append a record of each call to
+#   FAKE_HR_LIST        file holding the HelmRelease list JSON the scan returns
+#   FAKE_SDN            "cozyplane" => the sdn.cozystack.io group serves VPC;
+#                       "securitygroup" => the group serves SecurityGroup only;
+#                       "absent" => the group is NotFound;
+#                       "down" => discovery of the group fails (503)
+#   FAKE_REVISION       revision every ExternalArtifact reports (empty => none)
+#   FAKE_LIST_FAIL      non-empty => the release scan fails
+#   FAKE_PATCH_FAIL     non-empty => every HelmRelease patch fails
+#
+# Any other call fails loudly, so drift between the script and this fake does
+# not pass unnoticed.
+set -u
+
+log() { printf '%s\n' "$*" >> "$FAKE_CMDLOG"; }
+
+arg_after() { k="$1"; shift; p=""; for a in "$@"; do [ "$p" = "$k" ] && { printf '%s' "$a"; return; }; p="$a"; done; }
+
+args="$*"
+JOB=cozystack-vm-primary-network-migration-72
+
+case "$args" in
+  "get --raw /apis/sdn.cozystack.io/v1alpha1")
+    case "${FAKE_SDN:-cozyplane}" in
+      cozyplane)
+        echo '{"kind":"APIResourceList","groupVersion":"sdn.cozystack.io/v1alpha1","resources":[{"name":"portclaims","kind":"PortClaim"},{"name":"vpcs","kind":"VPC"}]}'
+        exit 0 ;;
+      securitygroup)
+        echo '{"kind":"APIResourceList","groupVersion":"sdn.cozystack.io/v1alpha1","resources":[{"name":"securitygroups","kind":"SecurityGroup"}]}'
+        exit 0 ;;
+      absent)
+        echo 'Error from server (NotFound): the server could not find the requested resource' >&2
+        exit 1 ;;
+      down)
+        echo 'Error from server (ServiceUnavailable): the server is currently unable to handle the request' >&2
+        exit 1 ;;
+    esac
+    ;;
+  "get helmreleases.helm.toolkit.fluxcd.io --all-namespaces --output json")
+    if [ -n "${FAKE_LIST_FAIL:-}" ]; then
+      echo 'error: the server was unable to return a response in the time allotted' >&2
+      exit 1
+    fi
+    cat "$FAKE_HR_LIST"
+    exit 0
+    ;;
+  "get externalartifacts.source.toolkit.fluxcd.io "*)
+    log "ARTIFACT $(arg_after --namespace "$@")/$3"
+    printf '%s' "${FAKE_REVISION-latest@sha256:old}"
+    exit 0
+    ;;
+  "patch helmreleases.helm.toolkit.fluxcd.io "*)
+    if [ -n "${FAKE_PATCH_FAIL:-}" ]; then
+      echo 'The request is invalid: the server rejected our request due to an error in our request' >&2
+      exit 1
+    fi
+    log "PATCH $(arg_after --namespace "$@") $3 $(arg_after --type "$@") $(arg_after --patch "$@")"
+    exit 0
+    ;;
+  "get pod "*)
+    printf '%s' "registry.example.org/cozystack/platform-migrations:test"
+    exit 0
+    ;;
+  "delete job $JOB "*)
+    log "DELETE-JOB"
+    exit 0
+    ;;
+  "delete serviceaccount $JOB "*)
+    log "DELETE-SA"
+    exit 0
+    ;;
+  "get job $JOB "*)
+    printf '%s' "11111111-2222-3333-4444-555555555555"
+    exit 0
+    ;;
+  "patch serviceaccount $JOB "*)
+    log "PATCH-SA-OWNER"
+    exit 0
+    ;;
+  "apply --filename -")
+    manifest=$(cat)
+    case "$manifest" in
+      *"kind: Job"*)
+        printf '%s\n' "$manifest" > "$(dirname "$FAKE_CMDLOG")/job.yaml"
+        log "APPLY-JOB"
+        exit 0
+        ;;
+      *"kind: ConfigMap"*)
+        v=$(printf '%s\n' "$manifest" | sed -n 's/^  version: "\{0,1\}\([0-9]\{1,\}\)"\{0,1\}$/\1/p' | head -1)
+        log "STAMP ${v:-unknown}"
+        exit 0
+        ;;
+    esac
+    ;;
+esac
+
+log "UNHANDLED $args"
+echo "fake kubectl: unmodelled call: $args" >&2
+exit 1
