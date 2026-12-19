@@ -59,8 +59,7 @@
   may push it into disabled; in that case the gpu-operator Package CR is
   not emitted and the kubevirt CR must not carry GPU wiring either.
 */ -}}
-{{- $gpuName := "cozystack.gpu-operator" -}}
-{{- $gpuEnabled := and (has $gpuName (default (list) .Values.bundles.enabledPackages)) (not (has $gpuName (default (list) .Values.bundles.disabledPackages))) -}}
+{{- $gpuEnabled := eq (include "cozystack.platform.gpu.operatorEnabled" $) "true" -}}
 {{- $gpuVariant := .Values.bundles.iaas.gpuOperatorVariant | default "default" -}}
 {{- /*
   The accepted set is the variant list of the cozystack.gpu-operator
@@ -77,7 +76,9 @@
 {{- if not (or (eq $gpuVariant "default") (eq $gpuVariant "vgpu") (eq $gpuVariant "container")) -}}
 {{- fail (printf "bundles.iaas.gpuOperatorVariant must be \"default\", \"vgpu\" or \"container\", got %q" $gpuVariant) -}}
 {{- end -}}
-{{- if and $gpuEnabled (ne $gpuVariant "container") }}
+{{- /* The same condition enables the GPU class controllers, so the KubeVirt
+       wiring and the controllers cannot disagree. */ -}}
+{{- if eq (include "cozystack.platform.gpu.vmEnabled" $) "true" }}
 {{- $_ := set $kubevirtValues "extraFeatureGates" (list "HostDevices") -}}
 {{- /*
   Each .Values.gpu access is fully parenthesized — (((.Values.gpu).x).y) —
