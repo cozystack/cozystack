@@ -208,6 +208,13 @@ tests:
   - it: renders the image source of the class
     asserts:
       - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/class"]
+          value: mirror
+        documentSelector: {path: kind, value: MachineDeployment}
+      - notExists:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal:
           path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
           value: https://factory.example.com/image/class123/v1.13.12/openstack-amd64.raw.xz
         documentSelector: {path: kind, value: KubevirtMachineTemplate}

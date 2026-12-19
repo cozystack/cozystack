@@ -1092,6 +1092,22 @@ metadata:
   name: {{ $clusterName }}-{{ $groupName }}
   namespace: {{ $.Release.Namespace }}
   annotations:
+    {{- /* What the chart renders for the pool, recorded for whoever compares
+           it with what the pool runs. A recorded class spec larger than half
+           the API server's 256 KiB budget for an object's annotations, which
+           a long imageFactoryCA can reach, is left out, and the migration
+           then leaves the pool without a class. */}}
+    {{- with (get $.Values "workerClassName" | default "" | toString) }}
+    workerclasses.cozystack.io/class: {{ . | quote }}
+    {{- end }}
+    workerclasses.cozystack.io/bootstrap-template: {{ $talosConfigTemplateName | quote }}
+    workerclasses.cozystack.io/infrastructure-template: {{ $kubevirtmachinetemplateName | quote }}
+    workerclasses.cozystack.io/kubernetes-minor: {{ $.Values.version | toString | quote }}
+    {{- with (include "kubernetes-nodes.classSpec" $) }}
+    {{-   if le (len .) 131072 }}
+    workerclasses.cozystack.io/class-spec: {{ . | quote }}
+    {{-   end }}
+    {{- end }}
     cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size: "{{ $group.minReplicas }}"
     cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size: "{{ $group.maxReplicas }}"
     cluster.x-k8s.io/autoscaling-options-maxnodeprovisiontime: {{ include "kubernetes.positiveDuration" (dict "field" "maxNodeProvisionTime" "value" $.Values.maxNodeProvisionTime) | quote }}

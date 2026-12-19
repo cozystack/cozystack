@@ -207,6 +207,67 @@ one namespace from colliding on a pool named e.g. `md0`.
 {{- end -}}
 
 {{/*
+The WorkerClass spec that renders a pool without a class as it renders now,
+as JSON: its Talos settings over the chart defaults, a module list only if
+the pool sets one, and its image source or template tags. Values are recorded
+the way the chart reads them, the builtin golden resolved against the Talos
+settings and only the keys of a module or image source the chart uses, so the
+provider policies see no key the chart ignores. A setting they refuse, such
+as a mirror with a key they do not know, is recorded as stored. Optional keys
+are left out when empty, the form the worker classes package renders its
+talos class in, so a pool on the chart defaults records that class's spec.
+Empty for a pool with a class. Call after kubernetes-nodes.workerContext.
+*/}}
+{{- define "kubernetes-nodes.classSpec" -}}
+{{- if eq (get .Values "workerClassName" | default "" | toString) "" -}}
+{{- $talos := .Values.talos -}}
+{{- $config := dict "version" $talos.version "schematicID" $talos.schematicID "imageFactoryURL" $talos.imageFactoryURL "installerRepository" $talos.installerRepository -}}
+{{- range $key := list "imageFactoryCA" "registryMirrors" "sysctls" -}}
+{{- if not (empty (index $talos $key)) -}}{{- $_ := set $config $key (index $talos $key) -}}{{- end -}}
+{{- end -}}
+{{- if kindIs "slice" .Values.kernelModules -}}
+{{- $modules := list -}}
+{{- range .Values.kernelModules -}}{{- $modules = append $modules (pick (. | default dict) "name" "parameters") -}}{{- end -}}
+{{- $_ := set $config "kernelModules" $modules -}}
+{{- end -}}
+{{- $substrate := .Values.substrate | default "kubevirt" | toString -}}
+{{- $spec := dict "bootstrapProvider" "talos" "bootstrapConfig" $config "infrastructureProvider" $substrate -}}
+{{- if and (eq $substrate "kubevirt") (not (empty .Values.osImage)) -}}
+{{- $image := dict -}}
+{{- if hasKey .Values.osImage "builtin" -}}
+{{- $builtin := .Values.osImage.builtin | default dict -}}
+{{- $_ := set $image "builtin" (dict "schematicID" ($builtin.schematicID | default $talos.schematicID) "version" ($builtin.version | default $talos.version)) -}}
+{{- end -}}
+{{- if hasKey .Values.osImage "factory" -}}
+{{- $_ := set $image "factory" (pick (.Values.osImage.factory | default dict) "version" "schematicID" "imageFactoryURL") -}}
+{{- end -}}
+{{- with $image }}{{- $_ := set $spec "infrastructureConfig" (dict "osImage" .) -}}{{- end -}}
+{{- else if and (eq $substrate "proxmox") (not (empty .Values.proxmox.templateTags)) -}}
+{{- $_ := set $spec "infrastructureConfig" (dict "templateTags" .Values.proxmox.templateTags) -}}
+{{- end -}}
+{{- $spec = deepCopy $spec -}}
+{{- include "kubernetes-nodes.dropNulls" $spec -}}
+{{- toJson $spec -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Removes, in place, every key of a map whose value is null, in that map and in
+the maps and lists below it: null means unset, and a recorded class spec
+carrying one is refused by the provider policies.
+*/}}
+{{- define "kubernetes-nodes.dropNulls" -}}
+{{- if kindIs "map" . -}}
+{{- $map := . -}}
+{{- range $key, $value := $map -}}
+{{- if kindIs "invalid" $value -}}{{- $_ := unset $map $key -}}{{- else -}}{{- include "kubernetes-nodes.dropNulls" $value -}}{{- end -}}
+{{- end -}}
+{{- else if kindIs "slice" . -}}
+{{- range . -}}{{- include "kubernetes-nodes.dropNulls" . -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The start of a render error about a value a WorkerClass supplies, naming the
 class; empty for a pool without a class.
 */}}
