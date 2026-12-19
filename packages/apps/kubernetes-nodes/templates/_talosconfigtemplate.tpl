@@ -42,30 +42,32 @@
 {{- define "kubernetes.talosConfigTemplateSpec" -}}
 {{- $root := .root }}
 {{- $group := .group }}
+{{- $classPrefix := include "kubernetes-nodes.classPrefix" $root }}
+{{- $talosField := ternary "bootstrapConfig" "talos" (ne $classPrefix "") }}
 {{- $sysctls := $root.Values.talos.sysctls }}
 {{- if not (kindIs "invalid" $sysctls) }}
 {{- if not (kindIs "map" $sysctls) }}
-{{- fail "talos.sysctls must be a map of strings" }}
+{{- fail (printf "%s%s.sysctls must be a map of strings" $classPrefix $talosField) }}
 {{- end }}
 {{- range $key, $value := $sysctls }}
 {{- if not (kindIs "string" $value) }}
-{{- fail (printf "talos.sysctls[%q] must be a string" $key) }}
+{{- fail (printf "%s%s.sysctls[%q] must be a string" $classPrefix $talosField $key) }}
 {{- end }}
 {{- /* JSON replaces invalid UTF-8 with replacement runes. Comparing the
       round-trip detects raw --set-file bytes that quote would change into
       different Unicode characters in the machine config. */}}
 {{- $roundTrip := dict "value" $value | toJson | fromJson }}
 {{- if ne $value $roundTrip.value }}
-{{- fail (printf "talos.sysctls[%q] must be valid UTF-8" $key) }}
+{{- fail (printf "%s%s.sysctls[%q] must be valid UTF-8" $classPrefix $talosField $key) }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- if not (regexMatch "^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$" (toString $root.Values.talos.installerRepository)) }}
-{{- fail (printf "talos.installerRepository %q is not an OCI repository such as factory.talos.dev/installer" (toString $root.Values.talos.installerRepository)) }}
+{{- fail (printf "%s%s.installerRepository %q is not an OCI repository such as factory.talos.dev/installer" $classPrefix $talosField (toString $root.Values.talos.installerRepository)) }}
 {{- end }}
 {{- with $root.Values.talos.registryMirrors }}
 {{- if regexMatch `[\r\x{85}\x{2028}\x{2029}]` (toYaml .) }}
-{{- fail "talos.registryMirrors must not contain carriage returns or Unicode line separators" }}
+{{- fail (printf "%s%s.registryMirrors must not contain carriage returns or Unicode line separators" $classPrefix $talosField) }}
 {{- end }}
 {{- end }}
 {{- $kubeletVersion := include "kubernetes.versionMap" $root | trim }}
@@ -86,7 +88,8 @@
       "osImage" $group.osImage
       "talos" $root.Values.talos
       "out" $resolvedImage
-      "groupName" (include "kubernetes-nodes.groupName" $root)) }}
+      "groupName" (include "kubernetes-nodes.groupName" $root)
+      "classPrefix" $classPrefix) }}
 {{- $talosSchematicID := $resolvedImage.schematicID }}
 {{- $talosVersion := $resolvedImage.version }}
 {{- $podCIDR := "10.243.0.0/16" }}
@@ -238,7 +241,7 @@ spec:
           {{- /* Emitted only when the pool resolves to a non-empty list, so a
                  pool without modules renders the machine config it rendered
                  before this field existed. */}}
-          {{- $kernelModules := include "kubernetes-nodes.kernelModules" (dict "group" $group "groupName" (include "kubernetes-nodes.groupName" $root)) }}
+          {{- $kernelModules := include "kubernetes-nodes.kernelModules" (dict "group" $group "groupName" (include "kubernetes-nodes.groupName" $root) "classPrefix" $classPrefix "field" (ternary "bootstrapConfig.kernelModules" "kernelModules" (ne $classPrefix ""))) }}
           {{- if $kernelModules }}
           kernel:
             modules:

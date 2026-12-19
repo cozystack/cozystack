@@ -3,11 +3,12 @@
 # clones its workers from.
 #
 # The chart takes no image on that substrate: capmox clones whichever template
-# carries the pool's proxmox.templateTags, and the pool's talos.* values reach
-# only the installer written into the worker machineconfig. The chart compares
-# the two only through the talos-<version> tag this script adds, so the template
-# is built here from the same talos.version and talos.schematicID the chart
-# renders, read from its files/worker-defaults.json.
+# carries the infrastructureConfig.templateTags of the pool's WorkerClass, and
+# the class's bootstrapConfig reaches only the installer written into the worker
+# machineconfig. The chart compares the two only through the talos-<version> tag
+# this script adds, so the template is built here from the Talos version and
+# schematic in packages/apps/kubernetes-nodes/files/worker-defaults.json, and
+# the script ends by printing a WorkerClass that names both.
 #
 # Two images that look right are not:
 # - the platform release's nocloud-amd64.raw.xz is the bare-metal node image.
@@ -30,10 +31,12 @@
 # then has to be a Proxmox VE node. The template is created on that node.
 #
 # Optional overrides:
-#   COZY_TALOS_VERSION, COZY_TALOS_SCHEMATIC_ID, COZY_TALOS_FACTORY_URL
-#     default to talos.version, talos.schematicID and talos.imageFactoryURL of
-#     packages/apps/kubernetes-nodes/files/worker-defaults.json. A pool that
-#     overrides those needs a template built with the same values.
+#   COZY_TALOS_VERSION, COZY_TALOS_SCHEMATIC_ID, COZY_TALOS_FACTORY_URL,
+#   COZY_TALOS_INSTALLER_REPOSITORY
+#     default to talos.version, talos.schematicID, talos.imageFactoryURL and
+#     talos.installerRepository of
+#     packages/apps/kubernetes-nodes/files/worker-defaults.json. A WorkerClass
+#     with other values needs a template built with them.
 #   COZY_TEMPLATE_TAGS       comma-separated, default
 #                            cozystack,talos,talos-<version>,schematic-<8 chars>
 #   COZY_TEMPLATE_DISK_SIZE  default 20G. capmox clones the disk at the size the
@@ -42,10 +45,11 @@
 #                            the Proxmox default kvm64 does not provide.
 #   COZY_TALOS_FACTORY_CA    path to a PEM file with the CA certificate(s) of a
 #                            self-hosted factory or mirror served by an internal
-#                            CA, the blocks a kubevirt pool puts in
-#                            talos.imageFactoryCA. curl on the hypervisor trusts
-#                            them on top of the system store, as CDI does, and
-#                            the hypervisor's own trust store is left as it is.
+#                            CA, the blocks a WorkerClass puts in
+#                            bootstrapConfig.imageFactoryCA. curl on the
+#                            hypervisor trusts them on top of the system store,
+#                            as CDI does, and the hypervisor's own trust store
+#                            is left as it is.
 #   COZY_PVE_SSH_KEY         default ~/.ssh/id_ed25519
 set -eu
 
@@ -103,6 +107,7 @@ VERSION=${COZY_TALOS_VERSION:-$(chart_talos version)}
 SCHEMATIC=${COZY_TALOS_SCHEMATIC_ID:-$(chart_talos schematicID)}
 FACTORY=${COZY_TALOS_FACTORY_URL:-$(chart_talos imageFactoryURL)}
 FACTORY=${FACTORY%/}
+INSTALLER=${COZY_TALOS_INSTALLER_REPOSITORY:-$(chart_talos installerRepository)}
 DISK_SIZE=${COZY_TEMPLATE_DISK_SIZE:-20G}
 CPU=${COZY_TEMPLATE_CPU:-x86-64-v2-AES}
 FACTORY_CA=${COZY_TALOS_FACTORY_CA:-}
@@ -187,8 +192,8 @@ curl -fL --retry 3 -o "$work/disk.raw.xz" "$URL"
 EOF
   else
     # The system bundle goes first so that a redirect to a publicly trusted
-    # host still verifies: CDI appends talos.imageFactoryCA to its system pool
-    # the same way. The blank line keeps a bundle without a final newline from
+    # host still verifies: CDI appends a class's bootstrapConfig.imageFactoryCA
+    # to its system pool the same way. The blank line keeps a bundle without a final newline from
     # running into the first block. The terminator holds an underscore, which
     # no line of a checked certificate block can. A CA is accepted only for an
     # https factory, and redirects are held to https as well, so the image
@@ -236,12 +241,21 @@ fi
 
 cat <<EOF
 
-Template $VMID ($NAME) is ready. A pool clones it with:
+Template $VMID ($NAME) is ready. A pool clones it through this WorkerClass:
 
-  talos:
+apiVersion: cozystack.io/v1alpha1
+kind: WorkerClass
+metadata:
+  name: $NAME
+spec:
+  bootstrapProvider: talos
+  bootstrapConfig:
     version: "$VERSION"
     schematicID: "$SCHEMATIC"
-  proxmox:
+    imageFactoryURL: "$FACTORY"
+    installerRepository: "$INSTALLER"
+  infrastructureProvider: proxmox
+  infrastructureConfig:
     templateTags:
 EOF
 for tag in $TAG_SET; do

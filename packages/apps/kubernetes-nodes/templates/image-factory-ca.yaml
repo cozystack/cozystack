@@ -28,7 +28,8 @@ example in kubevirt/containerized-data-importer manifests/example/cert-configmap
       "osImage" .Values.osImage
       "talos" .Values.talos
       "out" $resolved
-      "groupName" (include "kubernetes-nodes.groupName" .)) -}}
+      "groupName" (include "kubernetes-nodes.groupName" .)
+      "classPrefix" (include "kubernetes-nodes.classPrefix" .)) -}}
 {{- if not $resolved.clone }}
 {{- with (include "kubernetes-nodes.talosImageFactoryCA" $) }}
 apiVersion: v1

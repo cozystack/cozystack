@@ -18,22 +18,35 @@ cozy_e2e_storage_class() {
   esac
 }
 
-# talos_spec_block: emit the tenant KubernetesNodes CR `spec.talos` block with the Talos
-# OS image cache (imageFactoryURL) when the in-sandbox cache is up. Prints nothing
-# when it falls back to the public default, so the chart default applies.
-# Indented for insertion directly under `spec:` in the heredoc below.
+# talos_image_cache_class: print a WorkerClass that is the platform class
+# talos except that its workers import their disk from the in-sandbox Talos OS
+# image cache at $1.
+talos_image_cache_class() {
+  local defaults=packages/apps/kubernetes-nodes/files/worker-defaults.json
+  printf 'apiVersion: cozystack.io/v1alpha1\nkind: WorkerClass\nmetadata:\n  name: e2e-talos-image-cache\nspec:\n  bootstrapProvider: talos\n  bootstrapConfig:\n'
+  printf '    version: %s\n' "$(jq --raw-output '.talos.version' "$defaults")"
+  printf '    schematicID: %s\n' "$(jq --raw-output '.talos.schematicID' "$defaults")"
+  printf '    imageFactoryURL: %s\n' "$1"
+  printf '    installerRepository: %s\n' "$(jq --raw-output '.talos.installerRepository' "$defaults")"
+  printf '  infrastructureProvider: kubevirt\n'
+}
+
+# worker_class_block: emit the tenant KubernetesNodes CR line naming the pool's
+# WorkerClass: one that imports from the Talos OS image cache when the cache is
+# up, published here first, and the platform class talos otherwise.
 #
-# No trailing newline, unlike the single-key helper this replaced: the caller reads
-# it through `$(...)`, which strips one anyway, and `${talos_block}` sits on a line
-# of its own in the heredoc, which supplies the break before the next `spec` key.
-# An empty result therefore leaves a blank line, which is valid YAML.
-talos_spec_block() {
+# Indented for insertion directly under `spec:`, with no trailing newline: the
+# caller reads it through `$(...)` and splices it on a line of its own in the
+# heredoc.
+worker_class_block() {
   local url
   url=$(resolve_talos_image_factory_url)
-  [ -n "$url" ] || return 0
-  printf '  talos:\n'
-  printf '    imageFactoryURL: %s\n' "$url"
-  return 0
+  if [ -z "$url" ]; then
+    printf '  workerClassName: talos'
+    return 0
+  fi
+  talos_image_cache_class "$url" | kubectl apply --filename - >&2 || return 1
+  printf '  workerClassName: e2e-talos-image-cache'
 }
 
 # kubectl_wait_retry: wraps `kubectl wait` with retries against transient
@@ -5906,13 +5919,11 @@ YAML
 )
   fi
 
-  # Point worker DataVolume imports at the in-sandbox Talos OS image cache when it
-  # is up, falling back to the public factory otherwise. Worker image pulls use
-  # the chart's public-registry default. Emitted right under spec: of the
-  # KubernetesNodes pool below as `talos: { imageFactoryURL: ... }`, or nothing
-  # when the default applies. The Kubernetes CR takes no worker image field.
-  local talos_block
-  talos_block=$(talos_spec_block)
+  # The pool below names its WorkerClass: one that imports worker disks from the
+  # in-sandbox Talos OS image cache when it is up, the platform class otherwise.
+  # The Kubernetes CR takes no worker image field.
+  local worker_class
+  worker_class=$(worker_class_block) || return 1
 
   kubectl apply -f - <<EOF
 apiVersion: apps.cozystack.io/v1alpha1
@@ -6007,7 +6018,7 @@ metadata:
   namespace: tenant-test
 spec:
   cluster: "${test_name}"
-${talos_block}
+${worker_class}
   diskSize: 20Gi
   gpus: []
   # Sizing comes from resources below; this is here because the values

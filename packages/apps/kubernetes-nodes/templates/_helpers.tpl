@@ -69,9 +69,7 @@ Three-state contract on the pool's `kernelModules`:
 
 The `[]` state is why the field has no entry in values.yaml at all: a default
 of `[]` there would collapse "unset" into "opted out" on every pool and make
-the automatic NVIDIA set unreachable, and a bare `kernelModules:` (null) fails
-values.schema.json validation under helm-unittest, which sees the null before
-Helm's coalescing drops it.
+the automatic NVIDIA set unreachable. A null counts as unset.
 
 `NVreg_NvLinkDisable=1` on the `nvidia` module mirrors what the platform already
 does for tenant clusters through the gpu-operator driver container, which
@@ -106,11 +104,11 @@ the open-kernel-modules extension, since the proprietary one loads, creates
          from the user's dict. Validating `.name` and `.parameters` and then emitting
          the raw item would let any other key ride along: `- {name: dummy, evil: "$(...)"}`
          reached the heredoc verbatim, because `toYaml` copies whatever is there and
-         nothing upstream prunes it — `items` in values.schema.json carries no
-         `additionalProperties: false`, and the aggregated apiserver wires that schema
-         into defaulting only (pkg/registry/apps/application/rest_defaulting.go), with
-         no pruning or validation on Create/Update. Allowlisting by construction closes
-         that whole class instead of enumerating the fields it happens to know about.
+         nothing upstream prunes it: a WorkerClass carries the list in free form, its
+         Talos policy may not be installed, and a pool without a class keeps the list
+         it stored, which the pool schema does not declare. Allowlisting by
+         construction closes that whole class instead of enumerating the fields it
+         happens to know about.
 
          Why any of this is needed: the machine config is written through the reconcile
          Job's `cat <<EOF` heredoc with an UNQUOTED delimiter, which the script needs so
@@ -125,7 +123,7 @@ the open-kernel-modules extension, since the proprietary one loads, creates
 {{-   range $group.kernelModules -}}
 {{-     $name := .name | default "" | toString -}}
 {{-     if not (regexMatch `^[a-z0-9_-]+$` $name) -}}
-{{-       fail (printf "nodeGroup %q: invalid kernelModules name %q — must be a kernel module name matching ^[a-z0-9_-]+$ (e.g. nvidia_uvm)" $groupName $name) -}}
+{{-       fail (printf "%snodeGroup %q: invalid %s name %q — must be a kernel module name matching ^[a-z0-9_-]+$ (e.g. nvidia_uvm)" $.classPrefix $groupName $.field $name) -}}
 {{-     end -}}
 {{-     $params := list -}}
 {{-     range .parameters | default list -}}
@@ -137,7 +135,7 @@ the open-kernel-modules extension, since the proprietary one loads, creates
          ASCII, which closes every non-ASCII break at once; the second check then
          removes what the heredoc would expand. */ -}}
 {{-       if not (and (regexMatch `^[[:graph:]]+$` $param) (regexMatch `^[^$\x60\\'\"]+$` $param)) -}}
-{{-         fail (printf "nodeGroup %q: invalid kernelModules parameter %q on module %q — must be printable ASCII with no whitespace, and must not contain $, a backtick, a backslash or quotes (e.g. NVreg_EnableGpuFirmware=1, or the semicolon-separated NVreg_RegistryDwords=PowerMizerEnable=0x1;PerfLevelSrc=0x2222)" $groupName $param $name) -}}
+{{-         fail (printf "%snodeGroup %q: invalid %s parameter %q on module %q — must be printable ASCII with no whitespace, and must not contain $, a backtick, a backslash or quotes (e.g. NVreg_EnableGpuFirmware=1, or the semicolon-separated NVreg_RegistryDwords=PowerMizerEnable=0x1;PerfLevelSrc=0x2222)" $.classPrefix $groupName $.field $param $name) -}}
 {{-       end -}}
 {{-       $params = append $params $param -}}
 {{-     end -}}
@@ -209,17 +207,137 @@ one namespace from colliding on a pool named e.g. `md0`.
 {{- end -}}
 
 {{/*
-Sets .Values.talos to the Talos settings the pool renders: the ones it stores,
-over files/worker-defaults.json where it stores none. A stored null counts as
-unset, so it takes the default rather than dropping the key.
+The start of a render error about a value a WorkerClass supplies, naming the
+class; empty for a pool without a class.
+*/}}
+{{- define "kubernetes-nodes.classPrefix" -}}
+{{- with get .Values "workerClassName" | default "" | toString }}{{ printf "WorkerClass %q: " . }}{{ end -}}
+{{- end -}}
+
+{{/*
+Fails the render unless .value has the shape .shape, a node of
+files/workerclass-shapes.json, naming the WorkerClass .class and the field at
+.path. A null field of an object passes, since which keys a class has to set
+is checked where they are read; a null element of a list, or value of a map
+with .element set, fails like any other value of the wrong type.
+*/}}
+{{- define "kubernetes-nodes.checkClassShape" -}}
+{{- if or .element (not (kindIs "invalid" .value)) -}}
+{{- $kinds := dict "string" "string" "bool" "bool" "object" "map" "list" "slice" -}}
+{{- $names := dict "string" "a string" "bool" "a boolean" "object" "an object" "list" "a list" -}}
+{{- if not (kindIs (index $kinds .shape.type) .value) -}}
+{{- fail (printf "WorkerClass %q: %s is not %s" .class .path (index $names .shape.type)) -}}
+{{- end -}}
+{{- if eq .shape.type "object" -}}
+{{- range $key, $item := .value -}}
+{{- $field := ternary $key (printf "%s.%s" $.path $key) (eq $.path "") -}}
+{{- if hasKey ($.shape.fields | default dict) $key -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $item "shape" (index $.shape.fields $key) "path" $field "class" $.class) -}}
+{{- else if $.shape.values -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $item "shape" $.shape.values "path" (printf "%s[%q]" $.path $key) "class" $.class "element" true) -}}
+{{- else if $.shape.closed -}}
+{{- fail (printf "WorkerClass %q: %s is not a field of %s" $.class $field $.path) -}}
+{{- end -}}
+{{- end -}}
+{{- else if eq .shape.type "list" -}}
+{{- range $i, $item := .value -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $item "shape" $.shape.items "path" (printf "%s[%d]" $.path $i) "class" $.class "element" true) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Sets .Values.talos, .Values.kernelModules, .Values.osImage and
+.Values.proxmox.templateTags to what the pool renders, so the templates read
+one configuration whatever its source. A class value of the wrong type, which
+only a class stored without its provider policy can carry, fails the render
+with the class named.
+
+A pool with a WorkerClass takes all four from the class and stores none of
+them. A key the class leaves out means empty, never a chart default: a default
+read here would change the pool's settings on a chart upgrade. Absent
+kernelModules is the exception, it selects the automatic NVIDIA modules. A
+pool without a class renders what it stores, over files/worker-defaults.json
+where it stores no Talos setting. A stored null counts as unset.
 */}}
 {{- define "kubernetes-nodes.workerContext" -}}
 {{- if not (hasKey . "workerContextResolved") -}}
+{{- $raw := .Values -}}
+{{- $name := get .Values "workerClassName" | default "" | toString -}}
+{{- $proxmox := deepCopy (.Values.proxmox | default dict) -}}
+{{- if eq $name "" -}}
 {{- $talos := deepCopy (.Files.Get "files/worker-defaults.json" | fromJson).talos -}}
-{{- range $key, $value := (.Values.talos | default dict) -}}
+{{- range $key, $value := ($raw.talos | default dict) -}}
 {{- if not (kindIs "invalid" $value) -}}{{- $_ := set $talos $key $value -}}{{- end -}}
 {{- end -}}
 {{- $_ := set .Values "talos" $talos -}}
+{{- $_ := set .Values "osImage" ($raw.osImage | default dict) -}}
+{{- else -}}
+{{- $own := list -}}
+{{- range $field := list "talos" "kernelModules" "osImage" -}}
+{{- if and (hasKey $raw $field) (not (kindIs "invalid" (index $raw $field))) -}}{{- $own = append $own $field -}}{{- end -}}
+{{- end -}}
+{{- if and (hasKey $proxmox "templateTags") (not (kindIs "invalid" $proxmox.templateTags)) -}}{{- $own = append $own "proxmox.templateTags" -}}{{- end -}}
+{{- if $own -}}
+{{- fail (printf "pool: %s is set by the WorkerClass %q and cannot be set on a pool" (join ", " $own) $name) -}}
+{{- end -}}
+{{- if not (.Capabilities.APIVersions.Has "cozystack.io/v1alpha1/WorkerClass") -}}
+{{- fail (printf "workerClassName %q: the WorkerClass API is not served; the kubernetes-worker-classes package installs it" $name) -}}
+{{- end -}}
+{{- $class := lookup "cozystack.io/v1alpha1" "WorkerClass" "" $name -}}
+{{- if not $class -}}
+{{- fail (printf "workerClassName %q: no WorkerClass of that name exists. The pool keeps its workers until one does" $name) -}}
+{{- end -}}
+{{- $spec := $class.spec | default dict -}}
+{{- $shapes := .Files.Get "files/workerclass-shapes.json" | fromJson -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $spec "shape" $shapes.spec "path" "" "class" $name) -}}
+{{- $provider := $spec.bootstrapProvider | default "" | toString -}}
+{{- if ne $provider "talos" -}}
+{{- fail (printf "WorkerClass %q has bootstrapProvider %q; this chart renders talos" $name $provider) -}}
+{{- end -}}
+{{- $substrate := .Values.substrate | default "kubevirt" | toString -}}
+{{- $infrastructure := $spec.infrastructureProvider | default "" | toString -}}
+{{- if ne $infrastructure $substrate -}}
+{{- fail (printf "WorkerClass %q serves infrastructureProvider %q, and the pool's substrate is %q: name a class that serves %s" $name $infrastructure $substrate $substrate) -}}
+{{- end -}}
+{{- $config := $spec.bootstrapConfig | default dict -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $config "shape" $shapes.bootstrapConfig.talos "path" "bootstrapConfig" "class" $name) -}}
+{{- range $key := list "version" "schematicID" "imageFactoryURL" "installerRepository" -}}
+{{- if not (kindIs "string" (index $config $key)) -}}
+{{- fail (printf "WorkerClass %q: the talos bootstrapConfig needs %s as a string" $name $key) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set .Values "talos" (dict
+      "version" $config.version
+      "schematicID" $config.schematicID
+      "imageFactoryURL" $config.imageFactoryURL
+      "installerRepository" $config.installerRepository
+      "imageFactoryCA" ($config.imageFactoryCA | default "")
+      "registryMirrors" ($config.registryMirrors | default dict)
+      "sysctls" ($config.sysctls | default dict)) -}}
+{{- if hasKey $config "kernelModules" -}}{{- $_ := set .Values "kernelModules" $config.kernelModules -}}{{- end -}}
+{{- $infrastructureConfig := $spec.infrastructureConfig | default dict -}}
+{{- with index $shapes.infrastructureConfig $substrate -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $infrastructureConfig "shape" . "path" "infrastructureConfig" "class" $name) -}}
+{{- end -}}
+{{- $_ := set .Values "osImage" dict -}}
+{{- if eq $substrate "kubevirt" -}}
+{{- $_ := set .Values "osImage" ($infrastructureConfig.osImage | default dict) -}}
+{{- end -}}
+{{- if eq $substrate "proxmox" -}}
+{{- if not $infrastructureConfig.templateTags -}}
+{{- fail (printf "WorkerClass %q serves proxmox and names no templateTags" $name) -}}
+{{- end -}}
+{{- $_ := set $proxmox "templateTags" $infrastructureConfig.templateTags -}}
+{{- end -}}
+{{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .Release.Namespace (printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .)) | default dict -}}
+{{- $bootstrapKind := dig "spec" "template" "spec" "bootstrap" "configRef" "kind" "" $md -}}
+{{- if and $bootstrapKind (ne $bootstrapKind "TalosConfigTemplate") -}}
+{{- fail (printf "WorkerClass %q bootstraps with talos and the pool's workers with %s: a pool cannot change its bootstrap provider, replace it with a new pool" $name $bootstrapKind) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set .Values "proxmox" $proxmox -}}
 {{- $_ := set . "workerContextResolved" true -}}
 {{- end -}}
 {{- end -}}
@@ -306,11 +424,12 @@ Source: https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix
 
 A named template rather than an inline block because the pool resolves TWO Talos
 versions and both reach a worker. `talos.version` is the pool default, and
-`image.builtin.version` / `image.factory.version` override it for the boot disk
-AND for the in-guest installer the reconcile Job writes. Checking only the first
+`osImage.builtin.version` / `osImage.factory.version` override it for the boot disk
+AND for the in-guest installer the reconcile Job writes; on a pool with a class
+they come from bootstrapConfig.version and infrastructureConfig.osImage.*.version. Checking only the first
 leaves an asymmetry a reader would not expect: a known-bad pairing set through
 `talos.version` is rejected, while the same pairing reached through an
-`image.*.version` override renders clean. Both call sites read the matrix from
+`osImage.*.version` override renders clean. Both call sites read the matrix from
 files/worker-defaults.json.
 
 A Talos minor the matrix does not list passes. That is deliberate and unchanged:
@@ -351,24 +470,26 @@ because four values have to return and a delimited string would need parsing at
 both call sites.
 
 The three format checks live here too, for the same reason. The values are
-tenant-controlled strings that land unquoted in a KubevirtMachineTemplate and in
-a DataVolume name, and the schema types all three as a bare string and cannot
-narrow them: the pinned cozyvalues-gen derives `pattern` from the value TYPE
-(quantity) and has no annotation for a custom one. So the check is at render
-time, which is where this chart already validates the kubelet reservation fields
-for the same class of hazard. The resolved values are checked, not just the
+strings that land unquoted in a KubevirtMachineTemplate and in a DataVolume
+name, and nothing before the render holds all three to a pattern: a WorkerClass
+carries them in free form, its policies check only some of them and may not be
+installed, and a pool without a class stores them outside the pool schema. So
+the check is at render time, which is where this chart already validates the
+kubelet reservation fields for the same class of hazard. The resolved values are checked, not just the
 overridden ones -- an override and the pool default reach the same interpolation.
 The patterns accept every form the chart ships and every form a Talos Image
 Factory produces (a 64-character hex schematic, a vN.N.N release, an http(s) URL)
 and reject the bytes that would break out of a YAML scalar.
 
 Arguments: osImage (the pool's .Values.osImage), talos (.Values.talos), out (the
-dict the result is written into), groupName (named in every error message).
+dict the result is written into), groupName and classPrefix (the start of every
+error message, kubernetes-nodes.classPrefix).
 */ -}}
 {{- define "kubernetes-nodes.resolveOsImage" -}}
 {{- $img := .osImage | default dict -}}
 {{- if and (hasKey $img "builtin") (hasKey $img "factory") -}}
-{{-   fail (printf "nodeGroup %q: set only one of osImage.builtin or osImage.factory" .groupName) -}}
+{{-   $field := ternary "infrastructureConfig.osImage" "osImage" (ne .classPrefix "") -}}
+{{-   fail (printf "%snodeGroup %q: set only one of %s.builtin or %s.factory" .classPrefix .groupName $field $field) -}}
 {{- end -}}
 {{- /* hasKey, not truthiness: builtin/factory may be present but empty ({} means
        "clone / import with the pool's talos.* defaults"), and Go templates treat
@@ -389,10 +510,10 @@ dict the result is written into), groupName (named in every error message).
 {{-   $factoryURL = $factory.imageFactoryURL | default .talos.imageFactoryURL -}}
 {{- end -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($schematicID | toString)) -}}
-{{-   fail (printf "nodeGroup %q: Talos schematicID %q is not a plain lowercase alphanumeric identifier. It is interpolated into the worker DataVolume name and the image URL, so it must carry no whitespace, path separators or YAML metacharacters." .groupName ($schematicID | toString)) -}}
+{{-   fail (printf "%snodeGroup %q: Talos schematicID %q is not a plain lowercase alphanumeric identifier. It is interpolated into the worker DataVolume name and the image URL, so it must carry no whitespace, path separators or YAML metacharacters." .classPrefix .groupName ($schematicID | toString)) -}}
 {{- end -}}
 {{- if not (regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9a-z.]+)?$" ($version | toString)) -}}
-{{-   fail (printf "nodeGroup %q: Talos version %q is not a vMAJOR.MINOR.PATCH release. It is interpolated into the worker DataVolume name and the image URL, so it must carry no whitespace or YAML metacharacters." .groupName ($version | toString)) -}}
+{{-   fail (printf "%snodeGroup %q: Talos version %q is not a vMAJOR.MINOR.PATCH release. It is interpolated into the worker DataVolume name and the image URL, so it must carry no whitespace or YAML metacharacters." .classPrefix .groupName ($version | toString)) -}}
 {{- end -}}
 {{- /* Only the paths that build an HTTP source URL are held to this. A builtin
        pool clones a golden PVC: its DataVolume carries source.pvc and no
@@ -401,14 +522,15 @@ dict the result is written into), groupName (named in every error message).
        not consume, and the operator it refused is the one the feature is for --
        somebody moving to osImage.builtin to stop depending on the Factory is
        exactly the person likely to blank imageFactoryURL, and the message they
-       got named a source URL this path never builds. The field is a bare string
-       in values.schema.json and in the cozyrds openAPISchema, so an empty or
-       malformed one reaches the render rather than being rejected at admission.
+       got named a source URL this path never builds. The Talos policy lets a
+       class leave the field empty and does not check its form, and a pool without
+       a class stores it outside the pool schema, so an empty or malformed one
+       reaches the render rather than being rejected at admission.
        The check itself stays exactly as strict for osImage.factory and for the
        no-osImage default, which are the two arms that do interpolate it. */ -}}
 {{- if not $clone -}}
 {{-   if not (regexMatch "^https?://[A-Za-z0-9._~:/?#\\[\\]@!&'()*+,;=%-]+$" ($factoryURL | toString)) -}}
-{{-     fail (printf "nodeGroup %q: imageFactoryURL %q is not a plain http(s) URL. It is interpolated into the worker DataVolume source URL, so it must carry no whitespace, backtick, dollar sign or YAML metacharacters." .groupName ($factoryURL | toString)) -}}
+{{-     fail (printf "%snodeGroup %q: imageFactoryURL %q is not a plain http(s) URL. It is interpolated into the worker DataVolume source URL, so it must carry no whitespace, backtick, dollar sign or YAML metacharacters." .classPrefix .groupName ($factoryURL | toString)) -}}
 {{-   end -}}
 {{- end -}}
 {{- $_ := set .out "schematicID" $schematicID -}}
@@ -452,7 +574,8 @@ still fails.
 {{- define "kubernetes-nodes.talosImageFactoryCA" -}}
 {{- $ca := printf "%v" (default "" .Values.talos.imageFactoryCA) -}}
 {{- if ne (trim $ca) "" -}}
-{{-   include "cozy-lib.tls.validateCACert" (dict "caCert" $ca "field" "talos.imageFactoryCA") -}}
+{{-   $prefix := include "kubernetes-nodes.classPrefix" . -}}
+{{-   include "cozy-lib.tls.validateCACert" (dict "caCert" $ca "field" (printf "%s%s" $prefix (ternary "bootstrapConfig.imageFactoryCA" "talos.imageFactoryCA" (ne $prefix "")))) -}}
 {{-   trim $ca -}}
 {{- end -}}
 {{- end }}
@@ -622,7 +745,7 @@ too. Every value the pool exposes belongs here, or the consumer that reads
 it hashes a different group than the one that does not.
 
 kernelModules carries no entry in values.yaml, so the key is absent unless the
-operator set it, and `dict` keeps it nil. It survives the round-trip as null,
+pool's class or its stored values set it, and `dict` keeps it nil. It survives the round-trip as null,
 which kubernetes-nodes.kernelModules reads as "unset", as opposed to an explicit
 empty list that opts the pool out. Defaulting it to `list` here would collapse
 the two.

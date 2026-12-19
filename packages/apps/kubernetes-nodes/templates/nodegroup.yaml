@@ -23,7 +23,7 @@
       "root" .
       "talosVersion" .Values.talos.version
       "kubernetesVersion" .Values.version
-      "remedy" "Bump 'version' or set talos.version explicitly.") }}
+      "remedy" (ternary (printf "Bump 'version' or name a WorkerClass whose Talos release supports it; WorkerClass %q has %s." (toString .Values.workerClassName) .Values.talos.version) "Bump 'version' or set talos.version explicitly." (ne (toString (.Values.workerClassName | default "")) ""))) }}
 {{- $clusterName := include "kubernetes-nodes.clusterName" . }}
 {{- $groupName := include "kubernetes-nodes.groupName" . }}
 {{- include "kubernetes-nodes.assertNoForeignPool" . }}
@@ -119,6 +119,9 @@
          that names no version is the operator's call and passes. */}}
 {{-   range $.Values.proxmox.templateTags }}
 {{-     if and (regexMatch "^talos-v[0-9]+\\.[0-9]+\\.[0-9]+" .) (ne . (printf "talos-%s" $.Values.talos.version)) }}
+{{-       if ne (toString ($.Values.workerClassName | default "")) "" }}
+{{-         fail (printf "WorkerClass %q names a Proxmox template tagged %q in its templateTags, but its Talos release is %q: the workers would boot the template's Talos and not the one their machineconfig names. Name a class whose template tags and Talos release agree." (toString $.Values.workerClassName) . $.Values.talos.version) }}
+{{-       end }}
 {{-       fail (printf "proxmox.templateTags selects a template tagged %q, but talos.version is %q: the workers would boot the template's Talos and not the one their machineconfig names. Build a template for %s with hack/proxmox-talos-template.sh and list its tags, or set talos.version to the release the template carries." . $.Values.talos.version $.Values.talos.version) }}
 {{-     end }}
 {{-   end }}
@@ -290,9 +293,10 @@ spec:
       {{- end }}
       runStrategy: Always
       dataVolumeTemplates:
-      {{- /* This pool selects its worker OS image source via .Values.osImage (the
-             WorkerImage union in values.yaml); every field defaults to the pool's
-             talos.*:
+      {{- /* This pool selects its worker OS image source via .Values.osImage, the
+             infrastructureConfig.osImage of its WorkerClass or, without a class,
+             the osImage it stores; every field defaults to the matching Talos
+             setting:
                * osImage omitted / osImage.factory — import the raw image over HTTP from
                  the Talos Image Factory (or a mirror): one download per worker.
                * osImage.builtin — CDI storage-layer clone of a golden image in the
@@ -316,7 +320,8 @@ spec:
             "osImage" .group.osImage
             "talos" $.Values.talos
             "out" $resolved
-            "groupName" .groupName) }}
+            "groupName" .groupName
+            "classPrefix" (include "kubernetes-nodes.classPrefix" $)) }}
       {{- $reqSchematicID := $resolved.schematicID }}
       {{- $reqVersion := $resolved.version }}
       {{- $reqFactoryURL := $resolved.imageFactoryURL }}
@@ -334,7 +339,7 @@ spec:
               "root" $
               "talosVersion" $reqVersion
               "kubernetesVersion" $.Values.version
-              "remedy" (printf "nodeGroup %s reaches this Talos release through its osImage override, not through talos.version. Bump 'version', change the osImage version, or drop the override so the pool follows talos.version." .groupName)) }}
+              "remedy" (ternary (printf "nodeGroup %s reaches this Talos release through the osImage of WorkerClass %q. Bump 'version' or name a class whose image release supports it." .groupName (toString $.Values.workerClassName)) (printf "nodeGroup %s reaches this Talos release through its osImage override, not through talos.version. Bump 'version', change the osImage version, or drop the override so the pool follows talos.version." .groupName) (ne (toString ($.Values.workerClassName | default "")) ""))) }}
       {{- end }}
       {{- $httpURL := printf "%s/image/%s/%s/openstack-amd64.raw.xz" ($reqFactoryURL | trimSuffix "/") $reqSchematicID $reqVersion }}
       {{- $goldenName := printf "talos-worker-%s-%s" $reqSchematicID $reqVersion }}
@@ -434,7 +439,7 @@ spec:
       {{-   $goldenDV := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" "cozy-public" $goldenName }}
       {{-   if and (not $goldenDV) (not (lookup "v1" "PersistentVolumeClaim" "cozy-public" $goldenName)) }}
       {{-     if not $poolCloned }}
-      {{-       fail (printf "nodeGroup %q: osImage.builtin requested golden image %q not found in cozy-public, neither as a DataVolume nor as a PVC — enable the cozystack.kubernetes-worker-image catalog via bundles.enabledPackages with a matching (schematicID, version) entry, or switch this pool to osImage.factory." .groupName $goldenName) }}
+      {{-       fail (printf "%snodeGroup %q: %s requested golden image %q not found in cozy-public, neither as a DataVolume nor as a PVC — enable the cozystack.kubernetes-worker-image catalog via bundles.enabledPackages with a matching (schematicID, version) entry, or %s." (include "kubernetes-nodes.classPrefix" $) .groupName (ternary "infrastructureConfig.osImage.builtin" "osImage.builtin" (ne (toString ($.Values.workerClassName | default "")) "")) $goldenName (ternary "name a WorkerClass that imports over HTTP" "switch this pool to osImage.factory" (ne (toString ($.Values.workerClassName | default "")) ""))) }}
       {{-     end }}
       {{-   else }}
       {{- /* Fail only on a golden whose import is failing, not on "not yet
@@ -460,9 +465,9 @@ spec:
       {{-       if eq (dig "type" "" . | toString) "Running" }}{{- $goldenRunning = dig "status" "" . | toString }}{{- end }}
       {{-     end }}
       {{-     if and (eq $goldenPhase "Failed") (not $poolCloned) }}
-      {{-       fail (printf "nodeGroup %q: golden DataVolume %q in cozy-public failed to import (phase Failed) — cloning it would block this pool's workers indefinitely. Check the importer pod in cozy-public, then delete the DataVolume to retry the import." .groupName $goldenName) }}
+      {{-       fail (printf "%snodeGroup %q: golden DataVolume %q in cozy-public failed to import (phase Failed) — cloning it would block this pool's workers indefinitely. Check the importer pod in cozy-public, then delete the DataVolume to retry the import." (include "kubernetes-nodes.classPrefix" $) .groupName $goldenName) }}
       {{-     else if and (ne $goldenPhase "Succeeded") (ge $goldenRestarts 3) (eq $goldenRunning "False") (not $poolCloned) }}
-      {{-       fail (printf "nodeGroup %q: golden DataVolume %q in cozy-public keeps failing to import (%d importer restarts) — cloning it would block this pool's workers while it does. The refusal lifts by itself while a new import attempt is running, and for good once one succeeds. The importer is retried with a growing back-off, and a recreated importer pod counts as not running until its container starts, so after the source is fixed the refusal lasts at least until the current back-off delay ends and the next importer starts. Check the importer pod logs in cozy-public." .groupName $goldenName $goldenRestarts) }}
+      {{-       fail (printf "%snodeGroup %q: golden DataVolume %q in cozy-public keeps failing to import (%d importer restarts) — cloning it would block this pool's workers while it does. The refusal lifts by itself while a new import attempt is running, and for good once one succeeds. The importer is retried with a growing back-off, and a recreated importer pod counts as not running until its container starts, so after the source is fixed the refusal lasts at least until the current back-off delay ends and the next importer starts. Check the importer pod logs in cozy-public." (include "kubernetes-nodes.classPrefix" $) .groupName $goldenName $goldenRestarts) }}
       {{-     end }}
       {{- /* Keep a pool on its golden's StorageClass. CDI falls back to a
              host-assisted copy over the pod network — exactly the per-worker
@@ -515,7 +520,7 @@ spec:
       {{-       if $resolvedFromDefault }}
       {{-         $defaultNote = printf " An empty storageClass was resolved to %q, the class CDI binds a disk that names none on." $defaultSC }}
       {{-       end }}
-      {{-       fail (printf "nodeGroup %q: storageClass %q differs from golden image %q storageClass %q — across StorageClasses CDI either falls back to a host-assisted copy over the pod network (different CSI drivers or volume modes) or leaves a clone into the other class to the CSI driver.%s Neither side can be moved in place: this golden's class is fixed for its lifetime, because a DataVolume spec cannot be patched, and the pool's storageClass is immutable on an existing pool. So add a NEW kubernetes-worker-image catalog entry with a different (schematicID, version) on storageClass %q (kubernetesWorkerImage.images in the cozystack-platform Package values) and point this pool's osImage.builtin at it; or, once no pool clones this golden, delete it and let the catalog recreate it on that class. Switching this pool to osImage.factory also resolves it." .groupName $workerSC $goldenName $goldenSC $defaultNote $workerSC) }}
+      {{-       fail (printf "%snodeGroup %q: storageClass %q differs from golden image %q storageClass %q — across StorageClasses CDI either falls back to a host-assisted copy over the pod network (different CSI drivers or volume modes) or leaves a clone into the other class to the CSI driver.%s Neither side can be moved in place: this golden's class is fixed for its lifetime, because a DataVolume spec cannot be patched, and the pool's storageClass is immutable on an existing pool. So add a NEW kubernetes-worker-image catalog entry with a different (schematicID, version) on storageClass %q (kubernetesWorkerImage.images in the cozystack-platform Package values) and %s; or, once no pool clones this golden, delete it and let the catalog recreate it on that class." (include "kubernetes-nodes.classPrefix" $) .groupName $workerSC $goldenName $goldenSC $defaultNote $workerSC (ternary "name a WorkerClass whose infrastructureConfig.osImage.builtin points at it, or one that imports over HTTP" "point this pool's osImage.builtin at it, or switch the pool to osImage.factory" (ne (toString ($.Values.workerClassName | default "")) ""))) }}
       {{-     end }}
       {{-     $goldenStorage := dig "spec" "storage" "resources" "requests" "storage" "" $goldenDV }}
       {{- /* Same authority argument as the class one line up: a golden whose spec
@@ -536,7 +541,7 @@ spec:
       {{-       $workerBytes := include "cozy-lib.resources.toFloat" $workerDisk | float64 }}
       {{-       $goldenBytes := include "cozy-lib.resources.toFloat" ($goldenStorage | toString) | float64 }}
       {{-       if lt $workerBytes $goldenBytes }}
-      {{-         fail (printf "nodeGroup %q: diskSize %s is smaller than golden image %q storage %s — a CDI clone target must be at least the source size. Raise diskSize to %s or larger." .groupName $workerDisk $goldenName ($goldenStorage | toString) ($goldenStorage | toString)) }}
+      {{-         fail (printf "%snodeGroup %q: diskSize %s is smaller than golden image %q storage %s — a CDI clone target must be at least the source size. Raise diskSize to %s or larger." (include "kubernetes-nodes.classPrefix" $) .groupName $workerDisk $goldenName ($goldenStorage | toString) ($goldenStorage | toString)) }}
       {{-       end }}
       {{-     end }}
       {{-   end }}
