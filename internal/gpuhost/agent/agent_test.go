@@ -249,7 +249,8 @@ func TestSyncReportsAPendingRestartItCannotClear(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
-	a, _ := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels))
+	a, client := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels), agentPod("agent-node1"))
+	a.PodName = "agent-node1"
 	a.StateDir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(a.StateDir, pendingRestartFile), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -261,6 +262,47 @@ func TestSyncReportsAPendingRestartItCannotClear(t *testing.T) {
 
 	if err := a.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "clearing the pending plugin restart") {
 		t.Errorf("Sync returned %v, want the marker it could not clear", err)
+	}
+	// The profiles are on the GPUs and the plugin was restarted; the record
+	// left behind costs a plugin restart on each start until it can be
+	// removed, nothing else.
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionTrue {
+		t.Errorf("condition = %+v, want True: the layout is applied", cond)
+	}
+	if n := len(nodeWarnings(t, client)); n != 0 {
+		t.Errorf("%d node warnings for a layout that is applied", n)
+	}
+}
+
+// A stuck record stays out of the condition, but a layout failure in the
+// same sync still reaches it.
+func TestSyncReportsALayoutFailureBesideAStuckRestartRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels), agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	a.StateDir = t.TempDir()
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	if err := os.WriteFile(filepath.Join(a.StateDir, pendingRestartFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a.StateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(a.StateDir, 0o755) })
+
+	err := a.Sync(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "NVIDIA_L40S-48C") || !strings.Contains(err.Error(), "clearing the pending plugin restart") {
+		t.Errorf("Sync returned %v, want both the refusal and the record it could not clear", err)
+	}
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != "ProfileNotSupported" {
+		t.Errorf("condition = %+v, want False/ProfileNotSupported", cond)
+	}
+	if n := len(nodeWarnings(t, client)); n != 1 {
+		t.Errorf("%d node warnings, want the refusal recorded once", n)
 	}
 }
 
@@ -549,13 +591,13 @@ func TestStatusOfCutsALongMessage(t *testing.T) {
 	}
 }
 
-func TestWithoutMissingVFsKeepsEveryOtherFailure(t *testing.T) {
-	err := withoutMissingVFs(errors.Join(
+func TestDropLeavesKeepsEveryFailureButMissingVFs(t *testing.T) {
+	err := dropLeaves(errors.Join(
 		&NoVirtualFunctionsError{Model: "10de:26b9"},
 		errors.New("0000:42:00.0: listing supported vGPU types: nvml down"),
-	))
+	), isMissingVFs)
 	if err == nil || !strings.Contains(err.Error(), "0000:42:00.0") || strings.Contains(err.Error(), "10de:26b9") {
-		t.Errorf("withoutMissingVFs = %v, want only the failing card", err)
+		t.Errorf("dropLeaves = %v, want only the failing card", err)
 	}
 }
 
