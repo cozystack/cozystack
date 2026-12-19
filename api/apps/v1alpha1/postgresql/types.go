@@ -36,6 +36,9 @@ type ConfigSpec struct {
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
+	// VirtualPrivateCloud the PostgreSQL Services are published into, as vm-instance's primaryNetwork. The `-rw`, `-ro` and `-r` Services get addresses of the VPC and their names in the VPC's DNS, so clients in the network connect by the usual names; the database pods stay where they run. Empty publishes nothing. Needs the cozyplane networking variant.
+	// +kubebuilder:default:={}
+	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
 	// Enable external access from outside the cluster.
 	// +kubebuilder:default:=false
 	External bool `json:"external"`
@@ -209,6 +212,13 @@ type EndpointCA struct {
 	Key string `json:"key,omitempty"`
 	// Name of the Secret in the application namespace. Empty means no endpointCA is emitted (the plugin uses the system trust store).
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	Name string `json:"name,omitempty"`
+}
+
+type Network struct {
+	// Name of a VirtualPrivateCloud in this namespace, without the "virtualprivatecloud-" prefix.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	Name string `json:"name,omitempty"`
