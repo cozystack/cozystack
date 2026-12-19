@@ -26,6 +26,9 @@ func TestConcurrentGPUCreatesUnderOneBudget(t *testing.T) {
 	if err := cozyv1alpha1.AddToScheme(base.w.Scheme()); err != nil {
 		t.Fatal(err)
 	}
+	if err := base.w.Create(context.Background(), gpuClass("a")); err != nil {
+		t.Fatal(err)
+	}
 	// Both writes reach storage only once both have decided, or after ten
 	// seconds if one is held back, as a lock would hold it.
 	var arrivals atomic.Int32

@@ -24,6 +24,20 @@ import "strings"
 const MaxVMIUnits = 1024
 
 const (
+	// LabelGPUReference, valued LabelValueTrue, marks a VMI template with
+	// class entries; KubeVirt copies it to the VMI and its virt-launcher
+	// pod.
+	LabelGPUReference = "cozystack.io/gpu-reference"
+	// AnnotationGPUs holds the class entries of a VMI template as a JSON
+	// list of {"className", "count"}.
+	AnnotationGPUs = "cozystack.io/gpus"
+	// AnnotationGPUUsage holds the immutable admitted class identities.
+	AnnotationGPUUsage = "cozystack.io/gpu-usage"
+	// AnnotationGPUTolerations holds, as a JSON list, the tolerations of a
+	// VMI's classes at its admission; its launcher pods get these rather
+	// than the classes' current ones, which may follow a different resource.
+	AnnotationGPUTolerations = "cozystack.io/gpu-tolerations"
+
 	// LabelNamespaceVGPU is the effective vGPU entitlement of a tenant
 	// namespace: the tenant chart writes it on child tenants and
 	// cozystack-basics on tenant-root. Only LabelValueTrue entitles.
@@ -48,6 +62,9 @@ const (
 	// FeatureType.
 	LicenseTokenKey     = "client_configuration_token.tok"
 	LicenseGriddConfKey = "gridd.conf"
+	// LicenseVolumeLabel is the volume label of the license disk a VMI of
+	// a licensed vGPU class gets; guest images find the disk by it.
+	LicenseVolumeLabel = "GPULICENSE"
 )
 
 // LicenseSecretName is the name of a class's license copy in an entitled
