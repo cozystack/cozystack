@@ -1,0 +1,311 @@
+Write the infra EndpointSlice endpoints of a VMI with its virt-launcher pod:
+the pod's address and a targetRef to the pod.
+
+When the infra network puts a VM into a network of its own (a VPC), the VMI
+reports an address that is reachable only inside that network, and VMs of
+different networks can share it. The launcher pod's address is the one the
+infra cluster routes, and the targetRef tells the network which pod, and so
+which VM, the endpoint is. For a VM bound to the pod network the VMI already
+reports the pod's address, so its endpoints keep the same address and only
+gain the targetRef. During a live migration the endpoint follows the launcher
+pod on the VMI's current node. Without a launcher pod the endpoint is written
+as before: the VMI's address and no target.
+
+Upstream: not offered yet; no issue or pull request in
+kubevirt/cloud-provider-kubevirt covers it. The change is not Cozystack-specific
+and is meant to be offered there.
+Drop when: kubevirt/cloud-provider-kubevirt writes the endpoints from the
+launcher pod, or the pinned commit includes an equivalent change.
+
+diff --git a/pkg/controller/kubevirteps/kubevirteps_controller.go b/pkg/controller/kubevirteps/kubevirteps_controller.go
+index e8f1a4488..4dbc14518 100644
+--- a/pkg/controller/kubevirteps/kubevirteps_controller.go
++++ b/pkg/controller/kubevirteps/kubevirteps_controller.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"net"
+ 	"strings"
+ 	"time"
+ 
+@@ -940,14 +941,16 @@ func (c *Controller) getDesiredEndpoints(service *v1.Service, tenantSlices []*di
+ 						klog.Warningf("VMI %s/%s interface %q has no IP, skipping", vmi.Namespace, vmi.Name, i.Name)
+ 						continue
+ 					}
++					launcher := c.launcherPod(vmi)
+ 					desiredEndpoints = append(desiredEndpoints, &discovery.Endpoint{
+-						Addresses: []string{i.IP},
++						Addresses: []string{endpointAddress(i.IP, launcher)},
+ 						Conditions: discovery.EndpointConditions{
+ 							Ready:       &ready,
+ 							Serving:     &serving,
+ 							Terminating: &terminating,
+ 						},
+-						NodeName: nodeNamePtr,
++						NodeName:  nodeNamePtr,
++						TargetRef: podRef(launcher),
+ 					})
+ 					break
+ 				}
+@@ -1026,14 +1029,16 @@ func (c *Controller) getAllVMIEndpoints() []*discovery.Endpoint {
+ 					klog.Warningf("VMI %s/%s interface %q has no IP, skipping", vmi.Namespace, vmi.Name, i.Name)
+ 					continue
+ 				}
++				launcher := c.launcherPod(vmi)
+ 				endpoints = append(endpoints, &discovery.Endpoint{
+-					Addresses: []string{i.IP},
++					Addresses: []string{endpointAddress(i.IP, launcher)},
+ 					Conditions: discovery.EndpointConditions{
+ 						Ready:       &ready,
+ 						Serving:     &serving,
+ 						Terminating: &terminating,
+ 					},
+-					NodeName: nodeNamePtr,
++					NodeName:  nodeNamePtr,
++					TargetRef: podRef(launcher),
+ 				})
+ 				break
+ 			}
+@@ -1045,6 +1050,88 @@ func (c *Controller) getAllVMIEndpoints() []*discovery.Endpoint {
+ 	return endpoints
+ }
+ 
++// launcherPod returns the virt-launcher pod that runs vmi on
++// vmi.Status.NodeName, or nil when there is no such pod. During a live
++// migration a VMI has two launcher pods; the one on the VMI's current node is
++// the active one.
++func (c *Controller) launcherPod(vmi *kubevirtv1.VirtualMachineInstance) *v1.Pod {
++	if vmi.UID == "" || vmi.Status.NodeName == "" {
++		return nil
++	}
++	pods, err := c.infraClient.CoreV1().Pods(c.infraNamespace).List(context.TODO(), metav1.ListOptions{
++		LabelSelector: kubevirtv1.CreatedByLabel + "=" + string(vmi.UID),
++	})
++	if err != nil {
++		klog.Errorf("Failed to list the launcher pods of VMI %s/%s: %v", c.infraNamespace, vmi.Name, err)
++		return nil
++	}
++	var chosen *v1.Pod
++	for i := range pods.Items {
++		pod := &pods.Items[i]
++		if pod.Spec.NodeName != vmi.Status.NodeName || pod.DeletionTimestamp != nil {
++			continue
++		}
++		if len(vmi.Status.ActivePods) > 0 {
++			if _, active := vmi.Status.ActivePods[pod.UID]; !active {
++				continue
++			}
++		}
++		if chosen == nil || preferLauncher(pod, chosen) {
++			chosen = pod
++		}
++	}
++	return chosen
++}
++
++// endpointAddress returns the address an endpoint of a VMI is written with:
++// the launcher pod's own address of the same family as the VMI's address, or
++// the VMI's address when there is no launcher pod or it has no such address.
++//
++// The two are the same for a VM bound to the pod network. They differ when
++// the infra network puts the VM into a network of its own: the VM's address
++// is then reachable only inside that network, while the pod's address is the
++// one the infra cluster routes, and the network delivers it to the VM.
++func endpointAddress(vmiIP string, launcher *v1.Pod) string {
++	if launcher == nil {
++		return vmiIP
++	}
++	want := net.ParseIP(vmiIP)
++	if want == nil {
++		return vmiIP
++	}
++	for _, podIP := range launcher.Status.PodIPs {
++		ip := net.ParseIP(podIP.IP)
++		if ip != nil && (ip.To4() != nil) == (want.To4() != nil) {
++			return podIP.IP
++		}
++	}
++	return vmiIP
++}
++
++// podRef returns a reference to pod for an endpoint's targetRef, or nil.
++func podRef(pod *v1.Pod) *v1.ObjectReference {
++	if pod == nil {
++		return nil
++	}
++	return &v1.ObjectReference{
++		Kind:      "Pod",
++		Namespace: pod.Namespace,
++		Name:      pod.Name,
++		UID:       pod.UID,
++	}
++}
++
++// preferLauncher reports whether launcher pod a should be referenced rather
++// than b: a running pod first, then the first by name, so the reference stays
++// the same across reconciles.
++func preferLauncher(a, b *v1.Pod) bool {
++	aRunning, bRunning := a.Status.Phase == v1.PodRunning, b.Status.Phase == v1.PodRunning
++	if aRunning != bRunning {
++		return aRunning
++	}
++	return a.Name < b.Name
++}
++
+ func (c *Controller) ensureEndpointSliceLabels(slice *discovery.EndpointSlice, svc *v1.Service) (map[string]string, bool) {
+ 	labels := make(map[string]string)
+ 	labelsChanged := false
+diff --git a/pkg/controller/kubevirteps/kubevirteps_controller_test.go b/pkg/controller/kubevirteps/kubevirteps_controller_test.go
+index 8fa76678b..76ed9e92e 100644
+--- a/pkg/controller/kubevirteps/kubevirteps_controller_test.go
++++ b/pkg/controller/kubevirteps/kubevirteps_controller_test.go
+@@ -12,6 +12,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
++	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/apimachinery/pkg/util/intstr"
+ 	"k8s.io/apimachinery/pkg/util/sets"
+ 	dfake "k8s.io/client-go/dynamic/fake"
+@@ -1150,3 +1151,140 @@ func drainQueue(t *testKubevirtEPSController) {
+ 		t.controller.queue.Done(item)
+ 	}
+ }
++
++var _ = g.Describe("Endpoints of the launcher pods", func() {
++
++	const vmiName = "worker-1"
++
++	createVMIWithUID := func(t *testKubevirtEPSController, uid, nodeName string, activePods map[string]interface{}) {
++		vmi := createUnstructuredVMIForCluster(vmiName, nodeName, "10.0.0.1", "test-cluster")
++		vmi.SetUID(types.UID(uid))
++		if activePods != nil {
++			Expect(unstructured.SetNestedField(vmi.Object, activePods, "status", "activePods")).To(Succeed())
++		}
++		_, err := t.infraDynamic.Resource(vmiGVR).Namespace(infraNamespace).
++			Create(context.TODO(), vmi, metav1.CreateOptions{})
++		Expect(err).To(BeNil())
++	}
++
++	createLauncher := func(t *testKubevirtEPSController, name, uid, vmiUID, nodeName string, phase v1.PodPhase, podIPs ...string) {
++		pod := &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      name,
++				Namespace: infraNamespace,
++				UID:       types.UID(uid),
++				Labels:    map[string]string{kubevirtv1.CreatedByLabel: vmiUID},
++			},
++			Spec:   v1.PodSpec{NodeName: nodeName},
++			Status: v1.PodStatus{Phase: phase},
++		}
++		for _, ip := range podIPs {
++			pod.Status.PodIPs = append(pod.Status.PodIPs, v1.PodIP{IP: ip})
++		}
++		if len(podIPs) > 0 {
++			pod.Status.PodIP = podIPs[0]
++		}
++		_, err := t.infraClient.CoreV1().Pods(infraNamespace).Create(context.TODO(), pod, metav1.CreateOptions{})
++		Expect(err).To(BeNil())
++	}
++
++	localEndpoints := func(t *testKubevirtEPSController) []*discoveryv1.Endpoint {
++		svc := createInfraServiceLB("svc", "svc", "test-cluster",
++			v1.ServicePort{Name: "http", Port: 80, TargetPort: intstr.FromInt(8080), Protocol: v1.ProtocolTCP},
++			v1.ServiceExternalTrafficPolicyLocal)
++		node := vmiName
++		slice := &discoveryv1.EndpointSlice{
++			ObjectMeta:  metav1.ObjectMeta{Name: "slice", Namespace: tenantNamespace},
++			AddressType: discoveryv1.AddressTypeIPv4,
++			Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.244.0.5"}, NodeName: &node}},
++		}
++		return t.controller.getDesiredEndpoints(svc, []*discoveryv1.EndpointSlice{slice})
++	}
++
++	g.It("Should point the endpoint at the launcher pod of a VMI in its own network", func() {
++		t := setupTestKubevirtEPSController()
++		createVMIWithUID(t, "vmi-uid", "infra-1", nil)
++		createLauncher(t, "virt-launcher-worker-1-abcde", "pod-uid", "vmi-uid", "infra-1", v1.PodRunning, "10.42.0.7")
++		createLauncher(t, "virt-launcher-other-fghij", "other-pod-uid", "other-vmi-uid", "infra-1", v1.PodRunning, "10.42.0.8")
++
++		endpoints := localEndpoints(t)
++
++		Expect(endpoints).To(HaveLen(1))
++		Expect(endpoints[0].Addresses).To(Equal([]string{"10.42.0.7"}))
++		Expect(endpoints[0].TargetRef).To(Equal(&v1.ObjectReference{
++			Kind:      "Pod",
++			Namespace: infraNamespace,
++			Name:      "virt-launcher-worker-1-abcde",
++			UID:       types.UID("pod-uid"),
++		}))
++	})
++
++	g.It("Should keep the VMI address of a VM bound to the pod network", func() {
++		t := setupTestKubevirtEPSController()
++		createVMIWithUID(t, "vmi-uid", "infra-1", nil)
++		// Bridge or masquerade binding: the VMI reports the pod's own address.
++		createLauncher(t, "virt-launcher-worker-1-abcde", "pod-uid", "vmi-uid", "infra-1", v1.PodRunning, "10.0.0.1")
++
++		endpoints := localEndpoints(t)
++
++		Expect(endpoints).To(HaveLen(1))
++		Expect(endpoints[0].Addresses).To(Equal([]string{"10.0.0.1"}))
++		Expect(endpoints[0].TargetRef).ToNot(BeNil())
++		Expect(endpoints[0].TargetRef.Name).To(Equal("virt-launcher-worker-1-abcde"))
++	})
++
++	g.It("Should point the endpoint at the active launcher pod during a live migration", func() {
++		t := setupTestKubevirtEPSController()
++		createVMIWithUID(t, "vmi-uid", "infra-2", map[string]interface{}{
++			"source-uid": "infra-1",
++			"target-uid": "infra-2",
++		})
++		createLauncher(t, "virt-launcher-worker-1-source", "source-uid", "vmi-uid", "infra-1", v1.PodRunning, "10.42.0.7")
++		createLauncher(t, "virt-launcher-worker-1-target", "target-uid", "vmi-uid", "infra-2", v1.PodRunning, "10.42.1.9")
++
++		endpoints := localEndpoints(t)
++
++		Expect(endpoints).To(HaveLen(1))
++		Expect(endpoints[0].Addresses).To(Equal([]string{"10.42.1.9"}))
++		Expect(endpoints[0].TargetRef).ToNot(BeNil())
++		Expect(endpoints[0].TargetRef.Name).To(Equal("virt-launcher-worker-1-target"))
++	})
++
++	g.It("Should keep the VMI address and no target when no launcher pod is found", func() {
++		t := setupTestKubevirtEPSController()
++		createVMIWithUID(t, "vmi-uid", "infra-1", nil)
++		// A pod of the VMI, but on another node than the VMI reports.
++		createLauncher(t, "virt-launcher-worker-1-stale", "stale-uid", "vmi-uid", "infra-9", v1.PodSucceeded, "10.42.0.7")
++
++		endpoints := localEndpoints(t)
++
++		Expect(endpoints).To(HaveLen(1))
++		Expect(endpoints[0].Addresses).To(Equal([]string{"10.0.0.1"}))
++		Expect(endpoints[0].TargetRef).To(BeNil())
++	})
++
++	g.It("Should keep the VMI address when the launcher pod has none of its family", func() {
++		t := setupTestKubevirtEPSController()
++		createVMIWithUID(t, "vmi-uid", "infra-1", nil)
++		createLauncher(t, "virt-launcher-worker-1-abcde", "pod-uid", "vmi-uid", "infra-1", v1.PodRunning, "fd00::7")
++
++		endpoints := localEndpoints(t)
++
++		Expect(endpoints).To(HaveLen(1))
++		Expect(endpoints[0].Addresses).To(Equal([]string{"10.0.0.1"}))
++		Expect(endpoints[0].TargetRef).ToNot(BeNil())
++	})
++
++	g.It("Should point the endpoint at the launcher pod in the fallback to all VMIs", func() {
++		t := setupTestKubevirtEPSController()
++		createVMIWithUID(t, "vmi-uid", "infra-1", nil)
++		createLauncher(t, "virt-launcher-worker-1-abcde", "pod-uid", "vmi-uid", "infra-1", v1.PodRunning, "10.42.0.7")
++
++		endpoints := t.controller.getAllVMIEndpoints()
++
++		Expect(endpoints).To(HaveLen(1))
++		Expect(endpoints[0].Addresses).To(Equal([]string{"10.42.0.7"}))
++		Expect(endpoints[0].TargetRef).ToNot(BeNil())
++		Expect(endpoints[0].TargetRef.Name).To(Equal("virt-launcher-worker-1-abcde"))
++	})
++})
