@@ -25,7 +25,7 @@ spec:
     # upgrade — with no rollback path, since 7.x rewrites the on-disk format
     # 6.2.6 refuses to load. Keep Harbor's Redis on the version it runs today;
     # bump it as a deliberate, separate change.
-    image: redis:6.2.6-alpine
+    image: redis:6.2.24-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
     replicas: 3
     {{- /* Hard per node, because the operator's default anti-affinity is only
            a preference and a drain can leave two of three sentinels on one
@@ -48,7 +48,7 @@ spec:
   redis:
     # Pin the engine (see the sentinel note above): an upgrade must not rewrite
     # Harbor's dump.rdb into a 7.x format a platform rollback can no longer load.
-    image: redis:6.2.6-alpine
+    image: redis:6.2.24-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
     replicas: {{ .Values.redis.replicas }}
     topologySpreadConstraints:
     {{- include "harbor.topologySpreadConstraints" (list . (dict "app.kubernetes.io/name" (printf "%s-redis" .Values.harbor.fullnameOverride) "app.kubernetes.io/component" "redis") (list $nodeSpread $zoneSpread)) | nindent 4 }}
