@@ -225,6 +225,29 @@ func TestScaleResourceList(t *testing.T) {
 	quantityEqual(t, same, "cpu", "10")
 }
 
+// TestScaleResourceListLargeByteQuantities pins the buffer on byte budgets
+// above the int64 range of the milli-value product: from about 70Ti the scaled
+// quantity used to wrap around, shrinking or negating the pool budget the
+// buffer was meant to grow.
+func TestScaleResourceListLargeByteQuantities(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{in: "64Ti", want: "76.8Ti"},
+		{in: "69Ti", want: "82.8Ti"},
+		{in: "70Ti", want: "84Ti"},
+		{in: "100Ti", want: "120Ti"},
+		{in: "1Pi", want: "1228.8Ti"},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			in := rl(map[string]string{"requests.storage": tc.in})
+			got := ScaleResourceList(in, 120)
+			quantityEqual(t, got, "requests.storage", tc.want)
+			// Scaling must not rewrite the caller's quantities: the inputs are
+			// decimal-backed, so an in-place decimal multiply would mutate them.
+			quantityEqual(t, in, "requests.storage", tc.in)
+		})
+	}
+}
+
 // TestComputePools_CarveOutPerKey: a grandchild's cpu is carved out of the
 // nearest ancestor that declares cpu, past a parent that declares only memory.
 func TestComputePools_CarveOutPerKey(t *testing.T) {
