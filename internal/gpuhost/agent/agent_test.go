@@ -817,7 +817,7 @@ func TestSyncReportsAModelWithoutVFsAsUnknownWithoutAWarning(t *testing.T) {
 
 // Each step is checked against the one before: the condition is patched only
 // when the outcome changes, its transition time moves only when the status
-// does, and each distinct failure is recorded on the node once.
+// does, and each change to a failure is recorded on the node once.
 func TestSyncReportsEachChangeOfOutcomeOnce(t *testing.T) {
 	root := t.TempDir()
 	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
@@ -867,6 +867,33 @@ func TestSyncReportsEachChangeOfOutcomeOnce(t *testing.T) {
 		if n := len(nodeWarnings(t, client)); n != step.warnings {
 			t.Errorf("step %d (%s): %d node warnings so far, want %d", i, step.profile, n, step.warnings)
 		}
+	}
+}
+
+// Without its pod name the agent has no condition to write: it reports a
+// failure as a node event and neither reads nor patches its own pod.
+func TestSyncWithoutAPodNameLeavesItsOwnPodAlone(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.StateDir = t.TempDir()
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	client.ClearActions()
+
+	_ = a.Sync(context.Background())
+	for _, action := range client.Actions() {
+		if action.GetResource().Resource != "pods" {
+			continue
+		}
+		if list, ok := action.(k8stesting.ListAction); ok && strings.Contains(list.GetListRestrictions().Fields.String(), "metadata.name") {
+			t.Errorf("listed pods by name %q without a pod name", list.GetListRestrictions().Fields)
+		}
+		if action.GetSubresource() == "status" {
+			t.Errorf("%s pods/status without a pod name", action.GetVerb())
+		}
+	}
+	if n := len(nodeWarnings(t, client)); n != 1 {
+		t.Errorf("%d node warnings, want the refusal recorded on the node", n)
 	}
 }
 
