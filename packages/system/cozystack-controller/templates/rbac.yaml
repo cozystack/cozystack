@@ -45,10 +45,10 @@ rules:
   resources: ["floatingips"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # endpoint.address binds a further address of a VM, which is a PortClaim
-# the VM's chart owns; the reconciler only reads it.
+# the VM's chart owns, found by its address label; the reconciler only reads it.
 - apiGroups: ["sdn.cozystack.io"]
   resources: ["portclaims"]
-  verbs: ["get"]
+  verbs: ["list"]
 # TenantGatewayReconciler renders the per-tenant Issuer and the
 # wildcard / per-listener Certificates the Gateway listeners reference.
 - apiGroups: ["cert-manager.io"]

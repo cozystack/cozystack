@@ -25,12 +25,12 @@ set:
   _cluster:
     scheduling:
       dedicatedNodesForWindowsVMs: "false"
-  networks:
-    - name: front
-      extraAddresses:
-        - name: web
-        - name: mail
-          ip: 10.10.0.9
+  primaryNetwork:
+    name: front
+    extraAddresses:
+      - name: web
+      - name: mail
+        ip: 10.10.0.9
 kubernetesProvider:
   scheme:
     "sdn.cozystack.io/v1alpha1/PortClaim":
@@ -57,6 +57,9 @@ kubernetesProvider:
       metadata:
         name: test-vm-web
         namespace: tenant-test
+        labels:
+          app.kubernetes.io/instance: test-vm
+          vm-instance.cozystack.io/address: web
       spec:
         vpcRef:
           namespace: tenant-test
@@ -100,6 +103,7 @@ tests:
   - it: leaves an interface whose MAC is not known yet to DHCP alone
     template: templates/secret-network-config.yaml
     set:
+      primaryNetwork: null
       networks:
         - name: back
           extraAddresses:

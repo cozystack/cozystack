@@ -1,8 +1,9 @@
 suite: a cozyplane VM carries further addresses on an interface
 
-# A secondary address is a PortClaim whose parentRef names the claim of the
-# interface it is added to. The pod lists none of them: cozyplane finds the
-# children of the pod's interface claims when the launcher pod starts.
+# A further address is a PortClaim whose parentRef names the claim of the
+# interface it is added to, labelled with the address name. The pod lists none
+# of them: cozyplane finds the children of the pod's interface claims when the
+# launcher pod starts.
 release:
   name: test-vm
   namespace: tenant-test
@@ -20,23 +21,26 @@ set:
   _cluster:
     scheduling:
       dedicatedNodesForWindowsVMs: "false"
+  primaryNetwork:
+    name: front
+    extraAddresses:
+      - name: web
+      - name: mail
+        ip: 10.10.0.9
   networks:
-    - name: front
-      extraAddresses:
-        - name: web
-        - name: mail
-          ip: 10.10.0.9
     - name: back
       extraAddresses:
         - name: db
 tests:
   - it: renders a child claim of the primary interface for each of its addresses
     template: templates/portclaim.yaml
-    documentIndex: 2
+    documentSelector:
+      path: metadata.name
+      value: test-vm-8e9de4e3a7
     asserts:
       - equal:
-          path: metadata.name
-          value: test-vm-web
+          path: metadata.labels["vm-instance.cozystack.io/address"]
+          value: web
       - equal:
           path: spec
           value:
@@ -48,11 +52,13 @@ tests:
 
   - it: passes a requested address on to the child claim
     template: templates/portclaim.yaml
-    documentIndex: 3
+    documentSelector:
+      path: metadata.name
+      value: test-vm-c844fd361d
     asserts:
       - equal:
-          path: metadata.name
-          value: test-vm-mail
+          path: metadata.labels["vm-instance.cozystack.io/address"]
+          value: mail
       - equal:
           path: spec.ip
           value: 10.10.0.9
@@ -62,11 +68,13 @@ tests:
 
   - it: renders a child claim of a secondary interface in that interface's VPC
     template: templates/portclaim.yaml
-    documentIndex: 4
+    documentSelector:
+      path: metadata.name
+      value: test-vm-7479bc786a
     asserts:
       - equal:
-          path: metadata.name
-          value: test-vm-back-db
+          path: metadata.labels["vm-instance.cozystack.io/address"]
+          value: db
       - equal:
           path: spec
           value:
@@ -74,7 +82,7 @@ tests:
               namespace: tenant-test
               name: virtualprivatecloud-back
             parentRef:
-              name: test-vm-back
+              name: test-vm-9d13d96daf
 
   - it: lists only interface claims on the pod
     template: templates/vm.yaml
@@ -84,13 +92,15 @@ tests:
           value: test-vm
       - equal:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
-          value: test-vm-back
+          value: test-vm-9d13d96daf
 
   - it: renders no child claim without extra addresses
     template: templates/portclaim.yaml
     set:
-      networks:
-        - name: front
+      primaryNetwork:
+        name: front
+        extraAddresses: []
+      networks: []
     asserts:
       - hasDocuments:
           count: 1
@@ -98,54 +108,55 @@ tests:
   - it: refuses more than 8 addresses on an interface
     template: templates/vm.yaml
     set:
-      networks:
-        - name: front
-          extraAddresses:
-            - {name: a1}
-            - {name: a2}
-            - {name: a3}
-            - {name: a4}
-            - {name: a5}
-            - {name: a6}
-            - {name: a7}
-            - {name: a8}
-            - {name: a9}
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - {name: a1}
+          - {name: a2}
+          - {name: a3}
+          - {name: a4}
+          - {name: a5}
+          - {name: a6}
+          - {name: a7}
+          - {name: a8}
+          - {name: a9}
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses lists 9 addresses; cozyplane adds at most 8 to an interface'
+          errorPattern: 'primaryNetwork\.extraAddresses lists 9 addresses; cozyplane adds at most 8 to an interface'
 
-  - it: refuses an address whose claim would take a secondary interface's name
-    template: templates/vm.yaml
+  # Claims are named by hash, so an address named after a network, or after
+  # another VM, takes no claim name anyone else uses.
+  - it: names an address after a network without a clash
+    template: templates/portclaim.yaml
     set:
       networks:
-        - name: front
-          extraAddresses:
-            - name: back
         - name: back
+          extraAddresses:
+            - name: front
     asserts:
-      - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses\[0\] is named "back", and its PortClaim test-vm-back would take the name networks\[1\] already uses'
+      - hasDocuments:
+          count: 5
 
   - it: refuses one address name twice on an interface
     template: templates/vm.yaml
     set:
       networks:
-        - name: front
+        - name: back
           extraAddresses:
             - name: web
             - name: web
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses\[1\] is named "web", and its PortClaim test-vm-web would take the name networks\[0\]\.extraAddresses\[0\] already uses'
+          errorPattern: 'networks\[0\]\.extraAddresses\[1\] repeats the name "web" of networks\[0\]\.extraAddresses\[0\]'
 
   - it: refuses an address that is not canonical
     template: templates/vm.yaml
     set:
-      networks:
-        - name: front
-          extraAddresses:
-            - name: web
-              ip: 010.10.0.9
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - name: web
+            ip: 010.10.0.9
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses\[0\]\.ip \(010\.10\.0\.9\) must be'
+          errorPattern: 'primaryNetwork\.extraAddresses\[0\]\.ip \(010\.10\.0\.9\) must be'

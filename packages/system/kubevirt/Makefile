@@ -41,6 +41,11 @@ update:
 	grep -q '^  namespace: cozy-kubevirt$$' $(CR_FILE) || sed -i 's/namespace: kubevirt/namespace: cozy-kubevirt/g' $(CR_FILE)
 	grep -q '{{- if .Values.cpuAllocationRatio }}' $(CR_FILE) || sed -i '/^    developerConfiguration:$$/a\      {{- if .Values.cpuAllocationRatio }}\n      cpuAllocationRatio: {{ .Values.cpuAllocationRatio }}\n      {{- end }}' $(CR_FILE)
 	grep -q '{{- range .Values.extraFeatureGates }}' $(CR_FILE) || sed -i '/^      - VMExport$$/a\      {{- range .Values.extraFeatureGates }}\n      - {{ . }}\n      {{- end }}' $(CR_FILE)
+	@# Guarded on its own: a hand-merge that keeps extraFeatureGates but drops
+	@# this block leaves cozyplane VMs whose multus networks are VPCs without
+	@# the gate that stops virt-controller looking them up as NADs. Inserted
+	@# after the range above, so it lands between VMExport and the range.
+	grep -q '{{- if .Values.externalNetResourceInjection }}' $(CR_FILE) || sed -i '/^      - VMExport$$/a\      {{- if .Values.externalNetResourceInjection }}\n      # Listed rather than left to its Beta default, so the disabledFeatureGates\n      # value cannot switch it off under a VM whose networks need it.\n      - ExternalNetResourceInjection\n      {{- end }}' $(CR_FILE)
 	@# The insert carries the block's comment lines too, so a hand-merge that
 	@# drops them gets them back. Its skip reads $$staticDisabledFeatureGates from
 	@# the guard header above the document, which no sed here restores; the tail
@@ -82,6 +87,7 @@ update:
 	@# it.
 	@grep -q '{{- if .Values.cpuAllocationRatio }}' $(CR_FILE) || { echo "ERROR: directive '{{- if .Values.cpuAllocationRatio }}' not inserted — restore the 'developerConfiguration:' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
 	@grep -q '{{- range .Values.extraFeatureGates }}' $(CR_FILE) || { echo "ERROR: directive '{{- range .Values.extraFeatureGates }}' not inserted — restore the '- VMExport' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
+	@grep -q '{{- if .Values.externalNetResourceInjection }}' $(CR_FILE) || { echo "ERROR: directive '{{- if .Values.externalNetResourceInjection }}' not inserted — restore the '- VMExport' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
 	@grep -q '{{- range .Values.disabledFeatureGates }}' $(CR_FILE) || { echo "ERROR: directive '{{- range .Values.disabledFeatureGates }}' not inserted — restore the 'featureGates:' anchor in $(CR_FILE) and re-run" >&2; exit 1; }
 	@grep -q '^      disabledFeatureGates:$$' $(CR_FILE) || { echo "ERROR: marker '      disabledFeatureGates:' missing while '{{- range .Values.disabledFeatureGates }}' is present — the insert was skipped over a partial block. Delete the whole disabledFeatureGates block from $(CR_FILE) and re-run to rebuild it" >&2; exit 1; }
 	@grep -q '^      - Template$$' $(CR_FILE) || { echo "ERROR: marker '      - Template' missing while '{{- range .Values.disabledFeatureGates }}' is present — the insert was skipped over a partial block and the CR would deploy virt-template. Delete the whole disabledFeatureGates block from $(CR_FILE) and re-run to rebuild it" >&2; exit 1; }
