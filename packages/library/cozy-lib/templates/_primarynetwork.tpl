@@ -52,3 +52,34 @@ Invoke as {{ include "cozy-lib.primaryNetwork.annotation" $ }}.
 sdn.cozystack.io/vpc: {{ . | quote }}
 {{- end -}}
 {{- end }}
+
+{{/*
+ServiceVIPClaims that publish an application's Services into its VPC, for an
+application whose pods stay on the default network. A published Service gets
+an address of the VPC and its name in the VPC's DNS, while its backends stay
+the pods where they run, so clients in the network connect by the usual name
+and the network's security groups apply at that address. Empty without a VPC.
+
+Invoke as {{ include "cozy-lib.primaryNetwork.serviceVIPClaims" (list $ (list "<service>" ...)) }}.
+*/}}
+{{- define "cozy-lib.primaryNetwork.serviceVIPClaims" -}}
+{{- $root := index . 0 -}}
+{{- $vpc := include "cozy-lib.primaryNetwork.vpc" $root -}}
+{{- if $vpc -}}
+{{- if not ($root.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/ServiceVIPClaim") -}}
+{{- fail "primaryNetwork publishes the application into a cozyplane VPC, but the cluster does not serve sdn.cozystack.io ServiceVIPClaim: it needs the cozyplane networking variant at a version that publishes Services. Leave primaryNetwork empty" -}}
+{{- end -}}
+{{- range $service := index . 1 }}
+---
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: ServiceVIPClaim
+metadata:
+  name: {{ $service }}
+spec:
+  vpcRef:
+    namespace: {{ $root.Release.Namespace }}
+    name: {{ $vpc }}
+  serviceName: {{ $service }}
+{{- end }}
+{{- end -}}
+{{- end }}
