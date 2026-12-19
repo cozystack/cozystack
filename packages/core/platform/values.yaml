@@ -57,11 +57,18 @@
 # Do not put secrets here. Applied values are visible in application specs.
 # These values are not forwarded through cozystack-values or valuesFrom.
 #
+# A worker pool created through the API needs a WorkerClass, and the
+# kubernetesnodeses entry below gives one to every pool that names none. Talos
+# settings belong in platform.talos of the cozystack.kubernetes-worker-classes
+# Package: an entry that sets an OS key the pool schema does not declare is
+# skipped as a whole.
 # Example:
 # applicationDefaults:
 #   postgreses:
 #     storageClass: replicated
 #     size: 20Gi
+#   kubernetesnodeses:
+#     workerClassName: talos
 applicationDefaults: {}
 
 sourceRef:

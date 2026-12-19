@@ -35,6 +35,7 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
+	"k8s.io/apiserver/pkg/warning"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
@@ -168,6 +169,39 @@ func TestInstallationDefaultsKubernetesNodesPersistedRender(t *testing.T) {
 	values := jsonValue(t, created.(*appsv1alpha1.Application).Spec.Raw).(map[string]any)
 	if values["storageClass"] != "new-class" {
 		t.Fatalf("new pool did not use new defaults: %v", values)
+	}
+}
+
+// A pool takes its class from the installation default when it names none,
+// and an entry that also sets a key the pool schema no longer declares, an OS
+// setting, is skipped as a whole, so the pool gets no class from it either.
+func TestInstallationDefaultsKubernetesNodesWorkerClass(t *testing.T) {
+	create := func(entry, spec string) (map[string]any, recordedWarnings) {
+		t.Helper()
+		var warnings recordedWarnings
+		r := nodeDefaultsREST(t, defaultsConfig(entry))
+		ctx := request.WithNamespace(warning.WithWarningRecorder(context.Background(), &warnings), "tenant-test")
+		app := defaultsApp(spec)
+		app.Name = "demo-md0"
+		created, err := r.Create(ctx, app, nil, &metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jsonValue(t, created.(*appsv1alpha1.Application).Spec.Raw).(map[string]any), warnings
+	}
+	const pool = `{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"}`
+	if got, _ := create(`{"kubernetesnodeses":{"workerClassName":"talos"}}`, pool+`}`); got["workerClassName"] != "talos" {
+		t.Fatalf("a pool naming no class did not get the default one: %v", got)
+	}
+	if got, _ := create(`{"kubernetesnodeses":{"workerClassName":"talos"}}`, pool+`,"workerClassName":"gvisor"}`); got["workerClassName"] != "gvisor" {
+		t.Fatalf("the default replaced the class the pool named: %v", got)
+	}
+	got, warnings := create(`{"kubernetesnodeses":{"workerClassName":"talos","talos":{"imageFactoryURL":"https://factory.example.com"}}}`, pool+`}`)
+	if _, ok := got["workerClassName"]; ok || len(warnings) == 0 {
+		t.Fatalf("an entry with an OS setting was applied: %v, warnings %v", got, warnings)
+	}
+	if _, ok := got["talos"]; ok {
+		t.Fatalf("an entry with an OS setting wrote it into the pool: %v", got)
 	}
 }
 

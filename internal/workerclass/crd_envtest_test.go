@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -26,15 +27,14 @@ const crdDir = "../../packages/system/kubernetes-worker-classes-crds/definitions
 
 var workerClasses = schema.GroupVersionResource{Group: "cozystack.io", Version: "v1alpha1", Resource: "workerclasses"}
 
-// startAPIServer runs an API server with the WorkerClass CRD and the CRDs in
-// extra.
-func startAPIServer(t *testing.T, extra ...string) *rest.Config {
+// startAPIServer runs an API server with the WorkerClass CRD and crds.
+func startAPIServer(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinition) *rest.Config {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("set KUBEBUILDER_ASSETS to run the API server")
 	}
 	env := &envtest.Environment{
-		CRDInstallOptions:        envtest.CRDInstallOptions{Paths: append([]string{crdDir}, extra...), ErrorIfPathMissing: true},
+		CRDInstallOptions:        envtest.CRDInstallOptions{Paths: []string{crdDir}, CRDs: crds, ErrorIfPathMissing: true},
 		ControlPlaneStartTimeout: 2 * time.Minute,
 	}
 	cfg, err := env.Start()

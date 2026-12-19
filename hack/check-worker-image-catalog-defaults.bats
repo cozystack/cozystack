@@ -6,18 +6,19 @@
 #   packages/apps/kubernetes-nodes/files/worker-defaults.json  talos.{schematicID,version}
 #   packages/system/kubernetes-worker-image/values.yaml   images[], storageClass
 #
-# A worker pool that opts in with `osImage.builtin: {}` resolves the golden it
-# clones from the POOL chart's talos defaults, then requires the catalog to hold a
-# matching (schematicID, version) — packages/apps/kubernetes-nodes/templates/
-# nodegroup.yaml fails the whole render when it does not. So a one-sided Talos bump
-# silently breaks every fresh install using osImage.builtin, and nothing catches it
-# until a ~95-minute e2e run does.
+# A worker pool without a class that stores `osImage.builtin` with a field left
+# out, and no Talos setting of its own, resolves the golden it clones from the
+# POOL chart's talos defaults, then requires the catalog to hold a matching
+# (schematicID, version) — packages/apps/kubernetes-nodes/templates/nodegroup.yaml
+# fails the pool's render when it does not. So a one-sided Talos bump breaks such
+# pools, and nothing catches it until a ~95-minute e2e run does. A pool with a
+# class clones the golden its class names instead.
 #
 # The StorageClass is the same trap from the other direction: the render also
 # rejects a group whose storageClass differs from its golden's, because across
 # classes CDI either falls back to a host-assisted copy over the pod network or
 # leaves the clone to the CSI driver. Bumping one file's default alone brings
-# that guard down on the default path.
+# that guard down on those pools.
 #
 # Both checks are cheap and exact, which is the point — they turn a slow, remote
 # e2e failure into a local one-second unit test.
