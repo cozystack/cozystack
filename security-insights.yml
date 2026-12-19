@@ -3,7 +3,7 @@
 # facts below are re-checked, including a Security Champion rotation (SECURITY.md).
 header:
   schema-version: 2.2.0
-  last-updated: '2026-10-11'
+  last-updated: '2026-12-19'
   last-reviewed: '2026-10-11'
   url: https://raw.githubusercontent.com/cozystack/cozystack/main/security-insights.yml
 
@@ -54,6 +54,7 @@ project:
     quickstart-guide: https://cozystack.io/docs/v1.6/getting-started/
     code-of-conduct: https://github.com/cozystack/cozystack/blob/main/CODE_OF_CONDUCT.md
     release-process: https://github.com/cozystack/cozystack/blob/main/docs/release.md
+    signature-verification: https://github.com/cozystack/cozystack/blob/main/docs/release/signatures-and-sbom.md
     support-policy: https://github.com/cozystack/cozystack/blob/main/SECURITY.md#supported-versions
 
 repository:
