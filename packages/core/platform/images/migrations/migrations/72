@@ -1,0 +1,342 @@
+#!/bin/bash
+# Migration 72 --> 73
+# Move the VPC of a cozyplane VM's pod interface from networks to
+# primaryNetwork.
+#
+# On the cozyplane networking variant the vm-instance chart used to put the
+# VM's pod interface in the VPC named by the first entry of networks (or of
+# the deprecated subnets, which it read when networks was empty). The chart
+# now takes that VPC from primaryNetwork, and networks lists only additional
+# interfaces, on both variants. A VM left as it was would ask for the default
+# network on its pod interface, which its PortClaim, pinned to the VPC, does
+# not allow, and the chart refuses to render it. This migration moves that
+# first entry, whole (name, ip and any other key), into primaryNetwork, for
+# every VMInstance release whose primaryNetwork is empty.
+#
+# Only on the cozyplane variant, told the way the chart tells it: the cluster
+# serves the VPC kind of sdn.cozystack.io/v1alpha1. On kube-ovn every entry of
+# networks has always been an additional interface, and nothing is touched.
+# A discovery error other than NotFound aborts, so an unavailable cozyplane API
+# server cannot pass for kube-ovn.
+#
+# The PortClaim of the pod interface is named after the VM, not after the
+# network, so the move does not rename it, and the chart finds it pinned to the
+# same VPC, with the same address, that primaryNetwork now names.
+#
+# The release values are patched directly rather than through the apps API,
+# whose reads fill in the schema defaults. A patch tests the values it read,
+# so a concurrent edit fails it instead of being overwritten.
+#
+# The hold. This runs as a pre-upgrade hook, before the platform chart moves
+# the packages source, and helm-controller reconciles a patched release at
+# once, with the chart it has. That chart still reads the pod interface's VPC
+# from networks: given the moved values it would render the VM on the default
+# network and delete its PortClaim, losing the VM's address. So the patch also
+# suspends the release and records the revision of the chart artifact it
+# renders, and the cozystack-vm-primary-network-migration-72 Job resumes it
+# once that artifact has changed, which is the new chart arriving. A release
+# someone else suspended is moved but left suspended, as it was. A release
+# whose artifact has no revision is not held: helm-controller cannot render it
+# from that artifact either. The hook creates the Job directly, with a
+# least-privilege ServiceAccount the Job owns, as migration 69 does. A release
+# the Job did not resume in time stays suspended with its annotations; run the
+# Job again, or remove cozystack.io/held-by-migration and
+# cozystack.io/held-at-revision and set spec.suspend to false.
+#
+# Idempotent: a release whose primaryNetwork is set is left alone, and a rerun
+# of the hook recreates the Job for releases an earlier run held. Fail-closed on
+# any read or patch error (exit 1 before the stamp), since migrations never
+# re-run.
+#
+# If another migration 72 lands first, renumber this one, its Job and its
+# annotation value, and bump migrations.targetVersion; the collision surfaces
+# as an add/add conflict on rebase.
+
+set -euo pipefail
+
+# shellcheck source=lib/cozystack-version.sh
+. "$(dirname "$0")/lib/cozystack-version.sh"
+
+NAMESPACE="${NAMESPACE:-cozy-system}"
+MIGRATION=72
+JOB="cozystack-vm-primary-network-migration-${MIGRATION}"
+HELD_BY="cozystack.io/held-by-migration"
+HELD_AT="cozystack.io/held-at-revision"
+CHART_REF_NAME="cozystack-vm-instance-application-kubevirt-vm-instance"
+INLINE_CHART_NAME="vm-instance"
+DEFAULT_ARTIFACT="cozy-system/${CHART_REF_NAME}"
+
+# The ExternalArtifact a release renders, as namespace/name: its chartRef, or
+# for a release that predates chartRef the one the platform publishes.
+# shellcheck disable=SC2016 # a jq program, expanded by jq
+TRIGGER_JQ='
+  def trigger($ns):
+    if .spec.chartRef.kind == "ExternalArtifact"
+    then "\(.spec.chartRef.namespace // $ns)/\(.spec.chartRef.name)"
+    else $default end;'
+
+# The revision of an ExternalArtifact given as namespace/name, empty when it is
+# missing or has not produced an artifact yet.
+artifact_revision() {
+  kubectl get externalartifacts.source.toolkit.fluxcd.io "${1#*/}" \
+    --namespace "${1%%/*}" \
+    --ignore-not-found \
+    --output 'jsonpath={.status.artifact.revision}'
+}
+
+list_releases() {
+  kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces --output json
+}
+
+# The finish Job: resume every release this migration held once the artifact
+# it renders has a revision other than the one recorded when it was held.
+finish() {
+  timeout="${FINISH_TIMEOUT_SECONDS:-3600}"
+  poll="${FINISH_POLL_SECONDS:-15}"
+  deadline=$(( $(date +%s) + timeout ))
+  while :; do
+    held=$(list_releases | jq -c --arg default "$DEFAULT_ARTIFACT" --arg by "$HELD_BY" --arg at "$HELD_AT" --arg m "$MIGRATION" "$TRIGGER_JQ"'
+      .items[]
+      | select(.metadata.annotations[$by] == $m)
+      | {ns: .metadata.namespace, name: .metadata.name,
+         rev: (.metadata.annotations[$at] // ""), trigger: trigger(.metadata.namespace)}')
+    pending=""
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      ns=$(printf '%s' "$row" | jq -r '.ns')
+      name=$(printf '%s' "$row" | jq -r '.name')
+      rev=$(printf '%s' "$row" | jq -r '.rev')
+      trigger=$(printf '%s' "$row" | jq -r '.trigger')
+      current=$(artifact_revision "$trigger")
+      if [ -z "$current" ] || [ "$current" = "$rev" ]; then
+        pending="${pending}${pending:+ }${ns}/${name}"
+        continue
+      fi
+      patch=$(jq -nc --arg by "$HELD_BY" --arg at "$HELD_AT" --arg m "$MIGRATION" '
+        ($by | gsub("/"; "~1")) as $by | ($at | gsub("/"; "~1")) as $at | [
+        {op: "test", path: "/metadata/annotations/\($by)", value: $m},
+        {op: "replace", path: "/spec/suspend", value: false},
+        {op: "remove", path: "/metadata/annotations/\($by)"},
+        {op: "remove", path: "/metadata/annotations/\($at)"}
+      ]')
+      kubectl patch helmreleases.helm.toolkit.fluxcd.io "$name" \
+        --namespace "$ns" \
+        --type json \
+        --patch "$patch" >/dev/null
+      echo "resumed VMInstance $ns/$name on the new chart"
+    done <<EOF
+$held
+EOF
+    if [ -z "$pending" ]; then
+      echo "every release migration $MIGRATION held is resumed"
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "still suspended after ${timeout}s, their chart has not changed: $pending; run this Job again once it has, or remove $HELD_BY and $HELD_AT and set spec.suspend to false" >&2
+      return 1
+    fi
+    sleep "$poll"
+  done
+}
+
+if [ "${1:-}" = "finish" ]; then
+  finish
+  exit 0
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The chart's own test: .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC".
+if group=$(kubectl get --raw /apis/sdn.cozystack.io/v1alpha1 2>"$work/sdn.err"); then
+  cozyplane=$(printf '%s' "$group" | jq -r 'any(.resources[]?; .kind == "VPC")')
+elif grep -qF '(NotFound)' "$work/sdn.err"; then
+  cozyplane=false
+else
+  echo "ERROR: reading the sdn.cozystack.io API failed: $(cat "$work/sdn.err")" >&2
+  exit 1
+fi
+if [ "$cozyplane" != "true" ]; then
+  echo "The cluster does not serve the cozyplane VPC API: networks already lists only additional interfaces"
+  stamp_cozystack_version 73
+  exit 0
+fi
+
+# One JSON line per VMInstance release this migration acts on: "move" for one
+# whose pod interface VPC is still the first entry of networks (or subnets), and
+# "held" for one an earlier run of this hook already moved and suspended.
+# Releases are matched by the application label or by the chart they install,
+# since the label postdates some releases (see migration 56).
+plan=$(list_releases | jq -c --arg default "$DEFAULT_ARTIFACT" \
+  --arg chart "$CHART_REF_NAME" --arg inline "$INLINE_CHART_NAME" \
+  --arg by "$HELD_BY" --arg m "$MIGRATION" "$TRIGGER_JQ"'
+  def blank: . == null or . == "" or . == [] or . == {};
+  .items[]
+  | select((.metadata.labels["apps.cozystack.io/application.kind"] // "") == "VMInstance"
+      or ((.metadata.name | startswith("vm-instance-"))
+          and ((.spec.chartRef.name == $chart) or (.spec.chart.spec.chart == $inline))))
+  | {ns: .metadata.namespace, name: .metadata.name, trigger: trigger(.metadata.namespace),
+     suspended: (.spec.suspend == true), hasAnnotations: (.metadata.annotations != null),
+     held: (.metadata.annotations[$by] == $m)} as $id
+  | (.spec.values // {}) as $v
+  | if ($v | type) != "object" then
+      $id + {action: "malformed"}
+    elif ($v.primaryNetwork | blank)
+      or ((($v.primaryNetwork | type) == "object") and ([$v.primaryNetwork[] | select(blank | not)] | length) == 0)
+    then
+      (if (($v.networks | type) == "array") and ($v.networks | length) > 0 then "networks"
+       elif (($v.subnets | type) == "array") and ($v.subnets | length) > 0 then "subnets"
+       else null end) as $key
+      | if $key == null then (if $id.held then $id + {action: "held"} else empty end)
+        elif (($v[$key][0] | type) != "object") or (($v[$key][0].name | type) != "string") or $v[$key][0].name == ""
+        then $id + {action: "unnamed", key: $key}
+        else $id + {action: "move", key: $key, values: $v, entry: $v[$key][0], rest: $v[$key][1:]} end
+    elif $id.held then $id + {action: "held"}
+    else empty end')
+
+MOVED=0
+HELD=0
+
+while IFS= read -r row; do
+  [ -n "$row" ] || continue
+  ns=$(printf '%s' "$row" | jq -r '.ns')
+  name=$(printf '%s' "$row" | jq -r '.name')
+  action=$(printf '%s' "$row" | jq -r '.action')
+
+  case "$action" in
+    move)
+      key=$(printf '%s' "$row" | jq -r '.key')
+      network=$(printf '%s' "$row" | jq -r '.entry.name')
+      hold=false
+      rev=""
+      held=$(printf '%s' "$row" | jq -r '.held')
+      if [ "$held" != "true" ] && [ "$(printf '%s' "$row" | jq -r '.suspended')" != "true" ]; then
+        rev=$(artifact_revision "$(printf '%s' "$row" | jq -r '.trigger')")
+        [ -z "$rev" ] || hold=true
+      fi
+      patch=$(printf '%s' "$row" | jq -c \
+        --argjson hold "$hold" --arg rev "$rev" --arg m "$MIGRATION" \
+        --arg by "$HELD_BY" --arg at "$HELD_AT" '
+        ($by | gsub("/"; "~1")) as $by | ($at | gsub("/"; "~1")) as $at | [
+        {op: "test", path: "/spec/values", value: .values},
+        {op: "add", path: "/spec/values/primaryNetwork", value: .entry},
+        {op: "replace", path: "/spec/values/\(.key)", value: .rest}
+      ] + (if $hold then
+        (if .hasAnnotations then [] else [{op: "add", path: "/metadata/annotations", value: {}}] end) + [
+        {op: "add", path: "/metadata/annotations/\($by)", value: $m},
+        {op: "add", path: "/metadata/annotations/\($at)", value: $rev},
+        {op: "add", path: "/spec/suspend", value: true}
+      ] else [] end)')
+      kubectl patch helmreleases.helm.toolkit.fluxcd.io "$name" \
+        --namespace "$ns" \
+        --type json \
+        --patch "$patch" >/dev/null
+      MOVED=$((MOVED + 1))
+      [ "$held" != "true" ] || HELD=$((HELD + 1))
+      if [ "$hold" = true ]; then
+        HELD=$((HELD + 1))
+        echo "moved network $network of VMInstance $ns/$name from $key to primaryNetwork, suspended until its chart changes"
+      else
+        echo "moved network $network of VMInstance $ns/$name from $key to primaryNetwork"
+      fi
+      ;;
+    held)
+      HELD=$((HELD + 1))
+      echo "VMInstance $ns/$name is already moved and suspended by an earlier run"
+      ;;
+    unnamed)
+      echo "WARN: the first entry of $(printf '%s' "$row" | jq -r '.key') of VMInstance $ns/$name names no network, so it is left as it is; set primaryNetwork by hand" >&2
+      ;;
+    malformed)
+      echo "WARN: VMInstance $ns/$name has a spec.values that is not an object, so it is left as it is" >&2
+      ;;
+  esac
+done <<EOF
+$plan
+EOF
+
+echo "==> Summary: moved=$MOVED held=$HELD"
+
+if [ "$HELD" -gt 0 ]; then
+  # The finish Job runs the same image as this hook. Read it from this pod's
+  # own container by name, as migration 69 does.
+  image=$(kubectl get pod "$(hostname)" \
+    --namespace "$NAMESPACE" \
+    --output 'jsonpath={.spec.containers[?(@.name=="migration")].image}')
+  if [ -z "$image" ]; then
+    echo "cannot read this pod's image to run the finish Job" >&2
+    exit 1
+  fi
+
+  # A Job left by an earlier run has an immutable pod template, and its
+  # ServiceAccount may be owned by it; see migration 69.
+  kubectl delete job "$JOB" --namespace "$NAMESPACE" --ignore-not-found
+  kubectl delete serviceaccount "$JOB" --namespace "$NAMESPACE" --ignore-not-found
+
+  kubectl apply --filename - <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ${JOB}
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: ["source.toolkit.fluxcd.io"]
+    resources: ["externalartifacts"]
+    verbs: ["get"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${JOB}
+  namespace: ${NAMESPACE}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ${JOB}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ${JOB}
+subjects:
+  - kind: ServiceAccount
+    name: ${JOB}
+    namespace: ${NAMESPACE}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB}
+  namespace: ${NAMESPACE}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        policy.cozystack.io/allow-to-apiserver: "true"
+    spec:
+      serviceAccountName: ${JOB}
+      restartPolicy: OnFailure
+      containers:
+        - name: migration
+          image: ${image}
+          command: ["bash", "/migrations/${MIGRATION}", "finish"]
+YAML
+
+  job_uid=$(kubectl get job "$JOB" \
+    --namespace "$NAMESPACE" \
+    --output 'jsonpath={.metadata.uid}')
+  if [ -z "$job_uid" ]; then
+    echo "cannot read the finish Job's uid to own its ServiceAccount" >&2
+    exit 1
+  fi
+  kubectl patch serviceaccount "$JOB" \
+    --namespace "$NAMESPACE" \
+    --type merge \
+    --patch "{\"metadata\":{\"ownerReferences\":[{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"name\":\"${JOB}\",\"uid\":\"${job_uid}\"}]}}"
+fi
+
+stamp_cozystack_version 73
