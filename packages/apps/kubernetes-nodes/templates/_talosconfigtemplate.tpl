@@ -37,7 +37,9 @@
   group's values — instanceType / resources / gpus / kubelet / osImage /
   kernelModules). Everything else
   is derived here rather than passed in, so the two call sites cannot drift
-  apart and compute different hashes for the same node group.
+  apart and compute different hashes for the same node group. An optional
+  `kubeletVersion` replaces the release the version map gives, for the name
+  of the template a pool would get for the release it runs.
 */}}
 {{- define "kubernetes.talosConfigTemplateSpec" -}}
 {{- $root := .root }}
@@ -70,7 +72,7 @@
 {{- fail (printf "%s%s.registryMirrors must not contain carriage returns or Unicode line separators" $classPrefix $talosField) }}
 {{- end }}
 {{- end }}
-{{- $kubeletVersion := include "kubernetes.versionMap" $root | trim }}
+{{- $kubeletVersion := .kubeletVersion | default (include "kubernetes.versionMap" $root | trim) }}
 {{- /* Resolve this pool's worker image (schematicID, version) from .Values.osImage
        — the same selection templates/nodegroup.yaml uses for the boot disk — so the
        in-guest Talos installer image matches the OS this pool actually booted.
@@ -152,8 +154,9 @@
 {{- $kubeReservedMemory := $kubeletOverride.kubeReservedMemory | default (printf "%dMi" $autoReservedMi) }}
 {{- $systemReservedCpu := $kubeletOverride.systemReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
 {{- $kubeReservedCpu := $kubeletOverride.kubeReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
-{{- $evictionHardMemory := $kubeletOverride.evictionHardMemory | default "7%" }}
-{{- $evictionSoftMemory := $kubeletOverride.evictionSoftMemory | default "10%" -}}
+{{- $evictionDefaults := include "kubernetes-nodes.kubeletEvictionDefaults" $root | fromJson }}
+{{- $evictionHardMemory := $kubeletOverride.evictionHardMemory | default $evictionDefaults.evictionHardMemory }}
+{{- $evictionSoftMemory := $kubeletOverride.evictionSoftMemory | default $evictionDefaults.evictionSoftMemory -}}
 {{- /* The spec proper. Everything above only computes inputs; nothing above
        this line may emit output, or the leading newline lands in the caller's
        heredoc and in the hash. */ -}}

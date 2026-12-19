@@ -368,6 +368,12 @@ spec:
       {{- $cloneWorkerSCFromDefault := false }}
       {{- $cloneDefaultSC := "" }}
       {{- if $useClone }}
+      {{- /* The refusals below test the golden the class names now. A pool that
+             keeps its templates does not render its machine template from it:
+             its next workers get their disk from what the kept template names,
+             a golden or an HTTP import, so the refusals do not run for it, and a
+             kept pool with no cloned disk yet is left to CDI as well. */}}
+      {{-   $refuse := not $.keepTemplates }}
       {{- /* Has this pool already got a worker disk cloned from this golden?
 
              The two guards below abort the ENTIRE KubernetesNodes HelmRelease —
@@ -379,10 +385,11 @@ spec:
              mid-import golden; applying the same reasoning to a golden that is
              absent or failing to import is what it costs to be consistent.
 
-             So the loud failure stays where it is the only signal — a pool still
-             waiting for its first disk — and a pool that is past that point is
-             left to CDI, which reports a source it cannot clone on the pending
-             DataVolume of the worker that actually needs one.
+             So the loud failure stays where it is the only signal — a pool that
+             renders new templates and still waits for its first disk — and a
+             pool that is past that point is left to CDI, which reports a source
+             it cannot clone on the pending DataVolume of the worker that
+             actually needs one.
 
              The disk names itself as its pool, and the match is on that rather than
              on the disk's own name. CAPK names a worker disk
@@ -438,7 +445,7 @@ spec:
              the guards below read an empty spec and fall through to that PVC. */}}
       {{-   $goldenDV := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" "cozy-public" $goldenName }}
       {{-   if and (not $goldenDV) (not (lookup "v1" "PersistentVolumeClaim" "cozy-public" $goldenName)) }}
-      {{-     if not $poolCloned }}
+      {{-     if and $refuse (not $poolCloned) }}
       {{-       fail (printf "%snodeGroup %q: %s requested golden image %q not found in cozy-public, neither as a DataVolume nor as a PVC — enable the cozystack.kubernetes-worker-image catalog via bundles.enabledPackages with a matching (schematicID, version) entry, or %s." (include "kubernetes-nodes.classPrefix" $) .groupName (ternary "infrastructureConfig.osImage.builtin" "osImage.builtin" (ne (toString ($.Values.workerClassName | default "")) "")) $goldenName (ternary "name a WorkerClass that imports over HTTP" "switch this pool to osImage.factory" (ne (toString ($.Values.workerClassName | default "")) ""))) }}
       {{-     end }}
       {{-   else }}
@@ -464,9 +471,9 @@ spec:
       {{-     range (dig "status" "conditions" (list) $goldenDV) }}
       {{-       if eq (dig "type" "" . | toString) "Running" }}{{- $goldenRunning = dig "status" "" . | toString }}{{- end }}
       {{-     end }}
-      {{-     if and (eq $goldenPhase "Failed") (not $poolCloned) }}
+      {{-     if and $refuse (eq $goldenPhase "Failed") (not $poolCloned) }}
       {{-       fail (printf "%snodeGroup %q: golden DataVolume %q in cozy-public failed to import (phase Failed) — cloning it would block this pool's workers indefinitely. Check the importer pod in cozy-public, then delete the DataVolume to retry the import." (include "kubernetes-nodes.classPrefix" $) .groupName $goldenName) }}
-      {{-     else if and (ne $goldenPhase "Succeeded") (ge $goldenRestarts 3) (eq $goldenRunning "False") (not $poolCloned) }}
+      {{-     else if and $refuse (ne $goldenPhase "Succeeded") (ge $goldenRestarts 3) (eq $goldenRunning "False") (not $poolCloned) }}
       {{-       fail (printf "%snodeGroup %q: golden DataVolume %q in cozy-public keeps failing to import (%d importer restarts) — cloning it would block this pool's workers while it does. The refusal lifts by itself while a new import attempt is running, and for good once one succeeds. The importer is retried with a growing back-off, and a recreated importer pod counts as not running until its container starts, so after the source is fixed the refusal lasts at least until the current back-off delay ends and the next importer starts. Check the importer pod logs in cozy-public." (include "kubernetes-nodes.classPrefix" $) .groupName $goldenName $goldenRestarts) }}
       {{-     end }}
       {{- /* Keep a pool on its golden's StorageClass. CDI falls back to a
@@ -511,7 +518,7 @@ spec:
       {{-       $goldenSC = $defaultSC }}
       {{-       $resolvedFromDefault = true }}
       {{-     end }}
-      {{-     if and $workerSC $goldenSC (ne $workerSC $goldenSC) }}
+      {{-     if and $refuse $workerSC $goldenSC (ne $workerSC $goldenSC) }}
       {{- /* Only mention the cluster default when a side was actually resolved from
              it. On two explicit differing classes -- what the shipped defaults
              produce -- the sentence otherwise reports a lookup the render never
@@ -540,7 +547,7 @@ spec:
       {{-       $workerDisk := .group.diskSize | default "20Gi" | toString }}
       {{-       $workerBytes := include "cozy-lib.resources.toFloat" $workerDisk | float64 }}
       {{-       $goldenBytes := include "cozy-lib.resources.toFloat" ($goldenStorage | toString) | float64 }}
-      {{-       if lt $workerBytes $goldenBytes }}
+      {{-       if and $refuse (lt $workerBytes $goldenBytes) }}
       {{-         fail (printf "%snodeGroup %q: diskSize %s is smaller than golden image %q storage %s — a CDI clone target must be at least the source size. Raise diskSize to %s or larger." (include "kubernetes-nodes.classPrefix" $) .groupName $workerDisk $goldenName ($goldenStorage | toString) ($goldenStorage | toString)) }}
       {{-       end }}
       {{-     end }}
@@ -925,8 +932,9 @@ spec:
 {{- $kubeReservedMemory := $kubeletOverride.kubeReservedMemory | default (printf "%dMi" $autoReservedMi) }}
 {{- $systemReservedCpu := $kubeletOverride.systemReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
 {{- $kubeReservedCpu := $kubeletOverride.kubeReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
-{{- $evictionHardMemory := $kubeletOverride.evictionHardMemory | default "7%" }}
-{{- $evictionSoftMemory := $kubeletOverride.evictionSoftMemory | default "10%" }}
+{{- $evictionDefaults := include "kubernetes-nodes.kubeletEvictionDefaults" $ | fromJson }}
+{{- $evictionHardMemory := $kubeletOverride.evictionHardMemory | default $evictionDefaults.evictionHardMemory }}
+{{- $evictionSoftMemory := $kubeletOverride.evictionSoftMemory | default $evictionDefaults.evictionSoftMemory }}
 {{/* Validate reservation field formats (user-supplied values only; computed defaults are valid by construction). */}}
 {{- $validations := list
       (dict "key" "systemReservedMemory" "value" $kubeletOverride.systemReservedMemory "pattern" `^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$` "hint" "a valid Kubernetes memory quantity (e.g. 128Mi, 1Gi, 1e9, 500e6)")
@@ -1063,9 +1071,17 @@ spec:
        computed here from the same named template the Job renders into its
        heredoc, because TalosConfigTemplate.spec is immutable and can only ever
        be created, never updated — see _talosconfigtemplate.tpl. */}}
-{{- $talosConfigTemplateName := printf "%s-%s-%s" $clusterName $groupName (include "kubernetes.talosConfigTemplateHash" (dict "root" $ "group" $group)) }}
+{{- /* A pool that keeps its templates references the live ones; the names
+       recorded beside them are those of the templates it would get now for
+       the Kubernetes release it runs, so a newer patch in the version map
+       alone does not count as a difference. */}}
+{{- $state := include "kubernetes-nodes.templateState" $ | fromJson }}
+{{- $tctArgs := dict "root" $ "group" $group }}
+{{- if $state.keep }}{{- $_ := set $tctArgs "kubeletVersion" $state.version }}{{- end }}
+{{- $talosConfigTemplateName := printf "%s-%s-%s" $clusterName $groupName (include "kubernetes.talosConfigTemplateHash" $tctArgs) }}
 ---
 {{- $context := deepCopy $ }}
+{{- $_ := set $context "keepTemplates" $state.keep }}
 {{- $_ := set $context "group" $group }}
 {{- $_ := set $context "groupName" $groupName }}
 {{- $_ := set $context "clusterName" $clusterName }}
@@ -1076,16 +1092,34 @@ spec:
 {{- $kubevirtmachinetemplate := include (ternary "proxmoxmachinetemplate" "kubevirtmachinetemplate" $isProxmox) $context }}
 {{- $kubevirtmachinetemplateHash := $kubevirtmachinetemplate | sha256sum | trunc 6 }}
 {{- $kubevirtmachinetemplateName := printf "%s-%s-%s" $clusterName $groupName $kubevirtmachinetemplateHash }}
+{{- $bootstrapTemplate := $talosConfigTemplateName }}
+{{- $infrastructureTemplate := $kubevirtmachinetemplateName }}
+{{- $held := list }}
+{{- if $state.keep }}
+{{-   $bootstrapTemplate = $state.bootstrapTemplate }}
+{{-   $infrastructureTemplate = $state.infrastructureTemplate }}
+{{-   if ne $bootstrapTemplate $talosConfigTemplateName }}
+{{-     $held = append $held (printf "bootstrap template %s, would render %s" $bootstrapTemplate $talosConfigTemplateName) }}
+{{-   end }}
+{{-   if ne $infrastructureTemplate $kubevirtmachinetemplateName }}
+{{-     $held = append $held (printf "machine template %s, would render %s" $infrastructureTemplate $kubevirtmachinetemplateName) }}
+{{-   end }}
+{{-   $runningMinor := regexFind "^v[0-9]+\\.[0-9]+" (toString $state.version) }}
+{{-   if ne $runningMinor (toString $.Values.version) }}
+{{-     $held = append $held (printf "Kubernetes %s, values ask for %s" (toString $state.version) (toString $.Values.version)) }}
+{{-   end }}
+{{- else }}
 {{- $kubevirtmachinetemplateNames = append $kubevirtmachinetemplateNames $kubevirtmachinetemplateName }}
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: {{ $machineTemplateKind }}
 metadata:
-  name: {{ $clusterName }}-{{ $groupName }}-{{ $kubevirtmachinetemplateHash }}
+  name: {{ $kubevirtmachinetemplateName }}
   namespace: {{ $.Release.Namespace }}
 spec:
   template:
     {{- $kubevirtmachinetemplate | nindent 4 }}
 ---
+{{- end }}
 apiVersion: cluster.x-k8s.io/v1beta1
 kind: MachineDeployment
 metadata:
@@ -1099,6 +1133,11 @@ metadata:
            then leaves the pool without a class. */}}
     {{- with (get $.Values "workerClassName" | default "" | toString) }}
     workerclasses.cozystack.io/class: {{ . | quote }}
+    {{- end }}
+    workerclasses.cozystack.io/template-revision: {{ $state.revision | quote }}
+    workerclasses.cozystack.io/input-digest: {{ $state.digest | quote }}
+    {{- with $held }}
+    workerclasses.cozystack.io/held: {{ join "; " . | quote }}
     {{- end }}
     workerclasses.cozystack.io/bootstrap-template: {{ $talosConfigTemplateName | quote }}
     workerclasses.cozystack.io/infrastructure-template: {{ $kubevirtmachinetemplateName | quote }}
@@ -1214,15 +1253,15 @@ spec:
         configRef:
           apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
           kind: TalosConfigTemplate
-          name: {{ $talosConfigTemplateName }}
+          name: {{ $bootstrapTemplate }}
           namespace: {{ $.Release.Namespace }}
       clusterName: {{ $clusterName }}
       infrastructureRef:
         apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
         kind: {{ $machineTemplateKind }}
-        name: {{ $clusterName }}-{{ $groupName }}-{{ $kubevirtmachinetemplateHash }}
+        name: {{ $infrastructureTemplate }}
         namespace: {{ $.Release.Namespace }}
-      version: {{ include "kubernetes.versionMap" $}}
+      version: {{ ternary $state.version (include "kubernetes.versionMap" $) $state.keep }}
 ---
 apiVersion: cluster.x-k8s.io/v1beta1
 kind: MachineHealthCheck
@@ -1317,6 +1356,13 @@ hash-named KMTs; the release-name annotation is exact.
 {{- end }}
 {{- end }}
 
+{{- if and $state.keep (not (hasKey $oldKubevirtmachinetemplates $infrastructureTemplate)) }}
+{{-   with lookup "infrastructure.cluster.x-k8s.io/v1alpha1" $machineTemplateKind $.Release.Namespace $infrastructureTemplate }}
+{{-     if eq (dig "annotations" "meta.helm.sh/release-name" "" .metadata) $.Release.Name }}
+{{-       $oldKubevirtmachinetemplates = merge $oldKubevirtmachinetemplates (dict .metadata.name .) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
 {{- range $oldKubevirtmachinetemplates }}
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1

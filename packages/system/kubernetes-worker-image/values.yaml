@@ -37,9 +37,9 @@
 ## the worker disk until the source populates.
 ## Goldens carry `helm.sh/resource-policy: keep`, so removing an `images[]` entry
 ## stops managing that golden rather than deleting it. Deleting one by hand while a
-## worker pool still clones it fails that pool's render on its next values or chart
-## change, and leaves an autoscaler scale-up months later with nothing to clone, so
-## check before deleting rather than after.
+## worker pool's machine template still clones it leaves an autoscaler scale-up
+## months later with nothing to clone, and a pool keeps its machine template until
+## it is rendered anew, so check before deleting rather than after.
 ##
 ## Adding an entry comes before anything that makes a pool resolve it: a WorkerClass
 ## names its golden's schematic and version, so publish the entry before the class.
@@ -47,12 +47,21 @@
 ## That state clears itself once the entry lands, since an app HelmRelease retries
 ## with no remediation cap, but the pool cannot provision a worker in the meantime.
 ##
-## The authority is the class and pool declarations, NOT the running disks. A pool
-## sits at zero workers whenever the autoscaler has nothing to place — `minReplicas:
-## 0` is the default — and it still pins its golden, so a query over live
-## DataVolumes answers "empty" for exactly the pool that breaks on its next scale-up.
-## Read the classes that name a golden, then the pools without a class that store
-## one, whose unset fields come from their own `talos.*`:
+## The authority is the machine templates the pools reference, NOT the running
+## disks and NOT the classes. A pool keeps the template it was rendered with until it
+## is rendered anew, so it may clone a golden its class or the chart defaults no
+## longer name, and it sits at zero workers whenever the autoscaler has nothing to
+## place — `minReplicas: 0` is the default — while it still pins that golden, so a
+## query over live DataVolumes answers "empty" for exactly the pool that breaks on its
+## next scale-up. Read the golden each worker machine template clones, which the chart
+## writes onto the template's disk:
+##
+##   kubectl --context CONTEXT get kubevirtmachinetemplates --all-namespaces --output json | jq -r '.items[]
+##     | .spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[]?.metadata.annotations["kubernetes-worker-image.cozystack.io/golden"] // empty' | sort -u
+##
+## A pool rendered anew clones what its class or its own settings name now. Read the
+## classes that name a golden, then the pools without a class that store one, whose
+## unset fields come from their own `talos.*`:
 ##
 ##   kubectl --context CONTEXT get workerclasses --output json | jq -r '.items[]
 ##     | select(.spec.infrastructureConfig.osImage.builtin != null)
@@ -75,7 +84,9 @@
 ##              == "talos-worker-<schematicID>-<version>")
 ##     | "\(.metadata.namespace)/\(.metadata.name)"'
 ##
-## Both empty is the go-ahead. The first non-empty on its own is enough to stop.
+## The go-ahead is that no line printed above names this golden, by its name or by
+## its schematic and version once each placeholder is resolved. One line that does
+## is enough to stop.
 ##
 ## Worker pools without a builtin image import over HTTP and never touch this
 ## catalog.

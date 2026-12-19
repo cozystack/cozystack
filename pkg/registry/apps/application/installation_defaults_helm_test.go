@@ -40,7 +40,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-type nodeDefaultsRender struct{ name, diskURL, script string }
+type nodeDefaultsRender struct{ name, diskURL, script, digest string }
 
 func nodeDefaultsREST(t *testing.T, objects ...client.Object) *REST {
 	t.Helper()
@@ -104,6 +104,9 @@ func renderStoredNodeDefaults(t *testing.T, values *apiextv1.JSON) nodeDefaultsR
 			}
 			result.diskURL, _, _ = unstructured.NestedString(volumes[0].(map[string]any), "spec", "source", "http", "url")
 		}
+		if doc["kind"] == "MachineDeployment" {
+			result.digest, _, _ = unstructured.NestedString(doc, "metadata", "annotations", "workerclasses.cozystack.io/input-digest")
+		}
 		if doc["kind"] == "Job" {
 			containers, _, _ := unstructured.NestedSlice(doc, "spec", "template", "spec", "containers")
 			for _, container := range containers {
@@ -116,7 +119,7 @@ func renderStoredNodeDefaults(t *testing.T, values *apiextv1.JSON) nodeDefaultsR
 			}
 		}
 	}
-	if result.name == "" || result.diskURL == "" || result.script == "" {
+	if result.name == "" || result.diskURL == "" || result.script == "" || result.digest == "" {
 		t.Fatalf("missing rendered node resources: %+v", result)
 	}
 	return result

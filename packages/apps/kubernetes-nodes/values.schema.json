@@ -265,6 +265,10 @@
         "source": "workerclass"
       }
     },
+    "templateRevision": {
+      "description": "Asks for new bootstrap and machine templates for an existing pool. The chart renders new templates for a pool only when it has none yet, when a value they are rendered from changes, the pool's own or the chart default of one it does not set, when the pool moves from one class to another, or when this field changes; otherwise the pool keeps the templates it has, and its workers stay as they are. Any new value asks: send one to apply an edit of the pool's class, a class named on a pool that had none, or a newer Talos or Kubernetes patch release. The exception is the first render of a pool an earlier chart rendered: it keeps the pool's templates whatever this field holds and records the value, so a request needs another new value after that render. Absent and empty are the same value. New templates roll the pool if they differ from the ones it has.",
+      "type": "string"
+    },
     "substrate": {
       "description": "Which infrastructure provider backs this pool's worker VMs. `kubevirt` runs them inside this cluster on KubeVirt, sized by `instanceType` and booted from a Talos disk image CDI streams from the image factory. `proxmox` runs them on an external Proxmox VE cluster through capmox, sized by `resources`, and cloned from a Talos VM template that already exists on the hypervisor. The two substrates take different Talos platform images and different sizing inputs, so switching an existing pool is refused: the chart reads the live MachineDeployment's template kind and fails the render rather than rolling every worker to the other hypervisor and deleting the template the draining MachineSet still references. Create a new pool on the other substrate and scale this one down.",
       "type": "string",

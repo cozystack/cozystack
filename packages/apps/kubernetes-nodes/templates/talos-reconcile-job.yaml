@@ -61,8 +61,20 @@
        template this Job never creates. */}}
 {{- $group := include "kubernetes-nodes.group" $ | fromYaml }}
 {{- $tctArgs := dict "root" $ "group" $group }}
+{{- $state := include "kubernetes-nodes.templateState" $ | fromJson }}
+{{- if $state.keep }}{{- $_ := set $tctArgs "kubeletVersion" $state.version }}{{- end }}
 {{- $tctSpec := include "kubernetes.talosConfigTemplateSpec" $tctArgs }}
 {{- $tctName := printf "%s-%s-%s" $clusterName $groupName (include "kubernetes.talosConfigTemplateHash" $tctArgs) }}
+{{- /* A kept template the chart would render under the same name now is
+       applied like a new one, so an update of the pool's values that changes
+       no template input leaves the Job's spec, and so its name, as it was, and
+       Helm does not replace a Job that has not yet created the template with
+       one that only refreshes it. */}}
+{{- $refresh := and $state.keep (ne $state.bootstrapTemplate $tctName) }}
+{{- if $refresh }}
+{{- $tctSpec = "" }}
+{{- $tctName = $state.bootstrapTemplate }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -403,6 +415,13 @@ spec:
               )"
 
               KCP_UID=$(kubectl -n "$NS" get kamajicontrolplane "$RELEASE" -o jsonpath='{.metadata.uid}')
+              {{- if .keep }}
+              {{- if eq ($.Values.substrate | default "kubevirt") "proxmox" }}
+              COREDNS_IP=""
+              {{- end }}
+              {{- .Files.Get "files/talos-tct-refresh.sh" | nindent 14 }}
+              refresh_talos_config_template
+              {{- else }}
 
               # Apply the TalosConfigTemplate. ownerReference back to the parent
               # KamajiControlPlane makes the standard Kubernetes garbage collector
@@ -472,6 +491,7 @@ spec:
                 esac
               fi
               echo "[$(date -u +%H:%M:%S)] TalosConfigTemplate ${TCT_NAME} applied"
+              {{- end }}
           resources:
             requests:
               cpu: 10m
@@ -496,6 +516,7 @@ spec:
 {{- $_ := set $jobContext "dnsDomain" $dnsDomain }}
 {{- $_ := set $jobContext "tctName" $tctName }}
 {{- $_ := set $jobContext "tctSpec" $tctSpec }}
+{{- $_ := set $jobContext "keep" $refresh }}
 {{- $_ := set $jobContext "vpc" $vpc }}
 {{- $_ := set $jobContext "probeName" $probeName }}
 {{- $_ := set $jobContext "mgmtClusterDomain" ((index ($.Values._cluster | default dict) "cluster-domain") | default "cozy.local") }}

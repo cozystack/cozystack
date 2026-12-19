@@ -1,0 +1,108 @@
+suite: the bootstrap template and CA of a pool that keeps its templates
+
+templates:
+  - templates/talos-reconcile-job.yaml
+  - templates/image-factory-ca.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  talos:
+    imageFactoryURL: https://factory.example.com
+    imageFactoryCA: ""
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "v1/ConfigMap":
+      gvr: {group: "", version: v1, resource: configmaps}
+      namespaced: true
+  objects:
+    - kind: MachineDeployment
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+      spec:
+        template:
+          spec:
+            bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+            infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+            version: v1.35.2
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: kubernetes-myk8s-md0-bbbbbb, namespace: tenant-test}
+      spec:
+        template:
+          spec:
+            virtualMachineTemplate:
+              spec:
+                dataVolumeTemplates:
+                  - spec: {source: {http: {url: https://factory.example.com/x, certConfigMap: kubernetes-nodes-myk8s-md0-talos-factory-ca}}}
+    - kind: ConfigMap
+      apiVersion: v1
+      metadata:
+        name: kubernetes-nodes-myk8s-md0-talos-factory-ca
+        namespace: tenant-test
+        annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+      data: {ca.pem: "the CA the kept template imports with"}
+
+tests:
+  - it: refreshes the run-time values of the kept TalosConfigTemplate instead of rendering one
+    template: templates/talos-reconcile-job.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TCT_NAME, value: kubernetes-myk8s-md0-aaaaaa}
+        documentSelector: {path: kind, value: Job}
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '(?m)^refresh_talos_config_template$'
+        documentSelector: {path: kind, value: Job}
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'TCT_MANIFEST'
+        documentSelector: {path: kind, value: Job}
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["bootstrap.cluster.x-k8s.io"]
+            resources: ["talosconfigtemplates"]
+            resourceNames: [kubernetes-myk8s-md0-aaaaaa]
+            verbs: ["get", "patch", "update"]
+        documentSelector: {path: kind, value: Role}
+
+  - it: refreshes the kept TalosConfigTemplate of a GPU pool instead of rendering the chart's NVIDIA module list
+    template: templates/talos-reconcile-job.yaml
+    set:
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TCT_NAME, value: kubernetes-myk8s-md0-aaaaaa}
+        documentSelector: {path: kind, value: Job}
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'nvidia'
+        documentSelector: {path: kind, value: Job}
+
+  - it: keeps the CA ConfigMap the kept machine template imports with
+    template: templates/image-factory-ca.yaml
+    asserts:
+      - equal:
+          path: data
+          value: {ca.pem: "the CA the kept template imports with"}
+      - equal:
+          path: metadata.name
+          value: kubernetes-nodes-myk8s-md0-talos-factory-ca

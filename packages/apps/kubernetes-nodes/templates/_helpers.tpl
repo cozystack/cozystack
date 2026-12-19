@@ -207,6 +207,81 @@ one namespace from colliding on a pool named e.g. `md0`.
 {{- end -}}
 
 {{/*
+The kubelet eviction thresholds of a pool that sets none, as JSON. The Kubelet
+field defaults in values.yaml, which the application API writes into a pool,
+carry the same values; TestInstallationDefaultsLegacyKubernetesNodesRender
+fails when the two differ.
+*/}}
+{{- define "kubernetes-nodes.kubeletEvictionDefaults" -}}
+{"evictionHardMemory": "7%", "evictionSoftMemory": "10%"}
+{{- end -}}
+
+{{/*
+SHA-256 of the values a bootstrap or machine template of the pool is rendered
+from: .Values, which holds the chart defaults under what the pool sets, less
+the fields files/no-template-fields.json lists as rendered elsewhere only. A
+field it does not list counts as a template input. Left out as well: the
+revision and the class, which the chart compares on their own, the four OS
+keys, which a pool on a class does not carry, and the platform configuration
+and the values of the library chart, which are not fields of the pool. A
+kubelet eviction threshold equal to kubernetes-nodes.kubeletEvictionDefaults
+counts as unset: the application API writes both into a pool's values on its
+first update, and that changes no template.
+*/}}
+{{- define "kubernetes-nodes.inputDigest" -}}
+{{- $values := omit .Values "templateRevision" "workerClassName" "talos" "kernelModules" "osImage" "_cluster" "_namespace" "cozy-lib" -}}
+{{- range $field := .Files.Get "files/no-template-fields.json" | fromJsonArray -}}
+{{- $_ := unset $values $field -}}
+{{- end -}}
+{{- $_ := set $values "proxmox" (omit (.Values.proxmox | default dict) "templateTags") -}}
+{{- $kubelet := deepCopy (.Values.kubelet | default dict) -}}
+{{- range $field, $default := include "kubernetes-nodes.kubeletEvictionDefaults" . | fromJson -}}
+{{- if eq (toString (get $kubelet $field)) $default -}}{{- $_ := unset $kubelet $field -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $values "kubelet" $kubelet -}}
+{{- toJson $values | sha256sum -}}
+{{- end -}}
+
+{{/*
+Whether the pool keeps the bootstrap and machine templates its live
+MachineDeployment references, as JSON with the revision and input digest to
+record. It gets new ones when it has no MachineDeployment, when its writer
+asks with another templateRevision, when a template input changes, its own
+value or the chart default of one it does not set, and when it moves from
+one class to another. A MachineDeployment an earlier chart rendered records
+nothing; the pool keeps its templates and records what it has now. Kept, the
+state carries the live references and Kubernetes release.
+*/}}
+{{- define "kubernetes-nodes.templateState" -}}
+{{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .Release.Namespace (printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .)) | default dict -}}
+{{- $annotations := dig "metadata" "annotations" dict $md -}}
+{{- $revision := get .Values "templateRevision" | default "" | toString -}}
+{{- $class := get .Values "workerClassName" | default "" | toString -}}
+{{- $state := dict "keep" false "revision" $revision "digest" (include "kubernetes-nodes.inputDigest" .) -}}
+{{- $refs := dig "spec" "template" "spec" dict $md -}}
+{{- $bootstrap := dig "bootstrap" "configRef" "name" "" $refs -}}
+{{- $infrastructure := dig "infrastructureRef" "name" "" $refs -}}
+{{- if and $bootstrap $infrastructure -}}
+{{- $recordedRevision := get $annotations "workerclasses.cozystack.io/template-revision" | toString -}}
+{{- $recordedDigest := get $annotations "workerclasses.cozystack.io/input-digest" | toString -}}
+{{- $recordedClass := get $annotations "workerclasses.cozystack.io/class" | toString -}}
+{{- $recordsNothing := not (or (hasKey $annotations "workerclasses.cozystack.io/template-revision") (hasKey $annotations "workerclasses.cozystack.io/input-digest")) -}}
+{{- $asks := or (ne $recordedRevision $revision) (ne $recordedDigest $state.digest) (and $recordedClass $class (ne $recordedClass $class)) -}}
+{{- if or $recordsNothing (not $asks) -}}
+{{- $_ := set $state "keep" true -}}
+{{- $_ := set $state "bootstrapTemplate" $bootstrap -}}
+{{- $_ := set $state "infrastructureTemplate" $infrastructure -}}
+{{- $_ := set $state "version" (dig "version" "" $refs) -}}
+{{- if not $recordsNothing -}}
+{{- $_ := set $state "revision" $recordedRevision -}}
+{{- $_ := set $state "digest" $recordedDigest -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $state -}}
+{{- end -}}
+
+{{/*
 The WorkerClass spec that renders a pool without a class as it renders now,
 as JSON: its Talos settings over the chart defaults, a module list only if
 the pool sets one, and its image source or template tags. Values are recorded
