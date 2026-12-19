@@ -358,6 +358,7 @@ func (a *Agent) Run(ctx context.Context, resync time.Duration) error {
 
 	ticker := time.NewTicker(resync)
 	defer ticker.Stop()
+	failures := syncLog{log: a.Log}
 	for {
 		select {
 		case <-ctx.Done():
@@ -365,8 +366,30 @@ func (a *Agent) Run(ctx context.Context, resync time.Duration) error {
 		case <-trigger:
 		case <-ticker.C:
 		}
-		if err := a.Sync(ctx); err != nil {
-			a.Log.Error(err, "sync failed")
+		failures.record(a.Sync(ctx))
+	}
+}
+
+// syncLog logs a sync failure only when it differs from the last one, so a
+// failure that persists, such as a profile the card does not offer, is not
+// logged again on every resync. Most failures also reach the condition and
+// the node event; a node the agent cannot read and a restart record it
+// cannot clear show only in this log.
+type syncLog struct {
+	log  logr.Logger
+	last string
+}
+
+func (s *syncLog) record(err error) {
+	if err == nil {
+		if s.last != "" {
+			s.log.Info("sync failure cleared")
 		}
+		s.last = ""
+		return
+	}
+	if msg := err.Error(); msg != s.last {
+		s.log.Error(err, "sync failed")
+		s.last = msg
 	}
 }
