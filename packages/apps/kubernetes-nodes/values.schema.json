@@ -259,7 +259,7 @@
       ]
     },
     "workerClassName": {
-      "description": "WorkerClass this pool's workers take their whole OS configuration from: the Talos release, schematic, image factory, installer repository, registry mirrors, sysctls, kernel modules, and the KubeVirt image source or Proxmox template tags. A class serves one substrate and has to serve this pool's `substrate`. A pool created through the API names one, or gets the one the installation default `kubernetesnodeses.workerClassName` names, and cannot name a `legacy-` class. A pool without one renders the OS settings it stored before WorkerClass existed. Changing it moves the pool onto another class; a class with another bootstrap provider than the pool's workers have is refused, so replace the pool instead.",
+      "description": "WorkerClass this pool's workers take their whole OS configuration from: the Talos release, schematic, image factory, installer repository, registry mirrors, sysctls, kernel modules, and the KubeVirt image source or Proxmox template tags. A class serves one substrate and has to serve this pool's `substrate`. A pool created through the API names one, or gets the one the installation default `kubernetesnodeses.workerClassName` names, and cannot name a `legacy-` class; an update through the API that leaves it out is refused. A pool without one renders the OS settings it stored before WorkerClass existed. Changing it moves the pool onto another class; a class with another bootstrap provider than the pool's workers have is refused, so replace the pool instead.",
       "type": "string",
       "x-cozystack-options": {
         "source": "workerclass"
