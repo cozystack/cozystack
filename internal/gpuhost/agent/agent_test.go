@@ -565,7 +565,7 @@ func TestSyncRetriesAWarningItCouldNotRecord(t *testing.T) {
 
 func TestStatusOfReportsTheFailureThatNeedsTheOperator(t *testing.T) {
 	noVFs := &NoVirtualFunctionsError{Model: "10de:26b9"}
-	unsupported := fmt.Errorf("0000:41:00.0: %w", &UnsupportedProfileError{Profile: "NVIDIA_L40S-48C"})
+	unsupported := fmt.Errorf("0000:41:00.0: %w", &UnsupportedProfileError{PF: "0000:41:00.0", Profile: "NVIDIA_L40S-48C"})
 	broken := errors.New("0000:42:00.0: listing supported vGPU types: nvml down")
 	for _, tc := range []struct {
 		name   string
@@ -585,9 +585,99 @@ func TestStatusOfReportsTheFailureThatNeedsTheOperator(t *testing.T) {
 	}
 }
 
+// A host has several cards of more than one model, and what each model
+// offers instead is a long list; every failure must survive the cut, ahead
+// of the lists, and in the order the reason is picked.
+func TestStatusOfNamesEveryFailureBeforeWhatTheCardsOffer(t *testing.T) {
+	offered := func(model string) []string {
+		out := make([]string, 40)
+		for i := range out {
+			out[i] = fmt.Sprintf("NVIDIA_%s-%dQ", model, i+1)
+		}
+		return out
+	}
+	leaves := []error{&NoVirtualFunctionsError{Model: "10de:2236"}}
+	for _, pf := range []string{"0000:41:00.0", "0000:42:00.0", "0000:43:00.0"} {
+		leaves = append(leaves, fmt.Errorf("%s: %w", pf, &UnsupportedProfileError{PF: pf, Profile: "NVIDIA_L40S-48C", Offered: offered("L40S")}))
+	}
+	leaves = append(leaves,
+		fmt.Errorf("0000:81:00.0: %w", &UnsupportedProfileError{PF: "0000:81:00.0", Profile: "NVIDIA_A40-48Q", Offered: offered("A40")}),
+		errors.New("0000:c1:00.0: listing supported vGPU types: nvml down"),
+	)
+
+	st := statusOf(errors.Join(leaves...))
+	if st.reason != "ApplyFailed" {
+		t.Errorf("reason = %s, want ApplyFailed", st.reason)
+	}
+	order := []string{
+		"0000:c1:00.0: listing",
+		"0000:41:00.0, 0000:42:00.0, 0000:43:00.0: the cards do not support NVIDIA_L40S-48C",
+		"0000:81:00.0: the card does not support NVIDIA_A40-48Q",
+		"no 10de:2236 GPU",
+		"instead of NVIDIA_L40S-48C the cards offer NVIDIA_L40S-1Q",
+	}
+	last := -1
+	for _, part := range order {
+		i := strings.Index(st.message, part)
+		if i <= last {
+			t.Fatalf("message %q: %q missing or out of order", st.message, part)
+		}
+		last = i
+	}
+}
+
+// The driver reports what it offers per card, so one profile can meet more
+// than one list, and then each list names its cards.
+func TestStatusOfListsEachOfferOnceWithTheCardsThatMakeIt(t *testing.T) {
+	refusal := func(pf string, offered ...string) error {
+		return fmt.Errorf("%s: %w", pf, &UnsupportedProfileError{PF: pf, Profile: "NVIDIA_A100-4C", Offered: offered})
+	}
+	st := statusOf(errors.Join(
+		fmt.Errorf("0000:21:00.0: %w", &UnsupportedProfileError{PF: "0000:21:00.0", Profile: "NVIDIA_A40-48Q", Offered: []string{"NVIDIA_A40-24Q"}}),
+		refusal("0000:41:00.0", "NVIDIA_A100-10C"),
+		refusal("0000:42:00.0", "NVIDIA_A100-10C"),
+		refusal("0000:43:00.0", "NVIDIA_A100-7-40C"),
+	))
+	for _, line := range []string{
+		"0000:21:00.0: the card does not support NVIDIA_A40-48Q",
+		"0000:41:00.0, 0000:42:00.0, 0000:43:00.0: the cards do not support NVIDIA_A100-4C",
+		"instead of NVIDIA_A100-4C: 0000:41:00.0, 0000:42:00.0 offer NVIDIA_A100-10C",
+		"instead of NVIDIA_A100-4C: 0000:43:00.0 offers NVIDIA_A100-7-40C",
+		"instead of NVIDIA_A40-48Q the card offers NVIDIA_A40-24Q",
+	} {
+		if n := strings.Count(st.message, line); n != 1 {
+			t.Errorf("message %q has %q %d times, want once", st.message, line, n)
+		}
+	}
+}
+
+// Sixteen cards of one model refusing at once take one line, so with 29 types
+// offered the message still names each card and carries the whole list.
+func TestStatusOfFitsSixteenRefusalsAndTheirList(t *testing.T) {
+	var offered []string
+	for _, series := range []string{"A", "B", "C", "Q"} {
+		for _, size := range []int{1, 2, 3, 4, 6, 8, 12} {
+			offered = append(offered, fmt.Sprintf("NVIDIA_L40S-%d%s", size, series))
+		}
+	}
+	offered = append(offered, "NVIDIA_L40S-48Q")
+	var leaves []error
+	var pfs []string
+	for i := range 16 {
+		pf := fmt.Sprintf("0000:%02x:00.0", 0x18+i)
+		pfs = append(pfs, pf)
+		leaves = append(leaves, fmt.Errorf("%s: %w", pf, &UnsupportedProfileError{PF: pf, Profile: "NVIDIA_L40S-48C", Offered: offered}))
+	}
+	st := statusOf(errors.Join(leaves...))
+	if !strings.HasPrefix(st.message, strings.Join(pfs, ", ")+": ") ||
+		!strings.HasSuffix(st.message, "instead of NVIDIA_L40S-48C the cards offer "+strings.Join(offered, ", ")) {
+		t.Errorf("message %q, want every card named and the whole list they offer", st.message)
+	}
+}
+
 func TestStatusOfCutsALongMessage(t *testing.T) {
-	if st := statusOf(errors.New(strings.Repeat("x", 2000))); len(st.message) != 1024 {
-		t.Errorf("message of %d bytes, want it cut to 1024", len(st.message))
+	if st := statusOf(errors.New(strings.Repeat("x", 2000))); len(st.message) != 1024 || !strings.HasSuffix(st.message, "...") {
+		t.Errorf("message of %d bytes ending %q, want it cut to 1024 and marked", len(st.message), st.message[len(st.message)-3:])
 	}
 }
 
