@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -252,8 +253,44 @@ func TestApplySkipsAProfileTheCardDoesNotSupport(t *testing.T) {
 	if !strings.Contains(err.Error(), "0000:41:00.0") {
 		t.Errorf("the error %q does not name the card", err)
 	}
+	if !slices.Equal(unsupported.Offered, []string{"NVIDIA_L40S-12C", "NVIDIA_L40S-24C"}) {
+		t.Errorf("offered = %q, want what the card offers instead", unsupported.Offered)
+	}
 	if changed || current(t, root, "0000:41:00.4") != l40s12C {
 		t.Error("a VF was written for a profile the card does not support")
+	}
+}
+
+// The list goes into the condition and the node event, both compared to the
+// last one written, so its order must not follow the map.
+func TestApplyListsOfferedTypesInOneOrder(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: "0"})
+	names := map[string]string{}
+	for i, name := range []string{"F", "B", "D", "A", "E", "C"} {
+		names[fmt.Sprint(2000+i)] = "NVIDIA_L40S-" + name
+	}
+	namer := &fakeNamer{names: map[string]map[string]string{"0000:41:00.0": names}}
+
+	_, err := Apply(root, want24C, namer, logr.Discard())
+	var unsupported *UnsupportedProfileError
+	want := []string{"NVIDIA_L40S-A", "NVIDIA_L40S-B", "NVIDIA_L40S-C", "NVIDIA_L40S-D", "NVIDIA_L40S-E", "NVIDIA_L40S-F"}
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Offered, want) {
+		t.Errorf("Apply returned %v, want the offered types sorted", err)
+	}
+}
+
+// An empty list is a card the driver offers no vGPU type on at all, which
+// takes a different fix than a typo in the layout.
+func TestStatusOfSaysWhenTheCardOffersNoVGPUType(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: "0"})
+
+	_, err := Apply(root, want24C, &fakeNamer{names: map[string]map[string]string{}}, logr.Discard())
+	const want = "0000:41:00.0: the card does not support NVIDIA_L40S-24C and keeps its current profiles\n" +
+		"instead of NVIDIA_L40S-24C the card offers no vGPU type"
+	if st := statusOf(err); st.message != want {
+		t.Errorf("condition message %q, want %q", st.message, want)
 	}
 }
 
@@ -338,6 +375,39 @@ func TestApplyKeepsEarlierFailuresWhenWriteAccessIsLost(t *testing.T) {
 	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
 	if err == nil || !strings.Contains(err.Error(), "0000:41:00.4") || !strings.Contains(err.Error(), "0000:41:00.5") {
 		t.Errorf("Apply returned %v, want both the unreadable catalog and the refused write", err)
+	}
+}
+
+// A VF can go away between the clearing pass and the writing pass, when the
+// host removes the VFs; the failures already collected must not go with it.
+func TestApplyKeepsEarlierFailuresWhenAVFDisappears(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: l40s12C, creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := writeSysfs
+	t.Cleanup(func() { writeSysfs = orig })
+	writeSysfs = func(path, value string) error {
+		if err := orig(path, value); err != nil {
+			return err
+		}
+		if strings.Contains(path, "0000:41:00.5") && value == unconfigured {
+			return os.Remove(path)
+		}
+		return nil
+	}
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil || !strings.Contains(err.Error(), "0000:41:00.4") || !strings.Contains(err.Error(), "0000:41:00.5") {
+		t.Errorf("Apply returned %v, want both the unreadable catalog and the VF that went away", err)
 	}
 }
 
