@@ -1,0 +1,163 @@
+suite: Kairos worker pool on the proxmox substrate
+templates:
+  - templates/nodegroup.yaml
+  - templates/kairos-reconcile-job.yaml
+release:
+  name: kubernetes-nodes-myk8s-md1
+  namespace: tenant-test
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 1
+  instanceType: ""
+  resources:
+    cpu: "2"
+    memory: 4Gi
+  workerClassName: acme-kairos-px
+  substrate: proxmox
+  proxmox:
+    full: false
+    network:
+      bridge: vmbr50
+    dnsServers: ["10.0.0.1"]
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/ProxmoxMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: proxmoxmachinetemplates}
+      namespaced: true
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: ProxmoxMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: ignored-pmt, namespace: tenant-test}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: acme-kairos-px}
+      spec:
+        bootstrap: kairos
+        image:
+          kubernetesVersion: v1.35.2
+          reference: registry.example.com/kairos/worker:v1.35.2@sha256:1111111111111111111111111111111111111111111111111111111111111111
+        substrates:
+          proxmox:
+            templateTags: [cozystack, kairos, kairos-worker-v1.35]
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: acme-kairos}
+      spec:
+        bootstrap: kairos
+        image:
+          kubernetesVersion: v1.35.2
+          reference: registry.example.com/kairos/worker:v1.35.2@sha256:1111111111111111111111111111111111111111111111111111111111111111
+tests:
+  - it: clones the Kairos template and joins through a KairosConfigTemplate
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.spec.infrastructureRef.kind
+          value: ProxmoxMachineTemplate
+      - equal:
+          path: spec.template.spec.bootstrap.configRef.kind
+          value: KairosConfigTemplate
+      - equal:
+          path: spec.template.spec.version
+          value: v1.35.2
+
+  - it: selects the template by the class's tags
+    template: templates/nodegroup.yaml
+    documentSelector:
+      path: kind
+      value: ProxmoxMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.templateSelector.matchTags
+          value: [cozystack, kairos, kairos-worker-v1.35]
+
+  - it: refuses a Kairos class that selects no Proxmox template
+    template: templates/nodegroup.yaml
+    set:
+      workerClassName: acme-kairos
+    asserts:
+      - failedTemplate:
+          errorPattern: 'substrate proxmox needs a WorkerClass with substrates.proxmox.templateTags; Kairos WorkerClass "acme-kairos" has none'
+
+  - it: refuses template tags on the pool, which the class sets
+    template: templates/nodegroup.yaml
+    set:
+      proxmox:
+        templateTags: [other]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.templateTags is set by the WorkerClass "acme-kairos-px"'
+
+  - it: resolves through the pool's dnsServers, not the management CoreDNS
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "\\n *DNS=10\\.0\\.0\\.1\\n"
+      - notMatchRegex:
+          path: data["spec.yaml"]
+          pattern: __COZY_RUNTIME_COREDNS_IP__
+
+  - it: leaves the providerID to the tenant CCM
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "- name: cloud-provider\\n *value: external"
+
+  - it: gives the kubelet --node-ip, which the CCM needs for the node's addresses
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "echo \"KUBELET_EXTRA_ARGS=--node-ip=\\$ip\" > /etc/sysconfig/kubelet"
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: "path: /etc/systemd/system/kubelet.service.d/20-node-ip.conf\\n(.*\\n){3} *\\[Service\\]\\n *ExecStartPre=/etc/kubernetes/kairos-node-ip.sh"
+
+  - it: maps the apiserver name to the Service LoadBalancer address
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "status\\.loadBalancer\\.ingress\\[0\\]\\.ip"
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "get svc \"\\$RELEASE\" -o jsonpath='\\{\\.spec\\.clusterIP\\}'"
+
+  - it: refuses a dnsServers entry that is not an address
+    template: templates/kairos-reconcile-job.yaml
+    set:
+      proxmox:
+        dnsServers: ["10.0.0.1\nDNSOverTLS=no"]
+    asserts:
+      - failedTemplate: {}

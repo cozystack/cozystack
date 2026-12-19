@@ -56,6 +56,13 @@
 {{- $_ := set $workerClass "image" $spec.image -}}
 {{- $_ := set .Values "talos" dict -}}
 {{- $_ := set .Values "osImage" dict -}}
+{{- if eq (.Values.substrate | default "kubevirt") "proxmox" -}}
+{{- $tags := dig "substrates" "proxmox" "templateTags" list $spec -}}
+{{- if not $tags -}}
+{{- fail (printf "substrate proxmox needs a WorkerClass with substrates.proxmox.templateTags; Kairos WorkerClass %q has none" $name) -}}
+{{- end -}}
+{{- $_ := set $proxmox "templateTags" $tags -}}
+{{- end -}}
 {{- else if ne $workerClass.bootstrap "talos" -}}
 {{- fail (printf "WorkerClass %q has bootstrap %q; this chart renders talos and kairos" $name $workerClass.bootstrap) -}}
 {{- else -}}
@@ -93,15 +100,17 @@
 
 {{- /* The checks admission makes on a pool of a Kairos class, repeated for a
        HelmRelease written without admission. The class is the only source of
-       the disk and the Kubernetes release: this chart ships no default disk. */ -}}
+       the disk and the Kubernetes release: this chart ships no default disk.
+       On proxmox the disk is the template the class's
+       substrates.proxmox.templateTags select instead of image.reference. */ -}}
 {{- define "kubernetes-nodes.kairosPool" -}}
 {{- $root := .root -}}
 {{- $image := .spec.image | default dict -}}
 {{- if not $image.reference -}}
 {{- fail (printf "WorkerClass %q has bootstrap kairos and no image; a Kairos class names its worker disk in image.reference" .name) -}}
 {{- end -}}
-{{- if ne ($root.Values.substrate | default "kubevirt") "kubevirt" -}}
-{{- fail (printf "WorkerClass %q selects Kairos workers, which are supported on the kubevirt substrate only" .name) -}}
+{{- if not (has ($root.Values.substrate | default "kubevirt") (list "kubevirt" "proxmox")) -}}
+{{- fail (printf "WorkerClass %q selects Kairos workers, which are supported on the kubevirt and proxmox substrates only" .name) -}}
 {{- end -}}
 {{- if $root.Values.gpus -}}
 {{- fail (printf "WorkerClass %q: gpus: Kairos workers have no NVIDIA driver path; use a Talos class for a GPU pool" .name) -}}

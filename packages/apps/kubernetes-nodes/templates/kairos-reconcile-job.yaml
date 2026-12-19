@@ -28,7 +28,14 @@ spec:
             - |
               echo "[$(date -u +%H:%M:%S)] kairos-reconcile/${GROUP_NAME}: waiting for the apiserver Service, KamajiControlPlane and management CoreDNS"
               for i in $(seq 1 120); do
+                {{- /* A Proxmox worker is a VM off-cluster and cannot route to a
+                       ClusterIP; it reaches the Service's LoadBalancer address,
+                       as in talos-reconcile. */}}
+                {{- if eq ($.Values.substrate | default "kubevirt") "proxmox" }}
+                SVC_IP=$(kubectl -n "$NS" get svc "$RELEASE" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+                {{- else }}
                 SVC_IP=$(kubectl -n "$NS" get svc "$RELEASE" -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
+                {{- end }}
                 COREDNS_IP=$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
                 KCP_UID=$(kubectl -n "$NS" get kamajicontrolplane "$RELEASE" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
                 if [ -n "$SVC_IP" ] && [ -n "$COREDNS_IP" ] && [ -n "$KCP_UID" ]; then
@@ -91,6 +98,9 @@ spec:
 {{- end }}
 {{- $class := .workerClass }}
 {{- if eq $class.bootstrap "kairos" }}
+{{- if eq (.Values.substrate | default "kubevirt") "proxmox" }}
+{{- include "kubernetes-nodes.assertDnsServersAreAddresses" . }}
+{{- end }}
 {{- /*
   Main-phase Job that produces a Kairos pool's KairosConfigTemplate, the
   counterpart of talos-reconcile for Kairos workers. The template needs the
@@ -119,7 +129,8 @@ spec:
 {{- $group := include "kubernetes-nodes.group" $ | fromYaml }}
 {{- $kctArgs := dict "root" $ "group" $group "class" $class }}
 {{- $kctSpec := include "kubernetes.kairosConfigTemplateSpec" $kctArgs }}
-{{- if ne (len (regexFindAll "__COZY_RUNTIME_" $kctSpec -1)) 2 }}
+{{- /* On proxmox the worker resolves through dnsServers, so only the Service address is a marker. */}}
+{{- if ne (len (regexFindAll "__COZY_RUNTIME_" $kctSpec -1)) (ternary 1 2 (eq ($.Values.substrate | default "kubevirt") "proxmox")) }}
 {{- fail "kubernetes-nodes: a value of this pool contains __COZY_RUNTIME_, which the Kairos reconcile Job reserves for the runtime addresses" }}
 {{- end }}
 {{- $kctName := printf "%s-%s-kairos-%s" $clusterName $groupName (include "kubernetes.kairosConfigTemplateHash" $kctArgs) }}

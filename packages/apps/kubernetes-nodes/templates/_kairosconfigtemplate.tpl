@@ -15,6 +15,7 @@
 */}}
 {{- define "kubernetes.kairosConfigTemplateSpec" -}}
 {{- $root := .root }}
+{{- $isProxmox := eq ($root.Values.substrate | default "kubevirt") "proxmox" }}
 {{- $group := .group }}
 {{- $kubeletVersion := include "kubernetes-nodes.kubernetesVersion" (dict "root" $root "class" .class) }}
 {{- $dnsDomain := include "kubernetes.tenantClusterDomain" $root }}
@@ -56,8 +57,37 @@ spec:
           owner: root:root
           content: |
             [Resolve]
+            {{- /* An off-cluster Proxmox VM cannot reach the management
+                   CoreDNS ClusterIP, so it resolves through the pool's
+                   dnsServers. */}}
+            {{- if $isProxmox }}
+            DNS={{ join " " $root.Values.proxmox.dnsServers }}
+            {{- else }}
             DNS=__COZY_RUNTIME_COREDNS_IP__
+            {{- end }}
             Domains={{ join " " $searchDomains }}
+        {{- /* With cloud-provider=external the kubelet reports no address of
+               its own and the CCM takes the node's addresses from the
+               provided-node-ip annotation, which only --node-ip sets; the
+               Kairos image has no guest agent the CCM could ask instead. The
+               address comes from DHCP and is unknown at render time, so it is
+               read from the default route before every kubelet start. */}}
+        {{- if $isProxmox }}
+        - path: /etc/kubernetes/kairos-node-ip.sh
+          permissions: "0755"
+          owner: root:root
+          content: |
+            #!/bin/sh
+            ip=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+            [ -n "$ip" ] || { echo "kairos-node-ip: no IPv4 source address on the default route" >&2; exit 1; }
+            echo "KUBELET_EXTRA_ARGS=--node-ip=$ip" > /etc/sysconfig/kubelet
+        - path: /etc/systemd/system/kubelet.service.d/20-node-ip.conf
+          permissions: "0644"
+          owner: root:root
+          content: |
+            [Service]
+            ExecStartPre=/etc/kubernetes/kairos-node-ip.sh
+        {{- end }}
         - path: /etc/kubernetes/kairos-patches/kubeletconfiguration1+merge.yaml
           permissions: "0600"
           owner: root:root
@@ -85,6 +115,15 @@ spec:
               memory.available: "256Mi"
       kubeadm:
         joinConfiguration:
+          {{- /* capmox knows the proxmox:// providerID only after it has
+                 written the bootstrap ISO, so the provider cannot render it;
+                 the tenant CCM sets it, as for Talos workers on Proxmox. */}}
+          {{- if $isProxmox }}
+          nodeRegistration:
+            kubeletExtraArgs:
+              - name: cloud-provider
+                value: external
+          {{- end }}
           patches:
             directory: /etc/kubernetes/kairos-patches
 {{- end }}
