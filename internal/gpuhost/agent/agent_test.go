@@ -249,7 +249,8 @@ func TestSyncReportsAPendingRestartItCannotClear(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
-	a, _ := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels))
+	a, client := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels), agentPod("agent-node1"))
+	a.PodName = "agent-node1"
 	a.StateDir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(a.StateDir, pendingRestartFile), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -261,6 +262,47 @@ func TestSyncReportsAPendingRestartItCannotClear(t *testing.T) {
 
 	if err := a.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "clearing the pending plugin restart") {
 		t.Errorf("Sync returned %v, want the marker it could not clear", err)
+	}
+	// The profiles are on the GPUs and the plugin was restarted; the record
+	// left behind costs a plugin restart on each start until it can be
+	// removed, nothing else.
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionTrue {
+		t.Errorf("condition = %+v, want True: the layout is applied", cond)
+	}
+	if n := len(nodeWarnings(t, client)); n != 0 {
+		t.Errorf("%d node warnings for a layout that is applied", n)
+	}
+}
+
+// A stuck record stays out of the condition, but a layout failure in the
+// same sync still reaches it.
+func TestSyncReportsALayoutFailureBesideAStuckRestartRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels), agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	a.StateDir = t.TempDir()
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	if err := os.WriteFile(filepath.Join(a.StateDir, pendingRestartFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a.StateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(a.StateDir, 0o755) })
+
+	err := a.Sync(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "NVIDIA_L40S-48C") || !strings.Contains(err.Error(), "clearing the pending plugin restart") {
+		t.Errorf("Sync returned %v, want both the refusal and the record it could not clear", err)
+	}
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != "ProfileNotSupported" {
+		t.Errorf("condition = %+v, want False/ProfileNotSupported", cond)
+	}
+	if n := len(nodeWarnings(t, client)); n != 1 {
+		t.Errorf("%d node warnings, want the refusal recorded once", n)
 	}
 }
 
@@ -523,7 +565,7 @@ func TestSyncRetriesAWarningItCouldNotRecord(t *testing.T) {
 
 func TestStatusOfReportsTheFailureThatNeedsTheOperator(t *testing.T) {
 	noVFs := &NoVirtualFunctionsError{Model: "10de:26b9"}
-	unsupported := fmt.Errorf("0000:41:00.0: %w", &UnsupportedProfileError{Profile: "NVIDIA_L40S-48C"})
+	unsupported := fmt.Errorf("0000:41:00.0: %w", &UnsupportedProfileError{PF: "0000:41:00.0", Profile: "NVIDIA_L40S-48C"})
 	broken := errors.New("0000:42:00.0: listing supported vGPU types: nvml down")
 	for _, tc := range []struct {
 		name   string
@@ -543,19 +585,109 @@ func TestStatusOfReportsTheFailureThatNeedsTheOperator(t *testing.T) {
 	}
 }
 
-func TestStatusOfCutsALongMessage(t *testing.T) {
-	if st := statusOf(errors.New(strings.Repeat("x", 2000))); len(st.message) != 1024 {
-		t.Errorf("message of %d bytes, want it cut to 1024", len(st.message))
+// A host has several cards of more than one model, and what each model
+// offers instead is a long list; every failure must survive the cut, ahead
+// of the lists, and in the order the reason is picked.
+func TestStatusOfNamesEveryFailureBeforeWhatTheCardsOffer(t *testing.T) {
+	offered := func(model string) []string {
+		out := make([]string, 40)
+		for i := range out {
+			out[i] = fmt.Sprintf("NVIDIA_%s-%dQ", model, i+1)
+		}
+		return out
+	}
+	leaves := []error{&NoVirtualFunctionsError{Model: "10de:2236"}}
+	for _, pf := range []string{"0000:41:00.0", "0000:42:00.0", "0000:43:00.0"} {
+		leaves = append(leaves, fmt.Errorf("%s: %w", pf, &UnsupportedProfileError{PF: pf, Profile: "NVIDIA_L40S-48C", Offered: offered("L40S")}))
+	}
+	leaves = append(leaves,
+		fmt.Errorf("0000:81:00.0: %w", &UnsupportedProfileError{PF: "0000:81:00.0", Profile: "NVIDIA_A40-48Q", Offered: offered("A40")}),
+		errors.New("0000:c1:00.0: listing supported vGPU types: nvml down"),
+	)
+
+	st := statusOf(errors.Join(leaves...))
+	if st.reason != "ApplyFailed" {
+		t.Errorf("reason = %s, want ApplyFailed", st.reason)
+	}
+	order := []string{
+		"0000:c1:00.0: listing",
+		"0000:41:00.0, 0000:42:00.0, 0000:43:00.0: the cards do not support NVIDIA_L40S-48C",
+		"0000:81:00.0: the card does not support NVIDIA_A40-48Q",
+		"no 10de:2236 GPU",
+		"instead of NVIDIA_L40S-48C the cards offer NVIDIA_L40S-1Q",
+	}
+	last := -1
+	for _, part := range order {
+		i := strings.Index(st.message, part)
+		if i <= last {
+			t.Fatalf("message %q: %q missing or out of order", st.message, part)
+		}
+		last = i
 	}
 }
 
-func TestWithoutMissingVFsKeepsEveryOtherFailure(t *testing.T) {
-	err := withoutMissingVFs(errors.Join(
+// The driver reports what it offers per card, so one profile can meet more
+// than one list, and then each list names its cards.
+func TestStatusOfListsEachOfferOnceWithTheCardsThatMakeIt(t *testing.T) {
+	refusal := func(pf string, offered ...string) error {
+		return fmt.Errorf("%s: %w", pf, &UnsupportedProfileError{PF: pf, Profile: "NVIDIA_A100-4C", Offered: offered})
+	}
+	st := statusOf(errors.Join(
+		fmt.Errorf("0000:21:00.0: %w", &UnsupportedProfileError{PF: "0000:21:00.0", Profile: "NVIDIA_A40-48Q", Offered: []string{"NVIDIA_A40-24Q"}}),
+		refusal("0000:41:00.0", "NVIDIA_A100-10C"),
+		refusal("0000:42:00.0", "NVIDIA_A100-10C"),
+		refusal("0000:43:00.0", "NVIDIA_A100-7-40C"),
+	))
+	for _, line := range []string{
+		"0000:21:00.0: the card does not support NVIDIA_A40-48Q",
+		"0000:41:00.0, 0000:42:00.0, 0000:43:00.0: the cards do not support NVIDIA_A100-4C",
+		"instead of NVIDIA_A100-4C: 0000:41:00.0, 0000:42:00.0 offer NVIDIA_A100-10C",
+		"instead of NVIDIA_A100-4C: 0000:43:00.0 offers NVIDIA_A100-7-40C",
+		"instead of NVIDIA_A40-48Q the card offers NVIDIA_A40-24Q",
+	} {
+		if n := strings.Count(st.message, line); n != 1 {
+			t.Errorf("message %q has %q %d times, want once", st.message, line, n)
+		}
+	}
+}
+
+// Sixteen cards of one model refusing at once take one line, so with 29 types
+// offered the message still names each card and carries the whole list.
+func TestStatusOfFitsSixteenRefusalsAndTheirList(t *testing.T) {
+	var offered []string
+	for _, series := range []string{"A", "B", "C", "Q"} {
+		for _, size := range []int{1, 2, 3, 4, 6, 8, 12} {
+			offered = append(offered, fmt.Sprintf("NVIDIA_L40S-%d%s", size, series))
+		}
+	}
+	offered = append(offered, "NVIDIA_L40S-48Q")
+	var leaves []error
+	var pfs []string
+	for i := range 16 {
+		pf := fmt.Sprintf("0000:%02x:00.0", 0x18+i)
+		pfs = append(pfs, pf)
+		leaves = append(leaves, fmt.Errorf("%s: %w", pf, &UnsupportedProfileError{PF: pf, Profile: "NVIDIA_L40S-48C", Offered: offered}))
+	}
+	st := statusOf(errors.Join(leaves...))
+	if !strings.HasPrefix(st.message, strings.Join(pfs, ", ")+": ") ||
+		!strings.HasSuffix(st.message, "instead of NVIDIA_L40S-48C the cards offer "+strings.Join(offered, ", ")) {
+		t.Errorf("message %q, want every card named and the whole list they offer", st.message)
+	}
+}
+
+func TestStatusOfCutsALongMessage(t *testing.T) {
+	if st := statusOf(errors.New(strings.Repeat("x", 2000))); len(st.message) != 1024 || !strings.HasSuffix(st.message, "...") {
+		t.Errorf("message of %d bytes ending %q, want it cut to 1024 and marked", len(st.message), st.message[len(st.message)-3:])
+	}
+}
+
+func TestDropLeavesKeepsEveryFailureButMissingVFs(t *testing.T) {
+	err := dropLeaves(errors.Join(
 		&NoVirtualFunctionsError{Model: "10de:26b9"},
 		errors.New("0000:42:00.0: listing supported vGPU types: nvml down"),
-	))
+	), isMissingVFs)
 	if err == nil || !strings.Contains(err.Error(), "0000:42:00.0") || strings.Contains(err.Error(), "10de:26b9") {
-		t.Errorf("withoutMissingVFs = %v, want only the failing card", err)
+		t.Errorf("dropLeaves = %v, want only the failing card", err)
 	}
 }
 
@@ -685,7 +817,7 @@ func TestSyncReportsAModelWithoutVFsAsUnknownWithoutAWarning(t *testing.T) {
 
 // Each step is checked against the one before: the condition is patched only
 // when the outcome changes, its transition time moves only when the status
-// does, and each distinct failure is recorded on the node once.
+// does, and each change to a failure is recorded on the node once.
 func TestSyncReportsEachChangeOfOutcomeOnce(t *testing.T) {
 	root := t.TempDir()
 	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
@@ -735,6 +867,33 @@ func TestSyncReportsEachChangeOfOutcomeOnce(t *testing.T) {
 		if n := len(nodeWarnings(t, client)); n != step.warnings {
 			t.Errorf("step %d (%s): %d node warnings so far, want %d", i, step.profile, n, step.warnings)
 		}
+	}
+}
+
+// Without its pod name the agent has no condition to write: it reports a
+// failure as a node event and neither reads nor patches its own pod.
+func TestSyncWithoutAPodNameLeavesItsOwnPodAlone(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.StateDir = t.TempDir()
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	client.ClearActions()
+
+	_ = a.Sync(context.Background())
+	for _, action := range client.Actions() {
+		if action.GetResource().Resource != "pods" {
+			continue
+		}
+		if list, ok := action.(k8stesting.ListAction); ok && strings.Contains(list.GetListRestrictions().Fields.String(), "metadata.name") {
+			t.Errorf("listed pods by name %q without a pod name", list.GetListRestrictions().Fields)
+		}
+		if action.GetSubresource() == "status" {
+			t.Errorf("%s pods/status without a pod name", action.GetVerb())
+		}
+	}
+	if n := len(nodeWarnings(t, client)); n != 1 {
+		t.Errorf("%d node warnings, want the refusal recorded on the node", n)
 	}
 }
 

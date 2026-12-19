@@ -207,7 +207,7 @@ func TestEnvtest_AgentReportsWithTheChartsRights(t *testing.T) {
 		PodName:   pod.Name,
 		Log:       logr.Discard(),
 	}
-	a.report(ctx, node, &UnsupportedProfileError{Profile: "NVIDIA_L40S-48C"})
+	a.report(ctx, node, &UnsupportedProfileError{PF: "0000:41:00.0", Profile: "NVIDIA_L40S-48C"})
 
 	got, err := admin.CoreV1().Pods(policyNS).Get(ctx, pod.Name, metav1.GetOptions{})
 	must(err)
