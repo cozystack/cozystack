@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# Behavioural tests for the two post-delete cleanup hooks that reclaim storage
-# and ACME objects when an app release is uninstalled:
+# Behavioural tests for the two post-delete cleanup hooks that reclaim storage,
+# TLS Secrets and ACME objects when an app release is uninstalled:
 #
 #   packages/apps/qdrant/templates/hooks/cleanup-pvc.yaml
 #   packages/apps/harbor/templates/hooks/cleanup.yaml
@@ -160,7 +160,7 @@ persistentvolumeclaim/db-qdrant-test-0'
     cat "$tmp/out" "$tmp/err"
     false
   fi
-  if ! grep -q 'PVC cleanup complete' "$tmp/out"; then
+  if ! grep -q 'Cleanup complete' "$tmp/out"; then
     echo "FAIL: hook did not report completion"
     cat "$tmp/out" "$tmp/err"
     false
@@ -248,7 +248,7 @@ persistentvolumeclaim/db-qdrant-test-0'
     cat "$tmp/err"
     false
   fi
-  if grep -q 'PVC cleanup complete' "$tmp/out"; then
+  if grep -q 'Cleanup complete' "$tmp/out"; then
     echo "FAIL: hook reported completion after a failed delete"
     cat "$tmp/out"
     false
@@ -283,6 +283,74 @@ persistentvolumeclaim/db-qdrant-test-0'
   if ! grep -q 'failed to list PVCs' "$tmp/err"; then
     echo "FAIL: the failed listing was not named"
     cat "$tmp/err"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "qdrant hook deletes the release's TLS Secrets and fails when that delete fails" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  render_hook "$QDRANT_CHART" qdrant-test tenant-test qdrant-test-qdrant-cleanup "$tmp/hook.sh"
+
+  export KLOG="$tmp/calls"
+  export PVC_LIST=''
+  export EXISTING='qdrant-test-ca qdrant-test-tls'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when every delete succeeded"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q 'delete secret .* qdrant-test-ca qdrant-test-tls$' "$tmp/calls"; then
+    echo "FAIL: the TLS Secrets of the release were never deleted"
+    cat "$tmp/calls"
+    false
+  fi
+
+  # The PVC listing fails first, so this also shows that one failure does not
+  # skip the Secret delete after it.
+  : > "$tmp/calls"
+  export FAIL_GET='pvc' FAIL_DELETE='secret'
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: hook exited 0 although the Secret delete failed"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q '^ERROR: failed to delete TLS Secrets of qdrant-test in tenant-test (qdrant-test-ca qdrant-test-tls)' "$tmp/err"; then
+    echo "FAIL: the failed Secret delete was not reported by name"
+    cat "$tmp/err"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "qdrant hook leaves a configured wildcard Secret of the same name alone" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  render_hook "$QDRANT_CHART" myapp tenant-root myapp-qdrant-cleanup "$tmp/hook.sh" \
+    --set 'tls.enabled=false' --set '_cluster.wildcard-secret-name=myapp-tls'
+
+  export KLOG="$tmp/calls" PVC_LIST='' EXISTING='myapp-ca myapp-tls'
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when every delete succeeded"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q 'delete secret .* myapp-ca' "$tmp/calls"; then
+    echo "FAIL: the app's own CA Secret was not deleted"
+    cat "$tmp/calls"
+    false
+  fi
+  if grep -q 'delete secret .*myapp-tls' "$tmp/calls"; then
+    echo "FAIL: the shared wildcard Secret was deleted"
+    cat "$tmp/calls"
     false
   fi
   rm -rf "$tmp"
