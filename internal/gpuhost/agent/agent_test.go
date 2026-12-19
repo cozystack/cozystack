@@ -5,7 +5,12 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -42,6 +47,15 @@ func newAgent(t *testing.T, root string, objects ...runtime.Object) (*Agent, *fa
 		"cozystack.io/gpu-10de-26b9": "NVIDIA_L40S-24C",
 	}}}
 	client := fake.NewClientset(append(objects, node)...)
+	// The fake leaves generateName alone, so a second event would collide.
+	generated := 0
+	client.PrependReactor("create", "events", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if e := action.(k8stesting.CreateAction).GetObject().(*corev1.Event); e.Name == "" {
+			generated++
+			e.Name = fmt.Sprintf("%s%d", e.GenerateName, generated)
+		}
+		return false, nil, nil
+	})
 	return &Agent{
 		Client:         client,
 		NodeName:       "node1",
@@ -89,7 +103,193 @@ func TestSyncRestartsOnlyThisNodesVGPUPluginAfterWriting(t *testing.T) {
 	}
 }
 
-func TestSyncRestartsThePluginOnceAfterTheAgentStarts(t *testing.T) {
+func TestSyncLeavesThePluginAloneOnStartWhenNoRestartIsPending(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	a.StateDir = t.TempDir()
+
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !podNames(t, client)["mine"] {
+		t.Error("a fresh agent restarted the plugin although no restart was pending")
+	}
+	if pendingRestart(t, a.StateDir) {
+		t.Error("a restart is still recorded as pending after a sync that wrote nothing")
+	}
+}
+
+func TestSyncRestartsThePluginWhenARestartWasPending(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	a.StateDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(a.StateDir, pendingRestartFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if podNames(t, client)["mine"] {
+		t.Error("the plugin was not restarted although a restart was pending")
+	}
+	if pendingRestart(t, a.StateDir) {
+		t.Error("the restart is still recorded as pending after it happened")
+	}
+}
+
+// The first agent dies right after its sysfs write, before it gets to the
+// plugin; a second agent on the same node must still restart the plugin.
+func TestSyncRestartsThePluginAfterTheAgentDiedBetweenWriteAndRestart(t *testing.T) {
+	root := t.TempDir()
+	stateDir := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+	)
+	first, _ := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	first.StateDir = stateDir
+	orig := writeSysfs
+	t.Cleanup(func() { writeSysfs = orig })
+	writeSysfs = func(path, value string) error {
+		if err := orig(path, value); err != nil {
+			return err
+		}
+		panic("agent killed")
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_ = first.Sync(context.Background())
+		t.Fatal("the first agent survived its write")
+	}()
+	writeSysfs = orig
+	if current(t, root, "0000:41:00.4") != l40s24C {
+		t.Fatal("the first agent did not write the profile")
+	}
+	if !pendingRestart(t, stateDir) {
+		t.Fatal("no pending restart was recorded for the written profile")
+	}
+
+	second, secondClient := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	second.StateDir = stateDir
+	if err := second.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if podNames(t, secondClient)["mine"] {
+		t.Error("the second agent did not restart the plugin, so the written profile stays unadvertised")
+	}
+	if pendingRestart(t, stateDir) {
+		t.Error("the restart is still recorded as pending after the second agent made it")
+	}
+}
+
+func TestSyncKeepsThePendingRestartWhenTheRestartFails(t *testing.T) {
+	root := t.TempDir()
+	stateDir := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+	)
+	first, firstClient := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	first.StateDir = stateDir
+	firstClient.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver unavailable")
+	})
+	if err := first.Sync(context.Background()); err == nil {
+		t.Fatal("no error when the plugin pod could not be deleted")
+	}
+	if !pendingRestart(t, stateDir) {
+		t.Fatal("the pending restart was cleared although the restart failed")
+	}
+
+	second, secondClient := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	second.StateDir = stateDir
+	if err := second.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if podNames(t, secondClient)["mine"] {
+		t.Error("the next agent did not make the restart the first one failed")
+	}
+}
+
+// A marker the agent cannot look for is not a marker that is absent: taking
+// it for one would skip the restart a dead agent left pending.
+func TestSyncRestartsAPendingRestartItCouldNotSeeAtFirst(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels))
+	a.StateDir = filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(a.StateDir, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.Sync(context.Background()); err == nil {
+		t.Fatal("no error when the state directory is a file")
+	}
+	if err := os.Remove(a.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(a.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a.StateDir, pendingRestartFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if podNames(t, client)["plugin-a"] {
+		t.Error("the plugin was not restarted although a restart was pending")
+	}
+}
+
+func TestSyncReportsAPendingRestartItCannotClear(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, _ := newAgent(t, root, pluginPod("plugin-a", "node1", vgpuPluginLabels))
+	a.StateDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(a.StateDir, pendingRestartFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a.StateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(a.StateDir, 0o755) })
+
+	if err := a.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "clearing the pending plugin restart") {
+		t.Errorf("Sync returned %v, want the marker it could not clear", err)
+	}
+}
+
+func TestSyncWritesNoProfileWhenItCannotRecordAPendingRestart(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+	)
+	a, _ := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
+	a.StateDir = filepath.Join(t.TempDir(), "missing")
+
+	if err := a.Sync(context.Background()); err == nil {
+		t.Fatal("no error when the pending restart cannot be recorded")
+	}
+	if got := current(t, root, "0000:41:00.4"); got != "0" {
+		t.Errorf("current_vgpu_type = %s, written without a record of the restart it needs", got)
+	}
+}
+
+func pendingRestart(t *testing.T, dir string) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(dir, pendingRestartFile))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestSyncRestartsThePluginOnceAfterTheAgentStartsWithoutAStateDir(t *testing.T) {
 	root := t.TempDir()
 	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
 	a, client := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
@@ -121,7 +321,7 @@ func TestSyncRestartsThePluginWhenAnotherCardFails(t *testing.T) {
 		vf{addr: "0000:81:00.4", current: "0", creatable: []string{l40s24C}},
 	)
 	a, client := newAgent(t, root)
-	a.pluginCurrent = true
+	a.StateDir = t.TempDir()
 	a.Namer = &fakeNamer{
 		names:  map[string]map[string]string{"0000:41:00.0": l40sNames},
 		errFor: map[string]error{"0000:81:00.0": errors.New("nvml down")},
@@ -173,7 +373,7 @@ func TestSyncWritesNothingOnAPassthroughNode(t *testing.T) {
 		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
 	)
 	a, client := newAgent(t, root, pluginPod("mine", "node1", vgpuPluginLabels))
-	a.pluginCurrent = true
+	a.StateDir = t.TempDir()
 	node, _ := client.CoreV1().Nodes().Get(context.Background(), "node1", metav1.GetOptions{})
 	node.Labels[gpuhost.WorkloadLabel] = gpuhost.WorkloadPassthrough
 	if _, err := client.CoreV1().Nodes().Update(context.Background(), node, metav1.UpdateOptions{}); err != nil {
@@ -201,5 +401,415 @@ func TestSyncTreatsAPluginPodGoneBeforeTheDeleteAsRestarted(t *testing.T) {
 	}
 	if !a.pluginCurrent {
 		t.Error("the restart is retried although the pod was already gone")
+	}
+}
+
+func agentPod(name string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Spec:       corev1.PodSpec{NodeName: "node1"},
+	}
+}
+
+func layoutCondition(t *testing.T, client *fake.Clientset, pod string) *corev1.PodCondition {
+	t.Helper()
+	p, err := client.CoreV1().Pods(testNamespace).Get(context.Background(), pod, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range p.Status.Conditions {
+		if p.Status.Conditions[i].Type == LayoutAppliedCondition {
+			return &p.Status.Conditions[i]
+		}
+	}
+	return nil
+}
+
+func nodeWarnings(t *testing.T, client *fake.Clientset) []corev1.Event {
+	t.Helper()
+	events, err := client.CoreV1().Events("default").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []corev1.Event
+	for _, e := range events.Items {
+		if e.Type == corev1.EventTypeWarning && e.InvolvedObject.Kind == "Node" && e.InvolvedObject.Name == "node1" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func setProfile(t *testing.T, client *fake.Clientset, profile string) {
+	t.Helper()
+	node, err := client.CoreV1().Nodes().Get(context.Background(), "node1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.Labels["cozystack.io/gpu-10de-26b9"] = profile
+	if _, err := client.CoreV1().Nodes().Update(context.Background(), node, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncReportsARefusedProfileOnItsPodAndNode(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	setProfile(t, client, "NVIDIA_L40S-48C")
+
+	if err := a.Sync(context.Background()); err == nil {
+		t.Fatal("no error for a profile the card does not offer")
+	}
+	cond := layoutCondition(t, client, "agent-node1")
+	if cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != "ProfileNotSupported" ||
+		!strings.Contains(cond.Message, "NVIDIA_L40S-48C") {
+		t.Errorf("condition = %+v, want False/ProfileNotSupported naming the profile", cond)
+	}
+	warnings := nodeWarnings(t, client)
+	if len(warnings) != 1 || warnings[0].Reason != "ProfileNotSupported" || !strings.Contains(warnings[0].Message, "NVIDIA_L40S-48C") {
+		t.Errorf("node warnings = %+v, want one ProfileNotSupported naming the profile", warnings)
+	}
+}
+
+func TestSyncTurnsTheConditionTrueOnceTheLayoutIsFixed(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	_ = a.Sync(context.Background())
+
+	setProfile(t, client, "NVIDIA_L40S-24C")
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cond := layoutCondition(t, client, "agent-node1")
+	if cond == nil || cond.Status != corev1.ConditionTrue || cond.Reason != "Applied" {
+		t.Errorf("condition = %+v, want True/Applied once the layout names a profile the card offers", cond)
+	}
+	if n := len(nodeWarnings(t, client)); n != 1 {
+		t.Errorf("%d node warnings, want only the one from the refusal", n)
+	}
+
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	_ = a.Sync(context.Background())
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionFalse {
+		t.Errorf("condition = %+v, want False again after the layout breaks again", cond)
+	}
+	if n := len(nodeWarnings(t, client)); n != 2 {
+		t.Errorf("%d node warnings, want a second one for the same failure after it was fixed", n)
+	}
+}
+
+func TestSyncRetriesAWarningItCouldNotRecord(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root)
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	failing := true
+	client.PrependReactor("create", "events", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return failing, nil, errors.New("apiserver unavailable")
+	})
+
+	_ = a.Sync(context.Background())
+	failing = false
+	_ = a.Sync(context.Background())
+	if n := len(nodeWarnings(t, client)); n != 1 {
+		t.Errorf("%d node warnings, want the one that failed recorded on the next sync", n)
+	}
+}
+
+func TestStatusOfReportsTheFailureThatNeedsTheOperator(t *testing.T) {
+	noVFs := &NoVirtualFunctionsError{Model: "10de:26b9"}
+	unsupported := fmt.Errorf("0000:41:00.0: %w", &UnsupportedProfileError{Profile: "NVIDIA_L40S-48C"})
+	broken := errors.New("0000:42:00.0: listing supported vGPU types: nvml down")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status corev1.ConditionStatus
+		reason string
+	}{
+		{"a failure outranks an unsupported profile", errors.Join(unsupported, broken), corev1.ConditionFalse, "ApplyFailed"},
+		{"an unsupported profile outranks missing VFs", errors.Join(noVFs, unsupported), corev1.ConditionFalse, "ProfileNotSupported"},
+		{"missing VFs alone are not a failure", errors.Join(noVFs), corev1.ConditionUnknown, "NoVirtualFunctions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if st := statusOf(tc.err); st.status != tc.status || st.reason != tc.reason {
+				t.Errorf("statusOf = %s/%s, want %s/%s", st.status, st.reason, tc.status, tc.reason)
+			}
+		})
+	}
+}
+
+func TestStatusOfCutsALongMessage(t *testing.T) {
+	if st := statusOf(errors.New(strings.Repeat("x", 2000))); len(st.message) != 1024 {
+		t.Errorf("message of %d bytes, want it cut to 1024", len(st.message))
+	}
+}
+
+func TestWithoutMissingVFsKeepsEveryOtherFailure(t *testing.T) {
+	err := withoutMissingVFs(errors.Join(
+		&NoVirtualFunctionsError{Model: "10de:26b9"},
+		errors.New("0000:42:00.0: listing supported vGPU types: nvml down"),
+	))
+	if err == nil || !strings.Contains(err.Error(), "0000:42:00.0") || strings.Contains(err.Error(), "10de:26b9") {
+		t.Errorf("withoutMissingVFs = %v, want only the failing card", err)
+	}
+}
+
+func TestSyncReportsACatalogItCannotReadAsApplyFailed(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+
+	_ = a.Sync(context.Background())
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != "ApplyFailed" {
+		t.Errorf("condition = %+v, want False/ApplyFailed", cond)
+	}
+}
+
+func TestSyncDoesNotRewriteAnUnchangedCondition(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	a.StateDir = t.TempDir()
+
+	for range 3 {
+		if err := a.Sync(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patches := 0
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "patch" && action.GetSubresource() == "status" {
+			patches++
+		}
+	}
+	if patches != 1 {
+		t.Errorf("%d status patches over three identical syncs, want 1", patches)
+	}
+}
+
+func TestSyncRetriesAConditionItCouldNotWrite(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	a.StateDir = t.TempDir()
+	failing := true
+	client.PrependReactor("patch", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if failing && action.GetSubresource() == "status" {
+			return true, nil, errors.New("apiserver unavailable")
+		}
+		return false, nil, nil
+	})
+
+	_ = a.Sync(context.Background())
+	failing = false
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionTrue {
+		t.Errorf("condition = %+v, want True written on the sync after the failed patch", cond)
+	}
+}
+
+func TestSyncWarnsOnTheNodeWhenTheConditionCannotBeWritten(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	client.PrependReactor("patch", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return action.GetSubresource() == "status", nil, errors.New("forbidden")
+	})
+
+	_ = a.Sync(context.Background())
+	if n := len(nodeWarnings(t, client)); n != 1 {
+		t.Errorf("%d node warnings, want 1 although the condition could not be written", n)
+	}
+}
+
+func TestSyncKeepsTheTransitionTimeWhileTheStatusStays(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	_ = a.Sync(context.Background())
+	first := layoutCondition(t, client, "agent-node1").LastTransitionTime
+
+	time.Sleep(1100 * time.Millisecond)
+	setProfile(t, client, "NVIDIA_L40S-8C")
+	_ = a.Sync(context.Background())
+	cond := layoutCondition(t, client, "agent-node1")
+	if !strings.Contains(cond.Message, "NVIDIA_L40S-8C") {
+		t.Fatalf("condition = %+v, want the new refusal", cond)
+	}
+	if !cond.LastTransitionTime.Equal(&first) {
+		t.Errorf("lastTransitionTime moved from %v to %v while the status stayed False", first, cond.LastTransitionTime)
+	}
+}
+
+func TestSyncReportsAModelWithoutVFsAsUnknownWithoutAWarning(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9")
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	a.StateDir = t.TempDir()
+
+	if err := a.Sync(context.Background()); err != nil {
+		t.Errorf("Sync returned %v for VFs that do not exist yet", err)
+	}
+	cond := layoutCondition(t, client, "agent-node1")
+	if cond == nil || cond.Status != corev1.ConditionUnknown || cond.Reason != "NoVirtualFunctions" {
+		t.Errorf("condition = %+v, want Unknown/NoVirtualFunctions", cond)
+	}
+	if n := len(nodeWarnings(t, client)); n != 0 {
+		t.Errorf("%d node warnings for VFs that a boot creates a moment later", n)
+	}
+}
+
+// Each step is checked against the one before: the condition is patched only
+// when the outcome changes, its transition time moves only when the status
+// does, and each distinct failure is recorded on the node once.
+func TestSyncReportsEachChangeOfOutcomeOnce(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	pod := agentPod("agent-node1")
+	earlier := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	pod.Status.Conditions = []corev1.PodCondition{{
+		Type: LayoutAppliedCondition, Status: corev1.ConditionFalse, Reason: "ProfileNotSupported",
+		Message: "old", LastTransitionTime: earlier,
+	}}
+	a, client := newAgent(t, root, pod)
+	a.PodName = "agent-node1"
+	a.StateDir = t.TempDir()
+	patches := 0
+	client.PrependReactor("patch", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() == "status" {
+			patches++
+		}
+		return false, nil, nil
+	})
+
+	for i, step := range []struct {
+		profile     string
+		status      corev1.ConditionStatus
+		patches     int
+		keptEarlier bool
+		warnings    int
+	}{
+		{"NVIDIA_L40S-48C", corev1.ConditionFalse, 1, true, 1},
+		{"NVIDIA_L40S-48C", corev1.ConditionFalse, 1, true, 1},
+		{"NVIDIA_L40S-24C", corev1.ConditionTrue, 2, false, 1},
+		{"NVIDIA_L40S-48C", corev1.ConditionFalse, 3, false, 2},
+		{"NVIDIA_L40S-8C", corev1.ConditionFalse, 4, false, 3},
+	} {
+		setProfile(t, client, step.profile)
+		_ = a.Sync(context.Background())
+		cond := layoutCondition(t, client, "agent-node1")
+		if cond == nil || cond.Status != step.status {
+			t.Fatalf("step %d (%s): condition = %+v, want %s", i, step.profile, cond, step.status)
+		}
+		if patches != step.patches {
+			t.Errorf("step %d (%s): %d status patches so far, want %d", i, step.profile, patches, step.patches)
+		}
+		if kept := cond.LastTransitionTime.Equal(&earlier); kept != step.keptEarlier {
+			t.Errorf("step %d (%s): transition time %v, kept from before = %t, want %t",
+				i, step.profile, cond.LastTransitionTime, kept, step.keptEarlier)
+		}
+		if n := len(nodeWarnings(t, client)); n != step.warnings {
+			t.Errorf("step %d (%s): %d node warnings so far, want %d", i, step.profile, n, step.warnings)
+		}
+	}
+}
+
+func TestSyncKeepsTheTransitionTimeAcrossAnAgentRestart(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	pod := agentPod("agent-node1")
+	earlier := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	pod.Status.Conditions = []corev1.PodCondition{{
+		Type: LayoutAppliedCondition, Status: corev1.ConditionFalse, Reason: "ProfileNotSupported",
+		Message: "old", LastTransitionTime: earlier,
+	}}
+	a, client := newAgent(t, root, pod)
+	a.PodName = "agent-node1"
+	setProfile(t, client, "NVIDIA_L40S-48C")
+
+	_ = a.Sync(context.Background())
+	cond := layoutCondition(t, client, "agent-node1")
+	if cond == nil || !cond.LastTransitionTime.Equal(&earlier) {
+		t.Errorf("condition = %+v, want the transition time %v kept from before the agent restarted", cond, earlier)
+	}
+}
+
+func TestSyncKeepsTheTransitionTimeOfAConditionWrittenLate(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	failing := true
+	client.PrependReactor("patch", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if failing && action.GetSubresource() == "status" {
+			return true, nil, errors.New("apiserver unavailable")
+		}
+		return false, nil, nil
+	})
+	setProfile(t, client, "NVIDIA_L40S-48C")
+	_ = a.Sync(context.Background())
+
+	time.Sleep(2100 * time.Millisecond)
+	retry := time.Now()
+	failing = false
+	_ = a.Sync(context.Background())
+	cond := layoutCondition(t, client, "agent-node1")
+	if cond == nil || cond.Status != corev1.ConditionFalse {
+		t.Fatalf("condition = %+v, want False after the retry", cond)
+	}
+	if !cond.LastTransitionTime.Before(&metav1.Time{Time: retry.Add(-time.Second)}) {
+		t.Errorf("lastTransitionTime %v is the retry at %v, not the transition", cond.LastTransitionTime, retry)
+	}
+}
+
+func TestSyncWritesNoConditionBeforeItCouldReadThePod(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	a, client := newAgent(t, root, agentPod("agent-node1"))
+	a.PodName = "agent-node1"
+	a.StateDir = t.TempDir()
+	failing := true
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if failing {
+			return true, nil, errors.New("forbidden")
+		}
+		return false, nil, nil
+	})
+
+	_ = a.Sync(context.Background())
+	if cond := layoutCondition(t, client, "agent-node1"); cond != nil {
+		t.Errorf("condition %+v written before the existing one could be read", cond)
+	}
+	failing = false
+	_ = a.Sync(context.Background())
+	if cond := layoutCondition(t, client, "agent-node1"); cond == nil || cond.Status != corev1.ConditionTrue {
+		t.Errorf("condition = %+v, want True once the pod could be read", cond)
 	}
 }

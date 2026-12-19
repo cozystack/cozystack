@@ -1,0 +1,45 @@
+{{- /*
+  The agent's Role lets it patch the status of any pod in this namespace. This
+  narrows that to its own pod, named by the pod-name and pod-uid claims of its
+  token, and among that pod's conditions to the layout condition: every other
+  condition must stay as it was.
+*/ -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-host-agent-layout-condition
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/status"]
+  matchConditions:
+    - name: agent
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:gpu-host-agent"
+  variables:
+    - name: others
+      expression: >-
+        has(object.status.conditions) ? object.status.conditions.filter(c, c.type != 'cozystack.io/GPULayoutApplied') : []
+    - name: oldOthers
+      expression: >-
+        has(oldObject.status.conditions) ? oldObject.status.conditions.filter(c, c.type != 'cozystack.io/GPULayoutApplied') : []
+  validations:
+    - expression: >-
+        'authentication.kubernetes.io/pod-name' in request.userInfo.extra &&
+        object.metadata.name in request.userInfo.extra['authentication.kubernetes.io/pod-name'] &&
+        'authentication.kubernetes.io/pod-uid' in request.userInfo.extra &&
+        object.metadata.uid in request.userInfo.extra['authentication.kubernetes.io/pod-uid']
+      message: the GPU host agent may patch the status of its own pod only
+    - expression: variables.others == variables.oldOthers
+      message: the GPU host agent may change only the cozystack.io/GPULayoutApplied condition
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-host-agent-layout-condition
+spec:
+  policyName: gpu-host-agent-layout-condition
+  validationActions: ["Deny"]
