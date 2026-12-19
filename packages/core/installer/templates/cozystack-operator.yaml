@@ -232,10 +232,26 @@ spec:
         {{- end }}
       hostNetwork: true
       tolerations:
+      # The NoExecute side of not-ready and unreachable is bounded so the pod
+      # leaves a node that is gone; unbounded, it stays bound there and nothing
+      # is reconciled until the node returns. Kubernetes rejects tolerationSeconds
+      # on any other effect, so NoSchedule keeps its own unbounded entry and the
+      # pod can still be scheduled onto a not-ready node while bootstrapping.
+      # The bootstrap-only taints below stay unbounded.
       - key: "node.kubernetes.io/not-ready"
         operator: "Exists"
+        effect: "NoSchedule"
+      - key: "node.kubernetes.io/not-ready"
+        operator: "Exists"
+        effect: "NoExecute"
+        tolerationSeconds: 300
       - key: "node.kubernetes.io/unreachable"
         operator: "Exists"
+        effect: "NoSchedule"
+      - key: "node.kubernetes.io/unreachable"
+        operator: "Exists"
+        effect: "NoExecute"
+        tolerationSeconds: 300
       - key: "node.cilium.io/agent-not-ready"
         operator: "Exists"
       - key: "node.cloudprovider.kubernetes.io/uninitialized"
