@@ -22,7 +22,7 @@ import (
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 )
 
-// Class is the part of a GPUClass that capacity reads.
+// Class is the part of a GPUClass that capacity and admission read.
 type Class struct {
 	Name         string
 	ResourceName corev1.ResourceName
@@ -38,4 +38,16 @@ func ClassFrom(c *cozyv1alpha1.GPUClass) Class {
 		out.ResourceName = corev1.ResourceName(dp.ResourceName)
 	}
 	return out
+}
+
+// EffectiveMaxCount returns how many GPUs of the class one VM may take,
+// and false when nothing beyond one node's GPUs limits it.
+func EffectiveMaxCount(spec *cozyv1alpha1.GPUClassSpec) (int32, bool) {
+	if spec.MaxCount != nil {
+		return *spec.MaxCount, true
+	}
+	if spec.Mode == cozyv1alpha1.GPUModeVGPU {
+		return 1, true
+	}
+	return 0, false
 }

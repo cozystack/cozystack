@@ -17,6 +17,7 @@ limitations under the License.
 package gpu
 
 import (
+	"slices"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -87,5 +88,27 @@ func TestPermittedResourceNamesSkipsAnEntryWithoutAName(t *testing.T) {
 	}, "spec", "configuration", "permittedHostDevices")
 	if got, err := PermittedResourceNames(kv); err != nil || got == nil || got.Len() != 0 {
 		t.Fatalf("permitted = %q, %v, want a set table with no names", sets.List(got), err)
+	}
+}
+
+func TestPermittedGPUNames(t *testing.T) {
+	kv := &unstructured.Unstructured{Object: map[string]any{}}
+	if got := PermittedGPUNames(kv); got != nil {
+		t.Fatalf("an unset table names no GPU, got %v", got)
+	}
+	_ = unstructured.SetNestedField(kv.Object, map[string]any{
+		"pciHostDevices": []any{
+			map[string]any{"pciVendorSelector": "10de:26B9", "resourceName": "nvidia.com/L40S"},
+			map[string]any{"pciVendorSelector": "10DE:2335", "resourceName": "nvidia.com/H200"},
+			map[string]any{"pciVendorSelector": "15B3:101E", "resourceName": "nvidia.com/hostdev"},
+		},
+		"mediatedDevices": []any{
+			map[string]any{"mdevNameSelector": "GRID A100-40C", "resourceName": "nvidia.com/GRID_A100-40C"},
+		},
+	}, "spec", "configuration", "permittedHostDevices")
+	got := PermittedGPUNames(kv)
+	slices.Sort(got)
+	if want := []string{"nvidia.com/GRID_A100-40C", "nvidia.com/H200", "nvidia.com/L40S"}; !slices.Equal(got, want) {
+		t.Fatalf("GPU names = %v, want %v: the 10DE PCI and mdev entries, not the NIC", got, want)
 	}
 }
