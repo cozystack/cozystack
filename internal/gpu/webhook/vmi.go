@@ -36,13 +36,13 @@ import (
 	"github.com/cozystack/cozystack/internal/gpu/model"
 )
 
-// licenseVolume names the license volume and its disk. A VMI takes vGPUs
+// licenseVolume names the license volume and its CD-ROM. A VMI takes vGPUs
 // of one class only, so it has at most one.
 const licenseVolume = "gpu-license"
 
 // MutateVMI resolves the class entries of a labelled VMI and writes one
 // gpus entry per GPU unit with the class's resource name, and the license
-// disk of a licensed vGPU class. KubeVirt renders the launcher pod from
+// CD-ROM of a licensed vGPU class. KubeVirt renders the launcher pod from
 // the VMI spec, which nothing else can change afterwards, so the entries
 // are complete here or the VMI is refused. Capacity is not checked: a VM
 // short of a free unit waits in Scheduling.
@@ -99,7 +99,7 @@ func (h *Handler) MutateVMI(ctx context.Context, req admission.Request) admissio
 	if err := unstructured.SetNestedSlice(u.Object, desired, "spec", "domain", "devices", "gpus"); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	licenseOps, problem := licensePatch(u, entries, classes)
+	licenseOps, problem := licensePatch(u, kv, entries, classes)
 	if problem != "" {
 		return admission.Denied(problem)
 	}
@@ -266,12 +266,56 @@ func appendOp(u *unstructured.Unstructured, value any, path ...string) jsonpatch
 	return setOp(u, []any{value}, path...)
 }
 
+// licenseCDRomBus is the CD-ROM bus KubeVirt v1.9.0 admits on each
+// architecture. Its arm64 and s390x defaults give a CD-ROM virtio, which its
+// own validator refuses (pkg/storage/admitters/disks.go validateBusSupport),
+// so the bus is always set here. An unknown architecture gets sata: KubeVirt
+// refuses the architecture itself.
+var licenseCDRomBus = map[string]string{"amd64": "sata", "arm64": "scsi", "s390x": "scsi"}
+
+// licenseBus picks the CD-ROM bus for the VMI's architecture. A VMI without
+// one runs on the cluster default, which KubeVirt reads from the KubeVirt
+// CR's status and lets override the spec field
+// (pkg/virt-config/configuration.go:319-320); virt-operator writes status
+// from that spec field or its own runtime.GOARCH. The spec field counts only
+// while status is still empty.
+func licenseBus(u, kv *unstructured.Unstructured) string {
+	arch, _, _ := unstructured.NestedString(u.Object, "spec", "architecture")
+	if arch == "" && kv != nil {
+		arch, _, _ = unstructured.NestedString(kv.Object, "status", "defaultArchitecture")
+		if arch == "" {
+			arch, _, _ = unstructured.NestedString(kv.Object, "spec", "configuration", "architectureConfiguration", "defaultArchitecture")
+		}
+	}
+	if bus := licenseCDRomBus[arch]; bus != "" {
+		return bus
+	}
+	return licenseCDRomBus["amd64"]
+}
+
+// licenseCDRomMatches tells whether a disk entry is the license CD-ROM,
+// including after KubeVirt's mutator has defaulted its bus, readonly and tray.
+func licenseCDRomMatches(m map[string]any) bool {
+	cdrom, ok := m["cdrom"].(map[string]any)
+	if !ok || len(m) != 2 {
+		return false
+	}
+	for k := range cdrom {
+		if k != "bus" && k != "readonly" && k != "tray" {
+			return false
+		}
+	}
+	return true
+}
+
 // licensePatch adds the license copy of the VMI's licensed vGPU class as a
-// secret volume with the GPULICENSE label, and its disk after the VMI's
-// other disks without a bootOrder, so the boot order does not change.
+// secret volume with the GPULICENSE label, and a CD-ROM for it after the
+// VMI's other disks without a bootOrder, so the boot order does not change.
+// A CD-ROM, not a disk: Windows mounts the ISO9660 image KubeVirt makes of a
+// secret volume only from a CD-ROM device.
 // The copy may not exist yet: kubelet then keeps the launcher pod from
 // starting until it does.
-func licensePatch(u *unstructured.Unstructured, entries []model.ClassEntry, classes map[string]*cozyv1alpha1.GPUClass) ([]jsonpatch.Operation, string) {
+func licensePatch(u, kv *unstructured.Unstructured, entries []model.ClassEntry, classes map[string]*cozyv1alpha1.GPUClass) ([]jsonpatch.Operation, string) {
 	var class string
 	for _, e := range entries {
 		if c := classes[e.ClassName]; c.Spec.Mode == cozyv1alpha1.GPUModeVGPU && c.Spec.License != nil {
@@ -285,15 +329,16 @@ func licensePatch(u *unstructured.Unstructured, entries []model.ClassEntry, clas
 		"secretName":  gpu.LicenseSecretName(class),
 		"volumeLabel": gpu.LicenseVolumeLabel,
 	}}
-	disk := map[string]any{"name": licenseVolume, "disk": map[string]any{"bus": "virtio"}}
+	disk := map[string]any{"name": licenseVolume, "cdrom": map[string]any{"bus": licenseBus(u, kv)}}
 	var ops []jsonpatch.Operation
 	for _, want := range []struct {
 		value map[string]any
 		kind  string
 		path  []string
+		same  func(map[string]any) bool
 	}{
-		{volume, "volume", []string{"spec", "volumes"}},
-		{disk, "disk", []string{"spec", "domain", "devices", "disks"}},
+		{volume, "volume", []string{"spec", "volumes"}, func(m map[string]any) bool { return reflect.DeepEqual(m, volume) }},
+		{disk, "disk", []string{"spec", "domain", "devices", "disks"}, licenseCDRomMatches},
 	} {
 		list, _, _ := unstructured.NestedSlice(u.Object, want.path...)
 		found := false
@@ -302,7 +347,7 @@ func licensePatch(u *unstructured.Unstructured, entries []model.ClassEntry, clas
 			if m["name"] != licenseVolume {
 				continue
 			}
-			if !reflect.DeepEqual(m, want.value) {
+			if !want.same(m) {
 				return nil, fmt.Sprintf("the VMI has a %s %s of its own, which the license of GPUClass %s needs", want.kind, licenseVolume, class)
 			}
 			found = true
