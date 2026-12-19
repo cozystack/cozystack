@@ -26,6 +26,8 @@ The script runs the same `cosign verify-blob` before it returns, so a signature 
 
 `promote-rc.yaml` runs the `hack/upload-assets.sh` of the rc tree, not the dispatch ref's. A stable release is therefore signed only when its rc was tagged from a tree that has `hack/sign-release-assets.sh`, and a maintenance line starts carrying signatures once that script is backported to its `release-X.Y` branch.
 
+The first release with the signed checksums, the SBOMs and the image list is v1.8.0-rc.1, and the first stable one is v1.8.0. The scripts are not backported to `release-1.6` or `release-1.7`, so v1.6.x and v1.7.x releases carry only `cozypkg-checksums.txt`, which is unsigned. The build provenance below came later: v1.8.1 and older releases do not have it.
+
 ### Build provenance
 
 A release whose tree writes `cozystack-checksums.txt` also carries `cozystack-provenance.intoto.jsonl`: a Sigstore bundle with a SLSA build provenance statement, made by [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) right after `make upload_assets`, in `tags.yaml::prepare-release` for a pre-release and `promote-rc.yaml::promote` for a stable one. Its subjects are every file `cozystack-checksums.txt` names, and it is signed keylessly as the same run, so its certificate names the same workflow as the checksums signature. The same attestation is stored in the repository's attestations, where the GitHub CLI finds it by the digest of a downloaded asset:
