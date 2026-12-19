@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -26,6 +27,9 @@ var LauncherLabels = map[string]string{"kubevirt.io": "virt-launcher"}
 type Reconciler struct {
 	client.Client
 	Layout *gpuhost.Layout
+	// Recorder records a waiting layout change on the node. Nil records
+	// nothing.
+	Recorder events.EventRecorder
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
@@ -62,7 +66,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if apierrors.IsNotFound(err) {
 		return reconcile.Result{}, nil
 	}
+	if err == nil {
+		r.recordWait(node, changes[gpuhost.LayoutPendingLabel])
+	}
 	return reconcile.Result{}, err
+}
+
+// recordWait tells the hoster, next to the pending label, what a waiting
+// layout change needs from them.
+func (r *Reconciler) recordWait(node *corev1.Node, pending *string) {
+	if r.Recorder == nil || pending == nil {
+		return
+	}
+	if *pending == "true" {
+		r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, "LayoutChangeWaitsForGPUVMs", "DeferLayoutChange",
+			"A layout change to the vGPU profiles of this node waits until no GPU VM runs here. Move or stop the GPU VMs to let it apply.")
+		return
+	}
+	r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, "LayoutChangeWaitsForReboot", "DeferLayoutChange",
+		"The node layout removed a vGPU profile from this node. The profile stays on its VFs until the node boots again. Reboot the node to finish the change.")
 }
 
 // selectable drops the labels this controller writes, so a selector can never

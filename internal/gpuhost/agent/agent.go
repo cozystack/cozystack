@@ -4,14 +4,19 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -29,16 +34,63 @@ type Agent struct {
 	Namer          TypeNamer
 	Log            logr.Logger
 
-	// pluginCurrent is false until the plugin has been restarted once by this
-	// process: a write whose restart failed before the agent itself restarted
-	// leaves no trace in sysfs, so every start restarts the plugin once.
-	pluginCurrent bool
+	// StateDir holds a marker for a profile write whose plugin restart has
+	// not happened yet. It has to outlive the agent's container and must not
+	// outlive the node's boot, as a directory under the host's /run does.
+	// Empty means no marker, and then every start restarts the plugin once,
+	// since a write whose restart was lost leaves no trace in sysfs.
+	StateDir string
+
+	// PodName is the agent's own pod, which carries LayoutAppliedCondition.
+	// Empty reports only failures, as events on the node.
+	PodName string
+
+	started        bool
+	pluginCurrent  bool
+	condReported   *layoutStatus
+	eventReported  *layoutStatus
+	podObserved    bool
+	observed       corev1.ConditionStatus
+	transitionTime metav1.Time
 }
 
-// Sync applies the node's profiles once.
+const pendingRestartFile = "plugin-restart-pending"
+
+// LayoutAppliedCondition on the agent's pod says whether the node's GPUs carry
+// the profiles its model labels ask for. The labels are only the request: a
+// profile the card does not offer leaves the GPUs as they are and turns this
+// condition False.
+const LayoutAppliedCondition corev1.PodConditionType = "cozystack.io/GPULayoutApplied"
+
+type layoutStatus struct {
+	status  corev1.ConditionStatus
+	reason  string
+	message string
+}
+
+// Sync applies the node's profiles once and reports the outcome.
 func (a *Agent) Sync(ctx context.Context) error {
 	node, err := a.Client.CoreV1().Nodes().Get(ctx, a.NodeName, metav1.GetOptions{})
 	if err != nil {
+		return err
+	}
+	err = a.syncProfiles(ctx, node)
+	a.report(ctx, node, err)
+	return withoutMissingVFs(err)
+}
+
+func (a *Agent) syncProfiles(ctx context.Context, node *corev1.Node) error {
+	if !a.started {
+		pending, err := a.restartPending()
+		if err != nil {
+			return err
+		}
+		a.pluginCurrent = a.StateDir != "" && !pending
+		a.started = true
+	}
+	// Recorded before any write, so an agent that dies between a write and
+	// the restart leaves the marker for the next one.
+	if err := a.recordPendingRestart(); err != nil {
 		return err
 	}
 	changed, applyErr := Apply(a.SysfsRoot, DesiredProfiles(node.Labels), a.Namer, a.Log)
@@ -51,7 +103,194 @@ func (a *Agent) Sync(ctx context.Context) error {
 		}
 		a.pluginCurrent = true
 	}
-	return applyErr
+	return errors.Join(applyErr, a.clearPendingRestart())
+}
+
+func statusOf(err error) layoutStatus {
+	if err == nil {
+		return layoutStatus{corev1.ConditionTrue, "Applied", "Every GPU with VFs on the NVIDIA vGPU framework, of a model the node's labels give a profile, carries at least one instance of that profile."}
+	}
+	unsupported, other := false, false
+	forEachLeaf(err, func(e error) {
+		var u *UnsupportedProfileError
+		var n *NoVirtualFunctionsError
+		switch {
+		case errors.As(e, &u):
+			unsupported = true
+		case !errors.As(e, &n):
+			other = true
+		}
+	})
+	msg := err.Error()
+	if len(msg) > 1024 {
+		msg = msg[:1024]
+	}
+	switch {
+	case other:
+		return layoutStatus{corev1.ConditionFalse, "ApplyFailed", msg}
+	case unsupported:
+		return layoutStatus{corev1.ConditionFalse, "ProfileNotSupported", msg}
+	default:
+		return layoutStatus{corev1.ConditionUnknown, "NoVirtualFunctions", msg}
+	}
+}
+
+func forEachLeaf(err error, visit func(error)) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			forEachLeaf(e, visit)
+		}
+		return
+	}
+	visit(err)
+}
+
+// withoutMissingVFs drops the models without VFs from a sync error: VFs
+// appear a moment after a boot, and the condition reports them.
+func withoutMissingVFs(err error) error {
+	if err == nil {
+		return nil
+	}
+	var kept []error
+	forEachLeaf(err, func(e error) {
+		var n *NoVirtualFunctionsError
+		if !errors.As(e, &n) {
+			kept = append(kept, e)
+		}
+	})
+	return errors.Join(kept...)
+}
+
+// report writes a changed outcome to the agent's pod condition and a failure
+// to an event on the node, each retried on the next sync until it lands.
+func (a *Agent) report(ctx context.Context, node *corev1.Node, syncErr error) {
+	st := statusOf(syncErr)
+	if a.PodName != "" && !a.podObserved {
+		if err := a.observeCondition(ctx); err != nil {
+			a.Log.Error(err, "reading the layout condition of the agent's pod")
+		}
+	}
+	if a.podObserved {
+		if a.observed != st.status {
+			a.transitionTime = metav1.Now()
+			a.observed = st.status
+		}
+		if a.condReported == nil || *a.condReported != st {
+			if err := a.patchCondition(ctx, st); err != nil {
+				a.Log.Error(err, "reporting the layout condition")
+			} else {
+				a.condReported = &st
+			}
+		}
+	}
+	if st.status != corev1.ConditionFalse {
+		a.eventReported = nil
+		return
+	}
+	if a.eventReported == nil || *a.eventReported != st {
+		if err := a.warn(ctx, node, st); err != nil {
+			a.Log.Error(err, "recording the event on the node")
+		} else {
+			a.eventReported = &st
+		}
+	}
+}
+
+// observeCondition picks up the condition an earlier agent on this pod left,
+// so a restart keeps its transition time. The agent may list pods but not get
+// one, hence the field selector.
+func (a *Agent) observeCondition(ctx context.Context) error {
+	pods, err := a.Client.CoreV1().Pods(a.Namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("metadata.name", a.PodName).String(),
+	})
+	if err != nil {
+		return err
+	}
+	for _, pod := range pods.Items {
+		if pod.Name != a.PodName {
+			continue
+		}
+		for _, c := range pod.Status.Conditions {
+			if c.Type == LayoutAppliedCondition {
+				a.observed = c.Status
+				a.transitionTime = c.LastTransitionTime
+			}
+		}
+	}
+	a.podObserved = true
+	return nil
+}
+
+func (a *Agent) patchCondition(ctx context.Context, st layoutStatus) error {
+	data, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": []any{map[string]any{
+		"type":               string(LayoutAppliedCondition),
+		"status":             string(st.status),
+		"reason":             st.reason,
+		"message":            st.message,
+		"lastTransitionTime": a.transitionTime,
+	}}}})
+	if err != nil {
+		return err
+	}
+	_, err = a.Client.CoreV1().Pods(a.Namespace).Patch(ctx, a.PodName, types.StrategicMergePatchType, data, metav1.PatchOptions{}, "status")
+	return err
+}
+
+// warn records the failure on the node, so `kubectl describe node` shows it
+// next to the labels that asked for the profile. A cluster-scoped object's
+// events live in the default namespace.
+func (a *Agent) warn(ctx context.Context, node *corev1.Node, st layoutStatus) error {
+	now := metav1.Now()
+	_, err := a.Client.CoreV1().Events(metav1.NamespaceDefault).Create(ctx, &corev1.Event{
+		ObjectMeta:          metav1.ObjectMeta{GenerateName: node.Name + ".", Namespace: metav1.NamespaceDefault},
+		InvolvedObject:      corev1.ObjectReference{APIVersion: "v1", Kind: "Node", Name: node.Name, UID: node.UID},
+		Reason:              st.reason,
+		Message:             st.message,
+		Type:                corev1.EventTypeWarning,
+		Source:              corev1.EventSource{Component: "gpu-host-agent", Host: node.Name},
+		FirstTimestamp:      now,
+		LastTimestamp:       now,
+		Count:               1,
+		ReportingController: "cozystack.io/gpu-host-agent",
+		ReportingInstance:   node.Name,
+	}, metav1.CreateOptions{})
+	return err
+}
+
+func (a *Agent) restartPending() (bool, error) {
+	if a.StateDir == "" {
+		return false, nil
+	}
+	_, err := os.Stat(filepath.Join(a.StateDir, pendingRestartFile))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking for a pending plugin restart: %w", err)
+	}
+	return true, nil
+}
+
+func (a *Agent) recordPendingRestart() error {
+	if a.StateDir == "" {
+		return nil
+	}
+	f, err := os.OpenFile(filepath.Join(a.StateDir, pendingRestartFile), os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("recording a pending plugin restart: %w", err)
+	}
+	return f.Close()
+}
+
+func (a *Agent) clearPendingRestart() error {
+	if a.StateDir == "" {
+		return nil
+	}
+	err := os.Remove(filepath.Join(a.StateDir, pendingRestartFile))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clearing the pending plugin restart: %w", err)
+	}
+	return nil
 }
 
 func (a *Agent) restartPlugin(ctx context.Context) error {

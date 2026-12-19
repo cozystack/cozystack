@@ -63,6 +63,31 @@ subjects:
     name: gpu-host-labeler
     namespace: {{ .Release.Namespace }}
 ---
+# Events about a node live in the default namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cozy-gpu-host-labeler-events
+  namespace: default
+rules:
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cozy-gpu-host-labeler-events
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cozy-gpu-host-labeler-events
+subjects:
+  - kind: ServiceAccount
+    name: gpu-host-labeler
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:

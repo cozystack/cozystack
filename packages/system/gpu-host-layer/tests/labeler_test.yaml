@@ -133,3 +133,35 @@ tests:
       - equal:
           path: spec.validationActions
           value: ["Deny"]
+
+  - it: may record events in the default namespace, where a node's events live
+    template: templates/labeler.yaml
+    documentSelector:
+      path: rules[0].resources[0]
+      value: events
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: default
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["events.k8s.io"]
+              resources: ["events"]
+              verbs: ["create", "patch"]
+
+  - it: binds the labeler service account to the events Role
+    template: templates/labeler.yaml
+    documentSelector:
+      path: roleRef.name
+      value: cozy-gpu-host-labeler-events
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: default
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: gpu-host-labeler
+              namespace: cozy-gpu-host-layer
