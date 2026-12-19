@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,7 +44,8 @@ func TestAKairosPoolRefusesWhatItsWorkersCannotRun(t *testing.T) {
 		{"two SSH keys", "v1.35.2", map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA one", "ssh-ed25519 AAAA two"}}, "a Kairos worker authorizes a single key, got 2"},
 		{"a multi-line SSH key", "v1.35.2", map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA\nrm"}}, "a key must be a single non-empty line"},
 		{"a GPU", "v1.35.2", map[string]any{"gpus": []any{map[string]any{"name": "nvidia.com/GA102GL_A10"}}}, "Kairos workers have no NVIDIA driver path"},
-		{"the Proxmox substrate", "v1.35.2", map[string]any{"substrate": "proxmox"}, `requires substrate kubevirt, not "proxmox"`},
+		{"the Proxmox substrate on a class without a template", "v1.35.2", map[string]any{"substrate": "proxmox"}, "substrate proxmox needs a WorkerClass with substrates.proxmox.templateTags"},
+		{"an unknown substrate", "v1.35.2", map[string]any{"substrate": "vsphere"}, `requires substrate kubevirt or proxmox, not "vsphere"`},
 		{"an image of another minor", "v1.34.3", map[string]any{"version": "v1.35"}, "image.kubernetesVersion v1.34.3 is not a release of the pool's version v1.35"},
 		{"a pool below the Kairos minimum on a class above it", "v1.35.2", map[string]any{"version": "v1.34"}, "version v1.34: Kairos workers need Kubernetes v1.35 or later; raise the pool's version"},
 		{"an image whose minor is a prefix of the pool's", "v1.3.2", map[string]any{"version": "v1.35"}, "is not a release of the pool's version v1.35"},
@@ -141,5 +143,17 @@ func TestTheChartCopyOfTheKairosDefaultsIsCurrent(t *testing.T) {
 	}
 	if !bytes.Equal(chart, kairosJSON) {
 		t.Fatal("packages/apps/kubernetes-nodes/files/kairos-defaults.json differs from kairos.json; run hack/update-codegen.sh")
+	}
+}
+
+func TestAKairosPoolOnProxmoxClonesTheClassTemplate(t *testing.T) {
+	class := kairosClass("v1.35.2")
+	class.Substrates = &workers.Substrates{Proxmox: &workers.ProxmoxSource{TemplateTags: []string{"kairos-worker-v1.35"}}}
+	got, err := Resolve(class, map[string]any{ClassField: "acme-kairos", "version": "v1.35", "substrate": "proxmox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bootstrap != workers.BootstrapKairos || got.KubernetesVersion != "v1.35.2" || !slices.Equal(got.TemplateTags, []string{"kairos-worker-v1.35"}) {
+		t.Fatalf("resolved %+v", got)
 	}
 }

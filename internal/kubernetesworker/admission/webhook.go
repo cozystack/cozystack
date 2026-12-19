@@ -288,6 +288,9 @@ func (v *Validator) Handle(ctx context.Context, req ca.Request) ca.Response {
 		remedy := "choose a class that fits the pool, or send workerClassName: talos with the update to move it onto the current platform class"
 		if class.Spec.Bootstrap == workers.BootstrapKairos {
 			remedy = "choose a Kairos WorkerClass whose image matches the requested Kubernetes minor"
+			if config.Substrate(pool) == "proxmox" && (class.Spec.Substrates == nil || class.Spec.Substrates.Proxmox == nil) {
+				remedy = "choose a Kairos WorkerClass that selects a Proxmox template"
+			}
 		}
 		return ca.Denied(fmt.Sprintf("%s: %v; %s", subject(name), err, remedy))
 	}

@@ -154,8 +154,9 @@ spec:
                     properties:
                       templateTags:
                         description: |-
-                          TemplateTags name the existing template, not an image import. Its Talos
-                          version and schematic are declared by the class's talos fields.
+                          TemplateTags name the existing template, not an image import. On a Talos
+                          class its Talos version and schematic are declared by the class's talos
+                          fields; on a Kairos class it is the Kairos disk of image.kubernetesVersion.
                         items:
                           type: string
                         minItems: 1
@@ -227,9 +228,9 @@ spec:
             - message: bootstrap talos requires talos and forbids image
               rule: self.bootstrap != 'talos' || (has(self.talos) && !has(self.image))
             - message: bootstrap kairos requires image and forbids talos, kernelModules
-                and substrates
+                and substrates.kubevirt
               rule: self.bootstrap != 'kairos' || (has(self.image) && !has(self.talos)
-                && !has(self.kernelModules) && !has(self.substrates))
+                && !has(self.kernelModules) && (!has(self.substrates) || !has(self.substrates.kubevirt)))
         required:
         - spec
         type: object

@@ -190,13 +190,13 @@ tests:
           path: data["spec.yaml"]
           pattern: "systemReserved:\\n +cpu: \"100m\"\\n +memory: \"256Mi\"\\n +kubeReserved:\\n +cpu: \"100m\"\\n +memory: \"256Mi\"\\n +evictionHard:\\n +memory.available: \"7%\"\\n +nodefs.available: \"10%\""
 
-  - it: refuses a Kairos pool on the proxmox substrate
+  - it: refuses a Kairos pool on an unknown substrate
     template: templates/talos-reconcile-job.yaml
     set:
-      substrate: proxmox
+      substrate: vsphere
     asserts:
       - failedTemplate:
-          errorPattern: 'WorkerClass "acme-kairos" selects Kairos workers, which are supported on the kubevirt substrate only'
+          errorPattern: 'WorkerClass "acme-kairos" selects Kairos workers, which are supported on the kubevirt and proxmox substrates only'
 
   - it: refuses osImage on a Kairos pool
     template: templates/talos-reconcile-job.yaml

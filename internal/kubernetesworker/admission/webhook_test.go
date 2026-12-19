@@ -583,7 +583,7 @@ func TestKairosValidation(t *testing.T) {
 		{"create with one SSH key", av1.Create, kairos(map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA one"}}), nil, ""},
 		{"create with two SSH keys", av1.Create, kairos(map[string]any{"sshKeys": []any{"ssh-ed25519 AAAA one", "ssh-ed25519 AAAA two"}}), nil, "authorizes a single key"},
 		{"create with a GPU", av1.Create, kairos(map[string]any{"gpus": []any{map[string]any{"name": "nvidia.com/GA102GL_A10"}}}), nil, "no NVIDIA driver path"},
-		{"create on Proxmox", av1.Create, kairos(map[string]any{"substrate": "proxmox"}), nil, "requires substrate kubevirt"},
+		{"create on Proxmox", av1.Create, kairos(map[string]any{"substrate": "proxmox"}), nil, "substrates.proxmox.templateTags"},
 		{"create with another minor", av1.Create, kairos(map[string]any{"workerClassName": "acme-kairos-old"}), nil, "is not a release of the pool's version v1.35"},
 		{"create below the Kairos minimum on a class above it", av1.Create, kairos(map[string]any{"version": "v1.34"}), nil, "Kairos workers need Kubernetes v1.35 or later; raise the pool's version"},
 		{"create below the Kairos minimum", av1.Create, map[string]any{"workerClassName": "acme-kairos-old", "version": "v1.34"}, nil, "Kairos workers need Kubernetes v1.35 or later; raise the pool's version"},

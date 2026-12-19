@@ -131,8 +131,9 @@ type KubeVirtSource struct {
 }
 
 type ProxmoxSource struct {
-	// TemplateTags name the existing template, not an image import. Its Talos
-	// version and schematic are declared by the class's talos fields.
+	// TemplateTags name the existing template, not an image import. On a Talos
+	// class its Talos version and schematic are declared by the class's talos
+	// fields; on a Kairos class it is the Kairos disk of image.kubernetesVersion.
 	// +required
 	// +kubebuilder:validation:MinItems=1
 	TemplateTags []string `json:"templateTags"`
@@ -151,7 +152,7 @@ type Substrates struct {
 // generated class gets another name.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; create a new WorkerClass"
 // +kubebuilder:validation:XValidation:rule="self.bootstrap != 'talos' || (has(self.talos) && !has(self.image))",message="bootstrap talos requires talos and forbids image"
-// +kubebuilder:validation:XValidation:rule="self.bootstrap != 'kairos' || (has(self.image) && !has(self.talos) && !has(self.kernelModules) && !has(self.substrates))",message="bootstrap kairos requires image and forbids talos, kernelModules and substrates"
+// +kubebuilder:validation:XValidation:rule="self.bootstrap != 'kairos' || (has(self.image) && !has(self.talos) && !has(self.kernelModules) && (!has(self.substrates) || !has(self.substrates.kubevirt)))",message="bootstrap kairos requires image and forbids talos, kernelModules and substrates.kubevirt"
 type WorkerClassSpec struct {
 	// +required
 	Bootstrap Bootstrap `json:"bootstrap"`

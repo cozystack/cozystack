@@ -263,8 +263,17 @@ func kairos(class *workers.WorkerClassSpec, pool map[string]any, out *Resolved, 
 	if nonempty(pool["gpus"]) {
 		return nil, PoolError{fmt.Errorf("gpus: Kairos workers have no NVIDIA driver path; use a Talos class for a GPU pool")}
 	}
-	if substrate := Substrate(pool); substrate != "kubevirt" {
-		return nil, PoolError{fmt.Errorf("bootstrap kairos requires substrate kubevirt, not %q", substrate)}
+	switch substrate := Substrate(pool); substrate {
+	case "kubevirt":
+	case "proxmox":
+		// The worker disk is the Proxmox template the class selects; image
+		// still names the release its kubelet and kubeadm carry.
+		if class.Substrates == nil || class.Substrates.Proxmox == nil || len(class.Substrates.Proxmox.TemplateTags) == 0 {
+			return nil, fmt.Errorf("substrate proxmox needs a WorkerClass with substrates.proxmox.templateTags")
+		}
+		out.TemplateTags = slices.Clone(class.Substrates.Proxmox.TemplateTags)
+	default:
+		return nil, PoolError{fmt.Errorf("bootstrap kairos requires substrate kubevirt or proxmox, not %q", substrate)}
 	}
 	// The bootstrap provider holds a single sshPublicKey.
 	if len(keys) > 1 {
