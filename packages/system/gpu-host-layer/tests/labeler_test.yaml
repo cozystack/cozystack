@@ -82,6 +82,47 @@ tests:
             configMap:
               name: gpu-host-layout
 
+  - it: tells the labeler its own pod, which carries the event about a layout it cannot use
+    template: templates/labeler.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_UID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.uid
+
+  - it: may record events about its own pod in the release namespace
+    template: templates/labeler.yaml
+    documentSelector:
+      path: rules[0].resources[0]
+      value: leases
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["events.k8s.io"]
+            resources: ["events"]
+            verbs: ["create", "patch"]
+
   - it: may patch nodes and read pods cluster-wide, nothing else
     template: templates/labeler.yaml
     documentSelector:
