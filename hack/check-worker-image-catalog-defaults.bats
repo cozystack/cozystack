@@ -144,3 +144,10 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
     esac
   done
 }
+
+# The worker classes package renders the platform class from its own copy of
+# the defaults, so a class without platform settings renders what a pool on
+# the chart defaults renders. An edit to one copy alone breaks that silently.
+@test "the worker classes package carries the pool chart's worker defaults" {
+  cmp "$APP_DEFAULTS" "$REPO_ROOT/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
+}
