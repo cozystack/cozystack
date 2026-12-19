@@ -378,6 +378,39 @@ func TestApplyKeepsEarlierFailuresWhenWriteAccessIsLost(t *testing.T) {
 	}
 }
 
+// A VF can go away between the clearing pass and the writing pass, when the
+// host removes the VFs; the failures already collected must not go with it.
+func TestApplyKeepsEarlierFailuresWhenAVFDisappears(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: l40s12C, creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := writeSysfs
+	t.Cleanup(func() { writeSysfs = orig })
+	writeSysfs = func(path, value string) error {
+		if err := orig(path, value); err != nil {
+			return err
+		}
+		if strings.Contains(path, "0000:41:00.5") && value == unconfigured {
+			return os.Remove(path)
+		}
+		return nil
+	}
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil || !strings.Contains(err.Error(), "0000:41:00.4") || !strings.Contains(err.Error(), "0000:41:00.5") {
+		t.Errorf("Apply returned %v, want both the unreadable catalog and the VF that went away", err)
+	}
+}
+
 // The fixture is creatable_vgpu_types read from an L40S whose two VFs carry
 // 24C, which takes the whole frame buffer: the header line and nothing else.
 func TestApplyLeavesAFullCardAlone(t *testing.T) {
