@@ -22,6 +22,7 @@ The key name is arbitrary — CDI mounts the whole ConfigMap into the importer's
 cert directory and reads every file in it — so ca.pem follows the upstream
 example in kubevirt/containerized-data-importer manifests/example/cert-configmap.yaml.
 */}}
+{{- include "kubernetes-nodes.workerContext" . -}}
 {{- $resolved := dict -}}
 {{- include "kubernetes-nodes.resolveOsImage" (dict
       "osImage" .Values.osImage
