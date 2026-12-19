@@ -1,7 +1,0 @@
-{{- /*
-  primaryNetwork publishes the client Services into the project VPC: CNPG
-  keeps its pods on the default network (its instance manager talks to the
-  Kubernetes API), so the database is reached from the VPC at an address of
-  the VPC instead of being moved into it.
-*/}}
-{{- include "cozy-lib.primaryNetwork.serviceVIPClaims" (list $ (list (printf "%s-rw" .Release.Name) (printf "%s-ro" .Release.Name) (printf "%s-r" .Release.Name))) }}

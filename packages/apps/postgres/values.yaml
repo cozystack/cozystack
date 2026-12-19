@@ -74,15 +74,6 @@ size: 10Gi
 ## @x-cozystack-options {source: storageclass}
 storageClass: ""
 
-## @typedef {struct} Network - The network the application is published into.
-## @field {string} [name] - Name of a VirtualPrivateCloud in this namespace, without the "virtualprivatecloud-" prefix.
-## @maxLength 253
-## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
-## @x-cozystack-options {source: network}
-
-## @param {Network} [primaryNetwork] - VirtualPrivateCloud the PostgreSQL Services are published into, as vm-instance's primaryNetwork. The `-rw`, `-ro` and `-r` Services get addresses of the VPC and their names in the VPC's DNS, so clients in the network connect by the usual names; the database pods stay where they run. Empty publishes nothing. Needs the cozyplane networking variant.
-primaryNetwork: {}
-
 ## @param {bool} external - Enable external access from outside the cluster.
 external: false
 
