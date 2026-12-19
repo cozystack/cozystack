@@ -1,0 +1,148 @@
+[
+  {
+    "name": "legacy factory defaults",
+    "pool": {
+      "version": "v1.35"
+    },
+    "version": "v1.13.12",
+    "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+    "source": "factory",
+    "modules": []
+  },
+  {
+    "name": "legacy static HTTP schematic alias",
+    "pool": {
+      "version": "v1.35",
+      "talos": {
+        "version": "v1.13.6",
+        "schematicID": "custom-id",
+        "imageFactoryURL": "https://factory.example.com",
+        "installerRepository": "registry.example.com/installer"
+      }
+    },
+    "version": "v1.13.6",
+    "schematicID": "custom-id",
+    "source": "factory",
+    "modules": []
+  },
+  {
+    "name": "source schematic supersedes an unused invalid fallback",
+    "pool": {
+      "version": "v1.35",
+      "talos": {
+        "schematicID": "../unused"
+      },
+      "osImage": {
+        "factory": {
+          "schematicID": "custom-id"
+        }
+      }
+    },
+    "version": "v1.13.12",
+    "schematicID": "custom-id",
+    "source": "factory",
+    "modules": []
+  },
+  {
+    "name": "factory URL requires a hostname",
+    "pool": {
+      "version": "v1.35",
+      "talos": {
+        "imageFactoryURL": "https:///"
+      }
+    },
+    "error": "imageFactoryURL \"https:///\""
+  },
+  {
+    "name": "factory URL refuses unquoted path whitespace",
+    "pool": {
+      "version": "v1.35",
+      "talos": {
+        "imageFactoryURL": "https://factory.example.com/a b"
+      }
+    },
+    "error": "imageFactoryURL \"https://factory.example.com/a b\""
+  },
+  {
+    "name": "builtin ignores an unused empty HTTP URL",
+    "pool": {
+      "version": "v1.35",
+      "talos": {
+        "imageFactoryURL": ""
+      },
+      "osImage": {
+        "builtin": {}
+      }
+    },
+    "version": "v1.13.12",
+    "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+    "source": "builtin",
+    "modules": []
+  },
+  {
+    "name": "Proxmox has no HTTP import consumer",
+    "pool": {
+      "version": "v1.35",
+      "substrate": "proxmox",
+      "proxmox": {
+        "templateTags": [
+          "template"
+        ]
+      },
+      "talos": {
+        "imageFactoryURL": ""
+      }
+    },
+    "version": "v1.13.12",
+    "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+    "source": "proxmox",
+    "modules": []
+  },
+  {
+    "name": "a legacy pool with the stored empty imageFactoryCA keeps none",
+    "pool": {
+      "talos": {
+        "imageFactoryCA": ""
+      }
+    },
+    "version": "v1.13.12",
+    "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+    "source": "factory",
+    "modules": [],
+    "imageFactoryCA": ""
+  },
+  {
+    "name": "a legacy pool keeps every stored default",
+    "class": null,
+    "pool": {
+      "talos": {
+        "version": "v1.13.6",
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "imageFactoryURL": "https://factory.talos.dev",
+        "installerRepository": "factory.talos.dev/installer",
+        "registryMirrors": {},
+        "imageFactoryCA": ""
+      },
+      "osImage": {}
+    },
+    "version": "v1.13.6",
+    "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+    "source": "factory",
+    "modules": [],
+    "imageFactoryURL": "https://factory.talos.dev"
+  },
+  {
+    "name": "a Proxmox tag naming another Talos release is refused without a class",
+    "pool": {
+      "version": "v1.35",
+      "substrate": "proxmox",
+      "proxmox": {
+        "templateTags": [
+          "cozystack",
+          "talos-v1.13.6"
+        ]
+      }
+    },
+    "error": "proxmox.templateTags selects a template tagged \"talos-v1.13.6\", but talos.version is \"v1.13.12\""
+  }
+]

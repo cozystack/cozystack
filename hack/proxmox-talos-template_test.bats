@@ -9,9 +9,9 @@ load test_helper
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/hack/proxmox-talos-template.sh"
-VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/values.yaml"
+VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/files/worker-defaults.json"
 
-chart() { sed -n "/^talos:/,/^[^ #]/s/^  $1: \"\(.*\)\"$/\1/p" "$VALUES"; }
+chart() { yq --unwrapScalar ".talos.$1" "$VALUES"; }
 
 # Stubs for the hypervisor side of the program. Each call to qm and curl is
 # logged, so a test can tell what ran and, as importantly, what did not.
@@ -207,8 +207,11 @@ EOF
   sent="$(cat "$stub/stdin")"
   case "$args" in *"root@pve sh -s") ;; *) echo "$args" >&2; exit 1 ;; esac
   [ "$sent" = "$("$SCRIPT" print 9002 main-pool)" ]
-  printf '%s' "$out" | grep -qxF '      - "talos-'"$(chart version)"'"'
+  printf '%s' "$out" | grep -qxF '        - "talos-'"$(chart version)"'"'
   printf '%s' "$out" | grep -qxF '    schematicID: "'"$(chart schematicID)"'"'
+  printf '%s' "$out" | grep -qxF 'kind: WorkerClass'
+  printf '%s' "$out" | grep -qxF '    installerRepository: "'"$(chart installerRepository)"'"'
+  printf '%s' "$out" | grep -qxF '  workerClassName: proxmox-template-9002'
   rm -rf "$stub"
 }
 

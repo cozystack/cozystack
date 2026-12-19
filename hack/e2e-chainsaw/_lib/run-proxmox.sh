@@ -33,6 +33,7 @@ STORAGE="${COZY_PROXMOX_STORAGE:?COZY_PROXMOX_STORAGE is required, the PVE stora
 WORKDIR="${COZY_PROXMOX_WORKDIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}"
 TENANT_KUBECONFIG="$WORKDIR/proxmox-e2e-tenant.kubeconfig"
 FIXTURE="$(cd "$(dirname "$0")/.." && pwd)/kubernetes-proxmox/tenant.yaml"
+. "$(dirname "$0")/kube-context.sh"
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 die() { printf '[%s] FAILED: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; exit 1; }
@@ -90,7 +91,16 @@ apply_tenant() {
   # run on this runner is removed: from here on the path holds this run's file
   # or nothing, and dump_diagnostics cannot pick up another tenant.
   rm -f "$TENANT_KUBECONFIG"
-  render_tenant | kubectl apply -f -
+  context=$(cozy_kube_context "${COZY_PROXMOX_CONTEXT:-}") || return 1
+  local class_uid_file="$WORKDIR/proxmox-e2e-workerclass.uid"
+  : > "$class_uid_file"
+  : > "$WORKDIR/proxmox-e2e-writes-complete.uid"
+  kubectl --context "$context" create --filename "$(dirname "$FIXTURE")/workerclass.yaml"
+  kubectl --context "$context" get workerclass e2e-proxmox-worker --output jsonpath='{.metadata.uid}' > "$class_uid_file"
+  [ -s "$class_uid_file" ] || die "suite-created WorkerClass UID was not recorded"
+  kubectl --context "$context" wait workerclass/e2e-proxmox-worker --for=create --timeout=2m
+  kubectl --context "$context" wait workerclass/e2e-proxmox-worker --for='jsonpath={.metadata.finalizers[?(@=="cozystack.io/workerclass-in-use")]}=cozystack.io/workerclass-in-use' --timeout=2m
+  render_tenant | kubectl --context "$context" apply --filename -
 }
 
 # The tenant kubeconfig exists only after Kamaji has issued it. Fetching it is
@@ -253,7 +263,7 @@ case "${1:-}" in
   tenant-node)    check_tenant_node ;;
   pvc-round-trip) check_pvc_round_trip ;;
   disk-freed)     wait_disk_freed "${2:?disk-freed needs <storage>:<volume>}" ;;
-  replacement)    check_replacement_converges ;;
+  replacement)    check_replacement_converges; cat "$WORKDIR/proxmox-e2e-workerclass.uid" > "$WORKDIR/proxmox-e2e-writes-complete.uid" ;;
   diagnostics)    dump_diagnostics ;;
   *) die "usage: $0 {render-tenant|apply-tenant|linked-clone|tenant-node|pvc-round-trip|disk-freed <storage>:<volume>|replacement|diagnostics}" ;;
 esac

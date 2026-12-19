@@ -26,7 +26,7 @@ spec:
       selector: app.kubernetes.io/name=observability-proxy
       tail: 100
   - podLogs:
-      namespace: tenant-root
+      namespace: tenant-test-logsa
       selector: app.kubernetes.io/name=e2e-observability-log-store
       tail: 100
   - podLogs:
@@ -86,8 +86,9 @@ spec:
           status:
             (conditions[?type == 'Ready']):
             - status: "True"
-    # The label names the store the proxy reads; the seeded store below
-    # stands in for the root one, so both namespaces must resolve to it.
+    # Without Monitoring of their own the chart points both namespaces at
+    # tenant-root, which the proxy answers with 409 (no-store step) before
+    # the suite points them at the store it seeds (relabel step).
     - assert:
         resource:
           apiVersion: v1
@@ -107,14 +108,14 @@ spec:
 
   - name: viewer-and-store
     try:
-    # Applying over a real root store would rewrite its Service; refuse to.
+    # Applying over a real store would rewrite its Service; refuse to.
     - error:
         resource:
           apiVersion: v1
           kind: Service
           metadata:
             name: vlselect-generic
-            namespace: tenant-root
+            namespace: tenant-test-logsa
     - apply:
         file: viewer.yaml
     - apply:
@@ -126,10 +127,51 @@ spec:
           kind: Deployment
           metadata:
             name: e2e-observability-log-store
-            namespace: tenant-root
+            namespace: tenant-test-logsa
           status:
             (conditions[?type == 'Available']):
             - status: "True"
+
+  - name: no-store
+    try:
+    - script:
+        # 30s forward + one 30s token request + one call capped at 30s.
+        timeout: 2m
+        content: |
+          set -eu
+          . ./lib.sh
+          trap 'for p in ${pf_pids:-}; do kill "$p" 2>/dev/null || true; done; rm -f "$body"' EXIT
+          forward cozy-dashboard cozy-dashboard-console 18080:8080
+          token=$(k -n tenant-test-logsa create token logs-viewer --duration=10m)
+          # tenant-root keeps only what the platform reads for itself, so a
+          # tenant routed there has no store to read from.
+          code=$(call "$LOGS_A/query?query=*" --header "Authorization: Bearer $token")
+          expect 409 "$code" "viewer reads A without a store"
+
+  - name: relabel
+    try:
+    # A gets a store of its own; B falls back to A's, so one seeded store
+    # holds both namespaces and an absence below proves the proxy's scope.
+    # Nothing upgrades the tenant releases while the suite runs, so the
+    # chart does not put its labels back; deleting the tenants drops the
+    # namespaces with them.
+    - patch:
+        resource:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: tenant-test-logsa
+            labels:
+              namespace.cozystack.io/monitoring: tenant-test-logsa
+    - patch:
+        resource:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: tenant-test-logsb
+            labels:
+              namespace.cozystack.io/monitoring: tenant-test-logsa
+              namespace.cozystack.io/monitoring-fallback: ancestor
 
   - name: seed-logs
     try:
@@ -141,7 +183,7 @@ spec:
           set -eu
           . ./lib.sh
           trap 'for p in ${pf_pids:-}; do kill "$p" 2>/dev/null || true; done; rm -f "$body"' EXIT
-          forward tenant-root vlselect-generic 19471:9471
+          forward tenant-test-logsa vlselect-generic 19471:9471
           ingest tenant-test-logsa e2e-marker-a
           ingest tenant-test-logsb e2e-marker-b
           # Same namespace, another VictoriaLogs tenant: reachable only if a
@@ -223,7 +265,7 @@ spec:
           . ./lib.sh
           tail_out=$(mktemp)
           trap 'kill "${tail_pid:-}" 2>/dev/null || true; for p in ${pf_pids:-}; do kill "$p" 2>/dev/null || true; done; rm -f "$body" "$tail_out"' EXIT
-          forward tenant-root vlselect-generic 19471:9471
+          forward tenant-test-logsa vlselect-generic 19471:9471
           forward cozy-dashboard cozy-dashboard-console 18080:8080
           token=$(k -n tenant-test-logsa create token logs-viewer --duration=10m)
 

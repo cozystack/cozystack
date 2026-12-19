@@ -1,0 +1,246 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.4
+    helm.sh/resource-policy: keep
+  name: workerclasses.cozystack.io
+spec:
+  group: cozystack.io
+  names:
+    kind: WorkerClass
+    listKind: WorkerClassList
+    plural: workerclasses
+    singular: workerclass
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.bootstrap
+      name: Bootstrap
+      type: string
+    - jsonPath: .spec.talos.version
+      name: Talos
+      type: string
+    - jsonPath: .spec.image.kubernetesVersion
+      name: Kubernetes
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          WorkerClass is the complete OS profile of the worker pools that name it.
+          Only the managed-Kubernetes package installs this kind and its controller.
+          No class takes the names talos and kairos: a pool may request talos, which
+          admission replaces with the platform's current class, and admission
+          refuses kairos, for which the platform publishes no class.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              WorkerClassSpec is immutable: publish another class to change it.
+              Generated class names hash the canonical JSON of this type, so a new field
+              must be omitempty and the schema must declare no default, or every
+              generated class gets another name.
+            properties:
+              bootstrap:
+                description: Bootstrap is the family that joins the worker to its
+                  tenant control plane.
+                enum:
+                - talos
+                - kairos
+                type: string
+              image:
+                description: |-
+                  WorkerImage identifies a Kairos container disk and the exact Kubernetes
+                  release its kubelet and kubeadm carry.
+                properties:
+                  kubernetesVersion:
+                    pattern: ^v[0-9]+\.[0-9]+\.[0-9]+$
+                    type: string
+                  reference:
+                    description: Reference carries no scheme or pull credential.
+                    maxLength: 512
+                    pattern: ^((?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*(?::[0-9]+)?|[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?@sha256:[0-9a-f]+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: reference must be pinned by sha256 digest
+                      rule: self.matches('@sha256:[0-9a-f]{64}$')
+                required:
+                - kubernetesVersion
+                - reference
+                type: object
+              kernelModules:
+                description: |-
+                  Nil applies the automatic NVIDIA module rule to a pool with an NVIDIA
+                  GPU; an empty list loads no module.
+                items:
+                  properties:
+                    name:
+                      pattern: ^[a-z0-9_-]+$
+                      type: string
+                    parameters:
+                      description: |-
+                        Printable ASCII without spaces, quotes, backticks, backslashes or $,
+                        as admission requires before the parameter reaches a shell.
+                      items:
+                        pattern: ^[!#%&(-\[\]-_a-~]+$
+                        type: string
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
+              substrates:
+                properties:
+                  kubevirt:
+                    properties:
+                      osImage:
+                        description: TalosImageSource selects one substrate image
+                          source.
+                        properties:
+                          builtin:
+                            description: |-
+                              BuiltinSource identifies a fixed golden image, so its compatibility is
+                              explicit rather than following a later chart default.
+                            properties:
+                              schematicID:
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
+                              version:
+                                pattern: ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-z.]+)?$
+                                type: string
+                            required:
+                            - schematicID
+                            - version
+                            type: object
+                          factory:
+                            description: |-
+                              FactorySource resolves its image from the effective Talos settings. It is
+                              not a declaration of fixed image bytes.
+                            properties:
+                              imageFactoryURL:
+                                type: string
+                              schematicID:
+                                type: string
+                              version:
+                                type: string
+                            type: object
+                        type: object
+                        x-kubernetes-validations:
+                        - message: select only one of factory or builtin
+                          rule: '!(has(self.factory) && has(self.builtin))'
+                    type: object
+                  proxmox:
+                    properties:
+                      templateTags:
+                        description: |-
+                          TemplateTags name the existing template, not an image import. Its Talos
+                          version and schematic are declared by the class's talos fields.
+                        items:
+                          type: string
+                        minItems: 1
+                        type: array
+                    required:
+                    - templateTags
+                    type: object
+                type: object
+              talos:
+                description: |-
+                  TalosSettings are the complete Talos configuration of a class's workers. A
+                  pool sets none of them, and no chart default fills one in, so the Talos
+                  settings a pool renders are what its class declares and a chart upgrade
+                  cannot change them. A chart upgrade that changes the templates the settings
+                  are rendered into still rolls the pool's workers.
+
+                  Admission checks the values a pool's image actually uses, not every field:
+                  a class generated for a pool may keep a value its image source supersedes.
+                properties:
+                  imageFactoryCA:
+                    description: An empty CA trusts only the system roots.
+                    type: string
+                  imageFactoryURL:
+                    type: string
+                  installerRepository:
+                    description: |-
+                      The prefix of the installer image of every worker on the class,
+                      whatever its image source.
+                    pattern: ^([A-Za-z0-9]|\[[0-9A-Fa-f:.]+\])[-A-Za-z0-9._:/@]*$
+                    type: string
+                  registryMirrors:
+                    additionalProperties:
+                      properties:
+                        endpoints:
+                          items:
+                            type: string
+                          maxItems: 32
+                          type: array
+                        overridePath:
+                          type: boolean
+                        skipFallback:
+                          type: boolean
+                      type: object
+                    maxProperties: 64
+                    type: object
+                  schematicID:
+                    type: string
+                  sysctls:
+                    additionalProperties:
+                      type: string
+                    description: Kernel parameters written into the worker's machine
+                      configuration.
+                    maxProperties: 128
+                    type: object
+                  version:
+                    type: string
+                required:
+                - imageFactoryURL
+                - installerRepository
+                - schematicID
+                - version
+                type: object
+            required:
+            - bootstrap
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable; create a new WorkerClass
+              rule: self == oldSelf
+            - message: bootstrap talos requires talos and forbids image
+              rule: self.bootstrap != 'talos' || (has(self.talos) && !has(self.image))
+            - message: bootstrap kairos requires image and forbids talos, kernelModules
+                and substrates
+              rule: self.bootstrap != 'kairos' || (has(self.image) && !has(self.talos)
+                && !has(self.kernelModules) && !has(self.substrates))
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: talos is a family alias and kairos is reserved; neither is a class
+            name
+          rule: '!(self.metadata.name in [''talos'', ''kairos''])'
+        - message: talos-, legacy- and kairos- are reserved for generated names with
+            a forty-character content hash
+          rule: '!self.metadata.name.startsWith(''talos-'') && !self.metadata.name.startsWith(''legacy-'')
+            && !self.metadata.name.startsWith(''kairos-'') || self.metadata.name.matches(''^(talos-|legacy-|kairos-v[0-9]+-[0-9]+-)[0-9a-f]{40}$'')'
+    served: true
+    storage: true
+    subresources: {}

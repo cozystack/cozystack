@@ -247,6 +247,22 @@ tests:
           path: spec.template.spec.containers[0].command[2]
           pattern: '\n {10}kernel:\n {12}modules:\n {14}- name: nvidia\n'
 
+  - it: matches the NVIDIA vendor regardless of case
+    template: templates/talos-reconcile-job.yaml
+    set:
+      gpus:
+        - className: upper
+      _gpuClasses:
+        upper:
+          vendor: NVIDIA
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\n {10}kernel:\n {12}modules:\n {14}- name: nvidia\n'
+
   - it: prefers the stored vendor to the live class
     template: templates/talos-reconcile-job.yaml
     set:

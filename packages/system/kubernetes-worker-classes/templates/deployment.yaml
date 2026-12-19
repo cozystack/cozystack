@@ -1,0 +1,99 @@
+{{- $defaults := dict }}
+{{- range $substrate, $value := .Values.defaultWorkerClass }}
+{{- if not (eq (printf "%v" $value) "") }}
+{{- $_ := set $defaults $substrate $value }}
+{{- end }}
+{{- end }}
+{{- range $substrate, $value := $defaults }}
+{{- if or (gt (len $substrate) 63) (not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` $substrate)) }}
+{{- fail (printf "defaultWorkerClass.%s: %q is not a substrate name: the controller refuses to start otherwise, and its fail-closed webhooks then block every pool write" $substrate $substrate) }}
+{{- end }}
+{{- $class := printf "%v" $value }}
+{{- if or (gt (len $class) 253) (not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` $class)) }}
+{{- fail (printf "defaultWorkerClass.%s %q must name a WorkerClass: the controller refuses to start otherwise, and its fail-closed webhooks then block every pool write" $substrate $class) }}
+{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Release.Name }}
+      annotations:
+        checksum/platform-talos: {{ include "workerclasses.platformTalos" . | sha256sum }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: {{ .Release.Name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: {{ include "workerclasses.image" . | quote }}
+          args:
+            - {{ printf "--default-worker-classes=%s" (toJson $defaults) | quote }}
+            - --platform-talos-file=/etc/worker-platform/talos.json
+            - --cert-dir=/etc/worker-webhook/certs
+            - --leader-elect=true
+            - --leader-election-namespace=$(POD_NAMESPACE)
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: webhook
+              containerPort: 9443
+            - name: health
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          resources:
+            {{- .Values.resources | toYaml | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: certificates
+              mountPath: /etc/worker-webhook/certs
+              readOnly: true
+            - name: platform-talos
+              mountPath: /etc/worker-platform
+              readOnly: true
+      volumes:
+        - name: certificates
+          secret:
+            secretName: {{ .Release.Name }}-cert
+        - name: platform-talos
+          configMap:
+            name: {{ .Release.Name }}-platform-talos

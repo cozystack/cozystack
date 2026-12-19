@@ -1,0 +1,188 @@
+[
+  {
+    "name": "empty-url-no-ca",
+    "values": {
+      "cluster": "k",
+      "osImage": {},
+      "proxmox": {
+        "dnsServers": [
+          "192.0.2.53"
+        ],
+        "full": false,
+        "network": {
+          "bridge": "vmbr0"
+        },
+        "templateTags": [
+          "talos-v1.13.12"
+        ]
+      },
+      "substrate": "proxmox",
+      "talos": {
+        "imageFactoryCA": "",
+        "imageFactoryURL": "https://factory.talos.dev",
+        "installerRepository": "factory.talos.dev/installer",
+        "registryMirrors": {},
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "sysctls": {},
+        "version": "v1.13.12"
+      },
+      "version": "v1.35"
+    },
+    "unusedURL": ""
+  },
+  {
+    "name": "empty-url-ca",
+    "values": {
+      "cluster": "k",
+      "osImage": {},
+      "proxmox": {
+        "dnsServers": [
+          "192.0.2.53"
+        ],
+        "full": false,
+        "network": {
+          "bridge": "vmbr0"
+        },
+        "templateTags": [
+          "talos-v1.13.12"
+        ]
+      },
+      "substrate": "proxmox",
+      "talos": {
+        "imageFactoryCA": "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----",
+        "imageFactoryURL": "https://factory.talos.dev",
+        "installerRepository": "factory.talos.dev/installer",
+        "registryMirrors": {},
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "sysctls": {},
+        "version": "v1.13.12"
+      },
+      "version": "v1.35"
+    },
+    "unusedURL": ""
+  },
+  {
+    "name": "non-http-url-no-ca",
+    "values": {
+      "cluster": "k",
+      "osImage": {},
+      "proxmox": {
+        "dnsServers": [
+          "192.0.2.53"
+        ],
+        "full": false,
+        "network": {
+          "bridge": "vmbr0"
+        },
+        "templateTags": [
+          "talos-v1.13.12"
+        ]
+      },
+      "substrate": "proxmox",
+      "talos": {
+        "imageFactoryCA": "",
+        "imageFactoryURL": "https://factory.talos.dev",
+        "installerRepository": "factory.talos.dev/installer",
+        "registryMirrors": {},
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "sysctls": {},
+        "version": "v1.13.12"
+      },
+      "version": "v1.35"
+    },
+    "unusedURL": "ftp://unused.example.com"
+  },
+  {
+    "name": "non-http-url-ca",
+    "values": {
+      "cluster": "k",
+      "osImage": {},
+      "proxmox": {
+        "dnsServers": [
+          "192.0.2.53"
+        ],
+        "full": false,
+        "network": {
+          "bridge": "vmbr0"
+        },
+        "templateTags": [
+          "talos-v1.13.12"
+        ]
+      },
+      "substrate": "proxmox",
+      "talos": {
+        "imageFactoryCA": "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----",
+        "imageFactoryURL": "https://factory.talos.dev",
+        "installerRepository": "factory.talos.dev/installer",
+        "registryMirrors": {},
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "sysctls": {},
+        "version": "v1.13.12"
+      },
+      "version": "v1.35"
+    },
+    "unusedURL": "ftp://unused.example.com"
+  },
+  {
+    "name": "valid-url-no-ca",
+    "values": {
+      "cluster": "k",
+      "osImage": {},
+      "proxmox": {
+        "dnsServers": [
+          "192.0.2.53"
+        ],
+        "full": false,
+        "network": {
+          "bridge": "vmbr0"
+        },
+        "templateTags": [
+          "talos-v1.13.12"
+        ]
+      },
+      "substrate": "proxmox",
+      "talos": {
+        "imageFactoryCA": "",
+        "imageFactoryURL": "https://unused.example.com",
+        "installerRepository": "factory.talos.dev/installer",
+        "registryMirrors": {},
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "sysctls": {},
+        "version": "v1.13.12"
+      },
+      "version": "v1.35"
+    },
+    "unusedURL": "https://unused.example.com"
+  },
+  {
+    "name": "valid-url-ca",
+    "values": {
+      "cluster": "k",
+      "osImage": {},
+      "proxmox": {
+        "dnsServers": [
+          "192.0.2.53"
+        ],
+        "full": false,
+        "network": {
+          "bridge": "vmbr0"
+        },
+        "templateTags": [
+          "talos-v1.13.12"
+        ]
+      },
+      "substrate": "proxmox",
+      "talos": {
+        "imageFactoryCA": "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----",
+        "imageFactoryURL": "https://unused.example.com",
+        "installerRepository": "factory.talos.dev/installer",
+        "registryMirrors": {},
+        "schematicID": "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
+        "sysctls": {},
+        "version": "v1.13.12"
+      },
+      "version": "v1.35"
+    },
+    "unusedURL": "https://unused.example.com"
+  }
+]
