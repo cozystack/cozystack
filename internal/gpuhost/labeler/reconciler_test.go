@@ -250,7 +250,17 @@ func TestReconcileRecordsAChangeThatWaitsForGPUVMs(t *testing.T) {
 		gpuLauncher("node1"),
 	)
 	if len(events) != 1 || !strings.HasPrefix(events[0], "Warning LayoutChangeWaitsForGPUVMs ") {
-		t.Errorf("events = %q, want one LayoutChangeWaitsForGPUVMs warning", events)
+		t.Fatalf("events = %q, want one LayoutChangeWaitsForGPUVMs warning", events)
+	}
+	// Nodes stop offering a profile the layout dropped as their changes finish,
+	// so advising a plain move leaves a VM on such a profile nowhere to start.
+	for _, want := range []string{"Stop the GPU VMs", "no layout entry names", "to one the new layout offers"} {
+		if !strings.Contains(events[0], want) {
+			t.Errorf("event %q does not say %q", events[0], want)
+		}
+	}
+	if strings.Contains(events[0], "Move or stop") {
+		t.Errorf("event %q still advises moving the VMs anywhere", events[0])
 	}
 }
 

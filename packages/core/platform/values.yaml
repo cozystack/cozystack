@@ -1152,7 +1152,8 @@ gpu:
   #       profiles:
   #         "10de:26b9": NVIDIA_L40S-24C
   # A node's cozystack.io/gpu-<vendor>-<device> label is the profile the
-  # layout asks for, not what its GPUs carry. The cozystack.io/GPULayoutApplied
+  # layout asks for, or the previous one while a profile change waits for GPU
+  # VMs, not what its GPUs carry. The cozystack.io/GPULayoutApplied
   # condition of the gpu-host-agent pod on the node says whether they do:
   #   kubectl get pods --namespace cozy-gpu-host-layer \
   #     --selector app.kubernetes.io/name=gpu-host-agent \
@@ -1164,6 +1165,14 @@ gpu:
   # vGPU profile on the VFs until that reboot, and the condition does not
   # report it. Events expire with the API server's event TTL, an hour by
   # default; the labels and the condition stay.
+  # A profile change on a node waits until every GPU VM there stops, whole
+  # GPUs included, so plan it as maintenance. KubeVirt's permitted host
+  # devices list the layout's profiles, not what the nodes still carry, so
+  # while a change waits, a VM on a profile no layout entry names is refused
+  # a start, restart or move unless permittedHostDevices also lists it, and
+  # nodes stop offering that profile as their changes finish. A worker pool
+  # on it replaces a failed worker with a VM that cannot start either.
+  # Switch such VMs to a profile the new layout offers.
   layout:
     nodes: []
   # Path of libnvidia-ml.so.1 on the vGPU hosts, for the host layer's device
