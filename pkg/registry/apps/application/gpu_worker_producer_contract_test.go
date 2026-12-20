@@ -14,6 +14,9 @@ import (
 
 func currentWorkerGroup(t *testing.T, raw string) map[string]json.RawMessage {
 	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is required for the render integration test")
+	}
 	_, source, _, _ := runtime.Caller(0)
 	root := filepath.Clean(filepath.Join(filepath.Dir(source), "../../../.."))
 	dir := t.TempDir()
