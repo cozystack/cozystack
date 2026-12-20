@@ -8,3 +8,8 @@
 # change when they are rendered anew.
 platform:
   talos: {}
+  # Repository of the Kairos worker disks the platform class `kairos` names.
+  # The pool chart adds the tag it carries for a pool's Kubernetes minor, so
+  # another repository, such as a mirror, has to carry the same tags.
+  kairos:
+    imageRepository: ghcr.io/cozystack/cozystack/kairos-worker
