@@ -1,3 +1,13 @@
 robotlb:
-  replicas: 1
+  image:
+    # Repeats the chart default: release tooling reads a digest pin only
+    # together with the repository next to it.
+    repository: ghcr.io/aenix-io/robotlb
+    tag: "0.1.0@sha256:267e856305fb3ae79bb48207c21d9bd5f9b5eafecb85f32169b79c4f41255351"
   existingSecrets: ["hetzner-robotlb-credentials"]
+
+# renovate: datasource=docker depName=docker.io/clastix/kubectl
+kubectlImage:
+  repository: docker.io/clastix/kubectl
+  tag: v1.32
+  digest: sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c
