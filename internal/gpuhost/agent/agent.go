@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -75,8 +76,9 @@ func (a *Agent) Sync(ctx context.Context) error {
 		return err
 	}
 	err = a.syncProfiles(ctx, node)
-	a.report(ctx, node, err)
-	return withoutMissingVFs(err)
+	a.report(ctx, node, dropLeaves(err, isRestartRecordError))
+	// VFs appear a moment after a boot, and the condition reports them.
+	return dropLeaves(err, isMissingVFs)
 }
 
 func (a *Agent) syncProfiles(ctx context.Context, node *corev1.Node) error {
@@ -106,33 +108,99 @@ func (a *Agent) syncProfiles(ctx context.Context, node *corev1.Node) error {
 	return errors.Join(applyErr, a.clearPendingRestart())
 }
 
+// maxMessage keeps the condition and the event readable in kubectl output.
+const maxMessage = 1024
+
 func statusOf(err error) layoutStatus {
 	if err == nil {
 		return layoutStatus{corev1.ConditionTrue, "Applied", "Every GPU with VFs on the NVIDIA vGPU framework, of a model the node's labels give a profile, carries at least one instance of that profile."}
 	}
-	unsupported, other := false, false
+	var other, unsupported, missing []error
 	forEachLeaf(err, func(e error) {
 		var u *UnsupportedProfileError
 		var n *NoVirtualFunctionsError
 		switch {
 		case errors.As(e, &u):
-			unsupported = true
-		case !errors.As(e, &n):
-			other = true
+			unsupported = append(unsupported, e)
+		case errors.As(e, &n):
+			missing = append(missing, e)
+		default:
+			other = append(other, e)
 		}
 	})
-	msg := err.Error()
-	if len(msg) > 1024 {
-		msg = msg[:1024]
+	// Every failure comes first, in the order the reason is picked, and what
+	// the cards offer instead follows, so the lists cannot push a failure out
+	// of the cut below.
+	var lines []string
+	for _, e := range other {
+		lines = append(lines, e.Error())
+	}
+	refusals, offers := describeRefusals(unsupported)
+	lines = append(lines, refusals...)
+	for _, e := range missing {
+		lines = append(lines, e.Error())
+	}
+	lines = append(lines, offers...)
+	msg := strings.Join(lines, "\n")
+	if len(msg) > maxMessage {
+		msg = msg[:maxMessage-len("...")] + "..."
 	}
 	switch {
-	case other:
+	case len(other) > 0:
 		return layoutStatus{corev1.ConditionFalse, "ApplyFailed", msg}
-	case unsupported:
+	case len(unsupported) > 0:
 		return layoutStatus{corev1.ConditionFalse, "ProfileNotSupported", msg}
 	default:
 		return layoutStatus{corev1.ConditionUnknown, "NoVirtualFunctions", msg}
 	}
+}
+
+// describeRefusals gives one line per refused profile, naming every card that
+// refused it, and one per profile and list of what the cards offer instead.
+// A host with many cards of one model then costs a line, not a line per card.
+// A list names its cards only when its profile meets more than one list.
+func describeRefusals(refusals []error) (heads, offers []string) {
+	type offer struct{ profile, offered string }
+	var profiles []string
+	var lists []offer
+	first := map[string]*UnsupportedProfileError{}
+	cards := map[string][]string{}
+	offeredBy := map[offer][]string{}
+	listsOf := map[string]int{}
+	for _, e := range refusals {
+		var u *UnsupportedProfileError
+		errors.As(e, &u)
+		if _, seen := first[u.Profile]; !seen {
+			profiles = append(profiles, u.Profile)
+			first[u.Profile] = u
+		}
+		cards[u.Profile] = append(cards[u.Profile], u.PF)
+		o := offer{u.Profile, u.offered()}
+		if _, seen := offeredBy[o]; !seen {
+			lists = append(lists, o)
+			listsOf[u.Profile]++
+		}
+		offeredBy[o] = append(offeredBy[o], u.PF)
+	}
+	for _, p := range profiles {
+		if len(cards[p]) == 1 {
+			heads = append(heads, cards[p][0]+": "+first[p].Error())
+			continue
+		}
+		heads = append(heads, fmt.Sprintf("%s: the cards do not support %s and keep their current profiles", strings.Join(cards[p], ", "), p))
+	}
+	for _, o := range lists {
+		by, verb := "the card", "offers"
+		if len(offeredBy[o]) > 1 {
+			by, verb = "the cards", "offer"
+		}
+		if listsOf[o.profile] > 1 {
+			offers = append(offers, fmt.Sprintf("instead of %s: %s %s %s", o.profile, strings.Join(offeredBy[o], ", "), verb, o.offered))
+			continue
+		}
+		offers = append(offers, fmt.Sprintf("instead of %s %s %s %s", o.profile, by, verb, o.offered))
+	}
+	return heads, offers
 }
 
 func forEachLeaf(err error, visit func(error)) {
@@ -145,20 +213,36 @@ func forEachLeaf(err error, visit func(error)) {
 	visit(err)
 }
 
-// withoutMissingVFs drops the models without VFs from a sync error: VFs
-// appear a moment after a boot, and the condition reports them.
-func withoutMissingVFs(err error) error {
+func dropLeaves(err error, drop func(error) bool) error {
 	if err == nil {
 		return nil
 	}
 	var kept []error
 	forEachLeaf(err, func(e error) {
-		var n *NoVirtualFunctionsError
-		if !errors.As(e, &n) {
+		if !drop(e) {
 			kept = append(kept, e)
 		}
 	})
 	return errors.Join(kept...)
+}
+
+func isMissingVFs(err error) bool {
+	var n *NoVirtualFunctionsError
+	return errors.As(err, &n)
+}
+
+// restartRecordError is a pending-restart record that could not be cleared.
+// By then Apply has run and the plugin is current, so the record costs a
+// plugin restart on each agent start until it can be removed, and stays out
+// of the layout condition.
+type restartRecordError struct{ err error }
+
+func (e *restartRecordError) Error() string { return e.err.Error() }
+func (e *restartRecordError) Unwrap() error { return e.err }
+
+func isRestartRecordError(err error) bool {
+	var r *restartRecordError
+	return errors.As(err, &r)
 }
 
 // report writes a changed outcome to the agent's pod condition and a failure
@@ -288,7 +372,7 @@ func (a *Agent) clearPendingRestart() error {
 	}
 	err := os.Remove(filepath.Join(a.StateDir, pendingRestartFile))
 	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("clearing the pending plugin restart: %w", err)
+		return &restartRecordError{fmt.Errorf("clearing the pending plugin restart: %w", err)}
 	}
 	return nil
 }
@@ -341,6 +425,7 @@ func (a *Agent) Run(ctx context.Context, resync time.Duration) error {
 
 	ticker := time.NewTicker(resync)
 	defer ticker.Stop()
+	failures := syncLog{log: a.Log}
 	for {
 		select {
 		case <-ctx.Done():
@@ -348,8 +433,30 @@ func (a *Agent) Run(ctx context.Context, resync time.Duration) error {
 		case <-trigger:
 		case <-ticker.C:
 		}
-		if err := a.Sync(ctx); err != nil {
-			a.Log.Error(err, "sync failed")
+		failures.record(a.Sync(ctx))
+	}
+}
+
+// syncLog logs a sync failure only when it differs from the last one, so a
+// failure that persists, such as a profile the card does not offer, is not
+// logged again on every resync. Most failures also reach the condition and
+// the node event; a node the agent cannot read and a restart record it
+// cannot clear show only in this log.
+type syncLog struct {
+	log  logr.Logger
+	last string
+}
+
+func (s *syncLog) record(err error) {
+	if err == nil {
+		if s.last != "" {
+			s.log.Info("sync failure cleared")
 		}
+		s.last = ""
+		return
+	}
+	if msg := err.Error(); msg != s.last {
+		s.log.Error(err, "sync failed")
+		s.last = msg
 	}
 }

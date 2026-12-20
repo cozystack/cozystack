@@ -5,9 +5,11 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -104,11 +106,21 @@ func (e *NoVirtualFunctionsError) Error() string {
 // UnsupportedProfileError is a profile the card's driver does not offer. The
 // card keeps the profiles it has.
 type UnsupportedProfileError struct {
+	PF      string
 	Profile string
+	// Offered is what the driver offers instead, sorted.
+	Offered []string
 }
 
 func (e *UnsupportedProfileError) Error() string {
 	return fmt.Sprintf("the card does not support %s and keeps its current profiles", e.Profile)
+}
+
+func (e *UnsupportedProfileError) offered() string {
+	if len(e.Offered) == 0 {
+		return "no vGPU type"
+	}
+	return strings.Join(e.Offered, ", ")
 }
 
 func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, log logr.Logger) (bool, error) {
@@ -124,7 +136,8 @@ func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, l
 		}
 	}
 	if wantID == "" {
-		return false, &UnsupportedProfileError{Profile: profile}
+		offered := slices.Sorted(maps.Values(names))
+		return false, &UnsupportedProfileError{PF: pf, Profile: profile, Offered: offered}
 	}
 
 	changed := false
