@@ -1152,7 +1152,8 @@ gpu:
   #       profiles:
   #         "10de:26b9": NVIDIA_L40S-24C
   # A node's cozystack.io/gpu-<vendor>-<device> label is the profile the
-  # layout asks for, not what its GPUs carry. The cozystack.io/GPULayoutApplied
+  # layout asks for, or the previous one while a profile change waits for GPU
+  # VMs, not what its GPUs carry. The cozystack.io/GPULayoutApplied
   # condition of the gpu-host-agent pod on the node says whether they do:
   #   kubectl get pods --namespace cozy-gpu-host-layer \
   #     --selector app.kubernetes.io/name=gpu-host-agent \
