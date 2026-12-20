@@ -62,8 +62,8 @@ const (
 	// FeatureType.
 	LicenseTokenKey     = "client_configuration_token.tok"
 	LicenseGriddConfKey = "gridd.conf"
-	// LicenseVolumeLabel is the volume label of the license disk a VMI of
-	// a licensed vGPU class gets; guest images find the disk by it.
+	// LicenseVolumeLabel is the volume label of the license CD-ROM a VMI
+	// of a licensed vGPU class gets; guest images find the device by it.
 	LicenseVolumeLabel = "GPULICENSE"
 )
 

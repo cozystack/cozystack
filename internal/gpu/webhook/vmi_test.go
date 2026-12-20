@@ -180,6 +180,20 @@ func TestMutateVMIRefuses(t *testing.T) {
 				"volumes": []any{map[string]any{"name": licenseVolume, "containerDisk": map[string]any{"image": "x"}}}}),
 			want: "volume gpu-license",
 		},
+		{
+			name:    "a license cdrom with a bootOrder",
+			objects: []client.Object{namespace(true), kubeVirt(), class("l40s", vgpu, l40sRN, licensed("token"))},
+			obj: vmi(`[{"className":"l40s"}]`, map[string]any{"domain": map[string]any{"devices": map[string]any{
+				"disks": []any{map[string]any{"name": licenseVolume, "cdrom": map[string]any{}, "bootOrder": int64(1)}}}}}),
+			want: "disk gpu-license",
+		},
+		{
+			name:    "a license cdrom with an unknown key",
+			objects: []client.Object{namespace(true), kubeVirt(), class("l40s", vgpu, l40sRN, licensed("token"))},
+			obj: vmi(`[{"className":"l40s"}]`, map[string]any{"domain": map[string]any{"devices": map[string]any{
+				"disks": []any{map[string]any{"name": licenseVolume, "cdrom": map[string]any{"bus": "sata", "foo": "x"}}}}}}),
+			want: "disk gpu-license",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -224,14 +238,85 @@ func TestMutateVMIAddsTheLicenseDisk(t *testing.T) {
 	expectAllowed(t, resp)
 	out := patched(t, obj, resp)
 	gotDisks, _, _ := unstructured.NestedSlice(out, "spec", "domain", "devices", "disks")
-	if len(gotDisks) != 2 || !reflect.DeepEqual(gotDisks[1], map[string]any{"name": licenseVolume, "disk": map[string]any{"bus": "virtio"}}) {
-		t.Errorf("disks = %v, want the root disk then the license disk without bootOrder", gotDisks)
+	if len(gotDisks) != 2 || !reflect.DeepEqual(gotDisks[1], map[string]any{"name": licenseVolume, "cdrom": map[string]any{"bus": "sata"}}) {
+		t.Errorf("disks = %v, want the root disk then the license cdrom with a bus and without bootOrder or disk key", gotDisks)
 	}
 	gotVolumes, _, _ := unstructured.NestedSlice(out, "spec", "volumes")
 	want := map[string]any{"name": licenseVolume, "secret": map[string]any{"secretName": "gpuclass-l40s-license", "volumeLabel": "GPULICENSE"}}
 	if len(gotVolumes) != 2 || !reflect.DeepEqual(gotVolumes[1], want) {
 		t.Errorf("volumes = %v, want the root volume then %v", gotVolumes, want)
 	}
+}
+
+// Windows mounts ISO9660 only from a CD-ROM device, so the license volume is
+// a cdrom. KubeVirt's own arm64 and s390x default for a cdrom, virtio, is
+// refused by its validator, so scsi is set; a VMI without an architecture
+// takes the KubeVirt CR's default, and an unset default is amd64's sata.
+func TestMutateVMIAttachesTheLicenseAsACDRomOfTheArchitecture(t *testing.T) {
+	tests := []struct {
+		name        string
+		arch        string
+		specDefault string
+		statusDef   string
+		want        string
+	}{
+		{"amd64", "amd64", "", "", "sata"},
+		{"arm64", "arm64", "", "", "scsi"},
+		{"s390x", "s390x", "", "", "scsi"},
+		{"the VMI's architecture wins over the default", "amd64", "arm64", "arm64", "sata"},
+		{"default amd64", "", "amd64", "", "sata"},
+		{"default arm64", "", "arm64", "", "scsi"},
+		{"default s390x", "", "s390x", "", "scsi"},
+		{"status default arm64", "", "", "arm64", "scsi"},
+		{"status default wins over spec", "", "amd64", "arm64", "scsi"},
+		{"no architecture and no default", "", "", "", "sata"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := kubeVirt()
+			if tc.specDefault != "" {
+				_ = unstructured.SetNestedField(kv.Object, tc.specDefault, "spec", "configuration", "architectureConfiguration", "defaultArchitecture")
+			}
+			if tc.statusDef != "" {
+				_ = unstructured.SetNestedField(kv.Object, tc.statusDef, "status", "defaultArchitecture")
+			}
+			h := newHandler(t, namespace(true), kv, class("l40s", vgpu, l40sRN, licensed("token")))
+			spec := map[string]any{"domain": map[string]any{"devices": map[string]any{}}}
+			if tc.arch != "" {
+				spec["architecture"] = tc.arch
+			}
+			obj := vmi(`[{"className":"l40s"}]`, spec)
+			out := patched(t, obj, h.MutateVMI(ctx, request(t, admissionv1.Create, obj)))
+			disks, _, _ := unstructured.NestedSlice(out, "spec", "domain", "devices", "disks")
+			want := map[string]any{"name": licenseVolume, "cdrom": map[string]any{"bus": tc.want}}
+			if len(disks) != 1 || !reflect.DeepEqual(disks[0], want) {
+				t.Errorf("disks = %v, want [%v]", disks, want)
+			}
+		})
+	}
+}
+
+// KubeVirt's mutator may run after ours and fills in the cdrom's bus,
+// readonly and tray; the reinvocation must accept that entry as ours.
+func TestMutateVMIAcceptsTheLicenseCDRomAsKubeVirtDefaultsIt(t *testing.T) {
+	h := newHandler(t, namespace(true), kubeVirt(), class("l40s", vgpu, l40sRN, licensed("token")))
+	obj := vmi(`[{"className":"l40s"}]`, map[string]any{"architecture": "amd64"})
+	first := patched(t, obj, h.MutateVMI(ctx, request(t, admissionv1.Create, obj)))
+	_ = unstructured.SetNestedSlice(first, []any{map[string]any{"name": licenseVolume, "cdrom": map[string]any{"bus": "sata", "readonly": true, "tray": "closed"}}}, "spec", "domain", "devices", "disks")
+	resp := h.MutateVMI(ctx, request(t, admissionv1.Create, first))
+	expectAllowed(t, resp)
+	for _, p := range resp.Patches {
+		if strings.Contains(p.Path, "disks") || strings.Contains(p.Path, "volumes") {
+			t.Errorf("reinvocation patched %v", p)
+		}
+	}
+}
+
+func TestMutateVMIRefusesALicenseDiskOfTheOldShape(t *testing.T) {
+	h := newHandler(t, namespace(true), kubeVirt(), class("l40s", vgpu, l40sRN, licensed("token")))
+	obj := vmi(`[{"className":"l40s"}]`, map[string]any{"domain": map[string]any{"devices": map[string]any{
+		"disks": []any{map[string]any{"name": licenseVolume, "disk": map[string]any{"bus": "virtio"}}}}}})
+	expectDenied(t, h.MutateVMI(ctx, request(t, admissionv1.Create, obj)), "disk gpu-license")
 }
 
 func TestMutateVMIAddsTheLicenseDiskToAVMIWithoutDisks(t *testing.T) {
@@ -307,6 +392,6 @@ func TestMutateVMICreatesDevicesWithoutLosingGPUs(t *testing.T) {
 		t.Errorf("license patch replaced GPU entries: %v", got)
 	}
 	if disks, _, _ := unstructured.NestedSlice(out, "spec", "domain", "devices", "disks"); len(disks) != 1 {
-		t.Errorf("license disk missing: %v", disks)
+		t.Errorf("license cdrom missing: %v", disks)
 	}
 }
