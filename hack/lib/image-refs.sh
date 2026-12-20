@@ -78,6 +78,24 @@ library/cozy-lib/templates/_etcd.tpl"
 # Compressed install payloads must receive the same rewrite as their readable source.
 IMAGE_REF_GZIP_COPIES="system/capi-providers-bootstrap/files/components-kairos.gz=system/capi-providers-bootstrap/files/bootstrap-components-kairos.yaml"
 
+# Repositories whose images a cluster pulls by tag, not by digest: the one
+# exception to the digest deciding what runs, which docs/agents/image-refs.md
+# explains (design-proposals/worker-class-os-profile in cozystack/community,
+# Design item 4). Each holds an image per Kubernetes minor under a tag of its
+# own, so the stitch, the nightly mirror and the promotion retag keep a ref's
+# own tag. Matched on the last path segment, since the build and public
+# registries differ above it. Assigned unconditionally, like the lists above.
+IMAGE_REF_TAG_PULLED="kairos-worker"
+
+# image_ref_tag_pulled <repo> succeeds when <repo>, without a tag or digest,
+# is listed in IMAGE_REF_TAG_PULLED.
+image_ref_tag_pulled() {
+  case " $IMAGE_REF_TAG_PULLED " in
+    *" ${1##*/} "*) return 0 ;;
+  esac
+  return 1
+}
+
 # Emit every ref-bearing file under <root>, one per line.
 #
 # Both globs are depth-anchored rather than a `find`: a deeper values.yaml

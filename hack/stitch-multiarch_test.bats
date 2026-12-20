@@ -753,3 +753,78 @@ _make_world() {
   grep -q '^stitch: 8 stitched (api, ' "$tmp/out"
   rm -rf "$tmp"
 }
+
+# A tree with the disks of two Kubernetes minors in one tag-pulled repository,
+# each pushed under its own tag with an arm64 twin of that tag, beside an image
+# under the build's IMAGE_TAG twin that is no disk's. Sets A_v135 and A_v136.
+_make_tag_pulled_world() {
+  t="$1/tree"
+  mkdir -p "$t/apps/kubernetes-nodes/images"
+  A_v135=$(_push "$REG/kairos-worker" v1.35.6-aaaa amd64)
+  _push "$REG/kairos-worker" v1.35.6-aaaa-arm64 arm64 >/dev/null
+  A_v136=$(_push "$REG/kairos-worker" v1.36.2-bbbb amd64)
+  _push "$REG/kairos-worker" v1.36.2-bbbb-arm64 arm64 >/dev/null
+  DECOY=$(_push "$REG/kairos-worker" main-arm64 arm64)
+  printf '%s/kairos-worker:v1.35.6-aaaa@%s\n' "$REG" "$A_v135" >"$t/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+  printf '%s/kairos-worker:v1.36.2-bbbb@%s\n' "$REG" "$A_v136" >"$t/apps/kubernetes-nodes/images/kairos-worker-v1.36.tag"
+}
+
+@test "images pulled by tag are stitched under their own tags and twins" {
+  tmp=$(mktemp -d)
+  _stub_registry "$tmp/reg"
+  _make_tag_pulled_world "$tmp"
+  t="$tmp/tree"
+
+  PATH="$MOCK_REG/bin:$PATH" hack/stitch-multiarch.sh "$t" "$REG" main >"$tmp/out" 2>"$tmp/err"
+
+  for v in v1.35:v1.35.6-aaaa:v135 v1.36:v1.36.2-bbbb:v136; do
+    minor="${v%%:*}"
+    disk="${v#*:}"
+    disk="${disk%:*}"
+    eval "a=\$A_${v##*:}"
+    i="$(_tag "$REG/kairos-worker" "$disk")"
+    [ "$i" != "$a" ]
+    jq -e --arg a "$a" --arg b "$(_tag "$REG/kairos-worker" "$disk-arm64")" \
+      '.manifests[0].digest == $a and .manifests[1].digest == $b' "$MOCK_REG/blobs/${i#sha256:}" >/dev/null
+    grep -qxF "$REG/kairos-worker:$disk@$i" "$t/apps/kubernetes-nodes/images/kairos-worker-$minor.tag"
+  done
+  # the build's own tag and its twin are no disk's: neither read as a twin nor
+  # created
+  [ "$(_tag "$REG/kairos-worker" main-arm64)" = "$DECOY" ]
+  [ -z "$(_tag "$REG/kairos-worker" main)" ]
+  grep -q '^stitch: 2 stitched (kairos-worker:v1.35.6-aaaa, kairos-worker:v1.36.2-bbbb)' "$tmp/out"
+  rm -rf "$tmp"
+}
+
+@test "a tag-pulled ref an earlier release stitched into an index of several platforms stays as it is" {
+  tmp=$(mktemp -d)
+  _stub_registry "$tmp/reg"
+  mkdir -p "$tmp/tree/apps/kubernetes-nodes/images"
+  index=$(_push_sbom "$REG/kairos-worker" v1.35.6-aaaa amd64 arm64)
+  _push "$REG/kairos-worker" v1.35.6-aaaa-arm64 arm64 >/dev/null
+  printf '%s/kairos-worker:v1.35.6-aaaa@%s\n' "$REG" "$index" >"$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+
+  PATH="$MOCK_REG/bin:$PATH" hack/stitch-multiarch.sh "$tmp/tree" "$REG" main >"$tmp/out" 2>"$tmp/err"
+
+  [ "$(_tag "$REG/kairos-worker" v1.35.6-aaaa)" = "$index" ]
+  grep -qxF "$REG/kairos-worker:v1.35.6-aaaa@$index" "$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+  if grep -q 'imagetools create' "$MOCK_REG/log"; then echo "FAIL: a published tag was moved"; false; fi
+  grep -q 'skipping kairos-worker:v1.35.6-aaaa' "$tmp/err"
+  rm -rf "$tmp"
+}
+
+@test "a tag-pulled ref without a tag fails the run before anything is pushed" {
+  tmp=$(mktemp -d)
+  _stub_registry "$tmp/reg"
+  mkdir -p "$tmp/tree/apps/kubernetes-nodes/images"
+  a=$(_push "$REG/kairos-worker" main amd64)
+  _push "$REG/kairos-worker" main-arm64 arm64 >/dev/null
+  printf '%s/kairos-worker@%s\n' "$REG" "$a" >"$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+
+  rc=0
+  PATH="$MOCK_REG/bin:$PATH" hack/stitch-multiarch.sh "$tmp/tree" "$REG" main >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [ "$rc" -ne 0 ]
+  grep -q "kairos-worker@$a is pulled by tag and has to carry exactly one" "$tmp/err"
+  if grep -q 'imagetools create' "$MOCK_REG/log"; then echo "FAIL: an image was pushed"; false; fi
+  rm -rf "$tmp"
+}

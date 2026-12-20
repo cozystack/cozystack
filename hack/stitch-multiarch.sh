@@ -32,6 +32,12 @@
 #   3. A is replaced with the index digest in the files hack/lib/image-refs.sh
 #      enumerates, and nowhere else.
 #
+# A repository hack/lib/image-refs.sh lists in IMAGE_REF_TAG_PULLED holds an
+# image per Kubernetes minor, each pushed under a tag of its own, so for its
+# refs <tag> is the tag <t> the ref carries rather than <image-tag>, and the
+# arm64 twin is <t>-arm64. A ref there whose A is already an index of several
+# platforms, because an earlier release stitched that tag, is left as it is.
+#
 # When <tag> already points at an index of A and an arm64 image, as it does on
 # a rerun of a stitch that failed partway, that index is used as is and copied
 # to the build's other tags still left on A. <tag> pointing anywhere else means
@@ -192,8 +198,6 @@ pairs="$(collect_image_refs "$ROOT" \
   | awk '{ k = $1 " " $2; if (!(k in t)) { order[++n] = k; t[k] = "" } if ($3 != "-") t[k] = t[k] "," $3 }
       END { for (i = 1; i <= n; i++) { v = t[order[i]]; sub(/^,/, "", v); print order[i], (v == "" ? "-" : v) } }')" || true
 [ -n "$pairs" ] || { echo "no ${REGISTRY}/ refs found under ${ROOT}; is this a tree the build stamped?" >&2; exit 1; }
-tag="$IMAGE_TAG"
-
 stitched=""
 stitched_n=0
 stitched_digests=""
@@ -216,6 +220,14 @@ tags_at_a() {
 # fd 3, so a registry client that reads stdin cannot swallow the list.
 while read -r repo a reftags <&3; do
   name="${repo##*/}"
+  tag="$IMAGE_TAG"
+  if image_ref_tag_pulled "$repo"; then
+    case "$reftags" in
+      -|*,*) echo "::error::${repo}@${a} is pulled by tag and has to carry exactly one, not '${reftags}'" >&2; exit 1 ;;
+    esac
+    tag="$reftags"
+    name="${name}:${tag}"
+  fi
 
   b="$(manifest_digest "${repo}:${tag}-arm64")"
   if [ -z "$b" ]; then skip "$name" "no ${tag}-arm64 image"; continue; fi
