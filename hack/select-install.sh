@@ -127,6 +127,9 @@ suite_to_source() {
     vminstance)
       echo "cozystack.vm-instance-application cozystack.vm-disk-application"
       return ;;
+    gpuclass)
+      echo "cozystack.vm-instance-application cozystack.kubernetes-nodes-application"
+      return ;;
     securitygroup) echo cozystack.securitygroup-controller ; return ;;
     # The address substrate is what this suite draws every address from, and
     # no other suite installs it.
@@ -147,6 +150,10 @@ suite_runtime_sources() {
     clickhouse|etcd|kafka|kafka-metadata|mariadb|mongodb|postgres|rabbitmq|redis|valkey|vminstance)
       echo cozystack.backupstrategy-controller ;;
     gateway) echo cozystack.kubeovn-webhook ;;
+    # The fake GPU resource needs the operator's variant and the suite
+    # populates a DataVolume from the vm-disk chart; it checks their
+    # preconditions, not their behavior.
+    gpuclass) echo "cozystack.gpu-operator cozystack.vm-disk-application" ;;
     endpointattachment)
       echo "cozystack.postgres-application cozystack.vm-instance-application cozystack.vm-disk-application cozystack.cozy-proxy" ;;
   esac
