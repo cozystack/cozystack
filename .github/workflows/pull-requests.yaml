@@ -855,12 +855,9 @@ jobs:
           # applies uniformly.
           BASE_REF: ${{ github.base_ref }}
       - name: Overlay base-branch refs for unbuilt packages
-        # Best-effort: this only improves WHICH images e2e and the installer use,
-        # so an unexpected failure must degrade to the committed refs (prior
-        # behaviour), never block the PR. overlay-main-images.sh already handles
-        # the expected paths (missing artifact, drift, absent unit) internally —
-        # including the empty directory the step above leaves when a line has no
-        # artifact yet.
+        # Missing artifacts, broken base payloads and non-reference drift keep
+        # committed refs inside the overlay script. A payload-integrity failure
+        # in the pull request itself must stop publication.
         run: |
           rebuilt="$BUILD_MATRIX"
           if [ "$TALOS_RESULT" = "success" ]; then
@@ -869,8 +866,7 @@ jobs:
               *) rebuilt="${rebuilt%]},\"packages/extra/bootbox\"]" ;;
             esac
           fi
-          hack/overlay-main-images.sh _out/mainpkgs "$rebuilt" "$PR_TOUCHED" \
-            || echo "::warning::overlay-main-images failed; unbuilt packages keep committed refs"
+          hack/overlay-main-images.sh _out/mainpkgs "$rebuilt" "$PR_TOUCHED"
         env:
           # The set of packages THIS PR rebuilt; their pr-<N>-<sha> refs are
           # authoritative, so overlay-main-images.sh skips them. Computed by the

@@ -172,6 +172,14 @@ load test_helper
   rm -f "$tmp"
 }
 
+@test "a change to the image digest check forces the full matrix" {
+  tmp=$(mktemp)
+  echo "hack/build-digest.sh" > "$tmp"
+  out=$(hack/build-matrix.sh "$tmp")
+  echo "$out" | grep -q '"packages/system/capi-providers-bootstrap"'
+  rm -f "$tmp"
+}
+
 @test "go.mod change forces the full matrix" {
   tmp=$(mktemp)
   echo "go.mod" > "$tmp"
