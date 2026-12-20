@@ -80,7 +80,8 @@ func (r *Reconciler) recordWait(node *corev1.Node, pending *string) {
 	}
 	if *pending == "true" {
 		r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, "LayoutChangeWaitsForGPUVMs", "DeferLayoutChange",
-			"A layout change to the vGPU profiles of this node waits until no GPU VM runs here. Move or stop the GPU VMs to let it apply.")
+			"A layout change to the vGPU profiles of this node waits until no GPU VM runs here. Stop the GPU VMs to let it apply, "+
+				"and switch a VM on a vGPU profile that no layout entry names to one the new layout offers.")
 		return
 	}
 	r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, "LayoutChangeWaitsForReboot", "DeferLayoutChange",
