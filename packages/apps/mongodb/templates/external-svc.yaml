@@ -14,9 +14,6 @@ metadata:
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
-  {{- if (include "cozy-lib.network.disableLoadBalancerNodePorts" $ | fromYaml) }}
-  allocateLoadBalancerNodePorts: false
-  {{- end }}
   ports:
   - name: mongodb
     port: 27017
