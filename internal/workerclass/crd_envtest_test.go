@@ -30,11 +30,19 @@ var workerClasses = schema.GroupVersionResource{Group: "cozystack.io", Version: 
 // startAPIServer runs an API server with the WorkerClass CRD and crds.
 func startAPIServer(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinition) *rest.Config {
 	t.Helper()
+	_, cfg := startEnvironment(t, []string{crdDir}, crds...)
+	return cfg
+}
+
+// startEnvironment runs an API server with the CRDs in the files under paths
+// and crds.
+func startEnvironment(t *testing.T, paths []string, crds ...*apiextensionsv1.CustomResourceDefinition) (*envtest.Environment, *rest.Config) {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("set KUBEBUILDER_ASSETS to run the API server")
 	}
 	env := &envtest.Environment{
-		CRDInstallOptions:        envtest.CRDInstallOptions{Paths: []string{crdDir}, CRDs: crds, ErrorIfPathMissing: true},
+		CRDInstallOptions:        envtest.CRDInstallOptions{Paths: paths, CRDs: crds, ErrorIfPathMissing: true},
 		ControlPlaneStartTimeout: 2 * time.Minute,
 	}
 	cfg, err := env.Start()
@@ -46,7 +54,7 @@ func startAPIServer(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinit
 			t.Error(err)
 		}
 	})
-	return cfg
+	return env, cfg
 }
 
 func object(t *testing.T, doc string) *unstructured.Unstructured {

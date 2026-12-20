@@ -10,7 +10,7 @@ A `KubernetesNodes` resource named `<cluster>-<pool>` (for example `myk8s-md0`) 
 - a `WorkloadMonitor` for the pool's workers;
 - a `talos-reconcile` Job that creates the pool's `TalosConfigTemplate`, the Talos machine config every worker boots with.
 
-The workers' OS profile — the Talos release and image, the installer and registry mirrors, sysctls and kernel modules, and the KubeVirt image source or the Proxmox template — comes from the WorkerClass the pool names in `workerClassName`, and the pool itself carries no OS setting. A class serves one substrate, the pool's own. A pool created before WorkerClass existed and still without a class renders the OS settings it stored.
+The workers' OS profile — the Talos release and image, the installer and registry mirrors, sysctls and kernel modules, and the KubeVirt image source or the Proxmox template — comes from the WorkerClass the pool names in `workerClassName`, and the pool itself carries no OS setting. A class serves one substrate, the pool's own. A pool created before WorkerClass existed and still without a class renders the OS settings it stored, and an upgrade of its release moves it onto the class that renders it the same way, `talos` or a `legacy-` class carrying its settings, without replacing a worker; a post-upgrade Job of the release says in its output which class it chose or why the pool stays.
 
 The pool's Kubernetes minor (`version`) may lag the cluster's during an upgrade but may not lead it: upgrade the `Kubernetes` resource first, then each pool. Delete the pools of a cluster before the cluster itself.
 

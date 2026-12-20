@@ -60,13 +60,35 @@ func manyEndpoints(n int) string {
 	return "\n    registryMirrors:\n      docker.io: {endpoints: [" + strings.Join(endpoints, ", ") + "]}"
 }
 
+// providerProbes holds, per provider policy, a class that policy refuses and
+// the other provider policies admit.
+var providerProbes = map[string]string{
+	"talos-policy.yaml":    talos("\n    unknown: x"),
+	"kubevirt-policy.yaml": "\n  bootstrapProvider: example\n  infrastructureProvider: kubevirt\n  infrastructureConfig: {unknown: x}",
+	"proxmox-policy.yaml":  "\n  bootstrapProvider: example\n  infrastructureProvider: proxmox",
+}
+
+// installProviderPolicies installs the named provider policies and returns
+// once each of them refuses its probe.
+func installProviderPolicies(t *testing.T, admin kubernetes.Interface, classes dynamic.ResourceInterface, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		policytest.Install(t, admin, templates+name, "cozy-system")
+	}
+	for _, name := range names {
+		probe := providerProbes[name]
+		policytest.WaitEnforced(t, func(i int) error {
+			_, err := classes.Create(context.Background(), object(t, class(fmt.Sprintf("probe-%d", i), probe)), metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+			return err
+		})
+	}
+}
+
 func TestEnvtestProviderPolicies(t *testing.T) {
 	cfg := startAPIServer(t)
 	admin := kubernetes.NewForConfigOrDie(cfg)
-	for _, name := range []string{"talos-policy.yaml", "kubevirt-policy.yaml", "proxmox-policy.yaml"} {
-		policytest.Install(t, admin, templates+name, "cozy-system")
-	}
 	classes := dynamic.NewForConfigOrDie(cfg).Resource(workerClasses)
+	installProviderPolicies(t, admin, classes, "talos-policy.yaml", "kubevirt-policy.yaml", "proxmox-policy.yaml")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	create := func(name, spec string) error {
@@ -79,14 +101,6 @@ func TestEnvtestProviderPolicies(t *testing.T) {
 		}
 		return err
 	}
-	for _, probe := range []string{
-		talos("\n    unknown: x"),
-		"\n  bootstrapProvider: example\n  infrastructureProvider: kubevirt\n  infrastructureConfig: {unknown: x}",
-		"\n  bootstrapProvider: example\n  infrastructureProvider: proxmox",
-	} {
-		policytest.WaitEnforced(t, func(i int) error { return create(fmt.Sprintf("probe-%d", i), probe) })
-	}
-
 	cases := []struct {
 		name    string
 		spec    string

@@ -6,10 +6,10 @@ metadata:
     # A worker pool's talos-reconcile Job waits (up to ~10m) for control-plane
     # objects owned by the parent kubernetes release (apiserver Service ClusterIP,
     # Talos CA, Kubernetes CA) before it can produce the pool's TalosConfigTemplate.
-    # With readiness waiting disabled below, nothing in this chart's install or
-    # upgrade is bounded by this timeout: the Job is a plain resource that keeps
-    # running asynchronously, and the chart has no install or upgrade hooks.
-    # The 15m only takes effect if waiting is re-enabled or such a hook is added.
+    # With readiness waiting disabled below, the reconcile Job is not bounded by
+    # this timeout: it is a plain resource that keeps running asynchronously.
+    # What it bounds is the post-upgrade hook that moves a pool without a class
+    # onto one, whose Job's deadline ends within it.
     release.cozystack.io/helm-install-timeout: "15m"
     # The pool cannot be Ready until its workers join, which cannot happen until
     # the parent control plane has emitted the Service/Secrets the reconcile Job
