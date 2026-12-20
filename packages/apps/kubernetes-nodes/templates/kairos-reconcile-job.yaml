@@ -49,7 +49,8 @@ spec:
                 esac
               done
               {{- if .keep }}
-              echo "[$(date -u +%H:%M:%S)] KairosConfigTemplate ${KCT_NAME} kept as it is"
+              {{- .Files.Get "files/kairos-kct-refresh.sh" | nindent 14 }}
+              refresh_kairos_config_template
               {{- else }}
               {{- /* Every tenant value reaches the template as data in the
                      mounted ConfigMap, never as script text, so none of it is
@@ -116,7 +117,8 @@ spec:
   The template name carries a hash of its chart inputs and the Job a hash of
   its own spec, so an unchanged render is a no-op on both. A pool that keeps
   a template the chart would now render under another name gets no ConfigMap,
-  and its Job leaves the kept template as it is.
+  and its Job replaces the run-time values in the kept template and nothing
+  else (files/kairos-kct-refresh.sh).
 */}}
 {{- $clusterName := include "kubernetes-nodes.clusterName" . }}
 {{- $groupName := include "kubernetes-nodes.groupName" . }}

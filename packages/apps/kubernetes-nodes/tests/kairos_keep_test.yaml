@@ -184,7 +184,7 @@ tests:
           pattern: ^docker://registry\.example\.com/kairos:v1\.35\.[0-9]+-[0-9a-f]{12}$
         documentSelector: {path: kind, value: KubevirtMachineTemplate}
 
-  - it: leaves a kept template the chart would now render under another name as it is
+  - it: runs the refresh of the run-time values for a kept template the chart would now render under another name
     kubernetesProvider:
       objects:
         - kind: MachineDeployment
@@ -213,11 +213,11 @@ tests:
         documentSelector: {path: kind, value: Job}
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'KairosConfigTemplate \$\{KCT_NAME\} kept as it is'
+          pattern: '\n *refresh_kairos_config_template\n'
         documentSelector: {path: kind, value: Job}
       - notMatchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'kubectl apply'
+          pattern: '/kct/spec\.yaml'
         documentSelector: {path: kind, value: Job}
       - notExists:
           path: spec.template.spec.volumes
