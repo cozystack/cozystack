@@ -46,7 +46,7 @@ Declarative suites assert on `status.conditions` and concrete fields. Inherently
 - **kuberture** — `jq` on Service annotations + external-dns split-horizon log assertions.
 - **vminstance** — a server-side dry-run eviction of the VM's launcher pod, checked against the VMI's `LiveMigratable` condition.
 - **gateway** — admission-rejection cases that need `kubectl --as` impersonation or error-message greps; the tenant apex is read from the namespace `namespace.cozystack.io/host` label at runtime so they pass on any host.
-- **kubernetes-latest/previous** — wrap `_lib/run-kubernetes.sh` (Kamaji bringup, port-forward, LB/NFS/ouroboros). The script `cd`s to the repo root (the test dir is `hack/e2e-chainsaw/<suite>`, so repo root is `../../..`).
+- **kubernetes-latest/previous** — wrap `_lib/run-kubernetes.sh` (Kamaji bringup, port-forward, LB/NFS/ouroboros); kubernetes-latest also adds a Kairos worker pool on a class it publishes, through `_lib/run-kubernetes-kairos.sh`. The script `cd`s to the repo root (the test dir is `hack/e2e-chainsaw/<suite>`, so repo root is `../../..`).
 
 ## Conventions / gotchas (Chainsaw v0.2.15)
 
