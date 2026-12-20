@@ -47,8 +47,11 @@ tests:
   # peak of its cache sync, the container is OOM-killed and restarted in the same
   # pod, and Initial never applies the recommendation that grew out of the OOM,
   # so the loop cannot end. Recreate evicts the pod instead, and the replacement
-  # is admitted with the raised recommendation. Pin it so a bump cannot regress it.
-  - it: pins the VerticalPodAutoscaler of the nested recommender to updateMode Recreate
+  # is admitted with the raised recommendation. The updater only evicts the pods
+  # of a controller that has at least its --min-replicas replicas, 2 by default,
+  # and this one runs a single replica, so minReplicas is lowered for it. Pin
+  # both so a bump cannot regress them.
+  - it: lets the updater replace the single-replica nested recommender
     template: templates/vpa-for-vpa.yaml
     documentSelector:
       path: spec.targetRef.name
@@ -60,6 +63,9 @@ tests:
       - equal:
           path: spec.updatePolicy.updateMode
           value: Recreate
+      - equal:
+          path: spec.updatePolicy.minReplicas
+          value: 1
 
   ###############################################################
   # admission-controller TLS — cert-manager path (default)      #
