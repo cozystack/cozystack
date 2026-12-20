@@ -226,8 +226,9 @@ func TestApplySkipsVFsOutsideTheVendorFramework(t *testing.T) {
 	namer := l40sNamer()
 
 	changed, err := Apply(root, want24C, namer, logr.Discard())
-	if err != nil {
-		t.Fatal(err)
+	var none *NoVirtualFunctionsError
+	if !errors.As(err, &none) {
+		t.Fatalf("Apply returned %v, want only a NoVirtualFunctionsError", err)
 	}
 	if changed {
 		t.Error("changed = true on a card without vendor-specific VFs")
@@ -244,8 +245,12 @@ func TestApplySkipsAProfileTheCardDoesNotSupport(t *testing.T) {
 	)
 
 	changed, err := Apply(root, map[string]string{"10de:26b9": "NVIDIA_L40S-48C"}, l40sNamer(), logr.Discard())
-	if err != nil {
-		t.Fatal(err)
+	var unsupported *UnsupportedProfileError
+	if !errors.As(err, &unsupported) || unsupported.Profile != "NVIDIA_L40S-48C" {
+		t.Fatalf("Apply returned %v, want an UnsupportedProfileError for NVIDIA_L40S-48C", err)
+	}
+	if !strings.Contains(err.Error(), "0000:41:00.0") {
+		t.Errorf("the error %q does not name the card", err)
 	}
 	if changed || current(t, root, "0000:41:00.4") != l40s12C {
 		t.Error("a VF was written for a profile the card does not support")
@@ -264,6 +269,101 @@ func TestApplyReportsAnUnreadableCatalog(t *testing.T) {
 	}
 	if got := current(t, root, "0000:41:00.4"); got != l40s12C {
 		t.Errorf("VF changed to %s without a readable catalog", got)
+	}
+}
+
+func TestApplyReportsACatalogItCannotRead(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s12C, creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil || !strings.Contains(err.Error(), "0000:41:00.4") {
+		t.Fatalf("Apply returned %v, want an error naming the VF whose catalog it cannot read", err)
+	}
+	if strings.Contains(err.Error(), "no VF carries") {
+		t.Errorf("Apply returned %v: a card whose catalog was never read did not refuse anything", err)
+	}
+	if !changed {
+		t.Error("changed = false after clearing a VF, so the plugin would keep advertising the old profile")
+	}
+}
+
+func TestApplyWritesTheOtherVFsWhenOneCatalogCannotBeRead(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: "0", creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil {
+		t.Fatal("no error for the VF whose catalog cannot be read")
+	}
+	if got := current(t, root, "0000:41:00.5"); got != l40s24C {
+		t.Errorf("the next VF has %s, want %s: one unreadable catalog stopped the card", got, l40s24C)
+	}
+}
+
+func TestApplyKeepsEarlierFailuresWhenWriteAccessIsLost(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+		vf{addr: "0000:41:00.5", current: "0", creatable: []string{l40s24C}},
+	)
+	catalog := filepath.Join(root, "0000:41:00.4", "nvidia", "creatable_vgpu_types")
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(catalog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refuseWrites(t, syscall.EACCES, "0000:41:00.5")
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err == nil || !strings.Contains(err.Error(), "0000:41:00.4") || !strings.Contains(err.Error(), "0000:41:00.5") {
+		t.Errorf("Apply returned %v, want both the unreadable catalog and the refused write", err)
+	}
+}
+
+// The fixture is creatable_vgpu_types read from an L40S whose two VFs carry
+// 24C, which takes the whole frame buffer: the header line and nothing else.
+func TestApplyLeavesAFullCardAlone(t *testing.T) {
+	full, err := os.ReadFile(filepath.Join("testdata", "creatable-l40s-full-card"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+		vf{addr: "0000:41:00.4", current: l40s24C},
+		vf{addr: "0000:41:00.5", current: l40s24C},
+		vf{addr: "0000:41:00.6", current: "0"},
+	)
+	for _, addr := range []string{"0000:41:00.4", "0000:41:00.5", "0000:41:00.6"} {
+		writeCatalog(t, root, addr, string(full))
+	}
+
+	changed, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || current(t, root, "0000:41:00.6") != "0" {
+		t.Error("a full card was written to")
 	}
 }
 
@@ -343,5 +443,107 @@ func TestApplyReportsLostWriteAccess(t *testing.T) {
 				t.Error("no error when sysfs cannot be written at all")
 			}
 		})
+	}
+}
+
+func TestApplyReportsAModelWhoseCardsHaveNoVFs(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9")
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	var none *NoVirtualFunctionsError
+	if !errors.As(err, &none) || none.Model != "10de:26b9" {
+		t.Errorf("Apply returned %v, want a NoVirtualFunctionsError for 10de:26b9", err)
+	}
+}
+
+// A model split on one card and given whole on another, as the per-card
+// layout allows, is not a missing-VF case.
+func TestApplyAcceptsAWholeCardNextToASplitOneOfTheSameModel(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9", vf{addr: "0000:41:00.4", current: l40s24C})
+	writeCard(t, root, "0000:82:00.0", "10de", "26b9")
+
+	if _, err := Apply(root, want24C, l40sNamer(), logr.Discard()); err != nil {
+		t.Errorf("Apply returned %v for a whole card next to a split one", err)
+	}
+}
+
+// An empty card that cannot take a single instance does not carry the
+// profile, whatever the reason: a catalog that does not list it, or a driver
+// that refuses the first write.
+func TestApplyReportsACardLeftWithoutAnInstance(t *testing.T) {
+	full, err := os.ReadFile(filepath.Join("testdata", "creatable-l40s-full-card"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("catalog without the profile", func(t *testing.T) {
+		root := t.TempDir()
+		writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+			vf{addr: "0000:41:00.4", current: "0"},
+			vf{addr: "0000:41:00.5", current: "0"},
+		)
+		for _, addr := range []string{"0000:41:00.4", "0000:41:00.5"} {
+			writeCatalog(t, root, addr, string(full))
+		}
+		_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+		assertOnlyNoInstance(t, err)
+	})
+	t.Run("first write refused", func(t *testing.T) {
+		root := t.TempDir()
+		writeCard(t, root, "0000:41:00.0", "10de", "26b9",
+			vf{addr: "0000:41:00.4", current: "0", creatable: []string{l40s24C}},
+			vf{addr: "0000:41:00.5", current: "0", creatable: []string{l40s24C}},
+		)
+		refuseWrites(t, syscall.EPERM, "0000:41:00.4")
+		_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+		const want = "0000:41:00.0: no VF carries NVIDIA_L40S-24C: the card refused the first instance: " +
+			"setting vGPU type " + l40s24C + " on 0000:41:00.4: operation not permitted"
+		if err == nil || err.Error() != want {
+			t.Errorf("Apply returned %v, want the driver's refusal %q", err, want)
+		}
+	})
+}
+
+func assertOnlyNoInstance(t *testing.T, err error) {
+	t.Helper()
+	const want = "0000:41:00.0: no VF carries NVIDIA_L40S-24C: no free VF's creatable_vgpu_types listed it"
+	if err == nil || err.Error() != want {
+		t.Errorf("Apply returned %v, want only %q", err, want)
+	}
+}
+
+func TestApplyNamesAModelWithoutVFsOnce(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9")
+	writeCard(t, root, "0000:81:00.0", "10de", "26b9")
+
+	_, err := Apply(root, want24C, l40sNamer(), logr.Discard())
+	count := 0
+	forEachLeaf(err, func(e error) {
+		var none *NoVirtualFunctionsError
+		if errors.As(e, &none) {
+			count++
+		}
+	})
+	if count != 1 {
+		t.Errorf("Apply returned %v, want one NoVirtualFunctionsError for the model", err)
+	}
+}
+
+func TestApplyNamesModelsWithoutVFsInAStableOrder(t *testing.T) {
+	root := t.TempDir()
+	writeCard(t, root, "0000:41:00.0", "10de", "26b9")
+	writeCard(t, root, "0000:81:00.0", "10de", "2330")
+	want := map[string]string{"10de:26b9": "NVIDIA_L40S-24C", "10de:2330": "NVIDIA_H100-80C"}
+
+	_, first := Apply(root, want, l40sNamer(), logr.Discard())
+	if first == nil {
+		t.Fatal("no error for two models without VFs")
+	}
+	for range 50 {
+		if _, err := Apply(root, want, l40sNamer(), logr.Discard()); err == nil || err.Error() != first.Error() {
+			t.Fatalf("Apply returned %q after %q: the condition message would flap", err, first)
+		}
 	}
 }
