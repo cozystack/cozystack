@@ -1,0 +1,244 @@
+suite: an existing Kairos pool keeps its templates until it asks for new ones
+
+templates:
+  - templates/nodegroup.yaml
+  - templates/kairos-reconcile-job.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+capabilities:
+  apiVersions:
+    - cozystack.io/v1alpha1/WorkerClass
+
+# 71fa5094... is the input digest of these values. kubernetes-myk8s-md0-kairos-3f2cfc
+# is the KairosConfigTemplate they render for Kubernetes v1.35.2, the release
+# the live pools below run; the chart's own disk for v1.35 carries a later one.
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  storageClass: replicated
+  workerClassName: kairos
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata:
+        name: kubernetes-myk8s-md0-bbbbbb
+        namespace: tenant-test
+        annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+      spec: {template: {spec: {live: "true"}}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos}
+        infrastructureProvider: kubevirt
+
+tests:
+  - it: keeps the templates of a Kairos MachineDeployment an earlier chart rendered, and records what the pool has now
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: KairosConfigTemplate, name: kubernetes-myk8s-md0-kairos-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.2
+    template: templates/nodegroup.yaml
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-aaaaaa}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.version, value: v1.35.2}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.live, value: "true"}
+        documentSelector: {path: metadata.name, value: kubernetes-myk8s-md0-bbbbbb}
+
+  # A disk built anew moves the machine template, as the version map moves
+  # nothing for a Talos pool: the KairosConfigTemplate is named for the release
+  # the pool runs, so only the disk is reported.
+  - it: reports a moved disk alone as held, and not the template for the release the pool runs
+    kubernetesProvider:
+      objects:
+        - &recorded
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: kairos
+              workerclasses.cozystack.io/template-revision: ""
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: KairosConfigTemplate, name: kubernetes-myk8s-md0-kairos-3f2cfc}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.2
+    template: templates/nodegroup.yaml
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-3f2cfc}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: spec.template.spec.version, value: v1.35.2}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/bootstrap-template"]', value: kubernetes-myk8s-md0-kairos-3f2cfc}
+      - matchRegex:
+          path: 'metadata.annotations["workerclasses.cozystack.io/held"]'
+          pattern: '^machine template kubernetes-myk8s-md0-bbbbbb, would render kubernetes-myk8s-md0-[0-9a-f]{6}$'
+
+  # A key reaches the KairosConfigTemplate, so it enters the input digest;
+  # only an empty list stays out of it.
+  - it: renders new templates when a key is added to the pool
+    set:
+      sshKeys:
+        - ssh-ed25519 AAAA one
+    kubernetesProvider:
+      objects:
+        - *recorded
+    template: templates/nodegroup.yaml
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - notEqual: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-3f2cfc}
+      - matchRegex: {path: spec.template.spec.bootstrap.configRef.name, pattern: '^kubernetes-myk8s-md0-kairos-[0-9a-f]{6}$'}
+      - notEqual: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
+      - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
+
+  - it: renders new templates when the pool asks with another revision
+    set:
+      templateRevision: "2"
+    kubernetesProvider:
+      objects:
+        - *recorded
+    template: templates/nodegroup.yaml
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-c8f693}
+      - matchRegex: {path: spec.template.spec.version, pattern: '^v1\.35\.[0-9]+$'}
+      - notEqual: {path: spec.template.spec.version, value: v1.35.2}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "2"}
+      - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
+
+  # The class names a repository and no Kubernetes release, so a pool whose
+  # version moved keeps it and boots the disk the chart carries for the new
+  # minor.
+  - it: renders a pool whose version moved from the class it keeps, with the disk of its new minor
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: kairos
+              workerclasses.cozystack.io/template-revision: ""
+              workerclasses.cozystack.io/input-digest: recorded-for-another-version
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: KairosConfigTemplate, name: kubernetes-myk8s-md0-kairos-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.34.9
+    template: templates/nodegroup.yaml
+    asserts:
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/class"]', value: kairos}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-c8f693}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - matchRegex:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry.url
+          pattern: ^docker://registry\.example\.com/kairos:v1\.35\.[0-9]+-[0-9a-f]{12}$
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
+
+  - it: leaves a kept template the chart would now render under another name as it is
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: kairos
+              workerclasses.cozystack.io/template-revision: ""
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: KairosConfigTemplate, name: kubernetes-myk8s-md0-kairos-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.2
+    template: templates/kairos-reconcile-job.yaml
+    asserts:
+      # A ServiceAccount, Role, RoleBinding, ClusterRole, ClusterRoleBinding,
+      # CiliumNetworkPolicy and the Job, and no ConfigMap of a spec to apply.
+      - hasDocuments: {count: 7}
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name == "KCT_NAME")].value
+          value: kubernetes-myk8s-md0-kairos-aaaaaa
+        documentSelector: {path: kind, value: Job}
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'KairosConfigTemplate \$\{KCT_NAME\} kept as it is'
+        documentSelector: {path: kind, value: Job}
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'kubectl apply'
+        documentSelector: {path: kind, value: Job}
+      - notExists:
+          path: spec.template.spec.volumes
+        documentSelector: {path: kind, value: Job}
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["bootstrap.cluster.x-k8s.io"]
+            resources: ["kairosconfigtemplates"]
+            resourceNames: ["kubernetes-myk8s-md0-kairos-aaaaaa"]
+            verbs: ["get", "patch", "update"]
+        documentSelector: {path: kind, value: Role}
+
+  - it: applies a kept template the chart renders under the same name, for the release the pool runs
+    kubernetesProvider:
+      objects:
+        - *recorded
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector: {path: kind, value: ConfigMap}
+    asserts:
+      - equal: {path: metadata.name, value: kubernetes-myk8s-md0-kairos-3f2cfc}
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'kubernetesVersion: "v1\.35\.2"'

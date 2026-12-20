@@ -5,8 +5,9 @@
   in the `kubernetes` chart, and each worker pool is a separate
   `kubernetes-nodes` release. The pool objects (machine template,
   MachineDeployment, MachineHealthCheck, worker WorkloadMonitor) and the
-  talos-reconcile Job that produces the pool's TalosConfigTemplate are rendered
-  here, wired to the parent cluster `kubernetes-<cluster>` by name convention
+  reconcile Job that produces the pool's bootstrap template (talos-reconcile
+  for a TalosConfigTemplate, kairos-reconcile for a KairosConfigTemplate) are
+  rendered here, wired to the parent cluster `kubernetes-<cluster>` by name convention
   (see _helpers.tpl). Every reference to the cluster is built from that
   clusterName. Pools adopted by migration 56 keep running on objects of exactly
   these names and this content: the machine template is content-hash-named, so
@@ -16,14 +17,17 @@
   reach a different Talos release through osImage.builtin.version /
   osImage.factory.version, and that override is checked against the same matrix at
   the point it is resolved, below. Both call sites read one table, from
-  files/worker-defaults.json.
+  files/worker-defaults.json. A Kairos pool reads no Talos setting.
 */}}
 {{- include "kubernetes-nodes.workerContext" . }}
+{{- $isKairos := eq .workerBootstrap "kairos" }}
+{{- if not $isKairos }}
 {{- include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
       "root" .
       "talosVersion" .Values.talos.version
       "kubernetesVersion" .Values.version
       "remedy" (ternary (printf "Bump 'version' or name a WorkerClass whose Talos release supports it; WorkerClass %q has %s." (toString .Values.workerClassName) .Values.talos.version) "Bump 'version' or set talos.version explicitly." (ne (toString (.Values.workerClassName | default "")) ""))) }}
+{{- end }}
 {{- $clusterName := include "kubernetes-nodes.clusterName" . }}
 {{- $groupName := include "kubernetes-nodes.groupName" . }}
 {{- include "kubernetes-nodes.assertNoForeignPool" . }}
@@ -267,9 +271,10 @@ spec:
 {{- end }}
 {{- define "kubevirtmachinetemplate" -}}
 spec:
-  {{- /* Talos has no SSH; use 'none' so CAPK does not block Machine.Ready
-        on an SSH probe that will never succeed. The Machine reaches Ready
-        once kubelet registers with the tenant apiserver via standard CSR. */}}
+  {{- /* Talos has no SSH, and a Kairos worker authorizes no key but the
+        one in the pool's optional sshKeys; use 'none' so CAPK does not
+        block Machine.Ready on an SSH probe. The Machine reaches Ready once
+        kubelet registers with the tenant apiserver via standard CSR. */}}
   virtualMachineBootstrapCheck:
     checkStrategy: none
   virtualMachineTemplate:
@@ -293,6 +298,28 @@ spec:
       {{- end }}
       runStrategy: Always
       dataVolumeTemplates:
+      {{- if eq .workerBootstrap "kairos" }}
+      - metadata:
+          name: disk-system
+          {{- /* The same WorkloadMonitor selector as the Talos disk below, for
+                 the same reason, and likewise without cluster-name. */}}
+          labels:
+            cluster.x-k8s.io/deployment-name: {{ .clusterName }}-{{ .groupName }}
+            cluster.x-k8s.io/role: worker
+          annotations:
+            cdi.kubevirt.io/storage.usePopulator: "false"
+        spec:
+          source:
+            registry:
+              url: {{ printf "docker://%s" .kairosDisk.image | quote }}
+          storage:
+            resources:
+              requests:
+                storage: {{ .group.diskSize | default "20Gi" | quote }}
+            {{- with .group.storageClass }}
+            storageClassName: {{ . | quote }}
+            {{- end }}
+      {{- else }}
       {{- /* This pool selects its worker OS image source via .Values.osImage, the
              infrastructureConfig.osImage of its WorkerClass or, without a class,
              the osImage it stores; every field defaults to the matching Talos
@@ -656,6 +683,7 @@ spec:
             {{- with $cloneWorkerSC | default .group.storageClass }}
             storageClassName: {{ . | quote }}
             {{- end }}
+      {{- end }}
       {{- $gpus := include "cozy-lib.gpu.entries" (list .group.gpus .Values._cluster) | fromJson }}
       template:
         metadata:
@@ -697,6 +725,14 @@ spec:
           {{- end }}
           {{- end }}
           domain:
+            {{- /* Kairos worker disks are GPT images without a BIOS boot
+                   partition; SeaBIOS stops at "Booting from Hard Disk". */}}
+            {{- if eq .workerBootstrap "kairos" }}
+            firmware:
+              bootloader:
+                efi:
+                  secureBoot: false
+            {{- end }}
             {{- if and .group.resources .group.resources.cpu }}
             cpu:
               threads: 1
@@ -1057,28 +1093,38 @@ spec:
 {{-   end }}
 {{- end }}
 ---
-{{- /* TalosConfigTemplate is not rendered here — the chart cannot produce a
-       valid Talos worker machineconfig at Helm template time because three of
-       the inputs (apiserver Service ClusterIP, Talos CA, Kamaji-issued tenant
-       CA) are created asynchronously. The main-phase Job in
-       templates/talos-reconcile-job.yaml waits for those inputs and produces
-       the TalosConfigTemplate with a KamajiControlPlane ownerReference for
-       natural GC. The MachineDeployment below references the TCT name; CAPI's
-       Machine controller blocks on its absence and unblocks the moment the Job
-       applies it.
+{{- /* Neither bootstrap template is rendered here: each needs inputs that
+       are created asynchronously. A Talos worker machineconfig needs the
+       apiserver Service ClusterIP, the Talos CA and the Kamaji-issued tenant
+       CA; a KairosConfigTemplate needs the apiserver Service and management
+       CoreDNS ClusterIPs. The main-phase Job of the pool's OS
+       (templates/talos-reconcile-job.yaml or kairos-reconcile-job.yaml)
+       waits for those inputs and applies the template with a
+       KamajiControlPlane ownerReference for natural GC. The MachineDeployment
+       below references the template name; CAPI's Machine controller blocks on
+       its absence and unblocks the moment the Job applies it.
 
-       The name it references carries a hash of the rendered machine config,
-       computed here from the same named template the Job renders into its
-       heredoc, because TalosConfigTemplate.spec is immutable and can only ever
-       be created, never updated — see _talosconfigtemplate.tpl. */}}
+       The name carries a hash of the rendered spec, computed here from the
+       same named template the Job renders, so a change to the pool's inputs
+       makes a new template instead of editing the one running machines were
+       booted from. TalosConfigTemplate.spec is immutable besides — see
+       _talosconfigtemplate.tpl. */}}
 {{- /* A pool that keeps its templates references the live ones; the names
        recorded beside them are those of the templates it would get now for
        the Kubernetes release it runs, so a newer patch in the version map
        alone does not count as a difference. */}}
 {{- $state := include "kubernetes-nodes.templateState" $ | fromJson }}
-{{- $tctArgs := dict "root" $ "group" $group }}
-{{- if $state.keep }}{{- $_ := set $tctArgs "kubeletVersion" $state.version }}{{- end }}
-{{- $talosConfigTemplateName := printf "%s-%s-%s" $clusterName $groupName (include "kubernetes.talosConfigTemplateHash" $tctArgs) }}
+{{- $bootstrapArgs := dict "root" $ "group" $group }}
+{{- if $state.keep }}{{- $_ := set $bootstrapArgs "kubeletVersion" $state.version }}{{- end }}
+{{- $bootstrapTemplateName := "" }}
+{{- $kubernetesRelease := "" }}
+{{- if $isKairos }}
+{{- $bootstrapTemplateName = printf "%s-%s-kairos-%s" $clusterName $groupName (include "kubernetes.kairosConfigTemplateHash" $bootstrapArgs) }}
+{{- $kubernetesRelease = $.kairosDisk.release }}
+{{- else }}
+{{- $bootstrapTemplateName = printf "%s-%s-%s" $clusterName $groupName (include "kubernetes.talosConfigTemplateHash" $bootstrapArgs) }}
+{{- $kubernetesRelease = include "kubernetes.versionMap" $ }}
+{{- end }}
 ---
 {{- $context := deepCopy $ }}
 {{- $_ := set $context "keepTemplates" $state.keep }}
@@ -1092,14 +1138,14 @@ spec:
 {{- $kubevirtmachinetemplate := include (ternary "proxmoxmachinetemplate" "kubevirtmachinetemplate" $isProxmox) $context }}
 {{- $kubevirtmachinetemplateHash := $kubevirtmachinetemplate | sha256sum | trunc 6 }}
 {{- $kubevirtmachinetemplateName := printf "%s-%s-%s" $clusterName $groupName $kubevirtmachinetemplateHash }}
-{{- $bootstrapTemplate := $talosConfigTemplateName }}
+{{- $bootstrapTemplate := $bootstrapTemplateName }}
 {{- $infrastructureTemplate := $kubevirtmachinetemplateName }}
 {{- $held := list }}
 {{- if $state.keep }}
 {{-   $bootstrapTemplate = $state.bootstrapTemplate }}
 {{-   $infrastructureTemplate = $state.infrastructureTemplate }}
-{{-   if ne $bootstrapTemplate $talosConfigTemplateName }}
-{{-     $held = append $held (printf "bootstrap template %s, would render %s" $bootstrapTemplate $talosConfigTemplateName) }}
+{{-   if ne $bootstrapTemplate $bootstrapTemplateName }}
+{{-     $held = append $held (printf "bootstrap template %s, would render %s" $bootstrapTemplate $bootstrapTemplateName) }}
 {{-   end }}
 {{-   if ne $infrastructureTemplate $kubevirtmachinetemplateName }}
 {{-     $held = append $held (printf "machine template %s, would render %s" $infrastructureTemplate $kubevirtmachinetemplateName) }}
@@ -1139,7 +1185,7 @@ metadata:
     {{- with $held }}
     workerclasses.cozystack.io/held: {{ join "; " . | quote }}
     {{- end }}
-    workerclasses.cozystack.io/bootstrap-template: {{ $talosConfigTemplateName | quote }}
+    workerclasses.cozystack.io/bootstrap-template: {{ $bootstrapTemplateName | quote }}
     workerclasses.cozystack.io/infrastructure-template: {{ $kubevirtmachinetemplateName | quote }}
     workerclasses.cozystack.io/kubernetes-minor: {{ $.Values.version | toString | quote }}
     {{- with (include "kubernetes-nodes.classSpec" $) }}
@@ -1251,8 +1297,13 @@ spec:
     spec:
       bootstrap:
         configRef:
+          {{- if $isKairos }}
+          apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+          kind: KairosConfigTemplate
+          {{- else }}
           apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
           kind: TalosConfigTemplate
+          {{- end }}
           name: {{ $bootstrapTemplate }}
           namespace: {{ $.Release.Namespace }}
       clusterName: {{ $clusterName }}
@@ -1261,7 +1312,7 @@ spec:
         kind: {{ $machineTemplateKind }}
         name: {{ $infrastructureTemplate }}
         namespace: {{ $.Release.Namespace }}
-      version: {{ ternary $state.version (include "kubernetes.versionMap" $) $state.keep }}
+      version: {{ ternary $state.version $kubernetesRelease $state.keep }}
 ---
 apiVersion: cluster.x-k8s.io/v1beta1
 kind: MachineHealthCheck

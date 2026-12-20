@@ -9,6 +9,12 @@
     }
   },
   "bootstrapConfig": {
+    "kairos": {
+      "type": "object",
+      "fields": {
+        "imageRepository": {"type": "string"}
+      }
+    },
     "talos": {
       "type": "object",
       "fields": {

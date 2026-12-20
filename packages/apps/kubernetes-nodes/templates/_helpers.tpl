@@ -226,7 +226,8 @@ keys, which a pool on a class does not carry, and the platform configuration
 and the values of the library chart, which are not fields of the pool. A
 kubelet eviction threshold equal to kubernetes-nodes.kubeletEvictionDefaults
 counts as unset: the application API writes both into a pool's values on its
-first update, and that changes no template.
+first update, and that changes no template. So does an empty sshKeys, a field
+pools recorded their digest without and that no Talos pool can set.
 */}}
 {{- define "kubernetes-nodes.inputDigest" -}}
 {{- $values := omit .Values "templateRevision" "workerClassName" "talos" "kernelModules" "osImage" "_cluster" "_namespace" "cozy-lib" -}}
@@ -239,6 +240,7 @@ first update, and that changes no template.
 {{- if eq (toString (get $kubelet $field)) $default -}}{{- $_ := unset $kubelet $field -}}{{- end -}}
 {{- end -}}
 {{- $_ := set $values "kubelet" $kubelet -}}
+{{- if empty (get $values "sshKeys") -}}{{- $_ := unset $values "sshKeys" -}}{{- end -}}
 {{- toJson $values | sha256sum -}}
 {{- end -}}
 
@@ -396,9 +398,16 @@ read here would change the pool's settings on a chart upgrade. Absent
 kernelModules is the exception, it selects the automatic NVIDIA modules. A
 pool without a class renders what it stores, over files/worker-defaults.json
 where it stores no Talos setting. A stored null counts as unset.
+
+Sets .workerBootstrap to the bootstrap provider the pool renders, talos or
+kairos; a pool without a class is Talos. A Kairos class leaves the four empty
+and sets .kairosDisk instead (kubernetes-nodes.kairosWorker). Fails, class or
+no class, when the pool's MachineDeployment bootstraps its workers from
+another kind than the one the pool renders.
 */}}
 {{- define "kubernetes-nodes.workerContext" -}}
 {{- if not (hasKey . "workerContextResolved") -}}
+{{- $_ := set . "workerBootstrap" "talos" -}}
 {{- $raw := .Values -}}
 {{- $name := get .Values "workerClassName" | default "" | toString -}}
 {{- $proxmox := deepCopy (.Values.proxmox | default dict) -}}
@@ -429,16 +438,22 @@ where it stores no Talos setting. A stored null counts as unset.
 {{- $shapes := .Files.Get "files/workerclass-shapes.json" | fromJson -}}
 {{- include "kubernetes-nodes.checkClassShape" (dict "value" $spec "shape" $shapes.spec "path" "" "class" $name) -}}
 {{- $provider := $spec.bootstrapProvider | default "" | toString -}}
-{{- if ne $provider "talos" -}}
-{{- fail (printf "WorkerClass %q has bootstrapProvider %q; this chart renders talos" $name $provider) -}}
+{{- if not (has $provider (list "talos" "kairos")) -}}
+{{- fail (printf "WorkerClass %q has bootstrapProvider %q; this chart renders talos and kairos" $name $provider) -}}
 {{- end -}}
+{{- $_ := set . "workerBootstrap" $provider -}}
 {{- $substrate := .Values.substrate | default "kubevirt" | toString -}}
 {{- $infrastructure := $spec.infrastructureProvider | default "" | toString -}}
 {{- if ne $infrastructure $substrate -}}
 {{- fail (printf "WorkerClass %q serves infrastructureProvider %q, and the pool's substrate is %q: name a class that serves %s" $name $infrastructure $substrate $substrate) -}}
 {{- end -}}
 {{- $config := $spec.bootstrapConfig | default dict -}}
-{{- include "kubernetes-nodes.checkClassShape" (dict "value" $config "shape" $shapes.bootstrapConfig.talos "path" "bootstrapConfig" "class" $name) -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $config "shape" (index $shapes.bootstrapConfig $provider) "path" "bootstrapConfig" "class" $name) -}}
+{{- if eq $provider "kairos" -}}
+{{- include "kubernetes-nodes.kairosWorker" (dict "root" . "class" $name "imageRepository" $config.imageRepository "infrastructureConfig" ($spec.infrastructureConfig | default dict)) -}}
+{{- $_ := set .Values "talos" dict -}}
+{{- $_ := set .Values "osImage" dict -}}
+{{- else -}}
 {{- range $key := list "version" "schematicID" "imageFactoryURL" "installerRepository" -}}
 {{- if not (kindIs "string" (index $config $key)) -}}
 {{- fail (printf "WorkerClass %q: the talos bootstrapConfig needs %s as a string" $name $key) -}}
@@ -467,15 +482,79 @@ where it stores no Talos setting. A stored null counts as unset.
 {{- end -}}
 {{- $_ := set $proxmox "templateTags" $infrastructureConfig.templateTags -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .Release.Namespace (printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .)) | default dict -}}
 {{- $bootstrapKind := dig "spec" "template" "spec" "bootstrap" "configRef" "kind" "" $md -}}
-{{- if and $bootstrapKind (ne $bootstrapKind "TalosConfigTemplate") -}}
-{{- fail (printf "WorkerClass %q bootstraps with talos and the pool's workers with %s: a pool cannot change its bootstrap provider, replace it with a new pool" $name $bootstrapKind) -}}
+{{- if and $bootstrapKind (ne $bootstrapKind (ternary "KairosConfigTemplate" "TalosConfigTemplate" (eq .workerBootstrap "kairos"))) -}}
+{{- if eq $name "" -}}
+{{- fail (printf "a pool without a WorkerClass bootstraps with talos and the pool's workers with %s: a pool cannot change its bootstrap provider, name the WorkerClass its workers run on or replace it with a new pool" $bootstrapKind) -}}
 {{- end -}}
+{{- fail (printf "WorkerClass %q bootstraps with %s and the pool's workers with %s: a pool cannot change its bootstrap provider, replace it with a new pool" $name .workerBootstrap $bootstrapKind) -}}
+{{- end -}}
+{{- $keys := get .Values "sshKeys" | default list -}}
+{{- if not (kindIs "slice" $keys) -}}
+{{- fail "sshKeys must be a list of keys" -}}
+{{- end -}}
+{{- range $i, $key := $keys -}}
+{{- if or (not (kindIs "string" $key)) (eq $key "") (regexMatch "[\\r\\n\\x{85}\\x{2028}\\x{2029}]" $key) -}}
+{{- fail (printf "sshKeys[%d] must be one non-empty line, as in authorized_keys" $i) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $keys (eq .workerBootstrap "talos") -}}
+{{- fail (printf "%s: sshKeys is unsupported because Talos has no SSH server" (ternary "pool without a WorkerClass" (printf "WorkerClass %q" $name) (eq $name ""))) -}}
+{{- end -}}
+{{- if gt (len $keys) 1 -}}
+{{- fail (printf "sshKeys has %d keys, and a pool on the Kairos WorkerClass %q takes one: the Kairos bootstrap provider authorizes a single key" (len $keys) $name) -}}
 {{- end -}}
 {{- $_ := set .Values "proxmox" $proxmox -}}
 {{- $_ := set . "workerContextResolved" true -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The Kairos rules of a pool on a class with the kairos bootstrap provider,
+checked at render, the one place that sees the pool and its class together,
+and the disk it boots: the class's imageRepository with the tag the
+chart carries for the pool's Kubernetes minor, in images/kairos-worker-<minor>.tag,
+whose repository and digest the chart does not read. A worker pulls the disk
+by that tag, which a build never pushes again (docs/agents/image-refs.md). Sets
+.kairosDisk on the root context to the image and the Kubernetes release on it.
+Arguments: root, class, imageRepository and infrastructureConfig.
+*/}}
+{{- define "kubernetes-nodes.kairosWorker" -}}
+{{- $root := .root -}}
+{{- $repository := .imageRepository -}}
+{{- if not (kindIs "string" $repository) -}}
+{{- fail (printf "WorkerClass %q: the kairos bootstrapConfig needs imageRepository as a string" .class) -}}
+{{- end -}}
+{{- if not (and (le (len $repository) 255) (regexMatch "^([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?(/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)+$" $repository)) -}}
+{{- fail (printf "WorkerClass %q: imageRepository %q is not an image repository without a tag or digest, such as registry.example.org/kairos" .class $repository) -}}
+{{- end -}}
+{{- if .infrastructureConfig -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos: the disk comes from bootstrapConfig.imageRepository, and infrastructureConfig takes nothing" .class) -}}
+{{- end -}}
+{{- if ne ($root.Values.substrate | default "kubevirt" | toString) "kubevirt" -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos, and Kairos workers run on the kubevirt substrate only" .class) -}}
+{{- end -}}
+{{- if $root.Values.gpus -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos: gpus: Kairos workers have no NVIDIA driver path yet; name a Talos class for a GPU pool" .class) -}}
+{{- end -}}
+{{- $version := $root.Values.version | toString -}}
+{{- $minimum := ($root.Files.Get "files/kairos-defaults.json" | fromJson).kairosMinimumKubernetesMinor -}}
+{{- if not (and (regexMatch "^v[0-9]+\\.[0-9]+$" $version) (semverCompare (printf ">=%s.0-0" $minimum) (printf "%s.0" $version))) -}}
+{{- fail (printf "pool version %s: Kairos workers need Kubernetes %s or later" $version $minimum) -}}
+{{- end -}}
+{{- $ref := regexReplaceAll "@.*$" ($root.Files.Get (printf "images/kairos-worker-%s.tag" $version) | trim) "" -}}
+{{- if not $ref -}}
+{{- fail (printf "pool version %s: no Kairos worker disk is built for this Kubernetes minor" $version) -}}
+{{- end -}}
+{{- $tag := regexFind ":[^/:]+$" $ref | trimPrefix ":" -}}
+{{- $release := regexFind "^v[0-9]+\\.[0-9]+\\.[0-9]+" $tag -}}
+{{- if not (hasPrefix (printf "%s." $version) $release) -}}
+{{- fail (printf "images/kairos-worker-%s.tag names %q, which is not a disk of Kubernetes %s" $version $ref $version) -}}
+{{- end -}}
+{{- $_ := set $root "kairosDisk" (dict "image" (printf "%s:%s" $repository $tag) "release" $release) -}}
 {{- end -}}
 
 {{/*
