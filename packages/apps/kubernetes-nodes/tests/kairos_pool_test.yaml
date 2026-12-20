@@ -128,7 +128,7 @@ tests:
       # template the Job renders.
       - equal:
           path: spec.template.spec.bootstrap.configRef.name
-          value: kubernetes-myk8s-md0-kairos-da0217
+          value: kubernetes-myk8s-md0-kairos-3f2cfc
       - equal:
           path: spec.template.spec.version
           value: v1.35.2
@@ -141,7 +141,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].env[?(@.name == "KCT_NAME")].value
-          value: kubernetes-myk8s-md0-kairos-da0217
+          value: kubernetes-myk8s-md0-kairos-3f2cfc
 
   - it: renders no Talos reconcile Job for a Kairos pool
     template: templates/talos-reconcile-job.yaml
@@ -322,6 +322,16 @@ tests:
       - matchRegex:
           path: data["spec.yaml"]
           pattern: 'patches:\s+directory: /etc/kubernetes/kairos-patches'
+
+  - it: runs kubelet with an external cloud provider
+    template: templates/kairos-reconcile-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: 'nodeRegistration:\s+kubeletExtraArgs:\s+- name: cloud-provider\s+value: external'
 
   - it: searches only the cluster.local domains when the management cluster uses cluster.local
     template: templates/kairos-reconcile-job.yaml

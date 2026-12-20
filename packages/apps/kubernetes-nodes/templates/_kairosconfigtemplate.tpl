@@ -85,6 +85,15 @@ spec:
               memory.available: "256Mi"
       kubeadm:
         joinConfiguration:
+          {{- /* kubevirt-cloud-controller-manager initializes only a Node
+                 whose kubelet runs with an external cloud provider, and it
+                 sets providerID each time the Node registers; CAPK sets it
+                 once per Machine, so without the flag a Node registered again
+                 after its VM restarts gets none. */}}
+          nodeRegistration:
+            kubeletExtraArgs:
+              - name: cloud-provider
+                value: external
           patches:
             directory: /etc/kubernetes/kairos-patches
 {{- end }}
