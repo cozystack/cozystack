@@ -85,5 +85,11 @@ spec:
     kind: Deployment
     name: vpa-for-vpa-recommender
   updatePolicy:
-    updateMode: Initial
+    # Recreate (not Initial, unlike the VPA above): this recommender runs with a
+    # memory limit, and once cache sync OOM-kills it, kubelet restarts the
+    # container in the same pod. Initial applies a recommendation only at pod
+    # creation, so the raised one is never applied and the OOM loop cannot end.
+    # Recreate evicts the pod instead, and the replacement is admitted with the
+    # raised recommendation.
+    updateMode: Recreate
 {{- end }}

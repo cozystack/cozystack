@@ -29,20 +29,37 @@ tests:
       - hasDocuments:
           count: 0
 
-  # The vpa-for-vpa VerticalPodAutoscalers use updateMode Initial: they size the
-  # VPA components at pod creation without ever evicting them. Recreate (and its
+  # The VerticalPodAutoscaler of the main recommender uses updateMode Initial: it
+  # sizes the pod at creation without ever evicting it. Recreate (and its
   # deprecated Auto alias) would evict the recommender mid-install, adding pod
   # churn on an already busy cluster. Pin Initial so a bump cannot regress it.
-  - it: pins the vpa-for-vpa VerticalPodAutoscalers to updateMode Initial
+  - it: pins the VerticalPodAutoscaler of the main recommender to updateMode Initial
     template: templates/vpa-for-vpa.yaml
     documentSelector:
-      path: kind
-      value: VerticalPodAutoscaler
-      matchMany: true
+      path: spec.targetRef.name
+      value: vertical-pod-autoscaler-recommender
     asserts:
       - equal:
           path: spec.updatePolicy.updateMode
           value: Initial
+
+  # The nested recommender runs with a memory limit. Once the limit is below the
+  # peak of its cache sync, the container is OOM-killed and restarted in the same
+  # pod, and Initial never applies the recommendation that grew out of the OOM,
+  # so the loop cannot end. Recreate evicts the pod instead, and the replacement
+  # is admitted with the raised recommendation. Pin it so a bump cannot regress it.
+  - it: pins the VerticalPodAutoscaler of the nested recommender to updateMode Recreate
+    template: templates/vpa-for-vpa.yaml
+    documentSelector:
+      path: spec.targetRef.name
+      value: vpa-for-vpa-recommender
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: cozy-vpa-for-vpa
+      - equal:
+          path: spec.updatePolicy.updateMode
+          value: Recreate
 
   ###############################################################
   # admission-controller TLS — cert-manager path (default)      #
