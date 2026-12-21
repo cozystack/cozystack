@@ -1,0 +1,180 @@
+suite: primaryNetwork puts RabbitMQ in a VPC
+
+templates:
+  - templates/rabbitmq.yaml
+
+release:
+  name: rmq
+  namespace: tenant-test
+
+tests:
+  - it: annotates the cluster for its Services and the pod template for its pods
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      tls.enabled: false
+      primaryNetwork:
+        name: net-a
+    documentSelector:
+      path: kind
+      value: RabbitmqCluster
+    asserts:
+      - equal:
+          path: metadata.annotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.override.statefulSet.spec.template.metadata.annotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.override.statefulSet.spec.template.metadata.labels["policy.cozystack.io/allow-to-apiserver"]
+          value: "true"
+
+  - it: keeps the management pin next to the VPC annotation under TLS
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      tls.enabled: true
+      primaryNetwork:
+        name: net-a
+    documentSelector:
+      path: kind
+      value: RabbitmqCluster
+    asserts:
+      - equal:
+          path: metadata.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - exists:
+          path: metadata.annotations["rabbitmq.com/operator-connection-uri"]
+
+  - it: leaves peer discovery to the operator from 4.1 on
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      version: v4.1
+      primaryNetwork:
+        name: net-a
+    documentSelector:
+      path: kind
+      value: RabbitmqCluster
+    asserts:
+      - notExists:
+          path: spec.rabbitmq
+
+  - it: lists the nodes for a version whose peer discovery needs the Kubernetes API
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      version: v4.0
+      replicas: 3
+      primaryNetwork:
+        name: net-a
+    documentSelector:
+      path: kind
+      value: RabbitmqCluster
+    asserts:
+      - equal:
+          path: spec.rabbitmq.additionalConfig
+          value: |
+            cluster_formation.peer_discovery_backend = classic_config
+            cluster_formation.classic_config.nodes.1 = rabbit@rmq-server-0.rmq-nodes.tenant-test
+            cluster_formation.classic_config.nodes.2 = rabbit@rmq-server-1.rmq-nodes.tenant-test
+            cluster_formation.classic_config.nodes.3 = rabbit@rmq-server-2.rmq-nodes.tenant-test
+
+  - it: lists the nodes on 3.13 too
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      version: v3.13
+      replicas: 1
+      primaryNetwork:
+        name: net-a
+    documentSelector:
+      path: kind
+      value: RabbitmqCluster
+    asserts:
+      - equal:
+          path: spec.rabbitmq.additionalConfig
+          value: |
+            cluster_formation.peer_discovery_backend = classic_config
+            cluster_formation.classic_config.nodes.1 = rabbit@rmq-server-0.rmq-nodes.tenant-test
+
+  - it: leaves an old version on the default network untouched
+    set:
+      tls.enabled: false
+      version: v4.0
+    documentSelector:
+      path: kind
+      value: RabbitmqCluster
+    asserts:
+      - notExists:
+          path: spec.rabbitmq
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: spec.override.statefulSet.spec.template.metadata.annotations
+
+  - it: refuses a VPC on a cluster without cozyplane
+    set:
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not serve sdn.cozystack.io"
+
+  - it: refuses moving a running cluster into a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "rabbitmq.com/v1beta1/RabbitmqCluster":
+          gvr:
+            group: rabbitmq.com
+            version: v1beta1
+            resource: rabbitmqclusters
+          namespaced: true
+      objects:
+        - apiVersion: rabbitmq.com/v1beta1
+          kind: RabbitmqCluster
+          metadata:
+            name: rmq
+            namespace: tenant-test
+    asserts:
+      - failedTemplate:
+          errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
+
+  - it: keeps a running cluster in its VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "rabbitmq.com/v1beta1/RabbitmqCluster":
+          gvr:
+            group: rabbitmq.com
+            version: v1beta1
+            resource: rabbitmqclusters
+          namespaced: true
+      objects:
+        - apiVersion: rabbitmq.com/v1beta1
+          kind: RabbitmqCluster
+          metadata:
+            name: rmq
+            namespace: tenant-test
+            annotations:
+              sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    asserts:
+      - notFailedTemplate: {}
