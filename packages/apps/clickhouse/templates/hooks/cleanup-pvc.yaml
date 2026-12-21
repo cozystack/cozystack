@@ -13,6 +13,9 @@ metadata:
     # hook-succeeded so they are reclaimed after a successful uninstall.
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
+  # Helm does not own a post-delete hook after the release is gone, so only
+  # this reaps the finished Job and its pod; a failed run keeps its logs a day.
+  ttlSecondsAfterFinished: 86400
   activeDeadlineSeconds: 270
   template:
     metadata:

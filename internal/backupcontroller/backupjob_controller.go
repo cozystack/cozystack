@@ -42,6 +42,10 @@ type BackupJobReconciler struct {
 
 	// now is a test seam for the clock that paces Velero deletion retries.
 	now func() time.Time
+
+	// newS3ObjectLister overrides the S3 client used to measure artifact
+	// sizes; nil means a real minio client. Set by unit tests.
+	newS3ObjectLister func(conn s3Connection) (s3ObjectLister, error)
 }
 
 func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -394,9 +398,7 @@ func strategyNotReadyDeadlineExceeded(startedAt *metav1.Time) bool {
 func (r *BackupJobReconciler) requeueStrategyNotReady(ctx context.Context, j *backupsv1alpha1.BackupJob, strategyName string) (ctrl.Result, error) {
 	logger := getLogger(ctx)
 	if strategyNotReadyDeadlineExceeded(j.Status.StartedAt) {
-		return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
-			"Strategy %q referenced by BackupClass %q was not provisioned within %s; check the strategyRef name or the platform backup-storage bootstrap",
-			strategyName, j.Spec.BackupClassName, StrategyNotReadyDeadline))
+		return r.markBackupJobFailed(ctx, j, strategyNotProvisionedMessage(j, strategyName))
 	}
 	meta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 		Type:    "Ready",
@@ -408,4 +410,10 @@ func (r *BackupJobReconciler) requeueStrategyNotReady(ctx context.Context, j *ba
 		logger.Error(updateErr, "failed to update BackupJob status to StrategyNotReady")
 	}
 	return ctrl.Result{RequeueAfter: CredentialsProjectionRequeue}, nil
+}
+
+func strategyNotProvisionedMessage(j *backupsv1alpha1.BackupJob, strategyName string) string {
+	return fmt.Sprintf(
+		"Strategy %q referenced by BackupClass %q was not provisioned within %s; check the strategyRef name or the platform backup-storage bootstrap",
+		strategyName, j.Spec.BackupClassName, StrategyNotReadyDeadline)
 }

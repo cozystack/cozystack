@@ -61,6 +61,20 @@ tests:
       - notExists:
           path: spec.replicas
 
+  - it: renders replicas 0 for a pool paused with maxReplicas 0
+    set:
+      maxReplicas: 0
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0
+      - equal:
+          path: metadata.annotations["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"]
+          value: "0"
+
   # The TalosConfigTemplate spec is immutable, so the object can only ever be
   # created, never updated: the name carries a content hash of the machine config
   # it holds (cozystack/cozystack#3515). The Job in talos-reconcile-job.yaml
