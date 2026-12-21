@@ -493,3 +493,20 @@ func TestVMDiskProviderShowsSizeInLabel(t *testing.T) {
 		t.Errorf("blank = %+v, want bare value with no size label", blank)
 	}
 }
+
+func TestImageProviderSkipsLostGoldenPVCs(t *testing.T) {
+	pvcGVK := gvrPVCs.GroupVersion().WithKind("PersistentVolumeClaim")
+	lost := newObj(pvcGVK, publicImagesNamespace, "vm-default-images-ubuntu", nil)
+	_ = unstructured.SetNestedField(lost.Object, "Lost", "status", "phase")
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(),
+		lost,
+		newObj(pvcGVK, publicImagesNamespace, "vm-default-images-fedora", nil),
+	)
+	items, err := DefaultProviders(dyn)["image"](context.Background(), "")
+	if err != nil {
+		t.Fatalf("image provider: %v", err)
+	}
+	if got := values(items); len(got) != 1 || got[0] != "fedora" {
+		t.Fatalf("image: got %v, want [fedora] (Lost golden dropped)", got)
+	}
+}

@@ -318,7 +318,7 @@ func gpuProvider(dyn dynamic.Interface) providerFunc {
 // imageProvider lists the default image PVCs in cozy-public and strips the
 // vm-default-images- prefix to get the catalog name used by the vm-disk chart.
 //
-// A golden whose import is failing is left out (see goldenImportFailing):
+// A Lost PVC is left out, as is a golden whose import is failing (see goldenImportFailing):
 // CDI does not populate it, so a disk cloned from it never becomes usable.
 // One still importing stays, because CDI holds a clone until the source is
 // populated.
@@ -345,7 +345,9 @@ func imageProvider(dyn dynamic.Interface) providerFunc {
 		items := make([]corev1alpha1.OptionItem, 0, len(list.Items))
 		for i := range list.Items {
 			name := list.Items[i].GetName()
-			if !strings.HasPrefix(name, imagePVCPrefix) || failed[name] {
+			// A Lost PVC has no volume behind it, so it cannot be cloned.
+			phase, _, _ := unstructured.NestedString(list.Items[i].Object, "status", "phase")
+			if !strings.HasPrefix(name, imagePVCPrefix) || failed[name] || phase == "Lost" {
 				continue
 			}
 			items = append(items, corev1alpha1.OptionItem{Value: strings.TrimPrefix(name, imagePVCPrefix)})
