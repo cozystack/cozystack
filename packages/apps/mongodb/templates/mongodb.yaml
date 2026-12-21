@@ -1,4 +1,18 @@
 {{- $clusterDomain := (index .Values._cluster "cluster-domain") | default "cozy.local" }}
+{{- /*
+  Members address each other, and clients address them, by the per-pod names
+  of each replica set's headless Service, so the VPC annotation goes on the
+  pods and on that Service alike: the Service's names then resolve to the
+  pods' addresses in the VPC. The operator puts expose.annotations on the
+  headless Service whether or not expose is enabled.
+*/}}
+{{- $vpcAnnotation := include "cozy-lib.primaryNetwork.annotation" $ }}
+{{- $livePSMDB := lookup "psmdb.percona.com/v1" "PerconaServerMongoDB" .Release.Namespace .Release.Name }}
+{{- $liveVPC := "" }}
+{{- with dig "spec" "replsets" list ($livePSMDB | default dict) }}
+{{- $liveVPC = dig "annotations" "sdn.cozystack.io/vpc" "" (first .) }}
+{{- end }}
+{{- include "cozy-lib.primaryNetwork.validate" (list $ $livePSMDB $liveVPC) }}
 {{- if and .Values.backup.useSystemBucket (not .Values.backup.enabled) }}
 {{- fail "mongodb: backup.useSystemBucket=true requires backup.enabled=true: the percona-backup-mongodb agents only run when backups are enabled, so this combination renders a cluster that can never service a BackupJob. Set backup.enabled=true (or drop useSystemBucket). See https://cozystack.io/docs/v1/operations/services/backup-classes/." }}
 {{- end }}
@@ -92,6 +106,14 @@ spec:
     {{- if .Values.sharding }}
     configsvrReplSet:
       size: {{ .Values.shardingConfig.configServers | int }}
+      {{- with $vpcAnnotation }}
+      annotations:
+        {{- . | nindent 8 }}
+      expose:
+        enabled: false
+        annotations:
+          {{- . | nindent 10 }}
+      {{- end }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:
@@ -109,6 +131,10 @@ spec:
         maxUnavailable: 1
     mongos:
       size: {{ .Values.shardingConfig.mongos | int }}
+      {{- with $vpcAnnotation }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       affinity:
         antiAffinityTopologyKey: kubernetes.io/hostname
@@ -116,6 +142,10 @@ spec:
         maxUnavailable: 1
       expose:
         exposeType: ClusterIP
+        {{- with $vpcAnnotation }}
+        annotations:
+          {{- . | nindent 10 }}
+        {{- end }}
     {{- end }}
 
   replsets:
@@ -123,6 +153,14 @@ spec:
     {{- range .Values.shardingConfig.shards }}
     - name: {{ .name | quote }}
       size: {{ .replicas | int }}
+      {{- with $vpcAnnotation }}
+      annotations:
+        {{- . | nindent 8 }}
+      expose:
+        enabled: false
+        annotations:
+          {{- . | nindent 10 }}
+      {{- end }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $.Values.resourcesPreset $.Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:
@@ -142,6 +180,10 @@ spec:
     {{- else }}
     - name: rs0
       size: {{ .Values.replicas | int }}
+      {{- with $vpcAnnotation }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:
@@ -164,6 +206,10 @@ spec:
         externalTrafficPolicy: Local
         {{- else }}
         enabled: false
+        {{- end }}
+        {{- with $vpcAnnotation }}
+        annotations:
+          {{- . | nindent 10 }}
         {{- end }}
       {{- if .Values.external }}
       {{- /* Split-horizon DNS advertises per-pod external hostnames to clients
