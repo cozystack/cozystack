@@ -7,6 +7,10 @@ global:
   # its own or of an ancestor below target, target keeps only platformSeries
   # and platformLogs either way.
   tenantRouting: false
+  # Set by the platform (monitoring.rootEnabled): whether target runs the
+  # logs store the default Fluent Bit outputs write to. Off, those records are
+  # discarded on the node instead of waiting for a store that is not there.
+  targetEnabled: true
 
 # The series of tenant namespaces that target keeps when those namespaces are
 # routed to their own tenant or dropped, as regular expressions over the metric
@@ -582,6 +586,15 @@ fluent-bit:
           Time_Key      time
           Time_Format   %Y-%m-%dT%H:%M:%S.%L%z
     outputs: |
+      {{- /*
+        The default outputs write to global.target's logs store. Without one
+        (global.targetEnabled false) they would retry a Service that does not
+        exist for as long as it is missing, and every chunk they hold keeps a
+        Fluent Bit task: the tasks run out for the whole node, and the tenant
+        outputs stop as well. A null output takes those records instead; the
+        tenant outputs below are unaffected.
+      */}}
+      {{- if ne (toString .Values.global.targetEnabled) "false" }}
       [OUTPUT]
           Name http
           Match kube.*
@@ -618,6 +631,11 @@ fluent-bit:
           header AccountID 0
           header ProjectID 0
           {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
+      {{- else }}
+      [OUTPUT]
+          Name null
+          Match_Regex ^(kube|events|audit)\..*$
+      {{- end }}
       {{- range $target, $_ := include "monitoring-agents.tenantLogRoutes" . | fromJson }}
       [OUTPUT]
           Name http

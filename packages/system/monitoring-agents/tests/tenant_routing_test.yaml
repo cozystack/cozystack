@@ -280,3 +280,26 @@ tests:
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Emitter_Storage.type filesystem\n'
+
+  # tenant-root without a logs store: the default outputs would retry a
+  # missing vlinsert forever and, holding a Fluent Bit task per chunk, run the
+  # node out of tasks, stopping the tenant outputs too.
+  - it: discards the default outputs' records when tenant-root has no logs store
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      global.targetEnabled: false
+      fluent-bit.buffer.totalLimitMB: 1000
+    asserts:
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-root\.svc'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\[OUTPUT\]\n\s+Name null\n\s+Match_Regex \^\(kube\|events\|audit\)\\\.\.\*\$\n'
+      # The two tenant outputs share the whole budget.
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 500M\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.\$TAG false\n'

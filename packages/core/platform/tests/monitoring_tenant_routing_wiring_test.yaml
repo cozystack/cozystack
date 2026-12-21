@@ -54,3 +54,17 @@ tests:
           value:
             target: tenant-root
             tenantRouting: true
+
+  - it: tells monitoring-agents when tenant-root runs no monitoring stack
+    template: templates/bundles/system.yaml
+    set:
+      monitoring.rootEnabled: false
+    documentSelector:
+      path: metadata.name
+      value: cozystack.monitoring-agents
+    asserts:
+      - equal:
+          path: spec.components.monitoring-agents.values.global
+          value:
+            target: tenant-root
+            targetEnabled: false

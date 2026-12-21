@@ -60,9 +60,11 @@
 
 {{- /* The buffer lines of each Fluent Bit output, rendered in the
        fluent-bit subchart's scope: its share of the node's budget among the
-       three default outputs and the per-tenant ones. */ -}}
+       three default outputs, while global.target has a logs store, and the
+       per-tenant ones. */ -}}
 {{- define "monitoring-agents.fluentBit.outputBuffer" -}}
-{{- $outputs := add 3 (len (include "monitoring-agents.tenantLogRoutes" . | fromJson)) -}}
+{{- $defaults := ternary 0 3 (eq (toString .Values.global.targetEnabled) "false") -}}
+{{- $outputs := max 1 (add $defaults (len (include "monitoring-agents.tenantLogRoutes" . | fromJson))) -}}
 storage.total_limit_size {{ max 1 (div (int .Values.buffer.totalLimitMB) $outputs) }}M
 Retry_Limit {{ .Values.buffer.retryLimit }}
 {{- end -}}
