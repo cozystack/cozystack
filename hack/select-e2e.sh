@@ -145,12 +145,12 @@ full_suite_pattern='^(packages/library/|packages/core/|api/|cmd/|internal/|pkg/|
 #                     packages/library/ in full_suite_pattern
 #   - boilerplate.go.txt / dcgm-default-counters.csv  codegen header; a CSV read
 #                     only by check-gpu-recording-rules.bats
-#   - the three .gitattributes  ENUMERATED, not matched by name. Every
-#                     .gitattributes in this tree holds nothing but
-#                     `linguist-generated` markers — GitHub's language-stats and
-#                     diff-collapsing hint, which reaches no build, chart or test
-#                     — and these are the three whose classification the entry
-#                     changes; the two under api/ and internal/ are escalated by
+#   - the listed .gitattributes  ENUMERATED, not matched by name. Each
+#                     holds nothing but `linguist-generated` markers —
+#                     GitHub's language-stats and diff-collapsing hint, which
+#                     reaches no build, chart or test — and these are the
+#                     ones whose classification the entry changes; the two
+#                     under api/ and internal/ are escalated by
 #                     full_suite_pattern first, so an entry for them would be
 #                     dead. The justification is about what these files CONTAIN,
 #                     and the file name does not carry it: .gitattributes can also
@@ -165,7 +165,7 @@ full_suite_pattern='^(packages/library/|packages/core/|api/|cmd/|internal/|pkg/|
 #                     .gitattributes NOT on this list is classified by whatever
 #                     rule its path falls under — the graph, or the unclassified
 #                     fall-through — both of which fail safe
-inert_config_pattern='^(examples/|\.github/|\.claude/|\.gemini/|img/|hack/testdata/|packages/tests/|hack/[^/]+\.bats$|hack/test_helper\.bash$|hack/boilerplate\.go\.txt$|hack/dcgm-default-counters\.csv$|LICENSE$|\.gitignore$|\.pre-commit-config\.yaml$|\.coderabbit\.yaml$|packages/system/\.gitattributes$|packages/system/(backup-controller|backupstrategy-controller)/definitions/\.gitattributes$)'
+inert_config_pattern='^(examples/|\.github/|\.claude/|\.gemini/|img/|hack/testdata/|packages/tests/|hack/[^/]+\.bats$|hack/test_helper\.bash$|hack/boilerplate\.go\.txt$|hack/dcgm-default-counters\.csv$|LICENSE$|\.gitignore$|\.pre-commit-config\.yaml$|\.coderabbit\.yaml$|packages/system/\.gitattributes$|packages/system/(backup-controller|backupstrategy-controller|cozystack-controller)/definitions/\.gitattributes$)'
 
 # All known Chainsaw suites: every dir directly under hack/e2e-chainsaw/ in
 # which Chainsaw v0.2.15 would find a Test (pkg/discovery/load.go and step.go).

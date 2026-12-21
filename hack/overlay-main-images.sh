@@ -34,12 +34,11 @@
 # differs from the current-main version is image-reference-bearing. The repo's
 # committed refs use the release registry (ghcr) while the artifact uses the CI
 # registry (OCIR), so refs differ in registry host / tag / digest — and charts
-# split those across separate lines (`repository:`, `tag:`, `digest:`), not all
-# of which carry '@sha256:'. So a changed line counts as image-related if it
-# carries '@sha256:', its key is image/repository/registry/tag/digest, its key
-# ends in `image`/`Image` and its value holds a repository path, or it is a
-# `--…-image=` arg (see the img_line comment for why each). A blank line is not
-# a change: `yq -i`, which every `make image` uses to stamp the ref, drops one.
+# split those across separate lines (`repository:`, `tag:`, `digest:`, or the
+# host alone in kube-ovn's `address:`), not all of which carry '@sha256:'. The
+# img_line comment lists the line shapes that count as image-related, and why
+# each. A blank line is not a change: `yq -i`, which every `make image` uses to
+# stamp the ref, drops one.
 # If any OTHER line differs — the PR branched from a
 # main whose config for that file differs from the artifact's base — the file is
 # left on its committed ref (safe degradation, logged, never fatal), except
@@ -85,7 +84,8 @@ skip=" packages/core/talos packages/core/installer $(echo "$BUILT_JSON" | tr -d 
 
 # A changed line is image-reference-bearing if it carries a full ref (@sha256:),
 # is a split ref key (image/repository/registry/tag/digest), a prefixed *Image
-# key holding a repository path, or a `--…-image=` arg.
+# key holding a repository path, an `address:` holding a registry path, or a
+# `--…-image=` arg.
 #
 # The prefixed-key branch exists because a chart that renders several images
 # names the extra ones after what they are for — chBackupClientImage,
@@ -101,13 +101,24 @@ skip=" packages/core/talos packages/core/installer $(echo "$BUILT_JSON" | tr -d 
 # `imagePullSecrets:` do not match, with the colon or without it. The colon
 # earns its place on the other side: it is where the value scan starts, so
 # `clientImage: "ghcr.io/…"` stops matching if it goes, which is what the test
-# named "a suffixed image key is a ref, not a config change" holds. And the value has to contain a `/`, which a repository path always
-# does and an operator-settable knob named after an image does not: `vddkImage: ""`
+# named "a suffixed image key is a ref, not a config change" holds. And the
+# value has to contain a `/`, which a repository path always does and an
+# operator-settable knob named after an image does not: `vddkImage: ""`
 # (core/platform, migration-controller) is configuration the build never
 # stamps, and taking it from the artifact in silence is the opposite of what
 # this script is for. The exact-key branch keeps no such requirement, because
 # `tag:` and `digest:` legitimately hold values with no slash in them.
-img_line='(@sha256:|^[[:space:]]*(- )?(image|repository|registry|tag|digest):|^[[:space:]]*(- )?[A-Za-z]+[Ii]mage:[[:space:]]*"?[^"[:space:]]*/|--[A-Za-z-]*image=)'
+#
+# The address branch is for a chart that keeps its whole registry host in one
+# key beside a bare repository: kube-ovn's global.registry.address, which its
+# `make image` stamps with the build registry. Read as config, that line costs
+# kube-ovn its overlay on every PR that does not rebuild it, and the PR then
+# runs the committed digest under the current chart. The value must start
+# with `host/`, the host a lowercase DNS name that begins with a letter. A
+# registry path does; a bare host, a `scheme://` URL (keycloak's Vault address)
+# and an interface address in CIDR notation do not, and the last two carry a
+# `/`, so the *Image branch's guard would not be enough here.
+img_line='(@sha256:|^[[:space:]]*(- )?(image|repository|registry|tag|digest):|^[[:space:]]*(- )?[A-Za-z]+[Ii]mage:[[:space:]]*"?[^"[:space:]]*/|^[[:space:]]*address:[[:space:]]*[a-z][a-z0-9.-]*/|--[A-Za-z-]*image=)'
 
 # ...and, in an images/*.tag file only, a bare reference: a whole line that is
 # one ref with no YAML key around it, which is the entire format of that file

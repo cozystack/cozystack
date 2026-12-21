@@ -257,12 +257,11 @@ func (r *BackupJobReconciler) reconcileEtcd(ctx context.Context, j *backupsv1alp
 	// the backup_agent pod - so the FDB path never exercises the broken
 	// informer in practice. The etcd path would always hit it.
 	//
-	// Missing-Secret diagnostics still surface, just one step later:
-	// the operator-side EtcdSnapshot Job mounts the Secret by name and
-	// fails fast at pod start with a CreateContainerConfigError. The
-	// BackupJob deadline (etcdDefaultBackupDeadline = 20m) catches the
-	// pathological stuck case and flips the job Failed with a clear
-	// message.
+	// The operator checks instead: while the credentials Secret or one
+	// of its keys is missing it creates no snapshot Job and holds the
+	// EtcdSnapshot Pending with reason S3SecretMissing, failing it after
+	// its own wait, shorter than etcdDefaultBackupDeadline. The BackupJob
+	// shows that condition message while it waits and when it fails.
 
 	eb, err := r.ensureEtcdSnapshot(ctx, j, rendered)
 	if err != nil {

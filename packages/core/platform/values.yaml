@@ -175,6 +175,12 @@ bundles:
     # Operators with additional or non-NVIDIA cards extend the defaults via
     # gpu.permittedHostDevices / gpu.mediatedDevicesConfiguration /
     # gpu.replaceDefaults below — read by the two VM variants only.
+    # The two VM variants also turn on the GPUClass status and the vGPU
+    # license copies in tenant namespaces, and the fail-closed GPU webhooks,
+    # which run at least 2 cozystack-controller replicas with a PDB and need
+    # cert-manager. Moving to "container" or disabling gpu-operator stops the
+    # webhooks, deletes every license copy and clears the free and
+    # maxFreePerNode of every GPUClass.
     gpuOperatorVariant: default
   paas:
     enabled: false
@@ -232,6 +238,11 @@ networking:
   # Set this to comma-separated list of master node IPs to override.
   kubeovn:
     MASTER_NODES: ""
+    # true makes kube-ovn-cni turn TX checksum offload off on the Geneve tunnel
+    # device when it starts on a node, which also drops TSO for TCP across the
+    # overlay. Kube-OVN did this by default before v1.17, citing packet loss
+    # (kubeovn/kube-ovn#3045); set it only for NICs that need it.
+    SET_GENEVE_TX_OFF: false
   # Confirms a change of the cozystack.networking Package variant on a running
   # cluster. Changing the variant of the cozystack.cozystack-platform Package
   # can change that variant (isp-full runs kubeovn-cilium, isp-slim runs cilium,
@@ -1092,6 +1103,16 @@ gpu:
   # missing entries).
   vgpuDeviceManager:
     enabled: false
+  # Entitle the root tenant to vGPU classes. Every other tenant is entitled
+  # only when its own Tenant sets gpu.vgpu and its parent is entitled, so
+  # vGPU reaches no tenant until this is on.
+  vgpu: false
+  # GPU resource names that only pods request, such as one served by a device
+  # plugin the hoster runs next to the VM GPUs, besides the names of GPUClass
+  # objects and the NVIDIA and mediated entries of the KubeVirt
+  # permittedHostDevices table. A VM with class entries may carry no GPU entry
+  # of its own under any of them.
+  resourceNames: []
 
 # VM import from external virtualization platforms (opt-in; see the iaas bundle).
 vmImport:

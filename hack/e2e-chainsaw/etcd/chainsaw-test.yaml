@@ -253,15 +253,15 @@ spec:
 # round-tripped through S3.
 #
 # GATED OUT OF CI (opt in with ETCD_E2E_S3_ROUNDTRIP=1). The etcd S3 backup
-# path cannot succeed in the kind e2e environment with etcd-operator v0.5.2:
+# path cannot succeed in the kind e2e environment:
 #   - step 02 bakes the bucket's EXTERNAL ingress endpoint into the
 #     BackupClass; in CI that is the s3.example.org placeholder, which the
 #     in-cluster snapshot Job can neither route to nor TLS-validate;
 #   - the in-cluster seaweedfs-s3.<ns>.svc:8333 endpoint serves HTTPS with a
-#     self-signed cert, and the operator's snapshot agent (AWS SDK v2)
-#     verifies against the image's system trust store — the EtcdSnapshot CRD
-#     exposes no InsecureSkipVerify / CA-mount surface, and there is no
-#     plaintext-http S3 port — so it cannot trust that cert;
+#     self-signed cert and has no plaintext-http S3 port; the EtcdSnapshot
+#     CRD accepts caSecretRef and insecureSkipTLSVerify, but the Etcd
+#     strategy does not pass either to it, so the snapshot agent verifies
+#     against the image's system trust store and cannot trust that cert;
 #   - the strategy driver intentionally forbids a PVC destination
 #     (api/backups/strategy/v1alpha1/etcd_types.go, CEL has(self.s3)), so
 #     there is no in-cluster no-TLS fallback either.

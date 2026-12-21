@@ -41,7 +41,7 @@
 {{- end }}
 {{ include "cozy-lib.etcd.cluster" (merge $etcdMetadata $etcd) }}
 ---
-{{ include "cozy-lib.etcd.certificates" (merge (dict "extraDNSNames" (list (printf "%s-client" $name) (printf "%s-client.%s.svc" $name .Release.Namespace))) $etcd) }}
+{{ include "cozy-lib.etcd.certificates" $etcd }}
 ---
 {{ include "cozy-lib.etcd.workloadMonitor" $etcd }}
 ---
