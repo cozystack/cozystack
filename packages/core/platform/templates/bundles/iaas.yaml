@@ -118,8 +118,9 @@
 {{- fail "gpu.layout and gpu.vgpuDeviceManager.enabled exclude each other: GPUs on the mdev path stay in clusters without a layout" -}}
 {{- end -}}
 {{- /*
-  The labeler reads the layout strictly and crash-loops on a key it does not
-  know, so a misspelt key of an entry or of its selector is refused here.
+  The labeler reads the layout strictly: on a key it does not know it applies
+  nothing and stays unready, so a misspelt key of an entry or of its selector
+  is refused here.
 */ -}}
 {{- range $i, $node := $layout -}}
 {{- range $key := keys $node -}}
