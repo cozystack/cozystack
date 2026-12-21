@@ -92,7 +92,7 @@ spec:
                   key: AWS_SECRET_ACCESS_KEY
                   optional: true
             - name: S3_INSECURE_SKIP_VERIFY
-              value: {{ .Values.backupStorage.insecureSkipTLSVerify | quote }}
+              value: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
