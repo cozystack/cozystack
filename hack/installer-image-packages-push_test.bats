@@ -23,6 +23,22 @@ REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 @test "image-packages pushes and stamps the digest when PUSH is left at its default" {
   out=$(env -u PUSH -u LOAD make --dry-run -C "$REPO_ROOT/packages/core/installer" image-packages)
   echo "$out" | grep -q 'flux push artifact'
+  # A push the registry throttles is retried rather than failing the build.
+  echo "$out" | grep -q 'hack/retry-throttled.sh flux push artifact'
+  # The push archives packages/, so its own log, which a retry fills with the
+  # earlier attempts' errors, is written outside it.
+  # The digest is read back from the same log the push wrote, and the log is
+  # removed from there: tee, awk and rm all name the one path.
+  echo "$out" | grep -q 'tee \.\./\.\./\.\./_out/cozystack-packages\.log'
+  echo "$out" | grep -q "awk .*'/artifact successfully pushed/.*' \.\./\.\./\.\./_out/cozystack-packages\.log"
+  echo "$out" | grep -q 'rm -f \.\./\.\./\.\./_out/cozystack-packages\.log'
+  if echo "$out" | grep -q 'images/cozystack-packages\.log'; then echo "FAIL: the push log is still named inside the archived packages tree"; false; fi
   echo "$out" | grep -q "platformSourceUrl = strenv(REPO)"
   echo "$out" | grep -q 'platformSourceRef = "digest=" + strenv(DIGEST)'
+}
+
+@test "the operator image and the chart are pushed again when the registry throttles" {
+  out=$(env -u PUSH -u LOAD make --dry-run -C "$REPO_ROOT/packages/core/installer" image-operator chart)
+  echo "$out" | grep -q 'hack/retry-throttled.sh docker buildx build -f images/cozystack-operator/Dockerfile'
+  echo "$out" | grep -q 'hack/retry-throttled.sh helm push'
 }

@@ -12,7 +12,7 @@ load test_helper
 fake_tree() {
   work="$(mktemp -d)"
   mkdir -p "$work/hack" "$work/bin"
-  cp hack/build-units.sh "$work/hack/"
+  cp hack/build-units.sh hack/retry-throttled.sh "$work/hack/"
   echo 0 > "$work/active"
   cat > "$work/hack/build-matrix.sh" <<'EOF'
 #!/bin/sh
@@ -27,6 +27,11 @@ add() {
 }
 echo "start $unit" >> "$WORK/order"
 echo "working on $unit"
+if [ "$unit" = "${THROTTLE_UNIT:-}" ] && [ ! -e "$WORK/throttled" ]; then
+  : > "$WORK/throttled"
+  echo "ERROR: failed to push: toomanyrequests: Tenant rate limit exceeded. reqRatePerScond: 50"
+  exit 1
+fi
 add 1
 [ "$unit" != "${HANG_UNIT:-}" ] || sleep 3
 if [ "$unit" = packages/system/objectstorage-controller ] && ! grep -qx 'end packages/system/seaweedfs' "$WORK/order"; then
@@ -85,6 +90,16 @@ run_units() {
   FAIL_UNIT=packages/system/objectstorage-controller run_units
   [ "$status" -ne 0 ]
   echo "$output" | grep -qF 'packages/system/objectstorage-controller: boom from packages/system/objectstorage-controller'
+  rm -rf "$work"
+}
+
+@test "a unit throttled by the registry is built again and the build passes" {
+  fake_tree
+  THROTTLE_UNIT=packages/apps/a RETRY_THROTTLED_SLEEP=true run_units
+  [ "$status" -eq 0 ]
+  [ "$(grep -cx 'start packages/apps/a' "$work/order")" -eq 2 ]
+  [ "$(grep -cx 'end packages/apps/a' "$work/order")" -eq 1 ]
+  echo "$output" | grep -qF 'packages/apps/a: ERROR: failed to push: toomanyrequests'
   rm -rf "$work"
 }
 

@@ -563,7 +563,7 @@ jobs:
       - name: Build ${{ matrix.pkg }}
         run: |
           mkdir -p _out/oci
-          make -C "$PKG" image
+          hack/retry-throttled.sh make -C "$PKG" image
         env:
           PKG: ${{ matrix.pkg }}
           DOCKER_CONFIG: ${{ runner.temp }}/.docker

@@ -17,7 +17,7 @@ units="$(hack/build-matrix.sh | jq --raw-output '.[]')"
 
 build() {
   set -o pipefail
-  if make -C "$1" image 2>&1 | sed --unbuffered "s|^|$1: |"; then
+  if hack/retry-throttled.sh make -C "$1" image 2>&1 | sed --unbuffered "s|^|$1: |"; then
     echo "built $1"
   else
     echo "::error::$1 failed"
