@@ -196,6 +196,42 @@ tests:
       - failedTemplate:
           errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got 1e6"
 
+  # A leading zero makes int64 parse the string as octal: "010" would be
+  # 8 and "08" would be 0.
+  - it: refuses an integer limit written with a leading zero
+    set:
+      observabilityProxy.limits:
+        max-tails: "08"
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got 08"
+
+  - it: takes zero written as a string
+    set:
+      observabilityProxy.limits:
+        max-tails: "0"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=0
+
+  # Past int64, the conversion fails and int64 returns 0.
+  - it: refuses an integer limit too large for int64 as a string
+    set:
+      observabilityProxy.limits:
+        max-tails: "9223372036854775808"
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got 9223372036854775808"
+
+  - it: refuses an integer limit too large for int64 as a number
+    set:
+      observabilityProxy.limits:
+        max-tails: 1e19
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got 1e+19"
+
   - it: refuses an empty integer limit
     set:
       observabilityProxy.limits:
