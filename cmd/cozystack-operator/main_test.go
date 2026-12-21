@@ -226,6 +226,50 @@ func TestInstallPlatformPackageSource_TakesOverClientSideApply(t *testing.T) {
 	}
 }
 
+// TestInstallPlatformPackageSource_RefusesMixedOwner asserts that when a
+// client-side apply owner conflicts alongside another manager, the operator
+// refuses to force the apply so the other manager's fields stay untouched.
+func TestInstallPlatformPackageSource_RefusesMixedOwner(t *testing.T) {
+	s := newTestScheme()
+	mixed := &cozyv1alpha1.PackageSource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "cozystack.cozystack-platform",
+			ManagedFields: []metav1.ManagedFieldsEntry{
+				{
+					Manager:    clientSideApplyManager,
+					Operation:  metav1.ManagedFieldsOperationUpdate,
+					APIVersion: cozyv1alpha1.GroupVersion.String(),
+					FieldsType: "FieldsV1",
+					FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:variants":{}}}`),
+				},
+				{
+					Manager:    "other-controller",
+					Operation:  metav1.ManagedFieldsOperationApply,
+					APIVersion: cozyv1alpha1.GroupVersion.String(),
+					FieldsType: "FieldsV1",
+					FieldsV1:   metav1.NewFieldsV1(`{"f:spec":{"f:sourceRef":{"f:name":{}}}}`),
+				},
+			},
+		},
+		Spec: cozyv1alpha1.PackageSourceSpec{
+			SourceRef: &cozyv1alpha1.PackageSourceRef{Kind: "OCIRepository", Name: "old-name", Namespace: "cozy-system"},
+		},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(s).WithObjects(mixed).WithReturnManagedFields().Build()
+
+	err := installPlatformPackageSource(context.Background(), k8sClient, "cozystack-platform", "OCIRepository")
+	if err == nil || !strings.Contains(err.Error(), "conflict") {
+		t.Fatalf("expected a field-ownership conflict error for mixed owners, got %v", err)
+	}
+	ps := &cozyv1alpha1.PackageSource{}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "cozystack.cozystack-platform"}, ps); err != nil {
+		t.Fatal(err)
+	}
+	if ps.Spec.SourceRef.Name != "old-name" {
+		t.Errorf("a mixed-owner PackageSource must be left untouched, sourceRef=%q", ps.Spec.SourceRef.Name)
+	}
+}
+
 func TestParsePlatformSourceURL(t *testing.T) {
 	tests := []struct {
 		name     string
