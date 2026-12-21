@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -387,13 +388,27 @@ func TestReconcileMariaDBRestore_RecordedDump(t *testing.T) {
 }
 
 // TestReconcileMariaDBRestore_LegacyBackup drives Backups that record no
-// dump: one proven to belong to the source run is restored by its
-// timestamp, and anything else restores the newest dump with a Warning.
+// dump. One proven to belong to the source run is restored by its
+// timestamp. Any other on S3 fails the RestoreJob, since mariadb-operator
+// would restore the newest dump under the prefix, which can be another
+// run's, unless spec.options.bestEffortDump asks for exactly that.
 func TestReconcileMariaDBRestore_LegacyBackup(t *testing.T) {
 	creds := s3CredsSecret("tenant", "creds")
 	own := s3ObjectInfo{Key: mdbRestorePrefix + mdbRestoreDump, LastModified: mdbRestoreT0.Add(20 * time.Second)}
 	newer := s3ObjectInfo{Key: mdbRestorePrefix + mdbNewerDump, LastModified: mdbRestoreT0.Add(time.Hour)}
 	second := s3ObjectInfo{Key: mdbRestorePrefix + "backup.2026-10-21T10:00:30Z.gzip.sql", LastModified: mdbRestoreT0.Add(35 * time.Second)}
+	bestEffort := &runtime.RawExtension{Raw: []byte(`{"bestEffortDump":true}`)}
+
+	// overlappingRun is a second finished run of the application on the
+	// same bucket and prefix, started 20 seconds after the source run, so
+	// the source run's dump falls in its lifetime too.
+	overlappingRun := func() *mariadbtypes.Backup {
+		other := operatorBackupStoringTo(t, newRenderedMariaDBTemplate().Storage.S3, mdbRestoreT0.Add(20*time.Second))
+		other.Name = "op-other"
+		other.Spec.Storage.S3.Prefix = "tenant/src"
+		other.Status.Conditions = []metav1.Condition{mariadbBackupSucceeded(metav1.NewTime(mdbRestoreT0.Add(60 * time.Second)))}
+		return other
+	}
 
 	t.Run("a dump proven to be the run's own is restored by its timestamp", func(t *testing.T) {
 		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{objects: []s3ObjectInfo{own, newer}}, creds)
@@ -404,15 +419,6 @@ func TestReconcileMariaDBRestore_LegacyBackup(t *testing.T) {
 		}
 	})
 
-	cases := []struct {
-		name   string
-		lister *fakeS3Lister
-		cause  string
-	}{
-		{name: "two dumps in the run's lifetime", lister: &fakeS3Lister{objects: []s3ObjectInfo{own, second, newer}}, cause: "cannot be told apart"},
-		{name: "no dump in the run's lifetime", lister: &fakeS3Lister{objects: []s3ObjectInfo{newer}}, cause: "no dump in the bucket belongs"},
-		{name: "a storage that cannot be read", lister: &fakeS3Lister{err: errors.New("Access Denied.")}, cause: "Access Denied."},
-	}
 	wantBestEffort := func(t *testing.T, f *mariadbRestoreFixture, cause string) {
 		t.Helper()
 		f.wantRestore(t, "")
@@ -421,16 +427,72 @@ func TestReconcileMariaDBRestore_LegacyBackup(t *testing.T) {
 			t.Errorf("events %q; want one BestEffortDump warning naming the Backup and %q", ev, cause)
 		}
 	}
-	for _, tc := range cases {
-		t.Run(tc.name+" restores the newest dump with a warning", func(t *testing.T) {
-			f := newMariaDBRestoreFixture(t, nil, tc.lister, creds)
+
+	unproven := []struct {
+		name   string
+		lister func() *fakeS3Lister
+		extra  []client.Object
+		cause  string
+	}{
+		{name: "two dumps in the run's lifetime", lister: func() *fakeS3Lister { return &fakeS3Lister{objects: []s3ObjectInfo{own, second, newer}} }, cause: "cannot be told apart"},
+		{name: "a dump in the lifetime of an overlapping run", lister: func() *fakeS3Lister { return &fakeS3Lister{objects: []s3ObjectInfo{own, newer}} }, extra: []client.Object{overlappingRun()}, cause: "op-other"},
+		{name: "no dump in the run's lifetime", lister: func() *fakeS3Lister { return &fakeS3Lister{objects: []s3ObjectInfo{newer}} }, cause: "no dump in the bucket belongs"},
+	}
+	for _, tc := range unproven {
+		t.Run(tc.name+" fails the RestoreJob", func(t *testing.T) {
+			f := newMariaDBRestoreFixture(t, nil, tc.lister(), append([]client.Object{creds}, tc.extra...)...)
+			f.reconcile(t)
+			f.wantFailed(t, "src-bk records no dump", tc.cause, "s3://bkt/"+mdbRestorePrefix, "spec.options.bestEffortDump=true")
+			if ev := drainEvents(f.events); len(ev) != 0 {
+				t.Errorf("events %q; want none without bestEffortDump", ev)
+			}
+		})
+		t.Run(tc.name+" with bestEffortDump restores the newest dump with a warning", func(t *testing.T) {
+			f := newMariaDBRestoreFixture(t, nil, tc.lister(), append([]client.Object{creds}, tc.extra...)...)
+			f.rj.Spec.Options = bestEffort
 			f.reconcile(t)
 			wantBestEffort(t, f, tc.cause)
 		})
 	}
 
+	t.Run("a storage that cannot be read keeps the RestoreJob waiting", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{err: errors.New("Access Denied.")}, creds)
+		f.wantWaiting(t, f.reconcile(t), "src-bk records no dump", "Access Denied.", "delete this RestoreJob and create a new one with spec.options.bestEffortDump=true")
+		if ev := drainEvents(f.events); len(ev) != 0 {
+			t.Errorf("events %q; want none without bestEffortDump", ev)
+		}
+	})
+
+	t.Run("a storage still unreadable at the deadline fails the RestoreJob with the cause", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{err: errors.New("Access Denied.")}, creds)
+		long := metav1.NewTime(time.Now().Add(-mariadbDefaultRestoreDeadline - time.Minute))
+		f.rj.Status.StartedAt = &long
+		f.reconcile(t)
+		f.wantFailed(t, "Access Denied.", "gave up after", "spec.options.bestEffortDump=true")
+	})
+
+	t.Run("a storage that cannot be read with bestEffortDump restores the newest dump with a warning", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{err: errors.New("Access Denied.")}, creds)
+		f.rj.Spec.Options = bestEffort
+		f.reconcile(t)
+		wantBestEffort(t, f, "Access Denied.")
+	})
+
 	t.Run("a hanging endpoint is given up at the check timeout", func(t *testing.T) {
 		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{}, creds)
+		f.r.newS3ObjectLister = func(s3Connection) (s3ObjectLister, error) { return blockingLister{}, nil }
+		var res ctrl.Result
+		var err error
+		withShortDumpCheckTimeout(t, func() { res, err = f.r.reconcileMariaDBRestore(context.Background(), f.rj, f.backup) })
+		if err != nil {
+			t.Fatalf("reconcileMariaDBRestore: %v", err)
+		}
+		f.wantWaiting(t, res, context.DeadlineExceeded.Error())
+	})
+
+	t.Run("a hanging endpoint with bestEffortDump restores the newest dump with a warning", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{}, creds)
+		f.rj.Spec.Options = bestEffort
 		f.r.newS3ObjectLister = func(s3Connection) (s3ObjectLister, error) { return blockingLister{}, nil }
 		var err error
 		withShortDumpCheckTimeout(t, func() { _, err = f.r.reconcileMariaDBRestore(context.Background(), f.rj, f.backup) })
@@ -438,6 +500,23 @@ func TestReconcileMariaDBRestore_LegacyBackup(t *testing.T) {
 			t.Fatalf("reconcileMariaDBRestore: %v", err)
 		}
 		wantBestEffort(t, f, context.DeadlineExceeded.Error())
+	})
+
+	// The controller cannot read a volume, so a Backup stored on one can
+	// never prove its dump, and refusing it would refuse every such
+	// restore; the newest dump is restored with the warning.
+	t.Run("a run stored on a volume restores the newest dump with a warning", func(t *testing.T) {
+		l := &fakeS3Lister{}
+		f := newMariaDBRestoreFixture(t, nil, l, creds)
+		f.src.Spec.Storage = mariadbtypes.BackupStorage{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{}}
+		if err := f.c.Update(context.Background(), f.src); err != nil {
+			t.Fatalf("update operator Backup: %v", err)
+		}
+		f.reconcile(t)
+		wantBestEffort(t, f, "does not store to S3")
+		if l.calls != 0 {
+			t.Errorf("S3 listed %d times for a run stored on a volume", l.calls)
+		}
 	})
 }
 
