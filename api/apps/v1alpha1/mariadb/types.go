@@ -17,6 +17,9 @@ type Config struct {
 }
 
 type ConfigSpec struct {
+	// VirtualPrivateCloud the MariaDB pods run in. The Services of the instance get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. Set it when the application is created: it cannot be changed afterwards. Needs the cozyplane networking variant.
+	// +kubebuilder:default:={}
+	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
 	// Number of MariaDB replicas.
 	// +kubebuilder:default:=2
 	Replicas int `json:"replicas"`
@@ -100,6 +103,13 @@ type DatabaseRoles struct {
 	Admin []string `json:"admin,omitempty"`
 	// List of users with read-only privileges.
 	Readonly []string `json:"readonly,omitempty"`
+}
+
+type Network struct {
+	// Name of a VirtualPrivateCloud in this namespace, without the "virtualprivatecloud-" prefix.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	Name string `json:"name,omitempty"`
 }
 
 type Resources struct {
