@@ -99,7 +99,7 @@ load test_helper
 @test "a release promotion does not run the worker upgrade job" {
   condition=$(yq '.jobs["e2e-worker-upgrade"].if' .github/workflows/pull-requests.yaml)
   printf '%s\n' "$condition" | grep --quiet --fixed-strings "!contains(github.event.pull_request.labels.*.name, 'release')"
-  printf '%s\n' "$condition" | grep --quiet --fixed-strings '!github.event.pull_request.head.repo.fork'
+  printf '%s\n' "$condition" | grep --quiet --fixed-strings "!(github.event.pull_request.head.repo.fork || vars.CI_NO_PUSH == 'true')"
 }
 
 @test "the in-tree E2E job never selects the worker upgrade" {

@@ -205,13 +205,14 @@ resolve_silent_conclusions() {
   [ "${count:-0}" -eq 1 ]
 
   # …and same-repo only: a fork's pull_request token cannot write a status, so
-  # an unguarded call would 403 and fail this job on every fork PR. Matched as
-  # the whole step guard, not on the identifier: the same bare guard sits on
-  # steps in several other jobs, and `plan`'s own `if:` now names the same
-  # expression too, so counting the identifier inside this block would be
+  # an unguarded call would 403 and fail this job on every fork PR. A CI_NO_PUSH
+  # run skips it too: it runs no e2e, so a pending it opened would never be
+  # concluded. Matched as the whole step guard, not on the identifier: the same
+  # guard sits on steps in several other jobs, and `plan`'s own `if:` names the
+  # fork flag too, so counting the identifier inside this block would be
   # satisfied by that one with the step's guard deleted.
-  count="$(printf '%s\n' "$plan_block" \
-    | grep -cF 'if: ${{ !github.event.pull_request.head.repo.fork }}' || true)"
+  no_push="(github.event.pull_request.head.repo.fork || vars.CI_NO_PUSH == 'true')"
+  count="$(printf '%s\n' "$plan_block" | grep -cF -- "if: \${{ !$no_push }}" || true)"
   [ "${count:-0}" -eq 1 ]
 
   block="$(job_block e2e-report "$PULL_REQUESTS" | code_lines)"
