@@ -1,76 +1,119 @@
-# Default values for robotlb.
-# This is a YAML-formatted file.
-# Declare variables to be passed into your templates.
-
 image:
-  repository: ghcr.io/treetscom/robotlb
+  # -- Controller image repository
+  repository: ghcr.io/aenix-io/robotlb
+  # -- Image pull policy
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion.
+  # -- Image tag; empty runs the chart's appVersion
   tag: ""
 
+# -- Secrets for pulling the image, as `- name: <secret>` entries
 imagePullSecrets: []
+# -- Replaces the chart name in object names
 nameOverride: ""
+# -- Replaces the whole object name prefix
 fullnameOverride: ""
 
+# -- Controller pods; more than one needs `leaderElection.enabled`
+replicas: 1
+
+leaderElection:
+  # -- Run the controller with a leader lease in the release namespace: sets `ROBOTLB_LEADER_ELECT` to true instead of false, sets `ROBOTLB_LEADER_ELECTION_NAMESPACE`, grants the lease through a namespaced Role, and rolls pods instead of recreating them
+  enabled: false
+
+# -- Controller settings as `ROBOTLB_*` environment variables, `NAME: value`. The Hetzner token belongs in a Secret listed in `existingSecrets`. The listen address and leader election variables are set by the chart and refused here.
 envs:
   ROBOTLB_LOG_LEVEL: "INFO"
 
+# -- Secrets in the release namespace whose keys become environment variables of the controller; one of them holds `ROBOTLB_HCLOUD_TOKEN`
 existingSecrets: []
 
 serviceAccount:
-  # Specifies whether a service account should be created
+  # -- Create the ServiceAccount
   create: true
-  # Automatically mount a ServiceAccount's API credentials?
+  # -- Mount the ServiceAccount's API token; the controller needs it to reach the API server
   automount: true
-  # Annotations to add to the service account
+  # -- ServiceAccount annotations
   annotations: {}
-  # The name of the service account to use.
-  # If not set and create is true, a name is generated using the fullname template
+  # -- ServiceAccount name; empty is the release fullname, or `default` when `create` is false
   name: ""
-  # This is a list of cluster permissions to apply to the service account.
-  # By default it grants all permissions.
+  # -- RBAC rules of the controller's ClusterRole, rendered as given. Creating and patching core events, which the controller's events need, is always granted after them, and the leader lease is granted separately.
+  # @default -- Services and their status, Nodes, EndpointSlices
   permissions:
-  - apiGroups: [""]
-    resources: [services, services/status]
-    verbs: [get, list, patch, update, watch]
-  - apiGroups: [""]
-    resources: [nodes, pods]
-    verbs: [get, list, watch]
-  - apiGroups: [discovery.k8s.io]
-    resources: [endpointslices]
-    verbs: [get, list, watch]
+    - apiGroups:
+        - ""
+      resources:
+        - services
+        - services/status
+      verbs:
+        - get
+        - list
+        - watch
+        - patch
+        - update
+    - apiGroups:
+        - ""
+      resources:
+        - nodes
+      verbs:
+        - get
+        - list
+        - watch
+    - apiGroups:
+        - discovery.k8s.io
+      resources:
+        - endpointslices
+      verbs:
+        - get
+        - list
+        - watch
 
+metrics:
+  # -- Port of the metrics endpoint; sets `ROBOTLB_METRICS_BIND_ADDRESS` and the `metrics` container port
+  port: 8080
+  service:
+    # -- Expose the metrics port through a ClusterIP Service
+    enabled: false
+  serviceMonitor:
+    # -- Create a Prometheus Operator ServiceMonitor for the metrics Service; needs `metrics.service.enabled`
+    enabled: false
+    # -- Scrape interval, such as `30s`; empty is the Prometheus default
+    interval: ""
+    # -- Labels added to the ServiceMonitor, for a Prometheus that selects monitors by label
+    labels: {}
+
+probes:
+  # -- Port of `/healthz` and `/readyz`; sets `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` and the `probes` container port
+  port: 8081
+
+# -- Pod annotations
 podAnnotations: {}
+# -- Pod labels
 podLabels: {}
 
+# -- Pod security context; set a key to null to drop a default
 podSecurityContext:
-  {}
-  # fsGroup: 2000
+  runAsNonRoot: true
+  runAsUser: 65534
+  seccompProfile:
+    type: RuntimeDefault
 
+# -- Container security context; set a key to null to drop a default
 securityContext:
-  {}
-  # capabilities:
-  #   drop:
-  #   - ALL
-  # readOnlyRootFilesystem: true
-  # runAsNonRoot: true
-  # runAsUser: 1000
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
 
+# -- Container resources
 resources:
-  {}
-  # We usually recommend not to specify default resources and to leave this as a conscious
-  # choice for the user. This also increases chances charts run on environments with little
-  # resources, such as Minikube. If you do want to specify resources, uncomment the following
-  # lines, adjust them as necessary, and remove the curly braces after 'resources:'.
-  # limits:
-  #   cpu: 100m
-  #   memory: 128Mi
-  # requests:
-  #   cpu: 100m
-  #   memory: 128Mi
+  requests:
+    cpu: 10m
+    memory: 32Mi
 
+# -- Node selector
 nodeSelector: {}
-
+# -- Tolerations
 tolerations: []
-
+# -- Affinity
 affinity: {}

@@ -1,0 +1,19 @@
+{{- if .Values.metrics.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-metrics" (include "robotlb.fullname" . | trunc 55 | trimSuffix "-") | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "robotlb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    {{- include "robotlb.selectorLabels" . | nindent 4 }}
+{{- end }}
