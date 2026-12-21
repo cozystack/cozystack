@@ -29,7 +29,7 @@ image:
 	digest=$$(yq e '."containerimage.digest"' images/cluster-api-control-plane-provider-kamaji.json -o json -r); \
 	IMG="$(IMAGE_BASE):$(COMPONENT_VERSION)@$$digest"; \
 	echo "$$IMG" > images/cluster-api-control-plane-provider-kamaji.tag; \
-	sed -i.bak -E "s|image: ghcr\.io/.+/cluster-api-control-plane-provider-kamaji:[^[:space:]]+|image: $$IMG|" files/control-plane-components.yaml; \
+	sed -i.bak -E "s|image: [^[:space:]]+/cluster-api-control-plane-provider-kamaji:[^[:space:]]+|image: $$IMG|" files/control-plane-components.yaml; \
 	rm files/control-plane-components.yaml.bak; \
 	gzip -nc files/control-plane-components.yaml > files/components.gz
 	rm -f images/cluster-api-control-plane-provider-kamaji.json
