@@ -45,11 +45,7 @@ metadata:
   labels:
     {{- include "virtual-machine.labels" . | nindent 4 }}
 spec:
-  {{- if hasKey .Values "runStrategy" }}
-  runStrategy: {{ .Values.runStrategy | quote }}
-  {{- else }}
-  runStrategy: {{ ternary "Always" "Halted" (.Values.running | default true) }}
-  {{- end }}
+  runStrategy: {{ .Values.runStrategy | default "Always" | quote }}
   {{- with $instanceType }}
   instancetype:
     kind: VirtualMachineClusterInstancetype
