@@ -166,12 +166,9 @@
       "default": {},
       "additionalProperties": {
         "type": "object",
-        "required": [
-          "maxUserConnections"
-        ],
         "properties": {
           "maxUserConnections": {
-            "description": "Maximum number of connections.",
+            "description": "Maximum number of simultaneous connections the user can open. Defaults to 10.",
             "type": "integer"
           }
         }
