@@ -166,12 +166,9 @@
       "default": {},
       "additionalProperties": {
         "type": "object",
-        "required": [
-          "maxUserConnections"
-        ],
         "properties": {
           "maxUserConnections": {
-            "description": "Maximum number of connections.",
+            "description": "Maximum number of simultaneous connections. Unset, mariadb-operator applies its default of 10.",
             "type": "integer"
           }
         }

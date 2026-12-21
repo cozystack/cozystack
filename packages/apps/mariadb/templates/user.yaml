@@ -22,6 +22,8 @@ spec:
   passwordHashSecretKeyRef:
     name: {{ include "mariadb.accountSecret" (list $ $name) | quote }}
     key: password
+  {{- if not (kindIs "invalid" $u.maxUserConnections) }}
   maxUserConnections: {{ $u.maxUserConnections }}
+  {{- end }}
 {{- end }}
 {{- end }}

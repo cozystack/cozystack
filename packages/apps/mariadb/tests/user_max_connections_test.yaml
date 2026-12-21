@@ -1,0 +1,42 @@
+suite: MariaDB User CR connection limit
+
+release:
+  name: mariadb-test
+  namespace: tenant-test
+
+templates:
+  - templates/user.yaml
+
+tests:
+  - it: leaves the limit to the operator default for a user that sets none
+    set:
+      users:
+        app: {}
+    asserts:
+      - equal:
+          path: spec.name
+          value: app
+      - notExists:
+          path: spec.maxUserConnections
+
+  # A truthiness guard in the template would drop it and hand the user the
+  # operator default instead.
+  - it: keeps an explicit zero
+    set:
+      users:
+        app:
+          maxUserConnections: 0
+    asserts:
+      - equal:
+          path: spec.maxUserConnections
+          value: 0
+
+  - it: passes a configured limit through
+    set:
+      users:
+        app:
+          maxUserConnections: 1000
+    asserts:
+      - equal:
+          path: spec.maxUserConnections
+          value: 1000
