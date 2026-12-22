@@ -42,6 +42,16 @@ apiVersion: psmdb.percona.com/v1
 kind: PerconaServerMongoDB
 metadata:
   name: {{ .Release.Name }}
+  {{- /*
+    The WorkloadMonitor below reads the operator's state from the
+    PerconaServerMongoDB its selector matches, so the CR carries that selector.
+    The operator builds the labels of its pods from fixed keys and does not
+    copy these, so the monitor still counts only the mongod pods.
+  */}}
+  labels:
+    app.kubernetes.io/name: percona-server-mongodb
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: mongod
   finalizers:
     - percona.com/delete-psmdb-pods-in-order
     - percona.com/delete-psmdb-pvc
@@ -307,8 +317,9 @@ spec:
       enabled: true
     {{- end }}
 ---
-# WorkloadMonitor tracks data-bearing mongod pods only (not config servers or mongos routers)
-# The selector filters by component=mongod, so we only count shard replicas
+# WorkloadMonitor counts data-bearing mongod pods only (not config servers or mongos routers)
+# The selector filters by component=mongod, so we only count shard replicas;
+# the PerconaServerMongoDB it also matches reports on the whole cluster
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
 metadata:
