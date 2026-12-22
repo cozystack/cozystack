@@ -1,0 +1,57 @@
+suite: an unset deduplication interval takes the default of the storage
+
+# deduplicationInterval is optional on a metrics storage so that a short
+# Tenant spec.modules.monitoring is accepted. An unset one reproduces the
+# values the chart ships: 5m for longterm, 15s for any other storage.
+
+release:
+  name: monitoring-system
+  namespace: tenant-root
+
+set:
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+  _cluster:
+    expose-ingress: ingress
+    host: example.org
+  metricsStorages:
+    - name: shortterm
+      retentionPeriod: "3d"
+      storage: 10Gi
+    - name: longterm
+      retentionPeriod: "14d"
+      storage: 10Gi
+    - name: custom
+      retentionPeriod: "1d"
+      storage: 10Gi
+      deduplicationInterval: "30s"
+
+templates:
+  - templates/vm/vmcluster.yaml
+
+tests:
+  - it: defaults shortterm to 15s
+    documentSelector:
+      path: metadata.name
+      value: shortterm
+    asserts:
+      - equal:
+          path: spec.vmselect.extraArgs["dedup.minScrapeInterval"]
+          value: "15s"
+  - it: defaults longterm to 5m
+    documentSelector:
+      path: metadata.name
+      value: longterm
+    asserts:
+      - equal:
+          path: spec.vmselect.extraArgs["dedup.minScrapeInterval"]
+          value: "5m"
+  - it: keeps an interval that is set
+    documentSelector:
+      path: metadata.name
+      value: custom
+    asserts:
+      - equal:
+          path: spec.vmselect.extraArgs["dedup.minScrapeInterval"]
+          value: "30s"

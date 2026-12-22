@@ -31,14 +31,13 @@
       "items": {
         "type": "object",
         "required": [
-          "deduplicationInterval",
           "name",
           "retentionPeriod",
           "storage"
         ],
         "properties": {
           "deduplicationInterval": {
-            "description": "Deduplication interval for metrics.",
+            "description": "Deduplication interval for metrics. Defaults to 5m for a storage named longterm and to 15s for any other.",
             "type": "string"
           },
           "name": {
