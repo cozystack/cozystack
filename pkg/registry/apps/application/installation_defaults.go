@@ -37,41 +37,17 @@ import (
 )
 
 func (r *REST) applyInstallationDefaults(ctx context.Context, app *appsv1alpha1.Application) error {
-	if r.defaultsReader == nil {
-		return nil
-	}
-	readCtx, cancel := context.WithTimeout(ctx, r.defaultsReadLimit)
-	defer cancel()
-	cm := &corev1.ConfigMap{}
-	if err := r.defaultsReader.Get(readCtx, client.ObjectKey{Namespace: InstallationDefaultsNamespace, Name: InstallationDefaultsName}, cm); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("read application defaults: %w", err)
-	}
-	defaults, err := parseInstallationDefaults(cm.Data["defaults.json"])
+	defaults, err := r.readInstallationDefaults(ctx)
 	if err != nil {
-		return fmt.Errorf("invalid application defaults: %w", err)
+		return err
 	}
 	values, configured := defaults[r.gvr.Resource]
 	if !configured {
 		return nil
 	}
 	path := field.NewPath("applicationDefaults").Key(r.gvr.Resource)
-	if r.defaultsSchemaErr != nil {
-		return fmt.Errorf("%s: cannot validate installation defaults: %w", path, r.defaultsSchemaErr)
-	}
-	if r.defaultsValidator == nil {
-		return fmt.Errorf("%s: application schema is unavailable", path)
-	}
-	// OpenAPI validation expects native numbers, including inside allOf branches.
-	// Keep the original JSON numbers for persistence without a float round-trip.
-	validationValues := runtime.DeepCopyJSONValue(values).(map[string]any)
-	if err := kubejson.ConvertMapNumbers(validationValues, 0); err != nil {
-		return fmt.Errorf("%s: invalid configured number: %w", path, err)
-	}
-	if errs := apiextvalidation.ValidateCustomResource(path, validationValues, r.defaultsValidator); len(errs) > 0 {
-		return fmt.Errorf("invalid installation defaults: %w", errs.ToAggregate())
+	if err := checkInstallationDefaults(path, values, r.defaultsValidator, r.defaultsSchemaErr); err != nil {
+		return err
 	}
 	spec := map[string]any{}
 	if app.Spec != nil && len(app.Spec.Raw) > 0 {
@@ -89,6 +65,49 @@ func (r *REST) applyInstallationDefaults(ctx context.Context, app *appsv1alpha1.
 	}
 	app.Spec = &apiextv1.JSON{Raw: raw}
 	return nil
+}
+
+// checkInstallationDefaults validates an applicationDefaults entry with the
+// validator built for its application's schema.
+func checkInstallationDefaults(path *field.Path, values map[string]any, validator apiextvalidation.SchemaCreateValidator, schemaErr error) error {
+	if schemaErr != nil {
+		return fmt.Errorf("%s: cannot validate installation defaults: %w", path, schemaErr)
+	}
+	if validator == nil {
+		return fmt.Errorf("%s: application schema is unavailable", path)
+	}
+	// OpenAPI validation expects native numbers, including inside allOf branches.
+	// Keep the original JSON numbers for persistence without a float round-trip.
+	validationValues := runtime.DeepCopyJSONValue(values).(map[string]any)
+	if err := kubejson.ConvertMapNumbers(validationValues, 0); err != nil {
+		return fmt.Errorf("%s: invalid configured number: %w", path, err)
+	}
+	if errs := apiextvalidation.ValidateCustomResource(path, validationValues, validator); len(errs) > 0 {
+		return fmt.Errorf("invalid installation defaults: %w", errs.ToAggregate())
+	}
+	return nil
+}
+
+// readInstallationDefaults returns the platform's applicationDefaults keyed by
+// application plural, none when they are not configured.
+func (r *REST) readInstallationDefaults(ctx context.Context) (map[string]map[string]any, error) {
+	if r.defaultsReader == nil {
+		return nil, nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, r.defaultsReadLimit)
+	defer cancel()
+	cm := &corev1.ConfigMap{}
+	if err := r.defaultsReader.Get(readCtx, client.ObjectKey{Namespace: InstallationDefaultsNamespace, Name: InstallationDefaultsName}, cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read application defaults: %w", err)
+	}
+	defaults, err := parseInstallationDefaults(cm.Data["defaults.json"])
+	if err != nil {
+		return nil, fmt.Errorf("invalid application defaults: %w", err)
+	}
+	return defaults, nil
 }
 
 func buildInstallationDefaultsValidator(raw string) (apiextvalidation.SchemaCreateValidator, error) {
