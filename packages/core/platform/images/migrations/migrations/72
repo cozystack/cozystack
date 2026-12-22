@@ -87,14 +87,14 @@ releases=$(kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces \
   --selector apps.cozystack.io/application.kind=Tenant,apps.cozystack.io/application.group=apps.cozystack.io \
   --output json)
 
-echo "$releases" | jq -c '.items[]' | while read -r hr; do
-  parent=$(echo "$hr" | jq -r '.metadata.namespace')
-  release=$(echo "$hr" | jq -r '.metadata.name')
+printf '%s\n' "$releases" | jq -c '.items[]' | while read -r hr; do
+  parent=$(printf '%s\n' "$hr" | jq -r '.metadata.namespace')
+  release=$(printf '%s\n' "$hr" | jq -r '.metadata.name')
   case "$release" in
     "$RELEASE_PREFIX"?*) name="${release#"$RELEASE_PREFIX"}" ;;
     *) echo "skipping $parent/$release: not a tenant release name" >&2; continue ;;
   esac
-  namespace=$(echo "$hr" | jq -r --arg l "$NAMESPACE_LABEL" '.metadata.labels[$l] // empty')
+  namespace=$(printf '%s\n' "$hr" | jq -r --arg l "$NAMESPACE_LABEL" '.metadata.labels[$l] // empty')
   [ -n "$namespace" ] || namespace=$(legacy_namespace "$parent" "$name")
   if [ "$parent" = "$namespace" ]; then
     allocation_parent=""
@@ -102,7 +102,7 @@ echo "$releases" | jq -c '.items[]' | while read -r hr; do
     allocation_parent="$parent"
   fi
 
-  tenant_values=$(echo "$hr" | jq -c '(.spec.values // {}) | with_entries(select(.key | startswith("_") | not))')
+  tenant_values=$(printf '%s\n' "$hr" | jq -c '(.spec.values // {}) | with_entries(select(.key | startswith("_") | not))')
 
   # The module releases the tenant has, and their values under
   # modules.<key> when they carry any.
@@ -116,19 +116,19 @@ echo "$releases" | jq -c '.items[]' | while read -r hr; do
     module=$(kubectl get helmreleases.helm.toolkit.fluxcd.io "$module_release" \
       --namespace "$namespace" --ignore-not-found --output json)
     [ -n "$module" ] || continue
-    if [ "$(echo "$module" | jq -r '.metadata.labels["apps.cozystack.io/application.kind"] // empty')" != "$kind" ]; then
+    if [ "$(printf '%s\n' "$module" | jq -r '.metadata.labels["apps.cozystack.io/application.kind"] // empty')" != "$kind" ]; then
       echo "skipping $namespace/$module_release: not a $kind module release" >&2
       continue
     fi
     module_releases="$module_releases $module_release"
-    module_values=$(echo "$module" | jq -c --arg key "$key" --argjson tenant "$tenant_values" '
+    module_values=$(printf '%s\n' "$module" | jq -c --arg key "$key" --argjson tenant "$tenant_values" '
       (.spec.values // {}) | with_entries(select(.key | startswith("_") | not))
       | if $key == "gateway" then
           (if (($tenant.gatewayClass // "") | tostring) != "" then del(.gatewayClassName) else . end)
           | (if (($tenant.tlsOptions // {}) | length) > 0 then del(.tlsOptions) else . end)
         else . end')
     if [ "$module_values" != "{}" ]; then
-      modules=$(echo "$modules" | jq -c --arg key "$key" --argjson v "$module_values" '. + {($key): $v}')
+      modules=$(printf '%s\n' "$modules" | jq -c --arg key "$key" --argjson v "$module_values" '. + {($key): $v}')
     fi
   done
 
@@ -140,12 +140,12 @@ echo "$releases" | jq -c '.items[]' | while read -r hr; do
     if [ "$missing" != "{}" ]; then
       kubectl patch tenantclaims.internal.cozystack.io "$name" --namespace "$parent" \
         --type merge --patch "$(jq -cn --argjson m "$missing" '{spec: {values: {modules: $m}}}')"
-      echo "TenantClaim $parent/$name exists, added modules $(echo "$missing" | jq -r 'keys | join(",")')"
+      echo "TenantClaim $parent/$name exists, added modules $(printf '%s\n' "$missing" | jq -r 'keys | join(",")')"
     else
       echo "TenantClaim $parent/$name exists, leaving it"
     fi
   else
-    claim=$(echo "$hr" | jq -c \
+    claim=$(printf '%s\n' "$hr" | jq -c \
       --arg name "$name" --arg ns "$parent" --arg alloc "$namespace" \
       --arg prefix "$LABEL_PREFIX" --argjson modules "$modules" '
       ((.spec.values // {}) | with_entries(select(.key | startswith("_") | not))) as $values
@@ -162,7 +162,7 @@ echo "$releases" | jq -c '.items[]' | while read -r hr; do
           spec: {allocationName: $alloc, values: $spec}
         }')
     if [ "$parent" = "$ROOT_NAMESPACE" ] && [ "$name" = "root" ]; then
-      claim=$(echo "$claim" | jq -c '
+      claim=$(printf '%s\n' "$claim" | jq -c '
         .metadata.labels += {"app.kubernetes.io/managed-by": "Helm", "platform.cozystack.io/no-delete": "true"}
         | .metadata.annotations += {
             "meta.helm.sh/release-name": "cozystack-basics",
@@ -170,7 +170,7 @@ echo "$releases" | jq -c '.items[]' | while read -r hr; do
             "helm.sh/resource-policy": "keep"
           }')
     fi
-    echo "$claim" | kubectl create --filename -
+    printf '%s\n' "$claim" | kubectl create --filename -
     echo "created TenantClaim $parent/$name bound to $namespace"
   fi
 
