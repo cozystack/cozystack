@@ -60,7 +60,15 @@ spec:
         {{- range $flag := keys $limits | sortAlpha }}
         {{- $value := index $limits $flag }}
         {{- if has $flag $integers }}
-        {{- $whole := and (or (kindIs "float64" $value) (kindIs "int" $value) (kindIs "int64" $value)) (eq (floor $value) (float64 $value)) (lt (float64 $value) 1e18) }}
+        {{- /* A decoder that keeps numbers as json.Number hands over a
+               named string type, which regexMatch refuses; a plain string
+               of the same digits is checked the same way. An integer from
+               --set is compared as an integer, since float64 would round
+               999999999999999999 up to the bound. */}}
+        {{- if kindIs "string" $value }}
+        {{- $value = toString $value }}
+        {{- end }}
+        {{- $whole := or (and (or (kindIs "int" $value) (kindIs "int64" $value)) (lt (int64 $value) 1000000000000000000)) (and (kindIs "float64" $value) (eq (floor $value) $value) (lt $value 1e18)) }}
         {{- if not (or $whole (and (kindIs "string" $value) (regexMatch "^(0|[1-9][0-9]{0,17})$" $value))) }}
         {{- fail (printf "observabilityProxy.limits: %s must be a whole number, got %v" $flag $value) }}
         {{- end }}
