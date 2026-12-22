@@ -145,12 +145,12 @@ full_suite_pattern='^(packages/library/|packages/core/|api/|cmd/|internal/|pkg/|
 #                     packages/library/ in full_suite_pattern
 #   - boilerplate.go.txt / dcgm-default-counters.csv  codegen header; a CSV read
 #                     only by check-gpu-recording-rules.bats
-#   - the three .gitattributes  ENUMERATED, not matched by name. Every
-#                     .gitattributes in this tree holds nothing but
-#                     `linguist-generated` markers — GitHub's language-stats and
-#                     diff-collapsing hint, which reaches no build, chart or test
-#                     — and these are the three whose classification the entry
-#                     changes; the two under api/ and internal/ are escalated by
+#   - the listed .gitattributes  ENUMERATED, not matched by name. Each
+#                     holds nothing but `linguist-generated` markers —
+#                     GitHub's language-stats and diff-collapsing hint, which
+#                     reaches no build, chart or test — and these are the
+#                     ones whose classification the entry changes; the two
+#                     under api/ and internal/ are escalated by
 #                     full_suite_pattern first, so an entry for them would be
 #                     dead. The justification is about what these files CONTAIN,
 #                     and the file name does not carry it: .gitattributes can also
@@ -165,7 +165,7 @@ full_suite_pattern='^(packages/library/|packages/core/|api/|cmd/|internal/|pkg/|
 #                     .gitattributes NOT on this list is classified by whatever
 #                     rule its path falls under — the graph, or the unclassified
 #                     fall-through — both of which fail safe
-inert_config_pattern='^(examples/|\.github/|\.claude/|\.gemini/|img/|hack/testdata/|packages/tests/|hack/[^/]+\.bats$|hack/test_helper\.bash$|hack/boilerplate\.go\.txt$|hack/dcgm-default-counters\.csv$|LICENSE$|\.gitignore$|\.pre-commit-config\.yaml$|\.coderabbit\.yaml$|packages/system/\.gitattributes$|packages/system/(backup-controller|backupstrategy-controller)/definitions/\.gitattributes$)'
+inert_config_pattern='^(examples/|\.github/|\.claude/|\.gemini/|img/|hack/testdata/|packages/tests/|hack/[^/]+\.bats$|hack/test_helper\.bash$|hack/boilerplate\.go\.txt$|hack/dcgm-default-counters\.csv$|LICENSE$|\.gitignore$|\.pre-commit-config\.yaml$|\.coderabbit\.yaml$|packages/system/\.gitattributes$|packages/system/(backup-controller|backupstrategy-controller|cozystack-controller)/definitions/\.gitattributes$)'
 
 # All known Chainsaw suites: every dir directly under hack/e2e-chainsaw/ in
 # which Chainsaw v0.2.15 would find a Test (pkg/discovery/load.go and step.go).
@@ -246,7 +246,7 @@ escalate_to_full_suite() {
 # this list read as longer than the set of real exceptions.
 src_to_suites() {
   case "$1" in
-    vm-instance-application) echo vminstance ;;
+    vm-instance-application) echo "vminstance gpuclass" ;;
     # The vminstance suite creates a VMDisk and asserts the DataVolume behind it
     # (hack/e2e-chainsaw/vminstance/vmdisk.yaml, vmdisk-vmi.yaml), so it is the
     # suite that covers this source and everything reaching it, kubevirt-cdi
@@ -267,8 +267,8 @@ src_to_suites() {
     # apps/kubernetes-nodes also belongs to computeplane-application, which has
     # a suite; without this entry an edit there selects computeplane alone,
     # whose pools go through the module allowlist, and drops the suites that
-    # create KubernetesNodes natively.
-    kubernetes-nodes-application) echo "kubernetes-latest kubernetes-previous computeplane" ;;
+    # create KubernetesNodes natively. gpuclass checks its GPU budget admission.
+    kubernetes-nodes-application) echo "kubernetes-latest kubernetes-previous computeplane gpuclass" ;;
     securitygroup-controller) echo securitygroup ;;
     # endpointattachment is the only suite that installs the address
     # substrate, so it is the one that covers both packages.

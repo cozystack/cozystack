@@ -1,0 +1,120 @@
+suite: what the chart records on the MachineDeployment
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  storageClass: replicated
+
+tests:
+  - it: records the names it renders and the minor the values ask for
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/bootstrap-template"]
+          pattern: '^kubernetes-myk8s-md0-[0-9a-f]{6}$'
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/infrastructure-template"]
+          pattern: '^kubernetes-myk8s-md0-[0-9a-f]{6}$'
+      - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/kubernetes-minor"]
+          value: v1.35
+      - notExists:
+          path: metadata.annotations["workerclasses.cozystack.io/class"]
+
+  - it: records for a pool on the chart defaults the spec the platform class talos has
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+          pattern: '^\{"bootstrapConfig":\{"imageFactoryURL":"https://factory\.talos\.dev","installerRepository":"factory\.talos\.dev/installer","schematicID":"[0-9a-f]{64}","version":"v[0-9]+\.[0-9]+\.[0-9]+"\},"bootstrapProvider":"talos","infrastructureProvider":"kubevirt"\}$'
+
+  - it: records the settings a pool stores, a module list only when it sets one
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      talos:
+        version: v1.13.6
+        registryMirrors:
+          docker.io: {endpoints: ["https://mirror.example.com"]}
+        sysctls: {user.max_user_namespaces: "11255"}
+      kernelModules: []
+      osImage: {factory: {imageFactoryURL: "https://import.example.com"}}
+    asserts:
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+          pattern: '"kernelModules":\[\],"registryMirrors":\{"docker\.io":\{"endpoints":\["https://mirror\.example\.com"\]\}\},"schematicID":"[0-9a-f]{64}","sysctls":\{"user\.max_user_namespaces":"11255"\},"version":"v1\.13\.6"\},"bootstrapProvider":"talos","infrastructureConfig":\{"osImage":\{"factory":\{"imageFactoryURL":"https://import\.example\.com"\}\}\},"infrastructureProvider":"kubevirt"\}$'
+
+  - it: records a Proxmox pool's template tags
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      substrate: proxmox
+      proxmox:
+        templateTags: [cozystack, talos-v1.13.12]
+        network: {bridge: vmbr0}
+        dnsServers: ["192.0.2.53"]
+    asserts:
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+          pattern: '"infrastructureConfig":\{"templateTags":\["cozystack","talos-v1\.13\.12"\]\},"infrastructureProvider":"proxmox"\}$'
+
+  - it: records a builtin golden resolved against the Talos settings, the way the chart clones it
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      talos: {version: v1.13.6, schematicID: abc123}
+      osImage: {builtin: {}}
+    kubernetesProvider:
+      scheme:
+        "cdi.kubevirt.io/v1beta1/DataVolume":
+          gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+          namespaced: true
+        "cluster.x-k8s.io/v1beta1/MachineSet":
+          gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+          namespaced: true
+        "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+          gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+          namespaced: true
+      objects:
+        - {apiVersion: cluster.x-k8s.io/v1beta1, kind: MachineSet, metadata: {name: ignored, namespace: tenant-test}, spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}}
+        - {apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1, kind: KubevirtMachineTemplate, metadata: {name: ignored, namespace: tenant-test}}
+        - apiVersion: cdi.kubevirt.io/v1beta1
+          kind: DataVolume
+          metadata: {name: talos-worker-abc123-v1.13.6, namespace: cozy-public}
+          spec: {storage: {storageClassName: replicated, resources: {requests: {storage: 6Gi}}}}
+          status: {phase: Succeeded}
+    asserts:
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+          pattern: '"infrastructureConfig":\{"osImage":\{"builtin":\{"schematicID":"abc123","version":"v1\.13\.6"\}\}\}'
+
+  - it: records only the keys of a module the chart reads
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      kernelModules: [{name: nbd, parameters: [nbds_max=4], ignored: x}]
+    asserts:
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+          pattern: '"kernelModules":\[\{"name":"nbd","parameters":\["nbds_max=4"\]\}\]'
+
+  - it: records nothing for a key stored as null, which a typed client sends for one it leaves unset
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      kernelModules: [{name: nbd, parameters: null}]
+    asserts:
+      - matchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+          pattern: '"kernelModules":\[\{"name":"nbd"\}\]'
+      - notMatchRegex:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+          pattern: 'null'

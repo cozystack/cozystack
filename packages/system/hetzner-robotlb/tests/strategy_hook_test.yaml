@@ -1,0 +1,86 @@
+suite: pre-upgrade strategy hook
+
+templates:
+  - templates/pre-upgrade-strategy-fix.yaml
+
+release:
+  name: robotlb
+  namespace: cozy-hetzner-robotlb
+  upgrade: true
+
+tests:
+  - it: patches the Deployment the robotlb chart renders
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DEPLOYMENT
+            value: robotlb
+
+  - it: follows a fullnameOverride of the robotlb chart
+    set:
+      robotlb.fullnameOverride: lb-controller
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DEPLOYMENT
+            value: lb-controller
+
+  - it: grants the patch on that same Deployment only
+    set:
+      robotlb.fullnameOverride: lb-controller
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules[0].resourceNames
+          value: [lb-controller]
+
+  - it: tolerates the taints the controller tolerates
+    set:
+      robotlb.tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.tolerations
+          value:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+
+  - it: runs before an upgrade only, as Recreate is what a fresh install renders
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade
+
+  - it: is not rendered with leader election, whose RollingUpdate strategy applies over the defaulted one
+    set:
+      robotlb.leaderElection.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  # clastix/kubectl runs as the non-numeric user nonroot, which the kubelet
+  # cannot check against runAsNonRoot without a numeric runAsUser.
+  - it: runs the Job as a numeric non-root user
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 65532

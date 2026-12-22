@@ -204,6 +204,26 @@ unrecognised stops the render.
 {{- $root := index . 0 -}}
 {{- $default := index . 1 -}}
 {{- $value := dig "stageCniPlugins" nil ($root.Values.networking | default dict) -}}
+{{- include "cozystack.platform.boolean" (list $value $default "networking.stageCniPlugins" "leaving it unset follows the bundle variant") -}}
+{{- end }}
+
+{{/*
+Resolve networking.kubeovn.SET_GENEVE_TX_OFF; unset is false, the kube-ovn chart
+default. Emits the string "true" or "false".
+*/}}
+{{- define "cozystack.platform.kubeovn.setGeneveTxOff" -}}
+{{- $value := dig "kubeovn" "SET_GENEVE_TX_OFF" nil .Values.networking -}}
+{{- include "cozystack.platform.boolean" (list $value false "networking.kubeovn.SET_GENEVE_TX_OFF" "leaving it unset keeps TX checksum on") -}}
+{{- end }}
+
+{{/*
+A boolean platform value, with nil and the spellings handled as described above
+cozystack.platform.stageCniPlugins. Call as (list <value> <default-bool> <key>
+<what leaving it unset does>); emits the string "true" or "false".
+*/}}
+{{- define "cozystack.platform.boolean" -}}
+{{- $value := index . 0 -}}
+{{- $default := index . 1 -}}
 {{- if kindIs "invalid" $value -}}
 {{- $default | toString -}}
 {{- else -}}
@@ -213,7 +233,7 @@ true
 {{- else if or (eq $spelling "false") (eq $spelling "no") (eq $spelling "off") (eq $spelling "0") -}}
 false
 {{- else -}}
-{{- fail (printf "networking.stageCniPlugins: expected a boolean, got %q -- leaving it unset follows the bundle variant" ($value | toString)) -}}
+{{- fail (printf "%s: expected a boolean, got %q -- %s" (index . 2) ($value | toString) (index . 3)) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -639,4 +659,58 @@ clusterDNS follows the kubeadm convention, the service network's address plus
 {{- fail (printf "kafkas.kafka.strimzi.io serves neither v1beta2 nor v1 (served: %v); refusing to upgrade the platform without checking Kafka for KRaft" $served) -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Prints "true" when the cozystack.gpu-operator package is enabled: listed in
+bundles.enabledPackages and not in bundles.disabledPackages, which wins.
+*/}}
+{{- define "cozystack.platform.gpu.operatorEnabled" -}}
+{{- $name := "cozystack.gpu-operator" -}}
+{{- if and (has $name (default (list) .Values.bundles.enabledPackages)) (not (has $name (default (list) .Values.bundles.disabledPackages))) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Prints "true" when gpu-operator serves GPUs to VirtualMachines: the iaas
+bundle emits it and its variant is default or vgpu. The container variant
+serves GPUs to pods only, which no GPUClass describes.
+*/}}
+{{- define "cozystack.platform.gpu.vmEnabled" -}}
+{{- $bundles := .Values.bundles -}}
+{{- $iaas := and $bundles.system.enabled $bundles.iaas.enabled (has $bundles.system.variant (list "isp-full" "isp-full-generic")) -}}
+{{- $enabled := and $iaas (eq (include "cozystack.platform.gpu.operatorEnabled" .) "true") -}}
+{{- if and $enabled (has ($bundles.iaas.gpuOperatorVariant | default "default") (list "default" "vgpu")) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Validated gpu.resourceNames, as YAML. The controller takes the list as one
+comma-separated flag, so a name carrying a comma would arrive as two names.
+*/}}
+{{- define "cozystack.platform.gpu.resourceNames" -}}
+{{- /* default would also turn false, 0, "" and {} into an empty list. */ -}}
+{{- $names := (.Values.gpu | default dict).resourceNames -}}
+{{- if kindIs "invalid" $names -}}
+{{- $names = list -}}
+{{- end -}}
+{{- if not (kindIs "slice" $names) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" $names) -}}
+{{- end -}}
+{{- range $names -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" .) -}}
+{{- end -}}
+{{- if contains "," . -}}
+{{- fail (printf "gpu.resourceNames entry %q contains a comma; the list travels comma-joined and the name would be split" .) -}}
+{{- end -}}
+{{- /* Kubernetes treats a name without a domain, or one containing
+       kubernetes.io/, as a native resource such as memory. */ -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" .)) (contains "kubernetes.io/" .) -}}
+{{- fail (printf "gpu.resourceNames entry %q is not an extended resource name, such as nvidia.com/gpu" .) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $names -}}
 {{- end }}

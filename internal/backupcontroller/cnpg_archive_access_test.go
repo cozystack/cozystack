@@ -313,6 +313,7 @@ func TestReconcileCNPGRestore_PatchesTheRecordedAccess(t *testing.T) {
 		hr.SetNamespace(ns)
 		hr.SetName(postgresAppPrefix + appName)
 		_ = unstructured.SetNestedMap(hr.Object, map[string]any{}, "spec")
+		markHelmReleaseInstalled(hr)
 		dyn := dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t), hr)
 		r := &RestoreJobReconciler{Client: cl, Interface: dyn, Recorder: recorder}
 		live := &backupsv1alpha1.RestoreJob{}

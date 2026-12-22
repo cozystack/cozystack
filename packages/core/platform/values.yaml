@@ -8,16 +8,14 @@
 #
 # Nonempty objects with declared properties merge recursively. Arrays, dictionaries
 # (additionalProperties), free-form objects and objects whose schema marks
-# x-kubernetes-map-type: atomic are replaced as a whole, so a pool that sets its
-# own registryMirrors never receives platform entries. Explicit {}, [], false, 0,
+# x-kubernetes-map-type: atomic are replaced as a whole. Explicit {}, [], false, 0,
 # "" and permitted null values win. An empty object disables installation defaults
 # for that object.
 # An object whose children are alternatives that each stand complete carries the
 # atomic marker, or a default for one child is merged into an application that
-# chose another. In the platform packages that is the worker image of a node pool,
-# a vm-disk source and the custom OIDC configuration of a Kubernetes cluster and
-# of a monitoring stack. docs/agents/overview.md says when the marker fits and when
-# it does not.
+# chose another. In the platform packages that is a vm-disk source and the custom
+# OIDC configuration of a Kubernetes cluster and of a monitoring stack.
+# docs/agents/overview.md says when the marker fits and when it does not.
 # Existing normalization of required, non-nullable null fields still applies.
 # A null set here for a field that also has a developer default is stored as null
 # by kubectl and Terraform, but the dashboard form shows the developer default and
@@ -59,18 +57,18 @@
 # Do not put secrets here. Applied values are visible in application specs.
 # These values are not forwarded through cozystack-values or valuesFrom.
 #
+# A worker pool created through the API needs a WorkerClass, and the
+# kubernetesnodeses entry below gives one to every pool that names none. Talos
+# settings belong in platform.talos of the cozystack.kubernetes-worker-classes
+# Package: an entry that sets an OS key the pool schema does not declare is
+# skipped as a whole.
 # Example:
 # applicationDefaults:
 #   postgreses:
 #     storageClass: replicated
 #     size: 20Gi
 #   kubernetesnodeses:
-#     talos:
-#       imageFactoryURL: https://factory.example.com
-#       installerRepository: registry.example.com/installer
-#       registryMirrors:
-#         ghcr.io:
-#           endpoints: [https://registry.example.com]
+#     workerClassName: talos
 applicationDefaults: {}
 
 sourceRef:
@@ -146,8 +144,7 @@ bundles:
     #                      coverage, not for production clusters.
     # On "isp-full-generic", the cozyplane agent and cozyplane-kpr dial the
     # apiserver at the address networking.apiServerHost/apiServerPort
-    # resolve to, which has to be an IPv4 address or localhost; the render
-    # refuses anything else and says why.
+    # resolve to, and resolve a host name through the node's resolvers.
     # On "cozyplane", CiliumNetworkPolicy objects apply but are NOT ENFORCED
     # (the CRDs ship inert so stock charts install): tenant network isolation
     # on the default network, the Cilium host firewall, and the platform
@@ -171,11 +168,20 @@ bundles:
     # permittedHostDevices.mediatedDevices when
     # gpu.vgpuDeviceManager.enabled is true. No mediatedDevicesConfiguration
     # default ships in either variant — see the gpu block below for why.
+    # With gpu.layout set, vgpu runs the GPU host layer instead of those
+    # operands and gets the passthrough table plus one entry per layout
+    # profile (see gpu.layout).
     # "container" gets none of that wiring: it keeps the host driver bound,
     # so no GPU is available for VM passthrough.
     # Operators with additional or non-NVIDIA cards extend the defaults via
     # gpu.permittedHostDevices / gpu.mediatedDevicesConfiguration /
     # gpu.replaceDefaults below — read by the two VM variants only.
+    # The two VM variants also turn on the GPUClass status and the vGPU
+    # license copies in tenant namespaces, and the fail-closed GPU webhooks,
+    # which run at least 2 cozystack-controller replicas with a PDB and need
+    # cert-manager. Moving to "container" or disabling gpu-operator stops the
+    # webhooks, deletes every license copy and clears the free and
+    # maxFreePerNode of every GPUClass.
     gpuOperatorVariant: default
   paas:
     enabled: false
@@ -233,6 +239,11 @@ networking:
   # Set this to comma-separated list of master node IPs to override.
   kubeovn:
     MASTER_NODES: ""
+    # true makes kube-ovn-cni turn TX checksum offload off on the Geneve tunnel
+    # device when it starts on a node, which also drops TSO for TCP across the
+    # overlay. Kube-OVN did this by default before v1.17, citing packet loss
+    # (kubeovn/kube-ovn#3045); set it only for NICs that need it.
+    SET_GENEVE_TX_OFF: false
   # Confirms a change of the cozystack.networking Package variant on a running
   # cluster. Changing the variant of the cozystack.cozystack-platform Package
   # can change that variant (isp-full runs kubeovn-cilium, isp-slim runs cilium,
@@ -1010,15 +1021,19 @@ kubevirt:
 # cozystack.gpu-operator and bundles.iaas.gpuOperatorVariant is one of the two
 # VM variants, default or vgpu. The platform's own defaults join it there: the
 # passthrough table in the default variant, the mdev table in vgpu only when
-# gpu.vgpuDeviceManager.enabled is true, and neither when replaceDefaults below
-# is true. So a stock vgpu cluster that sets nothing here gets the HostDevices
-# gate and no device table at all. The container variant serves GPUs to pods
+# gpu.vgpuDeviceManager.enabled is true, and the passthrough table in vgpu
+# with gpu.layout set; replaceDefaults below drops these tables. A layout also
+# adds one entry per profile it names, replaceDefaults or not, since those
+# come from the layout rather than from a platform table. So a stock vgpu
+# cluster that sets nothing here gets the HostDevices gate and no device
+# table at all. The container variant serves GPUs to pods
 # and never to VMs, so nothing in this block reaches the KubeVirt CR under it.
 gpu:
   # When false (default), the lists below are appended to the platform's
   # NVIDIA defaults. When true, the user lists fully replace the defaults
   # — use this for clusters with only non-NVIDIA accelerators or where a
-  # strictly curated allowlist is required.
+  # strictly curated allowlist is required. The entries of gpu.layout
+  # profiles stay either way.
   replaceDefaults: false
   permittedHostDevices:
     # PCI passthrough devices. Rendered when non-empty under either VM
@@ -1067,7 +1082,8 @@ gpu:
   # private-registry coordinates here. The platform forwards these as
   # components.gpu-operator.values.gpu-operator.vgpuManager to the emitted
   # cozystack.gpu-operator Package CR when bundles.iaas.gpuOperatorVariant
-  # is vgpu. Forwarding triggers when ANY of repository, version, image
+  # is vgpu and no gpu.layout is set; a layout turns the vGPU manager off and
+  # drops these. Forwarding triggers when ANY of repository, version, image
   # (non-default), or imagePullSecrets is set — partial values still
   # propagate so a private-registry-with-default-tag setup is not
   # silently dropped.
@@ -1093,6 +1109,74 @@ gpu:
   # missing entries).
   vgpuDeviceManager:
     enabled: false
+  # Entitle the root tenant to vGPU classes. Every other tenant is entitled
+  # only when its own Tenant sets gpu.vgpu and its parent is entitled, so
+  # vGPU reaches no tenant until this is on.
+  vgpu: false
+  # GPU resource names that only pods request, such as one served by a device
+  # plugin the hoster runs next to the VM GPUs, besides the names of GPUClass
+  # objects and the NVIDIA and mediated entries of the KubeVirt
+  # permittedHostDevices table. A VM with class entries may carry no GPU entry
+  # of its own under any of them.
+  resourceNames: []
+  # Node layout of the GPU host layer (vgpu variant only, SR-IOV vGPU). Each
+  # entry names, for the nodes its selector covers, the vGPU profile of each
+  # GPU model whose GPUs there are split into VFs, keyed "<vendor>:<device>"
+  # in lowercase hex, in the form the device plugin advertises it. The first
+  # entry that covers a node wins; GPU nodes outside every entry are
+  # passthrough. A selector may not be empty or use the labels the layer
+  # writes. Which GPUs are whole and which are split is host configuration:
+  # the host binds whole GPUs to vfio-pci and creates the VFs of the others,
+  # and the vGPU host driver is installed on the host. Setting a layout turns
+  # off the GPU Operator's vGPU manager, vGPU device manager, VFIO manager
+  # and sandbox device plugin, and installs the gpu-host-layer package. An
+  # empty list keeps today's hand-written node labels. A layout needs
+  # cozystack.gpu-operator enabled, the vgpu variant, the host layer package
+  # left out of bundles.disabledPackages, the vGPU device manager off, and
+  # every NVIDIA entry under permittedHostDevices.pciHostDevices marked
+  # externalResourceProvider: true; the render refuses it otherwise. To
+  # remove a layout, take the vGPU host driver and the vfio-pci bindings
+  # off the hosts first, since without a layout the GPU Operator's vGPU
+  # manager installs its own driver. Then delete the Package with `kubectl
+  # delete packages.cozystack.io cozystack.gpu-host-layer`, and only then
+  # empty the layout. The Package carries helm.sh/resource-policy: keep,
+  # so the render refuses an empty layout while it is still there: the
+  # GPU Operator's operands would come back next to the host layer, and
+  # two device plugins would serve the same GPUs.
+  #   nodes:
+  #     - selector:
+  #         matchLabels:
+  #           gpu.example.com/pool: l40s-24c
+  #       profiles:
+  #         "10de:26b9": NVIDIA_L40S-24C
+  # A node's cozystack.io/gpu-<vendor>-<device> label is the profile the
+  # layout asks for, or the previous one while a profile change waits for GPU
+  # VMs, not what its GPUs carry. The cozystack.io/GPULayoutApplied
+  # condition of the gpu-host-agent pod on the node says whether they do:
+  #   kubectl get pods --namespace cozy-gpu-host-layer \
+  #     --selector app.kubernetes.io/name=gpu-host-agent \
+  #     --field-selector spec.nodeName=<node> \
+  #     --output jsonpath='{.items[*].status.conditions[?(@.type=="cozystack.io/GPULayoutApplied")]}'
+  # A failure is also an event on the node. A change that waits for GPU VMs
+  # to stop or for a reboot shows as the cozystack.io/gpu-layout-pending label
+  # and an event on the node instead. A model moved to passthrough keeps its
+  # vGPU profile on the VFs until that reboot, and the condition does not
+  # report it. Events expire with the API server's event TTL, an hour by
+  # default; the labels and the condition stay.
+  # A profile change on a node waits until every GPU VM there stops, whole
+  # GPUs included, so plan it as maintenance. KubeVirt's permitted host
+  # devices list the layout's profiles, not what the nodes still carry, so
+  # while a change waits, a VM on a profile no layout entry names is refused
+  # a start, restart or move unless permittedHostDevices also lists it, and
+  # nodes stop offering that profile as their changes finish. A worker pool
+  # on it replaces a failed worker with a VM that cannot start either.
+  # Switch such VMs to a profile the new layout offers.
+  layout:
+    nodes: []
+  # Path of libnvidia-ml.so.1 on the vGPU hosts, for the host layer's device
+  # plugin and node agent. Empty uses the package default, the x86_64 path
+  # on Debian and Ubuntu.
+  hostNVMLLibrary: ""
 
 # VM import from external virtualization platforms (opt-in; see the iaas bundle).
 vmImport:

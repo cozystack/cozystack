@@ -54,9 +54,9 @@ kubectl wait --for=create kafka.strategy.backups.cozystack.io/cozy-default-kafka
 # which in-cluster Pods cannot resolve or TLS-validate in CI. Derive a demo
 # strategy from it (so the driver script stays a single source of truth) pointed
 # at an in-cluster, verifiable endpoint. With an S3_ENDPOINT override, copy the
-# self-signed seaweedfs CA and mount it (CURL_CA_BUNDLE); with none, reuse the
-# shipped endpoint and skip the CA mount (its cert is publicly trusted, and
-# CURL_CA_BUNDLE would REPLACE the system bundle rather than extend it).
+# self-signed seaweedfs CA into the strategy's s3-ca volume; with none, reuse the
+# shipped endpoint and the shipped strategy's own CA setting unchanged (the
+# driver's --cacert REPLACES the system bundle rather than extending it).
 if [[ -n "$S3_ENDPOINT" ]]; then
     CA_PRESENT=$(copy_s3_ca)
 else

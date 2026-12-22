@@ -1,0 +1,91 @@
+suite: the reconcile Job of a pool that keeps the templates the chart renders now
+
+templates:
+  - templates/talos-reconcile-job.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+# The names and digest below are those a fresh render of these values gives;
+# kubernetes-myk8s-md0-461e8c is the template it gives with v1.35.0 in the
+# version map.
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  talos:
+    imageFactoryURL: https://factory.example.com
+    imageFactoryCA: ""
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "v1/ConfigMap":
+      gvr: {group: "", version: v1, resource: configmaps}
+      namespaced: true
+
+tests:
+  - it: applies the TalosConfigTemplate of a pool that has no MachineDeployment yet
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - equal: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-reconcile-md0-be3cec}
+      - matchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: 'TCT_MANIFEST'}
+
+  - it: keeps the same Job, still applying, when the pool keeps the template the chart renders now
+    documentSelector: {path: kind, value: Job}
+    set:
+      maxReplicas: 5
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: ""
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-a9467e}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-1b0215}
+                version: v1.35.6
+    asserts:
+      - equal: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-reconcile-md0-be3cec}
+      - matchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: 'TCT_MANIFEST'}
+      - notMatchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: '(?m)^refresh_talos_config_template$'}
+
+  - it: still applies the template of a pool that runs an older patch release than the version map names
+    documentSelector: {path: kind, value: Job}
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: ""
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-461e8c}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-1b0215}
+                version: v1.35.0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TCT_NAME, value: kubernetes-myk8s-md0-461e8c}
+      - matchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: 'TCT_MANIFEST'}
+      - notMatchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: '(?m)^refresh_talos_config_template$'}

@@ -68,9 +68,11 @@ rules:
   # FabricIPs: the CNI plugin claims/releases underlay addresses through this SA
   # (the agent writes its kubeconfig), the agent watches them. deletecollection
   # serves a failed ADD's rollback; it reaches nothing list+delete could not.
+  # update/patch: a pod takes over its PortClaim's addresses, and the agent
+  # takes them to its node when a migrated guest announces itself here.
   - apiGroups: ["local.sdn.cozystack.io"]
     resources: ["fabricips"]
-    verbs: ["get", "list", "watch", "create", "delete", "deletecollection"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
   # NAT gateways, route tables and routes: the agent programs vpc_routes,
   # port_rt and the NAT maps from them (docs/vpc-egress.md §6).
   - apiGroups: ["sdn.cozystack.io"]
@@ -166,7 +168,9 @@ spec:
     spec:
       hostNetwork: true
       hostPID: true
-      dnsPolicy: ClusterFirstWithHostNet
+      # The node's resolvers: the cluster DNS needs a service proxy and CoreDNS
+      # pods, which start only after the agent, so nothing here resolves via it.
+      dnsPolicy: Default
       serviceAccountName: cozyplane-agent
       priorityClassName: {{ .Values.agent.priorityClassName }}
       tolerations:
@@ -233,7 +237,7 @@ spec:
             # cozyplane-kpr is up — which needs the agent — so the agent must
             # bootstrap against a real endpoint (Talos: KubePrism localhost:7445).
             - name: KUBERNETES_SERVICE_HOST
-              value: {{ .Values.kubeApiServer.host | quote }}
+              value: {{ .Values.kubeApiServer.host | trimPrefix "[" | trimSuffix "]" | quote }}
             - name: KUBERNETES_SERVICE_PORT
               value: {{ .Values.kubeApiServer.port | quote }}
             {{- end }}
@@ -265,18 +269,17 @@ spec:
                   fieldPath: spec.nodeName
             {{- if .Values.kubeApiServer.host }}
             - name: KUBERNETES_SERVICE_HOST
-              value: {{ .Values.kubeApiServer.host | quote }}
+              value: {{ .Values.kubeApiServer.host | trimPrefix "[" | trimSuffix "]" | quote }}
             - name: KUBERNETES_SERVICE_PORT
               value: {{ .Values.kubeApiServer.port | quote }}
             {{- end }}
             {{- if .Values.clusterDomain }}
-            # Explicit override; unset, the resolver autodetects the domain
-            # from its own kubelet-written search path.
+            # Explicit override; unset, the responder asks the cluster DNS
+            # for the kubernetes Service's PTR record.
             - name: CLUSTER_DOMAIN
               value: {{ .Values.clusterDomain | quote }}
             {{- end }}
-            # Forward external names to the node's own upstreams, not the
-            # cluster DNS the pod-level dnsPolicy would hand us.
+            # Forward external names to the node's own upstreams.
             - name: RESOLV_CONF
               value: /host/etc/resolv.conf
           volumeMounts:

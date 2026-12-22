@@ -31,7 +31,8 @@ jobs:
     if: ${{ github.repository == 'cozystack/cozystack' && (contains(github.ref_name, '-')) }}
     runs-on: oracle-vm-24cpu-96gb-arm64
     # Starts from build-amd64's budget; re-measure after the first runs.
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     permissions:
       contents: read
       packages: write
@@ -118,6 +119,7 @@ jobs:
           export CACHE_TAG="buildcache-arm64-$line"
           export CACHE_FROM_TAGS="buildcache-arm64-$line buildcache-arm64"
           MATRIX_ARCH=arm64 hack/build-units.sh
+          make -C packages/apps/kubernetes-nodes image
           make -C packages/core/installer image-operator
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
@@ -147,7 +149,8 @@ jobs:
     runs-on: oracle-vm-24cpu-96gb-x86-64
     # The budget prepare-release had while it also built; the stitch and the
     # uploads it no longer runs moved to prepare-release with their own.
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     env:
       # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
       GOPROXY: "https://proxy.golang.org|direct"
