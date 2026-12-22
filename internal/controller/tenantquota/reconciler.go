@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 )
 
@@ -226,7 +227,7 @@ func (r *Reconciler) snapshot(ctx context.Context) (tenants []Tenant, usedByNS m
 	tenants = make([]Tenant, 0, len(releases.Items))
 	for i := range releases.Items {
 		hr := &releases.Items[i]
-		ns := ownedNamespace(hr.Namespace, strings.TrimPrefix(hr.Name, tenantNamespacePrefix))
+		ns := releaseNamespace(hr)
 		tenants = append(tenants, Tenant{Namespace: ns, Declared: declaredByNS[ns]})
 	}
 	return tenants, usedByNS, existing, nil
@@ -355,6 +356,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.ResourceQuota{}, toSweep, builder.WithPredicates(tenantQuotas)).
 		Watches(&corev1.LimitRange{}, toSweep, builder.WithPredicates(tenantLimitRanges)).
 		Complete(r)
+}
+
+// releaseNamespace is the namespace a tenant release renders: the one
+// cozystack-controller allocated and recorded on it, or, for a release from
+// before allocations, the one named after it.
+func releaseNamespace(hr *helmv2.HelmRelease) string {
+	if ns := hr.Labels[internalv1alpha1.TenantNamespaceLabel]; ns != "" {
+		return ns
+	}
+	return ownedNamespace(hr.Namespace, strings.TrimPrefix(hr.Name, tenantNamespacePrefix))
 }
 
 // ownedNamespace maps a tenant HelmRelease (name "<prefix><app>" in namespace
