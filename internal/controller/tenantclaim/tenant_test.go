@@ -199,6 +199,9 @@ func TestNamespaceAndValuesSecretAreCreated(t *testing.T) {
 		"namespace.cozystack.io/host":                "dev.acme.example.org",
 		"namespace.cozystack.io/vgpu":                "true",
 		"alpha.kubevirt.io/auto-memory-limits-ratio": "1.0",
+		// The namespace-delete admission policy names the Tenant by these.
+		internalv1alpha1.TenantClaimNamespaceLabel: "tenant-acme",
+		internalv1alpha1.TenantClaimNameLabel:      "dev",
 	}
 	for k, v := range want {
 		if got, ok := ns.Labels[k]; !ok || got != v {
