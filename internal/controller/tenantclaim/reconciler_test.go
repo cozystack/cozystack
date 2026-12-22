@@ -304,7 +304,9 @@ func TestMonitoringModuleIsRenderedWithValuesAndRemoved(t *testing.T) {
 	c.Spec.AllocationName = "tenant-acme-dev"
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-acme-dev"}}
 	// The release the tenant chart rendered before modules moved here.
+	// The shard operator has placed it on a shard.
 	legacy := &helmv2.HelmRelease{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme-dev", Name: "monitoring", UID: "mon-uid",
+		Labels:      map[string]string{shardLabel: "shard0"},
 		Annotations: map[string]string{"meta.helm.sh/release-name": "tenant-dev"}}}
 	e := newEnv(t, c, ns, legacy)
 	e.reconcile("tenant-acme", "dev")
@@ -312,6 +314,9 @@ func TestMonitoringModuleIsRenderedWithValuesAndRemoved(t *testing.T) {
 	hr := e.release("tenant-acme-dev", "monitoring")
 	if hr.UID != "mon-uid" {
 		t.Fatal("module release was recreated instead of taken over")
+	}
+	if hr.Labels[shardLabel] != "shard0" {
+		t.Fatalf("the shard the shard operator assigned was overwritten: %q", hr.Labels[shardLabel])
 	}
 	if hr.Labels[ModuleOwnerLabel] != "tenant-acme-dev" || hr.Labels[TenantModuleLabel] != "true" || hr.Labels[appKindLabel] != "Monitoring" {
 		t.Fatalf("labels %v", hr.Labels)

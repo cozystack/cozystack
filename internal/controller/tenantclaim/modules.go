@@ -150,7 +150,9 @@ func applyModuleRelease(hr *helmv2.HelmRelease, m Module, allocation string, val
 	if hr.Labels == nil {
 		hr.Labels = map[string]string{}
 	}
-	hr.Labels[shardLabel] = "tenants"
+	// The shard operator places a release on a shard by rewriting this
+	// label; only a new release is seeded with the pool.
+	hr.Labels[shardLabel] = valueOr(hr.Labels[shardLabel], "tenants")
 	hr.Labels[TenantModuleLabel] = "true"
 	hr.Labels[ModuleOwnerLabel] = allocation
 	hr.Labels[appKindLabel] = m.Kind
