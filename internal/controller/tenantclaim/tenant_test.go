@@ -148,6 +148,19 @@ func TestModuleValuesArePassedVerbatim(t *testing.T) {
 	}
 }
 
+// installTenant marks the tenant release installed, as helm-controller
+// would, and reconciles the claim again.
+func (e *env) installTenant(ns, name string) {
+	e.t.Helper()
+	e.reconcile(ns, name)
+	hr := e.release(ns, ReleaseName(name))
+	hr.Status.History = helmv2.Snapshots{{Status: "deployed"}}
+	if err := e.c.Status().Update(e.ctx, hr); err != nil {
+		e.t.Fatal(err)
+	}
+	e.reconcile(ns, name)
+}
+
 func boundClaim(values map[string]any) *internalv1alpha1.TenantClaim {
 	c := claim("tenant-acme", "dev", "uid-1", values)
 	c.Spec.AllocationName = "tenant-acme-dev"
@@ -272,7 +285,15 @@ func TestNamespaceAndValuesSecretAreAdopted(t *testing.T) {
 // off loses its release.
 func TestAllModulesFromOneWrite(t *testing.T) {
 	e := newEnv(t, boundClaim(map[string]any{"etcd": true, "ingress": true, "monitoring": true, "seaweedfs": true, "gateway": true}))
-	e.reconcile("tenant-acme", "dev")
+	// Nothing is created before the tenant release has installed: modules
+	// use what it renders.
+	if res := e.reconcile("tenant-acme", "dev"); res.RequeueAfter == 0 {
+		t.Fatal("modules waiting for the tenant release are not looked at again")
+	}
+	if exists(e, &helmv2.HelmRelease{}, "tenant-acme-dev", "info") {
+		t.Fatal("a module release was created before the tenant release installed")
+	}
+	e.installTenant("tenant-acme", "dev")
 	for _, name := range []string{"etcd", "ingress", "info", "monitoring", "seaweedfs", "gateway"} {
 		hr := e.release("tenant-acme-dev", name)
 		if hr.Labels[ModuleOwnerLabel] != "tenant-acme-dev" {
@@ -301,6 +322,7 @@ func TestAllModulesFromOneWrite(t *testing.T) {
 // into a release that would wait for an artifact forever.
 func TestComputePlaneNeedsItsPackage(t *testing.T) {
 	e := newEnv(t, boundClaim(map[string]any{"computeplane": true}))
+	e.installTenant("tenant-acme", "dev")
 	if res := e.reconcile("tenant-acme", "dev"); res.RequeueAfter == 0 {
 		t.Fatal("a module that cannot render is not looked at again")
 	}
@@ -345,7 +367,7 @@ func exists(e *env, obj client.Object, ns, name string) bool {
 // before, and what holds it is on the claim.
 func TestTeardownIsOrderedAndReportsWhatHoldsIt(t *testing.T) {
 	e := newEnv(t, boundClaim(map[string]any{"etcd": true}))
-	e.reconcile("tenant-acme", "dev")
+	e.installTenant("tenant-acme", "dev")
 	if !slices.Contains(e.getClaim("tenant-acme", "dev").Finalizers, CleanupFinalizer) {
 		t.Fatal("claim has no cleanup finalizer")
 	}
@@ -405,7 +427,7 @@ func TestTeardownIsOrderedAndReportsWhatHoldsIt(t *testing.T) {
 // the tenant release and the namespace stay.
 func TestTeardownWaitsForAStuckModule(t *testing.T) {
 	e := newEnv(t, boundClaim(map[string]any{"etcd": true}))
-	e.reconcile("tenant-acme", "dev")
+	e.installTenant("tenant-acme", "dev")
 	etcd := e.release("tenant-acme-dev", "etcd")
 	etcd.Finalizers = []string{"example.com/hold"}
 	if err := e.c.Update(e.ctx, etcd); err != nil {
@@ -435,7 +457,7 @@ func TestRootNamespaceIsLeftToBasics(t *testing.T) {
 	root := claim(rootNamespace, "root", "root-uid", map[string]any{"etcd": true})
 	root.Spec.AllocationName = rootNamespace
 	e := newEnv(t, root)
-	e.reconcile(rootNamespace, "root")
+	e.installTenant(rootNamespace, "root")
 	e.release(rootNamespace, "etcd")
 	ns := &corev1.Namespace{}
 	if err := e.c.Get(e.ctx, client.ObjectKey{Name: rootNamespace}, ns); err != nil {

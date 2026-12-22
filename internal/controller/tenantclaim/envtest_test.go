@@ -141,6 +141,12 @@ func TestEnvtest_TenantClaim(t *testing.T) {
 	if hr.Labels[internalv1alpha1.TenantNamespaceLabel] != allocation {
 		t.Fatalf("tenant release labels %v", hr.Labels)
 	}
+	// envtest runs no helm-controller: the tenant release is marked
+	// installed here, which is what the module releases wait for.
+	hr.Status.History = helmv2.Snapshots{{Name: hr.Name, Namespace: hr.Namespace, Version: 1, Status: "deployed", ChartName: "tenant", ChartVersion: "0.0.0", ConfigDigest: "sha256:0", FirstDeployed: metav1.Now(), LastDeployed: metav1.Now()}}
+	if err := c.Status().Update(ctx, hr); err != nil {
+		t.Fatal(err)
+	}
 
 	contextOf := func(name string) *internalv1alpha1.TenantContext {
 		a := &internalv1alpha1.TenantAllocation{}
