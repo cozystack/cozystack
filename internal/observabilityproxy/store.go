@@ -26,13 +26,12 @@ import (
 	corev1listers "k8s.io/client-go/listers/core/v1"
 )
 
-// monitoringLabel and fallbackLabel are the labels the tenant chart sets on
-// every tenant namespace and the collectors route by
-// (packages/system/monitoring-agents/templates/_tenant-log-routes.tpl).
-const (
-	monitoringLabel = "namespace.cozystack.io/monitoring"
-	fallbackLabel   = "namespace.cozystack.io/monitoring-fallback"
-)
+// monitoringLabel is the label the tenant chart sets on every tenant
+// namespace and the collectors route by
+// (packages/system/monitoring-agents/templates/_tenant-log-routes.tpl). It
+// names the tenant itself when it runs Monitoring, otherwise the nearest
+// ancestor below the root tenant that does, otherwise the root tenant.
+const monitoringLabel = "namespace.cozystack.io/monitoring"
 
 // ErrNoStore is the answer for a tenant namespace whose logs and metrics no
 // store of its tenant holds. The root tenant's stores keep only the copies
@@ -55,7 +54,7 @@ func NewStoreResolver(namespaces corev1listers.NamespaceLister, synced func() bo
 }
 
 // Resolve answers ErrNoStore for a tenant namespace with no store of its
-// own and none it falls back to below the root tenant. It answers the root
+// own and no ancestor below the root tenant that has one. It answers the root
 // tenant for the root tenant's own namespace, for a namespace without the
 // label (the platform's), and for a namespace that no longer exists,
 // because its label went with it. Lines it wrote while routed to another
@@ -79,7 +78,7 @@ func (r *StoreResolver) Resolve(namespace string) (string, error) {
 	if !tenant || namespace == r.root {
 		return r.root, nil
 	}
-	if target != namespace && (target == "" || target == r.root || ns.Labels[fallbackLabel] == "drop") {
+	if target != namespace && (target == "" || target == r.root) {
 		return "", ErrNoStore
 	}
 	// The value becomes a DNS name; a dot in it would address a host in

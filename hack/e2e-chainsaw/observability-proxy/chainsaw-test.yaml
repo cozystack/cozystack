@@ -171,7 +171,6 @@ spec:
             name: tenant-test-logsb
             labels:
               namespace.cozystack.io/monitoring: tenant-test-logsa
-              namespace.cozystack.io/monitoring-fallback: ancestor
 
   - name: seed-logs
     try:

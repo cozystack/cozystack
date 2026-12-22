@@ -46,10 +46,6 @@ func TestStoreResolver(t *testing.T) {
 	} {
 		add(ns, map[string]string{monitoringLabel: target})
 	}
-	// A fallback of drop applies only to a namespace without a store of its
-	// own.
-	add("tenant-b", map[string]string{monitoringLabel: "tenant-b", fallbackLabel: "drop"})
-	add("tenant-a-dropped", map[string]string{monitoringLabel: "tenant-a", fallbackLabel: "drop"})
 	add("tenant-forged", map[string]string{monitoringLabel: "pod.tenant-b"})
 	lister := corev1listers.NewNamespaceLister(indexer)
 	synced := func() bool { return true }
@@ -68,8 +64,6 @@ func TestStoreResolver(t *testing.T) {
 		{"tenant-root", "tenant-inherits-root", ""},
 		{"tenant-root", "tenant-a", "tenant-a"},
 		{"tenant-root", "tenant-a-child", "tenant-a"},
-		{"tenant-root", "tenant-a-dropped", ""},
-		{"tenant-root", "tenant-b", "tenant-b"},
 		{"tenant-root", "tenant-gone", "tenant-root"},
 		{"tenant-a", "tenant-a", "tenant-a"},
 		{"tenant-a", "tenant-a-child", ""},
