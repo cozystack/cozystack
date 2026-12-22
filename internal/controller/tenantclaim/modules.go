@@ -27,6 +27,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 )
 
 const (
@@ -158,9 +160,9 @@ func (m Module) DeriveValues(settings map[string]any) (map[string]any, error) {
 
 // releaseValues are the values of the tenant release: the claim's values
 // without modules, which this controller hands to the module releases, plus
-// the namespace the claim is bound to.
-func (v tenantValues) releaseValues(namespace string) (*apiextensionsv1.JSON, error) {
-	out := make(map[string]any, len(v)+1)
+// the namespace the claim is bound to and the context of that namespace.
+func (v tenantValues) releaseValues(namespace string, tc internalv1alpha1.TenantContext) (*apiextensionsv1.JSON, error) {
+	out := make(map[string]any, len(v)+2)
 	for k, val := range v {
 		if k == modulesKey {
 			continue
@@ -168,6 +170,11 @@ func (v tenantValues) releaseValues(namespace string) (*apiextensionsv1.JSON, er
 		out[k] = val
 	}
 	out[NamespaceValue] = namespace
+	ctx, err := contextValue(tc)
+	if err != nil {
+		return nil, err
+	}
+	out[ContextValue] = ctx
 	raw, err := json.Marshal(out)
 	if err != nil {
 		return nil, err

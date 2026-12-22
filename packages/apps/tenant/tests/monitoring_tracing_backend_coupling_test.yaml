@@ -9,6 +9,9 @@ release:
   name: tenant-ktj
   namespace: tenant-root
 
+set:
+  _tenantContext: {}
+
 tests:
   - it: publishes tracingCentral=true for an opted-in tenant with monitoring
     set:

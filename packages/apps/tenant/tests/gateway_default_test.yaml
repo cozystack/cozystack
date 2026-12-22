@@ -14,19 +14,17 @@ templates:
 #   - gateway=true  explicit            → ON  own (LB IP / cert burned)
 #   - gateway=false explicit            → OFF own (same as unset, still inherits)
 #
-# The inheritance propagation itself happens in namespace.yaml:
-# $gateway := $parentNamespace.gateway | default ""
-# overridden to $tenantName when tenant.gatewayEffective is "true".
-# That logic is exercised by the cozystack-basics secret test for the
-# root tenant (cozystack-values-secret_test.yaml) plus by the
-# controller-level reconciler tests for the cross-namespace attach
-# flow.
+# The inheritance itself (the namespace.cozystack.io/gateway label pointing
+# at the nearest ancestor that owns a Gateway, or at the tenant when it sets
+# gateway=true) is computed by cozystack-controller into the tenant context;
+# see internal/controller/tenantclaim/context_test.go.
 
 release:
   name: tenant-alice
   namespace: tenant-root
 
 set:
+  _tenantContext: {}
   _cluster:
     expose-ingress: tenant-root
     expose-external-ips: "192.0.2.10"
@@ -75,13 +73,6 @@ tests:
         equal:
           path: metadata.name
           value: gateway
-      - template: templates/namespace.yaml
-        documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["namespace.cozystack.io/gateway"]
-          value: tenant-alice
 
   - it: gateway=true explicit on custom apex → own HelmRelease
     # The intended path for an operator who wants a custom apex
@@ -111,13 +102,6 @@ tests:
       - template: templates/gateway.yaml
         hasDocuments:
           count: 0
-      - template: templates/namespace.yaml
-        documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["namespace.cozystack.io/gateway"]
-          value: tenant-root
 
   - it: gateway=true on platform-off cluster → own HelmRelease (operator override)
     # The HelmRelease will fail at runtime (no gateway-application

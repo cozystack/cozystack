@@ -94,7 +94,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	namespace := allocation.Name
 
-	release, err := r.reconcileTenantRelease(ctx, claim, values, namespace)
+	tc, ready, err := r.tenantContext(ctx, claim, allocation, values)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ready {
+		// The parent's context is not there yet; a context recorded on the
+		// parent allocation brings the claim back, the requeue covers
+		// tenant-root, whose context comes from a Secret.
+		return ctrl.Result{RequeueAfter: namespaceWait}, r.setStatus(ctx, claim, internalv1alpha1.TenantClaimBound, namespace, metav1.ConditionTrue, "Bound", fmt.Sprintf("bound to TenantAllocation %s, waiting for the context of its parent", namespace), nil)
+	}
+
+	release, err := r.reconcileTenantRelease(ctx, claim, values, namespace, *tc)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -253,8 +264,8 @@ func (r *Reconciler) markBound(ctx context.Context, a *internalv1alpha1.TenantAl
 // HelmRelease of the tenant chart in the claim's namespace, which renders the
 // tenant namespace and what lives in it. A release that already exists (one
 // the apps API created before claims did) is updated in place.
-func (r *Reconciler) reconcileTenantRelease(ctx context.Context, claim *internalv1alpha1.TenantClaim, values tenantValues, namespace string) (*helmv2.HelmRelease, error) {
-	releaseValues, err := values.releaseValues(namespace)
+func (r *Reconciler) reconcileTenantRelease(ctx context.Context, claim *internalv1alpha1.TenantClaim, values tenantValues, namespace string, tc internalv1alpha1.TenantContext) (*helmv2.HelmRelease, error) {
+	releaseValues, err := values.releaseValues(namespace, tc)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +404,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&helmv2.HelmRelease{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			return o.GetLabels()[appKindLabel] == tenantKind
 		}))).
-		Watches(&internalv1alpha1.TenantAllocation{}, handler.EnqueueRequestsFromMapFunc(allocationToClaim)).
+		Watches(&internalv1alpha1.TenantAllocation{}, handler.EnqueueRequestsFromMapFunc(r.allocationToClaims)).
 		Watches(&helmv2.HelmRelease{}, handler.EnqueueRequestsFromMapFunc(r.moduleToClaim),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 				return o.GetLabels()[ModuleOwnerLabel] != ""
@@ -408,6 +419,20 @@ func allocationToClaim(_ context.Context, o client.Object) []reconcile.Request {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: a.Spec.ClaimRef.Namespace, Name: a.Spec.ClaimRef.Name}}}
+}
+
+// allocationToClaims maps an allocation to its own claim and to the claims
+// of its children, which live in its namespace and inherit its context.
+func (r *Reconciler) allocationToClaims(ctx context.Context, o client.Object) []reconcile.Request {
+	requests := allocationToClaim(ctx, o)
+	children := &internalv1alpha1.TenantClaimList{}
+	if err := r.List(ctx, children, client.InNamespace(o.GetName())); err != nil {
+		return requests
+	}
+	for _, c := range children.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: c.Namespace, Name: c.Name}})
+	}
+	return requests
 }
 
 func (r *Reconciler) allocationClaim(ctx context.Context, name string) []reconcile.Request {
