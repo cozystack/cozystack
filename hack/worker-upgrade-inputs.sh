@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-command=${1:?expected values, prepare, deadline or defaults}
+command=${1:?expected values, prepare, old-chart, deadline or defaults}
 bundle=${2:?expected pinned baseline bundle, job start or scenario}
 if [ "$command" = deadline ]; then
   # The E2E job's timeout-minutes, less the reserve for the report and teardown
   # steps that run after the suites.
-  jq --null-input --arg started "$bundle" '($started | fromdateiso8601) + (220 - 35) * 60'
+  jq --null-input --arg started "$bundle" '($started | fromdateiso8601) + (285 - 35) * 60'
   exit
 fi
 if [ "$command" = defaults ]; then
@@ -106,6 +106,13 @@ case "$command" in
     git archive --format=tar --output="$output/installer.tar" "$source" packages/core/installer packages/apps/kubernetes/values.yaml packages/apps/kubernetes-nodes/values.yaml packages/apps/kubernetes-nodes/files/versions.yaml
     tar --extract --file="$output/installer.tar" --directory="$output"
     cp "$bundle" "$output/bundle.json"
+    ;;
+  old-chart)
+    # The baseline's pool chart with the library it renders through, which
+    # the restore tool proves restored values against.
+    output=${3:?expected output directory}
+    mkdir --parents "$output"
+    git archive --format=tar "$(jq --raw-output .source "$bundle")" packages/apps/kubernetes-nodes packages/library/cozy-lib | tar --extract --directory="$output"
     ;;
   *) echo "unsupported worker upgrade input command: $command" >&2; exit 1 ;;
 esac

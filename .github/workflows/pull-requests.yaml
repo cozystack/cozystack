@@ -1596,23 +1596,26 @@ jobs:
       matrix:
         include:
           - scenario: equal
-            title: Talos defaults of the baseline
+            title: Talos defaults of the baseline, then a rollback
           - scenario: moved
             title: one Talos default moved
     runs-on: oracle-vm-32cpu-128gb-x86-64
-    # The cap is the sum of what this job runs, in seconds. Measured on the
-    # green E2E (in-tree) job 142443879867 of run 46585857882: host and sandbox
-    # preparation 131 and the install 1916, which also stands for the baseline
-    # install, measured at 1584 on a run of this job on its release baseline;
-    # candidate OpenAPI checks 14. The suite at its Chainsaw ceilings, as
-    # cozy_worker_upgrade_reserve_from counts the lane's copy of
+    # The cap is the sum of what this job runs, in seconds, for both runs.
+    # Measured on the green E2E (in-tree) job 142443879867 of run 46585857882:
+    # host and sandbox preparation 131 and the install 1916, which also stands
+    # for the baseline install, measured at 1584 on a run of this job on its
+    # release baseline; candidate OpenAPI checks 14, which only the moved run
+    # takes. Estimated, as no run has built it yet: the restore tool's build
+    # 300, which only the equal run takes. The suite at its Chainsaw ceilings,
+    # as cozy_worker_upgrade_reserve_from counts the lane's copy of
     # kubernetes-latest: the cluster step 67m (4020), the upgrade 47m (2820),
-    # the teardown 25m (1500) and Chainsaw's cleanup 5m (300), 8640 in all;
-    # the leak check after it 300. Report collection is reserved 35 minutes
-    # (2100) by the deadline. 2047 + 14 + 8640 + 300 + 2100 = 13101s =
-    # 218.4 min, rounded up to 220. hack/worker-upgrade-inputs.sh takes its
-    # deadline from this cap and a test holds the two together.
-    timeout-minutes: 220
+    # the rollback 59m (3540), the teardown 25m (1500) and Chainsaw's cleanup
+    # 5m (300), 12180 in all; the leak check after it 300. Report collection
+    # is reserved 35 minutes (2100) by the deadline. 2047 + 14 + 300 + 12180
+    # + 300 + 2100 = 16941s = 282.4 min, rounded up to 285.
+    # hack/worker-upgrade-inputs.sh takes its deadline from this cap and a
+    # test holds the two together.
+    timeout-minutes: 285
     permissions:
       contents: read
       packages: read
@@ -1647,6 +1650,23 @@ jobs:
       - name: Prepare immutable worker upgrade baseline
         run: |
           bash hack/worker-upgrade-inputs.sh prepare hack/testdata/worker-upgrade-baseline.json _out/worker-upgrade-baseline
+          bash hack/worker-upgrade-inputs.sh old-chart hack/testdata/worker-upgrade-baseline.json _out/worker-upgrade-baseline
+
+      # The rollback runs the restore tool in the sandbox, which has no Go;
+      # the binary reaches it with the tree the sandbox copies.
+      - name: Set up Go
+        if: matrix.scenario == 'equal'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build the restore tool
+        if: matrix.scenario == 'equal'
+        env:
+          GOPROXY: "https://proxy.golang.org|direct"
+        run: |
+          CGO_ENABLED=0 go build -o _out/bin/workerclass-restore ./cmd/workerclass-restore
 
       - name: Record required upgrade job budget
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

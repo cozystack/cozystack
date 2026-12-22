@@ -224,7 +224,11 @@ for suite in "${suites[@]}"; do
         fi
         left=$((deadline - $(date +%s) - LG_BUDGET))
         orc=0
-        if [ "$left" -lt 1 ]; then
+        if cozy_worker_upgrade_rolls_back; then
+            # The cluster runs the baseline again; the moved run checks the
+            # candidate's API.
+            echo "the cluster was rolled back to the baseline; candidate OpenAPI checks were not run" >&2
+        elif [ "$left" -lt 1 ]; then
             orc=124
         else
             (cd "$here/.." && cozy_worker_upgrade_timeout "${left}s" bash hack/cozytest.sh hack/e2e-test-openapi.bats) || orc=$?

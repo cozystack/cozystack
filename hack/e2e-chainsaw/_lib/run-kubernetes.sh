@@ -438,7 +438,7 @@ cozy_tenant_drained() {
 # The worker pools a test cluster can get: a rerun after an interrupted cleanup
 # deletes them before the parent, and the drain barrier waits for their disks.
 cozy_cluster_pools() {
-  printf '%s\n' md0 custom
+  printf '%s\n' md0 custom rollback
 }
 
 cozy_delete_stale_pools() {

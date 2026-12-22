@@ -138,6 +138,20 @@ spec:
           fi
         check:
           ($error == null): true
+    # The equal run then takes the cluster back to the baseline; its bound is
+    # summed the same way.
+    - script:
+        timeout: 59m
+        shell: bash
+        content: |
+          set -eu
+          cd ../../..
+          . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+          if cozy_worker_upgrade_required && cozy_worker_upgrade_rolls_back; then
+            cozy_worker_upgrade_run_bounded "$(cozy_worker_upgrade_rollback_bound)" bash -c 'set -eu; . hack/e2e-chainsaw/_lib/run-kubernetes.sh; . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh; cozy_worker_upgrade_rollback test-latest-version'
+          fi
+        check:
+          ($error == null): true
     # An operation whose description starts with "in-tree only:" is left out
     # of the worker upgrade job's copy of this suite (cozy_worker_upgrade_lane_suite);
     # E2E (in-tree) runs it on a fresh install.

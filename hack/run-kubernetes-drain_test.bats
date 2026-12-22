@@ -97,9 +97,9 @@ load test_helper
     }
 }
 
-# The custom pool of the worker upgrade runs on the same cluster as md0; its
-# disks must hold the barrier like md0's, a pool of another name must not,
-# including one whose name only starts with md0 or custom.
+# The custom and rollback pools of the worker upgrade run on the same cluster
+# as md0; their disks must hold the barrier like md0's, a pool of another name
+# must not, including one whose name only starts with md0 or custom.
 @test "PVC filtering keeps the upgrade pool disks and drops other pools of the cluster" {
     . hack/e2e-chainsaw/_lib/run-kubernetes.sh
     pvcs=$(printf '%s\n' \
@@ -107,10 +107,12 @@ load test_helper
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-other-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-custom2-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-md01-abcde-xyz12' \
+        'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-rollback-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-md0-abcde-xyz12')
     got=$(cozy_filter_cluster_pvcs test-latest-version "$pvcs")
     expected=$(printf '%s\n' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-custom-abcde-xyz12' \
+        'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-rollback-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-md0-abcde-xyz12')
     [ "$got" = "$expected" ] || {
         echo "PVC filter did not keep exactly the pools of the cluster: [$got]" >&2
@@ -182,7 +184,7 @@ load test_helper
     log=$(mktemp)
     kubectl() { printf '%s\n' "$*" >> "$log"; }
     cozy_delete_stale_pools test-latest-version
-    for pool in md0 custom; do
+    for pool in md0 custom rollback; do
         if ! grep -q "delete kubernetesnodeses.apps.cozystack.io test-latest-version-${pool} " "$log"; then
             echo "pool ${pool} was not deleted" >&2
             cat "$log" >&2

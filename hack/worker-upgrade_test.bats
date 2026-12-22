@@ -140,11 +140,16 @@ load test_helper
   rm -rf "$tmp"
 }
 
-# The lane runs neither the restore tool nor the class tests, and the CRD it
-# installs comes from the worker classes package, which selects it.
-@test "the restore tool, the class tests and the WorkerClass Go type do not select the upgrade" {
+# The rollback runs the restore tool. The lane runs none of the class tests,
+# and the CRD it installs comes from the worker classes package, which selects
+# it.
+@test "the restore tool selects the upgrade, the class tests and the WorkerClass Go type do not" {
   tmp=$(mktemp -d)
-  for path in cmd/workerclass-restore/main.go internal/workerclass/restore/restore.go internal/workerclass/migration_envtest_test.go api/v1alpha1/workerclass_types.go; do
+  for path in cmd/workerclass-restore/main.go internal/workerclass/restore/restore.go; do
+    printf '%s\n' "$path" > "$tmp/paths"
+    [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = required ] || { echo "$path does not select the upgrade" >&2; false; }
+  done
+  for path in internal/workerclass/migration_envtest_test.go api/v1alpha1/workerclass_types.go; do
     printf '%s\n' "$path" > "$tmp/paths"
     [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = off ] || { echo "$path selects the upgrade" >&2; false; }
   done
@@ -264,13 +269,14 @@ replay_plan() {
   prep=$(printf '%s\n' "$comment" | grep -oE 'preparation [0-9]+' | grep -oE '[0-9]+')
   install=$(printf '%s\n' "$comment" | grep -oE 'the install [0-9]+' | grep -oE '[0-9]+')
   openapi=$(printf '%s\n' "$comment" | grep -oE 'OpenAPI checks [0-9]+' | grep -oE '[0-9]+')
+  build=$(printf '%s\n' "$comment" | grep -oE "tool's build [0-9]+" | grep -oE '[0-9]+')
   suite=$(printf '%s\n' "$comment" | grep -oE '[0-9]+ in all' | grep -oE '[0-9]+')
   leak=$(printf '%s\n' "$comment" | grep -oE 'leak check after it [0-9]+' | grep -oE '[0-9]+')
   budget=$(sed -n 's/^LG_BUDGET=\${COZY_LEAK_BUDGET:-\([0-9]*\)}$/\1/p' hack/e2e-chainsaw/_lib/leak-guard.sh)
-  [ -n "$prep" ] && [ -n "$install" ] && [ -n "$openapi" ] && [ -n "$suite" ] && [ -n "$leak" ] && [ -n "$budget" ] || { echo "the cap comment no longer names its parts: $comment" >&2; false; }
+  [ -n "$prep" ] && [ -n "$install" ] && [ -n "$openapi" ] && [ -n "$build" ] && [ -n "$suite" ] && [ -n "$leak" ] && [ -n "$budget" ] || { echo "the cap comment no longer names its parts: $comment" >&2; false; }
   [ "$suite" = "$reserve" ] || { echo "the cap comment counts the suite as ${suite}s, the preflight as ${reserve}s" >&2; false; }
   [ "$leak" = "$budget" ] || { echo "the cap comment counts the leak check as ${leak}s, the leak guard as ${budget}s" >&2; false; }
-  left=$(( (cap - 35) * 60 - budget - prep - install - openapi ))
+  left=$(( (cap - 35) * 60 - budget - prep - install - openapi - build ))
   [ "$left" -ge "$reserve" ] || { echo "cap ${cap}m leaves ${left}s for a ${reserve}s suite" >&2; false; }
 }
 
@@ -304,7 +310,7 @@ replay_plan() {
 @test "upgrade deadline starts at the actual UTC job start and reserves report time" {
   rc=0; output=$(bash hack/worker-upgrade-inputs.sh deadline 1970-01-01T00:00:00Z 2>&1) || rc=$?
   [ "$rc" -eq 0 ]
-  [ "$output" = 11100 ]
+  [ "$output" = 15000 ]
   cap=$(yq '.jobs["e2e-worker-upgrade"]["timeout-minutes"]' .github/workflows/pull-requests.yaml)
   [ "$output" = "$(( (cap - 35) * 60 ))" ]
   rc=0; output=$(bash hack/worker-upgrade-inputs.sh deadline unknown 2>&1) || rc=$?
@@ -830,6 +836,12 @@ order_rejected_on() {
   [ "$output" = new-root ]
 }
 
+@test "the platform roots a rollback reads add to those the upgrade recorded" {
+  rc=0; output=$(bash hack/testdata/worker-upgrade/platform-roots.sh rollback 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$output" = "new-root recreated-root" ]
+}
+
 @test "candidate readiness waits for app generators to consume the candidate bundle" {
   tmp=$(mktemp -d)
   for mode in current old-source; do
@@ -972,6 +984,14 @@ order_rejected_on() {
   rc=0; output=$(bash hack/testdata/worker-upgrade/platform-leaks.sh 2>&1) || rc=$?
   [ "$rc" -eq 0 ]
   [ "$output" = tenant-test/tenant ]
+}
+
+@test "platform convergence leaves out the releases it is told to and judges the rest" {
+  rc=0; output=$(ORPHANED=1 LEFT_OUT='["cozy-system/kubernetes-worker-classes"]' bash hack/testdata/worker-upgrade/platform-producers.sh current 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  rc=0; output=$(ORPHANED=1 LEFT_OUT='["cozy-system/kubernetes-worker-classes-crds"]' bash hack/testdata/worker-upgrade/platform-producers.sh current 2>&1) || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"platform artifact producers have not consumed the candidate bundle"*) ;; *) printf '%s\n' "$output"; false ;; esac
 }
 
 @test "platform convergence judges actions the upgrade caused" {
@@ -1384,13 +1404,14 @@ STEP
 
 # A stage that grows without the step growing fails here, not at the step
 # timeout.
-@test "the upgrade step outlasts the sum of the stage ceilings" {
-  bound=$(bash -c '. hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh; cozy_worker_upgrade_apply_bound')
-  [ "$bound" -gt 0 ]
-  step=$(yq 'select(document_index == 0) | .spec.steps[].try[] | select(.script.content // "" | contains("cozy_worker_upgrade_run_bounded")) | .script.timeout' hack/e2e-chainsaw/kubernetes-latest/chainsaw-test.yaml)
-  case "$step" in *m) step=$(( ${step%m} * 60 )) ;; *) false ;; esac
-  [ "$step" -ge $(( bound + 60 )) ] || { echo "step ${step}s does not outlast the ${bound}s stage sum" >&2; false; }
-  [ "$(yq 'select(document_index == 0)' hack/e2e-chainsaw/kubernetes-latest/chainsaw-test.yaml | yq '[.spec.steps[].try[] | select(.script.content // "" | contains("cozy_worker_upgrade_run_bounded \"$(cozy_worker_upgrade_apply_bound)\""))] | length')" -eq 1 ]
+@test "the upgrade and rollback steps outlast the sums of their stage ceilings" {
+  for kind in apply rollback; do
+    bound=$(bash -c '. hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh; cozy_worker_upgrade_'"$kind"'_bound')
+    [ "$bound" -gt 0 ]
+    step=$(yq 'select(document_index == 0) | .spec.steps[].try[] | select(.script.content // "" | contains("cozy_worker_upgrade_run_bounded \"$(cozy_worker_upgrade_'"$kind"'_bound)\"")) | .script.timeout' hack/e2e-chainsaw/kubernetes-latest/chainsaw-test.yaml)
+    case "$step" in *m) step=$(( ${step%m} * 60 )) ;; *) echo "no single $kind step: $step" >&2; false ;; esac
+    [ "$step" -ge $(( bound + 60 )) ] || { echo "the $kind step's ${step}s do not outlast the ${bound}s stage sum" >&2; false; }
+  done
 }
 
 # The sum only bounds the stages if they wait no longer than their ceilings:
@@ -1403,7 +1424,11 @@ STEP
   for name in $(grep -oE '^_cozy_worker_upgrade_[a-z_]+_secs=' "$lib" | tr -d =); do
     case "$bound" in *"$name"*) ;; *) echo "$name is not in the bound" >&2; false ;; esac
   done
-  for fn in cozy_worker_upgrade_apply cozy_worker_upgrade_candidate_ready cozy_worker_upgrade_platform_converged cozy_worker_upgrade_releases_ready cozy_worker_upgrade_migrated; do
+  bound=$(body cozy_worker_upgrade_rollback_bound)
+  for name in $(grep -oE '^_cozy_worker_rollback_[a-z_]+_secs=' "$lib" | tr -d =) _cozy_worker_upgrade_installer_secs _cozy_worker_upgrade_operator_secs _cozy_worker_upgrade_sources_secs _cozy_worker_upgrade_converge_secs _cozy_worker_upgrade_tenant_secs _cozy_worker_upgrade_snapshot_secs; do
+    case "$bound" in *"$name"*) ;; *) echo "$name is not in the rollback bound" >&2; false ;; esac
+  done
+  for fn in cozy_worker_upgrade_apply cozy_worker_upgrade_candidate_ready cozy_worker_upgrade_platform_converged cozy_worker_upgrade_releases_ready cozy_worker_upgrade_migrated cozy_worker_upgrade_rollback cozy_worker_upgrade_restore cozy_worker_upgrade_restored cozy_worker_upgrade_pool_refused cozy_worker_upgrade_package_released cozy_worker_upgrade_baseline_pool; do
     text=$(body "$fn")
     [ -n "$text" ] || { echo "no body for $fn" >&2; false; }
     if printf '%s\n' "$text" | grep -nE -- '--timeout[= ]"?[0-9]|date \+%s\) \+ [0-9]|sleep [0-9]{2,}'; then
@@ -1415,11 +1440,15 @@ STEP
 
 @test "the bound counts the snapshot ceiling once per snapshot" {
   lib=hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
-  one=$(bash -c '. "$1"; cozy_worker_upgrade_apply_bound' _ "$lib")
-  two=$(bash -c '. "$1"; _cozy_worker_upgrade_snapshot_secs=$(( _cozy_worker_upgrade_snapshot_secs + 1 )); cozy_worker_upgrade_apply_bound' _ "$lib")
-  snapshots=$(awk '$0 == "cozy_worker_upgrade_apply() {" { on = 1 } on { print } on && $0 == "}" { exit }' "$lib" | grep -c 'cozy_worker_upgrade_snapshot "')
-  [ "$snapshots" -ge 1 ]
-  [ $(( two - one )) -eq "$snapshots" ]
+  for kind in apply rollback; do
+    one=$(bash -c '. "$1"; cozy_worker_upgrade_'"$kind"'_bound' _ "$lib")
+    for stage in snapshot:'cozy_worker_upgrade_snapshot "' tenant:'cozy_worker_upgrade_tenant "'; do
+      two=$(bash -c '. "$1"; _cozy_worker_upgrade_'"${stage%%:*}"'_secs=$(( _cozy_worker_upgrade_'"${stage%%:*}"'_secs + 1 )); cozy_worker_upgrade_'"$kind"'_bound' _ "$lib")
+      calls=$(awk -v f="cozy_worker_upgrade_$kind() {" '$0 == f { on = 1 } on { print } on && $0 == "}" { exit }' "$lib" | grep -c "${stage#*:}")
+      [ "$calls" -ge 1 ]
+      [ $(( two - one )) -eq "$calls" ] || { echo "$kind counts ${stage%%:*} $(( two - one )) times and runs it $calls times" >&2; false; }
+    done
+  done
 }
 
 @test "a snapshot read waits only for what is left of the snapshot ceiling" {
@@ -1472,5 +1501,228 @@ STEP
   rc=0; output=$(bash hack/testdata/worker-upgrade/upgrade-order.sh stages 2>&1) || rc=$?
   [ "$rc" -eq 0 ]
   [ "$(printf '%s\n' "$output" | tail -n 1)" = "stable snapshot" ]
-  [ "$(yq 'select(document_index == 0)' hack/e2e-chainsaw/kubernetes-latest/chainsaw-test.yaml | yq '[.spec.steps[].try[] | select(.script.content // "" | contains("cozy_worker_upgrade_run_bounded"))] | length')" -eq 1 ]
+  [ "$(yq 'select(document_index == 0)' hack/e2e-chainsaw/kubernetes-latest/chainsaw-test.yaml | yq '[.spec.steps[].try[] | select(.script.content // "" | contains("cozy_worker_upgrade_run_bounded"))] | length')" -eq 2 ]
+}
+
+@test "the rollback restores, rolls the platform back and releases the worker classes package in that order, and only then is verified" {
+  rc=0; output=$(bash hack/testdata/worker-upgrade/rollback-order.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  digest=$(jq --raw-output '.packagesRef | sub("^digest="; "")' hack/testdata/worker-upgrade-baseline.json)
+  [ "$output" = "$(printf '%s\n' restore restored tenant 'snapshot restored' 'installer rollback' 'operator rollout' "sources $digest" "converged $digest [\"cozy-system/kubernetes-worker-classes\",\"cozy-system/kubernetes-worker-classes-crds\"]" platform-roots tenant 'snapshot rolled-back' refused package baseline-pool 'snapshot final' verified)" ]
+  [ "$(bash hack/testdata/worker-upgrade/rollback-order.sh stages 2>/dev/null)" = "final snapshot" ]
+}
+
+@test "a worker that differs at any sample of the rollback fails it there and is not verified" {
+  for sample in restored rolled-back final; do
+    rc=0; output=$(bash hack/testdata/worker-upgrade/rollback-order.sh "$sample-rolled" 2>/dev/null) || rc=$?
+    [ "$rc" -ne 0 ] || { echo "$sample: passed" >&2; false; }
+    [ "$(printf '%s\n' "$output" | tail -n 1)" = "snapshot $sample" ] || { printf '%s: %s\n' "$sample" "$output" >&2; false; }
+  done
+}
+
+@test "the equal run's upgrade leaves the verification to its rollback" {
+  rc=0; output=$(COZY_WORKER_UPGRADE_SCENARIO=equal bash hack/testdata/worker-upgrade/upgrade-order.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$(printf '%s\n' "$output" | tail -n 1)" = snapshot ]
+  rc=0; output=$(COZY_WORKER_UPGRADE_SCENARIO=moved bash hack/testdata/worker-upgrade/upgrade-order.sh 2>&1) || rc=$?
+  [ "$(printf '%s\n' "$output" | tail -n 1)" = verified ]
+}
+
+@test "the restored pools are held without a class, their hook leaves them for the hold, and nothing else changed" {
+  rc=0; output=$(MODE=restored bash hack/testdata/worker-upgrade/restored.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$(printf '%s\n' "$output" | tail -n 1)" = restored ]
+  while IFS='@' read -r mode message; do
+    rc=0; output=$(MODE=$mode bash hack/testdata/worker-upgrade/restored.sh 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || { echo "accepted: $mode" >&2; false; }
+    case "$output" in *"$message"*) ;; *) printf '%s: %s\n' "$mode" "$output"; false ;; esac
+  done <<'CASES'
+classed@pool md0 is on talos after the restore
+unheld@pool custom carries no migration hold after the restore
+other-reason@the hook did not leave pool custom for its migration hold; its hook said: pool tenant-test/kubernetes-nodes-example-custom stays without a WorkerClass: it has a class
+rewritten@the restore changed values of pool md0 besides its class and OS keys: version
+stale@pool md0: its release did not reconcile the restore, or the hook Job that upgrade ran did not complete, within 4s
+unreconciled@pool md0: its release did not reconcile the restore, or the hook Job that upgrade ran did not complete, within 4s
+failed@the hook Job kubernetes-nodes-example-md0-workerclass-migration the restore of pool md0 ran failed: Job was active longer than specified deadline
+stalled@HelmRelease tenant-test/pool stalled while applying generation 3: UpgradeFailed: retries exhausted
+CASES
+}
+
+# restore_run TOOL runs the restore stage with TOOL, a shell body standing in
+# for the restore tool, which records its arguments in args.
+restore_run() {
+  local tmp rc=0 lib=$PWD/hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/_out/bin" "$tmp/_out/cozyreport/snapshots/worker-upgrade"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > args\n%s\n' "$1" > "$tmp/_out/bin/workerclass-restore"
+  chmod +x "$tmp/_out/bin/workerclass-restore"
+  output=$(cd "$tmp" && KUBECONFIG=/kube/config COZY_UPGRADE_CONTEXT=ctx bash -c '. "$1"; cozy_worker_upgrade_restore example' _ "$lib" 2>&1) || rc=$?
+  args=$(cat "$tmp/args" 2>/dev/null || true)
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+@test "the restore stage runs the tool on every pool against the baseline chart, and fails unless both pools were restored" {
+  restore_run 'printf "tenant-test/kubernetes-nodes-example-custom: restored\n{}\ntenant-test/kubernetes-nodes-example-md0: restored\n{}\n"' || { printf '%s\n' "$output"; false; }
+  [ "$args" = "--kubeconfig /kube/config --context ctx --old-chart _out/worker-upgrade-baseline/packages/apps/kubernetes-nodes --all --apply" ]
+  rc=0; restore_run 'echo "1 of 2 pools failed" >&2; exit 1' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the restore tool failed with status 1:"*"1 of 2 pools failed"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; restore_run 'printf "tenant-test/kubernetes-nodes-example-custom: skipped: the pool has no class\ntenant-test/kubernetes-nodes-example-md0: restored\n"' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the restore tool did not restore pool custom"*) ;; *) printf '%s\n' "$output"; false ;; esac
+}
+
+# pool_stage FUNCTION CREATE runs FUNCTION with kubectl create standing in as
+# CREATE, a shell body that reads the manifest, and the rest of kubectl as
+# KUBECTL, if set; it leaves the manifests sent in created.
+pool_stage() {
+  local tmp rc=0 lib=$PWD/hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+  tmp=$(mktemp -d)
+  output=$(cd "$tmp" && CREATE=$2 bash -c '. "$1"
+    COZY_UPGRADE_CONTEXT=ctx
+    _cozy_worker_rollback_pool_secs=${CEILING:-4}
+    cozy_e2e_storage_class() { echo local; }
+    cozy_worker_upgrade_minor() { echo v1.35; }
+    cozy_guard_helmrelease() { :; }
+    kubectl() {
+      case " $* " in
+        *" create --filename - "*) cat >> created; eval "$CREATE" ;;
+        *) eval "${KUBECTL:-return 1}" ;;
+      esac
+    }
+    '"$1"' example' _ "$lib" 2>&1) || rc=$?
+  created=$(cat "$tmp/created" 2>/dev/null || true)
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+refusal='echo "The kubernetesnodeses \"example-rollback\" is invalid: : ValidatingAdmissionPolicy '"'"'cozystack-kubernetesnodes-os-settings'"'"' with binding '"'"'cozystack-kubernetesnodes-os-settings'"'"' denied request" >&2; return 1'
+
+@test "before the package is released, the pool the baseline creates is refused by the pool policy and no other way" {
+  pool_stage cozy_worker_upgrade_pool_refused "$refusal" || { printf '%s\n' "$output"; false; }
+  spec=$(printf '%s\n' "$created" | yq --output-format=json '.spec')
+  [ "$(printf '%s\n' "$spec" | jq --compact-output '[has("workerClassName"), has("talos"), has("kernelModules"), .minReplicas, .cluster]')" = '[false,false,false,0,"example"]' ]
+  [ "$(printf '%s\n' "$created" | yq '.metadata.name + " " + .metadata.namespace')" = "example-rollback tenant-test" ]
+  rc=0; pool_stage cozy_worker_upgrade_pool_refused 'return 0' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the baseline created pool example-rollback while the worker classes package was installed"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; pool_stage cozy_worker_upgrade_pool_refused 'echo "error: the server could not find the requested resource" >&2; return 1' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"failed for another reason than the pool policy: error: the server could not find the requested resource"*) ;; *) printf '%s\n' "$output"; false ;; esac
+}
+
+@test "after the package is released, the baseline creates the pool, its release is Ready with a MachineDeployment, and the package stays gone" {
+  ready='case " $* " in
+    *" get helmrelease kubernetes-nodes-example-rollback "*) echo "{\"metadata\":{\"generation\":1},\"status\":{\"observedGeneration\":1,\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\"}]}}" ;;
+    *" get machinedeployments.v1beta1.cluster.x-k8s.io kubernetes-example-rollback "*) echo machinedeployment/kubernetes-example-rollback ;;
+    *" get helmreleases.helm.toolkit.fluxcd.io kubernetes-worker-classes kubernetes-worker-classes-crds "*) [ "${BACK:-}" != unreadable ] || { echo "error: the server is currently unable to handle the request" >&2; return 1; }; printf "%s" "${BACK:-}" ;;
+    *) return 1 ;;
+  esac'
+  # The first create still meets the deleted policy.
+  KUBECTL=$ready pool_stage cozy_worker_upgrade_baseline_pool '[ -e seen ] || { : > seen; '"$refusal"'; }' || { printf '%s\n' "$output"; false; }
+  [ "$(printf '%s\n' "$created" | grep --count '^kind: KubernetesNodes$')" -eq 2 ]
+  rc=0; KUBECTL=$ready pool_stage cozy_worker_upgrade_baseline_pool "$refusal" || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the pool policy still refused pool example-rollback 4s after the worker classes package was released"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; KUBECTL=$ready pool_stage cozy_worker_upgrade_baseline_pool 'echo "denied by another policy" >&2; return 1' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the baseline could not create pool example-rollback: denied by another policy"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; BACK=helmrelease.helm.toolkit.fluxcd.io/kubernetes-worker-classes KUBECTL=$ready pool_stage cozy_worker_upgrade_baseline_pool 'return 0' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the HelmReleases of the worker classes Package came back on the baseline"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; BACK=unreadable KUBECTL=$ready pool_stage cozy_worker_upgrade_baseline_pool 'return 0' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"could not read whether the HelmReleases of the worker classes Package came back on the baseline"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; KUBECTL='case " $* " in *" get helmrelease "*) echo "{\"metadata\":{\"generation\":1},\"status\":{\"observedGeneration\":1,\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\"}]}}" ;; *) return 0 ;; esac' pool_stage cozy_worker_upgrade_baseline_pool 'return 0' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the release of pool example-rollback was not Ready with a MachineDeployment within 4s"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; KUBECTL='case " $* " in *" get helmrelease "*) echo "{\"metadata\":{\"generation\":1},\"status\":{\"observedGeneration\":1,\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\"}]}}" ;; *) echo "error: the server is currently unable to handle the request" >&2; return 1 ;; esac' pool_stage cozy_worker_upgrade_baseline_pool 'return 0' || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"could not read the MachineDeployment of pool example-rollback"*) ;; *) printf '%s\n' "$output"; false ;; esac
+}
+
+# package_stage MUTATION runs the release of the worker classes package
+# against a cluster where it went as designed, changed by MUTATION.
+package_stage() {
+  local tmp rc=0 lib=$PWD/hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/_out/cozyreport/snapshots/worker-upgrade"
+  printf '%s\n' '{"custom":{"class":"legacy-b"}}' > "$tmp/_out/cozyreport/snapshots/worker-upgrade/migration.json"
+  output=$(cd "$tmp" && MUTATION=$1 bash -c '. "$1"
+    COZY_UPGRADE_CONTEXT=ctx
+    kubectl() {
+      case " $* " in
+        *" delete helmreleases.helm.toolkit.fluxcd.io kubernetes-worker-classes kubernetes-worker-classes-crds "*"--wait=true"*) [ "$MUTATION" != undeleted ] ;;
+        *" get packages.cozystack.io cozystack.kubernetes-worker-classes "*) [ "$MUTATION" != package ] ;;
+        *" get customresourcedefinitions.apiextensions.k8s.io workerclasses.cozystack.io "*) [ "$MUTATION" != crd ] ;;
+        *" get workerclasses.cozystack.io "*) if [ "$MUTATION" = classes ]; then echo "{\"items\":[{\"metadata\":{\"name\":\"talos\"}}]}"; else echo "{\"items\":[{\"metadata\":{\"name\":\"talos\"}},{\"metadata\":{\"name\":\"legacy-b\"}}]}"; fi ;;
+        *" get validatingadmissionpolicies.admissionregistration.k8s.io cozystack-kubernetesnodes-os-settings "*)
+          [ "$MUTATION" != policy-unreadable ] || { echo "error: the server is currently unable to handle the request" >&2; return 1; }
+          [ "$MUTATION" != policy ] || echo validatingadmissionpolicy/cozystack-kubernetesnodes-os-settings ;;
+        *) echo "unexpected kubectl $*" >&2; return 1 ;;
+      esac
+    }
+    cozy_worker_upgrade_package_released' _ "$lib" 2>&1) || rc=$?
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+@test "releasing the worker classes package keeps the Package, the CRD and the classes, and takes the pool policy" {
+  package_stage none || { printf '%s\n' "$output"; false; }
+  while IFS='@' read -r mutation message; do
+    rc=0; package_stage "$mutation" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "accepted: $mutation" >&2; false; }
+    case "$output" in *"$message"*) ;; *) printf '%s: %s\n' "$mutation" "$output"; false ;; esac
+  done <<'CASES'
+package@the worker classes Package did not stay
+crd@the WorkerClass CRD did not stay
+classes@the classes talos and legacy-b did not both stay: ["talos"]
+policy@the pool policy outlived the worker classes package
+policy-unreadable@could not read whether the pool policy outlived the worker classes package
+CASES
+  rc=0; package_stage undeleted || rc=$?
+  [ "$rc" -ne 0 ]
+}
+
+@test "the run that rolls back skips the candidate OpenAPI checks, and the other runs them" {
+  rc=0; output=$(COZY_WORKER_UPGRADE_SCENARIO=equal bash hack/testdata/worker-upgrade/runner-order.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$output" = "$(printf 'kubernetes-latest\npostgres\nbucket')" ]
+  rc=0; output=$(COZY_WORKER_UPGRADE_SCENARIO=moved bash hack/testdata/worker-upgrade/runner-order.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$output" = "$(printf 'kubernetes-latest\nopenapi\npostgres\nbucket')" ]
+}
+
+@test "the run that rolls back builds the restore tool where the rollback runs it, before the sandbox takes the tree" {
+  wf=.github/workflows/pull-requests.yaml
+  steps=$(yq --output-format=json '.jobs["e2e-worker-upgrade"].steps | map(.name)' "$wf")
+  build=$(jq 'index("Build the restore tool")' <<< "$steps")
+  [ "$(jq 'index("Set up Go")' <<< "$steps")" -lt "$build" ]
+  [ "$build" -lt "$(jq 'index("Prepare environment")' <<< "$steps")" ]
+  for step in "Set up Go" "Build the restore tool"; do
+    [ "$(yq ".jobs[\"e2e-worker-upgrade\"].steps[] | select(.name == \"$step\") | .if" "$wf")" = "matrix.scenario == 'equal'" ]
+  done
+  bin=$(bash -c '. hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh; printf "%s" "$COZY_WORKER_RESTORE_BIN"')
+  [ "$(yq '.jobs["e2e-worker-upgrade"].steps[] | select(.name == "Build the restore tool") | .run' "$wf")" = "CGO_ENABLED=0 go build -o $bin ./cmd/workerclass-restore" ]
+  for scenario in $(yq '.jobs["e2e-worker-upgrade"].strategy.matrix.include[].scenario' "$wf"); do
+    rolls=no
+    if COZY_WORKER_UPGRADE_SCENARIO=$scenario bash -c '. hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh; cozy_worker_upgrade_rolls_back'; then rolls=yes; fi
+    case "$scenario:$rolls" in equal:yes|moved:no) ;; *) echo "scenario $scenario rolls back: $rolls" >&2; false ;; esac
+  done
+}
+
+@test "the baseline's pool chart the rollback proves against renders where the job extracts it" {
+  tmp=$(mktemp -d)
+  step=$(yq '.jobs["e2e-worker-upgrade"].steps[] | select(.name == "Prepare immutable worker upgrade baseline") | .run' .github/workflows/pull-requests.yaml)
+  printf '%s\n' "$step" | grep --quiet --line-regexp --fixed-strings 'bash hack/worker-upgrade-inputs.sh old-chart hack/testdata/worker-upgrade-baseline.json _out/worker-upgrade-baseline'
+  chart=$(bash -c '. hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh; printf "%s" "$COZY_WORKER_RESTORE_CHART"')
+  [ "$chart" = _out/worker-upgrade-baseline/packages/apps/kubernetes-nodes ]
+  bash hack/worker-upgrade-inputs.sh old-chart hack/testdata/worker-upgrade-baseline.json "$tmp/baseline"
+  # Helm 3 logs the chart's cozy-lib symlink on stderr in a line YAML cannot
+  # parse, so stderr stays out of the render.
+  rendered=$(helm template kubernetes-nodes-example-md0 "$tmp/baseline/${chart#_out/worker-upgrade-baseline/}" --namespace tenant-test --set cluster=example --set resources.cpu=1 --set resources.memory=4Gi --set _cluster.cluster-domain=cozy.local 2>"$tmp/helm.err") || { cat "$tmp/helm.err"; false; }
+  name=$(printf '%s\n' "$rendered" | yq 'select(.kind == "MachineDeployment") | .metadata.name') || { printf '%s\n' "$rendered"; false; }
+  [ "$name" = kubernetes-example-md0 ] || { printf 'MachineDeployment %s in:\n%s\n' "$name" "$rendered"; false; }
+  rm -rf "$tmp"
 }

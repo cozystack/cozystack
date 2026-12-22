@@ -204,6 +204,10 @@ cozy_worker_upgrade_scenario_moves() {
   esac
 }
 
+cozy_worker_upgrade_rolls_back() {
+  [ "${COZY_WORKER_UPGRADE_SCENARIO:-}" = equal ]
+}
+
 # A candidate that moves other defaults than its run asks for would run the
 # other run's checks, or a run nobody asked for.
 cozy_worker_upgrade_scenario_valid() {
@@ -641,16 +645,33 @@ cozy_worker_upgrade_apply_bound() {
   echo $(( _cozy_worker_upgrade_installer_secs + _cozy_worker_upgrade_operator_secs + _cozy_worker_upgrade_sources_secs + _cozy_worker_upgrade_converge_secs + _cozy_worker_upgrade_releases_secs + _cozy_worker_upgrade_migration_secs + _cozy_worker_upgrade_tenant_secs + _cozy_worker_upgrade_stable_gap_secs + 3 * _cozy_worker_upgrade_snapshot_secs ))
 }
 
+# Ceilings of the rollback's own stages, in seconds; its bound also counts the
+# upgrade stages it calls, once per call. The restore ceiling covers the
+# restore tool's per-pool timeout (poolTimeout in cmd/workerclass-restore) for
+# the lane's pools.
+_cozy_worker_rollback_restore_secs=300
+_cozy_worker_rollback_restored_secs=300
+_cozy_worker_rollback_refusal_secs=20
+_cozy_worker_rollback_package_secs=120
+_cozy_worker_rollback_pool_secs=300
+
+cozy_worker_upgrade_rollback_bound() {
+  echo $(( _cozy_worker_rollback_restore_secs + _cozy_worker_rollback_restored_secs + _cozy_worker_upgrade_installer_secs + _cozy_worker_upgrade_operator_secs + _cozy_worker_upgrade_sources_secs + _cozy_worker_upgrade_converge_secs + 2 * _cozy_worker_upgrade_tenant_secs + _cozy_worker_rollback_refusal_secs + _cozy_worker_rollback_package_secs + _cozy_worker_rollback_pool_secs + 3 * _cozy_worker_upgrade_snapshot_secs ))
+}
+
 # Stalled is terminal: Flux does not retry the release, so waiting out a
 # deadline only delays the failure.
 cozy_worker_upgrade_stalled() {
   jq --raw-output '(.items // [.])[] | select(.kind == "HelmRelease" and .spec.suspend != true) | . as $hr | .status.conditions[]? | select(.type == "Stalled" and .status == "True") | "HelmRelease \($hr.metadata.namespace)/\($hr.metadata.name) stalled while applying generation \($hr.metadata.generation // "<unknown>"): \(.reason // ""): \(.message // "")"'
 }
 
+# cozy_worker_upgrade_platform_converged CONTEXT DIGEST [LEFT_OUT]. LEFT_OUT
+# is a JSON list of namespace/name of HelmReleases not judged.
 cozy_worker_upgrade_platform_converged() {
-  local context=$1 candidate=${2:-} list pending stalled settled refs deadline=$(( $(date +%s) + _cozy_worker_upgrade_converge_secs ))
+  local context=$1 candidate=${2:-} left_out=${3:-[]} list pending stalled settled refs deadline=$(( $(date +%s) + _cozy_worker_upgrade_converge_secs ))
   while :; do
     list=$(kubectl --request-timeout=20s --context "$context" get helmreleases,externalartifacts,ocirepositories,helmcharts,artifactgenerators --all-namespaces --output json) || return 1
+    list=$(jq --argjson out "$left_out" '.items |= map(select(.kind != "HelmRelease" or ("\(.metadata.namespace)/\(.metadata.name)" as $key | $out | index($key) | not)))' <<< "$list") || return 1
     stalled=$(cozy_worker_upgrade_stalled <<< "$list") || return 1
     [ -z "$stalled" ] || { printf '%s\n' "$stalled" >&2; return 1; }
     settled=$(cozy_worker_upgrade_settled_failures <<< "$list") || return 1
@@ -749,14 +770,17 @@ cozy_worker_upgrade_platform_history_before() {
 # workloads this lane is not about; they are the installation's, not the
 # suite's.
 cozy_worker_upgrade_platform_roots() {
-  local after roots
+  local after roots recorded=_out/cozyreport/snapshots/worker-upgrade/platform-roots.json
   after=$(cozy_worker_upgrade_platform_workloads "$1") || return 1
   roots=$(jq --exit-status --slurpfile before _out/worker-upgrade-platform-before.json '($before[0] | map(.uid)) as $old | map(select(.uid as $uid | $old | index($uid) | not))' <<< "$after") || return 1
+  if [ -f "$recorded" ]; then
+    roots=$(jq --exit-status --slurpfile recorded "$recorded" '$recorded[0] + . | unique_by(.uid)' <<< "$roots") || return 1
+  fi
   cozy_worker_upgrade_roots_valid _out/worker-upgrade-platform-before.json <<< "$roots" || {
     printf 'the platform workloads the run created are not a valid record:\n%s\n' "$roots" >&2
     return 1
   }
-  printf '%s\n' "$roots" > _out/cozyreport/snapshots/worker-upgrade/platform-roots.json
+  printf '%s\n' "$roots" > "$recorded"
 }
 
 cozy_worker_upgrade_candidate_ready() {
@@ -848,12 +872,12 @@ cozy_worker_upgrade_migrated() {
     # The hook's last line says what it did.
     said=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" --namespace tenant-test logs "job/$job" --tail=1 2>&1) || said="its output cannot be read: $said"
     before=$(jq --exit-status --compact-output --arg pool "$pool" '.[$pool] | select(type == "object")' _out/worker-upgrade-values-before.json) || return 1
-    report=$(jq --compact-output --arg pool "$pool" --arg said "$said" --argjson hr "$object" --argjson md "$md" --argjson before "$before" '
+    report=$(jq --compact-output --arg pool "$pool" --arg said "$said" --arg job "$(jq --raw-output '.metadata.uid // ""' <<< "$state")" --argjson hr "$object" --argjson md "$md" --argjson before "$before" '
       ($hr.spec.values.workerClassName // null) as $class
       | (if $class == null then $before
          else ($before | del(.talos, .kernelModules, .osImage) | if (.proxmox | type) == "object" then .proxmox |= del(.templateTags) else . end) + {workerClassName: $class} end) as $want
       | $hr.spec.values as $got
-      | . + {($pool): {class: $class, recorded: ($md.metadata.annotations["workerclasses.cozystack.io/class"] // null), held: ($md.metadata.annotations["workerclasses.cozystack.io/held"] // null), hook: $said, changed: [($want + $got | keys[]) as $k | select($want[$k] != $got[$k]) | $k]}}' <<< "$report") || return 1
+      | . + {($pool): {class: $class, recorded: ($md.metadata.annotations["workerclasses.cozystack.io/class"] // null), held: ($md.metadata.annotations["workerclasses.cozystack.io/held"] // null), hook: $said, job: $job, changed: [($want + $got | keys[]) as $k | select($want[$k] != $got[$k]) | $k]}}' <<< "$report") || return 1
   done
   classes=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" get workerclasses.cozystack.io --output json) || return 1
   report=$(jq --compact-output --argjson classes "$classes" '. + {classes: [$classes.items[] | {metadata: {name: .metadata.name}, spec}]}' <<< "$report") || return 1
@@ -925,5 +949,239 @@ cozy_worker_upgrade_apply() {
   local before_epoch
   before_epoch=$(cat _out/worker-upgrade-before-epoch) || return 1
   jq --null-input --argjson before "$before_epoch" --argjson after "$(date +%s)" --argjson gap "$_cozy_worker_upgrade_stable_gap_secs" '{beforeEpochUTC:$before,afterEpochUTC:$after,observationSeconds:($after-$before),stableSampleGapSeconds:$gap}' > _out/cozyreport/snapshots/worker-upgrade/window.json
+  cozy_worker_upgrade_rolls_back || cozy_worker_upgrade_verified
+}
+
+cozy_worker_upgrade_verified() {
   printf '%s\n' verified > _out/cozyreport/snapshots/worker-upgrade/verified
+}
+
+# The restore tool, which the job builds before the sandbox takes the tree,
+# and the baseline's pool chart it proves the restored values against.
+COZY_WORKER_RESTORE_BIN=_out/bin/workerclass-restore
+COZY_WORKER_RESTORE_CHART=_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes
+
+# Takes the upgraded cluster back to the baseline the way the Upgrade and
+# rollback compatibility section of the design in cozystack/community has an
+# operator do it, and requires that no worker rolls and that the baseline
+# creates pools again.
+cozy_worker_upgrade_rollback() {
+  local parent=$1 context baseline digest dir=_out/cozyreport/snapshots/worker-upgrade
+  context=$(yq --unwrapScalar '.current-context' "${KUBECONFIG:?}") || return 1
+  COZY_UPGRADE_CONTEXT=$context
+  export COZY_UPGRADE_CONTEXT
+  cozy_worker_upgrade_stage "restore" || return 1
+  cozy_worker_upgrade_restore "$parent" || return 1
+  cozy_worker_upgrade_stage "restored pools" || return 1
+  cozy_worker_upgrade_restored "$parent" || return 1
+  cozy_worker_upgrade_stage "tenant connection" || return 1
+  cozy_worker_upgrade_tenant "$parent" || return 1
+  cozy_worker_upgrade_stage "restored snapshot" || return 1
+  cozy_worker_upgrade_snapshot "$parent" "$dir/restored" || return 1
+  cozy_worker_upgrade_compare restored || return 1
+  baseline=_out/worker-upgrade-baseline-values.json
+  bash hack/worker-upgrade-inputs.sh values _out/worker-upgrade-baseline/bundle.json > "$baseline" || return 1
+  cozy_worker_upgrade_stage "installer rollback" || return 1
+  helm --kube-context "$context" upgrade installer _out/worker-upgrade-baseline/packages/core/installer --namespace cozy-system --reset-then-reuse-values --values "$baseline" --timeout "${_cozy_worker_upgrade_installer_secs}s" || return 1
+  cozy_worker_upgrade_stage "operator rollout" || return 1
+  kubectl --request-timeout=20s --context "$context" --namespace cozy-system rollout status deployment/cozystack-operator --timeout="${_cozy_worker_upgrade_operator_secs}s" || return 1
+  digest=$(jq --exit-status --raw-output '.cozystackOperator.platformSourceRef' "$baseline") || return 1
+  cozy_worker_upgrade_stage "baseline sources" || return 1
+  cozy_worker_upgrade_candidate_ready "$context" "${digest#digest=}" || return 1
+  cozy_worker_upgrade_stage "every HelmRelease on its current artifact" || return 1
+  # The baseline drops the PackageSource of the worker classes Package, so its
+  # releases have no chart until they are deleted below.
+  cozy_worker_upgrade_platform_converged "$context" "${digest#digest=}" '["cozy-system/kubernetes-worker-classes","cozy-system/kubernetes-worker-classes-crds"]' || return 1
+  cozy_worker_upgrade_stage "platform roots" || return 1
+  cozy_worker_upgrade_platform_roots "$context" || return 1
+  cozy_worker_upgrade_stage "tenant connection" || return 1
+  cozy_worker_upgrade_tenant "$parent" || return 1
+  cozy_worker_upgrade_stage "rolled-back snapshot" || return 1
+  cozy_worker_upgrade_snapshot "$parent" "$dir/rolled-back" || return 1
+  cozy_worker_upgrade_compare rolled-back || return 1
+  cozy_worker_upgrade_stage "refused pool" || return 1
+  cozy_worker_upgrade_pool_refused "$parent" || return 1
+  cozy_worker_upgrade_stage "worker classes package" || return 1
+  cozy_worker_upgrade_package_released || return 1
+  cozy_worker_upgrade_stage "pool on the baseline" || return 1
+  cozy_worker_upgrade_baseline_pool "$parent" || return 1
+  cozy_worker_upgrade_stage "final snapshot" || return 1
+  cozy_worker_upgrade_snapshot "$parent" "$dir/final" || return 1
+  cozy_worker_upgrade_compare final || return 1
+  cozy_worker_upgrade_verified
+}
+
+cozy_worker_upgrade_restore() {
+  local parent=$1 out=_out/cozyreport/snapshots/worker-upgrade/restore.txt pool rc=0
+  timeout "${_cozy_worker_rollback_restore_secs}s" "$COZY_WORKER_RESTORE_BIN" --kubeconfig "${KUBECONFIG:?}" --context "$COZY_UPGRADE_CONTEXT" --old-chart "$COZY_WORKER_RESTORE_CHART" --all --apply > "$out" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || { echo "the restore tool failed with status $rc:" >&2; cat "$out" >&2; return 1; }
+  for pool in md0 custom; do
+    grep --quiet --line-regexp --fixed-strings "tenant-test/kubernetes-nodes-${parent}-${pool}: restored" "$out" || {
+      echo "the restore tool did not restore pool $pool:" >&2
+      cat "$out" >&2
+      return 1
+    }
+  done
+}
+
+# cozy_worker_upgrade_restored PARENT. The hook Job the restore's upgrade runs
+# has the migration Job's name, so it is told apart by UID.
+cozy_worker_upgrade_restored() {
+  local parent=$1 pool hr job migrated object stalled state said before report='{}' deadline=$(( $(date +%s) + _cozy_worker_rollback_restored_secs ))
+  for pool in md0 custom; do
+    hr="kubernetes-nodes-${parent}-${pool}"
+    job=$(cozy_worker_upgrade_hook_job "$hr") || return 1
+    migrated=$(jq --exit-status --raw-output --arg pool "$pool" '.[$pool].job | select(type == "string" and . != "")' _out/cozyreport/snapshots/worker-upgrade/migration.json) || {
+      echo "the migration recorded no hook Job of pool $pool" >&2
+      return 1
+    }
+    while :; do
+      object=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" --namespace tenant-test get helmrelease "$hr" --output json) || return 1
+      stalled=$(cozy_worker_upgrade_stalled <<< "$object") || return 1
+      [ -z "$stalled" ] || { printf '%s\n' "$stalled" >&2; return 1; }
+      state=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" --namespace tenant-test get jobs.batch "$job" --ignore-not-found --output json) || return 1
+      if [ -n "$state" ] && jq --exit-status --arg uid "$migrated" '.metadata.uid != $uid and any(.status.conditions[]?; .type == "Failed" and .status == "True")' <<< "$state" >/dev/null; then
+        echo "the hook Job $job the restore of pool $pool ran failed: $(jq --raw-output '[.status.conditions[] | select(.type == "Failed") | .message // .reason] | join("; ")' <<< "$state")" >&2
+        return 1
+      fi
+      if [ -n "$state" ] && jq --exit-status --arg uid "$migrated" '.metadata.uid != $uid and any(.status.conditions[]?; .type == "Complete" and .status == "True")' <<< "$state" >/dev/null \
+        && jq --exit-status '.status.observedGeneration == .metadata.generation and any(.status.conditions[]?; .type == "Ready" and .status == "True")' <<< "$object" >/dev/null; then
+        break
+      fi
+      [ "$(date +%s)" -lt "$deadline" ] || { echo "pool $pool: its release did not reconcile the restore, or the hook Job that upgrade ran did not complete, within ${_cozy_worker_rollback_restored_secs}s" >&2; return 1; }
+      sleep 2
+    done
+    cozy_guard_helmrelease tenant-test "$hr" required || return 1
+    said=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" --namespace tenant-test logs "job/$job" --tail=1 2>&1) || said="its output cannot be read: $said"
+    before=$(jq --exit-status --compact-output --arg pool "$pool" '.[$pool] | select(type == "object")' _out/worker-upgrade-values-before.json) || return 1
+    report=$(jq --compact-output --arg pool "$pool" --arg said "$said" --argjson hr "$object" --argjson before "$before" '
+      def os: del(.talos, .kernelModules, .osImage) | if (.proxmox | type) == "object" then .proxmox |= del(.templateTags) else . end;
+      ($before | os) as $want
+      | ($hr.spec.values | os | del(.workerClassName)) as $got
+      | . + {($pool): {class: ($hr.spec.values.workerClassName // null), hold: ($hr.metadata.annotations["workerclasses.cozystack.io/migration-hold"] // null), hook: $said, changed: [($want + $got | keys[]) as $k | select($want[$k] != $got[$k]) | $k]}}' <<< "$report") || return 1
+  done
+  printf '%s\n' "$report" > _out/cozyreport/snapshots/worker-upgrade/restored.json || return 1
+  cozy_worker_upgrade_restored_valid <<< "$report"
+}
+
+# cozy_worker_upgrade_restored_valid < REPORT, where REPORT is what
+# cozy_worker_upgrade_restored writes to restored.json.
+cozy_worker_upgrade_restored_valid() {
+  local report found
+  report=$(cat) || return 1
+  [ -n "$report" ] || { echo "no restore report to judge" >&2; return 1; }
+  found=$(jq --raw-output 'to_entries[] | .key as $pool | .value
+    | (if .class != null then "pool \($pool) is on \(.class) after the restore" else empty end),
+      (if .hold == null then "pool \($pool) carries no migration hold after the restore" else empty end),
+      (if (.hook // "" | contains("it carries the migration hold")) | not then "the hook did not leave pool \($pool) for its migration hold; its hook said: \(.hook)" else empty end),
+      (if .changed != [] then "the restore changed values of pool \($pool) besides its class and OS keys: \(.changed | join(", "))" else empty end)' <<< "$report") || return 1
+  [ -z "$found" ] || { printf '%s\n' "$found" >&2; return 1; }
+}
+
+# The pool the baseline creates after the rollback: md0's shape with no
+# worker, so the run proves that the API admits it and its release renders
+# without waiting for a node.
+_cozy_worker_upgrade_rollback_pool() {
+  local storage minor
+  storage=$(cozy_e2e_storage_class) || return 1
+  minor=$(cozy_worker_upgrade_minor) || return 1
+  cat <<EOF
+apiVersion: apps.cozystack.io/v1alpha1
+kind: KubernetesNodes
+metadata:
+  name: ${1}-rollback
+  namespace: tenant-test
+spec:
+  cluster: ${1}
+  version: ${minor}
+  instanceType: ""
+  minReplicas: 0
+  maxReplicas: 1
+  diskSize: 20Gi
+  storageClass: ${storage}
+  resources: {cpu: 1, memory: 4Gi}
+EOF
+}
+
+# While the worker classes package is installed, its pool policy refuses the
+# pool the baseline creates without a class.
+cozy_worker_upgrade_pool_refused() {
+  local manifest out rc=0
+  manifest=$(_cozy_worker_upgrade_rollback_pool "$1") || return 1
+  out=$(kubectl --request-timeout="${_cozy_worker_rollback_refusal_secs}s" --context "$COZY_UPGRADE_CONTEXT" create --filename - <<< "$manifest" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || { echo "the baseline created pool $1-rollback while the worker classes package was installed" >&2; return 1; }
+  case "$out" in
+    *cozystack-kubernetesnodes-os-settings*) ;;
+    *) echo "creating pool $1-rollback failed for another reason than the pool policy: $out" >&2; return 1 ;;
+  esac
+}
+
+# The baseline does not know the worker classes Package and keeps it, so an
+# operator deletes its HelmReleases. The Package, which holds the
+# operator's values for the next upgrade, the WorkerClass CRD and the classes
+# stay; the pool policy goes with its release.
+cozy_worker_upgrade_package_released() {
+  local legacy classes policy
+  kubectl --context "$COZY_UPGRADE_CONTEXT" --namespace cozy-system delete helmreleases.helm.toolkit.fluxcd.io kubernetes-worker-classes kubernetes-worker-classes-crds --wait=true --timeout="${_cozy_worker_rollback_package_secs}s" || return 1
+  kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" get packages.cozystack.io cozystack.kubernetes-worker-classes >/dev/null || { echo "the worker classes Package did not stay" >&2; return 1; }
+  kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" get customresourcedefinitions.apiextensions.k8s.io workerclasses.cozystack.io >/dev/null || { echo "the WorkerClass CRD did not stay" >&2; return 1; }
+  legacy=$(jq --exit-status --raw-output '.custom.class | select(type == "string")' _out/cozyreport/snapshots/worker-upgrade/migration.json) || return 1
+  classes=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" get workerclasses.cozystack.io --output json) || return 1
+  jq --exit-status --arg legacy "$legacy" '[.items[].metadata.name] | index("talos") != null and index($legacy) != null' <<< "$classes" >/dev/null || {
+    echo "the classes talos and $legacy did not both stay: $(jq --compact-output '[.items[].metadata.name]' <<< "$classes")" >&2
+    return 1
+  }
+  policy=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" get validatingadmissionpolicies.admissionregistration.k8s.io cozystack-kubernetesnodes-os-settings --ignore-not-found --output name) || {
+    echo "could not read whether the pool policy outlived the worker classes package" >&2
+    return 1
+  }
+  [ -z "$policy" ] || {
+    echo "the pool policy outlived the worker classes package" >&2
+    return 1
+  }
+}
+
+# With the package's policies gone, the baseline creates the pool through its
+# application API. An API server learns of a deleted policy through a watch,
+# so a refusal by that policy is tried again until the stage's ceiling; any
+# other refusal fails at once.
+cozy_worker_upgrade_baseline_pool() {
+  local parent=$1 manifest out rc object stalled md hr="kubernetes-nodes-${1}-rollback" deadline=$(( $(date +%s) + _cozy_worker_rollback_pool_secs ))
+  manifest=$(_cozy_worker_upgrade_rollback_pool "$parent") || return 1
+  while :; do
+    rc=0
+    out=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" create --filename - <<< "$manifest" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || break
+    case "$out" in
+      *cozystack-kubernetesnodes-os-settings*) ;;
+      *) echo "the baseline could not create pool ${parent}-rollback: $out" >&2; return 1 ;;
+    esac
+    [ "$(date +%s)" -lt "$deadline" ] || { echo "the pool policy still refused pool ${parent}-rollback ${_cozy_worker_rollback_pool_secs}s after the worker classes package was released: $out" >&2; return 1; }
+    sleep 2
+  done
+  while :; do
+    object=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" --namespace tenant-test get helmrelease "$hr" --ignore-not-found --output json) || return 1
+    if [ -n "$object" ]; then
+      stalled=$(cozy_worker_upgrade_stalled <<< "$object") || return 1
+      [ -z "$stalled" ] || { printf '%s\n' "$stalled" >&2; return 1; }
+      if jq --exit-status '.status.observedGeneration == .metadata.generation and any(.status.conditions[]?; .type == "Ready" and .status == "True")' <<< "$object" >/dev/null; then
+        md=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" --namespace tenant-test get machinedeployments.v1beta1.cluster.x-k8s.io "kubernetes-${parent}-rollback" --ignore-not-found --output name) || {
+          echo "could not read the MachineDeployment of pool ${parent}-rollback" >&2
+          return 1
+        }
+        [ -z "$md" ] || break
+      fi
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || { echo "the release of pool ${parent}-rollback was not Ready with a MachineDeployment within ${_cozy_worker_rollback_pool_secs}s" >&2; return 1; }
+    sleep 2
+  done
+  cozy_guard_helmrelease tenant-test "$hr" required || return 1
+  out=$(kubectl --request-timeout=20s --context "$COZY_UPGRADE_CONTEXT" --namespace cozy-system get helmreleases.helm.toolkit.fluxcd.io kubernetes-worker-classes kubernetes-worker-classes-crds --ignore-not-found --output name) || {
+    echo "could not read whether the HelmReleases of the worker classes Package came back on the baseline" >&2
+    return 1
+  }
+  [ -z "$out" ] || {
+    echo "the HelmReleases of the worker classes Package came back on the baseline" >&2
+    return 1
+  }
 }

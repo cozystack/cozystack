@@ -70,6 +70,10 @@ if [ -n "${HISTORY:-}" ]; then
   PLATFORM_LIST=$(jq "($hr) |= (.spec.install.strategy.name = $strategy | .status.history = $history)" <<< "$PLATFORM_LIST")
 fi
 [ "${HISTORY:-}" != suspended-failed ] || PLATFORM_LIST=$(jq "($hr).spec.suspend = true" <<< "$PLATFORM_LIST")
+# ORPHANED adds a release whose chart's ExternalArtifact is gone, as the
+# worker classes Package's are once a rollback drops its PackageSource;
+# LEFT_OUT is the list the convergence is told to leave out.
+[ -z "${ORPHANED:-}" ] || PLATFORM_LIST=$(jq '.items += [{kind:"HelmRelease",metadata:{name:"kubernetes-worker-classes",namespace:"cozy-system",generation:1},spec:{chartRef:{kind:"ExternalArtifact",name:"cozystack-kubernetes-worker-classes-default-kubernetes-worker-classes",namespace:"cozy-system"}},status:{observedGeneration:1,conditions:[{type:"Ready",status:"False"}]}}]' <<< "$PLATFORM_LIST")
 baseline="{\"$key\":$known}"
 [ "${HISTORY:-}" != new-release ] || baseline='{}'
 work=$(mktemp -d)
@@ -77,7 +81,7 @@ mkdir -p "$work/_out"
 [ "${HISTORY:-}" = missing-baseline ] || printf '%s\n' "$baseline" > "$work/_out/worker-upgrade-platform-history-before.json"
 cd "$work"
 rc=0
-cozy_worker_upgrade_platform_converged synthetic "$revision" || rc=$?
+cozy_worker_upgrade_platform_converged synthetic "$revision" "${LEFT_OUT:-[]}" || rc=$?
 cd /
 rm -rf "$work" "$clock"
 exit "$rc"
