@@ -19,11 +19,7 @@ ARG GLIBC_IMAGE=ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee
 FROM ${GLIBC_IMAGE} AS driver
 RUN --mount=type=bind,from=nvidia,source=.,target=/src \
     sh /src/driver.run --extract-only --target /driver > /dev/null \
-    && test -d /driver/kernel-open \
-    && if [ -e /driver/nvidia-gridd ]; then \
-         echo "this is the vGPU guest driver, and the recipe sets up no vGPU license; pass the data-center driver" >&2; \
-         exit 1; \
-       fi
+    && if [ ! -d /driver/kernel-open ]; then echo "this NVIDIA installer has no open kernel modules (kernel-open), which the recipe builds" >&2; exit 1; fi
 
 FROM --platform=$BUILDPLATFORM ${HADRON_TOOLCHAIN_IMAGE} AS modules
 # The toolchain image carries the kernel files of its own architecture only,
@@ -72,9 +68,14 @@ COPY --from=driver /driver /driver
 # so the musl system does not see them. The glibc ldconfig goes to
 # /sbin/ldconfig, which the CDI update-ldcache hook runs.
 #
+# Only the vGPU guest driver has nvidia-gridd, the client of the license
+# server. With it come its library and rootfs-vgpu, whose unit hands it the
+# token from the GPULICENSE CD-ROM at every start. The image holds no token.
+#
 # rootfs has the modes the hoster's umask gave the checkout. Copied straight
 # onto the system they would land on /etc and /usr too, so they are set here.
 RUN --mount=type=bind,source=rootfs,target=/rootfs \
+    --mount=type=bind,source=rootfs-vgpu,target=/rootfs-vgpu \
     set -eu; o=/out; d=/driver; v=$(ls "$d"/libcuda.so.*.* | sed 's#.*/libcuda\.so\.##'); \
     mkdir -p $o/usr/libc/lib $o/usr/bin $o/usr/lib/firmware/nvidia/$v $o/etc; \
     for b in nvidia-smi nvidia-persistenced nvidia-modprobe nvidia-debugdump nvidia-cuda-mps-control nvidia-cuda-mps-server; do \
@@ -91,13 +92,20 @@ RUN --mount=type=bind,source=rootfs,target=/rootfs \
     for f in libnvidia-nvvm70.so.4 libnvidia-api.so.1; do [ -e "$d/$f" ] && cp "$d/$f" $o/usr/libc/lib/; done; \
     [ -e $o/usr/libc/lib/libnvidia-nvvm.so.$v ] && ln -sf libnvidia-nvvm.so.$v $o/usr/libc/lib/libnvidia-nvvm.so.4; \
     cp "$d"/firmware/*.bin $o/usr/lib/firmware/nvidia/$v/; \
+    if [ -e "$d/nvidia-gridd" ]; then \
+      install -m 0755 "$d/nvidia-gridd" $o/usr/bin/; \
+      install -D -m 0755 "$d/libFlxCore64.so.2018.02" $o/usr/lib/nvidia/gridd/libFlxCore64.so.2018.02; \
+      ln -sf libFlxCore64.so.2018.02 $o/usr/lib/nvidia/gridd/libFlxCore64.so; \
+      install -D -m 0644 "$d/init-scripts/systemd/nvidia-gridd.service" $o/usr/lib/systemd/system/nvidia-gridd.service; \
+      cp -R /rootfs-vgpu/. $o/; \
+    fi; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 "https://github.com/NVIDIA/nvidia-container-toolkit/releases/download/v${NVIDIA_CONTAINER_TOOLKIT_VERSION}/nvidia-container-toolkit_${NVIDIA_CONTAINER_TOOLKIT_VERSION}_deb_amd64.tar.gz" -o /tmp/tk.tgz; \
     echo "${NVIDIA_CONTAINER_TOOLKIT_SHA256}  /tmp/tk.tgz" | sha256sum -c - > /dev/null; \
     tar -xzf /tmp/tk.tgz -C /tmp --wildcards '*/nvidia-container-toolkit-base_*_amd64.deb'; \
     dpkg-deb -x /tmp/release-*/packages/*/amd64/nvidia-container-toolkit-base_*_amd64.deb /tmp/tk; \
     install -m 0755 /tmp/tk/usr/bin/nvidia-ctk /tmp/tk/usr/bin/nvidia-cdi-hook /tmp/tk/usr/bin/nvidia-container-runtime $o/usr/bin/; \
     cp -L /lib64/ld-linux-x86-64.so.2 $o/usr/lib/; \
-    resolve() { LD_LIBRARY_PATH=$o/usr/libc/lib ldd $o/usr/bin/* $o/usr/libc/lib/*.so.* 2>/dev/null || true; }; \
+    resolve() { LD_LIBRARY_PATH=$o/usr/libc/lib:$o/usr/lib/nvidia/gridd ldd $o/usr/bin/* $o/usr/libc/lib/*.so.* $o/usr/lib/nvidia/gridd/*.so.* 2>/dev/null || true; }; \
     for dep in $(resolve | awk '$3 ~ /^\/(usr\/)?lib\/x86_64-linux-gnu\// {print $3}' | sort -u); do cp -L "$dep" $o/usr/libc/lib/; done; \
     if resolve | grep 'not found'; then exit 1; fi; \
     echo /usr/libc/lib > $o/etc/ld.so.conf; \
@@ -124,7 +132,8 @@ RUN --mount=type=bind,from=userspace,source=/ldconfig,target=/tmp/ldconfig \
          "  BinaryName = '/usr/bin/nvidia-container-runtime'" \
          "  SystemdCgroup = true" \
          >> /etc/containerd/config.toml \
-    && systemctl enable nvidia-driver.service nvidia-persistenced.service
+    && systemctl enable nvidia-driver.service nvidia-persistenced.service \
+    && if [ -e /usr/bin/nvidia-gridd ]; then systemctl enable nvidia-gridd.service; fi
 
 FROM gpu AS test
 RUN --mount=type=bind,source=test.sh,target=/test.sh sh /test.sh

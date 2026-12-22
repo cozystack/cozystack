@@ -1,6 +1,7 @@
-# The worker disk of a Kairos GPU pool: the platform's Kairos worker OS with
-# the NVIDIA data-center driver, for GPUs attached whole (passthrough). The
-# hoster builds it on an amd64 machine with Docker, from the checkout of the
+# The worker disk of a Kairos GPU pool: the platform's Kairos worker OS with an
+# NVIDIA driver, the data-center driver for GPUs attached whole (passthrough)
+# or the vGPU guest driver of the host manager's branch for vGPU. The hoster
+# builds it on an amd64 machine with Docker, from the checkout of the
 # platform release it is about to install:
 #
 #   make image MINOR=v1.35 \
@@ -9,14 +10,15 @@
 #
 # The disk stays in the local Docker. Push it with `docker push` to a private
 # registry, since it carries NVIDIA's binaries, and do so before installing the
-# release. DISK_REPO is the imageRepository of a WorkerClass that lists
-# passthrough in gpu.modes. On the new release a pool that is created, or that
-# renders new machine templates, asks it for the tag of that release's platform
-# disk; every other pool goes on booting the disk it has. So build one disk per
-# Kubernetes minor the pools use, never push a tag twice, and keep the disks of
-# earlier releases while a pool still boots them. The tag does not name the
-# driver: to change the driver within a release, build into a new repository and
-# give it a WorkerClass of its own.
+# release. DISK_REPO is the imageRepository of a WorkerClass that lists the
+# driver's mode, passthrough or vgpu, in gpu.modes; each driver needs a
+# repository and a class of its own. On the new release a pool that is created,
+# or that renders new machine templates, asks it for the tag of that release's
+# platform disk; every other pool goes on booting the disk it has. So build one
+# disk per Kubernetes minor the pools use, never push a tag twice, and keep the
+# disks of earlier releases while a pool still boots them. To change the driver
+# without changing the release, build into a new repository and give it a
+# WorkerClass of its own.
 #
 # Run one build at a time on a Docker host: the image between the two steps has
 # the same name in every build of a minor.
@@ -44,7 +46,8 @@ BUILD_ARGS = --provenance=false --build-context nvidia="$(OUT)/driver" \
 check:
 	$(if $(wildcard ../kairos-worker-base-$(MINOR).tag),,$(error MINOR has to name a Kubernetes minor the platform builds a Kairos disk for: $(patsubst ../kairos-worker-base-%.tag,%,$(wildcard ../kairos-worker-base-*.tag))))
 	$(if $(DISK_REPO),,$(error DISK_REPO has to name the repository of the disk, without a tag))
-	$(if $(NVIDIA_RUN),,$(error NVIDIA_RUN has to name NVIDIA's data-center driver installer, a .run file))
+	$(if $(findstring :,$(notdir $(DISK_REPO))),$(error DISK_REPO has to be the repository alone, without a tag: $(DISK_REPO)))
+	$(if $(NVIDIA_RUN),,$(error NVIDIA_RUN has to name an NVIDIA driver installer, a .run file))
 	@test -f "$(NVIDIA_RUN)" || { echo "NVIDIA_RUN: no file $(NVIDIA_RUN)" >&2; exit 1; }
 
 # The driver goes into a directory of its own because a build context is sent

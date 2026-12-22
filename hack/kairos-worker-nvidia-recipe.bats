@@ -35,18 +35,23 @@ make_fixture() {
 #!/bin/sh
 printf '%s\n' "$*" >> "$DOCKER_LOG"
 previous=
+# docker buildx build <context>: without --file it reads the context's Dockerfile.
+file="$3/Dockerfile"
 for arg in "$@"; do
   case "$arg" in
     nvidia=*) ls "${arg#nvidia=}" >> "$DRIVER_LOG" ;;
     *:/aurora) printf 'raw\n' > "${arg%:/aurora}/disk.raw" ;;
     */context) ls "$arg/amd64" >> "$DISK_LOG" ;;
   esac
-  if [ "$previous" = --file ] && [ ! -f "$arg" ]; then
-    echo "docker: no file $arg" >&2
-    exit 1
+  if [ "$previous" = --file ]; then
+    file="$arg"
   fi
   previous="$arg"
 done
+if [ "$1 $2" = "buildx build" ] && [ ! -f "$file" ]; then
+  echo "docker: no file $file" >&2
+  exit 1
+fi
 STUB
   chmod +x "$1/bin/docker"
 }
@@ -67,7 +72,7 @@ recipe() {
 
   # Docker setups often export BASE_IMAGE for an image of their own.
   BASE_IMAGE=registry.example.org/other/base:1 recipe "$dir" image MINOR=v1.99 \
-    DISK_REPO=registry.example.org/hoster/gpu NVIDIA_RUN="$dir/my files/driver 1.run"
+    DISK_REPO=registry.example.org:5000/hoster/gpu NVIDIA_RUN="$dir/my files/driver 1.run"
 
   cat "$dir/docker.log"
   # The layer is built twice, the test stage first, on the same inputs.
@@ -84,7 +89,7 @@ recipe() {
   grep -q -F -e "/images/kairos-worker/disk.yaml:/config.yaml:ro" "$dir/run.log"
   grep -q -F -e '--cloud-config /config.yaml' "$dir/run.log"
   grep -q -x -F -e "image rm $os" "$dir/docker.log"
-  tail -n 1 "$dir/docker.log" | grep -q -F -e '--tag registry.example.org/hoster/gpu:v1.99.7-0123456789ab'
+  tail -n 1 "$dir/docker.log" | grep -q -F -e '--tag registry.example.org:5000/hoster/gpu:v1.99.7-0123456789ab'
   [ "$(cat "$dir/disk.log")" = disk.raw ]
   rm -rf "$dir"
 }
@@ -115,6 +120,7 @@ recipe() {
   for args in "DISK_REPO=$repo NVIDIA_RUN=$run_file" \
               "MINOR=v1.99 NVIDIA_RUN=$run_file" \
               "MINOR=v1.99 DISK_REPO=$repo" \
+              "MINOR=v1.99 DISK_REPO=$repo:v1 NVIDIA_RUN=$run_file" \
               "MINOR=v1.98 DISK_REPO=$repo NVIDIA_RUN=$run_file" \
               "MINOR=v1.99 DISK_REPO=$repo NVIDIA_RUN=$dir/downloads/absent.run"; do
     # shellcheck disable=SC2086 # each word is one make argument
@@ -125,5 +131,36 @@ recipe() {
     grep -q -E 'MINOR|NVIDIA_RUN|DISK_REPO' "$dir/out"
     [ ! -e "$dir/docker.log" ]
   done
+  rm -rf "$dir"
+}
+
+# The guest side of the GPULICENSE CD-ROM is one published script, the same for
+# VMs and workers (cozystack/website static/examples/vgpu-guest/v1), so a fix
+# there has to arrive here as a new copy and not as an edit of this one.
+@test "the vGPU license script of the GPU disk is the published one, at the path its unit runs" {
+  image="$ROOT/packages/apps/kubernetes-nodes/images/kairos-worker-nvidia"
+  unit="$image/rootfs-vgpu/usr/lib/systemd/system/cozystack-vgpu-license.service"
+
+  path="$(sed -n 's/^ExecStart=//p' "$unit")"
+  [ "$path" = /usr/libexec/cozystack-vgpu-license ]
+  sum="$(cksum -a sha256 "$image/rootfs-vgpu$path" 2>/dev/null | sed 's/.*= //' || true)"
+  [ -n "$sum" ] || sum="$(sha256sum "$image/rootfs-vgpu$path" | awk '{print $1}')"
+  [ "$sum" = fe03717fd25ef4692b286296ba19ec79bb52cc99ce41ae16412a0602d869c3d0 ]
+}
+
+@test "a worker without a license disk says so in the journal and still starts" {
+  dir="$(mktemp -d)"
+  unit="$ROOT/packages/apps/kubernetes-nodes/images/kairos-worker-nvidia/rootfs-vgpu/usr/lib/systemd/system/cozystack-vgpu-license.service"
+
+  # systemd hands the text between the quotes to the shell.
+  check="$(sed -n "s|^ExecStartPost=/bin/sh -c '\(.*\)'\$|\1|p" "$unit" | sed "s|/run/|$dir/run/|g")"
+  [ -n "$check" ]
+  mkdir -p "$dir/run/cozystack-vgpu-license/token"
+  out="$(sh -c "$check")"
+  printf '%s\n' "$out" | grep -q 'GPULICENSE'
+  printf '%s\n' "$out" | grep -q 'unlicensed'
+
+  touch "$dir/run/cozystack-vgpu-license/token/client_configuration_token.tok"
+  [ -z "$(sh -c "$check")" ]
   rm -rf "$dir"
 }
