@@ -46,6 +46,14 @@
 #   - the root claim (root in tenant-root) is handed to the cozystack-basics
 #     release, which renders it from now on.
 #
+#   - the platform's ValidatingAdmissionPolicies and their bindings move
+#     from the cozystack-basics release to cozystack-policies, a component
+#     of cozystack-engine. Each one cozystack-basics owns gets keep, so the
+#     cozystack-basics upgrade does not delete it, and the Helm ownership
+#     annotations of cozystack-policies, so that release adopts it in place
+#     instead of failing on a resource it does not own. The policy is
+#     enforced throughout: it is never deleted and recreated.
+#
 # Re-runnable: an existing claim or allocation is left alone. Fail-closed:
 # migrations never re-run once stamped, so an error stops the upgrade.
 
@@ -214,6 +222,34 @@ printf '%s\n' "$releases" | jq -c '.items[]' | while read -r hr; do
     fi
     echo "kept namespace $namespace and its cozystack-values Secret for adoption"
   fi
+done
+
+POLICY_RELEASE="cozystack-policies"
+# Every policy and binding cozystack-basics rendered; each binding shares its
+# policy's name.
+POLICIES="cozystack-application-scheduling-class-policy
+cozystack-database-external-tls-policy
+cozystack-gateway-hostname-policy
+cozystack-ingress-hostname-policy
+cozystack-namespace-host-label-policy
+cozystack-route-hostname-policy
+cozystack-route-hostname-policy-grpc
+cozystack-route-hostname-policy-tls
+cozystack-tenant-host-policy
+cozystack-tenant-namespace-delete-policy"
+for kind in validatingadmissionpolicy validatingadmissionpolicybinding; do
+  for policy in $POLICIES; do
+    owner=$(kubectl get "$kind" "$policy" --ignore-not-found \
+      --output jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}')
+    if [ "$owner" != "cozystack-basics" ]; then
+      continue
+    fi
+    kubectl annotate "$kind" "$policy" --overwrite \
+      helm.sh/resource-policy=keep \
+      meta.helm.sh/release-name="$POLICY_RELEASE" \
+      meta.helm.sh/release-namespace=cozy-system
+    echo "handed $kind $policy to $POLICY_RELEASE"
+  done
 done
 
 stamp_cozystack_version 73

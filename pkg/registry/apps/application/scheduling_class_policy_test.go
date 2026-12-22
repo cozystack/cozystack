@@ -36,7 +36,7 @@ import (
 	"github.com/cozystack/cozystack/internal/lineagecontrollerwebhook"
 )
 
-const schedulingClassPolicyPath = "../../../../packages/system/cozystack-basics/templates/scheduling-class-policy.yaml"
+const schedulingClassPolicyPath = "../../../../packages/system/cozystack-policies/templates/scheduling-class-policy.yaml"
 
 func TestSchedulingClassPolicy_Binding(t *testing.T) {
 	policy, binding := loadPolicy(t, schedulingClassPolicyPath)

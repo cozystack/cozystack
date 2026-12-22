@@ -7,6 +7,7 @@ metadata:
   name: cozystack-gateway-hostname-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -60,6 +61,7 @@ metadata:
   name: cozystack-gateway-hostname-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-gateway-hostname-policy
   validationActions: [Deny]
@@ -70,6 +72,7 @@ metadata:
   name: cozystack-tenant-host-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -112,6 +115,7 @@ metadata:
   name: cozystack-tenant-host-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-tenant-host-policy
   validationActions: [Deny]
@@ -122,6 +126,7 @@ metadata:
   name: cozystack-namespace-host-label-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -166,6 +171,7 @@ metadata:
   name: cozystack-namespace-host-label-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-namespace-host-label-policy
   validationActions: [Deny]

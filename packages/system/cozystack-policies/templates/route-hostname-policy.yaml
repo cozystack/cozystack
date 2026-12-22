@@ -80,6 +80,7 @@ metadata:
   name: cozystack-route-hostname-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -104,6 +105,7 @@ metadata:
   name: cozystack-route-hostname-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-route-hostname-policy
   validationActions: [Deny]
@@ -114,6 +116,7 @@ metadata:
   name: cozystack-route-hostname-policy-tls
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -138,6 +141,7 @@ metadata:
   name: cozystack-route-hostname-policy-tls
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-route-hostname-policy-tls
   validationActions: [Deny]
@@ -148,6 +152,7 @@ metadata:
   name: cozystack-route-hostname-policy-grpc
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -172,6 +177,7 @@ metadata:
   name: cozystack-route-hostname-policy-grpc
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-route-hostname-policy-grpc
   validationActions: [Deny]

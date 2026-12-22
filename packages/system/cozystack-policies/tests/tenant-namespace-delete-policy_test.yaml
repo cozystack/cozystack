@@ -2,7 +2,7 @@ suite: tenant namespace delete policy renders with its binding
 templates:
   - templates/tenant-namespace-delete-policy.yaml
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 capabilities:
   apiVersions:
@@ -56,3 +56,38 @@ tests:
         matchRegex:
           path: spec.variables[0].expression
           pattern: 'request\.userInfo\.username == "system:serviceaccount:cozy-system:cozystack-controller"'
+
+  - it: names the Tenant from the namespace's claim labels, never from its name
+    asserts:
+      - documentIndex: 0
+        matchRegex:
+          path: spec.variables[3].expression
+          pattern: 'internal\.cozystack\.io/tenantclaim-name'
+      - documentIndex: 0
+        matchRegex:
+          path: spec.variables[4].expression
+          pattern: 'internal\.cozystack\.io/tenantclaim-namespace'
+      - documentIndex: 0
+        notMatchRegex:
+          path: spec.variables[0].expression
+          pattern: 'lastIndexOf|substring'
+      - documentIndex: 0
+        notMatchRegex:
+          path: spec.variables[1].expression
+          pattern: 'lastIndexOf|substring'
+      - documentIndex: 0
+        notMatchRegex:
+          path: spec.variables[2].expression
+          pattern: 'lastIndexOf|substring'
+      - documentIndex: 0
+        notMatchRegex:
+          path: spec.variables[3].expression
+          pattern: 'lastIndexOf|substring'
+      - documentIndex: 0
+        notMatchRegex:
+          path: spec.variables[4].expression
+          pattern: 'lastIndexOf|substring'
+      - documentIndex: 0
+        notMatchRegex:
+          path: spec.variables[5].expression
+          pattern: 'lastIndexOf|substring'

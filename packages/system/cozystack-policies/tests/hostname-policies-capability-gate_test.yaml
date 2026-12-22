@@ -1,4 +1,4 @@
-suite: cozystack-basics VAP policies are gated on the ValidatingAdmissionPolicy API
+suite: cozystack-policies VAP policies are gated on the ValidatingAdmissionPolicy API
 templates:
   - templates/tenant-namespace-delete-policy.yaml
   - templates/route-hostname-policy.yaml
@@ -7,7 +7,7 @@ templates:
   - templates/database-external-tls-policy.yaml
   - templates/scheduling-class-policy.yaml
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 # root-host is set so the ingress policy's own value gate passes; with it set,
 # the only reason any of these templates render nothing is the missing

@@ -39,7 +39,7 @@ import (
 
 // The policy is read from the chart that ships it, so the test exercises the
 // expressions a cluster actually receives rather than a copy of them.
-const externalTLSPolicyPath = "../../../../packages/system/cozystack-basics/templates/database-external-tls-policy.yaml"
+const externalTLSPolicyPath = "../../../../packages/system/cozystack-policies/templates/database-external-tls-policy.yaml"
 
 // loadPolicy returns the policy and its binding from a chart template. The
 // template's only directives are the capability guard lines around the

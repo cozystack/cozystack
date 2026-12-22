@@ -1,17 +1,57 @@
-suite: cozystack-basics waits for the APIs its admission policies type-check
+suite: the admission policies wait for the APIs they type-check
 # Regression guard for the kube-controller-manager VAP-status-controller panic:
-# cozystack-basics ships cluster-wide ValidatingAdmissionPolicies that match
-# tenants.apps.cozystack.io (served by cozystack-api, in cozystack-engine) and
-# the Gateway API types (from gateway-api-crds). If the package installs before
-# those APIs are served, KCM type-checks a policy against an unresolvable schema,
-# panics, and deadlocks the install. The dependsOn edges below must stay.
+# the cozystack-policies component ships cluster-wide ValidatingAdmissionPolicies
+# that match tenants and application kinds (served by cozystack-api) and the
+# Gateway API types (from gateway-api-crds). If a policy is created before
+# those APIs are served, KCM type-checks it against an unresolvable schema,
+# panics, and deadlocks the install (KCM down -> cert/token issuance stalls ->
+# cozystack-api never starts -> the schema never resolves). Drift detection is
+# off on operator-generated HelmReleases, so a capability gate in the templates
+# would render a policy out at first install and never add it back; ordering is
+# the fix, and the edges below must stay.
 templates:
   - templates/sources.yaml
 release:
   name: cozystack
   namespace: cozy-system
 tests:
-  - it: cozystack-basics dependsOn cozystack-engine and gateway-api-crds (and tenant-application)
+  - it: cozystack-policies installs after cozystack-api, in both engine variants
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - contains:
+          path: spec.variants[0].components
+          content:
+            name: cozystack-policies
+            path: system/cozystack-policies
+            install:
+              namespace: cozy-system
+              releaseName: cozystack-policies
+              dependsOn:
+                - cozystack-api
+      - contains:
+          path: spec.variants[1].components
+          content:
+            name: cozystack-policies
+            path: system/cozystack-policies
+            install:
+              namespace: cozy-system
+              releaseName: cozystack-policies
+              dependsOn:
+                - cozystack-api
+  - it: cozystack-engine waits for gateway-api-crds, in both variants
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - contains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.gateway-api-crds
+      - contains:
+          path: spec.variants[1].dependsOn
+          content: cozystack.gateway-api-crds
+  - it: cozystack-basics still dependsOn cozystack-engine and tenant-application
     documentSelector:
       path: metadata.name
       value: cozystack.cozystack-basics
@@ -22,6 +62,3 @@ tests:
       - contains:
           path: spec.variants[0].dependsOn
           content: cozystack.cozystack-engine
-      - contains:
-          path: spec.variants[0].dependsOn
-          content: cozystack.gateway-api-crds

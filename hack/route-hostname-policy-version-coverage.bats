@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Asserts that the cozystack-basics admission policies name every API version
+# Asserts that the cozystack-policies admission policies name every API version
 # the vendored Gateway API CRD bundle actually serves for the kind they gate:
 # the three route hostname policies and the Gateway listener hostname policy.
 #
@@ -44,7 +44,7 @@
 load test_helper
 
 CRD_BUNDLE=packages/system/gateway-api-crds/templates/crds-experimental.yaml
-BASICS_CHART=packages/system/cozystack-basics
+POLICIES_CHART=packages/system/cozystack-policies
 
 served_versions() {
   yq eval-all \
@@ -54,7 +54,7 @@ served_versions() {
 }
 
 policy_versions() {
-  helm template cozystack-basics "$BASICS_CHART" \
+  helm template cozystack-policies "$POLICIES_CHART" \
     --api-versions "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" \
     | yq eval-all \
       "select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == \"$1\")

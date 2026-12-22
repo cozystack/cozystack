@@ -3,7 +3,7 @@ templates:
   - templates/ingress-hostname-policy.yaml
 
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 
 # The policy templates the platform root apex (_cluster.root-host) into
