@@ -98,18 +98,6 @@ export function BackupRestoreJobCreatePage() {
       delete enriched.properties.backupRef.properties.name.default
     }
 
-    // spec.options is a driver-specific blob — the CRD declares it as
-    // `type: object` + `x-kubernetes-preserve-unknown-fields: true`, which
-    // sanitizeSchema flattens to `additionalProperties: true`. RJSF then has
-    // no widget for it. Rewrite to a typed map so AdditionalPropertiesField
-    // auto-attaches and the user gets a key/value editor.
-    if (enriched.properties?.options) {
-      delete enriched.properties.options["x-kubernetes-preserve-unknown-fields"]
-      enriched.properties.options.type = "object"
-      enriched.properties.options.additionalProperties = { type: "string" }
-      enriched.properties.options.properties = enriched.properties.options.properties ?? {}
-    }
-
     return JSON.stringify(enriched)
   }, [baseSchema, instancesData, selectedKind, selectedApiGroup])
 
