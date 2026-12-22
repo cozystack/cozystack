@@ -483,6 +483,40 @@ func TestReconcileMariaDBRestore_LegacyBackup(t *testing.T) {
 		})
 	}
 
+	t.Run("a dump an unfinished run may have written fails the RestoreJob", func(t *testing.T) {
+		running := overlappingRun()
+		running.Status.Conditions = nil
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{objects: []s3ObjectInfo{own}}, creds, running)
+		f.reconcile(t)
+		f.wantFailed(t, "op-other", "spec.options.bestEffortDump=true")
+	})
+
+	t.Run("an unfinished run started after the dump does not contest it", func(t *testing.T) {
+		running := overlappingRun()
+		running.CreationTimestamp = metav1.NewTime(mdbRestoreT0.Add(10 * time.Minute))
+		running.Status.Conditions = nil
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{objects: []s3ObjectInfo{own}}, creds, running)
+		f.reconcile(t)
+		f.wantRestore(t, mdbRestoreTime)
+	})
+
+	t.Run("a run the cache has not seen yet contests the dump", func(t *testing.T) {
+		running := overlappingRun()
+		running.Status.Conditions = nil
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{objects: []s3ObjectInfo{own}}, creds, running)
+		f.r.APIReader = f.c
+		f.r.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*mariadbtypes.BackupList); ok {
+					return nil
+				}
+				return c.List(ctx, list, opts...)
+			},
+		})
+		f.reconcile(t)
+		f.wantFailed(t, "op-other")
+	})
+
 	t.Run("a storage that cannot be read keeps the RestoreJob waiting", func(t *testing.T) {
 		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{err: errors.New("Access Denied.")}, creds)
 		f.wantWaiting(t, f.reconcile(t), "src-bk records no dump", "Access Denied.", "delete this RestoreJob and create a new one with spec.options.bestEffortDump=true")

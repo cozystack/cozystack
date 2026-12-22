@@ -931,9 +931,21 @@ func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj 
 	return ts.UTC().Format(time.RFC3339), nil
 }
 
+// provenMariaDBDump returns the one dump that can only be src's. Unlike the
+// size probe, it lets unfinished runs contest the dump: a run stuck short
+// of Complete then blocks the restore, which bestEffortDump overrides,
+// where a wrong dump would be restored silently.
+func (r *RestoreJobReconciler) provenMariaDBDump(ctx context.Context, src *mariadbtypes.Backup, completedAt time.Time) (mariadbDump, error) {
+	lister, _, err := mariadbStorage(ctx, r.objectStore(), src)
+	if err != nil {
+		return mariadbDump{}, err
+	}
+	return findMariaDBDumpWith(ctx, lister, r.apiReader(), src, completedAt, true)
+}
+
 // legacyMariaDBRestoreTargetTime chooses the dump of a Backup that records
 // none, either because it predates Backups recording theirs or because the
-// size probe could not attribute one: the dump findMariaDBDump proves
+// size probe could not attribute one: the dump provenMariaDBDump proves
 // belongs to src, with the completion time the size probe was given, which
 // takenAt keeps. Without a proven dump the operator Restore gets no target
 // time, and mariadb-operator restores the newest dump under the prefix,
@@ -945,7 +957,7 @@ func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj 
 // effort regardless: the controller cannot read a volume, so refusing it
 // would refuse every such restore.
 func (r *RestoreJobReconciler) legacyMariaDBRestoreTargetTime(ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, src *mariadbtypes.Backup, options MariaDBRestoreOptions) (string, error) {
-	dump, err := findMariaDBDump(ctx, r.objectStore(), src, backup.Spec.TakenAt.Time)
+	dump, err := r.provenMariaDBDump(ctx, src, backup.Spec.TakenAt.Time)
 	if err == nil {
 		return dump.Timestamp.UTC().Format(time.RFC3339), nil
 	}
