@@ -25,6 +25,7 @@ import (
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -132,6 +133,29 @@ func TestTenantReadsProjectClaims(t *testing.T) {
 	}
 	if _, err := r.Get(ctx, "missing", &metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Errorf("missing tenant: want NotFound, got %v", err)
+	}
+}
+
+// What holds a teardown, and a module that cannot run, are visible on the
+// Tenant, not only on the internal claim.
+func TestTenantShowsTeardownAndModuleConditions(t *testing.T) {
+	c := boundClaim("dev", "tenant-acme", "tenant-acme-dev")
+	c.Status.Conditions = append(c.Status.Conditions,
+		metav1.Condition{Type: "Deleting", Status: metav1.ConditionTrue, Reason: "DeletingModules", Message: "held", LastTransitionTime: metav1.Now()},
+		metav1.Condition{Type: "ModulesReady", Status: metav1.ConditionFalse, Reason: "ModulesUnavailable", LastTransitionTime: metav1.Now()},
+		metav1.Condition{Type: "Internal", Status: metav1.ConditionTrue, Reason: "X", LastTransitionTime: metav1.Now()},
+	)
+	r := newTenantREST(t, c)
+	obj, err := r.Get(request.WithNamespace(context.Background(), "tenant-acme"), "dev", &metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	conds := obj.(*appsv1alpha1.Application).Status.Conditions
+	if meta.FindStatusCondition(conds, "Deleting") == nil || meta.FindStatusCondition(conds, "ModulesReady") == nil {
+		t.Errorf("conditions %+v", conds)
+	}
+	if meta.FindStatusCondition(conds, "Internal") != nil {
+		t.Errorf("an unlisted condition leaked: %+v", conds)
 	}
 }
 
