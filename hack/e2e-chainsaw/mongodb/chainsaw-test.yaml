@@ -16,6 +16,11 @@ spec:
   - describe:
       apiVersion: internal.cozystack.io/v1alpha1
       kind: TenantProjection
+  # WorkloadsReady of the application follows the state this reports.
+  - describe:
+      apiVersion: psmdb.percona.com/v1
+      kind: PerconaServerMongoDB
+      name: mongodb-test
   - podLogs:
       selector: app.kubernetes.io/instance=mongodb-test
       tail: 50
@@ -68,6 +73,23 @@ spec:
             name: mongodb-test-rs0
           status:
             readyReplicas: 1
+
+  # WorkloadsReady follows the PerconaServerMongoDB state the operator reports.
+  # The unit tests replay objects captured from one operator release, so this
+  # is what goes red if a later release stops reporting ready for a healthy
+  # cluster.
+  - name: verify-workloads-ready
+    try:
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: MongoDB
+          metadata:
+            name: test
+          status:
+            (conditions[?type == 'WorkloadsReady']):
+            - status: "True"
 
   # The TenantProjection declares the trust-anchor source by name
   # (<release>-ssl, key ca.crt). Nothing else in the repo checks that this is
