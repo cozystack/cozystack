@@ -1,5 +1,5 @@
 backupController:
-  image: "ghcr.io/cozystack/cozystack/backup-controller:v1.8.1-rc.1@sha256:b902a00a843345750eec2df902bb5fc545ddfcfc73ff2b71199dfb08278aa2bd"
+  image: "ghcr.io/cozystack/cozystack/backup-controller:v1.8.1@sha256:b902a00a843345750eec2df902bb5fc545ddfcfc73ff2b71199dfb08278aa2bd"
   replicas: 2
   debug: false
   metrics:

@@ -39,7 +39,7 @@ blockstorMigration: ""
 piraeusServer:
   image:
     repository: ghcr.io/cozystack/cozystack/piraeus-server
-    tag: v1.8.1-rc.1@sha256:4869c6b9fce60947f9298137fe65bf40ed40e1fbf259a1708da99cb7d3315b6c
+    tag: v1.8.1@sha256:4869c6b9fce60947f9298137fe65bf40ed40e1fbf259a1708da99cb7d3315b6c
 # Blockstor images are component-versioned: they are released from the
 # blockstor repository and carry ITS version, so a cozystack release
 # must not retag them to the cozystack version.
@@ -220,7 +220,7 @@ linstorCSI:
   strictTopology: true
   image:
     repository: ghcr.io/cozystack/cozystack/linstor-csi
-    tag: v1.8.1-rc.1@sha256:cd4e725cec7b0c6d8d51626e4820fdf43d50bae4c7821ae02323a9578f5c6a67
+    tag: v1.8.1@sha256:cd4e725cec7b0c6d8d51626e4820fdf43d50bae4c7821ae02323a9578f5c6a67
 controller:
   # Resource requests for the linstor-controller JVM. Requests (not limits) are
   # set on purpose: a CPU request guarantees CPU shares so the JVM can answer its

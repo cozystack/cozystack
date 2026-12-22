@@ -79,7 +79,7 @@ global:
   images:
     kubeovn:
       repository: kubeovn
-      tag: v1.8.1-rc.1@sha256:a1f9b462755eea28262e7cc58ee1ac11c9e8cdcde3350b2d89de0289efac2321
+      tag: v1.8.1@sha256:a1f9b462755eea28262e7cc58ee1ac11c9e8cdcde3350b2d89de0289efac2321
     natgateway:
       repository: vpc-nat-gateway
-      tag: v1.8.1-rc.1@sha256:9deb7555f0c55e91d1606e39cf3eb1c758aff39a2d898bde4132905f89a22a2a
+      tag: v1.8.1@sha256:9deb7555f0c55e91d1606e39cf3eb1c758aff39a2d898bde4132905f89a22a2a

@@ -1,5 +1,5 @@
 fluxShardOperator:
-  image: ghcr.io/cozystack/cozystack/flux-shard-operator:v1.8.1-rc.1@sha256:84a1ece08e4895eb50a3d549d923d4e657607fa9ce5e87405ce9346679fbbe95
+  image: ghcr.io/cozystack/cozystack/flux-shard-operator:v1.8.1@sha256:84a1ece08e4895eb50a3d549d923d4e657607fa9ce5e87405ce9346679fbbe95
   debug: false
   replicas: 2
   ## Number of helm-controller shards to provision and distribute tenants

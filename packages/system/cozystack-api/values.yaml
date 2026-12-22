@@ -2,7 +2,7 @@
 # default keeps the chart renderable on its own, outside a cluster.
 _cluster: {}
 cozystackAPI:
-  image: ghcr.io/cozystack/cozystack/cozystack-api:v1.8.1-rc.1@sha256:5423b5d355d9979392634d77e2dfee885508e4c0603c0b164d9f7b260fecb316
+  image: ghcr.io/cozystack/cozystack/cozystack-api:v1.8.1@sha256:5423b5d355d9979392634d77e2dfee885508e4c0603c0b164d9f7b260fecb316
   replicas: 2
   # Empty by default: no resources block is rendered, so requests and limits are
   # opt-in. Idle usage (measured) is ~130-143Mi — keep a limit above that.
