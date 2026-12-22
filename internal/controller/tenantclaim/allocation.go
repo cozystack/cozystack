@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -33,10 +34,10 @@ import (
 )
 
 // AllocationReconciler releases and deletes allocations whose claim is gone:
-// the claim was deleted, or the controller allocated a namespace and lost the
-// claim before it recorded the binding. Deleting an allocation removes only
-// the record (and, through owner references, the module releases); the tenant
-// namespace goes with the tenant release, as it did before allocations.
+// the claim was deleted and its teardown finished, or the controller
+// allocated a namespace and lost the claim before it recorded the binding.
+// Deleting an allocation removes only the record; the claim's teardown has
+// removed the namespace and the releases by then.
 type AllocationReconciler struct {
 	client.Client
 	// APIReader looks the claim up past the cache: a claim the cache has not
@@ -88,7 +89,10 @@ func (r *AllocationReconciler) orphaned(ctx context.Context, a *internalv1alpha1
 	if claim.Spec.AllocationName != "" && claim.Spec.AllocationName != a.Name {
 		return fmt.Sprintf("TenantClaim %s/%s is bound to %s", ref.Namespace, ref.Name, claim.Spec.AllocationName), nil
 	}
-	if !claim.DeletionTimestamp.IsZero() {
+	// A claim being torn down keeps its allocation until the teardown is
+	// done: the module releases are owned by the allocation, and collecting
+	// it now would let the garbage collector take them out of order.
+	if !claim.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(claim, CleanupFinalizer) {
 		return fmt.Sprintf("TenantClaim %s/%s is being deleted", ref.Namespace, ref.Name), nil
 	}
 	return "", nil

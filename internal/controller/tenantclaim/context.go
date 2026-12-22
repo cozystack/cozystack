@@ -18,7 +18,6 @@ package tenantclaim
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,11 +28,6 @@ import (
 
 	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 )
-
-// ContextValue is the reserved value carrying a tenant's context to the
-// tenant chart, which renders the namespace labels and the cozystack-values
-// Secret from it.
-const ContextValue = "_tenantContext"
 
 // rootNamespace has no parent allocation to inherit from: its context is the
 // _namespace cozystack-basics writes into its cozystack-values Secret.
@@ -196,17 +190,4 @@ func (r *Reconciler) reader() client.Reader {
 		return r.APIReader
 	}
 	return r.Client
-}
-
-// contextValue encodes a context for the tenant chart.
-func contextValue(c internalv1alpha1.TenantContext) (map[string]any, error) {
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]any{}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }

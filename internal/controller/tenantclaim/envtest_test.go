@@ -28,8 +28,10 @@ import (
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,7 +71,7 @@ func TestEnvtest_TenantClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: s}).SetupWithManager(mgr); err != nil {
+	if err := (&Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: s, SecretCache: mgr.GetCache()}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	if err := (&AllocationReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
@@ -100,7 +102,7 @@ func TestEnvtest_TenantClaim(t *testing.T) {
 	// the Secret cozystack-basics writes, acme is bound statically like a
 	// migrated tenant, and each passes its context down through its allocation.
 	if err := c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: valuesSecret},
-		StringData: map[string]string{"values.yaml": "_namespace:\n  host: example.org\n  etcd: tenant-root\n  ingress: tenant-root\n"}}); err != nil {
+		StringData: map[string]string{"values.yaml": "_cluster:\n  root-host: example.org\n_namespace:\n  host: example.org\n  etcd: tenant-root\n  ingress: tenant-root\n"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, parent := range []*internalv1alpha1.TenantClaim{
@@ -166,11 +168,40 @@ func TestEnvtest_TenantClaim(t *testing.T) {
 		return tc != nil && tc.Host == "dev-team-2.acme.example.net", nil
 	})
 
-	// The tenant chart creates the namespace; once it exists the module
-	// release appears with its values from the first render.
-	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: allocation}}); err != nil {
+	// The controller creates the namespace and its values Secret, with
+	// _cluster from the parent's; the module release appears with its
+	// values from the first render.
+	poll("namespace with its context", func() (bool, error) {
+		ns := &corev1.Namespace{}
+		if err := c.Get(ctx, client.ObjectKey{Name: allocation}, ns); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		return ns.Labels["namespace.cozystack.io/host"] == "dev-team-2.acme.example.net" && ns.Labels["tenant.cozystack.io/tenant-acme"] == "", nil
+	})
+	poll("values Secret", func() (bool, error) {
+		sec := &corev1.Secret{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: allocation, Name: valuesSecret}, sec); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		v := string(sec.Data[valuesKey])
+		return strings.Contains(v, "root-host: example.org") && strings.Contains(v, "monitoring: "+allocation), nil
+	})
+	// A change of the parent's _cluster reaches the child's Secret.
+	rootSecret := &corev1.Secret{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-root", Name: valuesSecret}, rootSecret); err != nil {
 		t.Fatal(err)
 	}
+	rootSecret.Data[valuesKey] = []byte("_cluster:\n  root-host: example.com\n_namespace:\n  host: example.org\n  etcd: tenant-root\n  ingress: tenant-root\n")
+	if err := c.Update(ctx, rootSecret); err != nil {
+		t.Fatal(err)
+	}
+	poll("parent _cluster handed down two levels", func() (bool, error) {
+		sec := &corev1.Secret{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: allocation, Name: valuesSecret}, sec); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		return strings.Contains(string(sec.Data[valuesKey]), "root-host: example.com"), nil
+	})
 	poll("monitoring release", func() (bool, error) {
 		mon := &helmv2.HelmRelease{}
 		err := c.Get(ctx, client.ObjectKey{Namespace: allocation, Name: "monitoring"}, mon)
@@ -190,8 +221,42 @@ func TestEnvtest_TenantClaim(t *testing.T) {
 		t.Fatalf("moving allocationName: want Invalid, got %v", err)
 	}
 
-	// Deleting the claim releases and deletes the allocation.
+	// Deleting the claim tears the tenant down: the module and tenant
+	// releases go, then the namespace. envtest runs no namespace controller,
+	// so the namespace stays Terminating until it is finalized here, and the
+	// claim says that is what it waits for.
 	if err := c.Delete(ctx, claimObj); err != nil {
+		t.Fatal(err)
+	}
+	poll("teardown reaches the namespace", func() (bool, error) {
+		got := &internalv1alpha1.TenantClaim{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(claimObj), got); err != nil {
+			return false, err
+		}
+		cond := meta.FindStatusCondition(got.Status.Conditions, ConditionDeleting)
+		return cond != nil && cond.Reason == "DeletingNamespace", nil
+	})
+	for _, name := range []string{"monitoring", "info"} {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: allocation, Name: name}, &helmv2.HelmRelease{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("module release %s outlived its step: %v", name, err)
+		}
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-acme", Name: "tenant-dev-team-2"}, &helmv2.HelmRelease{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("tenant release outlived its step: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: allocation}, &internalv1alpha1.TenantAllocation{}); err != nil {
+		t.Fatalf("allocation collected before the teardown finished: %v", err)
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminating, err := cs.CoreV1().Namespaces().Get(ctx, allocation, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminating.Spec.Finalizers = nil
+	if _, err := cs.CoreV1().Namespaces().Finalize(ctx, terminating, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	poll("allocation collected", func() (bool, error) {

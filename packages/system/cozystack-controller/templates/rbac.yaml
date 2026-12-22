@@ -95,9 +95,12 @@ rules:
 - apiGroups: ["internal.cozystack.io"]
   resources: ["tenantprojections/status"]
   verbs: ["get", "update", "patch"]
+# The TenantClaim reconciler creates each tenant namespace, keeps its context
+# labels, and deletes it last in the tenant's teardown. tenant-root's is
+# cozystack-basics' and is never deleted.
 - apiGroups: [""]
   resources: ["namespaces"]
-  verbs: ["get", "list", "watch", "patch", "update"]
+  verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
 # TenantQuotaReconciler manages the per-namespace "tenant-quota-allocated"
 # ResourceQuota that enforces each tenant's share of its parent pool, copies the
 # pool root's "tenant-range-limits" LimitRange into unbounded members as
