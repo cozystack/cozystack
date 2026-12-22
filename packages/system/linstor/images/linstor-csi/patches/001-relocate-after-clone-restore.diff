@@ -1,7 +1,8 @@
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
+index 5849b81..d04895e 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
-@@ -498,6 +498,14 @@
+@@ -508,6 +508,14 @@ func (s *Linstor) Create(ctx context.Context, vol *volume.Info, params *volume.P
  		return err
  	}
  
@@ -16,7 +17,7 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
  	logger.Debug("reconcile extra properties")
  
  	err = s.client.ResourceDefinitions.Modify(ctx, vol.ResourceName, lapi.GenericPropsModify{OverrideProps: vol.Properties})
-@@ -1614,6 +1622,14 @@
+@@ -1820,6 +1828,14 @@ func (s *Linstor) VolFromSnap(ctx context.Context, snap *volume.Snapshot, vol *v
  		return err
  	}
  
@@ -30,60 +31,11 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
 +
  	logger.Debug("reconcile extra properties")
  
- 	err = s.client.ResourceDefinitions.Modify(ctx, vol.ResourceName, lapi.GenericPropsModify{OverrideProps: vol.Properties})
-@@ -1818,9 +1834,8 @@
- 		return fmt.Errorf("snapshot '%s' not deployed on any node", snap.Name)
- 	}
+ 	err = s.reconcileInheritedProperties(ctx, vol)
+@@ -2316,6 +2332,114 @@ func (s *Linstor) reconcileResourcePlacement(ctx context.Context, vol *volume.In
+ 	return nil
+ }
  
--	// Optimize the node we use to restore. It should be one of the preferred nodes, or just the first with a snapshot
--	// if no preferred nodes match.
--	var selectedNode string
-+	// Collect available snapshot nodes, preferring those matching the topology hints.
-+	var preferred, available []string
- 	for _, snapNode := range snap.Nodes {
- 		if err := s.NodeAvailable(ctx, snapNode); err != nil {
- 			logger.WithField("selected node candidate", snapNode).WithError(err).Debug("node is not available")
-@@ -1828,15 +1843,25 @@
- 		}
- 
- 		if slices.Contains(preferredNodes, snapNode) {
--			// We found a perfect candidate.
--			selectedNode = snapNode
--			break
--		} else if selectedNode == "" {
--			// Set a fallback if we have no candidate yet.
--			selectedNode = snapNode
-+			preferred = append(preferred, snapNode)
- 		}
-+
-+		available = append(available, snapNode)
- 	}
- 
-+	// Pick a random node from preferred candidates, falling back to any available node.
-+	// Randomization distributes restore load across snapshot nodes, preventing all
-+	// clones of the same source from concentrating on a single node.
-+	candidates := preferred
-+	if len(candidates) == 0 {
-+		candidates = available
-+	}
-+
-+	var selectedNode string
-+	if len(candidates) > 0 {
-+		selectedNode = candidates[rand.Intn(len(candidates))]
-+	}
-+
- 	if selectedNode == "" {
- 		return fmt.Errorf("no node [%s] available for snapshot '%s'", strings.Join(snap.Nodes, ","), snap.Name)
- 	}
-@@ -2030,6 +2055,114 @@
- 	err = volumeScheduler.Create(ctx, vol.ResourceName, params, topologies)
- 	if err != nil {
- 		return err
-+	}
-+
-+	return nil
-+}
-+
 +const propertyRelocationTriggered = "Aux/csi-relocation-triggered"
 +
 +// relocateResources migrates replicas from their current nodes to the nodes that
@@ -187,13 +139,19 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
 +			logger.WithError(err).Warn("migrate-disk failed, skipping this pair")
 +			continue
 +		}
- 	}
- 
- 	return nil
++	}
++
++	return nil
++}
++
+ // FindSnapsByID searches the snapshot in the backend
+ func (s *Linstor) FindSnapsByID(ctx context.Context, id string) ([]*volume.Snapshot, error) {
+ 	snapshotId, err := volume.ParseSnapshotId(id)
 diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
+index 7f12919..8a5b5cc 100644
 --- a/pkg/volume/parameter.go
 +++ b/pkg/volume/parameter.go
-@@ -51,6 +51,7 @@
+@@ -51,6 +51,7 @@ const (
  	nfsservicename
  	nfssquash
  	nfsrecoveryvolumesize
@@ -201,7 +159,7 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  )
  
  // Parameters configuration for linstor volumes.
-@@ -122,6 +123,8 @@
+@@ -122,6 +123,8 @@ type Parameters struct {
  	// IOQoSLimits holds the IO QoS limits parsed from the qos.linbit.com/* parameters. They are stored on
  	// the LINSTOR resource definition and passed to the nri-volume-qos plugin via VolumeAttachment metadata.
  	IOQoSLimits meta.Limits
@@ -210,7 +168,7 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  }
  
  const DefaultDisklessStoragePoolName = "DfltDisklessStorPool"
-@@ -144,6 +147,7 @@
+@@ -144,6 +147,7 @@ func NewParameters(params map[string]string, topologyPrefix string) (Parameters,
  		NfsServiceName:         "linstor-csi-nfs",
  		NfsSquash:              "no_root_squash",
  		NfsRecoveryVolumeBytes: 300 * 1024 * 1024,
@@ -218,7 +176,7 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  	}
  
  	limits, err := meta.ParseLimits(params)
-@@ -298,6 +302,13 @@
+@@ -298,6 +302,13 @@ func NewParameters(params map[string]string, topologyPrefix string) (Parameters,
  			}
  
  			p.NfsRecoveryVolumeBytes = s.Value()
@@ -233,9 +191,10 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  	}
  
 diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
+index 65742fa..2fcd0b9 100644
 --- a/pkg/volume/paramkey_enumer.go
 +++ b/pkg/volume/paramkey_enumer.go
-@@ -7,11 +7,11 @@
+@@ -7,11 +7,11 @@ import (
  	"strings"
  )
  
@@ -250,7 +209,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  
  func (i paramKey) String() string {
  	if i < 0 || i >= paramKey(len(_paramKeyIndex)-1) {
-@@ -50,9 +50,10 @@
+@@ -50,9 +50,10 @@ func _paramKeyNoOp() {
  	_ = x[nfsservicename-(23)]
  	_ = x[nfssquash-(24)]
  	_ = x[nfsrecoveryvolumesize-(25)]
@@ -262,7 +221,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  
  var _paramKeyNameToValueMap = map[string]paramKey{
  	_paramKeyName[0:23]:    allowremotevolumeaccess,
-@@ -81,6 +82,7 @@
+@@ -81,6 +82,7 @@ var _paramKeyNameToValueMap = map[string]paramKey{
  	_paramKeyName[310:324]: nfsservicename,
  	_paramKeyName[324:333]: nfssquash,
  	_paramKeyName[333:354]: nfsrecoveryvolumesize,
@@ -270,7 +229,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  }
  
  var _paramKeyLowerNameToValueMap = map[string]paramKey{
-@@ -110,6 +112,7 @@
+@@ -110,6 +112,7 @@ var _paramKeyLowerNameToValueMap = map[string]paramKey{
  	_paramKeyLowerName[310:324]: nfsservicename,
  	_paramKeyLowerName[324:333]: nfssquash,
  	_paramKeyLowerName[333:354]: nfsrecoveryvolumesize,
@@ -278,7 +237,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  }
  
  var _paramKeyNames = []string{
-@@ -139,6 +142,7 @@
+@@ -139,6 +142,7 @@ var _paramKeyNames = []string{
  	_paramKeyName[310:324],
  	_paramKeyName[324:333],
  	_paramKeyName[333:354],
@@ -287,9 +246,10 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  
  // paramKeyString retrieves an enum value from the enum constants string name.
 diff --git a/pkg/volume/snapshot_params.go b/pkg/volume/snapshot_params.go
+index 02247ac..c8c7b95 100644
 --- a/pkg/volume/snapshot_params.go
 +++ b/pkg/volume/snapshot_params.go
-@@ -38,6 +38,7 @@
+@@ -38,6 +38,7 @@ type SnapshotParameters struct {
  	LinstorTargetUrl         string        `json:"linstor-target-url,omitempty"`
  	LinstorTargetClusterID   string        `json:"linstor-target-cluster-id,omitempty"`
  	LinstorTargetStoragePool string        `json:"linstor-target-storage-pool,omitempty"`
@@ -297,7 +257,7 @@ diff --git a/pkg/volume/snapshot_params.go b/pkg/volume/snapshot_params.go
  }
  
  func NewSnapshotParameters(params, secrets map[string]string) (*SnapshotParameters, error) {
-@@ -116,6 +117,13 @@
+@@ -116,6 +117,13 @@ func NewSnapshotParameters(params, secrets map[string]string) (*SnapshotParamete
  			p.LinstorTargetClusterID = v
  		case "/linstor-target-storage-pool":
  			p.LinstorTargetStoragePool = v
