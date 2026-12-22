@@ -5,6 +5,7 @@ templates:
   - templates/key-controller.yaml
   - templates/admission-policies.yaml
   - templates/tenant-view.yaml
+  - templates/key-backup-exclusion.yaml
 release:
   name: cozystack-encryption
   namespace: cozy-system
