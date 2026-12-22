@@ -829,6 +829,13 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 		if err != nil {
 			return r.awaitMariaDBDumpCheck(ctx, restoreJob, options, err)
 		}
+		// The operator Restore is not deleted when the RestoreJob fails, so
+		// one created past the deadline would run under a failed RestoreJob.
+		if options.restoreDeadlinePassed(restoreJob) {
+			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+				"the restore was not started within %s (override via spec.options.restoreTimeoutSeconds)",
+				options.effectiveRestoreDeadline()))
+		}
 		if mdbRestore, err = r.createMariaDBRestore(ctx, restoreJob, sourceBackupName, targetMDBName, targetTime); err != nil {
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to ensure k8s.mariadb.com/Restore: %v", err))
 		}
@@ -943,6 +950,10 @@ func (r *RestoreJobReconciler) legacyMariaDBRestoreTargetTime(ctx context.Contex
 		return dump.Timestamp.UTC().Format(time.RFC3339), nil
 	}
 	if options.BestEffortDump || src.Spec.Storage.S3 == nil {
+		if options.restoreDeadlinePassed(rj) {
+			// The caller fails the RestoreJob instead of restoring.
+			return "", nil
+		}
 		getLogger(ctx).Info("no dump proven for a MariaDB Backup that records none; restoring the newest", "restorejob", rj.Name, "backup", backup.Name, "error", err)
 		r.Recorder.Eventf(rj, corev1.EventTypeWarning, "BestEffortDump",
 			"Backup %s records no dump and none in storage could be proven to belong to k8s.mariadb.com/Backup %s/%s (%v); mariadb-operator restores the newest dump under its prefix as a best effort, which may be another backup run's",
@@ -1265,4 +1276,8 @@ func (o MariaDBRestoreOptions) effectiveRestoreDeadline() time.Duration {
 		return time.Duration(o.RestoreTimeoutSeconds) * time.Second
 	}
 	return mariadbDefaultRestoreDeadline
+}
+
+func (o MariaDBRestoreOptions) restoreDeadlinePassed(rj *backupsv1alpha1.RestoreJob) bool {
+	return rj.Status.StartedAt != nil && time.Since(rj.Status.StartedAt.Time) > o.effectiveRestoreDeadline()
 }

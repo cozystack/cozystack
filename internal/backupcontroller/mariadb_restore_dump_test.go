@@ -387,6 +387,34 @@ func TestReconcileMariaDBRestore_RecordedDump(t *testing.T) {
 	})
 }
 
+// An operator Restore outlives the RestoreJob that fails, so one created
+// past the deadline would write into the database of a failed RestoreJob.
+func TestReconcileMariaDBRestore_DumpFoundPastTheDeadline(t *testing.T) {
+	creds := s3CredsSecret("tenant", "creds")
+	for name, md := range map[string]map[string]string{"recorded dump": recordedDump(mdbRestoreDump), "no recorded dump": nil} {
+		t.Run(name, func(t *testing.T) {
+			l := &fakeS3Lister{objects: []s3ObjectInfo{{Key: mdbRestorePrefix + mdbRestoreDump, LastModified: mdbRestoreT0.Add(20 * time.Second)}}}
+			f := newMariaDBRestoreFixture(t, md, l, creds)
+			long := metav1.NewTime(time.Now().Add(-mariadbDefaultRestoreDeadline - time.Minute))
+			f.rj.Status.StartedAt = &long
+			f.reconcile(t)
+			f.wantFailed(t, "not started within 30m0s", "spec.options.restoreTimeoutSeconds")
+		})
+	}
+
+	t.Run("bestEffortDump does not announce a restore", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{}, creds)
+		f.rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"bestEffortDump":true}`)}
+		long := metav1.NewTime(time.Now().Add(-mariadbDefaultRestoreDeadline - time.Minute))
+		f.rj.Status.StartedAt = &long
+		f.reconcile(t)
+		f.wantFailed(t, "not started within 30m0s")
+		if ev := drainEvents(f.events); len(ev) != 0 {
+			t.Errorf("events %q; want none for a restore that did not start", ev)
+		}
+	})
+}
+
 // TestReconcileMariaDBRestore_LegacyBackup drives Backups that record no
 // dump. One proven to belong to the source run is restored by its
 // timestamp. Any other on S3 fails the RestoreJob, since mariadb-operator
