@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 )
 
 func hrMeta(namespace, name string, labels map[string]string) *metav1.PartialObjectMetadata {
@@ -30,6 +32,12 @@ func TestTenantNamespaceForHR(t *testing.T) {
 			desc:      "user app in nested tenant namespace",
 			obj:       hrMeta("tenant-foo-bar", "postgres-db1", map[string]string{ApplicationKindLabel: "Postgres"}),
 			want:      "tenant-foo-bar",
+			wantFound: true,
+		},
+		{
+			desc:      "allocated tenant HR names its namespace",
+			obj:       hrMeta("tenant-acme", "tenant-dev-team-2", map[string]string{ApplicationKindLabel: TenantKind, TenantNamespaceLabel: "tenant-acme-x9p2m"}),
+			want:      "tenant-acme-x9p2m",
 			wantFound: true,
 		},
 		{
@@ -67,5 +75,11 @@ func TestTenantNamespaceForHR(t *testing.T) {
 		if found != c.wantFound || got != c.want {
 			t.Errorf("%s: TenantNamespaceForHR() = %q,%v, want %q,%v", c.desc, got, found, c.want, c.wantFound)
 		}
+	}
+}
+
+func TestTenantNamespaceLabelMatchesTheAPI(t *testing.T) {
+	if TenantNamespaceLabel != internalv1alpha1.TenantNamespaceLabel {
+		t.Fatalf("TenantNamespaceLabel %q drifted from %q", TenantNamespaceLabel, internalv1alpha1.TenantNamespaceLabel)
 	}
 }
