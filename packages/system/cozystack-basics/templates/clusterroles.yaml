@@ -33,6 +33,11 @@ rules:
 - apiGroups: ["apps.cozystack.io"]
   resources: ['*']
   verbs: ['*']
+# tenants.core.cozystack.io is the primary view of the Tenant that
+# tenants.apps.cozystack.io also serves; it carries the same rights.
+- apiGroups: ["core.cozystack.io"]
+  resources: ["tenants"]
+  verbs: ['*']
 - apiGroups: ["sdn.cozystack.io"]
   resources: ["securitygroups"]
   verbs: ['*']
@@ -101,6 +106,14 @@ rules:
   - apps.cozystack.io
   resources:
   - "*"
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - core.cozystack.io
+  resources:
+  - tenants
   verbs:
   - get
   - list
@@ -307,14 +320,12 @@ rules:
   - qdrants
   - rabbitmqs
   - redises
-  - seaweedfses
   - tcpbalancers
   - valkeys
   - virtualmachines
   - vmdisks
   - vminstances
   - vpns
-  - infos
   - virtualprivateclouds
   verbs:
   - create
@@ -380,6 +391,11 @@ rules:
 - apiGroups: ["apps.cozystack.io"]
   resources:
   - '*'
+  verbs:
+  - '*'
+- apiGroups: ["core.cozystack.io"]
+  resources:
+  - tenants
   verbs:
   - '*'
 ---

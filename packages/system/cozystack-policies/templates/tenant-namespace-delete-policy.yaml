@@ -45,7 +45,7 @@ spec:
     expression: >-
       variables.tenant != "" && variables.parentNamespace != ""
         ? "belongs to the Tenant " + variables.tenant + " in " + variables.parentNamespace +
-          ". Delete the Tenant instead with kubectl delete tenants.apps.cozystack.io " +
+          ". Delete the Tenant instead with kubectl delete tenants.core.cozystack.io " +
           variables.tenant + " --namespace " + variables.parentNamespace + "."
         : "belongs to a tenant. Delete its Tenant instead."
   validations:

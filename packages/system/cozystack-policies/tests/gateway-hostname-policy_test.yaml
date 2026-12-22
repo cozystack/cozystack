@@ -146,7 +146,7 @@ tests:
       - documentIndex: 2
         equal:
           path: spec.matchConstraints.resourceRules[0].apiGroups
-          value: ["apps.cozystack.io"]
+          value: ["apps.cozystack.io", "core.cozystack.io"]
       - documentIndex: 2
         equal:
           path: spec.matchConstraints.resourceRules[0].resources

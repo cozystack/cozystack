@@ -163,7 +163,7 @@ func TestTenantNamespaceDeletePolicy_Decisions(t *testing.T) {
 			for _, d := range denials {
 				advice := "belongs to a tenant. Delete its Tenant instead."
 				if tc.claim != nil {
-					advice = "kubectl delete tenants.apps.cozystack.io " + tc.claim.name + " --namespace " + tc.claim.namespace + "."
+					advice = "kubectl delete tenants.core.cozystack.io " + tc.claim.name + " --namespace " + tc.claim.namespace + "."
 				}
 				for _, want := range []string{
 					advice,
