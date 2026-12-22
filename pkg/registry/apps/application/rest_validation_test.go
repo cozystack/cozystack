@@ -18,21 +18,21 @@ package application
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/apiserver/pkg/warning"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/apis/apps/validation"
 	"github.com/cozystack/cozystack/pkg/config"
@@ -51,11 +51,11 @@ func TestValidateNameFormat(t *testing.T) {
 		{"non-tenant accepts double hyphen", "MySQL", "my--db", false},
 		{"non-tenant rejects uppercase", "MySQL", "MyDB", true},
 
-		// Tenant kind enforces alphanumeric-only — see
-		// packages/apps/tenant/templates/_helpers.tpl for the reason.
+		// Tenant kind follows DNS-1035 too: its namespace is allocated, not
+		// derived from the name, so dashes are fine.
 		{"tenant accepts alphanumeric", validation.TenantKind, "foo", false},
 		{"tenant accepts digits", validation.TenantKind, "foo123", false},
-		{"tenant rejects single hyphen", validation.TenantKind, "foo-bar", true},
+		{"tenant accepts single hyphen", validation.TenantKind, "foo-bar", false},
 		{"tenant rejects leading hyphen", validation.TenantKind, "-foo", true},
 		{"tenant rejects trailing hyphen", validation.TenantKind, "foo-", true},
 		{"tenant rejects uppercase", validation.TenantKind, "Foo", true},
@@ -79,18 +79,17 @@ func TestValidateNameFormat(t *testing.T) {
 	}
 }
 
-// TestUpdate_ForceAllowCreate_RejectsTenantDashName pins the wiring from the
-// Update → Create fall-through path. When a user runs `kubectl apply` and
-// the object does not yet exist, Kubernetes routes the request through
-// REST.Update with forceAllowCreate=true, which delegates to REST.Create
-// (rest.go:452). Without this test, a future refactor could quietly reroute
-// that delegation and bypass the tenant name check — unit tests of the
-// pure r.validateNameFormat method would still pass while upsert-style
-// kubectl apply regressed back to accepting tenant names with dashes.
-func TestUpdate_ForceAllowCreate_RejectsTenantDashName(t *testing.T) {
+// TestUpdate_ForceAllowCreate_StoresTenantClaim pins that an upsert of a
+// Tenant (kubectl apply on a missing object) goes through Create and stores
+// only a TenantClaim: a dashed name is accepted and no release is rendered by
+// the API, cozystack-controller does that once the claim is bound.
+func TestUpdate_ForceAllowCreate_StoresTenantClaim(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := helmv2.AddToScheme(scheme); err != nil {
 		t.Fatalf("register helmv2 scheme: %v", err)
+	}
+	if err := internalv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("register internal scheme: %v", err)
 	}
 	// Register the dynamic Tenant kind so the Application type round-trips
 	// through the scheme the same way the real aggregated API server wires
@@ -149,14 +148,19 @@ func TestUpdate_ForceAllowCreate_RejectsTenantDashName(t *testing.T) {
 		true, // forceAllowCreate → routes through Create on NotFound
 		&metav1.UpdateOptions{},
 	)
-	if err == nil {
-		t.Fatalf("expected Update to reject tenant name with dashes, got no error")
+	if err != nil {
+		t.Fatalf("expected Update to create the tenant, got %v", err)
 	}
-	if !apierrors.IsInvalid(err) {
-		t.Errorf("expected Invalid status error, got %T: %v", err, err)
+	claim := &internalv1alpha1.TenantClaim{}
+	if err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "tenant-root", Name: "foo-bar"}, claim); err != nil {
+		t.Fatalf("expected a TenantClaim for the created tenant: %v", err)
 	}
-	if !strings.Contains(err.Error(), "tenant names must") {
-		t.Errorf("expected tenant-specific error in %q", err.Error())
+	hrs := &helmv2.HelmReleaseList{}
+	if err := fakeClient.List(ctx, hrs); err != nil {
+		t.Fatal(err)
+	}
+	if len(hrs.Items) != 0 {
+		t.Errorf("the API must not render a release for a tenant, got %d", len(hrs.Items))
 	}
 }
 
@@ -336,104 +340,6 @@ func TestValidateNameLength(t *testing.T) {
 			}
 			if !tt.wantError && len(errs) > 0 {
 				t.Errorf("unexpected error for name %q (len=%d): %v", tt.appName, len(tt.appName), errs)
-			}
-		})
-	}
-}
-
-// TestValidateTenantNamespaceLength covers the check that the computed
-// workload namespace for a Tenant application fits inside the 63-char
-// DNS-1123 label limit. The namespace is formed by dash-joining the
-// parent namespace with the tenant name, so deep nesting can exceed the
-// limit even when each individual name passes the per-name Helm release
-// length check.
-//
-// The "tenant-root" branches of computeTenantNamespace do not get a
-// dedicated overflow case: that branch produces "tenant-<name>" (7 +
-// len(name)), so for the computed result to exceed 63 chars the name
-// would need to exceed 56 chars, which is already blocked by
-// validateNameLength (max 46 for the "tenant-" prefix). The invariant
-// holds by arithmetic.
-func TestValidateTenantNamespaceLength(t *testing.T) {
-	tests := []struct {
-		name             string
-		currentNamespace string
-		tenantName       string
-		wantError        bool
-	}{
-		{
-			name:             "tenant-root with short name passes",
-			currentNamespace: "tenant-root",
-			tenantName:       "alpha",
-			wantError:        false,
-		},
-		{
-			name:             "root tenant inside root namespace passes",
-			currentNamespace: "tenant-root",
-			tenantName:       "root",
-			wantError:        false,
-		},
-		{
-			name:             "short parent and short name passes",
-			currentNamespace: "tenant-foo",
-			tenantName:       "bar",
-			wantError:        false,
-		},
-		{
-			name:             "exactly at 63-char limit passes",
-			currentNamespace: "tenant-" + strings.Repeat("a", 45), // 52 chars
-			tenantName:       strings.Repeat("b", 10),             // 10 chars -> 52+1+10 = 63
-			wantError:        false,
-		},
-		{
-			name:             "one char over the limit fails",
-			currentNamespace: "tenant-" + strings.Repeat("a", 45), // 52 chars
-			tenantName:       strings.Repeat("b", 11),             // 11 chars -> 52+1+11 = 64
-			wantError:        true,
-		},
-		{
-			name:             "deeply nested failure with issue-style names",
-			currentNamespace: "tenant-" + strings.Repeat("a", 35), // 42 chars
-			tenantName:       strings.Repeat("b", 25),             // 25 chars -> 42+1+25 = 68
-			wantError:        true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := &REST{
-				kindName: "Tenant",
-				releaseConfig: config.ReleaseConfig{
-					Prefix: "tenant-",
-				},
-			}
-
-			errs := r.validateTenantNamespaceLength(tt.currentNamespace, tt.tenantName)
-
-			if tt.wantError && len(errs) == 0 {
-				computed := r.computeTenantNamespace(tt.currentNamespace, tt.tenantName)
-				t.Errorf("expected error for parent=%q name=%q (computed=%q, len=%d), got none",
-					tt.currentNamespace, tt.tenantName, computed, len(computed))
-				return
-			}
-			if !tt.wantError && len(errs) > 0 {
-				t.Errorf("unexpected error for parent=%q name=%q: %v",
-					tt.currentNamespace, tt.tenantName, errs)
-				return
-			}
-
-			// For failing cases, verify the error message surfaces the
-			// computed namespace string and its actual length so a
-			// regression in the message format is caught.
-			if tt.wantError {
-				computed := r.computeTenantNamespace(tt.currentNamespace, tt.tenantName)
-				msg := errs.ToAggregate().Error()
-				if !strings.Contains(msg, computed) {
-					t.Errorf("error message must contain computed namespace %q, got: %s", computed, msg)
-				}
-				if !strings.Contains(msg, fmt.Sprintf("%d characters", len(computed))) {
-					t.Errorf("error message must contain the computed length %d, got: %s", len(computed), msg)
-				}
 			}
 		})
 	}

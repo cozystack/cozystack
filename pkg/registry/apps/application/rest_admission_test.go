@@ -29,6 +29,7 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/apis/apps/validation"
 	"github.com/cozystack/cozystack/pkg/config"
@@ -222,6 +223,9 @@ func TestDelete_AdmissionChain_RejectsViaDeleteValidation(t *testing.T) {
 	if err := helmv2.AddToScheme(scheme); err != nil {
 		t.Fatalf("register helmv2 scheme: %v", err)
 	}
+	if err := internalv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("register internal scheme: %v", err)
+	}
 	resourceCfg := &config.ResourceConfig{
 		Resources: []config.Resource{
 			{Application: config.ApplicationConfig{Kind: validation.TenantKind}},
@@ -231,19 +235,12 @@ func TestDelete_AdmissionChain_RejectsViaDeleteValidation(t *testing.T) {
 		t.Fatalf("register dynamic types: %v", err)
 	}
 
-	// Pre-populate a HelmRelease so the resolution step succeeds and we
-	// reach the deleteValidation call — without an existing object,
-	// Delete returns NotFound before invoking the hook.
-	existing := &helmv2.HelmRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "tenant-foo",
-			Namespace: "tenant-root",
-			Labels: map[string]string{
-				ApplicationKindLabel:  validation.TenantKind,
-				ApplicationGroupLabel: appsv1alpha1.GroupName,
-				ApplicationNameLabel:  "foo",
-			},
-		},
+	// Pre-populate the TenantClaim the Tenant is stored as, so the
+	// resolution step succeeds and we reach the deleteValidation call —
+	// without an existing object, Delete returns NotFound before invoking
+	// the hook.
+	existing := &internalv1alpha1.TenantClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "tenant-root"},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
 
