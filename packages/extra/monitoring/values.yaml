@@ -31,7 +31,7 @@ host: ""
 ## @maxLength 63
 ## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} retentionPeriod - Retention period for metrics.
-## @field {string} deduplicationInterval - Deduplication interval for metrics.
+## @field {string} [deduplicationInterval] - Deduplication interval for metrics. Defaults to 5m for a storage named longterm and to 15s for any other.
 ## @field {string} storage="10Gi" - Persistent volume size.
 ## @pattern ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
 ## @field {string} [storageClassName] - StorageClass used for the data.
