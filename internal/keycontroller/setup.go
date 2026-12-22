@@ -4,13 +4,16 @@ package keycontroller
 
 import (
 	"context"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -34,7 +37,8 @@ func byNamespace(_ context.Context, o client.Object) []reconcile.Request {
 // SetupWithManager watches what a namespace's key depends on. The key
 // Secrets and the backend's records are read on every pass and looked at
 // again every resync, since the controller may not watch the one and does
-// not know the other.
+// not know the other. A deleted PersistentVolume stands in for its record
+// going away, so the counts do not wait for the resync.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("volume-key").
@@ -47,11 +51,32 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}))).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(byNamespace)).
 		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(r.attachmentNamespace)).
+		Watches(&corev1.PersistentVolume{}, handler.Funcs{DeleteFunc: volumeDeleted}).
 		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.everyNamespace),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 				return o.GetLabels()[encryptionkey.ModeLabel] == encryptionkey.ModeTenantKey
 			}))).
 		Complete(r)
+}
+
+// recordsSettle is how long after a PersistentVolume is deleted the
+// namespace is looked at again: the provisioner deletes the PV once the
+// driver's DeleteVolume returns, and the backend's record of the volume may
+// still be on its way out of the cache then.
+const recordsSettle = 15 * time.Second
+
+// volumeDeleted looks at the namespace of a deleted PV's claim at once and
+// again once the backend's records have settled, so the counts follow a
+// deleted volume without waiting for the resync.
+func volumeDeleted(_ context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	pv, ok := e.Object.(*corev1.PersistentVolume)
+	if !ok || pv.Spec.ClaimRef == nil {
+		return
+	}
+	for _, req := range requestFor(pv.Spec.ClaimRef.Namespace) {
+		q.Add(req)
+		q.AddAfter(req, recordsSettle)
+	}
 }
 
 // attachmentNamespace is the namespace of the claim an attachment's volume

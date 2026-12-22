@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,15 +17,19 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	encryptionv1alpha1 "github.com/cozystack/cozystack/api/encryption/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/encryptionkey"
@@ -659,5 +664,123 @@ func TestAnUnknownValueDoesNothing(t *testing.T) {
 	wantWrites(t, f.writes)
 	if f.encryptionKey() != nil {
 		t.Fatal("VolumeEncryptionKey written for an unknown state")
+	}
+}
+
+// blockstorFixture runs the controller with blockstor-csi over the
+// resource definitions given, each a KEK ID and phase as blockstor-csi
+// records them, and one claim in a tenant-key class blockstor-csi claims.
+func blockstorFixture(t *testing.T, state, generation string, records map[string][2]string) *fixture {
+	t.Helper()
+	sc := &storagev1.StorageClass{
+		ObjectMeta:  metav1.ObjectMeta{Name: "blockstor-tenant-key", Labels: map[string]string{encryptionkey.ModeLabel: encryptionkey.ModeTenantKey}},
+		Provisioner: driver.BlockstorCSIProvisioner,
+		Parameters: map[string]string{
+			driver.BlockstorEncryptionParam:                  encryptionkey.ModeTenantKey,
+			"csi.storage.k8s.io/node-stage-secret-name":      encryptionkey.SecretName,
+			"csi.storage.k8s.io/node-stage-secret-namespace": "${pvc.namespace}",
+		},
+	}
+	f := newFixture(t, config("platform", state, generation), sc, claim("disk", sc.Name))
+	var rds []client.Object
+	for name, r := range records {
+		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"extraProps": map[string]any{
+			driver.BlockstorOwnerProp: ns,
+			driver.BlockstorModeProp:  driver.BlockstorTenantKey,
+			driver.BlockstorKEKIDProp: r[0],
+			driver.BlockstorPhaseProp: r[1],
+		}}}}
+		u.SetAPIVersion("blockstor.org/v1alpha1")
+		u.SetKind("ResourceDefinition")
+		u.SetName(name)
+		rds = append(rds, u)
+	}
+	reader := fake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithObjects(rds...).Build()
+	f.r.Drivers = []driver.Driver{&driver.BlockstorCSI{Reader: reader}}
+	return f
+}
+
+// A claim made while no key exists gets a volume no node can stage, which
+// blockstor-csi records with an unset KEK ID. It holds no data, so it does
+// not stand in the way of the key it waits for: neither after a lock, nor
+// after a destroy once keyGeneration is raised above the old volumes'.
+func TestAVolumeNeverStagedDoesNotBlockItsKey(t *testing.T) {
+	t.Run("locked, a claim, then active", func(t *testing.T) {
+		f := blockstorFixture(t, "Locked", "1", map[string][2]string{"pvc-disk": {driver.BlockstorUnset, "new"}})
+		f.mustReconcile()
+		wantWrites(t, f.writes)
+		f.wantReason(encryptionkey.ReasonKeyLocked)
+
+		f.setConfig("platform", "Active", "1")
+		f.mustReconcile()
+		wantWrites(t, f.writes, "create "+encryptionkey.SecretName)
+		f.wantReason(encryptionkey.ReasonKeyActive)
+		if vk := f.encryptionKey(); vk.Status.Volumes != 1 {
+			t.Fatalf("volumes %d, want 1", vk.Status.Volumes)
+		}
+	})
+	t.Run("destroyed, a claim, then a higher generation", func(t *testing.T) {
+		old := map[string][2]string{"pvc-old": {"g1-aa", "ready"}, "pvc-disk": {driver.BlockstorUnset, "new"}}
+		f := blockstorFixture(t, "Active", "1", old)
+		f.mustReconcile()
+		wantWrites(t, f.writes)
+		f.wantReason(encryptionkey.ReasonNewKeyBlocked)
+
+		f.setConfig("platform", "Active", "2")
+		f.mustReconcile()
+		wantWrites(t, f.writes, "create "+encryptionkey.SecretName)
+		f.wantReason(encryptionkey.ReasonKeyActive)
+		if vk := f.encryptionKey(); vk.Status.KeyGeneration != 2 || vk.Status.Volumes != 2 {
+			t.Fatalf("status %+v", vk.Status)
+		}
+	})
+}
+
+// Next to a volume never staged, a volume under a key still blocks the
+// new one as before, and so does one that may hold data under a key it
+// records no ID of.
+func TestAVolumeNeverStagedLeavesTheOtherGuardsInPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record [2]string
+		want   encryptionkey.Reason
+	}{
+		{name: "a key of the same generation", record: [2]string{"g1-aa", "ready"}, want: encryptionkey.ReasonNewKeyBlocked},
+		{name: "an external key", record: [2]string{"tenant-own-1", "ready"}, want: encryptionkey.ReasonModeChangeBlocked},
+		{name: "restored ciphertext", record: [2]string{driver.BlockstorUnset, "raw-restore"}, want: encryptionkey.ReasonNewKeyBlocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := blockstorFixture(t, "Active", "1", map[string][2]string{"pvc-disk": {driver.BlockstorUnset, "new"}, "pvc-other": tc.record})
+			f.mustReconcile()
+			wantWrites(t, f.writes)
+			f.wantReason(tc.want)
+		})
+	}
+}
+
+type recordingQueue struct {
+	workqueue.TypedRateLimitingInterface[reconcile.Request]
+	added, later []reconcile.Request
+}
+
+func (q *recordingQueue) Add(r reconcile.Request) { q.added = append(q.added, r) }
+func (q *recordingQueue) AddAfter(r reconcile.Request, _ time.Duration) {
+	q.later = append(q.later, r)
+}
+
+// A deleted PersistentVolume has its claim's namespace looked at at once and
+// again later, when the backend's record of it is gone too.
+func TestADeletedVolumeRequeuesItsNamespace(t *testing.T) {
+	pv := &corev1.PersistentVolume{Spec: corev1.PersistentVolumeSpec{ClaimRef: &corev1.ObjectReference{Namespace: ns, Name: "disk"}}}
+	q := &recordingQueue{}
+	volumeDeleted(context.Background(), event.DeleteEvent{Object: pv}, q)
+	want := requestFor(ns)
+	if !reflect.DeepEqual(q.added, want) || !reflect.DeepEqual(q.later, want) {
+		t.Fatalf("added %v, later %v, want %v both", q.added, q.later, want)
+	}
+	q = &recordingQueue{}
+	volumeDeleted(context.Background(), event.DeleteEvent{Object: &corev1.PersistentVolume{}}, q)
+	if len(q.added)+len(q.later) != 0 {
+		t.Fatalf("an unbound PV queued %v %v", q.added, q.later)
 	}
 }

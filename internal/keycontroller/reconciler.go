@@ -246,6 +246,11 @@ func (r *Reconciler) activate(ctx context.Context, ns string, s encryptionkey.Se
 				"no key, and %d volumes and snapshots record a key of generation %d; a new key needs keyGeneration above %d",
 				n, newest, newest)}, nil
 		}
+		if u.Unrecorded > 0 {
+			return outcome{reason: encryptionkey.ReasonNewKeyBlocked, message: fmt.Sprintf(
+				"no key, and %d volumes and snapshots may hold data under a key they record no ID of, such as restored ciphertext; no key is created while they exist",
+				u.Unrecorded)}, nil
+		}
 		claimed, err := r.hasTenantKeyClaim(ctx, ns, classes)
 		if err != nil {
 			return outcome{}, err
@@ -436,6 +441,7 @@ func (r *Reconciler) usage(ctx context.Context, ns string) (driver.Usage, error)
 		}
 		total.Volumes += u.Volumes
 		total.Snapshots += u.Snapshots
+		total.Unrecorded += u.Unrecorded
 		for id, n := range u.KEKIDs {
 			total.KEKIDs[id] += n
 		}

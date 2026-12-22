@@ -132,10 +132,25 @@ func rdUnder(name, namespace, mode, kekID string) *unstructured.Unstructured {
 	return object("ResourceDefinition", name, map[string]any{"extraProps": props})
 }
 
+// rdInPhase is a tenant-key resource definition of tenant-acme whose KEK ID
+// is unset, as blockstor-csi leaves it until the first stage records one.
+func rdInPhase(name, phase string) *unstructured.Unstructured {
+	u := rdUnder(name, "tenant-acme", "tenant-key", BlockstorUnset)
+	props := u.Object["spec"].(map[string]any)["extraProps"].(map[string]any)
+	props[BlockstorPhaseProp] = phase
+	return u
+}
+
+// snapshot is a snapshot of parent carrying props, given as key, value
+// pairs.
 func snapshot(name, parent string, props ...string) *unstructured.Unstructured {
 	spec := map[string]any{"resourceDefinitionName": parent, "snapshotName": name}
-	if len(props) == 2 {
-		spec["extraProps"] = map[string]any{props[0]: props[1]}
+	if len(props) > 0 {
+		m := map[string]any{}
+		for i := 0; i+1 < len(props); i += 2 {
+			m[props[i]] = props[i+1]
+		}
+		spec["extraProps"] = m
 	}
 	return object("Snapshot", parent+"."+name, spec)
 }
@@ -167,6 +182,31 @@ func TestBlockstorCSIUsageCountsTheNamespaceVolumesSnapshotsAndKEKIDs(t *testing
 		t.Fatal(err)
 	}
 	want := Usage{Volumes: 2, Snapshots: 2, KEKIDs: map[string]int{"g1-0123456789abcdef": 2, "g2-ff": 1, "g1-old": 1}}
+	if !reflect.DeepEqual(u, want) {
+		t.Fatalf("usage %+v, want %+v", u, want)
+	}
+}
+
+// A volume no node has staged records the KEK ID as BlockstorUnset. In phase
+// new or formatting it holds no data, so it is a volume under no key; in any
+// other phase it may hold data under a key nobody recorded. A snapshot that
+// records no KEK ID is read by its own phase, not by what its definition
+// records since.
+func TestBlockstorCSIUsageReadsAnUnsetKEKIDByPhase(t *testing.T) {
+	u, err := usage(t,
+		rdInPhase("pvc-new", "new"),
+		rdInPhase("pvc-formatting", "formatting"),
+		rdInPhase("pvc-restoring", "raw-restore"),
+		rdInPhase("pvc-unknown", BlockstorUnset),
+		rd("pvc-a", "tenant-acme", "tenant-key"),
+		snapshot("early", "pvc-a", BlockstorKEKIDProp, BlockstorUnset, BlockstorPhaseProp, "new"),
+		snapshot("mid-restore", "pvc-a", BlockstorKEKIDProp, BlockstorUnset, BlockstorPhaseProp, "raw-restore"),
+		snapshot("bare", "pvc-new"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Usage{Volumes: 5, Snapshots: 3, KEKIDs: map[string]int{"g1-0123456789abcdef": 1}, Unrecorded: 3}
 	if !reflect.DeepEqual(u, want) {
 		t.Fatalf("usage %+v, want %+v", u, want)
 	}

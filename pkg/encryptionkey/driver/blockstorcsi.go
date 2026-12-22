@@ -60,8 +60,22 @@ const (
 	BlockstorModeProp = "Aux/tenant-key.cozystack.io/mode"
 	// BlockstorOwnerProp is the namespace whose key the volume is under.
 	BlockstorOwnerProp = "Aux/tenant-key.cozystack.io/owner-namespace"
-	// BlockstorKEKIDProp is the KEK ID the volume's keyslot opens with.
+	// BlockstorKEKIDProp is the KEK ID the volume's keyslot opens with. The
+	// node plugin records it on the first stage, which formats an empty
+	// volume or reads the header restored ciphertext carries; until then
+	// it is BlockstorUnset.
 	BlockstorKEKIDProp = "Aux/tenant-key.cozystack.io/kek-id"
+	// BlockstorPhaseProp is the volume's LUKS phase (luks.Phase).
+	BlockstorPhaseProp = "Aux/tenant-key.cozystack.io/phase"
+
+	// BlockstorUnset is the value blockstor-csi writes for a property that
+	// has none (propUnset): it writes every property, so that a clone
+	// inherits each one.
+	BlockstorUnset = "-"
+	// In these phases the volume was never handed out, so it holds no data
+	// under any key.
+	blockstorPhaseNew        = "new"
+	blockstorPhaseFormatting = "formatting"
 )
 
 var (
@@ -143,10 +157,42 @@ func (d *BlockstorCSI) RawCiphertextClass(sc *storagev1.StorageClass) bool {
 	return mode == BlockstorRawCiphertext
 }
 
+// kekRecord is the key a volume or snapshot is recorded under: the KEK ID,
+// or none, and if none, whether it may still hold data under a key.
+type kekRecord struct {
+	id         string
+	unrecorded bool
+}
+
+// blockstorKEK reads the key properties record. Without a KEK ID, a volume
+// in phase new or formatting holds no data, and one in any other phase,
+// restored ciphertext above all, may hold data under a key nobody recorded.
+func blockstorKEK(obj map[string]any) kekRecord {
+	if id := prop(obj, BlockstorKEKIDProp); id != "" && id != BlockstorUnset {
+		return kekRecord{id: id}
+	}
+	switch prop(obj, BlockstorPhaseProp) {
+	case blockstorPhaseNew, blockstorPhaseFormatting:
+		return kekRecord{}
+	}
+	return kekRecord{unrecorded: true}
+}
+
+func (u *Usage) add(r kekRecord) {
+	switch {
+	case r.id != "":
+		u.KEKIDs[r.id]++
+	case r.unrecorded:
+		u.Unrecorded++
+	}
+}
+
 // Usage counts the tenant-key resource definitions recorded as owned by
-// namespace and their snapshots, and the KEK IDs they record. A snapshot
-// records the KEK ID among the properties it took from its definition; one
-// that does not takes its definition's.
+// namespace and their snapshots, and the keys they record. A snapshot
+// carries the properties of its definition as they were when it was taken,
+// so one recording no KEK ID is read by its own phase: one taken before the
+// first stage holds no data, whatever key its definition has since. Only a
+// snapshot without the properties takes its definition's.
 func (d *BlockstorCSI) Usage(ctx context.Context, namespace string) (Usage, error) {
 	if d.Reader == nil {
 		return Usage{}, fmt.Errorf("%s: no reader to count volumes with", BlockstorCSIName)
@@ -160,20 +206,18 @@ func (d *BlockstorCSI) Usage(ctx context.Context, namespace string) (Usage, erro
 		return Usage{}, err
 	}
 	u := Usage{KEKIDs: map[string]int{}}
-	kekID := map[string]string{}
+	keys := map[string]kekRecord{}
 	for i := range rds.Items {
 		rd := rds.Items[i].Object
 		if prop(rd, BlockstorOwnerProp) != namespace || prop(rd, BlockstorModeProp) != BlockstorTenantKey {
 			continue
 		}
 		u.Volumes++
-		id := prop(rd, BlockstorKEKIDProp)
-		kekID[rds.Items[i].GetName()] = id
-		if id != "" {
-			u.KEKIDs[id]++
-		}
+		r := blockstorKEK(rd)
+		keys[rds.Items[i].GetName()] = r
+		u.add(r)
 	}
-	if len(kekID) == 0 {
+	if len(keys) == 0 {
 		return u, nil
 	}
 	snaps := &unstructured.UnstructuredList{}
@@ -183,18 +227,15 @@ func (d *BlockstorCSI) Usage(ctx context.Context, namespace string) (Usage, erro
 	}
 	for i := range snaps.Items {
 		parent, _, _ := unstructured.NestedString(snaps.Items[i].Object, "spec", "resourceDefinitionName")
-		parentID, ok := kekID[parent]
+		r, ok := keys[parent]
 		if !ok {
 			continue
 		}
 		u.Snapshots++
-		id := prop(snaps.Items[i].Object, BlockstorKEKIDProp)
-		if id == "" {
-			id = parentID
+		if prop(snaps.Items[i].Object, BlockstorKEKIDProp) != "" {
+			r = blockstorKEK(snaps.Items[i].Object)
 		}
-		if id != "" {
-			u.KEKIDs[id]++
-		}
+		u.add(r)
 	}
 	return u, nil
 }

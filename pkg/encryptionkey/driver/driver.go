@@ -33,8 +33,13 @@ type Usage struct {
 	Snapshots int
 	// KEKIDs counts the volumes and snapshots by the KEK ID each records.
 	// They are the backend's own records, so they survive the loss of the
-	// key Secret and of any status the platform keeps.
+	// key Secret and of any status the platform keeps. A volume that holds
+	// no data yet records none and is counted in Volumes only.
 	KEKIDs map[string]int
+	// Unrecorded counts the volumes and snapshots that may hold data under
+	// a key they record no ID of, such as restored ciphertext whose header
+	// no node has read yet. No key may be minted over them.
+	Unrecorded int
 }
 
 // Driver is one backend.
