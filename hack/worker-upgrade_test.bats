@@ -76,6 +76,24 @@ load test_helper
   rm -rf "$tmp"
 }
 
+# Only a pool on a Kairos class boots these disks, and the lane's pools stay on
+# Talos before and after the migration.
+@test "the Kairos worker images alone do not select the upgrade" {
+  tmp=$(mktemp -d)
+  images=packages/apps/kubernetes-nodes/images
+  for path in $images/kairos-worker/Dockerfile $images/kairos-worker-disk/Dockerfile $images/kairos-worker-nvidia/Containerfile $images/kairos-worker-v1.35.tag $images/kairos-worker-base-v1.35.tag; do
+    printf '%s\n' "$path" > "$tmp/paths"
+    [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = off ] || { echo "$path selects the upgrade" >&2; false; }
+  done
+  printf '%s\n' $images/kairos-worker/Dockerfile packages/apps/kubernetes-nodes/values.yaml > "$tmp/paths"
+  [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = required ]
+  for path in $images/kubectl.tag packages/apps/kubernetes-nodes/files/kairos-defaults.json packages/apps/kubernetes-nodes/templates/_kairosconfigtemplate.tpl; do
+    printf '%s\n' "$path" > "$tmp/paths"
+    [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = required ] || { echo "$path does not select the upgrade" >&2; false; }
+  done
+  rm -rf "$tmp"
+}
+
 # A promotion installs the release candidate it stamps, and its tag rewrites
 # touch the worker paths.
 @test "a release promotion does not run the worker upgrade job" {
