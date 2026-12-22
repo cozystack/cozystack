@@ -24,7 +24,9 @@ import (
 const (
 	// TenantClaimNamespaceLabel and TenantClaimNameLabel on a TenantAllocation
 	// name its claim, so the binding controller finds an allocation it created
-	// before it could record the binding on the claim.
+	// before it could record the binding on the claim. The tenant namespace
+	// carries them too: the admission policy that refuses deleting it names
+	// the Tenant to delete instead.
 	TenantClaimNamespaceLabel = "internal.cozystack.io/tenantclaim-namespace"
 	TenantClaimNameLabel      = "internal.cozystack.io/tenantclaim-name"
 

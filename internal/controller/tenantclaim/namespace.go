@@ -74,10 +74,11 @@ func namespaceLabels(namespace string, tc internalv1alpha1.TenantContext) map[st
 
 // reconcileNamespace creates the tenant namespace, or brings one that exists
 // (rendered by the tenant chart before this controller owned it) in line
-// with the context. Only the labels and the annotation the context decides
-// are written; everything else on the namespace is left alone. ready is
+// with the context. Only the labels and the annotation the context decides,
+// and the labels naming the claim, are written; everything else on the namespace is left alone. ready is
 // false while the parent namespace is not there.
-func (r *Reconciler) reconcileNamespace(ctx context.Context, parent, namespace string, tc internalv1alpha1.TenantContext) (*corev1.Namespace, bool, error) {
+func (r *Reconciler) reconcileNamespace(ctx context.Context, claim *internalv1alpha1.TenantClaim, namespace string, tc internalv1alpha1.TenantContext) (*corev1.Namespace, bool, error) {
+	parent := claim.Namespace
 	parentNS := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: parent}, parentNS); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -86,6 +87,8 @@ func (r *Reconciler) reconcileNamespace(ctx context.Context, parent, namespace s
 		return nil, false, err
 	}
 	labels := namespaceLabels(namespace, tc)
+	labels[internalv1alpha1.TenantClaimNamespaceLabel] = claim.Namespace
+	labels[internalv1alpha1.TenantClaimNameLabel] = claim.Name
 	allowed := strings.Join(tc.AllowedSchedulingClasses, ",")
 	// A child namespace goes with its parent's, as it did when the chart
 	// rendered it.

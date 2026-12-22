@@ -127,7 +127,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// tenant-root's namespace and values Secret are cozystack-basics'.
 	if namespace != RootNamespace {
-		if _, ready, err := r.reconcileNamespace(ctx, claim.Namespace, namespace, *tc); err != nil || !ready {
+		if _, ready, err := r.reconcileNamespace(ctx, claim, namespace, *tc); err != nil || !ready {
 			if err != nil {
 				return ctrl.Result{}, err
 			}
