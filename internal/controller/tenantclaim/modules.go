@@ -72,11 +72,6 @@ type Module struct {
 	// the tenant namespace. A module with one holds its release with
 	// CleanupFinalizer until it has run.
 	Cleanup func(ctx context.Context, reader client.Reader, c client.Writer, namespace string) error
-	// Children are the releases the module release renders in the tenant
-	// namespace. Flux uninstalls them after the module release is gone, and
-	// what they own (a Certificate, a StatefulSet) would recreate or still
-	// hold what the cleanup deletes, so the cleanup waits for them.
-	Children []string
 }
 
 // Modules are the modules this controller reconciles. The tenant chart keeps
@@ -93,7 +88,6 @@ var Modules = []Module{
 		DependsOn: []helmv2.DependencyReference{{Name: "victoria-metrics-operator", Namespace: "cozy-victoria-metrics-operator"}},
 		Values:    monitoringReleaseValues,
 		Cleanup:   monitoringCleanup,
-		Children:  []string{"monitoring-system"},
 	},
 }
 
