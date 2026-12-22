@@ -75,8 +75,11 @@ func (r *REST) claimToApplication(c *internalv1alpha1.TenantClaim) (appsv1alpha1
 			Namespace: c.Status.Namespace,
 		},
 	}
+	// Deleting and ModulesReady are what a user deleting or configuring the
+	// tenant has to see: what holds the teardown, which module cannot run.
 	for _, cond := range c.Status.Conditions {
-		if cond.Type == "Ready" || cond.Type == "Released" || cond.Type == tenantclaim.ConditionBound {
+		switch cond.Type {
+		case "Ready", "Released", tenantclaim.ConditionBound, tenantclaim.ConditionModules, tenantclaim.ConditionDeleting:
 			app.Status.Conditions = append(app.Status.Conditions, cond)
 		}
 	}
