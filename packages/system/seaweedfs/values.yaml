@@ -31,7 +31,7 @@ seaweedfs:
   # `make image` rewrites both keys on every build.
   image:
     repository: "ghcr.io/cozystack/cozystack/seaweedfs"
-    tag: "v1.8.0@sha256:98bf7c74b8c8012c99e78adf6099e97fa563c7c55c466a0110507182e9451c8a"
+    tag: "v1.8.1@sha256:c47043efb59046e72085573c4dadcdf8bf196719e6aa8cb2605ec81d5f3e2f15"
   master:
     # At the shipped replicationFactor of 2 the size limit and
     # extraEnvironmentVars.WEED_MASTER_VOLUME_GROWTH_COPY_2 below are one
@@ -355,7 +355,7 @@ seaweedfs:
     orphanIdentities:
       mode: report
     sidecar:
-      image: "ghcr.io/cozystack/cozystack/objectstorage-sidecar:v1.8.0@sha256:f8f6278386eef36d4b66e17513a3a9e86b3c6ecc900f9dddcddb7159189cf0b9"
+      image: "ghcr.io/cozystack/cozystack/objectstorage-sidecar:v1.8.1@sha256:8f5be460a90592e79a8c854330cac465f2711d9bacb88356fd9a1937fb5d98f3"
   # A bucket lifecycle rule is stored on PUT and acted on only by the
   # s3_lifecycle job of the plugin worker, scheduled by the admin server once a
   # day (weed/worker/tasks/s3_lifecycle/handler.go at 4.45). The parent chart

@@ -156,7 +156,7 @@ spec:
       serviceAccountName: multus
       containers:
         - name: kube-multus
-          image: ghcr.io/cozystack/cozystack/multus-cni:v1.8.0@sha256:edadb8bacde91809928b996b7c423408de5e45ead3c81c658a9fa1ddf6f4e667
+          image: ghcr.io/cozystack/cozystack/multus-cni:v1.8.1@sha256:c70600584a9132fae3d390ba8263085a8aaa73a74b3d85cbc688f9226a93310b
           command: [ "/usr/src/multus-cni/bin/multus-daemon" ]
           # Keep a memory limit: without one the pod cgroup has no memory.max,
           # and the Talos userspace OOM handler (v1.12+) only ever kills cgroups
@@ -222,7 +222,7 @@ spec:
                   fieldPath: spec.nodeName
       initContainers:
         - name: install-multus-binary
-          image: ghcr.io/cozystack/cozystack/multus-cni:v1.8.0@sha256:edadb8bacde91809928b996b7c423408de5e45ead3c81c658a9fa1ddf6f4e667
+          image: ghcr.io/cozystack/cozystack/multus-cni:v1.8.1@sha256:c70600584a9132fae3d390ba8263085a8aaa73a74b3d85cbc688f9226a93310b
           command:
             - "/usr/src/multus-cni/bin/install_multus"
             - "-d"
@@ -248,7 +248,7 @@ spec:
 {{- if not (has $stageCniPlugins (list "true" "yes" "on" "1" "false" "no" "off" "0")) }}{{- fail (printf "stageCniPlugins: expected a boolean, got %q" $stageCniPlugins) }}{{- end }}
 {{- if has $stageCniPlugins (list "true" "yes" "on" "1") }}
         - name: install-cni-plugins
-          image: ghcr.io/cozystack/cozystack/multus-cni:v1.8.0@sha256:edadb8bacde91809928b996b7c423408de5e45ead3c81c658a9fa1ddf6f4e667
+          image: ghcr.io/cozystack/cozystack/multus-cni:v1.8.1@sha256:c70600584a9132fae3d390ba8263085a8aaa73a74b3d85cbc688f9226a93310b
           command:
             - "sh"
             - "-c"
