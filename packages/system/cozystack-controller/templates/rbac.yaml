@@ -80,6 +80,18 @@ rules:
 - apiGroups: ["internal.cozystack.io"]
   resources: ["tenantprojections"]
   verbs: ["get", "list", "watch"]
+# TenantClaim/TenantAllocation reconcilers bind tenant claims to cluster-wide
+# allocations, collect allocations whose claim is gone, and write the claim's
+# tenant release and module releases (create/delete on helmreleases below).
+- apiGroups: ["internal.cozystack.io"]
+  resources: ["tenantclaims", "tenantallocations"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["internal.cozystack.io"]
+  resources: ["tenantclaims/status", "tenantallocations/status", "tenantclaims/finalizers", "tenantallocations/finalizers"]
+  verbs: ["get", "update", "patch"]
+- apiGroups: ["helm.toolkit.fluxcd.io"]
+  resources: ["helmreleases"]
+  verbs: ["create", "delete"]
 - apiGroups: ["internal.cozystack.io"]
   resources: ["tenantprojections/status"]
   verbs: ["get", "update", "patch"]
