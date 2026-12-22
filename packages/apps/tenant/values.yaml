@@ -14,7 +14,13 @@ etcd: false
 monitoring: false
 
 ## @typedef {struct} Modules - Settings of the tenant's modules, written in the same request as the switch that enables each of them.
+## @field {object} [etcd] - Values of the tenant's Etcd cluster, the same fields as the spec of an Etcd application. Applied when `etcd` is true and ignored otherwise; the cluster can no longer be edited through the Etcd application.
+## @field {object} [ingress] - Values of the tenant's Ingress controller, the same fields as the spec of an Ingress application. Applied when `ingress` is true and ignored otherwise; the controller can no longer be edited through the Ingress application.
+## @field {object} [info] - Values of the tenant's Info application, which every tenant has; it can no longer be edited directly.
 ## @field {object} [monitoring] - Values of the tenant's Monitoring stack, the same fields as the spec of a Monitoring application (for example `metricsStorages`, `logsStorages`, `alerta`, `grafana`). Applied from the first install of the stack when `monitoring` is true and ignored otherwise; the stack can no longer be edited through the Monitoring application.
+## @field {object} [seaweedfs] - Values of the tenant's SeaweedFS object store, the same fields as the spec of a SeaweedFS application. Applied when `seaweedfs` is true and ignored otherwise; the store can no longer be edited through the SeaweedFS application.
+## @field {object} [gateway] - Values of the tenant's own Gateway, applied when `gateway` is true. `gatewayClass` and `tlsOptions` above take precedence over the same settings here.
+## @field {object} [computeplane] - Values of the tenant's ComputePlane, the same fields as the spec of a ComputePlane application (for example `nodeGroups`). Applied when `computeplane` is true and ignored otherwise; the ComputePlane can no longer be edited through the ComputePlane application.
 
 ## @param {Modules} modules - Settings of the tenant's modules.
 modules: {}

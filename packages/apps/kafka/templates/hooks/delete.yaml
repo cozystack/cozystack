@@ -76,8 +76,7 @@ spec:
               # release. It leaves no trace in the rendered manifest; only a live
               # uninstall shows it (#4276). The call is bounded by --timeout
               # above for the watch and by activeDeadlineSeconds for the whole
-              # Job, the shape packages/apps/tenant/templates/cleanup-job.yaml
-              # uses and documents.
+              # Job.
               if ! out=$(kubectl -n {{ .Release.Namespace }} delete kafkatopics.kafka.strimzi.io \
                     -l 'strimzi.io/cluster={{ .Release.Name }}' \
                     --ignore-not-found=true \

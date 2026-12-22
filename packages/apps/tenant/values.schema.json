@@ -2,42 +2,21 @@
   "title": "Chart Values",
   "type": "object",
   "properties": {
-    "host": {
-      "description": "The hostname used to access tenant services (defaults to using the tenant name as a subdomain for its parent tenant host).",
-      "type": "string",
-      "default": "",
-      "maxLength": 253,
-      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+    "allowedSchedulingClasses": {
+      "description": "SchedulingClasses an application in this tenant may select through its own `schedulingClass`, in place of the tenant's. Empty allows none, so every application runs under the tenant's class. Inherited from the parent tenant, and not settable here, when the parent has a `schedulingClass` or a non-empty list.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "computeplane": {
+      "description": "Deploy own ComputePlane — a single-tenant, Cozystack-managed cluster for untrusted-code applications. The tenant receives no admin kubeconfig for it. Automatic routing of catalog applications onto it (placement: ComputePlane) is a planned follow-up and is not available yet; until it lands, external catalogs target the cluster via its computeplane-cluster-admin-kubeconfig Secret. See design-proposals/compute-plane in cozystack/community.",
+      "type": "boolean",
+      "default": false
     },
     "etcd": {
       "description": "Deploy own Etcd cluster.",
-      "type": "boolean",
-      "default": false
-    },
-    "monitoring": {
-      "description": "Deploy own Monitoring Stack.",
-      "type": "boolean",
-      "default": false
-    },
-    "modules": {
-      "description": "Settings of the tenant's modules.",
-      "type": "object",
-      "default": {},
-      "properties": {
-        "monitoring": {
-          "description": "Values of the tenant's Monitoring stack, the same fields as the spec of a Monitoring application (for example `metricsStorages`, `logsStorages`, `alerta`, `grafana`). Applied from the first install of the stack when `monitoring` is true and ignored otherwise; the stack can no longer be edited through the Monitoring application.",
-          "type": "object",
-          "x-kubernetes-preserve-unknown-fields": true
-        }
-      }
-    },
-    "tracingCentral": {
-      "description": "Send this tenant's traces to the shared VictoriaTraces store in tenant-root instead of a per-tenant backend; its Grafana reads them through a vmauth there that pins the tenant's own account, so tenants sharing the store cannot read each other's traces. It needs the tenant's own Monitoring (`monitoring: true`) and tenant-root hosting the store (`tracingCentralHost: true` on its Monitoring, with a `cluster`-mode tracingStorages entry named `generic`); without that the tenant's monitoring render fails rather than dropping spans. tenant-root, and whoever it admits to its Grafana, are inside the store's trust boundary. Applications should export over OTLP/HTTP, in requests below 3 MiB: spans above the platform's per-tenant write rate are retried over HTTP but dropped over gRPC, and a larger request is refused and not retried.",
-      "type": "boolean",
-      "default": false
-    },
-    "ingress": {
-      "description": "Deploy own Ingress Controller.",
       "type": "boolean",
       "default": false
     },
@@ -51,38 +30,74 @@
       "type": "string",
       "default": ""
     },
-    "tlsOptions": {
-      "description": "Listener TLS options for this tenant's own Gateway, copied into `tls.options` of its TLS-terminate listeners. Keys must be Gateway API annotation keys (`domain/name`); they and their values belong to the GatewayClass implementation. When set, replaces the platform's `gateway.tlsOptions` for this tenant. Read only when this tenant owns a Gateway.",
+    "gpu": {
+      "description": "GPU settings of the tenant.",
       "type": "object",
       "default": {},
-      "additionalProperties": {
-        "type": "string"
+      "properties": {
+        "vgpu": {
+          "description": "Entitle the tenant to vGPU classes. Takes effect only when the parent tenant is entitled too; the root tenant takes its value from the platform's `gpu.vgpu`.",
+          "type": "boolean",
+          "default": false
+        }
       }
     },
-    "seaweedfs": {
-      "description": "Deploy own SeaweedFS.",
-      "type": "boolean",
-      "default": false
-    },
-    "computeplane": {
-      "description": "Deploy own ComputePlane — a single-tenant, Cozystack-managed cluster for untrusted-code applications. The tenant receives no admin kubeconfig for it. Automatic routing of catalog applications onto it (placement: ComputePlane) is a planned follow-up and is not available yet; until it lands, external catalogs target the cluster via its computeplane-cluster-admin-kubeconfig Secret. See design-proposals/compute-plane in cozystack/community.",
-      "type": "boolean",
-      "default": false
-    },
-    "schedulingClass": {
-      "description": "The name of a SchedulingClass CR to apply scheduling constraints for this tenant's workloads.",
+    "host": {
+      "description": "The hostname used to access tenant services (defaults to using the tenant name as a subdomain for its parent tenant host).",
       "type": "string",
-      "default": "",
-      "maxLength": 63,
-      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+      "default": ""
     },
-    "allowedSchedulingClasses": {
-      "description": "SchedulingClasses an application in this tenant may select through its own `schedulingClass`, in place of the tenant's. Empty allows none, so every application runs under the tenant's class. Inherited from the parent tenant, and not settable here, when the parent has a `schedulingClass` or a non-empty list.",
-      "type": "array",
-      "default": [],
-      "items": {
-        "type": "string"
+    "ingress": {
+      "description": "Deploy own Ingress Controller.",
+      "type": "boolean",
+      "default": false
+    },
+    "modules": {
+      "description": "Settings of the tenant's modules.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "computeplane": {
+          "description": "Values of the tenant's ComputePlane, the same fields as the spec of a ComputePlane application (for example `nodeGroups`). Applied when `computeplane` is true and ignored otherwise; the ComputePlane can no longer be edited through the ComputePlane application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "etcd": {
+          "description": "Values of the tenant's Etcd cluster, the same fields as the spec of an Etcd application. Applied when `etcd` is true and ignored otherwise; the cluster can no longer be edited through the Etcd application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "gateway": {
+          "description": "Values of the tenant's own Gateway, applied when `gateway` is true. `gatewayClass` and `tlsOptions` above take precedence over the same settings here.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "info": {
+          "description": "Values of the tenant's Info application, which every tenant has; it can no longer be edited directly.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "ingress": {
+          "description": "Values of the tenant's Ingress controller, the same fields as the spec of an Ingress application. Applied when `ingress` is true and ignored otherwise; the controller can no longer be edited through the Ingress application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "monitoring": {
+          "description": "Values of the tenant's Monitoring stack, the same fields as the spec of a Monitoring application (for example `metricsStorages`, `logsStorages`, `alerta`, `grafana`). Applied from the first install of the stack when `monitoring` is true and ignored otherwise; the stack can no longer be edited through the Monitoring application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "seaweedfs": {
+          "description": "Values of the tenant's SeaweedFS object store, the same fields as the spec of a SeaweedFS application. Applied when `seaweedfs` is true and ignored otherwise; the store can no longer be edited through the SeaweedFS application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        }
       }
+    },
+    "monitoring": {
+      "description": "Deploy own Monitoring Stack.",
+      "type": "boolean",
+      "default": false
     },
     "resourceQuotas": {
       "description": "Define resource quotas for the tenant.",
@@ -101,17 +116,28 @@
         "x-kubernetes-int-or-string": true
       }
     },
-    "gpu": {
-      "description": "GPU settings of the tenant.",
+    "schedulingClass": {
+      "description": "The name of a SchedulingClass CR to apply scheduling constraints for this tenant's workloads.",
+      "type": "string",
+      "default": ""
+    },
+    "seaweedfs": {
+      "description": "Deploy own SeaweedFS.",
+      "type": "boolean",
+      "default": false
+    },
+    "tlsOptions": {
+      "description": "Listener TLS options for this tenant's own Gateway, copied into `tls.options` of its TLS-terminate listeners. Keys must be Gateway API annotation keys (`domain/name`); they and their values belong to the GatewayClass implementation. When set, replaces the platform's `gateway.tlsOptions` for this tenant. Read only when this tenant owns a Gateway.",
       "type": "object",
       "default": {},
-      "properties": {
-        "vgpu": {
-          "description": "Entitle the tenant to vGPU classes. Takes effect only when the parent tenant is entitled too; the root tenant takes its value from the platform's `gpu.vgpu`.",
-          "type": "boolean",
-          "default": false
-        }
+      "additionalProperties": {
+        "type": "string"
       }
+    },
+    "tracingCentral": {
+      "description": "Send this tenant's traces to the shared VictoriaTraces store in tenant-root instead of a per-tenant backend; its Grafana reads them through a vmauth there that pins the tenant's own account, so tenants sharing the store cannot read each other's traces. It needs the tenant's own Monitoring (`monitoring: true`) and tenant-root hosting the store (`tracingCentralHost: true` on its Monitoring, with a `cluster`-mode tracingStorages entry named `generic`); without that the tenant's monitoring render fails rather than dropping spans. tenant-root, and whoever it admits to its Grafana, are inside the store's trust boundary. Applications should export over OTLP/HTTP, in requests below 3 MiB: spans above the platform's per-tenant write rate are retried over HTTP but dropped over gRPC, and a larger request is refused and not retried.",
+      "type": "boolean",
+      "default": false
     }
   }
 }
