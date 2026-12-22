@@ -105,6 +105,11 @@ func validateTenantClaimNamespace(parent, name string) field.ErrorList {
 }
 
 func (r *REST) createTenantClaim(ctx context.Context, app *appsv1alpha1.Application, options *metav1.CreateOptions) (runtime.Object, error) {
+	if errs, err := r.defaultTenantModules(app); err != nil {
+		return nil, apierrors.NewBadRequest(err.Error())
+	} else if len(errs) > 0 {
+		return nil, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, errs)
+	}
 	claim := &internalv1alpha1.TenantClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        app.Name,
@@ -251,6 +256,11 @@ func (r *REST) updateTenant(ctx context.Context, name string, objInfo rest.Updat
 	}
 	if len(emptied) > 0 {
 		warning.AddWarning(ctx, "", emptyFieldsWarning(emptied))
+	}
+	if errs, err := r.defaultTenantModules(app); err != nil {
+		return nil, false, apierrors.NewBadRequest(err.Error())
+	} else if len(errs) > 0 {
+		return nil, false, apierrors.NewInvalid(r.gvk.GroupKind(), app.Name, errs)
 	}
 	if updateValidation != nil {
 		if err := updateValidation(ctx, app.DeepCopy(), oldApp.DeepCopy()); err != nil {

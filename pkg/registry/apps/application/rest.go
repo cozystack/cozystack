@@ -109,6 +109,8 @@ type REST struct {
 	defaultsValidator apiextvalidation.SchemaCreateValidator
 	defaultsSchema    *apiextv1.JSONSchemaProps
 	defaultsSchemaErr error
+	// moduleSchemas default and validate spec.modules.<key> of a Tenant.
+	moduleSchemas map[string]tenantModuleSchema
 }
 
 // buildSpecSchema parses an OpenAPI-v3 JSON schema string and returns the
