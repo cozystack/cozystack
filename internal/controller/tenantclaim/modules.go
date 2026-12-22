@@ -58,6 +58,11 @@ type Module struct {
 	Chart string
 	// DependsOn are the releases the module release waits for.
 	DependsOn []helmv2.DependencyReference
+	// Values derives the values of the module release from the module
+	// settings of the tenant, and refuses settings the module cannot take.
+	// The logic a module chart used to carry in its templates lives here,
+	// so the chart is left with rendering. Nil passes the settings through.
+	Values func(settings map[string]any) (map[string]any, error)
 }
 
 // Modules are the modules this controller reconciles. The tenant chart keeps
@@ -72,6 +77,7 @@ var Modules = []Module{
 		// victoria-metrics-operator webhook (failurePolicy: Fail); gating on
 		// the operator avoids an install failure on a cold start.
 		DependsOn: []helmv2.DependencyReference{{Name: "victoria-metrics-operator", Namespace: "cozy-victoria-metrics-operator"}},
+		Values:    monitoringReleaseValues,
 	},
 }
 
@@ -107,21 +113,39 @@ func (v tenantValues) enabled(m Module) bool {
 	return on
 }
 
-// moduleValues returns modules.<key> encoded for a release, nil when unset.
+// moduleValues returns the values of the module release, derived from
+// modules.<key> by the module.
 func (v tenantValues) moduleValues(m Module) (*apiextensionsv1.JSON, error) {
 	modules, _ := v[modulesKey].(map[string]any)
-	values, ok := modules[m.Key]
-	if !ok || values == nil {
-		return nil, nil
+	settings := map[string]any{}
+	if raw, ok := modules[m.Key]; ok && raw != nil {
+		object, isMap := raw.(map[string]any)
+		if !isMap {
+			return nil, fmt.Errorf("modules.%s must be an object", m.Key)
+		}
+		settings = object
 	}
-	if _, isMap := values.(map[string]any); !isMap {
-		return nil, fmt.Errorf("modules.%s must be an object", m.Key)
+	values, err := m.DeriveValues(settings)
+	if err != nil {
+		return nil, err
 	}
 	raw, err := json.Marshal(values)
 	if err != nil {
 		return nil, err
 	}
 	return &apiextensionsv1.JSON{Raw: raw}, nil
+}
+
+// DeriveValues returns the values of the module release for the settings.
+func (m Module) DeriveValues(settings map[string]any) (map[string]any, error) {
+	if m.Values == nil {
+		return settings, nil
+	}
+	values, err := m.Values(settings)
+	if err != nil {
+		return nil, fmt.Errorf("modules.%s: %w", m.Key, err)
+	}
+	return values, nil
 }
 
 // releaseValues are the values of the tenant release: the claim's values

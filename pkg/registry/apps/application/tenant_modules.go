@@ -38,6 +38,7 @@ import (
 // its spec schema, to default and validate spec.modules.<key> the way a
 // write to the application itself was.
 type tenantModuleSchema struct {
+	module    tenantclaim.Module
 	defaults  *structuralschema.Structural
 	validator apiextvalidation.SchemaCreateValidator
 }
@@ -63,7 +64,7 @@ func (r *REST) SetTenantModules(schemasByKind map[string]string) {
 			klog.Errorf("Tenant module %s: build validator: %v", m.Key, err)
 			continue
 		}
-		r.moduleSchemas[m.Key] = tenantModuleSchema{defaults: defaults, validator: validator}
+		r.moduleSchemas[m.Key] = tenantModuleSchema{module: m, defaults: defaults, validator: validator}
 	}
 }
 
@@ -114,7 +115,15 @@ func (r *REST) defaultTenantModules(app *appsv1alpha1.Application) (field.ErrorL
 			errs = append(errs, field.Invalid(path, value, err.Error()))
 			continue
 		}
-		errs = append(errs, apiextvalidation.ValidateCustomResource(path, check, s.validator)...)
+		schemaErrs := apiextvalidation.ValidateCustomResource(path, check, s.validator)
+		errs = append(errs, schemaErrs...)
+		if len(schemaErrs) == 0 {
+			// What the controller would refuse to render is refused here,
+			// where the writer sees it.
+			if _, err := s.module.DeriveValues(settings); err != nil {
+				errs = append(errs, field.Invalid(path, "", err.Error()))
+			}
+		}
 		modules[key] = settings
 	}
 	if len(errs) > 0 {

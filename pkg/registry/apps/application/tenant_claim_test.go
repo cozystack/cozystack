@@ -301,6 +301,11 @@ func TestTenantModuleSettingsAreDefaultedAndValidated(t *testing.T) {
 	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.modules.monitoring.metricsStorages[0].name") {
 		t.Fatalf("want Invalid naming the field, got %v", err)
 	}
+	// What the controller would refuse to derive is refused at the write.
+	_, err = r.Create(ctx, tenantApp("badlabel", "tenant-acme", `{"modules":{"monitoring":{"vmagent":{"externalLabels":{"1x":"y"}}}}}`), nil, &metav1.CreateOptions{})
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), `vmagent.externalLabels key "1x" must be a label name`) {
+		t.Fatalf("want Invalid from the module derivation, got %v", err)
+	}
 	_, err = r.Create(ctx, tenantApp("notobj", "tenant-acme", `{"modules":{"monitoring":true}}`), nil, &metav1.CreateOptions{})
 	if !apierrors.IsInvalid(err) {
 		t.Fatalf("want Invalid for a non-object module, got %v", err)
