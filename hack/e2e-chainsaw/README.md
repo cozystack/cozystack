@@ -63,9 +63,9 @@ Declarative suites assert on `status.conditions` and concrete fields. Inherently
 
 ## Initial WorkerClass upgrade scenario
 
-`E2E (worker upgrade)` checks the WorkerClass migration of running classless pools: it installs the release pinned in `hack/testdata/worker-upgrade-baseline.json`, brings up a tenant cluster with classless pools on it and upgrades the platform to this candidate.
+`E2E (worker upgrade, …)` checks the WorkerClass migration of running classless pools: it installs the release pinned in `hack/testdata/worker-upgrade-baseline.json`, brings up a tenant cluster with classless pools on it and upgrades the platform to this candidate.
 
-The stages and what each requires are in `hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh`, from `cozy_worker_upgrade_apply`; the job is `e2e-worker-upgrade` in `.github/workflows/pull-requests.yaml`, with its cap in the comment beside `timeout-minutes`; `plan` selects it in its step `p` (`hack/worker-upgrade-needed.sh`); `hack/worker-upgrade-inputs.sh` guards the baseline (`prepare`).
+The stages and what each requires are in `hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh`, from `cozy_worker_upgrade_apply`; the job is `e2e-worker-upgrade` in `.github/workflows/pull-requests.yaml`, with its cap in the comment beside `timeout-minutes`; `plan` selects it in its step `p` (`hack/worker-upgrade-needed.sh`); `hack/worker-upgrade-inputs.sh` guards the baseline (`prepare`) and writes each run's candidate (`defaults`).
 
 It also goes red on what is not a WorkerClass defect: a candidate with another KubeVirt version than the baseline, because KubeVirt replaces a worker that cannot live-migrate when its own version changes (`workloadUpdateStrategy` in `packages/system/kubevirt/templates/kubevirt-cr.yaml`).
 

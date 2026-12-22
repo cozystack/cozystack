@@ -191,6 +191,29 @@ cozy_worker_upgrade_preflight() {
   current=$(helm --kube-context "$COZY_UPGRADE_CONTEXT" get values installer --namespace cozy-system --output json) || return 1
   expected=$(bash hack/worker-upgrade-inputs.sh values _out/worker-upgrade-baseline/bundle.json) || return 1
   jq --exit-status --argjson expected "$expected" '.cozystackOperator as $actual | $expected.cozystackOperator | to_entries | all(.[]; .value == $actual[.key])' <<< "$current" >/dev/null || return 1
+  cozy_worker_upgrade_scenario_valid
+}
+
+# The Talos chart default keys the run's candidate moves from the baseline's;
+# finalize builds the candidates with hack/worker-upgrade-inputs.sh defaults.
+cozy_worker_upgrade_scenario_moves() {
+  case "${COZY_WORKER_UPGRADE_SCENARIO:-}" in
+    equal) ;;
+    moved) echo sysctls ;;
+    *) echo "unknown worker upgrade scenario: ${COZY_WORKER_UPGRADE_SCENARIO:-<unset>}" >&2; return 1 ;;
+  esac
+}
+
+# A candidate that moves other defaults than its run asks for would run the
+# other run's checks, or a run nobody asked for.
+cozy_worker_upgrade_scenario_valid() {
+  local want moved
+  want=$(cozy_worker_upgrade_scenario_moves) || return 1
+  moved=$(cozy_worker_upgrade_talos_defaults_moved) || return 1
+  [ "$moved" = "$want" ] || {
+    echo "the ${COZY_WORKER_UPGRADE_SCENARIO} run wants its candidate to move the Talos chart defaults [${want//$'\n'/, }] from the baseline's, and it moves [${moved//$'\n'/, }]" >&2
+    return 1
+  }
 }
 
 # The Talos chart default keys that differ between the baseline and the
@@ -779,7 +802,8 @@ cozy_worker_upgrade_classes_valid() {
     | ([$r.classes[] | select(.metadata.name == $r.custom.class)] | first) as $legacy
     | (if $moved != "" then
         (if $r.md0.class != null then "md0 is on \($r.md0.class), want no class while the moved chart defaults hold its templates" else empty end),
-        (if $r.md0.held == null then "md0 records no held templates although the chart defaults moved; its hook said: \($r.md0.hook)" else empty end)
+        (if $r.md0.held == null then "md0 records no held templates although the chart defaults moved; its hook said: \($r.md0.hook)" else empty end),
+        (if ($r.md0.hook // "" | contains("references other templates than the chart renders now")) | not then "md0 was not left for its held templates; its hook said: \($r.md0.hook)" else empty end)
       elif $r.md0.class != "talos" then "md0 is on \($r.md0.class // "no class"), not the platform class talos; its hook said: \($r.md0.hook)"
       else empty end),
       (if ($r.custom.class // "" | test("^legacy-[0-9a-f]{40}$")) | not then "the custom pool is on \($r.custom.class // "no class"), not a legacy class; its hook said: \($r.custom.hook)" else empty end),

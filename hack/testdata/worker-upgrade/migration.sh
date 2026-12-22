@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# MODE: migrated, skipped, failed, unfinished, unreconciled, stalled, swapped,
-# unrecorded, held, rewritten, moved, moved-unheld or moved-classed. MOVED
-# defaults to the moved chart default keys of the moved modes.
+# MODE: one of the cases below. MOVED defaults to the moved chart default keys
+# of the moved modes.
 set -euo pipefail
 . hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
 export COZY_UPGRADE_CONTEXT=synthetic
@@ -31,7 +30,7 @@ kubectl() {
       reads=$(( $(cat "reads-$pool" 2>/dev/null || echo 0) + 1 ))
       echo "$reads" > "reads-$pool"
       class=$(class_of "$pool")
-      case "$MODE:$pool" in skipped:custom|moved:md0|moved-unheld:md0) class= ;; esac
+      case "$MODE:$pool" in skipped:custom|moved:md0|moved-unheld:md0|moved-other-reason:md0) class= ;; esac
       # The first read finds the hook's write not yet reconciled.
       [ "$reads" -gt 1 ] && [ "$MODE" != unreconciled ] || observed=1
       [ -n "$class" ] || generation=1 observed=1
@@ -50,8 +49,8 @@ kubectl() {
       pool=${args##*kubernetes-example-}
       pool=${pool%% *}
       class=$(class_of "$pool")
-      case "$MODE:$pool" in skipped:custom|moved:md0|moved-unheld:md0|unrecorded:md0) class= ;; esac
-      jq --null-input --arg class "$class" --arg held "$(case "$MODE:$pool" in moved:md0|held:md0) echo 'bootstrap template other than referenced' ;; esac)" \
+      case "$MODE:$pool" in skipped:custom|moved:md0|moved-unheld:md0|moved-other-reason:md0|unrecorded:md0) class= ;; esac
+      jq --null-input --arg class "$class" --arg held "$(case "$MODE:$pool" in moved:md0|moved-other-reason:md0|held:md0) echo 'bootstrap template other than referenced' ;; esac)" \
         '{metadata:{annotations:({"workerclasses.cozystack.io/class":$class,"workerclasses.cozystack.io/held":$held} | with_entries(select(.value != "")))}}' ;;
     *' logs job/kubernetes-nodes-example-'*)
       pool=${args##*job/kubernetes-nodes-example-}
@@ -60,6 +59,7 @@ kubectl() {
       case "$MODE:$pool" in
         skipped:custom) echo "pool tenant-test/kubernetes-nodes-example-custom stays without a WorkerClass: its MachineDeployment records no class spec" ;;
         moved:md0|moved-unheld:md0) echo "pool tenant-test/kubernetes-nodes-example-md0 stays without a WorkerClass: its MachineDeployment references other templates than the chart renders now" ;;
+        moved-other-reason:md0) echo "pool tenant-test/kubernetes-nodes-example-md0 stays without a WorkerClass: its OS settings changed after the render" ;;
         *) echo "pool tenant-test/kubernetes-nodes-example-$pool moved onto the WorkerClass $class" ;;
       esac ;;
     *' get workerclasses.cozystack.io '*)

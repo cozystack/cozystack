@@ -178,7 +178,7 @@ test-openapi:
 # COZY_STORAGE_BACKEND reaches the install and the suite alike, so the pool
 # guards read the backend the cluster was installed with; empty is linstor.
 test-chainsaw:
-	docker exec --env COZY_WORKER_UPGRADE_DEADLINE="${COZY_WORKER_UPGRADE_DEADLINE}" --env COZY_WORKER_UPGRADE_MODE="${COZY_WORKER_UPGRADE_MODE}" -e COZY_E2E_STORAGE_CLASS="${COZY_E2E_STORAGE_CLASS}" -e COZY_STORAGE_BACKEND="${COZY_STORAGE_BACKEND}" "${SANDBOX_NAME}" sh -c 'cd /workspace/hack/e2e-chainsaw && ../e2e-chainsaw-run.sh --set-string storageClass="$${COZY_E2E_STORAGE_CLASS:-replicated}" ${CHAINSAW_SUITES}'
+	docker exec --env COZY_WORKER_UPGRADE_DEADLINE="${COZY_WORKER_UPGRADE_DEADLINE}" --env COZY_WORKER_UPGRADE_MODE="${COZY_WORKER_UPGRADE_MODE}" --env COZY_WORKER_UPGRADE_SCENARIO="${COZY_WORKER_UPGRADE_SCENARIO}" -e COZY_E2E_STORAGE_CLASS="${COZY_E2E_STORAGE_CLASS}" -e COZY_STORAGE_BACKEND="${COZY_STORAGE_BACKEND}" "${SANDBOX_NAME}" sh -c 'cd /workspace/hack/e2e-chainsaw && ../e2e-chainsaw-run.sh --set-string storageClass="$${COZY_E2E_STORAGE_CLASS:-replicated}" ${CHAINSAW_SUITES}'
 
 collect-report: ## Collect the test report from the sandbox.
 	docker exec "${SANDBOX_NAME}" sh -c 'cd /workspace && hack/cozyreport.sh cozyreport'

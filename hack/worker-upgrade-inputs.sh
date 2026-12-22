@@ -1,11 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
-command=${1:?expected values, prepare or deadline}
-bundle=${2:?expected pinned baseline bundle or job start}
+command=${1:?expected values, prepare, deadline or defaults}
+bundle=${2:?expected pinned baseline bundle, job start or scenario}
 if [ "$command" = deadline ]; then
   # The E2E job's timeout-minutes, less the reserve for the report and teardown
   # steps that run after the suites.
   jq --null-input --arg started "$bundle" '($started | fromdateiso8601) + (220 - 35) * 60'
+  exit
+fi
+if [ "$command" = defaults ]; then
+  # defaults SCENARIO BASELINE_VALUES writes a worker upgrade run's candidate
+  # into this tree: both copies of the Talos defaults, which
+  # check-worker-image-catalog-defaults.bats keeps equal, become the baseline
+  # pool chart's, moved in the moved run.
+  talos=$(yq --exit-status --output-format=json '.talos | select(tag == "!!map")' "${3:?expected the baseline kubernetes-nodes values}")
+  case "$bundle" in
+    equal) ;;
+    moved) talos=$(jq '.sysctls += {"vm.max_map_count": "262144"}' <<< "$talos") ;;
+    *) echo "unknown worker upgrade scenario: $bundle" >&2; exit 1 ;;
+  esac
+  for file in packages/apps/kubernetes-nodes/files/worker-defaults.json packages/system/kubernetes-worker-classes/files/worker-defaults.json; do
+    jq --argjson talos "$talos" '.talos = $talos' "$file" > "$file.new"
+    mv "$file.new" "$file"
+  done
   exit
 fi
 jq --exit-status '

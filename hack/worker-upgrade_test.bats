@@ -305,7 +305,7 @@ replay_plan() {
   rc=0; output=$(bash hack/worker-upgrade-inputs.sh deadline 1970-01-01T00:00:00Z 2>&1) || rc=$?
   [ "$rc" -eq 0 ]
   [ "$output" = 11100 ]
-  cap=$(yq '.jobs[] | select(.name == "E2E (worker upgrade)") | .["timeout-minutes"]' .github/workflows/pull-requests.yaml)
+  cap=$(yq '.jobs["e2e-worker-upgrade"]["timeout-minutes"]' .github/workflows/pull-requests.yaml)
   [ "$output" = "$(( (cap - 35) * 60 ))" ]
   rc=0; output=$(bash hack/worker-upgrade-inputs.sh deadline unknown 2>&1) || rc=$?
   [ "$rc" -ne 0 ]
@@ -514,6 +514,7 @@ migration_fails() {
   [ "$(printf '%s\n' "$output" | tail -n 1)" = migrated ]
   migration_fails moved-unheld 'md0 records no held templates although the chart defaults moved'
   migration_fails moved-classed 'md0 is on talos, want no class while the moved chart defaults hold its templates'
+  migration_fails moved-other-reason 'md0 was not left for its held templates; its hook said: pool tenant-test/kubernetes-nodes-example-md0 stays without a WorkerClass: its OS settings changed after the render'
 }
 
 @test "the lane names the hook Job as the pool chart renders it" {
@@ -591,6 +592,164 @@ CASES
   rm -rf "$tmp"
   [ "$rc" -eq 0 ]
   [ "$output" = "$(printf 'candidateOnly\nschematicID\nversion')" ]
+}
+
+# candidate_tree DIR: the two Talos defaults files of this tree under DIR, and
+# a baseline pool chart whose Talos defaults are this tree's with another
+# release, so that neither run's candidate is this tree's.
+candidate_tree() {
+  local file
+  for file in packages/apps/kubernetes-nodes/files/worker-defaults.json packages/system/kubernetes-worker-classes/files/worker-defaults.json; do
+    mkdir -p "$1/${file%/*}"
+    command cp "$file" "$1/$file"
+  done
+  mkdir -p "$1/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes"
+  jq '.talos | .version = "v1.13.6" | {talos: .}' packages/apps/kubernetes-nodes/files/worker-defaults.json | yq --input-format=json --output-format=yaml . > "$1/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml"
+}
+
+# scenario_check DIR SCENARIO runs the lane's check of the run's candidate in
+# DIR.
+scenario_check() {
+  (cd "$1" && COZY_WORKER_UPGRADE_SCENARIO=$2 bash -c '. "$1"; cozy_worker_upgrade_scenario_valid' _ "$OLDPWD/hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh" 2>&1)
+}
+
+# Finalize writes each run's candidate with the same script the lane checks
+# it against, so the two cannot drift apart.
+@test "each run's candidate moves exactly the Talos defaults its run checks" {
+  tmp=$(mktemp -d) root=$PWD
+  candidate_tree "$tmp"
+  baseline=$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml
+  for scenario in equal moved; do
+    (cd "$tmp" && bash "$root/hack/worker-upgrade-inputs.sh" defaults "$scenario" "$baseline")
+    cmp "$tmp/packages/apps/kubernetes-nodes/files/worker-defaults.json" "$tmp/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
+    [ "$(jq --compact-output 'del(.talos)' "$tmp/packages/apps/kubernetes-nodes/files/worker-defaults.json")" = "$(jq --compact-output 'del(.talos)' packages/apps/kubernetes-nodes/files/worker-defaults.json)" ]
+    rc=0; output=$(scenario_check "$tmp" "$scenario") || rc=$?
+    [ "$rc" -eq 0 ] || { printf '%s: %s\n' "$scenario" "$output"; false; }
+  done
+  rc=0; output=$(scenario_check "$tmp" equal) || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the equal run wants its candidate to move the Talos chart defaults [] from the baseline's, and it moves [sysctls]"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  (cd "$tmp" && bash "$root/hack/worker-upgrade-inputs.sh" defaults equal "$baseline")
+  rc=0; output=$(scenario_check "$tmp" moved) || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the moved run wants its candidate to move the Talos chart defaults [sysctls] from the baseline's, and it moves []"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; output=$(scenario_check "$tmp" "") || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"unknown worker upgrade scenario: <unset>"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rc=0; output=$(cd "$tmp" && bash "$root/hack/worker-upgrade-inputs.sh" defaults other "$baseline" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"unknown worker upgrade scenario: other"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  rm -rf "$tmp"
+}
+
+# replay_candidates SANDBOX VERSION runs finalize's candidate step in SANDBOX,
+# a candidate_tree whose Talos release is VERSION, with stand-ins for git and
+# make that compare the tree with its committed copy and record each push.
+replay_candidates() {
+  local file step
+  step=$(yq '.jobs.finalize.steps[] | select(.name == "Build the worker upgrade candidates") | .run' .github/workflows/pull-requests.yaml)
+  [ -n "$step" ] || { echo "finalize builds no worker upgrade candidates" >&2; return 1; }
+  candidate_tree "$1"
+  mkdir -p "$1/hack/testdata" "$1/packages/core/installer" "$1/_out/assets" "$1/tmp"
+  command cp hack/worker-upgrade-inputs.sh "$1/hack/"
+  command cp hack/testdata/worker-upgrade-baseline.json "$1/hack/testdata/"
+  printf '%s\n' 'stamped: pr' > "$1/packages/core/installer/values.yaml"
+  for file in packages/apps/kubernetes-nodes/files/worker-defaults.json packages/system/kubernetes-worker-classes/files/worker-defaults.json; do
+    jq --arg version "$2" '.talos.version = $version' "$1/$file" > "$1/$file.orig"
+    command cp "$1/$file.orig" "$1/$file"
+  done
+  command cp "$1/packages/core/installer/values.yaml" "$1/packages/core/installer/values.yaml.orig"
+  (cd "$1" && RUNNER_TEMP="$1/tmp" IMAGE_TAG=pr-1-abc bash -c '
+    tracked="packages/apps/kubernetes-nodes/files/worker-defaults.json packages/system/kubernetes-worker-classes/files/worker-defaults.json packages/core/installer/values.yaml"
+    git() {
+      local f
+      case "$1 $2" in
+        "show "*) cat _out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml ;;
+        "diff --quiet") shift 4; for f in "$@"; do cmp -s "$f" "$f.orig" || return 1; done ;;
+        "diff --binary") for f in $tracked; do cmp -s "$f" "$f.orig" || { echo "--- $f"; cat "$f"; }; done ;;
+        "checkout HEAD") shift 3; for f in "$@"; do command cp "$f.orig" "$f"; done ;;
+        *) echo "unexpected git $*" >&2; return 1 ;;
+      esac
+    }
+    make() { local all="$*"; printf "%s\n" "$all" >> pushed; printf "stamped: %s\n" "${all##*IMAGE_TAG=}" > packages/core/installer/values.yaml; }
+    '"$step")
+}
+
+# A candidate whose defaults are this tree's needs no packages artifact of its
+# own, and each scenario starts from this tree, not from the one before it.
+@test "finalize pushes a candidate only when its Talos defaults differ from the tree's" {
+  tmp=$(mktemp -d)
+  rc=0; output=$(replay_candidates "$tmp" v1.13.6 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$(cat "$tmp/pushed")" = "-C packages/core/installer image-packages IMAGE_TAG=pr-1-abc-worker-upgrade-moved" ]
+  [ ! -s "$tmp/_out/assets/worker-upgrade-equal.patch" ]
+  grep --quiet --line-regexp 'stamped: pr-1-abc-worker-upgrade-moved' "$tmp/_out/assets/worker-upgrade-moved.patch"
+  [ "$(grep --count '"vm.max_map_count": "262144"' "$tmp/_out/assets/worker-upgrade-moved.patch")" -eq 2 ]
+  for file in packages/apps/kubernetes-nodes/files/worker-defaults.json packages/system/kubernetes-worker-classes/files/worker-defaults.json packages/core/installer/values.yaml; do
+    cmp "$tmp/$file" "$tmp/$file.orig"
+  done
+  rm -rf "$tmp"
+  tmp=$(mktemp -d)
+  rc=0; output=$(replay_candidates "$tmp" v1.13.12 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$(cat "$tmp/pushed")" = "$(printf '%s\n' '-C packages/core/installer image-packages IMAGE_TAG=pr-1-abc-worker-upgrade-equal' '-C packages/core/installer image-packages IMAGE_TAG=pr-1-abc-worker-upgrade-moved')" ]
+  grep --quiet --line-regexp 'stamped: pr-1-abc-worker-upgrade-equal' "$tmp/_out/assets/worker-upgrade-equal.patch"
+  [ "$(grep --count '"version": "v1.13.6"' "$tmp/_out/assets/worker-upgrade-equal.patch")" -eq 2 ]
+  if grep --quiet 'vm.max_map_count' "$tmp/_out/assets/worker-upgrade-equal.patch"; then false; fi
+  [ "$(grep --count '"version": "v1.13.6"' "$tmp/_out/assets/worker-upgrade-moved.patch")" -eq 2 ]
+  rm -rf "$tmp"
+}
+
+@test "each worker upgrade run applies the candidate finalize built for it" {
+  wf=.github/workflows/pull-requests.yaml
+  [ "$(yq '.jobs["e2e-worker-upgrade"].strategy.matrix.include[].scenario' "$wf" | paste -s -d ' ' -)" = "equal moved" ]
+  yq '.jobs.finalize.steps[] | select(.name == "Build the worker upgrade candidates") | .run' "$wf" | grep --quiet --line-regexp --fixed-strings 'for scenario in equal moved; do'
+  [ "$(yq '.jobs["e2e-worker-upgrade"].env.COZY_WORKER_UPGRADE_SCENARIO' "$wf")" = '${{ matrix.scenario }}' ]
+  uploaded=$(yq '.jobs.finalize.steps[] | select(.name == "Upload the worker upgrade candidates") | .with.name + " " + .with.path' "$wf")
+  [ "$uploaded" = "worker-upgrade-candidates _out/assets/worker-upgrade-*.patch" ]
+  [ "$(yq '.jobs["e2e-worker-upgrade"].steps[] | select(.name == "Download the worker upgrade candidates") | .with.name + " " + .with.path' "$wf")" = "worker-upgrade-candidates _out/assets" ]
+  [ "$(yq '.jobs["e2e-worker-upgrade"].steps[] | select(.name == "Apply the candidate of this run") | .run' "$wf")" = 'git apply "_out/assets/worker-upgrade-${COZY_WORKER_UPGRADE_SCENARIO}.patch"' ]
+  [ "$(yq '.jobs["e2e-worker-upgrade"].steps[] | select(.name == "Record required upgrade job budget") | .env.JOB_NAME' "$wf")" = "$(yq '.jobs["e2e-worker-upgrade"].name' "$wf")" ]
+  grep --quiet --fixed-strings -- '--env COZY_WORKER_UPGRADE_SCENARIO="${COZY_WORKER_UPGRADE_SCENARIO}"' packages/core/testing/Makefile
+}
+
+@test "finalize builds the worker upgrade candidates after its own patch, and they cannot fail it" {
+  wf=.github/workflows/pull-requests.yaml
+  steps=$(yq --output-format=json '.jobs.finalize.steps | map(.name)' "$wf")
+  patch=$(jq 'index("Upload git diff patch")' <<< "$steps")
+  spent=0
+  for step in "Build the worker upgrade candidates" "Upload the worker upgrade candidates"; do
+    [ "$(jq --arg step "$step" 'index($step)' <<< "$steps")" -gt "$patch" ] || { echo "$step does not come after finalize's own patch" >&2; false; }
+    [ "$(yq ".jobs.finalize.steps[] | select(.name == \"$step\") | .[\"continue-on-error\"]" "$wf")" = true ] || { echo "$step can fail finalize" >&2; false; }
+    minutes=$(yq ".jobs.finalize.steps[] | select(.name == \"$step\") | .[\"timeout-minutes\"]" "$wf")
+    [[ "$minutes" =~ ^[1-9][0-9]*$ ]] || { echo "$step has no timeout of its own: $minutes" >&2; false; }
+    spent=$(( spent + minutes ))
+  done
+  cap=$(yq '.jobs.finalize["timeout-minutes"]' "$wf")
+  [ $(( spent * 2 )) -le "$cap" ] || { echo "the candidate steps may take ${spent} of finalize's ${cap} minutes" >&2; false; }
+}
+
+# A run whose candidate is not its own stops before it creates anything.
+@test "the preflight refuses a candidate that moves other Talos defaults than its run checks" {
+  tmp=$(mktemp -d)
+  candidate_tree "$tmp"
+  mkdir -p "$tmp/_out/worker-upgrade-baseline/packages/core/installer" "$tmp/hack/testdata"
+  : > "$tmp/_out/worker-upgrade-baseline/packages/core/installer/Chart.yaml"
+  command cp hack/testdata/worker-upgrade-baseline.json "$tmp/_out/worker-upgrade-baseline/bundle.json"
+  command cp hack/worker-upgrade-inputs.sh "$tmp/hack/"
+  printf '%s\n' 'current-context: synthetic' > "$tmp/kubeconfig"
+  preflight() { (cd "$tmp" && KUBECONFIG="$tmp/kubeconfig" COZY_WORKER_UPGRADE_SCENARIO=$1 bash -c '. "$1"
+    cozy_worker_upgrade_reserve_from() { echo 1; }
+    cozy_worker_upgrade_budget() { :; }
+    helm() { bash hack/worker-upgrade-inputs.sh values _out/worker-upgrade-baseline/bundle.json; }
+    cozy_worker_upgrade_preflight' _ "$OLDPWD/hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh" 2>&1); }
+  rc=0; output=$(preflight equal) || rc=$?
+  [ "$rc" -ne 0 ]
+  case "$output" in *"the equal run wants its candidate to move the Talos chart defaults [] from the baseline's, and it moves [version]"*) ;; *) printf '%s\n' "$output"; false ;; esac
+  (cd "$tmp" && bash "$OLDPWD/hack/worker-upgrade-inputs.sh" defaults equal "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml")
+  rc=0; output=$(preflight equal) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  rm -rf "$tmp"
 }
 
 @test "a tenant Node that is not Ready or not a KubeVirt guest fails the capture itself" {
