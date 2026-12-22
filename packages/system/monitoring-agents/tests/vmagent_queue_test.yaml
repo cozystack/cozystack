@@ -1,0 +1,177 @@
+suite: vmagent remote write queue sizing
+# The operator splits the queue volume evenly among the remote write URLs:
+# tenant-root's two, and two per tenant with its own stack. vmagent needs at
+# least one chunk file, 536871040 bytes, per URL, so 20Gi holds 38 URLs
+# (18 tenants) and 40 URLs (19 tenants) would overcommit it.
+templates:
+  - templates/vmagent.yaml
+release:
+  name: monitoring-agents
+  namespace: cozy-monitoring
+set:
+  global:
+    target: tenant-root
+    tenantRouting: true
+kubernetesProvider:
+  scheme:
+    "v1/Namespace":
+      gvr:
+        version: v1
+        resource: namespaces
+      namespaced: false
+  objects:
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-root
+        labels:
+          namespace.cozystack.io/monitoring: tenant-root
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t01
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t01
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t02
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t02
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t03
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t03
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t04
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t04
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t05
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t05
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t06
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t06
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t07
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t07
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t08
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t08
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t09
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t09
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t10
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t10
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t11
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t11
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t12
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t12
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t13
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t13
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t14
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t14
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t15
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t15
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t16
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t16
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t17
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t17
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t18
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t18
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-t19
+        labels:
+          namespace.cozystack.io/monitoring: tenant-t19
+tests:
+  - it: refuses 19 tenants on the default volume, naming the size it needs
+    asserts:
+      - failedTemplate:
+          errorMessage: "vmagent.tenantRouting.storage (20Gi) gives each of the 40 remote write URLs less than the 536871040 bytes vmagent needs for one: raise it to at least 21Gi"
+
+  - it: takes 19 tenants on a volume large enough for them
+    set:
+      vmagent.tenantRouting.storage: 21Gi
+    asserts:
+      - lengthEqual:
+          path: spec.remoteWrite
+          count: 40
+      - equal:
+          path: spec.statefulStorage.volumeClaimTemplate.spec.resources.requests.storage
+          value: 21Gi
+      - notExists:
+          path: spec.remoteWriteSettings
+
+  - it: counts extraRemoteWrite entries among the URLs
+    set:
+      vmagent.tenantRouting.storage: 21Gi
+      vmagent.extraRemoteWrite:
+        - url: http://example.invalid/api/v1/write
+        - url: http://example.invalid/api/v2/write
+    asserts:
+      - failedTemplate:
+          errorMessage: "vmagent.tenantRouting.storage (21Gi) gives each of the 42 remote write URLs less than the 536871040 bytes vmagent needs for one: raise it to at least 22Gi"
+
+  - it: refuses a storage size it cannot read
+    set:
+      vmagent.tenantRouting.storage: 20.5Gi
+    asserts:
+      - failedTemplate:
+          errorMessage: "vmagent.tenantRouting.storage must be a whole number with an optional k, M, G, T, Ki, Mi, Gi or Ti suffix, got \"20.5Gi\""

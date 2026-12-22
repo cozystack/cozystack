@@ -168,9 +168,10 @@ tests:
       - equal:
           path: spec.statefulStorage.volumeClaimTemplate.spec.resources.requests.storage
           value: 20Gi
-      - equal:
-          path: spec.remoteWriteSettings.maxDiskUsagePerURL
-          value: 500MB
+      # The operator splits the volume among the URLs only while no
+      # explicit per-URL cap is set.
+      - notExists:
+          path: spec.remoteWriteSettings
 
   - it: writes to tenant-root alone when routing is off
     template: templates/vmagent.yaml

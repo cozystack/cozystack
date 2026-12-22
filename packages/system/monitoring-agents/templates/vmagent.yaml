@@ -13,6 +13,17 @@
   regex: "cozy-.*;(.+)"
   targetLabel: __tmp_owner
 {{- end }}
+{{- /* A Kubernetes quantity as a whole number of bytes. */}}
+{{- define "monitoring-agents.quantityBytes" -}}
+{{- $q := toString . -}}
+{{- $number := regexFind "^[0-9]+" $q -}}
+{{- $suffix := trimPrefix $number $q -}}
+{{- $scale := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
+{{- if or (not $number) (not (hasKey $scale $suffix)) -}}
+{{-   fail (printf "vmagent.tenantRouting.storage must be a whole number with an optional k, M, G, T, Ki, Mi, Gi or Ti suffix, got %q" $q) -}}
+{{- end -}}
+{{- mul (int64 $number) (int64 (get $scale $suffix)) -}}
+{{- end -}}
 {{- define "monitoring-agents.vmagent.defaultExtraArgs" }}
 promscrape.streamParse: "true"
 promscrape.maxScrapeSize: 32MB
@@ -86,10 +97,19 @@ spec:
   {{- end }}
   {{- if .Values.global.tenantRouting }}
   {{- /* vmagent queues each URL on disk apart, so an unreachable tenant store
-         delays only its own series and, past the per-URL cap, loses them.
-         The volume holds those queues off the node's ephemeral disk. */}}
-  remoteWriteSettings:
-    maxDiskUsagePerURL: {{ .Values.vmagent.tenantRouting.maxDiskUsagePerURL | quote }}
+         delays only its own series and, past its share of the volume, loses
+         them. The volume holds those queues off the node's ephemeral disk.
+         With no maxDiskUsagePerURL the operator gives each URL an even share
+         of the volume, so the queues never outgrow it; a full volume would
+         crash vmagent. vmagent raises a share below one chunk file to a
+         chunk file, which would overcommit the volume again, so the render
+         refuses that instead. */}}
+  {{- $urls := add (len .Values.vmagent.remoteWrite.urls) (mul 2 (len (include "monitoring-agents.tenantLogRoutes" . | fromJson))) (len .Values.vmagent.extraRemoteWrite) }}
+  {{- $chunk := int64 536871040 }}
+  {{- $storage := .Values.vmagent.tenantRouting.storage }}
+  {{- if lt (div (int64 (include "monitoring-agents.quantityBytes" $storage)) (int64 $urls)) $chunk }}
+  {{-   fail (printf "vmagent.tenantRouting.storage (%s) gives each of the %d remote write URLs less than the %d bytes vmagent needs for one: raise it to at least %dGi" (toString $storage) (int $urls) $chunk (div (add (mul $urls $chunk) 1073741823) 1073741824)) }}
+  {{- end }}
   statefulMode: true
   statefulStorage:
     volumeClaimTemplate:
