@@ -24,7 +24,8 @@ import (
 // WorkerClassSpec names the providers of a tenant worker pool and carries
 // each provider's configuration in that provider's own format. The CRD
 // checks no configuration: every provider ships an admission policy for
-// its own.
+// its own. The GPU modes are no provider's configuration: the application
+// API reads them, so the CRD checks them.
 type WorkerClassSpec struct {
 	// BootstrapProvider joins a worker to its tenant control plane, such as
 	// talos.
@@ -45,6 +46,25 @@ type WorkerClassSpec struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	InfrastructureConfig *runtime.RawExtension `json:"infrastructureConfig,omitempty"`
+
+	// No default on gpu: the migration of classless pools matches a pool's
+	// recorded spec against the live spec of the class talos, which a
+	// defaulted gpu would change.
+
+	// GPU lists the GPU modes the class's worker disk carries a driver for.
+	// A class without it carries none.
+	// +optional
+	GPU *WorkerClassGPU `json:"gpu,omitempty"`
+}
+
+// WorkerClassGPU lists the GPU modes of a class's worker disk.
+type WorkerClassGPU struct {
+	// Modes lists the GPU modes the class's worker disk carries a driver
+	// for.
+	// +required
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	Modes []GPUMode `json:"modes"`
 }
 
 // WorkerClass is the OS profile of the tenant worker pools that name it.

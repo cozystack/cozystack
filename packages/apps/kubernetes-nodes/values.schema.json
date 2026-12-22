@@ -147,7 +147,7 @@
       "x-kubernetes-int-or-string": true
     },
     "gpus": {
-      "description": "List of GPUs to attach (NVIDIA driver requires at least 4 GiB RAM). A pool on a Kairos WorkerClass refuses GPUs: Kairos workers have no NVIDIA driver path yet, so a GPU pool names a Talos class.",
+      "description": "List of GPUs to attach (NVIDIA driver requires at least 4 GiB RAM). A pool on a Kairos WorkerClass takes GPUs only through className entries of a GPU mode its class lists in `gpu.modes`, and refuses them on a Kairos class that lists none, such as the platform `kairos` class. A pool on a Kairos class that lists `vgpu` renders only in a namespace entitled to vGPU, with or without `gpus`.",
       "type": "array",
       "default": [],
       "items": {

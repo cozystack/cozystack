@@ -312,6 +312,9 @@ spec:
           source:
             registry:
               url: {{ printf "docker://%s" .kairosDisk.image | quote }}
+              {{- with .kairosDisk.pullMethod }}
+              pullMethod: {{ . }}
+              {{- end }}
           storage:
             resources:
               requests:

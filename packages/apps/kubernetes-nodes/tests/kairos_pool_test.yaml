@@ -154,26 +154,6 @@ tests:
       - failedTemplate:
           errorPattern: 'WorkerClass "kairos-with-osimage" bootstraps with kairos: the disk comes from bootstrapConfig.imageRepository, and infrastructureConfig takes nothing'
 
-  # No NVIDIA driver path for Kairos workers exists yet, so a GPU pool is
-  # refused rather than booted without a driver.
-  - it: refuses GPUs on a Kairos pool
-    template: templates/talos-reconcile-job.yaml
-    set:
-      gpus:
-        - name: nvidia.com/GA102GL_A10
-    asserts:
-      - failedTemplate:
-          errorPattern: 'WorkerClass "kairos" bootstraps with kairos: gpus: Kairos workers have no NVIDIA driver path yet'
-
-  - it: refuses a GPU class entry on a Kairos pool
-    template: templates/talos-reconcile-job.yaml
-    set:
-      gpus:
-        - className: a10
-    asserts:
-      - failedTemplate:
-          errorPattern: 'gpus: Kairos workers have no NVIDIA driver path yet'
-
   - it: refuses a pool below the minimum Kairos Kubernetes minor
     template: templates/talos-reconcile-job.yaml
     set:

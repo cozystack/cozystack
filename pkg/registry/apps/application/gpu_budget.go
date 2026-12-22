@@ -159,6 +159,24 @@ func gpuUnits(kind string, raw []byte, mode gpuReadMode) (map[string]int64, erro
 	return demand, err
 }
 
+// poolMaxReplicas is the worker count a pool is charged for.
+func poolMaxReplicas(values map[string]json.RawMessage) (int64, error) {
+	data, present := values["maxReplicas"]
+	if !present {
+		// The kubernetes-nodes chart's default maxReplicas.
+		return 10, nil
+	}
+	value, err := gpuInteger(data)
+	if err != nil || value.Sign() < 0 {
+		msg := "invalid worker maxReplicas"
+		if err != nil && gpuNumberRefusal(err, "") != "" {
+			msg += ": " + gpuNumberRefusal(err, "")
+		}
+		return 0, &gpuFieldError{path: field.NewPath("spec", "maxReplicas"), msg: msg}
+	}
+	return capGPU(value), nil
+}
+
 func gpuDemand(kind string, raw []byte) (map[string]int64, error) {
 	out := map[string]int64{}
 	if kind != vmInstanceKind && kind != kubernetesNodesKind {
@@ -239,18 +257,9 @@ func gpuDemand(kind string, raw []byte) (map[string]int64, error) {
 	}
 	replicas := int64(1)
 	if kind == kubernetesNodesKind {
-		// The kubernetes-nodes chart's default maxReplicas.
-		replicas = 10
-		if data, present := values["maxReplicas"]; present {
-			value, err := gpuInteger(data)
-			if err != nil || value.Sign() < 0 {
-				msg := "invalid worker maxReplicas"
-				if err != nil && gpuNumberRefusal(err, "") != "" {
-					msg += ": " + gpuNumberRefusal(err, "")
-				}
-				return nil, &gpuFieldError{path: field.NewPath("spec", "maxReplicas"), msg: msg}
-			}
-			replicas = capGPU(value)
+		var err error
+		if replicas, err = poolMaxReplicas(values); err != nil {
+			return nil, err
 		}
 	}
 	for _, entry := range classes {
@@ -285,7 +294,10 @@ func (r *REST) validateGPUBudget(ctx context.Context, app *appsv1alpha1.Applicat
 	}
 	// Stored values that cannot be read hold nothing.
 	previous, _ := gpuUnits(r.kindName, oldValues, gpuReadStored)
-	if errs, err := r.validateGPUClasses(ctx, demand, previous); len(errs) > 0 || err != nil {
+	classes := poolClasses{next: workerClassName(specRaw(app)), previous: workerClassName(oldValues)}
+	classes.perWorker, classes.replicas = poolSize(r.kindName, specRaw(app), gpuReadWrite)
+	classes.previousPerWorker, classes.previousReplicas = poolSize(r.kindName, oldValues, gpuReadStored)
+	if errs, err := r.validateGPUClasses(ctx, demand, previous, classes); len(errs) > 0 || err != nil {
 		return errs, err
 	}
 	written := client.ObjectKey{Namespace: app.Namespace, Name: r.releaseConfig.Prefix + app.Name}
