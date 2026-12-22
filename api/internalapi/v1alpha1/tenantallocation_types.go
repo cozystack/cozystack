@@ -85,6 +85,47 @@ type TenantAllocationStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// Context is what the tenant namespace inherits and hands down: the
+	// namespaces whose services it uses, its host, its scheduling
+	// constraints. cozystack-controller computes it from the parent
+	// allocation's context and the claim's values; the tenant chart renders
+	// the namespace labels and the cozystack-values Secret from it, and the
+	// children of the tenant compute theirs from it.
+	// +optional
+	Context *TenantContext `json:"context,omitempty"`
+}
+
+// TenantContext is the inherited context of a tenant namespace. Its fields
+// are the keys of _namespace in the namespace's cozystack-values Secret.
+type TenantContext struct {
+	// Host is the DNS apex of the tenant.
+	// +optional
+	Host string `json:"host,omitempty"`
+	// Etcd is the namespace whose etcd the tenant's clusters use.
+	// +optional
+	Etcd string `json:"etcd,omitempty"`
+	// Ingress is the namespace whose ingress publishes the tenant's apps.
+	// +optional
+	Ingress string `json:"ingress,omitempty"`
+	// Gateway is the namespace whose Gateway publishes the tenant's apps.
+	// +optional
+	Gateway string `json:"gateway,omitempty"`
+	// Monitoring is the namespace whose monitoring stack the tenant reports to.
+	// +optional
+	Monitoring string `json:"monitoring,omitempty"`
+	// SeaweedFS is the namespace whose object storage the tenant uses.
+	// +optional
+	SeaweedFS string `json:"seaweedfs,omitempty"`
+	// SchedulingClass places the tenant's workloads.
+	// +optional
+	SchedulingClass string `json:"schedulingClass,omitempty"`
+	// AllowedSchedulingClasses an application may pick in place of SchedulingClass.
+	// +optional
+	AllowedSchedulingClasses []string `json:"allowedSchedulingClasses,omitempty"`
+	// VGPU entitles the tenant to virtual GPUs.
+	// +optional
+	VGPU bool `json:"vgpu,omitempty"`
 }
 
 // +kubebuilder:object:root=true

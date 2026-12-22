@@ -1,8 +1,10 @@
 suite: tenant vGPU entitlement
-# A tenant is entitled to vGPU only when its own gpu.vgpu is set and its
-# parent is entitled. The label is always written so that only "true"
-# entitles; the cozystack-values key is written only when entitled, because
-# every app in the tenant reads that Secret and a new key re-upgrades them all.
+# Whether a tenant is entitled (its own gpu.vgpu under an entitled parent) is
+# computed by cozystack-controller into the tenant context
+# (internal/controller/tenantclaim/context_test.go). The label is always
+# written so that only "true" entitles; the cozystack-values key is written
+# only when entitled, because every app in the tenant reads that Secret and a
+# new key re-upgrades them all.
 templates:
   - templates/namespace.yaml
 release:
@@ -11,14 +13,12 @@ release:
 set:
   _cluster:
     root-host: example.com
+  _tenantNamespace: tenant-acme
 tests:
-  - it: entitles a tenant that sets the flag under an entitled parent
+  - it: renders an entitled context as the label and the values key
     set:
-      _namespace:
+      _tenantContext:
         vgpu: true
-      gpu:
-        vgpu: true
-      _tenantNamespace: tenant-acme
     asserts:
       - documentSelector:
           path: kind
@@ -33,11 +33,11 @@ tests:
           path: stringData["values.yaml"]
           pattern: "(?m)^_namespace:\\n(  .*\\n)*  vgpu: true$"
 
-  - it: does not entitle a tenant whose parent is not entitled
+  - it: writes the label as false and no values key otherwise
     set:
+      _tenantContext: {}
       gpu:
         vgpu: true
-      _tenantNamespace: tenant-acme
     asserts:
       - documentSelector:
           path: kind
@@ -51,83 +51,3 @@ tests:
         notMatchRegex:
           path: stringData["values.yaml"]
           pattern: "(?m)^  vgpu:"
-
-  - it: does not entitle a tenant that leaves the flag unset under an entitled parent
-    set:
-      _namespace:
-        vgpu: true
-      _tenantNamespace: tenant-acme
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["namespace.cozystack.io/vgpu"]
-          value: "false"
-      - documentSelector:
-          path: kind
-          value: Secret
-        notMatchRegex:
-          path: stringData["values.yaml"]
-          pattern: "(?m)^  vgpu:"
-
-  - it: writes the label as false by default
-    set:
-      _tenantNamespace: tenant-acme
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["namespace.cozystack.io/vgpu"]
-          value: "false"
-
-  # The parent value arrives through a Secret any chart can write; only the
-  # text "true" entitles, so a quoted "false" must not.
-  - it: treats a parent value of the string "false" as not entitled
-    set:
-      _namespace:
-        vgpu: "false"
-      gpu:
-        vgpu: true
-      _tenantNamespace: tenant-acme
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["namespace.cozystack.io/vgpu"]
-          value: "false"
-
-  - it: accepts a parent value of the string "true"
-    set:
-      _namespace:
-        vgpu: "true"
-      gpu:
-        vgpu: true
-      _tenantNamespace: tenant-acme
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["namespace.cozystack.io/vgpu"]
-          value: "true"
-
-  - it: passes the entitlement down to a grandchild that sets the flag
-    release:
-      name: tenant-team
-      namespace: tenant-acme
-    set:
-      _namespace:
-        vgpu: true
-      gpu:
-        vgpu: true
-      _tenantNamespace: tenant-acme-team
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["namespace.cozystack.io/vgpu"]
-          value: "true"

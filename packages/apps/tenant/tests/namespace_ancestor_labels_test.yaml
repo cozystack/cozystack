@@ -13,6 +13,7 @@ suite: tenant namespace ancestor labels
 templates:
   - templates/namespace.yaml
 set:
+  _tenantContext: {}
   _cluster:
     root-host: example.com
 tests:

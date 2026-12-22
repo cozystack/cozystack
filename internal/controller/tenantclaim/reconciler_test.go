@@ -74,10 +74,55 @@ type env struct {
 	ctx context.Context
 }
 
+// parentContexts are the contexts the tenants above the ones under test
+// already have: tenant-root's from its values Secret, tenant-acme's from
+// tenant-root's.
+var parentContexts = map[string]internalv1alpha1.TenantContext{
+	"tenant-root": {Host: "example.org", Etcd: "tenant-root", Ingress: "tenant-root", Monitoring: "tenant-root", SeaweedFS: "tenant-root"},
+	"tenant-acme": {Host: "acme.example.org", Etcd: "tenant-root", Ingress: "tenant-root", Monitoring: "tenant-acme", SeaweedFS: "tenant-root"},
+}
+
+// fixtureLabel marks the parent allocation withParents adds, which the
+// tests counting allocations leave out.
+const fixtureLabel = "test.cozystack.io/parent-fixture"
+
+// withParents adds what a cluster above the tenants under test holds: the
+// values Secret of tenant-root and the allocation of tenant-acme with its
+// context, unless the test brings its own.
+func withParents(objs []client.Object) []client.Object {
+	given := map[string]bool{}
+	for _, o := range objs {
+		if a, ok := o.(*internalv1alpha1.TenantAllocation); ok {
+			given[a.Name] = true
+			if tc, isParent := parentContexts[a.Name]; isParent && a.Status.Context == nil {
+				a.Status.Context = &tc
+			}
+		}
+		if sec, ok := o.(*corev1.Secret); ok && sec.Namespace == rootNamespace && sec.Name == valuesSecret {
+			given["secret"] = true
+		}
+	}
+	if !given["secret"] {
+		objs = append(objs, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: rootNamespace, Name: valuesSecret},
+			Data:       map[string][]byte{"values.yaml": []byte("_cluster: {}\n_namespace:\n  host: example.org\n  etcd: tenant-root\n  ingress: tenant-root\n  monitoring: tenant-root\n  seaweedfs: tenant-root\n")},
+		})
+	}
+	if !given["tenant-acme"] {
+		tc := parentContexts["tenant-acme"]
+		objs = append(objs, &internalv1alpha1.TenantAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "tenant-acme", Labels: map[string]string{fixtureLabel: "true"}},
+			Spec:       internalv1alpha1.TenantAllocationSpec{Parent: "tenant-root", ClaimRef: internalv1alpha1.TenantClaimReference{Namespace: "tenant-root", Name: "acme", UID: "acme-uid"}},
+			Status:     internalv1alpha1.TenantAllocationStatus{Phase: internalv1alpha1.TenantAllocationBound, Context: &tc},
+		})
+	}
+	return objs
+}
+
 func newEnv(t *testing.T, objs ...client.Object) *env {
 	t.Helper()
 	s := testScheme(t)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(withParents(objs)...).
 		WithStatusSubresource(&internalv1alpha1.TenantClaim{}, &internalv1alpha1.TenantAllocation{}, &helmv2.HelmRelease{}).
 		Build()
 	return &env{
@@ -120,7 +165,13 @@ func (e *env) allocations() []internalv1alpha1.TenantAllocation {
 	if err := e.c.List(e.ctx, list); err != nil {
 		e.t.Fatal(err)
 	}
-	return list.Items
+	out := list.Items[:0]
+	for _, a := range list.Items {
+		if a.Labels[fixtureLabel] == "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func (e *env) release(ns, name string) *helmv2.HelmRelease {

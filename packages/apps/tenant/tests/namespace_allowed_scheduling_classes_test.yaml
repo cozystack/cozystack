@@ -1,21 +1,24 @@
 suite: tenant allowed scheduling classes
 # The namespace annotation is what the scheduling-class admission policy and
 # the lineage webhook read to decide which SchedulingClass an application may
-# select instead of the tenant's own. A parent that constrains placement must
-# pass its list down unchanged, or a child tenant could allow a class its
-# parent does not.
+# select instead of the tenant's own. Which class and list a tenant gets (a
+# parent that constrains placement passes its own down unchanged) is computed
+# by cozystack-controller into the tenant context
+# (internal/controller/tenantclaim/context_test.go); the chart renders it.
 templates:
   - templates/namespace.yaml
 set:
   _cluster:
     root-host: example.com
+  _tenantNamespace: tenant-parent-child
 release:
   name: tenant-child
   namespace: tenant-parent
 tests:
-  - it: allows no class by default
+  - it: allows no class without a list in the context
     set:
-      _tenantNamespace: tenant-parent-child
+      _tenantContext: {}
+      allowedSchedulingClasses: [co-region-a]
     asserts:
       - documentSelector:
           path: kind
@@ -29,11 +32,18 @@ tests:
           path: stringData["values.yaml"]
           pattern: allowedSchedulingClasses
 
-  - it: writes the tenant's own list when the parent constrains nothing
+  - it: renders the context's class and list
     set:
-      allowedSchedulingClasses: [co-region-a, co-region-b]
-      _tenantNamespace: tenant-parent-child
+      _tenantContext:
+        schedulingClass: parent-class
+        allowedSchedulingClasses: [co-region-a, co-region-b]
     asserts:
+      - documentSelector:
+          path: kind
+          value: Namespace
+        equal:
+          path: metadata.labels["scheduler.cozystack.io/scheduling-class"]
+          value: parent-class
       - documentSelector:
           path: kind
           value: Namespace
@@ -46,63 +56,3 @@ tests:
         matchRegex:
           path: stringData["values.yaml"]
           pattern: 'allowedSchedulingClasses: \["co-region-a","co-region-b"\]'
-
-  - it: ignores the tenant's own list under a parent class with no list
-    set:
-      _namespace:
-        schedulingClass: parent-class
-      allowedSchedulingClasses: [co-region-a]
-      _tenantNamespace: tenant-parent-child
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.labels["scheduler.cozystack.io/scheduling-class"]
-          value: parent-class
-      - documentSelector:
-          path: kind
-          value: Namespace
-        notExists:
-          path: metadata.annotations["namespace.cozystack.io/allowed-scheduling-classes"]
-      - documentSelector:
-          path: kind
-          value: Secret
-        notMatchRegex:
-          path: stringData["values.yaml"]
-          pattern: allowedSchedulingClasses
-
-  - it: inherits the parent's list in place of its own
-    set:
-      _namespace:
-        schedulingClass: parent-class
-        allowedSchedulingClasses: [co-region-a]
-      allowedSchedulingClasses: [co-region-a, co-region-b]
-      _tenantNamespace: tenant-parent-child
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.annotations["namespace.cozystack.io/allowed-scheduling-classes"]
-          value: co-region-a
-      - documentSelector:
-          path: kind
-          value: Secret
-        matchRegex:
-          path: stringData["values.yaml"]
-          pattern: 'allowedSchedulingClasses: \["co-region-a"\]'
-
-  - it: inherits the parent's list when the parent has a list but no class
-    set:
-      _namespace:
-        allowedSchedulingClasses: [co-region-a]
-      allowedSchedulingClasses: [co-region-b]
-      _tenantNamespace: tenant-parent-child
-    asserts:
-      - documentSelector:
-          path: kind
-          value: Namespace
-        equal:
-          path: metadata.annotations["namespace.cozystack.io/allowed-scheduling-classes"]
-          value: co-region-a

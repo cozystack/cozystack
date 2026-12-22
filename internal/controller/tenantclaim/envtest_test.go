@@ -96,6 +96,22 @@ func TestEnvtest_TenantClaim(t *testing.T) {
 		}
 	}
 
+	// The chain above the tenant under test: tenant-root's context comes from
+	// the Secret cozystack-basics writes, acme is bound statically like a
+	// migrated tenant, and each passes its context down through its allocation.
+	if err := c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: valuesSecret},
+		StringData: map[string]string{"values.yaml": "_namespace:\n  host: example.org\n  etcd: tenant-root\n  ingress: tenant-root\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, parent := range []*internalv1alpha1.TenantClaim{
+		{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: "root"}, Spec: internalv1alpha1.TenantClaimSpec{AllocationName: "tenant-root"}},
+		{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: "acme"}, Spec: internalv1alpha1.TenantClaimSpec{AllocationName: "tenant-acme", Values: raw(t, map[string]any{"monitoring": true})}},
+	} {
+		if err := c.Create(ctx, parent); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	claimObj := &internalv1alpha1.TenantClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme", Name: "dev-team-2"}}
 	claimObj.Spec.Values = raw(t, map[string]any{"monitoring": true, "modules": map[string]any{"monitoring": map[string]any{"x": 1}}})
 	if err := c.Create(ctx, claimObj); err != nil {
@@ -123,6 +139,32 @@ func TestEnvtest_TenantClaim(t *testing.T) {
 	if hr.Labels[internalv1alpha1.TenantNamespaceLabel] != allocation {
 		t.Fatalf("tenant release labels %v", hr.Labels)
 	}
+
+	contextOf := func(name string) *internalv1alpha1.TenantContext {
+		a := &internalv1alpha1.TenantAllocation{}
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, a); err != nil {
+			return nil
+		}
+		return a.Status.Context
+	}
+	poll("context inherited down the chain", func() (bool, error) {
+		tc := contextOf(allocation)
+		return tc != nil && tc.Host == "dev-team-2.acme.example.org" && tc.Monitoring == allocation && tc.Etcd == "tenant-root" && tc.Ingress == "tenant-root", nil
+	})
+
+	// A change up the chain reaches the child without a resync.
+	acme := &internalv1alpha1.TenantClaim{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-root", Name: "acme"}, acme); err != nil {
+		t.Fatal(err)
+	}
+	acme.Spec.Values = raw(t, map[string]any{"monitoring": true, "host": "acme.example.net"})
+	if err := c.Update(ctx, acme); err != nil {
+		t.Fatal(err)
+	}
+	poll("a parent's new host handed down", func() (bool, error) {
+		tc := contextOf(allocation)
+		return tc != nil && tc.Host == "dev-team-2.acme.example.net", nil
+	})
 
 	// The tenant chart creates the namespace; once it exists the module
 	// release appears with its values from the first render.

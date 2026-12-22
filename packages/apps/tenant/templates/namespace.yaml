@@ -11,86 +11,26 @@
 {{- $existingNS := lookup "v1" "Namespace" "" .Release.Namespace }}
 
 {{- if ne (include "tenant.name" .) "tenant-root" }}
-{{/* Compute namespace values once for use in both Secret and labels */}}
 {{- $tenantName := include "tenant.name" . }}
-{{- $parentNamespace := .Values._namespace | default dict }}
-{{- $parentHost := $parentNamespace.host | default "" }}
-
-{{/* Compute host */}}
-{{- $computedHost := "" }}
-{{- if .Values.host }}
-{{- $computedHost = .Values.host }}
-{{- else if $parentHost }}
-{{- /* The tenant's own name, not the last segment of its namespace: a
-       namespace is "<parent>-<random>" since allocations, and a tenant name
-       may carry dashes. For a tenant from before allocations the two agree. */}}
-{{- $computedHost = printf "%s.%s" (trimPrefix "tenant-" .Release.Name) $parentHost }}
+{{- /* The tenant's context: which namespace serves each service to it, its
+       host, its scheduling constraints and vGPU entitlement. cozystack-controller
+       computes it from the parent's context and this tenant's values and
+       records it on the TenantAllocation (internal/controller/tenantclaim/
+       context.go); this template renders it. Without it every label below
+       would render empty and cut the namespace off its services, so it fails. */}}
+{{- if not (kindIs "map" (index .Values "_tenantContext")) }}
+{{- fail (printf "release %s/%s carries no _tenantContext: the tenant context is computed by cozystack-controller from the TenantClaim of this tenant" .Release.Namespace .Release.Name) }}
 {{- end }}
-
-{{/* Compute service references */}}
-{{- $etcd := $parentNamespace.etcd | default "" }}
-{{- if .Values.etcd }}
-{{- $etcd = $tenantName }}
-{{- end }}
-
-{{- $ingress := $parentNamespace.ingress | default "" }}
-{{- if .Values.ingress }}
-{{- $ingress = $tenantName }}
-{{- end }}
-
-{{/*
-  Gateway reference inherits from the parent, same shape as ingress
-  above: $gateway is the name of the nearest ancestor (inclusive)
-  that owns a Gateway. Apps in this tenant render HTTPRoutes whose
-  parentRefs.namespace points at that owner namespace, and the
-  owner's Gateway lists this namespace in allowedRoutes via the
-  matching namespace.cozystack.io/gateway label.
-
-  Override fires only when the tenant itself owns a Gateway:
-  tenant.gatewayEffective returns "true" only for an explicit
-  tenant.spec.gateway=true, regardless of whether host is derived or
-  custom. In that case the controller renders a separate Gateway in
-  this tenant's namespace, with its own LB Service / IP / Certificate.
-  A tenant with a custom non-derived host that wants its apex routable
-  must set gateway=true explicitly, because no ancestor's cert / Issuer
-  covers that apex.
-
-  Cross-namespace attach is gated by ReferenceGrants rendered by the
-  TenantGateway controller in the owner namespace, one per child
-  that inherits.
-*/}}
-{{- $gateway := $parentNamespace.gateway | default "" }}
-{{- if eq (include "tenant.gatewayEffective" .) "true" }}
-{{- $gateway = $tenantName }}
-{{- end }}
-
-{{- $monitoring := $parentNamespace.monitoring | default "" }}
-{{- if .Values.monitoring }}
-{{- $monitoring = $tenantName }}
-{{- end }}
-
-{{- $seaweedfs := $parentNamespace.seaweedfs | default "" }}
-{{- if .Values.seaweedfs }}
-{{- $seaweedfs = $tenantName }}
-{{- end }}
-
-{{/* SchedulingClass: inherited from parent, can be set if parent has none */}}
-{{- $schedulingClass := $parentNamespace.schedulingClass | default "" }}
-{{- if and (not $schedulingClass) .Values.schedulingClass }}
-{{- $schedulingClass = .Values.schedulingClass }}
-{{- end }}
-
-{{/*
-  Classes an application may pick in place of the tenant class. A parent that
-  constrains placement passes its list down unchanged, so a child tenant
-  cannot allow what its parent does not.
-*/}}
-{{- $allowedSchedulingClasses := .Values.allowedSchedulingClasses | default list }}
-{{- if or $parentNamespace.schedulingClass $parentNamespace.allowedSchedulingClasses }}
-{{- $allowedSchedulingClasses = $parentNamespace.allowedSchedulingClasses | default list }}
-{{- end }}
-
-{{- $vgpu := and (eq (printf "%v" ($parentNamespace.vgpu | default false)) "true") (eq (printf "%v" ((.Values.gpu).vgpu | default false)) "true") }}
+{{- $context := index .Values "_tenantContext" | default dict }}
+{{- $etcd := $context.etcd | default "" }}
+{{- $ingress := $context.ingress | default "" }}
+{{- $gateway := $context.gateway | default "" }}
+{{- $monitoring := $context.monitoring | default "" }}
+{{- $seaweedfs := $context.seaweedfs | default "" }}
+{{- $computedHost := $context.host | default "" }}
+{{- $schedulingClass := $context.schedulingClass | default "" }}
+{{- $allowedSchedulingClasses := $context.allowedSchedulingClasses | default list }}
+{{- $vgpu := eq (printf "%v" ($context.vgpu | default false)) "true" }}
 ---
 apiVersion: v1
 kind: Namespace

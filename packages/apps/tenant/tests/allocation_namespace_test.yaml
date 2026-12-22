@@ -9,8 +9,8 @@ templates:
 set:
   _cluster:
     root-host: example.com
-  _namespace:
-    host: acme.example.com
+  _tenantContext:
+    host: dev-team-2.acme.example.com
     monitoring: tenant-acme
     etcd: tenant-root
 tests:
@@ -39,20 +39,9 @@ tests:
           path: metadata.labels["tenant.cozystack.io/tenant-root"]
           value: ""
 
-  - it: inherits the parent's monitoring without its own
-    template: templates/namespace.yaml
-    release:
-      name: tenant-dev-team-2
-      namespace: tenant-acme
-    set:
-      _tenantNamespace: tenant-acme-x9p2m
-    asserts:
-      - documentIndex: 0
-        equal:
-          path: metadata.labels["namespace.cozystack.io/monitoring"]
-          value: tenant-acme
-
-  - it: points the subtree at its own namespace when monitoring is on
+  # What each label holds is the controller's to compute
+  # (internal/controller/tenantclaim/context_test.go); the chart renders it.
+  - it: renders the labels and the values Secret from the tenant context
     template: templates/namespace.yaml
     release:
       name: tenant-dev-team-2
@@ -64,20 +53,35 @@ tests:
       - documentIndex: 0
         equal:
           path: metadata.labels["namespace.cozystack.io/monitoring"]
-          value: tenant-acme-x9p2m
-
-  - it: derives the host from the dashed tenant name
-    template: templates/namespace.yaml
-    release:
-      name: tenant-dev-team-2
-      namespace: tenant-acme
-    set:
-      _tenantNamespace: tenant-acme-x9p2m
-    asserts:
+          value: tenant-acme
       - documentIndex: 0
         equal:
           path: metadata.labels["namespace.cozystack.io/host"]
           value: dev-team-2.acme.example.com
+      - documentIndex: 0
+        equal:
+          path: metadata.labels["namespace.cozystack.io/etcd"]
+          value: tenant-root
+      - documentIndex: 0
+        equal:
+          path: metadata.labels["namespace.cozystack.io/ingress"]
+          value: ""
+      - documentIndex: 1
+        matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^_namespace:\n  etcd: "tenant-root"\n  ingress: ""\n  gateway: ""\n  monitoring: "tenant-acme"\n  seaweedfs: ""\n  host: "dev-team-2.acme.example.com"$'
+
+  - it: refuses to render without the tenant context
+    template: templates/namespace.yaml
+    release:
+      name: tenant-dev
+      namespace: tenant-acme
+    set:
+      _tenantNamespace: tenant-acme-x9p2m
+      _tenantContext: null
+    asserts:
+      - failedTemplate:
+          errorPattern: carries no _tenantContext
 
   - it: places module releases in the allocated namespace
     template: templates/etcd.yaml

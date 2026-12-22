@@ -151,6 +151,51 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              context:
+                description: |-
+                  Context is what the tenant namespace inherits and hands down: the
+                  namespaces whose services it uses, its host, its scheduling
+                  constraints. cozystack-controller computes it from the parent
+                  allocation's context and the claim's values; the tenant chart renders
+                  the namespace labels and the cozystack-values Secret from it, and the
+                  children of the tenant compute theirs from it.
+                properties:
+                  allowedSchedulingClasses:
+                    description: AllowedSchedulingClasses an application may pick
+                      in place of SchedulingClass.
+                    items:
+                      type: string
+                    type: array
+                  etcd:
+                    description: Etcd is the namespace whose etcd the tenant's clusters
+                      use.
+                    type: string
+                  gateway:
+                    description: Gateway is the namespace whose Gateway publishes
+                      the tenant's apps.
+                    type: string
+                  host:
+                    description: Host is the DNS apex of the tenant.
+                    type: string
+                  ingress:
+                    description: Ingress is the namespace whose ingress publishes
+                      the tenant's apps.
+                    type: string
+                  monitoring:
+                    description: Monitoring is the namespace whose monitoring stack
+                      the tenant reports to.
+                    type: string
+                  schedulingClass:
+                    description: SchedulingClass places the tenant's workloads.
+                    type: string
+                  seaweedfs:
+                    description: SeaweedFS is the namespace whose object storage the
+                      tenant uses.
+                    type: string
+                  vgpu:
+                    description: VGPU entitles the tenant to virtual GPUs.
+                    type: boolean
+                type: object
               phase:
                 description: Phase of the allocation.
                 enum:
