@@ -5,6 +5,11 @@
 # and dry-run previews (a dry-run stores nothing), and saves them in
 # HelmRelease.spec.values. Changes here never modify or re-render existing
 # applications; edit their saved spec to change their settings.
+# A tenant module (etcds, ingresses, infos, monitorings, seaweedfses,
+# computeplanes) takes its kind's entry the same way when a Tenant write turns
+# it on, by creating the Tenant with it or by switching it on later: the entry
+# is merged under the Tenant's spec.modules.<module> and stored there.
+# Writes that leave the module on do not take it again.
 #
 # Nonempty objects with declared properties merge recursively. Arrays, dictionaries
 # (additionalProperties), free-form objects and objects whose schema marks

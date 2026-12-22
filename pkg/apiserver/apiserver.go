@@ -279,18 +279,18 @@ func (c completedConfig) New() (*CozyServer, error) {
 
 	// --- dynamically-configured, per-tenant resources ---
 	appsV1alpha1Storage := map[string]rest.Storage{}
-	schemasByKind := map[string]string{}
+	modulesByKind := map[string]applicationstorage.TenantModuleSource{}
 	var tenantStorage *applicationstorage.REST
 	for _, resConfig := range c.ResourceConfig.Resources {
 		storage := applicationstorage.NewREST(cli, watchCli, defaultsCache, &resConfig)
 		appsV1alpha1Storage[resConfig.Application.Plural] = cozyregistry.RESTInPeace(storage)
-		schemasByKind[resConfig.Application.Kind] = resConfig.Application.OpenAPISchema
+		modulesByKind[resConfig.Application.Kind] = applicationstorage.TenantModuleSource{Plural: resConfig.Application.Plural, OpenAPISchema: resConfig.Application.OpenAPISchema}
 		if resConfig.Application.Kind == appsvalidation.TenantKind {
 			tenantStorage = storage
 		}
 	}
 	if tenantStorage != nil {
-		tenantStorage.SetTenantModules(schemasByKind)
+		tenantStorage.SetTenantModules(modulesByKind)
 	}
 	if err := InstallAppsAPIGroup(s.GenericAPIServer, appsV1alpha1Storage); err != nil {
 		return nil, err

@@ -108,6 +108,9 @@ func validateTenantClaimNamespace(parent, name string) field.ErrorList {
 }
 
 func (r *REST) createTenantClaim(ctx context.Context, app *appsv1alpha1.Application, options *metav1.CreateOptions) (runtime.Object, error) {
+	if err := r.applyModuleInstallationDefaults(ctx, app, nil); err != nil {
+		return nil, err
+	}
 	if errs, err := r.defaultTenantModules(app); err != nil {
 		return nil, apierrors.NewBadRequest(err.Error())
 	} else if len(errs) > 0 {
@@ -259,6 +262,13 @@ func (r *REST) updateTenant(ctx context.Context, name string, objInfo rest.Updat
 	}
 	if len(emptied) > 0 {
 		warning.AddWarning(ctx, "", emptyFieldsWarning(emptied))
+	}
+	var storedValues []byte
+	if claim.Spec.Values != nil {
+		storedValues = claim.Spec.Values.Raw
+	}
+	if err := r.applyModuleInstallationDefaults(ctx, app, storedValues); err != nil {
+		return nil, false, err
 	}
 	if errs, err := r.defaultTenantModules(app); err != nil {
 		return nil, false, apierrors.NewBadRequest(err.Error())

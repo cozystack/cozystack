@@ -184,10 +184,15 @@ func decodeValues(raw *apiextensionsv1.JSON) (tenantValues, error) {
 // enabled reports whether the module is on: its boolean is true, or it has
 // no switch.
 func (v tenantValues) enabled(m Module) bool {
+	return ModuleEnabled(v, m)
+}
+
+// ModuleEnabled reports whether a Tenant with these values has the module on.
+func ModuleEnabled(values map[string]any, m Module) bool {
 	if m.AlwaysOn {
 		return true
 	}
-	on, _ := v[m.Key].(bool)
+	on, _ := values[m.Key].(bool)
 	return on
 }
 
