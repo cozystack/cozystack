@@ -17,6 +17,7 @@ limitations under the License.
 package tenantclaim
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -24,6 +25,8 @@ import (
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const (
@@ -63,6 +66,10 @@ type Module struct {
 	// The logic a module chart used to carry in its templates lives here,
 	// so the chart is left with rendering. Nil passes the settings through.
 	Values func(settings map[string]any) (map[string]any, error)
+	// Cleanup deletes what the uninstalled module release leaves behind in
+	// the tenant namespace. A module with one holds its release with
+	// CleanupFinalizer until it has run.
+	Cleanup func(ctx context.Context, reader client.Reader, c client.Writer, namespace string) error
 }
 
 // Modules are the modules this controller reconciles. The tenant chart keeps
@@ -78,6 +85,7 @@ var Modules = []Module{
 		// the operator avoids an install failure on a cold start.
 		DependsOn: []helmv2.DependencyReference{{Name: "victoria-metrics-operator", Namespace: "cozy-victoria-metrics-operator"}},
 		Values:    monitoringReleaseValues,
+		Cleanup:   monitoringCleanup,
 	},
 }
 
@@ -182,6 +190,9 @@ func applyModuleRelease(hr *helmv2.HelmRelease, m Module, allocation string, val
 	hr.Labels[appKindLabel] = m.Kind
 	hr.Labels[appGroupLabel] = appsGroup
 	hr.Labels[appNameLabel] = m.Release
+	if m.Cleanup != nil {
+		controllerutil.AddFinalizer(hr, CleanupFinalizer)
+	}
 
 	retry := metav1.Duration{Duration: 30 * time.Second}
 	retries := -1
@@ -190,8 +201,8 @@ func applyModuleRelease(hr *helmv2.HelmRelease, m Module, allocation string, val
 	hr.Spec.DependsOn = m.DependsOn
 	hr.Spec.Interval = metav1.Duration{Duration: 5 * time.Minute}
 	hr.Spec.Timeout = &metav1.Duration{Duration: 10 * time.Minute}
-	// Install remediation is an uninstall, which runs the module chart's
-	// cleanup Job and deletes its storage; RetryOnFailure retries instead.
+	// Install remediation is an uninstall, which the module cleanup used to
+	// follow with deleting its storage; RetryOnFailure retries instead.
 	// See packages/apps/tenant/templates/monitoring.yaml before this moved.
 	hr.Spec.Install = &helmv2.Install{
 		Strategy:    &helmv2.InstallStrategy{Name: string(helmv2.ActionStrategyRetryOnFailure), RetryInterval: &retry},

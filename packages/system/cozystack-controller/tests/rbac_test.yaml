@@ -54,3 +54,16 @@ tests:
             apiGroups: ["objectstorage.k8s.io"]
             resources: ["bucketaccessclasses", "bucketclaims"]
             verbs: ["get"]
+  # The tenant module cleanup replaced the post-delete hook Jobs of the module
+  # charts; it deletes the module storage, and no other PVC write is needed.
+  - it: lets the tenant module cleanup delete the module storage
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["persistentvolumeclaims"]
+            verbs: ["delete"]
