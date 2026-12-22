@@ -81,8 +81,10 @@ type WorkloadMonitorReconciler struct {
 	// run.
 	SeaweedfsMetricsEndpoint string
 	// dataVolumes watches CDI DataVolumes, which ship with the IaaS bundle only.
-	dataVolumes  kindWatch
-	reconciledMu sync.Mutex
+	dataVolumes kindWatch
+	// operatorResources watches the kinds in operatorKinds, by index.
+	operatorResources [len(operatorKinds)]kindWatch
+	reconciledMu      sync.Mutex
 	// reconciled is closed by the first Reconcile. controller-runtime starts the
 	// workers only after the controller has started its sources
 	// (pkg/internal/controller/controller.go, Controller.Start), so from then on
@@ -231,6 +233,7 @@ func (r *WorkloadMonitorReconciler) dataVolumesMessage(ctx context.Context, moni
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=objectstorage.k8s.io,resources=bucketclaims,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cdi.kubevirt.io,resources=datavolumes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=psmdb.percona.com,resources=perconaservermongodbs,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
 
 // isBucketClaimReady checks if the BucketClaim has been provisioned.
@@ -1082,6 +1085,19 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 	}
 
+	operatorWatches := make([]*kindWatch, len(operatorKinds))
+	for i := range operatorWatches {
+		operatorWatches[i] = &r.operatorResources[i]
+	}
+	operator := readOperatorResources(ctx, monitor, operatorKinds[:], operatorWatches)
+	if operator.err != nil {
+		logger.Error(operator.err, "Unable to read operator resources for WorkloadMonitor, keeping the last operator verdict", "monitor", monitor.Name)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(monitor, corev1.EventTypeWarning, "OperatorResourcesUnavailable",
+				"Failed to read operator resources, keeping the last operator verdict: %v", operator.err)
+		}
+	}
+
 	pvcList := &corev1.PersistentVolumeClaimList{}
 	if err := r.List(
 		ctx,
@@ -1218,9 +1234,21 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 				fresh.Status.Reason = cozyv1alpha1.WorkloadMonitorReasonDataVolumeNotReady
 			}
 		} else if fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonBucketClaimNotReady ||
-			fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonJobFailed {
+			fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonJobFailed ||
+			fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonOperatorResourceNotReady {
 			fresh.Status.Message = ""
 			fresh.Status.Reason = ""
+		}
+		// An operator verdict is sticky the same way, below a DataVolume one.
+		if fresh.Status.Message == "" {
+			switch {
+			case operator.message != "":
+				fresh.Status.Message = operator.message
+				fresh.Status.Reason = cozyv1alpha1.WorkloadMonitorReasonOperatorResourceNotReady
+			case !operator.read && stored.Reason == cozyv1alpha1.WorkloadMonitorReasonOperatorResourceNotReady:
+				fresh.Status.Message = stored.Message
+				fresh.Status.Reason = stored.Reason
+			}
 		}
 		if fresh.Status.Message == "" && jobsMessage != "" {
 			fresh.Status.Message = jobsMessage
@@ -1243,14 +1271,15 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
-	// Returning the metrics or DataVolume error makes the failure count in
-	// controller-runtime's reconcile error metrics and retries with backoff
-	// instead of quietly waiting for the next periodic requeue.
-	if podErr := errors.Join(podErrors...); podErr != nil || bucketMetricsErr != nil || dataVolumesErr != nil {
-		return ctrl.Result{}, errors.Join(podErr, bucketMetricsErr, dataVolumesErr)
+	// Returning the metrics, DataVolume or operator resource error makes the
+	// failure count in controller-runtime's reconcile error metrics and
+	// retries with backoff instead of quietly waiting for the next periodic
+	// requeue.
+	if podErr := errors.Join(podErrors...); podErr != nil || bucketMetricsErr != nil || dataVolumesErr != nil || operator.err != nil {
+		return ctrl.Result{}, errors.Join(podErr, bucketMetricsErr, dataVolumesErr, operator.err)
 	}
 
-	if dataVolumeWatchSyncing {
+	if dataVolumeWatchSyncing || operator.syncing {
 		return ctrl.Result{RequeueAfter: kindWatchSyncRequeue}, nil
 	}
 
@@ -1298,9 +1327,10 @@ func (r *WorkloadMonitorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// A watch on a kind whose CRD is absent never syncs, and controller-runtime
 	// does not start a controller with unsynced caches. CDI ships with the IaaS
 	// bundle only and can be installed while this controller is running, so
-	// the DataVolume watch is added once the kind appears rather than at setup.
+	// the DataVolume watch, like each operator resource watch, is added once
+	// its kind appears rather than at setup.
 	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		r.watchKind(ctx, &r.dataVolumes, dataVolumeGVK, mgr.GetRESTMapper(), c, mgr.GetCache(), kindWatchPollInterval)
+		r.watchOptionalKinds(ctx, mgr.GetRESTMapper(), c, mgr.GetCache(), kindWatchPollInterval)
 		return nil
 	}))
 }

@@ -54,6 +54,10 @@ type kindWatch struct {
 	// adds an event handler to the informer and never removes it, so a retry
 	// waits for the sync instead of watching again.
 	started bool
+	// absent is set while the API server does not serve the kind, so it has no
+	// objects. It stays false until the first lookup: a restarted controller
+	// does not know yet, and must keep a stored verdict.
+	absent bool
 }
 
 func (w *kindWatch) getReader() (client.Reader, error) {
@@ -63,6 +67,18 @@ func (w *kindWatch) getReader() (client.Reader, error) {
 		return nil, errKindWatchSyncing
 	}
 	return w.reader, nil
+}
+
+func (w *kindWatch) isAbsent() bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.absent
+}
+
+func (w *kindWatch) setAbsent(absent bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.absent = absent
 }
 
 func (w *kindWatch) setSyncing(syncing bool) {
@@ -93,9 +109,23 @@ type sourceWatcher interface {
 // wait on.
 func (r *WorkloadMonitorReconciler) tryStartKindWatch(ctx context.Context, w *kindWatch, gvk schema.GroupVersionKind, mapper meta.RESTMapper, c sourceWatcher, informers cache.Cache, syncTimeout time.Duration) (bool, error) {
 	served, err := kindServed(mapper, gvk)
-	if err != nil || !served {
+	if err != nil {
 		return false, err
 	}
+	if !served {
+		if w.isAbsent() {
+			return false, nil
+		}
+		w.setAbsent(true)
+		// A reconcile that ran before this lookup kept its stored verdict,
+		// and a kind that is gone sends no event to reconsider it.
+		if err := c.Watch(source.Func(r.enqueueMonitorsWithVerdict)); err != nil {
+			w.setAbsent(false)
+			return false, fmt.Errorf("queueing monitors with a verdict: %w", err)
+		}
+		return false, nil
+	}
+	w.setAbsent(false)
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(gvk)
 	if !w.started {
@@ -169,4 +199,20 @@ func (r *WorkloadMonitorReconciler) watchKind(ctx context.Context, w *kindWatch,
 		}
 		return done, nil
 	})
+}
+
+// watchOptionalKinds runs watchKind for DataVolumes and for every kind in
+// operatorKinds until each watch is added or the manager stops.
+func (r *WorkloadMonitorReconciler) watchOptionalKinds(ctx context.Context, mapper meta.RESTMapper, c sourceWatcher, informers cache.Cache, interval time.Duration) {
+	var wg sync.WaitGroup
+	watch := func(w *kindWatch, gvk schema.GroupVersionKind) {
+		wg.Go(func() {
+			r.watchKind(ctx, w, gvk, mapper, c, informers, interval)
+		})
+	}
+	watch(&r.dataVolumes, dataVolumeGVK)
+	for i := range operatorKinds {
+		watch(&r.operatorResources[i], operatorKinds[i].gvk)
+	}
+	wg.Wait()
 }

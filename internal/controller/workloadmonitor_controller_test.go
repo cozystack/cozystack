@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2075,6 +2076,9 @@ func TestDataVolumeAPIServed_DiscoveryErrorIsReturned(t *testing.T) {
 // startingWatcher starts every source it is given, as a controller that has
 // already started its sources does.
 type startingWatcher struct {
+	// mu serialises Watch, as the controller does: each kind has its own
+	// goroutine calling it.
+	mu      sync.Mutex
 	sources []source.Source
 	err     error
 	// onWatch runs when Watch is called, before the source starts.
@@ -2083,6 +2087,8 @@ type startingWatcher struct {
 }
 
 func (w *startingWatcher) Watch(src source.Source) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.onWatch != nil {
 		w.onWatch()
 	}

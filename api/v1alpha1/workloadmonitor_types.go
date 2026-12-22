@@ -43,6 +43,12 @@ const WorkloadMonitorReasonDataVolumeNotReady = "DataVolumeNotReady"
 // that is not operational because a BucketClaim it selects is not provisioned.
 const WorkloadMonitorReasonBucketClaimNotReady = "BucketClaimNotReady"
 
+// WorkloadMonitorReasonOperatorResourceNotReady is the status Reason of a
+// monitor that is not operational because the operator has not applied the
+// current spec of a resource it reconciles for the workload, such as a
+// PerconaServerMongoDB the monitor selects, or reports an error on it.
+const WorkloadMonitorReasonOperatorResourceNotReady = "OperatorResourceNotReady"
+
 // WorkloadMonitorReasonJobFailed is the status Reason of a monitor that is not
 // operational because a Job it selects, opted in with
 // WorkloadMonitorReportFailureLabel, has failed.
