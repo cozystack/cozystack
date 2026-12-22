@@ -1,8 +1,6 @@
 suite: monitoring-system HelmRelease readiness gate
 templates:
   - templates/helmrelease.yaml
-values:
-  - values/system.yaml
 
 release:
   name: monitoring
@@ -27,26 +25,22 @@ tests:
           path: spec.waitStrategy.name
           value: poller
 
-  # cozystack-controller derives the system values (shape cut, key checks;
-  # internal/controller/tenantclaim/monitoring.go); the chart passes them on.
-  - it: passes the derived system values through as they are
+  - it: passes tenant-set oidc values through to the inner chart
     set:
-      oidc.mode: None
-      _systemValues:
-        oidc:
-          mode: System
-          users:
-            - email: alice@example.com
-              role: Admin
+      oidc.mode: System
+      oidc.users:
+        - email: alice@example.com
+          role: Admin
     asserts:
       - equal:
-          path: spec.values
-          value:
-            oidc:
-              mode: System
-              users:
-                - email: alice@example.com
-                  role: Admin
+          path: spec.values.oidc.mode
+          value: System
+      - equal:
+          path: spec.values.oidc.users[0].email
+          value: alice@example.com
+      - equal:
+          path: spec.values.oidc.users[0].role
+          value: Admin
 
   - it: gates readiness on the VLCluster status.updateStatus
     asserts:
@@ -130,7 +124,115 @@ tests:
           path: spec.healthCheckExprs[3].failed
           value: "has(status.updateStatus) && status.updateStatus != 'operational' && status.updateStatus != 'expanding'"
 
-  # The schema of the Monitoring application still guards its own settings.
+  # The collector a central tenant writes through enforces the rate the
+  # platform sets for it, so its image is the platform's. The apps API defaults the
+  # Monitoring spec but does not prune keys its schema leaves out, so a key set
+  # there would otherwise reach the inner chart and swap the collector for one
+  # without the limiter.
+  - it: does not pass a collector image set on the Monitoring application through
+    set:
+      tracingCollector:
+        enabled: true
+        replicas: 1
+        samplingPercentage: 10
+        image: docker.io/example/collector:1
+    asserts:
+      - notExists:
+          path: spec.values.tracingCollector.image
+      - equal:
+          path: spec.values.tracingCollector.replicas
+          value: 1
+
+  # The Grafana pod may reach a central tenant's vmauth and mounts the Secret
+  # a tenant names in oidc.customConfig.secretRef, so an image of the tenant's
+  # choosing could read a login from it; the image is the platform's too.
+  - it: does not pass a Grafana image set on the Monitoring application through
+    set:
+      grafana:
+        image: docker.io/example/grafana:1
+        resources:
+          requests:
+            cpu: 100m
+    asserts:
+      - notExists:
+          path: spec.values.grafana.image
+      - equal:
+          path: spec.values.grafana.resources.requests.cpu
+          value: 100m
+
+  # Both maps reach the inner chart key by key: a label key becomes a vmagent
+  # label name and an OIDC key a grafana.ini key, so a key that is neither
+  # would reach those configs unchecked.
+  - it: refuses an external label key that is not a label name
+    set:
+      vmagent:
+        externalLabels:
+          $tplYaml: '{{ print "x" }}'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vmagent.externalLabels key "\$tplYaml" must be a label name'
+
+  - it: refuses an OIDC config key that is not a grafana.ini key
+    set:
+      oidc:
+        mode: CustomConfig
+        customConfig:
+          config:
+            "client_id\n[server]\nroot_url": x
+    asserts:
+      - failedTemplate:
+          errorPattern: 'oidc.customConfig.config key ".*" must be a grafana.ini key'
+
+  - it: passes label and OIDC config keys of the right shape through
+    set:
+      vmagent:
+        externalLabels:
+          cluster: tenant-a
+          _region: eu
+      oidc:
+        mode: CustomConfig
+        customConfig:
+          config:
+            client_id: grafana
+            role_attribute_path: role
+    asserts:
+      - equal:
+          path: spec.values.vmagent.externalLabels
+          value:
+            cluster: tenant-a
+            _region: eu
+      - equal:
+          path: spec.values.oidc.customConfig.config
+          value:
+            client_id: grafana
+            role_attribute_path: role
+
+  # A label value may be any UTF-8; the inner chart quotes it.
+  - it: passes a cluster label of any characters through
+    set:
+      vmagent:
+        externalLabels:
+          cluster: "prod: eu/west #1"
+    asserts:
+      - equal:
+          path: spec.values.vmagent.externalLabels.cluster
+          value: "prod: eu/west #1"
+
+  # The inner chart turns it into the store's disk cap; a key missing from the
+  # child value shape is cut before it gets there, and the store runs uncapped.
+  - it: passes a logs store disk cap through
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          storageClassName: replicated
+          retentionDiskUsage: 8Gi
+    asserts:
+      - equal:
+          path: spec.values.logsStorages[0].retentionDiskUsage
+          value: 8Gi
+
   - it: refuses a logs store disk cap that is not a Kubernetes quantity
     set:
       logsStorages:
