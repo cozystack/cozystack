@@ -236,14 +236,14 @@ spec:
             # transient delete failure must not skip the remaining cleanup.
             kubectl -n "$ns" delete rolebinding vap-probe-tenant-create --ignore-not-found || true
             kubectl -n "$ns" delete role vap-probe-tenant-create --ignore-not-found || true
-            kubectl -n "$ns" delete tenants.apps.cozystack.io vaphostprobe --ignore-not-found || true
+            kubectl -n "$ns" delete tenants.core.cozystack.io vaphostprobe --ignore-not-found || true
           }
           trap cleanup EXIT
           out=$(kubectl --as="system:serviceaccount:${ns}:default" \
                         --as-group=system:serviceaccounts \
                         --as-group="system:serviceaccounts:${ns}" \
             apply -n "$ns" -f - 2>&1 <<EOF
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: vaphostprobe
@@ -848,7 +848,7 @@ spec:
     try:
     - apply:
         resource:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: gwprop
@@ -881,7 +881,7 @@ spec:
     finally:
     - delete:
         ref:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           name: gwprop
 ---
@@ -897,7 +897,7 @@ spec:
     try:
     - apply:
         resource:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: gwparent
@@ -916,7 +916,7 @@ spec:
     try:
     - apply:
         resource:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: gwchild
@@ -957,13 +957,13 @@ spec:
     finally:
     - delete:
         ref:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           name: gwchild
           namespace: tenant-test-gwparent
     - delete:
         ref:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           name: gwparent
 ---
@@ -1016,7 +1016,7 @@ spec:
 
           # Parent tenant owns the Gateway.
           kubectl apply -n "$ns" -f - <<EOF
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: rparent
@@ -1028,7 +1028,7 @@ spec:
 
           # Child tenant inherits the parent Gateway.
           kubectl apply -n tenant-test-rparent -f - <<EOF
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: rchild
@@ -1114,7 +1114,7 @@ spec:
     try:
     - apply:
         resource:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: pw

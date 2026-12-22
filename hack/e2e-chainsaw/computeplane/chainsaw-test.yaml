@@ -62,7 +62,7 @@ spec:
 
     - apply:
         resource:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: cplane
@@ -388,7 +388,7 @@ spec:
           . hack/e2e-chainsaw/_lib/run-kubernetes.sh
           ns=tenant-cplane
           failed=0
-          if ! tenant=$(timeout 60 kubectl -n tenant-root get tenants.apps.cozystack.io cplane --ignore-not-found -o name); then
+          if ! tenant=$(timeout 60 kubectl -n tenant-root get tenants.core.cozystack.io cplane --ignore-not-found -o name); then
             echo "» ERROR: could not read Tenant cplane" >&2
             exit 1
           fi
@@ -412,7 +412,7 @@ spec:
                  failed=1 ;;
             esac
           fi
-          if ! timeout 60 kubectl -n tenant-root patch tenants.apps.cozystack.io cplane \
+          if ! timeout 60 kubectl -n tenant-root patch tenants.core.cozystack.io cplane \
               --type merge --patch '{"spec":{"computeplane":false}}'; then
             echo "» ERROR: could not turn the computeplane module off" >&2
             exit 1

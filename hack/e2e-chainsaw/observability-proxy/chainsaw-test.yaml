@@ -51,14 +51,14 @@ spec:
     try:
     - apply:
         resource:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: logsa
           spec: {}
     - apply:
         resource:
-          apiVersion: apps.cozystack.io/v1alpha1
+          apiVersion: core.cozystack.io/v1alpha1
           kind: Tenant
           metadata:
             name: logsb

@@ -10,7 +10,7 @@ print_header "Step 2: Create Tenants"
 # --- tenant colocate ---
 log_step "Tenant: colocate (schedulingClass: colocate)"
 
-show_manifest "apiVersion: apps.cozystack.io/v1alpha1
+show_manifest "apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: colocate
@@ -21,7 +21,7 @@ spec:
 pause
 
 kubectl apply -f - <<'EOF'
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: colocate
@@ -37,7 +37,7 @@ separator
 # --- tenant onepernode ---
 log_step "Tenant: onepernode (schedulingClass: one-per-node)"
 
-show_manifest "apiVersion: apps.cozystack.io/v1alpha1
+show_manifest "apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: onepernode
@@ -48,7 +48,7 @@ spec:
 pause
 
 kubectl apply -f - <<'EOF'
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: onepernode
@@ -64,7 +64,7 @@ separator
 # --- tenant spread ---
 log_step "Tenant: spread (schedulingClass: spread-evenly)"
 
-show_manifest "apiVersion: apps.cozystack.io/v1alpha1
+show_manifest "apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: spread
@@ -75,7 +75,7 @@ spec:
 pause
 
 kubectl apply -f - <<'EOF'
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: spread
@@ -91,7 +91,7 @@ separator
 # --- tenant node2 ---
 log_step "Tenant: node2 (schedulingClass: pin-to-node2)"
 
-show_manifest "apiVersion: apps.cozystack.io/v1alpha1
+show_manifest "apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: node2
@@ -102,7 +102,7 @@ spec:
 pause
 
 kubectl apply -f - <<'EOF'
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: node2

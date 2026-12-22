@@ -239,7 +239,7 @@
   # front-proxy identity and answers as system:anonymous (403). The Available
   # wait in the previous test does not cover that. Prove an AUTHENTICATED
   # request against the actual resource succeeds before the patch's own GET.
-  timeout 120 sh -ec 'until kubectl get tenants.apps.cozystack.io root -n tenant-root >/dev/null 2>&1; do sleep 2; done'
+  timeout 120 sh -ec 'until kubectl get tenants.core.cozystack.io root -n tenant-root >/dev/null 2>&1; do sleep 2; done'
   local storage_class
   storage_class="${COZY_E2E_STORAGE_CLASS:-replicated}"
   case "$storage_class" in
@@ -415,9 +415,9 @@
   # from the tenant name, so a dashed name is fine. The API stores the
   # Tenant and returns at once; the namespace shows up in status once the
   # claim is bound.
-  kubectl delete tenants.apps.cozystack.io foo-bar -n tenant-root --ignore-not-found
+  kubectl delete tenants.core.cozystack.io foo-bar -n tenant-root --ignore-not-found
   kubectl apply -f - <<EOF
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: foo-bar
@@ -426,7 +426,7 @@ spec: {}
 EOF
   local ns=""
   for _ in $(seq 1 60); do
-    ns=$(kubectl get tenants.apps.cozystack.io foo-bar -n tenant-root -o jsonpath='{.status.namespace}')
+    ns=$(kubectl get tenants.core.cozystack.io foo-bar -n tenant-root -o jsonpath='{.status.namespace}')
     [ -n "$ns" ] && break
     sleep 2
   done
@@ -437,13 +437,40 @@ EOF
   esac
   kubectl get tenantallocations.internal.cozystack.io "$ns" -o jsonpath='{.spec.claimRef.name}' | grep -qx foo-bar
   kubectl wait namespace "$ns" --for=jsonpath='{.status.phase}'=Active --timeout=5m
-  kubectl delete tenants.apps.cozystack.io foo-bar -n tenant-root --timeout=5m
+  kubectl delete tenants.core.cozystack.io foo-bar -n tenant-root --timeout=5m
+}
+
+@test "A Tenant written through either group reads back the same through both" {
+  # tenants.core.cozystack.io is the primary kind and tenants.apps.cozystack.io
+  # the compatibility view; both project one TenantClaim.
+  kubectl delete tenants.core.cozystack.io twoview -n tenant-root --ignore-not-found --timeout=5m
+  kubectl apply -f - <<EOF
+apiVersion: core.cozystack.io/v1alpha1
+kind: Tenant
+metadata:
+  name: twoview
+  namespace: tenant-root
+spec:
+  resourceQuotas:
+    cpu: "1"
+EOF
+  kubectl get tenants.apps.cozystack.io twoview -n tenant-root -o jsonpath='{.spec.resourceQuotas.cpu}' | grep -qx 1
+  kubectl patch tenants.apps.cozystack.io twoview -n tenant-root --type merge --patch '{"spec":{"resourceQuotas":{"cpu":"2"}}}'
+  kubectl get tenants.core.cozystack.io twoview -n tenant-root -o jsonpath='{.spec.resourceQuotas.cpu}' | grep -qx 2
+  kubectl patch tenants.core.cozystack.io twoview -n tenant-root --type merge --patch '{"spec":{"resourceQuotas":{"cpu":"3"}}}'
+  kubectl get tenants.apps.cozystack.io twoview -n tenant-root -o jsonpath='{.spec.resourceQuotas.cpu}' | grep -qx 3
+  kubectl get tenantclaims.internal.cozystack.io twoview -n tenant-root -o jsonpath='{.spec.values.resourceQuotas.cpu}' | grep -qx 3
+  # A bare "tenants" resolves to the primary kind.
+  kubectl get tenants twoview -n tenant-root -o jsonpath='{.apiVersion}' | grep -qx core.cozystack.io/v1alpha1
+  kubectl delete tenants.apps.cozystack.io twoview -n tenant-root --timeout=5m
+  run kubectl get tenants.core.cozystack.io twoview -n tenant-root
+  [ "$status" -ne 0 ]
 }
 
 @test "Create tenant with isolated mode enabled" {
-  kubectl -n tenant-root get tenants.apps.cozystack.io test ||
+  kubectl -n tenant-root get tenants.core.cozystack.io test ||
   kubectl apply -f - <<EOF
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: test
@@ -669,7 +696,7 @@ EOF
   kubectl get validatingadmissionpolicybinding cozystack-tenant-namespace-delete-policy
 
   kubectl apply -f - <<EOF
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: deleteprobe
@@ -682,7 +709,7 @@ EOF
   # The namespace is allocated by cozystack-controller; its name does not
   # spell the tenant, the Tenant's status says which one it is.
   local ns selected output rc still_there
-  ns=$(kubectl get tenants.apps.cozystack.io deleteprobe -n tenant-root -o jsonpath='{.status.namespace}')
+  ns=$(kubectl get tenants.core.cozystack.io deleteprobe -n tenant-root -o jsonpath='{.status.namespace}')
   [ -n "$ns" ]
   selected=$(kubectl get namespaces --selector tenant.cozystack.io/tenant-root --field-selector "metadata.name=$ns" -o name)
   [ "$selected" = "namespace/$ns" ]
@@ -691,9 +718,9 @@ EOF
   echo "kubectl delete exit=$rc, output=$output"
   [ "$rc" -ne 0 ]
   echo "$output" | grep -qF "ValidatingAdmissionPolicy 'cozystack-tenant-namespace-delete-policy'"
-  echo "$output" | grep -qF 'kubectl delete tenants.apps.cozystack.io deleteprobe --namespace tenant-root.'
+  echo "$output" | grep -qF 'kubectl delete tenants.core.cozystack.io deleteprobe --namespace tenant-root.'
 
-  kubectl delete tenants.apps.cozystack.io deleteprobe -n tenant-root --timeout=5m
+  kubectl delete tenants.core.cozystack.io deleteprobe -n tenant-root --timeout=5m
   kubectl wait "namespace/$ns" --for=delete --timeout=5m
   if ! still_there=$(kubectl get namespace "$ns" --ignore-not-found -o name); then
     echo "FAIL: reading the $ns namespace did not answer"; false

@@ -26,7 +26,7 @@ spec:
     # tags is not selected by naming one of them.
     templateTags: [capmox-template, cozystack, talos, talos-v1.13.12]
 ---
-apiVersion: apps.cozystack.io/v1alpha1
+apiVersion: core.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
   name: e2eproxmox
