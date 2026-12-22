@@ -227,7 +227,7 @@ tests:
           pattern: 'Name grep\n\s+Match kube\.\*\n\s+Exclude cozy_platform_only \^true\$\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.\$TAG false\n'
+          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n'
 
   - it: copies routed logs and keeps only the platform's in tenant-root when routing is on
     template: charts/fluent-bit/templates/configmap.yaml
@@ -239,7 +239,7 @@ tests:
           pattern: 'Condition Key_value_matches kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\|tenant-b\|tenant-empty\|tenant-inherits-root\)\$\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.\$TAG true\n'
+          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube true\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Match tenant\.tenant-a\.\*\n\s+Set tenant tenant-a\n\s+Remove cozy_platform_only\n'
@@ -277,7 +277,23 @@ tests:
     asserts:
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 2\n'
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 6\n'
+
+  # An unreachable tenant store holds a Fluent Bit task per chunk until the
+  # chunk's last retry. One tag per tenant and a 5s flush keep that to one
+  # chunk per tenant per 5s; a tag per container file would hold one per file.
+  - it: holds an unreachable tenant store to one chunk per flush
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\[SERVICE\]\n(\s+.*\n)*?\s+Flush 5\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Rule \$kubernetes_namespace_name \^\([^)]*\)\$ tenant\.tenant-a\.kube (true|false)\n'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\$TAG'
 
   - it: refuses a tenant budget that leaves the defaults nothing
     template: charts/fluent-bit/templates/configmap.yaml
@@ -301,7 +317,7 @@ tests:
           pattern: 'Host vlinsert-generic\.tenant-root\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 853M\n\s+Retry_Limit no_limits\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 2\n'
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 6\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Emitter_Storage.type filesystem\n'
@@ -328,4 +344,4 @@ tests:
           pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.\$TAG false\n'
+          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n'

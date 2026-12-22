@@ -460,6 +460,9 @@ vmagent:
   apiserverMaxScrapeSize: 128MB
 
 fluent-bit:
+  # Records reach their store up to this many seconds late. It also sets how
+  # many tasks an unreachable tenant store holds, see buffer below.
+  flush: 5
   # 14d peak 319Mi; scales with log volume, so the limit carries wide headroom.
   # See the node-DaemonSet note at the bottom of this file.
   resources:
@@ -530,11 +533,16 @@ fluent-bit:
   # The default outputs retry without a limit: their store is the platform's
   # own. A tenant output gives up a chunk after tenant.retryLimit retries.
   # Until its last retry a chunk holds one of the 2048 tasks of the Fluent Bit
-  # process, so a tenant store that stays down would otherwise take them all
-  # and stop every output on the node. With the default scheduler (5s base),
-  # two retries end within about half a minute, so a dead tenant output holds
-  # about that much of its logs, well inside its share; a tenant store down
-  # for longer loses its logs from that node for the time it is down.
+  # process, and an unreachable tenant store gets a new chunk on every flush
+  # (one tag per tenant, see rewrite_tag below), so it holds
+  # retry window / flush tasks. Retry n waits a random 5s to 5*2^n s (the
+  # default scheduler), so six retries take between 1 and 10.6 minutes: nine
+  # chunks in ten wait more than 3 minutes, half more than 5.5, so a store
+  # restart or rollout of a few minutes loses nothing. At a 5s flush one dead
+  # tenant store then holds at most 636 / 5 = 128 tasks (more if it writes
+  # over 2 MB, a chunk's size, per flush), so 16 tenant stores can be down on
+  # a node at once before the tasks run out. A tenant store down for longer
+  # loses the logs of that node older than its retries.
   #
   # The path, and the inputs' offset databases beside it, lie in the /var/log
   # host mount; the databases sit directly in /var/log because SQLite does
@@ -546,7 +554,7 @@ fluent-bit:
     tenant:
       totalLimitMB: 512
       limitMBPerOutput: 64
-      retryLimit: 2
+      retryLimit: 6
   config:
     service: |
       [SERVICE]
@@ -829,6 +837,10 @@ fluent-bit:
         kube.* processing above; the record then re-enters the chain under its
         new tag, where the Match * "Add tenant" is a no-op (Add never
         overwrites), hence the per-target Set.
+        The new tag is one per tenant, not one per container file: a chunk
+        holds one tag, and every chunk of an unreachable tenant store holds a
+        task until its last retry, so a tag per file would hold a task per
+        file and flush, and would run the node out of tasks within seconds.
       */}}
       {{- $routes := include "monitoring-agents.tenantLogRoutes" . | fromJson }}
       {{- if $routes }}
@@ -837,7 +849,7 @@ fluent-bit:
           Match kube.*
           Emitter_Storage.type filesystem
       {{- range $target, $namespaces := $routes }}
-          Rule $kubernetes_namespace_name ^({{ $namespaces | sortAlpha | join "|" }})$ tenant.{{ $target }}.$TAG {{ $.Values.global.tenantRouting | default false }}
+          Rule $kubernetes_namespace_name ^({{ $namespaces | sortAlpha | join "|" }})$ tenant.{{ $target }}.kube {{ $.Values.global.tenantRouting | default false }}
       {{- end }}
       {{- range $target, $_ := $routes }}
       [FILTER]
