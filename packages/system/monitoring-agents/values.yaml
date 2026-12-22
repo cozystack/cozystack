@@ -3,8 +3,9 @@ global:
   # Set by the platform (monitoring.tenantRouting). On, the series and logs of
   # a namespace whose namespace.cozystack.io/monitoring label names a tenant
   # other than target go to that tenant's stores, and target keeps only
-  # platformSeries and platformLogs of them, and only platformSeries of a
-  # namespace whose Tenant drops its data.
+  # platformSeries and platformLogs of them. Of a namespace with no stack of
+  # its own or of an ancestor below target, target keeps only platformSeries
+  # and platformLogs either way.
   tenantRouting: false
 
 # The series of tenant namespaces that target keeps when those namespaces are

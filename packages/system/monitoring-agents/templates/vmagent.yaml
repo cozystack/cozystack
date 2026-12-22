@@ -28,16 +28,18 @@ spec:
     tenant: {{ .Values.vmagent.externalLabels.tenant | default .Values.global.target | quote }}
   extraArgs:
     {{- toYaml (deepCopy .Values.vmagent.extraArgs | mergeOverwrite (fromYaml (include "monitoring-agents.vmagent.defaultExtraArgs" .))) | nindent 4 }}
-  {{- $platformOnly := list }}
+  {{- /* Dropped namespaces keep only platformSeries in tenant-root whether
+         or not routing is on, as their logs keep only platformLogs; routed
+         ones join them when it is on. */}}
+  {{- $platformOnly := include "monitoring-agents.platformOnlyNamespaces" . | fromJsonArray }}
   {{- $routed := list }}
   {{- if .Values.global.tenantRouting }}
-  {{-   $platformOnly = include "monitoring-agents.platformOnlyNamespaces" . | fromJsonArray }}
   {{-   $routed = include "monitoring-agents.routedNamespaces" . | fromJsonArray }}
   {{- end }}
   remoteWrite:
   {{- range .Values.vmagent.remoteWrite.urls }}
   - url: {{ tpl . $ | quote }}
-    {{- if $.Values.global.tenantRouting }}
+    {{- if or $.Values.global.tenantRouting $platformOnly }}
     inlineUrlRelabelConfig:
     {{- if $platformOnly }}
     {{- /* Of these namespaces, keep only the series a platform reader needs. */}}

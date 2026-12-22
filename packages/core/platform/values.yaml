@@ -926,11 +926,13 @@ monitoring:
   #   tenant-root;
   # - the observability proxy reads each namespace's metrics from the store
   #   its label names.
-  # Off, those series reach only tenant-root, which keeps every series.
-  # Either way, tenant-root no longer keeps the logs of a tenant without
-  # Monitoring of its own whose nearest Monitoring is tenant-root's: only
-  # their platformLogs stay there. A tenant that relied on tenant-root for its
-  # logs needs a Monitoring of its own.
+  # Off, the series of tenants with their own stack reach only tenant-root,
+  # which keeps every series of them.
+  # Either way, tenant-root no longer keeps the logs and metrics of a tenant
+  # without Monitoring of its own whose nearest Monitoring is tenant-root's:
+  # only their platformLogs and platformSeries stay there. A tenant that
+  # relied on tenant-root for its logs or metrics needs a Monitoring of its
+  # own.
   tenantRouting: false
 # Backup storage overrides for the platform-managed cozy-default BackupClass.
 # Everything set here is forwarded verbatim into the emitted

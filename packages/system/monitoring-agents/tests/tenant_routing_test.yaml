@@ -172,16 +172,42 @@ tests:
           path: spec.remoteWriteSettings.maxDiskUsagePerURL
           value: 500MB
 
-  - it: writes everything to tenant-root alone when routing is off
+  - it: writes to tenant-root alone when routing is off
     template: templates/vmagent.yaml
     asserts:
       - lengthEqual:
           path: spec.remoteWrite
           count: 2
       - notExists:
-          path: spec.remoteWrite[0].inlineUrlRelabelConfig
-      - notExists:
           path: spec.statefulMode
+
+  # Metrics follow logs: tenant-root keeps only what the platform reads of a
+  # namespace that drops, routing or not. Routed namespaces keep everything in
+  # tenant-root while routing is off, since nothing else gets their series.
+  - it: keeps only platformSeries of dropped namespaces in tenant-root when routing is off
+    template: templates/vmagent.yaml
+    set:
+      platformSeries: [up, kube_.*]
+    asserts:
+      - equal:
+          path: spec.remoteWrite[0].inlineUrlRelabelConfig
+          value:
+            - sourceLabels: [namespace]
+              targetLabel: __tmp_owner
+            - sourceLabels: [namespace, exported_namespace]
+              regex: "cozy-.*;(.+)"
+              targetLabel: __tmp_owner
+            - action: drop
+              sourceLabels: [__tmp_owner]
+              regex: tenant-empty|tenant-inherits-root
+              if: '{__name__!~"up|kube_.*"}'
+            - action: labeldrop
+              regex: __tmp_owner|cozy_scrape_namespace
+      - equal:
+          path: spec.remoteWrite[1].url
+          value: http://vminsert-longterm.tenant-root.svc:8480/insert/0/prometheus
+      - exists:
+          path: spec.remoteWrite[1].inlineUrlRelabelConfig
 
   - it: drops the logs of a namespace that drops, except the platform's, when routing is off
     template: charts/fluent-bit/templates/configmap.yaml
