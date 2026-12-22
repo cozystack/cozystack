@@ -19,26 +19,21 @@ metadata:
     namespace.cozystack.io/gateway: tenant-root
     {{- end }}
 ---
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
+{{- /* The root tenant is a TenantClaim statically bound to the tenant-root
+       allocation; cozystack-controller renders its release (tenant-root in
+       tenant-root) from it. The claim carries no values: the root tenant is
+       edited through Tenant root like any other, and Helm leaves fields it
+       never rendered alone. Clusters from before claims had the release
+       rendered here instead; it is kept by its resource-policy and adopted
+       by the controller in place. */}}
+apiVersion: internal.cozystack.io/v1alpha1
+kind: TenantClaim
 metadata:
   annotations:
     helm.sh/resource-policy: keep
   labels:
     platform.cozystack.io/no-delete: "true"
-    sharding.fluxcd.io/key: tenants
-    apps.cozystack.io/application.kind: Tenant
-    apps.cozystack.io/application.group: apps.cozystack.io
-    apps.cozystack.io/application.name: tenant-root
-  name: tenant-root
+  name: root
   namespace: tenant-root
 spec:
-  chartRef:
-    kind: ExternalArtifact
-    name: cozystack-tenant-application-default-tenant
-    namespace: cozy-system
-  interval: 1m0s
-  timeout: 15m0s
-  valuesFrom:
-    - kind: Secret
-      name: cozystack-values
+  allocationName: tenant-root

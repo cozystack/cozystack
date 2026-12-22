@@ -1,4 +1,4 @@
-suite: tenant-root namespace + HelmRelease
+suite: tenant-root namespace + root TenantClaim
 templates:
   - templates/tenant-root.yaml
 
@@ -65,20 +65,33 @@ tests:
           path: metadata.labels["namespace.cozystack.io/gateway"]
           value: tenant-root
 
-  - it: tenant-root HelmRelease references the tenant-application chart
+  - it: the root tenant is a TenantClaim statically bound to tenant-root
     asserts:
+      - hasDocuments:
+          count: 2
       - documentIndex: 1
         equal:
           path: kind
-          value: HelmRelease
+          value: TenantClaim
       - documentIndex: 1
         equal:
           path: metadata.name
+          value: root
+      - documentIndex: 1
+        equal:
+          path: metadata.namespace
           value: tenant-root
       - documentIndex: 1
         equal:
-          path: spec.chartRef.name
-          value: cozystack-tenant-application-default-tenant
+          path: spec.allocationName
+          value: tenant-root
+      - documentIndex: 1
+        equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - documentIndex: 1
+        notExists:
+          path: spec.values
 
   - it: tenant-root namespace carries no tenant.cozystack.io/tenant-root label, which the tenant namespace delete policy selects on
     asserts:
