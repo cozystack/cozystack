@@ -14,6 +14,8 @@ release:
   namespace: tenant-parent
 tests:
   - it: allows no class by default
+    set:
+      _tenantNamespace: tenant-parent-child
     asserts:
       - documentSelector:
           path: kind
@@ -30,6 +32,7 @@ tests:
   - it: writes the tenant's own list when the parent constrains nothing
     set:
       allowedSchedulingClasses: [co-region-a, co-region-b]
+      _tenantNamespace: tenant-parent-child
     asserts:
       - documentSelector:
           path: kind
@@ -49,6 +52,7 @@ tests:
       _namespace:
         schedulingClass: parent-class
       allowedSchedulingClasses: [co-region-a]
+      _tenantNamespace: tenant-parent-child
     asserts:
       - documentSelector:
           path: kind
@@ -74,6 +78,7 @@ tests:
         schedulingClass: parent-class
         allowedSchedulingClasses: [co-region-a]
       allowedSchedulingClasses: [co-region-a, co-region-b]
+      _tenantNamespace: tenant-parent-child
     asserts:
       - documentSelector:
           path: kind
@@ -93,6 +98,7 @@ tests:
       _namespace:
         allowedSchedulingClasses: [co-region-a]
       allowedSchedulingClasses: [co-region-b]
+      _tenantNamespace: tenant-parent-child
     asserts:
       - documentSelector:
           path: kind

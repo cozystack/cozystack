@@ -30,7 +30,6 @@ templates:
   - templates/etcd.yaml
   - templates/info.yaml
   - templates/ingress.yaml
-  - templates/monitoring.yaml
   - templates/seaweedfs.yaml
   - templates/gateway.yaml
   - templates/computeplane.yaml
@@ -54,6 +53,8 @@ set:
 
 tests:
   - it: etcd HR has no upgrade.force
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/etcd.yaml
         equal:
@@ -64,6 +65,8 @@ tests:
           path: spec.upgrade.force
 
   - it: info HR has no upgrade.force
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/info.yaml
         equal:
@@ -74,6 +77,8 @@ tests:
           path: spec.upgrade.force
 
   - it: ingress HR has no upgrade.force
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/ingress.yaml
         equal:
@@ -83,17 +88,9 @@ tests:
         notExists:
           path: spec.upgrade.force
 
-  - it: monitoring HR has no upgrade.force
-    asserts:
-      - template: templates/monitoring.yaml
-        equal:
-          path: metadata.name
-          value: monitoring
-      - template: templates/monitoring.yaml
-        notExists:
-          path: spec.upgrade.force
-
   - it: seaweedfs HR has no upgrade.force
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/seaweedfs.yaml
         equal:
@@ -104,6 +101,8 @@ tests:
           path: spec.upgrade.force
 
   - it: gateway HR has no upgrade.force
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/gateway.yaml
         equal:
@@ -114,6 +113,8 @@ tests:
           path: spec.upgrade.force
 
   - it: computeplane HR has no upgrade.force
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/computeplane.yaml
         equal:

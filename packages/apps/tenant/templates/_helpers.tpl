@@ -1,17 +1,23 @@
+{{- /* tenant.name is the tenant's namespace. cozystack-controller allocates it
+       (a TenantAllocation named after it) and hands it to this chart in the
+       reserved _tenantNamespace value; reserved keys are refused in, and
+       filtered out of, Application specs, so a tenant cannot set it. New
+       namespaces are named "<parent>-<random>" (under tenant-root,
+       "tenant-<random>") with no dash in the random part, so the ancestry
+       helpers below keep reading the hierarchy from the name. The tenant name
+       itself (the release name minus "tenant-") may carry dashes. */ -}}
 {{- define "tenant.name" -}}
-{{- $parts := splitList "-" .Release.Name }}
-{{- if or (ne ($parts|first) "tenant") (ne (len $parts) 2) }}
-{{- fail (printf "The release name should start with \"tenant-\" and should not contain any other dashes: %s" .Release.Name) }}
-{{- end }}
-{{- if not (hasPrefix "tenant-" .Release.Namespace) }}
-{{- fail (printf "The release namespace should start with \"tenant-\": %s" .Release.Namespace) }}
-{{- end }}
-{{- $tenantName := ($parts|last) }}
-{{- if ne .Release.Namespace "tenant-root" }}
-{{- printf "%s-%s" .Release.Namespace $tenantName }}
-{{- else }}
-{{- printf "tenant-%s" $tenantName }}
-{{- end }}
+{{- $ns := index .Values "_tenantNamespace" | default "" -}}
+{{- if not $ns -}}
+{{- fail (printf "release %s/%s carries no _tenantNamespace: the tenant namespace is allocated by cozystack-controller from the TenantClaim of this tenant" .Release.Namespace .Release.Name) -}}
+{{- end -}}
+{{- if not (hasPrefix "tenant-" $ns) -}}
+{{- fail (printf "the tenant namespace should start with \"tenant-\": %s" $ns) -}}
+{{- end -}}
+{{- if not (hasPrefix "tenant-" .Release.Namespace) -}}
+{{- fail (printf "The release namespace should start with \"tenant-\": %s" .Release.Namespace) -}}
+{{- end -}}
+{{- $ns -}}
 {{- end }}
 
 {{/*

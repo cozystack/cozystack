@@ -17,6 +17,8 @@ set:
     root-host: example.com
 tests:
   - it: depth-1 tenant (direct child of root) carries tenant-root and its own label
+    set:
+      _tenantNamespace: tenant-ktj
     release:
       name: tenant-ktj
       namespace: tenant-root
@@ -38,6 +40,8 @@ tests:
           value: ""
 
   - it: depth-2 tenant carries the full ancestor chain including tenant-root
+    set:
+      _tenantNamespace: tenant-ktj-htdev
     release:
       name: tenant-htdev
       namespace: tenant-ktj
@@ -60,6 +64,8 @@ tests:
           value: ""
 
   - it: depth-3 tenant carries every ancestor from root down to itself
+    set:
+      _tenantNamespace: tenant-ktj-htdev-foo
     release:
       name: tenant-foo
       namespace: tenant-ktj-htdev
