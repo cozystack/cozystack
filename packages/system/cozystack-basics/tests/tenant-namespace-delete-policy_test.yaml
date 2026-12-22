@@ -49,3 +49,10 @@ tests:
             matchExpressions:
               - key: tenant.cozystack.io/tenant-root
                 operator: Exists
+
+  - it: lets cozystack-controller delete a namespace it has torn the tenant down in
+    asserts:
+      - documentIndex: 0
+        matchRegex:
+          path: spec.variables[0].expression
+          pattern: 'request\.userInfo\.username == "system:serviceaccount:cozy-system:cozystack-controller"'
