@@ -2,6 +2,7 @@
 package backupcontroller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1261,7 +1262,7 @@ type MariaDBRestoreOptions struct {
 	// k8s.mariadb.com/Restore to terminate before it marks the RestoreJob
 	// Failed. Zero or unset falls back to mariadbDefaultRestoreDeadline.
 	// +optional
-	RestoreTimeoutSeconds int64 `json:"restoreTimeoutSeconds,omitempty"`
+	RestoreTimeoutSeconds int64OrString `json:"restoreTimeoutSeconds,omitempty"`
 
 	// BestEffortDump restores a Backup whose own dump cannot be identified
 	// in storage, instead of failing the RestoreJob. mariadb-operator then
@@ -1269,7 +1270,23 @@ type MariaDBRestoreOptions struct {
 	// backup run's. Unset keeps the safe default: the RestoreJob fails and
 	// says why, and the tenant decides whether that dump is good enough.
 	// +optional
-	BestEffortDump bool `json:"bestEffortDump,omitempty"`
+	BestEffortDump boolOrString `json:"bestEffortDump,omitempty"`
+}
+
+// boolOrString and int64OrString also decode from a JSON string holding the
+// value: the dashboard's RestoreJob form submits every value of
+// spec.options as a string.
+type (
+	boolOrString  bool
+	int64OrString int64
+)
+
+func (b *boolOrString) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(bytes.Trim(data, `"`), (*bool)(b))
+}
+
+func (i *int64OrString) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(bytes.Trim(data, `"`), (*int64)(i))
 }
 
 func parseMariaDBRestoreOptions(opts *runtime.RawExtension) (MariaDBRestoreOptions, error) {

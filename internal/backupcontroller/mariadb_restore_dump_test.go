@@ -533,6 +533,13 @@ func TestReconcileMariaDBRestore_LegacyBackup(t *testing.T) {
 		f.wantFailed(t, "Access Denied.", "gave up after", "spec.options.bestEffortDump=true")
 	})
 
+	t.Run("bestEffortDump is taken as the string the dashboard form submits", func(t *testing.T) {
+		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{objects: []s3ObjectInfo{newer}}, creds)
+		f.rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"bestEffortDump":"true"}`)}
+		f.reconcile(t)
+		wantBestEffort(t, f, "no dump in the bucket belongs")
+	})
+
 	t.Run("a storage that cannot be read with bestEffortDump restores the newest dump with a warning", func(t *testing.T) {
 		f := newMariaDBRestoreFixture(t, nil, &fakeS3Lister{err: errors.New("Access Denied.")}, creds)
 		f.rj.Spec.Options = bestEffort
