@@ -61,6 +61,16 @@ Declarative suites assert on `status.conditions` and concrete fields. Inherently
 - `error` with a bare resource ref (name only) asserts the resource **does not exist** (used for "PVC reclaimed", "no backup schedule", "child has no Gateway HR").
 - `script` runs in the **test directory** with `$NAMESPACE` set to the config namespace (`tenant-test`).
 
+## Initial WorkerClass upgrade scenario
+
+`E2E (worker upgrade, …)` checks the WorkerClass migration of running classless pools: it installs the release pinned in `hack/testdata/worker-upgrade-baseline.json`, brings up a tenant cluster with classless pools on it and upgrades the platform to this candidate, then, in the run `cozy_worker_upgrade_rolls_back` names, rolls the cluster back below WorkerClass with `cmd/workerclass-restore`.
+
+The stages and what each requires are in `hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh`, from `cozy_worker_upgrade_apply` and `cozy_worker_upgrade_rollback`; the job is `e2e-worker-upgrade` in `.github/workflows/pull-requests.yaml`, with its cap in the comment beside `timeout-minutes`; `plan` selects it in its step `p` (`hack/worker-upgrade-needed.sh`); `hack/worker-upgrade-inputs.sh` guards the baseline (`prepare`) and writes each run's candidate (`defaults`).
+
+It also goes red on what is not a WorkerClass defect: a candidate with another KubeVirt version than the baseline, because KubeVirt replaces a worker that cannot live-migrate when its own version changes (`workloadUpdateStrategy` in `packages/system/kubevirt/templates/kubevirt-cr.yaml`); and in the rollback, a component that cannot go back to the baseline, or a platform package the baseline has no chart for whose releases `cozy_worker_upgrade_rollback` does not leave out.
+
+It runs in CI, for a pull request the `plan` job selects. `make bats-unit-tests` runs its unit tests; on macOS the upgrade library needs the GNU `gnubin` directory ahead of the system tools.
+
 ## Running locally
 
 Requires a cluster with Cozystack installed and a `tenant-test` namespace (the environment `hack/e2e-install-cozystack.bats` produces). `bucket` and `seaweedfs` additionally need `mc`, `nc`, and `jq` on the host; `kuberture`/`openbao`/`foundationdb`/`securitygroup`/`computeplane`/`kubernetes-latest`/`kubernetes-previous`/`vminstance` need `jq`; `observability-proxy` needs `curl` and `nc`.
