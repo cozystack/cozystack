@@ -59,7 +59,7 @@ The namespace controller, deleting a namespace, is exempt from the last two. The
 
 ## Backups
 
-A namespace backup holds no key. The key controller writes both key Secrets, `default.encryption-key` and `default.disabled-encryption-key`, with `velero.io/exclude-from-backup: "true"`, and its admission policies let nobody change a Secret it wrote, so a backup never stores the key next to the ciphertext it opens. Whoever writes the key in the `external` mode has to set the label too.
+A namespace backup holds no key. The key controller writes both key Secrets, `default.encryption-key` and `default.disabled-encryption-key`, with `velero.io/exclude-from-backup: "true"`, and its admission policies let nobody change a Secret it wrote, so a backup never stores the key next to the ciphertext it opens. Where the API server serves MutatingAdmissionPolicy (`admissionregistration.k8s.io/v1` from Kubernetes 1.36, or `v1beta1`, off by default, from 1.34), this package also ships a policy that sets the same label on both names whoever creates or updates them, so a key written in the `external` mode, by an operator or External Secrets Operator, is kept out of backups as well. On a cluster that serves neither version, whoever writes the key in the `external` mode has to set the label themselves.
 
 When a tenant's key is destroyed, the key controller deletes its Secret and nothing else; what that means for backups of the tenant's volumes is in the linstor package's README.
 
