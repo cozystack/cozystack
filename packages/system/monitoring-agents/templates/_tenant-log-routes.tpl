@@ -58,15 +58,36 @@
 {{- $out | sortAlpha | toJson -}}
 {{- end -}}
 
-{{- /* The buffer lines of each Fluent Bit output, rendered in the
-       fluent-bit subchart's scope: its share of the node's budget among the
-       three default outputs, while global.target has a logs store, and the
-       per-tenant ones. */ -}}
+{{- /* The buffer lines of a Fluent Bit output, rendered in the fluent-bit
+       subchart's scope with (list $ "platform") for the default outputs to
+       global.target and (list $ "tenant") for the per-tenant ones.
+
+       The node holds at most buffer.totalLimitMB megabytes whatever the
+       tenant count. buffer.tenant.totalLimitMB of it is shared evenly by the
+       tenant outputs, each taking at most buffer.tenant.limitMBPerOutput; the
+       rest is split among the three default outputs, which keep their share
+       when tenants come and go. A tenant output gives up a chunk after
+       buffer.tenant.retryLimit retries: a chunk holds one of the 2048 tasks a
+       Fluent Bit process has until its last retry, so a tenant store that
+       stays unreachable must not hold them for long, or every output on the
+       node stops. The default outputs retry for as long as their store needs. */ -}}
 {{- define "monitoring-agents.fluentBit.outputBuffer" -}}
-{{- $defaults := ternary 0 3 (eq (toString .Values.global.targetEnabled) "false") -}}
-{{- $outputs := max 1 (add $defaults (len (include "monitoring-agents.tenantLogRoutes" . | fromJson))) -}}
-storage.total_limit_size {{ max 1 (div (int .Values.buffer.totalLimitMB) $outputs) }}M
-Retry_Limit {{ .Values.buffer.retryLimit }}
+{{- $ := index . 0 -}}
+{{- $kind := index . 1 -}}
+{{- $buffer := $.Values.buffer -}}
+{{- $total := int $buffer.totalLimitMB -}}
+{{- $tenantTotal := int $buffer.tenant.totalLimitMB -}}
+{{- if ge $tenantTotal $total -}}
+{{-   fail (printf "fluent-bit.buffer.tenant.totalLimitMB (%d) must be below fluent-bit.buffer.totalLimitMB (%d): the default outputs take the rest" $tenantTotal $total) -}}
+{{- end -}}
+{{- if eq $kind "tenant" -}}
+{{- $outputs := max 1 (len (include "monitoring-agents.tenantLogRoutes" $ | fromJson)) -}}
+storage.total_limit_size {{ max 1 (min (int $buffer.tenant.limitMBPerOutput) (div $tenantTotal $outputs)) }}M
+Retry_Limit {{ $buffer.tenant.retryLimit }}
+{{- else -}}
+storage.total_limit_size {{ div (sub $total $tenantTotal) 3 }}M
+Retry_Limit {{ $buffer.retryLimit }}
+{{- end -}}
 {{- end -}}
 
 {{- /* Every routed namespace, as a sorted JSON list. Each one's own scrapes

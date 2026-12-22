@@ -512,16 +512,32 @@ fluent-bit:
   # their read offsets there, so neither an unreachable store nor a restart
   # loses logs. In memory, one unreachable store would pause the container log
   # input for every namespace on the node and drop what it held after a single
-  # retry. All outputs together hold at most totalLimitMB megabytes on a
-  # node, split evenly across the default outputs and one per tenant store
-  # (user extraOutputs are not counted); each drops its oldest chunks past
-  # its share. The path, and the inputs' offset databases beside
-  # it, lie in the /var/log host mount; the databases sit directly in
-  # /var/log because SQLite does not create a missing directory.
+  # retry. A node holds at most totalLimitMB megabytes for all outputs, at
+  # any tenant count (user extraOutputs are not counted). tenant.totalLimitMB
+  # of it is shared by the per-tenant outputs, at most
+  # tenant.limitMBPerOutput each; the three default outputs split the rest.
+  # Each output drops its oldest chunks past its share.
+  #
+  # The default outputs retry without a limit: their store is the platform's
+  # own. A tenant output gives up a chunk after tenant.retryLimit retries.
+  # Until its last retry a chunk holds one of the 2048 tasks of the Fluent Bit
+  # process, so a tenant store that stays down would otherwise take them all
+  # and stop every output on the node. With the default scheduler (5s base),
+  # two retries end within about half a minute, so a dead tenant output holds
+  # about that much of its logs, well inside its share; a tenant store down
+  # for longer loses its logs from that node for the time it is down.
+  #
+  # The path, and the inputs' offset databases beside it, lie in the /var/log
+  # host mount; the databases sit directly in /var/log because SQLite does
+  # not create a missing directory.
   buffer:
     path: /var/log/flb-storage/
     totalLimitMB: 3072
     retryLimit: no_limits
+    tenant:
+      totalLimitMB: 512
+      limitMBPerOutput: 64
+      retryLimit: 2
   config:
     service: |
       [SERVICE]
@@ -606,7 +622,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
-          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" (list $ "platform") }}{{ . | nindent 4 }}{{ end }}
       [OUTPUT]
           Name http
           Match events.*
@@ -618,7 +634,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
-          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" (list $ "platform") }}{{ . | nindent 4 }}{{ end }}
       [OUTPUT]
           Name http
           Match audit.*
@@ -630,7 +646,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
-          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" (list $ "platform") }}{{ . | nindent 4 }}{{ end }}
       {{- else }}
       [OUTPUT]
           Name null
@@ -648,7 +664,7 @@ fluent-bit:
           json_date_format iso8601
           header AccountID 0
           header ProjectID 0
-          {{- with include "monitoring-agents.fluentBit.outputBuffer" $ }}{{ . | nindent 4 }}{{ end }}
+          {{- with include "monitoring-agents.fluentBit.outputBuffer" (list $ "tenant") }}{{ . | nindent 4 }}{{ end }}
       {{- end }}
       {{- with .Values.config.extraOutputs }}
       {{ . }}

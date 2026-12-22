@@ -244,23 +244,47 @@ tests:
           pattern: 'Match tenant\.tenant-a\.\*\n\s+Set tenant tenant-a\n\s+Remove cozy_platform_only\n'
 
   # Five outputs here: the three defaults and one per tenant with its own
-  # stack (tenant-a, tenant-b). Every one holds the same share of the node's
-  # budget, so their sum never exceeds it whatever the tenant count.
-  - it: splits the node's buffer budget evenly across the outputs
+  # stack (tenant-a, tenant-b). The tenants share their part of the node's
+  # budget and the defaults split the rest, so the sum never exceeds the
+  # budget whatever the tenant count.
+  - it: holds the node's buffer to its budget
     template: charts/fluent-bit/templates/configmap.yaml
     set:
       fluent-bit.buffer.totalLimitMB: 1000
+      fluent-bit.buffer.tenant.totalLimitMB: 100
     asserts:
-      # Five outputs carry a share, each of them 200M.
+      # Five outputs carry a share: three defaults at 300M, two tenants at
+      # 50M, 1000M in all.
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: '(?:storage\.total_limit_size [^\n]*\n[\s\S]*?){5}'
       - notMatchRegex:
           path: data["fluent-bit.conf"]
           pattern: '(?:storage\.total_limit_size [^\n]*\n[\s\S]*?){6}'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '(?:storage\.total_limit_size 300M\n[\s\S]*?){3}'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '(?:storage\.total_limit_size 50M\n[\s\S]*?){2}'
       - notMatchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'storage\.total_limit_size (?:[^2]|2[^0]|20[^0]|200[^M])'
+          pattern: 'storage\.total_limit_size (?:[^35]|3[^0]|30[^0]|300[^M]|5[^0]|50[^M])'
+
+  - it: caps each tenant output below its even share
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 2\n'
+
+  - it: refuses a tenant budget that leaves the defaults nothing
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      fluent-bit.buffer.totalLimitMB: 512
+    asserts:
+      - failedTemplate:
+          errorMessage: "fluent-bit.buffer.tenant.totalLimitMB (512) must be below fluent-bit.buffer.totalLimitMB (512): the default outputs take the rest"
 
   - it: buffers logs on disk and keeps read offsets there, with routing off as well
     template: charts/fluent-bit/templates/configmap.yaml
@@ -273,10 +297,10 @@ tests:
           pattern: 'Tag kube\.\*\n(\s+.*\n)*?\s+DB /var/log/flb-tail-containers\.db\n(\s+.*\n)*?\s+storage.type filesystem\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Host vlinsert-generic\.tenant-root\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 614M\n\s+Retry_Limit no_limits\n'
+          pattern: 'Host vlinsert-generic\.tenant-root\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 853M\n\s+Retry_Limit no_limits\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 614M\n\s+Retry_Limit no_limits\n'
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 2\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Emitter_Storage.type filesystem\n'
@@ -296,10 +320,11 @@ tests:
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: '\[OUTPUT\]\n\s+Name null\n\s+Match_Regex \^\(kube\|events\|audit\)\\\.\.\*\$\n'
-      # The two tenant outputs share the whole budget.
+      # The tenant outputs keep their own part and do not take the
+      # defaults' share.
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 500M\n'
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.\$TAG false\n'
