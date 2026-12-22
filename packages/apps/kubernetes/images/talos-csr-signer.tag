@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/talos-csr-signer:v1.8.0@sha256:9d798f815e872c9b90c7f8758c9f150614c7f974179f437b700cef9ae1a4831e
+ghcr.io/cozystack/cozystack/talos-csr-signer:v1.8.1-rc.1@sha256:9fcad04488e568019f67c7a1d5bd5d4b3abfb73745c99aed672ae457b5fb4c1a

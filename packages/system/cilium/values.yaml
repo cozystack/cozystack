@@ -37,8 +37,8 @@ cilium:
     mode: "kubernetes"
   image:
     repository: ghcr.io/cozystack/cozystack/cilium
-    tag: v1.8.0
-    digest: "sha256:600cd0b66abcf8446d5742c51b18cb978acf44f7c9511302e53af82286de68d7"
+    tag: v1.8.1-rc.1
+    digest: "sha256:2444616ccd25647c35d4e0190690a8445cda6a6039be983bf7a09e580e43ccfc"
   envoy:
     enabled: true
     # Keep the per-type xDS the 1.19 agent and envoy speak. The 1.20 chart
@@ -130,7 +130,7 @@ cilium:
     # unpatched upstream operator the rebuild starts from, so a tree rendered
     # without a build still pulls an image that exists.
     image:
-      override: "ghcr.io/cozystack/cozystack/cilium-operator:v1.8.0@sha256:a571b5c10883bcef53c183998f5b083047d24728b10dcc217e5af29a76b30b94"
+      override: "ghcr.io/cozystack/cozystack/cilium-operator:v1.8.1-rc.1@sha256:5c9eb0d916b8cc547fa0762564f7c666673ef805736c1d53205ac235de8398cd"
     rollOutPods: true
     replicas: 1
     resources:

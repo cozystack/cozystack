@@ -37,11 +37,11 @@ metallb:
   controller:
     image:
       repository: ghcr.io/cozystack/cozystack/metallb-controller
-      tag: v1.8.0@sha256:eb14bcf06027e0ac9e025915941525a794ef622ab17696fcf37cf17fe98fd4b9
+      tag: v1.8.1-rc.1@sha256:a871e741ce528051577ea99c3361414c2bd050c2adf434199a586e1b7f898269
   speaker:
     image:
       repository: ghcr.io/cozystack/cozystack/metallb-speaker
-      tag: v1.8.0@sha256:e92754eff23277af566e7e1eaef6cf0a14b1550aa55ba6a3bd8bc1b0832c9d71
+      tag: v1.8.1-rc.1@sha256:b85222ab1cc7de2b10f1bed9a91dd0b09850513c0062264e635667d2bd7a905a
     # A memory limit is what sets memory.max on the pod cgroup, and the Talos
     # userspace OOM handler (v1.12+) only ever kills cgroups that lack it. The
     # speaker ran BestEffort, so it was picked as the victim whenever a tenant

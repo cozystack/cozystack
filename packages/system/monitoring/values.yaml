@@ -53,7 +53,7 @@ tracingCollector:
   enabled: true
   replicas: 1
   samplingPercentage: 10
-  image: ghcr.io/cozystack/cozystack/otelcol-tracing:v0.136.0-cozystack.0@sha256:55a216170a72a57ca6ede4ab8251fb380e0cac0dbe3fde265570d18b1f4fa9c5
+  image: ghcr.io/cozystack/cozystack/otelcol-tracing:v0.136.0-cozystack.0@sha256:4bd1139f31f9884604cf0f16176f86280ac83d0d612c9d180133ac6100a0fc80
   redactAttributes: []
   resources:
     limits:
@@ -65,7 +65,7 @@ tracingCollector:
 alerta:
   # Alerta respun on a patched base (images/alerta); `make image` replaces this
   # upstream default with the cozystack build.
-  image: ghcr.io/cozystack/cozystack/alerta:v9.1.0-cozystack.1@sha256:9791e8e62022c6e9b350ef710832fbb9a4387777ad090e92368200ca274b9d27
+  image: ghcr.io/cozystack/cozystack/alerta:v9.1.0-cozystack.1@sha256:dab7a78ad3e4511c059d8a57ed16e783b97a9e4b14a46c3cbac3fbd689b02be9
   storage: 10Gi
   storageClassName: ""
   resources:
