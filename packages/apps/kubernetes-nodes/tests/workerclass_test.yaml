@@ -1,0 +1,338 @@
+suite: worker OS configuration from a WorkerClass
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+capabilities:
+  apiVersions:
+    - cozystack.io/v1alpha1/WorkerClass
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: u1.medium
+  storageClass: replicated
+  workerClassName: mirror
+
+kubernetesProvider:
+  scheme:
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterInstancetype":
+      gvr: {group: instancetype.kubevirt.io, version: v1beta1, resource: virtualmachineclusterinstancetypes}
+      namespaced: false
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "cdi.kubevirt.io/v1beta1/DataVolume":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+      namespaced: true
+    "v1/PersistentVolumeClaim":
+      gvr: {group: "", version: v1, resource: persistentvolumeclaims}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: ignored-kmt, namespace: tenant-test}
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata: {name: ignored-dv, namespace: unrelated}
+    - kind: VirtualMachineClusterInstancetype
+      apiVersion: instancetype.kubevirt.io/v1beta1
+      metadata: {name: u1.medium}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: mirror}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+          registryMirrors:
+            docker.io: {endpoints: ["https://mirror.example.com"]}
+          sysctls: {user.max_user_namespaces: "11255"}
+          kernelModules: [{name: nbd}]
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: golden}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: ""
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: kubevirt
+        infrastructureConfig:
+          osImage: {factory: {version: v1.13.6, imageFactoryURL: https://other.example.com}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: proxmox-only}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: proxmox
+        infrastructureConfig: {templateTags: [talos-v1.13.12]}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: unchecked}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: "registry.example.com/$(id)"
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: incomplete}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-ca}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer, imageFactoryCA: "not a certificate"}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: no-golden}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+        infrastructureConfig: {osImage: {builtin: {}}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: golden-failed}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: gfailed, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+        infrastructureConfig: {osImage: {builtin: {}}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: golden-retrying}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: gretry, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+        infrastructureConfig: {osImage: {builtin: {}}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: golden-other-sc}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: gothersc, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+        infrastructureConfig: {osImage: {builtin: {}}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: golden-small-disk}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: gbig, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+        infrastructureConfig: {osImage: {builtin: {}}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: scalar-bootstrap}
+      spec: {bootstrapProvider: talos, bootstrapConfig: "v1.13.12", infrastructureProvider: kubevirt}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: scalar-infrastructure}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+        infrastructureConfig: "osImage"
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata: {name: talos-worker-gfailed-v1.13.12, namespace: cozy-public}
+      spec: {storage: {storageClassName: replicated, resources: {requests: {storage: 6Gi}}}}
+      status: {phase: Failed}
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata: {name: talos-worker-gretry-v1.13.12, namespace: cozy-public}
+      spec: {storage: {storageClassName: replicated, resources: {requests: {storage: 6Gi}}}}
+      status: {phase: ImportInProgress, restartCount: "3", conditions: [{type: Running, status: "False"}]}
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata: {name: talos-worker-gothersc-v1.13.12, namespace: cozy-public}
+      spec: {storage: {storageClassName: local, resources: {requests: {storage: 6Gi}}}}
+      status: {phase: Succeeded}
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata: {name: talos-worker-gbig-v1.13.12, namespace: cozy-public}
+      spec: {storage: {storageClassName: replicated, resources: {requests: {storage: 100Gi}}}}
+      status: {phase: Succeeded}
+
+tests:
+  - it: renders the image source of the class
+    asserts:
+      - equal:
+          path: metadata.annotations["workerclasses.cozystack.io/class"]
+          value: mirror
+        documentSelector: {path: kind, value: MachineDeployment}
+      - notExists:
+          path: metadata.annotations["workerclasses.cozystack.io/class-spec"]
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: https://factory.example.com/image/class123/v1.13.12/openstack-amd64.raw.xz
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
+
+  - it: renders the image source the class names for KubeVirt, and no chart default for an empty factory URL
+    set:
+      workerClassName: golden
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.url
+          value: https://other.example.com/image/class123/v1.13.6/openstack-amd64.raw.xz
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
+
+  - it: refuses an OS key on a pool with a class, an empty one included
+    set:
+      kernelModules: []
+      osImage: {}
+      talos: {version: v1.13.6}
+      proxmox: {templateTags: [x]}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'pool: talos, kernelModules, osImage, proxmox\.templateTags is set by the WorkerClass "mirror" and cannot be set on a pool'
+
+  - it: fails the render when the class does not exist
+    set:
+      workerClassName: missing
+    asserts:
+      - failedTemplate:
+          errorPattern: 'workerClassName "missing": no WorkerClass of that name exists'
+
+  - it: fails the render for a bootstrap provider the chart does not render
+    set:
+      workerClassName: kairos
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "kairos" has bootstrapProvider "kairos"; this chart renders talos'
+
+  - it: fails the render when the class serves another substrate
+    set:
+      workerClassName: proxmox-only
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "proxmox-only" serves infrastructureProvider "proxmox", and the pool''s substrate is "kubevirt"'
+
+  - it: fails the render for a configuration a class stored without a policy cannot render
+    set:
+      workerClassName: incomplete
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "incomplete": the talos bootstrapConfig needs imageFactoryURL as a string'
+
+  - it: names the class whose bootstrapConfig is not an object
+    set:
+      workerClassName: scalar-bootstrap
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "scalar-bootstrap": bootstrapConfig is not an object'
+
+  - it: names the class whose infrastructureConfig is not an object
+    set:
+      workerClassName: scalar-infrastructure
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "scalar-infrastructure": infrastructureConfig is not an object'
+
+  - it: names the class and its field for a CA bundle of the class the render refuses
+    set:
+      workerClassName: bad-ca
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-ca": bootstrapConfig\.imageFactoryCA must contain a complete PEM certificate block'
+
+  - it: names the class and its field when the golden its image names is absent
+    set:
+      workerClassName: no-golden
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "no-golden": nodeGroup "md0": infrastructureConfig\.osImage\.builtin requested golden image "talos-worker-class123-v1\.13\.12" not found in cozy-public.*or name a WorkerClass that imports over HTTP\.'
+
+  - it: names the class when the golden its image names failed to import
+    set:
+      workerClassName: golden-failed
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "golden-failed": nodeGroup "md0": golden DataVolume "talos-worker-gfailed-v1\.13\.12" in cozy-public failed to import'
+
+  - it: names the class when the golden its image names keeps failing to import
+    set:
+      workerClassName: golden-retrying
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "golden-retrying": nodeGroup "md0": golden DataVolume "talos-worker-gretry-v1\.13\.12" in cozy-public keeps failing to import'
+
+  - it: names the class when the golden its image names is on another StorageClass
+    set:
+      workerClassName: golden-other-sc
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "golden-other-sc": nodeGroup "md0": storageClass "replicated" differs from golden image "talos-worker-gothersc-v1\.13\.12" storageClass "local".*name a WorkerClass whose infrastructureConfig\.osImage\.builtin points at it'
+
+  - it: names the class when the golden its image names is larger than the worker disk
+    set:
+      workerClassName: golden-small-disk
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "golden-small-disk": nodeGroup "md0": diskSize \S+ is smaller than golden image "talos-worker-gbig-v1\.13\.12" storage 100Gi'
+
+  - it: refuses a class whose bootstrap provider differs from the one the pool's workers run
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: KubeadmConfigTemplate, name: kubernetes-myk8s-md0-abcdef}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "mirror" bootstraps with talos and the pool''s workers with KubeadmConfigTemplate'

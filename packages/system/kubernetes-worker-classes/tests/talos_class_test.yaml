@@ -1,0 +1,92 @@
+suite: the platform class talos
+templates:
+  - templates/talos-class.yaml
+tests:
+  - it: takes every Talos default it is not given, and nothing optional
+    asserts:
+      - equal:
+          path: metadata.name
+          value: talos
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - equal:
+          path: spec.bootstrapProvider
+          value: talos
+      - equal:
+          path: spec.infrastructureProvider
+          value: kubevirt
+      - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.version
+      - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.schematicID
+      - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.imageFactoryURL
+      - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.installerRepository
+      - notExists:
+          path: spec.bootstrapConfig.registryMirrors
+      - notExists:
+          path: spec.bootstrapConfig.sysctls
+      - notExists:
+          path: spec.bootstrapConfig.imageFactoryCA
+      - notExists:
+          path: spec.bootstrapConfig.kernelModules
+      - notExists:
+          path: spec.infrastructureConfig
+
+  - it: takes the platform settings over the defaults
+    set:
+      platform.talos:
+        imageFactoryURL: https://factory.example.org
+        installerRepository: registry.example.org/siderolabs/installer
+        registryMirrors:
+          docker.io:
+            endpoints: ["https://mirror.example.org"]
+        sysctls:
+          user.max_user_namespaces: "11255"
+    asserts:
+      - equal:
+          path: spec.bootstrapConfig.imageFactoryURL
+          value: https://factory.example.org
+      - equal:
+          path: spec.bootstrapConfig.installerRepository
+          value: registry.example.org/siderolabs/installer
+      - equal:
+          path: spec.bootstrapConfig.registryMirrors
+          value:
+            docker.io:
+              endpoints: ["https://mirror.example.org"]
+      - equal:
+          path: spec.bootstrapConfig.sysctls
+          value:
+            user.max_user_namespaces: "11255"
+
+  # An empty optional setting means the same as an absent one, so it is left
+  # out; an empty module list is not empty in that sense, it turns the
+  # automatic NVIDIA modules off.
+  - it: leaves out empty optional settings and keeps an empty module list
+    set:
+      platform.talos:
+        registryMirrors: {}
+        sysctls: {}
+        imageFactoryCA: ""
+        kernelModules: []
+    asserts:
+      - notExists:
+          path: spec.bootstrapConfig.registryMirrors
+      - notExists:
+          path: spec.bootstrapConfig.sysctls
+      - notExists:
+          path: spec.bootstrapConfig.imageFactoryCA
+      - equal:
+          path: spec.bootstrapConfig.kernelModules
+          value: []
+
+  - it: keeps the default for a setting given as null
+    set:
+      platform.talos:
+        version: null
+    asserts:
+      - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.version

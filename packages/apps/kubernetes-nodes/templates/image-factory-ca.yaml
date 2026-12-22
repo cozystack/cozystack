@@ -22,12 +22,37 @@ The key name is arbitrary — CDI mounts the whole ConfigMap into the importer's
 cert directory and reads every file in it — so ca.pem follows the upstream
 example in kubevirt/containerized-data-importer manifests/example/cert-configmap.yaml.
 */}}
+{{- include "kubernetes-nodes.workerContext" . -}}
+{{- $state := include "kubernetes-nodes.templateState" . | fromJson -}}
+{{- if $state.keep }}
+{{- /* A pool that keeps its machine template keeps the CA it imports with:
+       the one in the ConfigMap that template names, whatever the pool or its
+       class says now. */ -}}
+{{- $template := lookup "infrastructure.cluster.x-k8s.io/v1alpha1" "KubevirtMachineTemplate" .Release.Namespace $state.infrastructureTemplate | default dict -}}
+{{- $name := "" -}}
+{{- range (dig "spec" "template" "spec" "virtualMachineTemplate" "spec" "dataVolumeTemplates" list $template) -}}
+{{- with (dig "spec" "source" "http" "certConfigMap" "" .) }}{{ $name = . }}{{ end -}}
+{{- end -}}
+{{- with (and $name (lookup "v1" "ConfigMap" .Release.Namespace $name)) }}
+{{- if eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" .) $.Release.Name }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .metadata.name }}
+  labels:
+    {{- include "kubernetes.labels" $ | nindent 4 }}
+data:
+  {{- toYaml .data | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- else }}
 {{- $resolved := dict -}}
 {{- include "kubernetes-nodes.resolveOsImage" (dict
       "osImage" .Values.osImage
       "talos" .Values.talos
       "out" $resolved
-      "groupName" (include "kubernetes-nodes.groupName" .)) -}}
+      "groupName" (include "kubernetes-nodes.groupName" .)
+      "classPrefix" (include "kubernetes-nodes.classPrefix" .)) -}}
 {{- if not $resolved.clone }}
 {{- with (include "kubernetes-nodes.talosImageFactoryCA" $) }}
 apiVersion: v1
@@ -39,5 +64,6 @@ metadata:
 data:
   ca.pem: |
     {{- . | nindent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}

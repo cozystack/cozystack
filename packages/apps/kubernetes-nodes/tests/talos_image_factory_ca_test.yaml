@@ -376,9 +376,12 @@ tests:
       - failedTemplate:
           errorMessage: "cozy-lib.tls.validateCACert: talos.imageFactoryCA must contain a complete PEM certificate block (BEGIN/END CERTIFICATE)"
 
-  # Not covered here, because it cannot reach the template: a non-string value
-  # (an unquoted numeric scalar, say) is rejected by values.schema.json before
-  # rendering starts — "at '/talos/imageFactoryCA': got number, want string".
-  # The helper still coerces to string so it fails with its own message in any
-  # context where the schema is not applied; that path is pinned in
-  # packages/tests/cozy-lib-tests.
+  - it: refuses a non-string value, which the pool schema no longer keeps out
+    templates:
+      - templates/nodegroup.yaml
+    set:
+      talos:
+        imageFactoryCA: 123
+    asserts:
+      - failedTemplate:
+          errorMessage: "cozy-lib.tls.validateCACert: talos.imageFactoryCA must contain a complete PEM certificate block (BEGIN/END CERTIFICATE)"
