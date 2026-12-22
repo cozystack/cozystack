@@ -689,20 +689,24 @@ EOF
   timeout 60 sh -ec 'until kubectl get hr/tenant-deleteprobe -n tenant-root >/dev/null 2>&1; do sleep 2; done'
   kubectl wait hr/tenant-deleteprobe -n tenant-root --timeout=1m --for=condition=ready
 
-  local selected output rc still_there
-  selected=$(kubectl get namespaces --selector tenant.cozystack.io/tenant-root --field-selector metadata.name=tenant-deleteprobe -o name)
-  [ "$selected" = "namespace/tenant-deleteprobe" ]
+  # The namespace is allocated by cozystack-controller; its name does not
+  # spell the tenant, the Tenant's status says which one it is.
+  local ns selected output rc still_there
+  ns=$(kubectl get tenants.apps.cozystack.io deleteprobe -n tenant-root -o jsonpath='{.status.namespace}')
+  [ -n "$ns" ]
+  selected=$(kubectl get namespaces --selector tenant.cozystack.io/tenant-root --field-selector "metadata.name=$ns" -o name)
+  [ "$selected" = "namespace/$ns" ]
 
-  output=$(kubectl delete namespace tenant-deleteprobe --dry-run=server 2>&1) && rc=0 || rc=$?
+  output=$(kubectl delete namespace "$ns" --dry-run=server 2>&1) && rc=0 || rc=$?
   echo "kubectl delete exit=$rc, output=$output"
   [ "$rc" -ne 0 ]
   echo "$output" | grep -qF "ValidatingAdmissionPolicy 'cozystack-tenant-namespace-delete-policy'"
   echo "$output" | grep -qF 'kubectl delete tenants.apps.cozystack.io deleteprobe --namespace tenant-root.'
 
   kubectl delete tenants.apps.cozystack.io deleteprobe -n tenant-root --timeout=5m
-  kubectl wait namespace/tenant-deleteprobe --for=delete --timeout=5m
-  if ! still_there=$(kubectl get namespace tenant-deleteprobe --ignore-not-found -o name); then
-    echo "FAIL: reading the tenant-deleteprobe namespace did not answer"; false
+  kubectl wait "namespace/$ns" --for=delete --timeout=5m
+  if ! still_there=$(kubectl get namespace "$ns" --ignore-not-found -o name); then
+    echo "FAIL: reading the $ns namespace did not answer"; false
   fi
   if [ -n "$still_there" ]; then echo "FAIL: deleting the Tenant must remove its namespace"; false; fi
 }

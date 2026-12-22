@@ -3,7 +3,7 @@ templates:
   - templates/gateway-hostname-policy.yaml
 
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 
 # After the inheritance refactor: every namespace with the label

@@ -1,0 +1,23 @@
+suite: every policy and binding is kept by Helm
+templates:
+  - templates/tenant-namespace-delete-policy.yaml
+  - templates/route-hostname-policy.yaml
+  - templates/gateway-hostname-policy.yaml
+  - templates/ingress-hostname-policy.yaml
+  - templates/database-external-tls-policy.yaml
+  - templates/scheduling-class-policy.yaml
+release:
+  name: cozystack-policies
+  namespace: cozy-system
+set:
+  _cluster:
+    root-host: example.org
+capabilities:
+  apiVersions:
+    - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+tests:
+  - it: carries helm.sh/resource-policy keep, so the move from cozystack-basics leaves no gap
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep

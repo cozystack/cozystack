@@ -2,7 +2,7 @@ suite: application scheduling-class policy renders with its binding
 templates:
   - templates/scheduling-class-policy.yaml
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 # The policy's decisions are evaluated by
 # pkg/registry/apps/application/scheduling_class_policy_test.go, which compiles

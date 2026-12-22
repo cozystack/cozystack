@@ -3,7 +3,7 @@ templates:
   - templates/route-hostname-policy.yaml
 
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 
 # The template now gates on the ValidatingAdmissionPolicy API (GA since

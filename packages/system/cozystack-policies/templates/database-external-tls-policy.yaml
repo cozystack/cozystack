@@ -32,6 +32,7 @@ metadata:
   name: cozystack-database-external-tls-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -88,6 +89,7 @@ metadata:
   name: cozystack-database-external-tls-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-database-external-tls-policy
   validationActions: [Deny]

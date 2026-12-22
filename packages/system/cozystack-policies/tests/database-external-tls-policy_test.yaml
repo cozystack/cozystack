@@ -2,7 +2,7 @@ suite: database external-TLS policy renders with its binding
 templates:
   - templates/database-external-tls-policy.yaml
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 # The policy's decisions are evaluated by
 # pkg/registry/apps/application/external_tls_policy_test.go, which compiles

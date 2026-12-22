@@ -34,7 +34,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 )
 
-const tenantNamespaceDeletePolicyPath = "../../../../packages/system/cozystack-basics/templates/tenant-namespace-delete-policy.yaml"
+const tenantNamespaceDeletePolicyPath = "../../../../packages/system/cozystack-policies/templates/tenant-namespace-delete-policy.yaml"
 
 func TestTenantNamespaceDeletePolicy_Binding(t *testing.T) {
 	policy, binding := loadPolicy(t, tenantNamespaceDeletePolicyPath)
@@ -96,39 +96,51 @@ func TestTenantNamespaceDeletePolicy_Decisions(t *testing.T) {
 	fluxGroups := []string{"system:serviceaccounts", "system:serviceaccounts:cozy-fluxcd", "system:authenticated"}
 	kubeSystemGroups := []string{"system:serviceaccounts", "system:serviceaccounts:kube-system", "system:authenticated"}
 	adminGroups := []string{"system:masters", "system:authenticated"}
+	controllerGroups := []string{"system:serviceaccounts", "system:serviceaccounts:cozy-system", "system:authenticated"}
+
+	// claim names the TenantClaim a namespace belongs to, as cozystack-controller
+	// labels it. The namespace name is deliberately unrelated: one allocated
+	// with generateName does not spell its tenant.
+	type claim struct{ namespace, name string }
+	acme := &claim{"tenant-root", "acme"}
+	devTeam := &claim{"tenant-acme", "dev-team-2"}
 
 	cases := []struct {
 		name      string
 		namespace string
+		claim     *claim
 		user      string
 		groups    []string
 		denied    bool
-		tenant    string
-		parent    string
 	}{
 		{name: "helm-controller uninstalling a Tenant", namespace: "tenant-foo", user: "system:serviceaccount:cozy-fluxcd:flux", groups: fluxGroups},
 		{name: "helm-controller uninstalling a nested Tenant", namespace: "tenant-foo-bar", user: "system:serviceaccount:cozy-fluxcd:flux", groups: fluxGroups},
 		{name: "garbage collector following a deleted parent namespace", namespace: "tenant-foo-bar", user: "system:serviceaccount:kube-system:generic-garbage-collector", groups: kubeSystemGroups},
-		{name: "cluster admin deleting a tenant namespace", namespace: "tenant-foo", user: "admin", groups: adminGroups, denied: true, tenant: "foo", parent: "tenant-root"},
-		{name: "cluster admin deleting a nested tenant namespace", namespace: "tenant-foo-bar", user: "admin", groups: adminGroups, denied: true, tenant: "bar", parent: "tenant-foo"},
-		{name: "cluster admin deleting a third-level tenant namespace", namespace: "tenant-foo-bar-baz", user: "admin", groups: adminGroups, denied: true, tenant: "baz", parent: "tenant-foo-bar"},
-		{name: "cluster admin deleting a labelled namespace without a dash", namespace: "standalone", user: "admin", groups: adminGroups, denied: true, tenant: "standalone", parent: "tenant-root"},
-		{name: "OIDC user bound to cluster-admin", namespace: "tenant-foo", user: "cluster-admin-user", groups: []string{"cozystack-cluster-admin", "system:authenticated"}, denied: true, tenant: "foo", parent: "tenant-root"},
-		{name: "cozy-system service account", namespace: "tenant-foo", user: "system:serviceaccount:cozy-system:cozystack-api", groups: []string{"system:serviceaccounts", "system:serviceaccounts:cozy-system", "system:authenticated"}, denied: true, tenant: "foo", parent: "tenant-root"},
-		{name: "tenant service account", namespace: "tenant-foo-bar", user: "system:serviceaccount:tenant-foo:default", groups: []string{"system:serviceaccounts", "system:serviceaccounts:tenant-foo", "system:authenticated"}, denied: true, tenant: "bar", parent: "tenant-foo"},
-		{name: "user without groups", namespace: "tenant-foo", user: "no-groups", denied: true, tenant: "foo", parent: "tenant-root"},
+		{name: "cozystack-controller finishing a tenant teardown", namespace: "tenant-acme-x9p2m", claim: devTeam, user: "system:serviceaccount:cozy-system:cozystack-controller", groups: controllerGroups},
+		{name: "cluster admin deleting a tenant namespace", namespace: "tenant-acme", claim: acme, user: "admin", groups: adminGroups, denied: true},
+		{name: "cluster admin deleting an allocated tenant namespace", namespace: "tenant-acme-x9p2m", claim: devTeam, user: "admin", groups: adminGroups, denied: true},
+		{name: "cluster admin deleting a namespace without claim labels", namespace: "tenant-foo-bar", user: "admin", groups: adminGroups, denied: true},
+		{name: "OIDC user bound to cluster-admin", namespace: "tenant-acme", claim: acme, user: "cluster-admin-user", groups: []string{"cozystack-cluster-admin", "system:authenticated"}, denied: true},
+		{name: "another cozy-system service account", namespace: "tenant-acme", claim: acme, user: "system:serviceaccount:cozy-system:cozystack-api", groups: controllerGroups, denied: true},
+		{name: "tenant service account", namespace: "tenant-acme-x9p2m", claim: devTeam, user: "system:serviceaccount:tenant-acme:default", groups: []string{"system:serviceaccounts", "system:serviceaccounts:tenant-acme", "system:authenticated"}, denied: true},
+		{name: "user without groups", namespace: "tenant-acme", claim: acme, user: "no-groups", denied: true},
 	}
 
 	gvk := schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}
 	gvr := schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			nsLabels := map[string]any{"tenant.cozystack.io/tenant-root": ""}
+			if tc.claim != nil {
+				nsLabels["internal.cozystack.io/tenantclaim-namespace"] = tc.claim.namespace
+				nsLabels["internal.cozystack.io/tenantclaim-name"] = tc.claim.name
+			}
 			oldObj := &unstructured.Unstructured{Object: map[string]any{
 				"apiVersion": "v1",
 				"kind":       "Namespace",
 				"metadata": map[string]any{
 					"name":   tc.namespace,
-					"labels": map[string]any{"tenant.cozystack.io/tenant-root": ""},
+					"labels": nsLabels,
 				},
 			}}
 			var newObj runtime.Object
@@ -149,8 +161,12 @@ func TestTenantNamespaceDeletePolicy_Decisions(t *testing.T) {
 				t.Fatalf("denied = %v, want %v (decisions %+v)", got, tc.denied, result.Decisions)
 			}
 			for _, d := range denials {
+				advice := "belongs to a tenant. Delete its Tenant instead."
+				if tc.claim != nil {
+					advice = "kubectl delete tenants.apps.cozystack.io " + tc.claim.name + " --namespace " + tc.claim.namespace + "."
+				}
 				for _, want := range []string{
-					"kubectl delete tenants.apps.cozystack.io " + tc.tenant + " --namespace " + tc.parent + ".",
+					advice,
 					"kubectl label namespace " + tc.namespace + " tenant.cozystack.io/tenant-root-",
 				} {
 					if !strings.Contains(d.Message, want) {

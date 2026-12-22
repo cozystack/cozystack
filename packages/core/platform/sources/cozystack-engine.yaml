@@ -14,6 +14,7 @@ spec:
     dependsOn:
     - cozystack.networking
     - cozystack.cert-manager
+    - cozystack.gateway-api-crds
     libraries:
     - name: cozy-lib
       path: library/cozy-lib
@@ -38,6 +39,20 @@ spec:
         dependsOn:
         - cozystack-controller
         - application-definition-crd
+    # The platform's ValidatingAdmissionPolicies. They match types that
+    # cozystack-api serves (tenants, application kinds) and the Gateway API
+    # types, and kube-controller-manager's VAP status type-checker panics
+    # on a policy whose matched type it cannot resolve yet, deadlocking the
+    # install: so they install after cozystack-api, and the package waits
+    # for gateway-api-crds. They lived in cozystack-basics before; see
+    # migration 72 for the handover.
+    - name: cozystack-policies
+      path: system/cozystack-policies
+      install:
+        namespace: cozy-system
+        releaseName: cozystack-policies
+        dependsOn:
+        - cozystack-api
     - name: lineage-controller-webhook
       path: system/lineage-controller-webhook
       install:
@@ -59,6 +74,7 @@ spec:
     dependsOn:
     - cozystack.networking
     - cozystack.cert-manager
+    - cozystack.gateway-api-crds
     - cozystack.keycloak
     - cozystack.keycloak-operator
     libraries:
@@ -85,6 +101,20 @@ spec:
         dependsOn:
         - cozystack-controller
         - application-definition-crd
+    # The platform's ValidatingAdmissionPolicies. They match types that
+    # cozystack-api serves (tenants, application kinds) and the Gateway API
+    # types, and kube-controller-manager's VAP status type-checker panics
+    # on a policy whose matched type it cannot resolve yet, deadlocking the
+    # install: so they install after cozystack-api, and the package waits
+    # for gateway-api-crds. They lived in cozystack-basics before; see
+    # migration 72 for the handover.
+    - name: cozystack-policies
+      path: system/cozystack-policies
+      install:
+        namespace: cozy-system
+        releaseName: cozystack-policies
+        dependsOn:
+        - cozystack-api
     - name: lineage-controller-webhook
       path: system/lineage-controller-webhook
       install:

@@ -21,6 +21,7 @@ metadata:
   name: cozystack-application-scheduling-class-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -78,6 +79,7 @@ metadata:
   name: cozystack-application-scheduling-class-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-application-scheduling-class-policy
   validationActions: [Deny]
