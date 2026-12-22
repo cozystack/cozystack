@@ -19,6 +19,7 @@ package tenantclaim
 import (
 	"context"
 	"fmt"
+	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -89,12 +90,37 @@ func (r *CleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// is an update of the release, which brings it back here.
 		return ctrl.Result{}, nil
 	}
+	if waiting, err := r.childrenLeft(ctx, hr); err != nil || waiting {
+		return ctrl.Result{RequeueAfter: childWait}, err
+	}
 	if err := r.cleanup(ctx, hr); err != nil {
 		return ctrl.Result{}, err
 	}
 	patch := client.MergeFrom(hr.DeepCopy())
 	controllerutil.RemoveFinalizer(hr, CleanupFinalizer)
 	return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, hr, patch))
+}
+
+// childWait is how often a cleanup looks again for the module's child
+// releases, which this reconciler does not watch.
+const childWait = 10 * time.Second
+
+// childrenLeft reports whether a child release of the module is still there.
+func (r *CleanupReconciler) childrenLeft(ctx context.Context, hr *helmv2.HelmRelease) (bool, error) {
+	m, ok := ModuleKinds()[hr.Labels[appKindLabel]]
+	if !ok {
+		return false, nil
+	}
+	for _, name := range m.Children {
+		err := r.Get(ctx, client.ObjectKey{Namespace: hr.Namespace, Name: name}, &helmv2.HelmRelease{})
+		if err == nil {
+			return true, nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 func (r *CleanupReconciler) cleanup(ctx context.Context, hr *helmv2.HelmRelease) error {

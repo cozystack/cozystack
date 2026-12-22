@@ -83,6 +83,22 @@ func TestCleanupWaitsForTheUninstall(t *testing.T) {
 	}
 }
 
+// While a child release of the module is still being uninstalled, what it
+// owns would recreate the TLS secrets, so the cleanup waits for it.
+func TestCleanupWaitsForTheChildReleases(t *testing.T) {
+	hr := deletingModuleRelease(CleanupFinalizer)
+	child := &helmv2.HelmRelease{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme-x2", Name: "monitoring-system"}}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(append(cleanupObjects(hr), child)...).Build()
+	r := &CleanupReconciler{Client: c, APIReader: c}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(hr)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RequeueAfter == 0 || !exists(t, c, &corev1.Secret{}, "grafana-ingress-tls") || !exists(t, c, &helmv2.HelmRelease{}, "monitoring") {
+		t.Fatal("cleaned up while the system release was still there")
+	}
+}
+
 // After the uninstall the module's storage and TLS secrets go, nothing else
 // does, and the release is let go.
 func TestCleanupDeletesWhatTheModuleLeft(t *testing.T) {
