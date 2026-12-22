@@ -31,8 +31,7 @@
 # out of scope.
 #
 # Bounding the call is still available: --timeout bounds a watch, and
-# activeDeadlineSeconds bounds the whole Job, which is what
-# packages/apps/tenant/templates/cleanup-job.yaml uses and documents.
+# activeDeadlineSeconds bounds the whole Job.
 
 load test_helper
 
