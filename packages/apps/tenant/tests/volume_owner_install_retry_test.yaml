@@ -33,6 +33,8 @@ tests:
   # budget therefore destroys the datastore the tenant control planes keep their
   # state in, rather than merely restarting.
   - it: retries a failed etcd install instead of deleting the datastore
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/etcd.yaml
         equal:
@@ -47,6 +49,8 @@ tests:
   # reclaims the keep-protected CNPG Cluster holding the filer metadata, which
   # nothing else removes. Same consequence for a remediated install.
   - it: retries a failed seaweedfs install instead of deleting the filer metadata
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/seaweedfs.yaml
         equal:
@@ -61,6 +65,8 @@ tests:
   # without a strategy here that retry's own failure falls through to upgrade
   # remediation instead of retrying again.
   - it: carries the strategy on the upgrade action the retry runs as
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/etcd.yaml
         equal:
@@ -83,6 +89,8 @@ tests:
   # one take different branches, which consult the retry count instead and stop
   # acting once it is exhausted.
   - it: keeps unlimited retries for the branches the strategy does not reach
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/etcd.yaml
         equal:

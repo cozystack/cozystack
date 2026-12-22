@@ -24,6 +24,8 @@ set:
 
 tests:
   - it: renders the seaweedfs release without spec.values
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - equal:
           path: metadata.name

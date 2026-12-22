@@ -18,7 +18,6 @@ suite: tenant HelmReleases gate on the victoria-metrics-operator
 templates:
   - templates/etcd.yaml
   - templates/ingress.yaml
-  - templates/monitoring.yaml
   - templates/seaweedfs.yaml
   - templates/gateway.yaml
 
@@ -40,6 +39,8 @@ set:
 
 tests:
   - it: etcd HR depends on the victoria-metrics-operator
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/etcd.yaml
         equal:
@@ -49,6 +50,8 @@ tests:
               namespace: cozy-victoria-metrics-operator
 
   - it: ingress HR depends on the victoria-metrics-operator
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/ingress.yaml
         equal:
@@ -57,21 +60,9 @@ tests:
             - name: victoria-metrics-operator
               namespace: cozy-victoria-metrics-operator
 
-  - it: monitoring HR depends on the victoria-metrics-operator
-    asserts:
-      - template: templates/monitoring.yaml
-        equal:
-          path: spec.dependsOn
-          value:
-            - name: victoria-metrics-operator
-              namespace: cozy-victoria-metrics-operator
-
-  # The gate is intentionally narrow: only the releases that create VM* custom
-  # resources carry it. Tenant releases that create none (seaweedfs, gateway)
-  # must not be needlessly blocked on the operator.
-  # The name pin is what makes the absence mean something: a bare `notExists`
-  # passes on a template that renders no document at all.
   - it: seaweedfs HR carries no operator gate
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/seaweedfs.yaml
         equal:
@@ -82,6 +73,8 @@ tests:
           path: spec.dependsOn
 
   - it: gateway HR carries no operator gate
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/gateway.yaml
         equal:

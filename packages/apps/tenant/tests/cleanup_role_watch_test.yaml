@@ -30,6 +30,8 @@ release:
 
 tests:
   - it: cleanup Role grants watch on helmreleases
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 1
@@ -42,6 +44,8 @@ tests:
           content: watch
 
   - it: cleanup Job uses the maintained clastix kubectl image
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 3
@@ -54,6 +58,8 @@ tests:
           value: docker.io/clastix/kubectl:v1.32
 
   - it: cleanup Job invokes a shell the image actually ships
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 3
@@ -75,6 +81,8 @@ tests:
     # Nothing removes it until the next attempt's before-hook-creation sweep.
     # hack/tenant-pre-delete-hook.bats holds the same ceiling as an ordering
     # over the four numbers; this pins the value the chart ships.
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 3
@@ -92,6 +100,8 @@ tests:
     # attempt rather than one run inside it. Requests are what take it out of
     # the BestEffort class; the values match the sibling hook in
     # packages/apps/kubernetes running the same image.
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 3
@@ -115,6 +125,8 @@ tests:
     # SIGTERM and the pod ends on the SIGKILL that closes this window. Left
     # unset, the 30s default lands the failure at 270+30 — level with the
     # budget, which is what the deadline is set under the budget to avoid.
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 3
@@ -135,6 +147,8 @@ tests:
     # summing restartCount, so the kubelet re-runs the script in place first and
     # the wave that just expired is re-entered before the Job controller cuts it
     # down. Never puts a failed pod in front of the controller directly.
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 3
@@ -152,6 +166,8 @@ tests:
           value: Never
 
   - it: cleanup Job runs non-root under a restrictive securityContext
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - template: templates/cleanup-job.yaml
         documentIndex: 3

@@ -21,7 +21,10 @@
 {{- if .Values.host }}
 {{- $computedHost = .Values.host }}
 {{- else if $parentHost }}
-{{- $computedHost = printf "%s.%s" (splitList "-" $tenantName | last) $parentHost }}
+{{- /* The tenant's own name, not the last segment of its namespace: a
+       namespace is "<parent>-<random>" since allocations, and a tenant name
+       may carry dashes. For a tenant from before allocations the two agree. */}}
+{{- $computedHost = printf "%s.%s" (trimPrefix "tenant-" .Release.Name) $parentHost }}
 {{- end }}
 
 {{/* Compute service references */}}

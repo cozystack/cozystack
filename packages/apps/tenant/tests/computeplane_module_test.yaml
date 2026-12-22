@@ -14,6 +14,8 @@ release:
   namespace: tenant-alice
 tests:
   - it: renders nothing by default
+    set:
+      _tenantNamespace: tenant-alice-alice
     asserts:
       - hasDocuments:
           count: 0
@@ -21,6 +23,7 @@ tests:
   - it: renders the module HelmRelease when enabled
     set:
       computeplane: true
+      _tenantNamespace: tenant-alice-alice
     asserts:
       - hasDocuments:
           count: 1

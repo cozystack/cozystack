@@ -14,6 +14,8 @@ templates:
 
 tests:
   - it: keeps <namespace>-cleanup for a tenant under tenant-root
+    set:
+      _tenantNamespace: tenant-test
     release:
       name: tenant-test
       namespace: tenant-root
@@ -26,6 +28,8 @@ tests:
           value: tenant-test-cleanup
 
   - it: keeps <namespace>-cleanup for a short nested tenant
+    set:
+      _tenantNamespace: tenant-test-child
     release:
       name: tenant-child
       namespace: tenant-test
@@ -38,6 +42,8 @@ tests:
           value: tenant-test-child-cleanup
 
   - it: keeps the name when it lands exactly on 63 characters
+    set:
+      _tenantNamespace: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijk
     release:
       name: tenant-0123456789abcdefghijk
       namespace: tenant-abcdefghijklmnopqrstuvwxyz
@@ -50,6 +56,8 @@ tests:
           value: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijk-cleanup
 
   - it: shortens the name for a 63-character namespace
+    set:
+      _tenantNamespace: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijklmnopqrs
     release:
       name: tenant-0123456789abcdefghijklmnopqrs
       namespace: tenant-abcdefghijklmnopqrstuvwxyz
@@ -73,6 +81,8 @@ tests:
   # Cut to 63 characters, the parent below and its child named clea would both
   # be tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijklmn-clea.
   - it: gives a parent its own Job name
+    set:
+      _tenantNamespace: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijklmn
     release:
       name: tenant-0123456789abcdefghijklmn
       namespace: tenant-abcdefghijklmnopqrstuvwxyz
@@ -85,6 +95,8 @@ tests:
           value: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcd-571020-cleanup
 
   - it: gives the child that would collide with that parent another Job name
+    set:
+      _tenantNamespace: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijklmn-clea
     release:
       name: tenant-clea
       namespace: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijklmn
@@ -97,6 +109,8 @@ tests:
           value: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcd-ec5e9b-cleanup
 
   - it: does not end the cut namespace with a dash
+    set:
+      _tenantNamespace: tenant-abcdefghijklmnopqrstuvwxyz0123456789abcd-abcdefghijklmno
     release:
       name: tenant-abcdefghijklmno
       namespace: tenant-abcdefghijklmnopqrstuvwxyz0123456789abcd
@@ -109,6 +123,8 @@ tests:
           value: tenant-abcdefghijklmnopqrstuvwxyz0123456789abcd-477f49-cleanup
 
   - it: leaves the RBAC objects on the full name for a 63-character namespace
+    set:
+      _tenantNamespace: tenant-abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijklmnopqrs
     release:
       name: tenant-0123456789abcdefghijklmnopqrs
       namespace: tenant-abcdefghijklmnopqrstuvwxyz

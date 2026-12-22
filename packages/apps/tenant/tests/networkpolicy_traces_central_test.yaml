@@ -11,6 +11,8 @@ set:
   monitoring: true
 tests:
   - it: scopes the cross-boundary egress to only the collector pods
+    set:
+      _tenantNamespace: tenant-ktj
     documentSelector:
       path: metadata.name
       value: tenant-ktj-egress-traces-central
@@ -25,6 +27,8 @@ tests:
           value: tenant-ktj
 
   - it: allows egress only to the tenant-root vmauth port
+    set:
+      _tenantNamespace: tenant-ktj
     documentSelector:
       path: metadata.name
       value: tenant-ktj-egress-traces-central

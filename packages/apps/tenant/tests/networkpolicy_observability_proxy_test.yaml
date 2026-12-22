@@ -9,6 +9,8 @@ templates:
   - templates/networkpolicy.yaml
 tests:
   - it: lets every pod of the root tenant reach the proxy namespace
+    set:
+      _tenantNamespace: tenant-root
     release:
       name: tenant-root
       namespace: tenant-root
@@ -44,6 +46,7 @@ tests:
       monitoring: false
       ingress: false
       etcd: false
+      _tenantNamespace: tenant-foo-bar
     asserts:
       - documentSelector:
           path: metadata.name
@@ -59,6 +62,7 @@ tests:
     set:
       _cluster:
         bundle-name: isp-hosted
+      _tenantNamespace: tenant-root
     asserts:
       - hasDocuments:
           count: 0

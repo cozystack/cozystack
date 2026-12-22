@@ -6,6 +6,8 @@ set:
   ingress: false
 tests:
   - it: allows tenant-root at depth one
+    set:
+      _tenantNamespace: tenant-team
     release:
       name: tenant-team
       namespace: tenant-root
@@ -35,6 +37,7 @@ tests:
     set:
       _namespace.etcd: tenant-root
       _namespace.ingress: tenant-root
+      _tenantNamespace: tenant-team-child
     documentSelector:
       path: metadata.name
       value: tenant-team-child-egress
@@ -67,6 +70,7 @@ tests:
     set:
       _namespace.etcd: tenant-team
       _namespace.ingress: tenant-team-child
+      _tenantNamespace: tenant-team-child-leaf
     documentSelector:
       path: metadata.name
       value: tenant-team-child-leaf-egress
@@ -105,6 +109,7 @@ tests:
     set:
       etcd: true
       ingress: true
+      _tenantNamespace: tenant-team
     documentSelector:
       path: metadata.name
       value: tenant-team-egress
@@ -131,6 +136,7 @@ tests:
     set:
       etcd: true
       ingress: true
+      _tenantNamespace: tenant-team-child
     documentSelector:
       path: metadata.name
       value: tenant-team-child-egress
@@ -162,6 +168,7 @@ tests:
       namespace: tenant-team
     set:
       etcd: true
+      _tenantNamespace: tenant-team-child
     documentSelector:
       path: metadata.name
       value: tenant-team-child-egress
@@ -193,6 +200,7 @@ tests:
       namespace: tenant-team
     set:
       ingress: true
+      _tenantNamespace: tenant-team-child
     documentSelector:
       path: metadata.name
       value: tenant-team-child-egress
@@ -219,6 +227,8 @@ tests:
                     "k8s:io.kubernetes.pod.namespace": tenant-team
 
   - it: allows ancestors when owners are missing
+    set:
+      _tenantNamespace: tenant-team-child
     release:
       name: tenant-child
       namespace: tenant-team
@@ -252,7 +262,8 @@ tests:
       name: tenant-child
       namespace: tenant-team
     set:
-      _namespace: null
+      _namespace:
+      _tenantNamespace: tenant-team-child
     documentSelector:
       path: metadata.name
       value: tenant-team-child-egress
@@ -285,6 +296,7 @@ tests:
     set:
       etcd: true
       ingress: true
+      _tenantNamespace: tenant-root
     documentSelector:
       path: metadata.name
       value: tenant-root-egress

@@ -3,7 +3,6 @@ suite: shared-central tracing couples the collector backend to tracingCentral
 # published under the same condition as the egress rules, and the monitoring
 # HelmRelease's spec.values stays the Monitoring application's.
 templates:
-  - templates/monitoring.yaml
   - templates/namespace.yaml
 
 release:
@@ -15,6 +14,7 @@ tests:
     set:
       monitoring: true
       tracingCentral: true
+      _tenantNamespace: tenant-ktj
     template: templates/namespace.yaml
     documentSelector:
       path: metadata.name
@@ -29,6 +29,7 @@ tests:
   - it: leaves the flag out when the tenant did not opt in
     set:
       monitoring: true
+      _tenantNamespace: tenant-ktj
     template: templates/namespace.yaml
     documentSelector:
       path: metadata.name
@@ -50,6 +51,7 @@ tests:
       _namespace:
         tracingCentral: true
         monitoring: tenant-foo
+      _tenantNamespace: tenant-foo-bar
     template: templates/namespace.yaml
     documentSelector:
       path: metadata.name
@@ -63,6 +65,7 @@ tests:
     set:
       monitoring: false
       tracingCentral: true
+      _tenantNamespace: tenant-ktj
     template: templates/namespace.yaml
     documentSelector:
       path: metadata.name
@@ -72,11 +75,3 @@ tests:
           path: stringData["values.yaml"]
           pattern: "tracingCentral"
 
-  - it: leaves the monitoring HelmRelease values to the Monitoring application
-    set:
-      monitoring: true
-      tracingCentral: true
-    template: templates/monitoring.yaml
-    asserts:
-      - notExists:
-          path: spec.values

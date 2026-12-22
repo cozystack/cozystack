@@ -19,6 +19,7 @@ tests:
   - it: reads the TenantGateway through an expression under the poller wait
     set:
       gateway: true
+      _tenantNamespace: tenant-test-test
     asserts:
       # Pins the document first: the notExists checks below pass on an empty render.
       - equal:
@@ -39,6 +40,8 @@ tests:
           path: spec.upgrade.disableWait
 
   - it: renders no gateway release when the tenant does not own one
+    set:
+      _tenantNamespace: tenant-test-test
     asserts:
       - hasDocuments:
           count: 0

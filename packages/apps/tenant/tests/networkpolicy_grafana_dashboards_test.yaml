@@ -12,6 +12,8 @@ release:
   namespace: tenant-root
 tests:
   - it: allows egress from the tenant namespace to cozy-grafana-operator
+    set:
+      _tenantNamespace: tenant-ktj
     asserts:
       - documentSelector:
           path: metadata.name

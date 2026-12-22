@@ -30,6 +30,7 @@ tests:
     set:
       _cluster:
         oidc-enabled: "true"
+      _tenantNamespace: tenant-alice-alice
     asserts:
       - hasDocuments:
           count: 4
@@ -41,6 +42,7 @@ tests:
     set:
       _cluster:
         oidc-enabled: "false"
+      _tenantNamespace: tenant-alice-alice
     asserts:
       - hasDocuments:
           count: 0
@@ -48,6 +50,8 @@ tests:
   - it: renders nothing when the platform injected no _cluster at all
     # Fails with `index of untyped nil` without the guard. This is the case the
     # fix exists for, and the reason the chart can now be rendered standalone.
+    set:
+      _tenantNamespace: tenant-alice-alice
     asserts:
       - hasDocuments:
           count: 0

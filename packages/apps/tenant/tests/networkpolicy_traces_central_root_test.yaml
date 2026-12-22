@@ -11,6 +11,8 @@ set:
   monitoring: true
 tests:
   - it: is excluded even when tracingCentral is opted in
+    set:
+      _tenantNamespace: tenant-root
     asserts:
       - containsDocument:
           apiVersion: cilium.io/v2

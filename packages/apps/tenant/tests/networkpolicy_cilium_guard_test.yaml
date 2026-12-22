@@ -11,6 +11,7 @@ tests:
     set:
       _cluster:
         bundle-name: isp-hosted
+      _tenantNamespace: tenant-ktj
     asserts:
       - hasDocuments:
           count: 0
@@ -19,6 +20,7 @@ tests:
     set:
       _cluster:
         bundle-name: isp-hosted-slim
+      _tenantNamespace: tenant-ktj
     asserts:
       - hasDocuments:
           count: 0
@@ -27,6 +29,7 @@ tests:
     set:
       _cluster:
         bundle-name: isp-hosted
+      _tenantNamespace: tenant-ktj
     capabilities:
       apiVersions:
         - cilium.io/v2/CiliumNetworkPolicy
@@ -38,6 +41,7 @@ tests:
     set:
       _cluster:
         bundle-name: isp-hosted
+      _tenantNamespace: tenant-ktj
     capabilities:
       apiVersions:
         - cilium.io/v2/CiliumNetworkPolicy
@@ -60,9 +64,12 @@ tests:
     set:
       _cluster:
         bundle-name: isp-full
+      _tenantNamespace: tenant-ktj
     asserts: *policiesRendered
 
   - it: renders the Cilium policies when the platform injected no _cluster
+    set:
+      _tenantNamespace: tenant-ktj
     asserts: *policiesRendered
 
   - it: renders no shared-central tracing egress on isp-hosted without the cilium.io API
@@ -71,6 +78,7 @@ tests:
         bundle-name: isp-hosted
       tracingCentral: true
       monitoring: true
+      _tenantNamespace: tenant-ktj
     asserts:
       - hasDocuments:
           count: 0
@@ -81,6 +89,7 @@ tests:
         bundle-name: isp-hosted
       tracingCentral: true
       monitoring: true
+      _tenantNamespace: tenant-ktj
     capabilities:
       apiVersions:
         - cilium.io/v2/CiliumNetworkPolicy
@@ -99,4 +108,5 @@ tests:
         bundle-name: isp-full
       tracingCentral: true
       monitoring: true
+      _tenantNamespace: tenant-ktj
     asserts: *tracingRendered

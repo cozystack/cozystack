@@ -40,6 +40,7 @@ tests:
     # tenant chart does NOT render its own gateway HelmRelease.
     set:
       host: ""
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         hasDocuments:
@@ -54,6 +55,7 @@ tests:
     # the namespace for isolation with no public exposure.
     set:
       host: customer1.io
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         hasDocuments:
@@ -63,6 +65,7 @@ tests:
     set:
       gateway: true
       host: ""
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         equal:
@@ -87,6 +90,7 @@ tests:
     set:
       gateway: true
       host: customer1.io
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         equal:
@@ -102,6 +106,7 @@ tests:
       host: ""
       _namespace:
         gateway: tenant-root
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         hasDocuments:
@@ -126,6 +131,7 @@ tests:
         expose-ingress: tenant-root
         expose-external-ips: "192.0.2.10"
         gateway-enabled: "false"
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         equal:
@@ -136,6 +142,7 @@ tests:
     set:
       gateway: true
       gatewayClass: cloudflare-tunnel
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         equal:
@@ -145,6 +152,7 @@ tests:
   - it: leaves the release values absent when the tenant selects no class
     set:
       gateway: true
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         notExists:
@@ -155,6 +163,7 @@ tests:
       gateway: true
       tlsOptions:
         example.com/a: b
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         equal:
@@ -166,6 +175,7 @@ tests:
       gateway: true
       tlsOptions:
         "$tplYaml": x
+      _tenantNamespace: tenant-alice
     asserts:
       - template: templates/gateway.yaml
         failedTemplate:
