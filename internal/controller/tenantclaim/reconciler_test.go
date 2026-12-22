@@ -383,17 +383,15 @@ func TestMonitoringModuleIsRenderedWithValuesAndRemoved(t *testing.T) {
 		t.Fatalf("owners %v", hr.OwnerReferences)
 	}
 
-	// Turning the module off deletes the release; the cleanup finalizer
-	// holds it until the module has cleaned up after the uninstall.
+	// Turning the module off removes the release.
 	cur := e.getClaim("tenant-acme", "dev")
 	cur.Spec.Values = raw(t, map[string]any{"monitoring": false})
 	if err := e.c.Update(e.ctx, cur); err != nil {
 		t.Fatal(err)
 	}
 	e.reconcile("tenant-acme", "dev")
-	gone := &helmv2.HelmRelease{}
-	if err := e.c.Get(e.ctx, client.ObjectKey{Namespace: "tenant-acme-dev", Name: "monitoring"}, gone); err != nil || gone.DeletionTimestamp.IsZero() {
-		t.Fatalf("module release not being removed: %v", err)
+	if err := e.c.Get(e.ctx, client.ObjectKey{Namespace: "tenant-acme-dev", Name: "monitoring"}, &helmv2.HelmRelease{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("module release not removed: %v", err)
 	}
 }
 

@@ -325,14 +325,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&tenantclaim.CleanupReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "TenantModuleCleanup")
-		os.Exit(1)
-	}
-
 	if err = (&tenantlogrouting.Reconciler{
 		Client: mgr.GetClient(),
 	}).SetupWithManager(mgr); err != nil {

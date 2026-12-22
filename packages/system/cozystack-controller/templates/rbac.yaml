@@ -89,13 +89,6 @@ rules:
 - apiGroups: ["internal.cozystack.io"]
   resources: ["tenantclaims/status", "tenantallocations/status", "tenantclaims/finalizers", "tenantallocations/finalizers"]
   verbs: ["get", "update", "patch"]
-# Once a tenant module release is uninstalled, the module cleanup deletes what
-# the release leaves behind in the tenant namespace: the storage of its system
-# release (Monitoring: the VM and VL volumes). The TLS secrets it deletes are
-# covered by the secrets rule below.
-- apiGroups: [""]
-  resources: ["persistentvolumeclaims"]
-  verbs: ["delete"]
 - apiGroups: ["helm.toolkit.fluxcd.io"]
   resources: ["helmreleases"]
   verbs: ["create", "delete"]
