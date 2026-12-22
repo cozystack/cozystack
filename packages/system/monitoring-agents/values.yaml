@@ -442,15 +442,21 @@ vmagent:
   # above, two per tenant with its own stack, and extraRemoteWrite (an entry
   # that sets its own maxDiskUsage is not accounted for). vmagent needs at
   # least 536871040 bytes (512MiB plus 128 bytes) per URL, so the render fails
-  # once the share drops below that; the default 20Gi holds 18 tenants with
-  # their own stack. Raise storage before adding more, on a StorageClass that
-  # allows volume expansion. vmagent names each queue after the position of
+  # once the share drops below that; the default 50Gi holds 48 tenants with
+  # their own stack, and VMAgentQueueVolumeNearlyFull fires once fewer than
+  # two more fit. Raise storage before adding more, on a StorageClass that
+  # allows volume expansion: the operator then grows the claim of the
+  # StatefulSet, and without expansion the claim keeps its size. A queue takes
+  # disk only while its store is unreachable. vmagent names each queue after the position of
   # its URL, so a tenant with its own stack that is added or removed renumbers
   # the URLs after it, extraRemoteWrite included, and vmagent drops their
   # queues on its next start: whatever they still held for an unreachable
-  # store is lost once.
+  # store is lost once. Turning routing on runs vmagent as a StatefulSet in
+  # place of its Deployment, so its pod is replaced and what the old pod still
+  # queued on its emptyDir is lost once; turning it off goes back. The claim
+  # can only grow, never shrink.
   tenantRouting:
-    storage: 20Gi
+    storage: 50Gi
   # Replaces the global promscrape.maxScrapeSize (32MB) for the kube-apiserver
   # job only. Its /metrics grows with the number of CRDs and outgrows 32MB on a
   # full install. vmagent buffers the whole uncompressed response even with

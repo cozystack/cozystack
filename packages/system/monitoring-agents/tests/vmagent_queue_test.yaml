@@ -2,7 +2,8 @@ suite: vmagent remote write queue sizing
 # The operator splits the queue volume evenly among the remote write URLs:
 # tenant-root's two, and two per tenant with its own stack. vmagent needs at
 # least one chunk file, 536871040 bytes, per URL, so 20Gi holds 38 URLs
-# (18 tenants) and 40 URLs (19 tenants) would overcommit it.
+# (18 tenants) and 40 URLs (19 tenants) would overcommit it. The cases set
+# 20Gi to keep the fixture small; the default is 50Gi.
 templates:
   - templates/vmagent.yaml
 release:
@@ -141,7 +142,9 @@ kubernetesProvider:
         labels:
           namespace.cozystack.io/monitoring: tenant-t19
 tests:
-  - it: refuses 19 tenants on the default volume, naming the size it needs
+  - it: refuses 19 tenants on a 20Gi volume, naming the size it needs
+    set:
+      vmagent.tenantRouting.storage: 20Gi
     asserts:
       - failedTemplate:
           errorMessage: "vmagent.tenantRouting.storage (20Gi) gives each of the 40 remote write URLs less than the 536871040 bytes vmagent needs for one: raise it to at least 21Gi"
@@ -175,3 +178,12 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "vmagent.tenantRouting.storage must be a whole number with an optional k, M, G, T, Ki, Mi, Gi or Ti suffix, got \"20.5Gi\""
+
+  - it: takes the 19 tenants on the default volume
+    asserts:
+      - lengthEqual:
+          path: spec.remoteWrite
+          count: 40
+      - equal:
+          path: spec.statefulStorage.volumeClaimTemplate.spec.resources.requests.storage
+          value: 50Gi

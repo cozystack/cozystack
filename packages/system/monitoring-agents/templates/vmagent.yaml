@@ -13,17 +13,6 @@
   regex: "cozy-.*;(.+)"
   targetLabel: __tmp_owner
 {{- end }}
-{{- /* A Kubernetes quantity as a whole number of bytes. */}}
-{{- define "monitoring-agents.quantityBytes" -}}
-{{- $q := toString . -}}
-{{- $number := regexFind "^[0-9]+" $q -}}
-{{- $suffix := trimPrefix $number $q -}}
-{{- $scale := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
-{{- if or (not $number) (not (hasKey $scale $suffix)) -}}
-{{-   fail (printf "vmagent.tenantRouting.storage must be a whole number with an optional k, M, G, T, Ki, Mi, Gi or Ti suffix, got %q" $q) -}}
-{{- end -}}
-{{- mul (int64 $number) (int64 (get $scale $suffix)) -}}
-{{- end -}}
 {{- define "monitoring-agents.vmagent.defaultExtraArgs" }}
 promscrape.streamParse: "true"
 promscrape.maxScrapeSize: 32MB

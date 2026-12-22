@@ -167,7 +167,7 @@ tests:
           value: true
       - equal:
           path: spec.statefulStorage.volumeClaimTemplate.spec.resources.requests.storage
-          value: 20Gi
+          value: 50Gi
       # The operator splits the volume among the URLs only while no
       # explicit per-URL cap is set.
       - notExists:
