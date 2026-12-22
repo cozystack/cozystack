@@ -1,0 +1,167 @@
+#!/bin/sh
+# Migration 72 --> 73
+# Bind every existing tenant to a TenantClaim and a TenantAllocation.
+#
+# The Tenant kind is now stored as a TenantClaim (internal.cozystack.io) in
+# its parent namespace, bound to a cluster-scoped TenantAllocation named after
+# the tenant namespace; cozystack-controller renders the tenant release and
+# its module releases from the claim. New tenants get a generated namespace.
+# An existing tenant keeps the namespace it has, so this hook binds it
+# statically, before any chart changes version:
+#
+#   - the TenantClaim and TenantAllocation CRDs baked into this image are
+#     applied first: they ship with cozystack-controller, whose release can
+#     upgrade after the tenant releases switch charts.
+#
+#   - each tenant release <prefix><name> in namespace P gets a claim <name>
+#     in P with allocationName set to the namespace it renders today, and an
+#     allocation of that name with P as parent and the claim as claimRef. The
+#     claim holds the tenant's values (the release values without the
+#     reserved _ keys) and, under modules.monitoring, the values of the
+#     tenant's Monitoring release, which used to be edited on that release
+#     and now live on the Tenant.
+#
+#   - the tenant release is labelled with its namespace and given the
+#     reserved _tenantNamespace value, which the converted tenant chart
+#     requires; cozystack-controller re-asserts both from then on and adopts
+#     the release in place.
+#
+#   - the Monitoring release, which the converted tenant chart no longer
+#     renders, gets helm.sh/resource-policy=keep, read by Helm off the live
+#     object before it deletes a dropped resource, so the chart upgrade
+#     leaves it running; cozystack-controller adopts it in place. Its values
+#     are left as they are: clearing them would render the defaults until the
+#     controller writes them back.
+#
+#   - the root claim (root in tenant-root) is handed to the cozystack-basics
+#     release, which renders it from now on.
+#
+# Re-runnable: an existing claim or allocation is left alone. Fail-closed:
+# migrations never re-run once stamped, so an error stops the upgrade.
+
+set -euo pipefail
+
+# shellcheck source=lib/cozystack-version.sh
+. "$(dirname "$0")/lib/cozystack-version.sh"
+
+TENANT_CRD_DIR="${TENANT_CRD_DIR:-/tenant-crds}"
+ROOT_NAMESPACE="tenant-root"
+RELEASE_PREFIX="tenant-"
+LABEL_PREFIX="apps.cozystack.io-"
+NAMESPACE_LABEL="internal.cozystack.io/tenant-namespace"
+MODULE_OWNER_LABEL="internal.cozystack.io/tenantmodule-owner"
+
+for crd in tenantclaims tenantallocations; do
+  kubectl apply --server-side --force-conflicts \
+    --filename "$TENANT_CRD_DIR/internal.cozystack.io_${crd}.yaml"
+  kubectl label crd "${crd}.internal.cozystack.io" app.kubernetes.io/managed-by=Helm --overwrite
+  kubectl annotate crd "${crd}.internal.cozystack.io" \
+    meta.helm.sh/release-name=cozystack-controller \
+    meta.helm.sh/release-namespace=cozy-system --overwrite
+  kubectl wait --for=condition=established "crd/${crd}.internal.cozystack.io" --timeout=60s
+done
+
+# legacy_namespace <release namespace> <tenant name>: the namespace a tenant
+# release rendered before allocations.
+legacy_namespace() {
+  if [ "$1" = "$ROOT_NAMESPACE" ]; then
+    echo "${RELEASE_PREFIX}$2"
+  else
+    echo "$1-$2"
+  fi
+}
+
+releases=$(kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces \
+  --selector apps.cozystack.io/application.kind=Tenant,apps.cozystack.io/application.group=apps.cozystack.io \
+  --output json)
+
+echo "$releases" | jq -c '.items[]' | while read -r hr; do
+  parent=$(echo "$hr" | jq -r '.metadata.namespace')
+  release=$(echo "$hr" | jq -r '.metadata.name')
+  case "$release" in
+    "$RELEASE_PREFIX"?*) name="${release#"$RELEASE_PREFIX"}" ;;
+    *) echo "skipping $parent/$release: not a tenant release name" >&2; continue ;;
+  esac
+  namespace=$(echo "$hr" | jq -r --arg l "$NAMESPACE_LABEL" '.metadata.labels[$l] // empty')
+  [ -n "$namespace" ] || namespace=$(legacy_namespace "$parent" "$name")
+  if [ "$parent" = "$namespace" ]; then
+    allocation_parent=""
+  else
+    allocation_parent="$parent"
+  fi
+
+  # The Monitoring release of the tenant, when it has one.
+  monitoring=$(kubectl get helmreleases.helm.toolkit.fluxcd.io monitoring \
+    --namespace "$namespace" --ignore-not-found --output json)
+  if [ -n "$monitoring" ] && [ "$(echo "$monitoring" | jq -r '.metadata.labels["apps.cozystack.io/application.kind"] // empty')" = "Monitoring" ]; then
+    module_values=$(echo "$monitoring" | jq -c '(.spec.values // {}) | with_entries(select(.key | startswith("_") | not))')
+  else
+    monitoring=""
+    module_values=""
+  fi
+
+  if kubectl get tenantclaims.internal.cozystack.io "$name" --namespace "$parent" --output name >/dev/null 2>&1; then
+    echo "TenantClaim $parent/$name exists, leaving it"
+  else
+    claim=$(echo "$hr" | jq -c \
+      --arg name "$name" --arg ns "$parent" --arg alloc "$namespace" \
+      --arg prefix "$LABEL_PREFIX" --argjson modules "${module_values:-null}" '
+      ((.spec.values // {}) | with_entries(select(.key | startswith("_") | not))) as $values
+      | ($values + (if $modules == null then {} else {modules: (($values.modules // {}) + {monitoring: $modules})} end)) as $spec
+      | {
+          apiVersion: "internal.cozystack.io/v1alpha1",
+          kind: "TenantClaim",
+          metadata: {
+            name: $name,
+            namespace: $ns,
+            labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith($prefix)) | .key |= ltrimstr($prefix))),
+            annotations: {}
+          },
+          spec: {allocationName: $alloc, values: $spec}
+        }')
+    if [ "$parent" = "$ROOT_NAMESPACE" ] && [ "$name" = "root" ]; then
+      claim=$(echo "$claim" | jq -c '
+        .metadata.labels += {"app.kubernetes.io/managed-by": "Helm", "platform.cozystack.io/no-delete": "true"}
+        | .metadata.annotations += {
+            "meta.helm.sh/release-name": "cozystack-basics",
+            "meta.helm.sh/release-namespace": "cozy-system",
+            "helm.sh/resource-policy": "keep"
+          }')
+    fi
+    echo "$claim" | kubectl create --filename -
+    echo "created TenantClaim $parent/$name bound to $namespace"
+  fi
+
+  if kubectl get tenantallocations.internal.cozystack.io "$namespace" --output name >/dev/null 2>&1; then
+    echo "TenantAllocation $namespace exists, leaving it"
+  else
+    jq -cn --arg name "$namespace" --arg parent "$allocation_parent" --arg cns "$parent" --arg cname "$name" '{
+      apiVersion: "internal.cozystack.io/v1alpha1",
+      kind: "TenantAllocation",
+      metadata: {
+        name: $name,
+        labels: {
+          "internal.cozystack.io/tenantclaim-namespace": $cns,
+          "internal.cozystack.io/tenantclaim-name": $cname
+        }
+      },
+      spec: ({claimRef: {namespace: $cns, name: $cname}} + (if $parent == "" then {} else {parent: $parent} end))
+    }' | kubectl create --filename -
+    echo "created TenantAllocation $namespace"
+  fi
+
+  kubectl label helmreleases.helm.toolkit.fluxcd.io "$release" --namespace "$parent" \
+    --overwrite "$NAMESPACE_LABEL=$namespace"
+  kubectl patch helmreleases.helm.toolkit.fluxcd.io "$release" --namespace "$parent" \
+    --type merge --patch "$(jq -cn --arg ns "$namespace" '{spec: {values: {_tenantNamespace: $ns}}}')"
+
+  if [ -n "$monitoring" ]; then
+    kubectl annotate helmreleases.helm.toolkit.fluxcd.io monitoring --namespace "$namespace" \
+      --overwrite helm.sh/resource-policy=keep
+    kubectl label helmreleases.helm.toolkit.fluxcd.io monitoring --namespace "$namespace" \
+      --overwrite "$MODULE_OWNER_LABEL=$namespace"
+    echo "kept Monitoring release $namespace/monitoring for adoption"
+  fi
+done
+
+stamp_cozystack_version 73

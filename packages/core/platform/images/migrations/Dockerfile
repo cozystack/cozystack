@@ -60,6 +60,11 @@ RUN mkdir /strimzi-crds && \
 # templates: it ships with cozystack-controller, whose release can upgrade
 # after the tenant releases switch charts.
 COPY packages/system/cozystack-controller/definitions/cozystack.io_credentialtemplates.yaml /credential-crds/
+# The TenantClaim and TenantAllocation CRDs, which migration 72 applies before
+# it binds the existing tenants: they ship with cozystack-controller, whose
+# release can upgrade after the tenant releases switch charts.
+COPY packages/system/cozystack-controller/definitions/internal.cozystack.io_tenantclaims.yaml /tenant-crds/
+COPY packages/system/cozystack-controller/definitions/internal.cozystack.io_tenantallocations.yaml /tenant-crds/
 COPY packages/core/platform/images/migrations/migrations /migrations
 # v1alpha2 etcd CRDs, vendored into the build context by `make image-migrations`.
 # migration 50 applies these before adoption so it does not deadlock waiting for
