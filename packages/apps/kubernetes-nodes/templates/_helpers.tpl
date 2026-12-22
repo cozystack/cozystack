@@ -227,7 +227,10 @@ and the values of the library chart, which are not fields of the pool. A
 kubelet eviction threshold equal to kubernetes-nodes.kubeletEvictionDefaults
 counts as unset: the application API writes both into a pool's values on its
 first update, and that changes no template. So does an empty sshKeys, a field
-pools recorded their digest without and that no Talos pool can set.
+pools recorded their digest without and that no Talos pool can set, and so do
+empty labels and taints, which pools recorded their digest without too. Labels
+Cluster API syncs to the Nodes are left out: they go on the MachineDeployment
+alone, so changing one is no reason for new templates.
 */}}
 {{- define "kubernetes-nodes.inputDigest" -}}
 {{- $values := omit .Values "templateRevision" "workerClassName" "talos" "kernelModules" "osImage" "_cluster" "_namespace" "cozy-lib" -}}
@@ -241,6 +244,14 @@ pools recorded their digest without and that no Talos pool can set.
 {{- end -}}
 {{- $_ := set $values "kubelet" $kubelet -}}
 {{- if empty (get $values "sshKeys") -}}{{- $_ := unset $values "sshKeys" -}}{{- end -}}
+{{- $labels := dict -}}
+{{- range $key, $value := .Values.labels | default dict -}}
+{{- if not (include "kubernetes-nodes.syncedLabel" $key) -}}{{- $_ := set $labels $key $value -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $values "labels" $labels -}}
+{{- range $field := list "labels" "taints" -}}
+{{- if empty (get $values $field) -}}{{- $_ := unset $values $field -}}{{- end -}}
+{{- end -}}
 {{- toJson $values | sha256sum -}}
 {{- end -}}
 
@@ -891,6 +902,161 @@ string this admits parses to a positive duration.
 {{-   fail (printf "%s must be a whole number of s, m or h (e.g. 30m, 1h30m), got %q" .field $value) -}}
 {{- end -}}
 {{- $value -}}
+{{- end -}}
+
+{{- /*
+  The node.kubernetes.io/instance-type value the MachineDeployment template
+  carries, empty when it carries none: a pool sized by its instancetype, whose
+  name fits a label value. nodegroup.yaml writes it and labelsAndTaints refuses
+  the key to a pool on the same condition.
+*/ -}}
+{{- define "kubernetes-nodes.instanceTypeLabel" -}}
+{{- $type := .Values.instanceType | default "" | toString -}}
+{{- $resources := .Values.resources | default dict -}}
+{{- if and $type (not (and $resources.cpu $resources.memory)) (le (len $type) 63) -}}
+{{- $type -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+  "true" for a label key in the domains Cluster API syncs from a Machine to its
+  Node that a pool may set.
+*/ -}}
+{{- define "kubernetes-nodes.syncedLabel" -}}
+{{- if regexMatch `^([^/]*\.)?(node-restriction\.kubernetes\.io|node\.cluster\.x-k8s\.io)/` . -}}true{{- end -}}
+{{- end -}}
+
+{{- /*
+  The pool's labels and taints, validated and split by who can put them on the
+  Node. Cluster API syncs labels from a Machine to its Node by default only for
+  node-role.kubernetes.io and the node-restriction.kubernetes.io and
+  node.cluster.x-k8s.io domains, and capi-providers-core adds
+  node.kubernetes.io/instance-type, which the chart sets on a pool sized by its
+  instancetype. Node roles come from roles alone, so a node-role.kubernetes.io
+  label is refused; the other two domains go on the MachineDeployment template.
+  Every other label and every taint goes through the bootstrap config: kubelet
+  --node-labels on Kairos, machine.nodeLabels on Talos (applied by machined
+  with the kubelet's credentials). The kubelet admits no other kubernetes.io or
+  k8s.io label than kubelet.kubernetes.io and node.kubernetes.io keys and a few
+  well-known ones. Of those, hostname, os and arch are refused because they
+  describe the node itself, and the deprecated beta forms of zone, region and
+  instance type because the cloud-node controller copies them over the GA keys.
+  The GA zone, region and instance-type keys are refused on Proxmox, whose
+  cloud controller manager sets them. On KubeVirt a Talos pool may set them:
+  its workers join without an external cloud provider, so no cloud controller
+  manager initializes their Nodes. A Kairos pool may set only the instance type
+  there. instance-type is still refused where the chart sets it. The Talos path
+  writes these into a shell heredoc, so keys and values are held to the label
+  character set rather than escaped.
+
+  Returns YAML: {capi: map, kubelet: map, taints: list}.
+*/ -}}
+{{- define "kubernetes-nodes.labelsAndTaints" -}}
+{{- include "kubernetes-nodes.workerContext" . -}}
+{{- $keyRe := `^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$` -}}
+{{- $valueRe := `^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$` -}}
+{{- $capi := dict -}}
+{{- $kubelet := dict -}}
+{{- $gpus := .Values.gpus -}}
+{{- $substrate := .Values.substrate | default "kubevirt" -}}
+{{- $kairos := eq .workerBootstrap "kairos" -}}
+{{- $instanceType := include "kubernetes-nodes.instanceTypeLabel" . -}}
+{{- range $k, $v := (.Values.labels | default dict) -}}
+{{-   if kindIs "invalid" $v -}}
+{{-     fail (printf "label %q has no value; use \"\" for an empty one" $k) -}}
+{{-   end -}}
+{{-   $val := printf "%v" $v -}}
+{{-   if or (not (regexMatch $keyRe $k)) (and (contains "/" $k) (gt (len (index (splitList "/" $k) 0)) 253)) -}}
+{{-     fail (printf "label %q is not a valid label key" $k) -}}
+{{-   end -}}
+{{-   if not (regexMatch $valueRe $val) -}}
+{{-     fail (printf "label %q has value %q, which is not a valid label value" $k $val) -}}
+{{-   end -}}
+{{-   $domain := "" -}}
+{{-   if contains "/" $k -}}{{- $domain = index (splitList "/" $k) 0 -}}{{- end -}}
+{{-   if eq $domain "node-role.kubernetes.io" -}}
+{{-     fail (printf "label %q sets a node role; list the role in roles instead" $k) -}}
+{{-   end -}}
+{{-   if eq $k "node.cluster.x-k8s.io/node-group" -}}
+{{-     fail (printf "label %q is set by the chart to the pool's name" $k) -}}
+{{-   end -}}
+{{-   if include "kubernetes-nodes.syncedLabel" $k -}}
+{{-     $_ := set $capi $k $val -}}
+{{-   else -}}
+{{-     $kubeletAllowed := or (eq $domain "kubelet.kubernetes.io") (hasSuffix ".kubelet.kubernetes.io" $domain) (eq $domain "node.kubernetes.io") (hasSuffix ".node.kubernetes.io" $domain) -}}
+{{-     $reserved := or (eq $domain "kubernetes.io") (hasSuffix ".kubernetes.io" $domain) (eq $domain "k8s.io") (hasSuffix ".k8s.io" $domain) -}}
+{{-     if has $k (list "kubernetes.io/hostname" "kubernetes.io/os" "kubernetes.io/arch" "beta.kubernetes.io/os" "beta.kubernetes.io/arch") -}}
+{{-       fail (printf "label %q describes the node itself and is set by the kubelet; a pool cannot override it" $k) -}}
+{{-     end -}}
+{{-     if has $k (list "failure-domain.beta.kubernetes.io/zone" "failure-domain.beta.kubernetes.io/region" "beta.kubernetes.io/instance-type") -}}
+{{-       fail (printf "label %q is deprecated, and the cloud-node controller copies it over the current key; use topology.kubernetes.io or node.kubernetes.io/instance-type" $k) -}}
+{{-     end -}}
+{{-     $cloudOwned := has $k (list "topology.kubernetes.io/zone" "topology.kubernetes.io/region" "node.kubernetes.io/instance-type") -}}
+{{-     if and $cloudOwned (eq $substrate "proxmox") -}}
+{{-       fail (printf "label %q is set by the Proxmox cloud controller manager on this substrate; a pool cannot override it" $k) -}}
+{{-     end -}}
+{{- /* A Kairos kubelet runs with an external cloud provider, so the KubeVirt
+           cloud controller manager copies the infrastructure node's zone and
+           region over these when it initializes the Node. It sets no
+           instance type: it reads an annotation the chart's VMs do not carry. */ -}}
+{{-     if and $kairos (has $k (list "topology.kubernetes.io/zone" "topology.kubernetes.io/region")) -}}
+{{-       fail (printf "label %q is set on a Kairos pool's Nodes by the KubeVirt cloud controller manager, from the infrastructure node; a pool cannot override it" $k) -}}
+{{-     end -}}
+{{-     if and (eq $k "node.kubernetes.io/instance-type") $instanceType -}}
+{{-       fail (printf "label %q is set by the chart from instanceType %q; a pool cannot override it" $k $instanceType) -}}
+{{-     end -}}
+{{-     if and $reserved (not $kubeletAllowed) (not $cloudOwned) -}}
+{{-       fail (printf "label %q is in a kubernetes.io namespace that neither the kubelet nor Cluster API may set on a Node" $k) -}}
+{{-     end -}}
+{{-     if eq $k "gpu" -}}
+{{-       fail "label \"gpu\" is set by the chart on GPU pools, where HAMi's device plugin selects it; leave it out of labels and set gpus instead" -}}
+{{-     end -}}
+{{-     $_ := set $kubelet $k $val -}}
+{{-   end -}}
+{{- end -}}
+{{- /* HAMi's device plugin runs only on gpu=on nodes. */ -}}
+{{- if $gpus -}}
+{{-   $_ := set $kubelet "gpu" "on" -}}
+{{- end -}}
+{{- $taints := list -}}
+{{- $seen := dict -}}
+{{- range $t := (.Values.taints | default list) -}}
+{{-   $key := printf "%v" (default "" $t.key) -}}
+{{-   $effect := printf "%v" (default "" $t.effect) -}}
+{{-   $val := "" -}}
+{{-   if not (kindIs "invalid" $t.value) -}}{{- $val = printf "%v" $t.value -}}{{- end -}}
+{{-   if or (not (regexMatch $keyRe $key)) (and (contains "/" $key) (gt (len (index (splitList "/" $key) 0)) 253)) -}}
+{{-     fail (printf "taint %q is not a valid taint key" $key) -}}
+{{-   end -}}
+{{-   $domain := "" -}}
+{{-   if contains "/" $key -}}{{- $domain = index (splitList "/" $key) 0 -}}{{- end -}}
+{{-   if or (eq $domain "kubernetes.io") (hasSuffix ".kubernetes.io" $domain) (eq $domain "k8s.io") (hasSuffix ".k8s.io" $domain) (eq $domain "x-k8s.io") (hasSuffix ".x-k8s.io" $domain) -}}
+{{-     fail (printf "taint %q is in a namespace reserved for Kubernetes and Cluster API" $key) -}}
+{{-   end -}}
+{{-   if not (regexMatch $valueRe $val) -}}
+{{-     fail (printf "taint %q has value %q, which is not a valid taint value" $key $val) -}}
+{{-   end -}}
+{{-   if not (has $effect (list "NoSchedule" "PreferNoSchedule" "NoExecute")) -}}
+{{-     fail (printf "taint %q has effect %q; use NoSchedule, PreferNoSchedule or NoExecute" $key $effect) -}}
+{{-   end -}}
+{{-   $id := printf "%s:%s" $key $effect -}}
+{{-   if hasKey $seen $id -}}
+{{-     fail (printf "taint %q with effect %q is listed twice" $key $effect) -}}
+{{-   end -}}
+{{-   $_ := set $seen $id true -}}
+{{-   $taints = append $taints (dict "key" $key "value" $val "effect" $effect) -}}
+{{- end -}}
+{{- if $kairos -}}
+{{-   if gt (len $taints) 100 -}}
+{{-     fail "taints: on a Kairos pool the bootstrap provider accepts at most 100 taints" -}}
+{{-   end -}}
+{{-   $pairs := list -}}
+{{-   range $k, $v := $kubelet -}}{{- $pairs = append $pairs (printf "%s=%s" $k $v) -}}{{- end -}}
+{{-   if gt (len (join "," $pairs)) 1024 -}}
+{{-     fail "labels: on a Kairos pool the kubelet labels join into one node-labels argument of at most 1024 characters" -}}
+{{-   end -}}
+{{- end -}}
+{{- dict "capi" $capi "kubelet" $kubelet "taints" $taints | toYaml -}}
 {{- end -}}
 
 {{- /*

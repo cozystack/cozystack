@@ -33,6 +33,7 @@
 {{- include "kubernetes-nodes.assertNoForeignPool" . }}
 {{- include "kubernetes-nodes.assertParentVersion" . }}
 {{- include "kubernetes-nodes.assertSubstrateMatches" . }}
+{{- $labelsAndTaints := include "kubernetes-nodes.labelsAndTaints" . | fromYaml }}
 {{- $kubevirtmachinetemplateNames := list }}
 {{- range $i, $role := .Values.roles | default list }}
 {{-   if not (and (le (len (toString $role)) 63) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" (toString $role))) }}
@@ -1216,6 +1217,23 @@ metadata:
     {{-   $allocatableCpuMillisInt := $allocatableCpuMillis | ceil | int }}
     capacity.cluster-autoscaler.kubernetes.io/cpu: "{{ $allocatableCpuMillisInt }}m"
     {{- end }}
+    {{- /* The autoscaler takes the pool's labels and taints from these, in its
+           own "k=v,k=v" and "k=v:Effect,k:Effect" forms, when it has seen no
+           ready Node of the pool since it started. */}}
+    {{- $autoscalerLabels := list }}
+    {{- range $k, $v := merge (dict) $labelsAndTaints.capi $labelsAndTaints.kubelet }}
+    {{-   $autoscalerLabels = append $autoscalerLabels (printf "%s=%s" $k $v) }}
+    {{- end }}
+    {{- if $autoscalerLabels }}
+    capacity.cluster-autoscaler.kubernetes.io/labels: {{ join "," $autoscalerLabels | quote }}
+    {{- end }}
+    {{- $autoscalerTaints := list }}
+    {{- range $labelsAndTaints.taints }}
+    {{-   $autoscalerTaints = append $autoscalerTaints (printf "%s%s:%s" .key (ternary "" (printf "=%s" .value) (eq .value "")) .effect) }}
+    {{- end }}
+    {{- if $autoscalerTaints }}
+    capacity.cluster-autoscaler.kubernetes.io/taints: {{ join "," $autoscalerTaints | quote }}
+    {{- end }}
 spec:
   clusterName: {{ $clusterName }}
   # `spec.replicas` is intentionally omitted so the field is owned by
@@ -1294,8 +1312,11 @@ spec:
                for a label value is left off rather than making the
                MachineDeployment invalid. */}}
         node.cluster.x-k8s.io/node-group: {{ $groupName | quote }}
-        {{- if and $instanceType (le (len $group.instanceType) 63) }}
-        node.kubernetes.io/instance-type: {{ $group.instanceType | quote }}
+        {{- with include "kubernetes-nodes.instanceTypeLabel" $ }}
+        node.kubernetes.io/instance-type: {{ . | quote }}
+        {{- end }}
+        {{- range $k, $v := $labelsAndTaints.capi }}
+        {{ $k }}: {{ $v | quote }}
         {{- end }}
     spec:
       bootstrap:
