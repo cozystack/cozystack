@@ -26,6 +26,7 @@ import (
 	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	fields "k8s.io/apimachinery/pkg/fields"
@@ -41,6 +42,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 	corev1alpha1 "github.com/cozystack/cozystack/pkg/apis/core/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/registry"
 	fieldfilter "github.com/cozystack/cozystack/pkg/registry/fields"
@@ -635,6 +637,25 @@ func (r *REST) convertHelmReleaseToTenantModule(hr *helmv2.HelmRelease) (corev1a
 		},
 	}
 
+	// A tenant module's state is the one cozystack-controller records on
+	// the tenant's allocation, which counts the releases the module creates
+	// and is put in tenant terms. A module release without one, such as one
+	// from before the controller reconciled modules, shows its own.
+	if state := r.moduleState(hr); state != nil {
+		ltt := metav1.Now()
+		if c := meta.FindStatusCondition(hr.GetConditions(), "Ready"); c != nil {
+			ltt = c.LastTransitionTime
+		}
+		module.Status.Conditions = []metav1.Condition{{
+			Type:               "Ready",
+			Status:             state.Ready,
+			Reason:             valueOrDefault(state.Reason, "Unknown"),
+			Message:            state.Message,
+			LastTransitionTime: ltt,
+		}}
+		return module, nil
+	}
+
 	var conditions []metav1.Condition
 	for _, hrCondition := range hr.GetConditions() {
 		if hrCondition.Type == "Ready" || hrCondition.Type == "Released" {
@@ -649,6 +670,32 @@ func (r *REST) convertHelmReleaseToTenantModule(hr *helmv2.HelmRelease) (corev1a
 	}
 	module.Status.Conditions = conditions
 	return module, nil
+}
+
+// moduleState is the state the tenant's allocation records for the module
+// whose release hr is, or nil. The allocation is named after the tenant
+// namespace the release lives in.
+func (r *REST) moduleState(hr *helmv2.HelmRelease) *internalv1alpha1.TenantModuleState {
+	allocation := &internalv1alpha1.TenantAllocation{}
+	if err := r.c.Get(context.Background(), client.ObjectKey{Name: hr.Namespace}, allocation); err != nil {
+		if !apierrors.IsNotFound(err) {
+			klog.V(4).Infof("reading the allocation of %s: %v", hr.Namespace, err)
+		}
+		return nil
+	}
+	for i := range allocation.Status.Modules {
+		if allocation.Status.Modules[i].Release == hr.Name {
+			return &allocation.Status.Modules[i]
+		}
+	}
+	return nil
+}
+
+func valueOrDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 // ConvertToTable implements the TableConvertor interface for displaying resources in a table format
