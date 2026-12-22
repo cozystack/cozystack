@@ -89,10 +89,10 @@ kubernetesProvider:
           osImage: {factory: {version: v1.13.6, imageFactoryURL: https://other.example.com}}
     - kind: WorkerClass
       apiVersion: cozystack.io/v1alpha1
-      metadata: {name: kairos}
+      metadata: {name: flatcar}
       spec:
-        bootstrapProvider: kairos
-        bootstrapConfig: {imageRepository: registry.example.com/kairos}
+        bootstrapProvider: flatcar
+        bootstrapConfig: {image: registry.example.com/flatcar}
         infrastructureProvider: kubevirt
     - kind: WorkerClass
       apiVersion: cozystack.io/v1alpha1
@@ -247,10 +247,10 @@ tests:
 
   - it: fails the render for a bootstrap provider the chart does not render
     set:
-      workerClassName: kairos
+      workerClassName: flatcar
     asserts:
       - failedTemplate:
-          errorPattern: 'WorkerClass "kairos" has bootstrapProvider "kairos"; this chart renders talos'
+          errorPattern: 'WorkerClass "flatcar" has bootstrapProvider "flatcar"; this chart renders talos and kairos'
 
   - it: fails the render when the class serves another substrate
     set:

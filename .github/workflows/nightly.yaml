@@ -6,12 +6,13 @@ name: Nightly
 # A nightly is a renamed copy of what `build-main` already built: every
 # component image is content-addressed, so `nightly-mirror.sh` copies each one
 # from the CI build registry (OCIR) to the public release registry (GHCR) BY
-# DIGEST — bit-for-bit, no rebuild. The cozystack-packages artifact and the
-# cozy-installer chart are re-published on GHCR so the whole install closure is
-# self-contained there. The only thing genuinely built is the Talos nocloud disk
-# (assembled from upstream profiles, independent of the registry), published as a
-# GHCR OCI artifact so a nightly is installable on real hardware. The nightly
-# e2e does not boot it.
+# DIGEST — bit-for-bit, no rebuild, except that an image a cluster pulls by tag
+# keeps the tag GHCR already has (docs/agents/image-refs.md). The
+# cozystack-packages artifact and the cozy-installer chart are re-published on
+# GHCR so the whole install closure is self-contained there. The only thing
+# genuinely built is the Talos nocloud disk (assembled from upstream profiles,
+# independent of the registry), published as a GHCR OCI artifact so a nightly
+# is installable on real hardware. The nightly e2e does not boot it.
 #
 # No GitHub release and no api/apps/v1alpha1 Go-module tag are created — a
 # nightly is an installable artifact set on GHCR, nothing more. retention.yaml
@@ -150,7 +151,8 @@ jobs:
           flux pull artifact "oci://${SRC_REGISTRY}/cozystack-packages@${{ steps.resolve.outputs.packages_ref }}" --output _baked
 
       # Copy every cozystack-owned component image OCIR -> GHCR by digest and
-      # rewrite the baked tree's image hosts to GHCR (digests untouched).
+      # rewrite the baked tree's image hosts to GHCR (digests untouched, but for
+      # an image pulled by tag whose tag GHCR already has).
       - name: Mirror images and rewrite tree
         run: ./hack/nightly-mirror.sh "${{ steps.resolve.outputs.version }}" _baked
 

@@ -138,6 +138,31 @@ func TestRestoreRefusesAPoolTheEarlierChartRendersOtherwise(t *testing.T) {
 	}
 }
 
+// The chart before WorkerClass renders Talos workers only, so a Kairos pool
+// has nothing to go back to; the rollback steps remove it first.
+func TestRestoreRefusesAKairosPool(t *testing.T) {
+	md := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cluster.x-k8s.io/v1beta1", "kind": "MachineDeployment",
+		"metadata": map[string]any{"name": "kubernetes-k-md0", "namespace": "tenant-test"},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+			"bootstrap":         map[string]any{"configRef": map[string]any{"kind": "KairosConfigTemplate", "name": "kubernetes-k-md0-kairos-aaaaaa"}},
+			"infrastructureRef": map[string]any{"kind": "KubevirtMachineTemplate", "name": "kubernetes-k-md0-bbbbbb"},
+		}}},
+	}}
+	hr := classedRelease(MergeValues(base, map[string]any{"workerClassName": "kairos"}))
+	r := &Restorer{Client: newClient(t, md, hr), OldChart: chart, Render: clientRender}
+	_, err := r.Restore(context.Background(), hr)
+	if err == nil || !strings.Contains(err.Error(), "bootstrapped by a KairosConfigTemplate, and the chart before WorkerClass renders Talos workers only: remove the pool before the rollback") {
+		t.Fatalf("err = %v", err)
+	}
+
+	unstructured.RemoveNestedField(md.Object, "spec", "template", "spec", "bootstrap")
+	r = &Restorer{Client: newClient(t, md, hr), OldChart: chart, Render: clientRender}
+	if _, err = r.Restore(context.Background(), hr); err == nil || err.Error() != "the pool's MachineDeployment names no bootstrap template" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestWriteHoldsThePool(t *testing.T) {
 	hr := classedRelease(MergeValues(base, map[string]any{"workerClassName": "talos"}))
 	c := newClient(t, hr)

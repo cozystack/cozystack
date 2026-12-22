@@ -23,6 +23,7 @@ cert directory and reads every file in it — so ca.pem follows the upstream
 example in kubevirt/containerized-data-importer manifests/example/cert-configmap.yaml.
 */}}
 {{- include "kubernetes-nodes.workerContext" . -}}
+{{- if eq .workerBootstrap "talos" }}
 {{- $state := include "kubernetes-nodes.templateState" . | fromJson -}}
 {{- if $state.keep }}
 {{- /* A pool that keeps its machine template keeps the CA it imports with:
@@ -64,6 +65,7 @@ metadata:
 data:
   ca.pem: |
     {{- . | nindent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

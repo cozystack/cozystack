@@ -89,6 +89,13 @@ func (r *Restorer) Restore(ctx context.Context, hr *helmv2.HelmRelease) (map[str
 	if err != nil {
 		return nil, err
 	}
+	switch kind, _, _ := unstructured.NestedString(md.Object, "spec", "template", "spec", "bootstrap", "configRef", "kind"); kind {
+	case "TalosConfigTemplate":
+	case "":
+		return nil, fmt.Errorf("the pool's MachineDeployment names no bootstrap template")
+	default:
+		return nil, fmt.Errorf("the pool's workers are bootstrapped by a %s, and the chart before WorkerClass renders Talos workers only: remove the pool before the rollback", kind)
+	}
 	running := templateNames(md)
 	live := Live{}
 	if live.Bootstrap, err = r.get(ctx, schema.GroupVersionKind{Group: "bootstrap.cluster.x-k8s.io", Version: "v1alpha3", Kind: "TalosConfigTemplate"}, md.GetNamespace(), running[0]); err != nil {
