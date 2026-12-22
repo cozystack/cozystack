@@ -306,3 +306,40 @@ func TestTenantModuleSettingsAreDefaultedAndValidated(t *testing.T) {
 		t.Fatalf("want Invalid for a non-object module, got %v", err)
 	}
 }
+
+// Every module kind is refused the same way, Info with a pointer that fits a
+// module every tenant has.
+func TestEveryModuleKindIsRefused(t *testing.T) {
+	for _, kind := range []string{"Etcd", "Ingress", "Info", "SeaweedFS", "Gateway", "ComputePlane"} {
+		base := newTenantREST(t)
+		r := NewREST(base.c, base.w, nil, &config.Resource{Application: config.ApplicationConfig{Kind: kind, Plural: strings.ToLower(kind) + "s", Singular: strings.ToLower(kind)}})
+		r.gvk = schema.GroupVersionKind{Group: appsv1alpha1.GroupName, Version: "v1alpha1", Kind: kind}
+		ctx := request.WithNamespace(context.Background(), "tenant-acme")
+		_, _, err := r.Delete(ctx, strings.ToLower(kind), nil, &metav1.DeleteOptions{})
+		if !apierrors.IsForbidden(err) {
+			t.Errorf("%s: want Forbidden, got %v", kind, err)
+			continue
+		}
+		want := "turns it on"
+		if kind == "Info" {
+			want = "every tenant has one"
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: message %q lacks %q", kind, err.Error(), want)
+		}
+	}
+}
+
+// A tlsOptions key the gateway listeners cannot carry is refused at the
+// write; the tenant chart refused it at render before.
+func TestTenantTLSOptionKeysAreValidated(t *testing.T) {
+	r := newTenantREST(t)
+	ctx := request.WithNamespace(context.Background(), "tenant-acme")
+	_, err := r.Create(ctx, tenantApp("bad", "tenant-acme", `{"gateway":true,"tlsOptions":{"not a key":"x"}}`), nil, &metav1.CreateOptions{})
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.tlsOptions[not a key]") {
+		t.Fatalf("want Invalid naming the key, got %v", err)
+	}
+	if _, err := r.Create(ctx, tenantApp("ok", "tenant-acme", `{"gateway":true,"tlsOptions":{"gateway.cozystack.io/min-version":"1.3"}}`), nil, &metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+}

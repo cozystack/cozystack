@@ -83,18 +83,28 @@ func buildModuleValidator(raw string) (apiextvalidation.SchemaCreateValidator, e
 // defaultTenantModules defaults every spec.modules.<key> a schema is known
 // for and validates it, rewriting app.Spec with the defaults filled in.
 func (r *REST) defaultTenantModules(app *appsv1alpha1.Application) (field.ErrorList, error) {
-	if len(r.moduleSchemas) == 0 || app.Spec == nil || len(app.Spec.Raw) == 0 {
+	if app.Spec == nil || len(app.Spec.Raw) == 0 {
 		return nil, nil
 	}
 	var spec map[string]any
 	if err := json.Unmarshal(app.Spec.Raw, &spec); err != nil {
 		return nil, err
 	}
-	modules, ok := spec["modules"].(map[string]any)
-	if !ok {
-		return nil, nil
-	}
+	// tlsOptions keys land on the gateway release's listeners; the tenant
+	// chart refused a bad one at render, which this controller no longer
+	// does, so it is refused at the write instead.
 	var errs field.ErrorList
+	if opts, ok := spec["tlsOptions"].(map[string]any); ok {
+		for k := range opts {
+			if err := tenantclaim.ValidateTLSOptionKey(k); err != nil {
+				errs = append(errs, field.Invalid(field.NewPath("spec", "tlsOptions").Key(k), k, err.Error()))
+			}
+		}
+	}
+	modules, ok := spec["modules"].(map[string]any)
+	if !ok || len(r.moduleSchemas) == 0 {
+		return errs, nil
+	}
 	for key, value := range modules {
 		path := field.NewPath("spec", "modules", key)
 		s, known := r.moduleSchemas[key]

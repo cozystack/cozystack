@@ -309,7 +309,14 @@ func (r *REST) deleteTenant(ctx context.Context, name string, deleteValidation r
 			return nil, false, err
 		}
 	}
-	if err := r.c.Delete(ctx, claim, registry.ClientDeleteOptions(options)); err != nil {
+	// Background, whatever the caller asked: cozystack-controller tears the
+	// tenant down in order behind the claim's finalizer, and a foreground
+	// deletion would have the garbage collector remove the tenant release,
+	// which the claim owns, ahead of the modules still running on it.
+	opts := registry.ClientDeleteOptions(options)
+	background := metav1.DeletePropagationBackground
+	opts.PropagationPolicy = &background
+	if err := r.c.Delete(ctx, claim, opts); err != nil {
 		return nil, false, registry.WrapPreservingStatus("failed to delete TenantClaim", err, r.gvr.GroupResource(), name)
 	}
 	return nil, true, nil
@@ -435,9 +442,13 @@ func (r *REST) refuseModuleWrite(ctx context.Context, verb, name string) error {
 	if err := r.c.Get(ctx, client.ObjectKey{Name: namespace}, allocation); err == nil && allocation.Spec.ClaimRef.Name != "" {
 		owner = fmt.Sprintf("Tenant %q in namespace %q", allocation.Spec.ClaimRef.Name, allocation.Spec.ClaimRef.Namespace)
 	}
+	how := fmt.Sprintf("spec.%s turns it on and spec.modules.%s holds its settings", m.Key, m.Key)
+	if m.AlwaysOn {
+		how = fmt.Sprintf("every tenant has one, and spec.modules.%s holds its settings", m.Key)
+	}
 	return apierrors.NewForbidden(r.gvr.GroupResource(), name, fmt.Errorf(
-		"%s is a tenant module and cannot be %s directly; configure it on %s: spec.%s turns it on and spec.modules.%s holds its settings",
-		r.kindName, verb, owner, m.Key, m.Key))
+		"%s is a tenant module and cannot be %s directly; configure it on %s: %s",
+		r.kindName, verb, owner, how))
 }
 
 // tenantNamespaceOfRelease is the namespace a tenant release renders, which
