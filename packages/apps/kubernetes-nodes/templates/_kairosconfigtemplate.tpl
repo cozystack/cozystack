@@ -97,6 +97,11 @@ spec:
             kubeletExtraArgs:
               - name: cloud-provider
                 value: external
+              {{- /* HAMi's device plugin runs only on gpu=on nodes. */}}
+              {{- if $group.gpus }}
+              - name: node-labels
+                value: "gpu=on"
+              {{- end }}
           patches:
             directory: /etc/kubernetes/kairos-patches
 {{- end }}
