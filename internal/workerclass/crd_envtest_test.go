@@ -76,6 +76,10 @@ func TestEnvtestWorkerClassCRD(t *testing.T) {
 		"no-bootstrap-provider":      "infrastructureProvider: kubevirt",
 		"no-infrastructure-provider": "bootstrapProvider: talos",
 		"empty-bootstrap-provider":   "bootstrapProvider: \"\"\ninfrastructureProvider: kubevirt",
+		"unknown-gpu-mode":           "bootstrapProvider: kairos\ninfrastructureProvider: kubevirt\ngpu:\n  modes: [passthrough, mig]",
+		"repeated-gpu-mode":          "bootstrapProvider: kairos\ninfrastructureProvider: kubevirt\ngpu:\n  modes: [vgpu, vgpu]",
+		"no-gpu-mode":                "bootstrapProvider: kairos\ninfrastructureProvider: kubevirt\ngpu:\n  modes: []",
+		"gpu-without-modes":          "bootstrapProvider: kairos\ninfrastructureProvider: kubevirt\ngpu: {}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := classes.Create(ctx, object(t, "apiVersion: cozystack.io/v1alpha1\nkind: WorkerClass\nmetadata:\n  name: "+name+"\nspec:\n  "+strings.ReplaceAll(spec, "\n", "\n  ")), metav1.CreateOptions{})
@@ -109,5 +113,27 @@ spec:
 	}
 	if !equality.Semantic.DeepEqual(created.Object["spec"], in.Object["spec"]) {
 		t.Fatalf("the CRD changed the spec:\n got %v\nwant %v", created.Object["spec"], in.Object["spec"])
+	}
+
+	// The free-form class above shows that the CRD adds no gpu.
+	gpu := object(t, `
+apiVersion: cozystack.io/v1alpha1
+kind: WorkerClass
+metadata:
+  name: gpu
+spec:
+  bootstrapProvider: kairos
+  bootstrapConfig:
+    imageRepository: registry.example.org/kairos-gpu
+  infrastructureProvider: kubevirt
+  gpu:
+    modes: [vgpu, passthrough]
+`)
+	created, err = classes.Create(ctx, gpu, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(created.Object["spec"], gpu.Object["spec"]) {
+		t.Fatalf("the CRD changed the spec:\n got %v\nwant %v", created.Object["spec"], gpu.Object["spec"])
 	}
 }

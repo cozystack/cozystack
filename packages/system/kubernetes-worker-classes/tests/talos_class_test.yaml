@@ -34,6 +34,8 @@ tests:
           path: spec.bootstrapConfig.kernelModules
       - notExists:
           path: spec.infrastructureConfig
+      - notExists:
+          path: spec.gpu
 
   - it: takes the platform settings over the defaults
     set:
