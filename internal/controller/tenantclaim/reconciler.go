@@ -146,7 +146,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
-	requeue, problems, err := r.reconcileModules(ctx, allocation, values)
+	requeue, problems, err := r.reconcileModules(ctx, allocation, values, installed(release))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -358,10 +358,26 @@ func defaultTenantRelease(hr *helmv2.HelmRelease) {
 	}
 }
 
+// installed reports whether the tenant release has been installed: what it
+// renders into the tenant namespace (the ServiceAccount, RBAC, quota and
+// network policies) exists.
+func installed(release *helmv2.HelmRelease) bool {
+	for _, s := range release.Status.History {
+		if s.Status == "deployed" || s.Status == "superseded" {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcileModules creates, updates or removes the module releases in the
-// tenant namespace. It reports requeue while that namespace does not exist
-// yet, and the modules it cannot render, with why.
-func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv1alpha1.TenantAllocation, values tenantValues) (bool, []string, error) {
+// tenant namespace. A module release is first created only once the tenant
+// release has installed, as when both came from the tenant chart: modules
+// use what it renders (the info module issues a token for the tenant's
+// ServiceAccount, which the token controller deletes when the account does
+// not exist yet). It reports requeue while it waits for that or for the
+// namespace, and the modules it cannot render, with why.
+func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv1alpha1.TenantAllocation, values tenantValues, tenantInstalled bool) (bool, []string, error) {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: allocation.Name}, ns); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -373,6 +389,7 @@ func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv
 		return false, nil, nil
 	}
 	var problems []string
+	waiting := false
 	for _, m := range Modules {
 		key := client.ObjectKey{Namespace: allocation.Name, Name: m.Release}
 		if !values.enabled(m) {
@@ -399,6 +416,14 @@ func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv
 			continue
 		}
 		hr := &helmv2.HelmRelease{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+		if !tenantInstalled {
+			if err := r.Get(ctx, key, hr); apierrors.IsNotFound(err) {
+				waiting = true
+				continue
+			} else if err != nil {
+				return false, nil, err
+			}
+		}
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, hr, func() error {
 			applyModuleRelease(hr, m, allocation.Name, moduleValues)
 			return controllerutil.SetOwnerReference(allocation, hr, r.Scheme)
@@ -406,7 +431,7 @@ func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv
 			return false, nil, fmt.Errorf("reconcile module release %s/%s: %w", key.Namespace, key.Name, err)
 		}
 	}
-	return false, problems, nil
+	return waiting, problems, nil
 }
 
 // removeModule deletes a module release this controller reconciles. A
