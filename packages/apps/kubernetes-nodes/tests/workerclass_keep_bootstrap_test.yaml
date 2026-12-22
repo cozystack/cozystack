@@ -79,8 +79,26 @@ tests:
           content:
             apiGroups: ["bootstrap.cluster.x-k8s.io"]
             resources: ["talosconfigtemplates"]
-            resourceNames: [kubernetes-myk8s-md0-aaaaaa]
+            resourceNames: [kubernetes-myk8s-md0-aaaaaa, copy-kubernetes-myk8s-md0-aaaaaa]
             verbs: ["get", "patch", "update"]
+        documentSelector: {path: kind, value: Role}
+
+  # The template is replaced through a copy written before the delete, so the
+  # Job reads, writes and deletes the copy as well, under its name only.
+  - it: names the copy it replaces the kept TalosConfigTemplate through
+    template: templates/talos-reconcile-job.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TCT_COPY_NAME, value: copy-kubernetes-myk8s-md0-aaaaaa}
+        documentSelector: {path: kind, value: Job}
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["bootstrap.cluster.x-k8s.io"]
+            resources: ["talosconfigtemplates"]
+            resourceNames: [kubernetes-myk8s-md0-aaaaaa, copy-kubernetes-myk8s-md0-aaaaaa]
+            verbs: ["delete"]
         documentSelector: {path: kind, value: Role}
 
   - it: refreshes the kept TalosConfigTemplate of a GPU pool instead of rendering the chart's NVIDIA module list
