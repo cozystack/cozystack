@@ -57,8 +57,12 @@ func readGPUChain(ctx context.Context, reader client.Reader, namespace string) (
 	}
 	p := &gpuPools{declared: map[string]map[string]int64{}, units: map[string]map[string]int64{}, unreadable: map[string]*helmv2.HelmRelease{}}
 	for cur := namespace; cur != ""; cur = tenantParentNamespace(cur) {
+		key, err := tenantReleaseKeyFor(ctx, reader, cur)
+		if err != nil {
+			return nil, &gpuUnavailable{fmt.Errorf("get tenant allocation %s: %w", cur, err)}
+		}
 		hr := &helmv2.HelmRelease{}
-		err := reader.Get(ctx, tenantReleaseKey(cur), hr)
+		err = reader.Get(ctx, key, hr)
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
@@ -120,8 +124,7 @@ func readGPUMembers(ctx context.Context, reader client.Reader, p *gpuPools, writ
 		hr := &list.Items[i]
 		switch hr.Labels[ApplicationKindLabel] {
 		case "Tenant":
-			namespace := tenantNamespace(hr.Namespace, strings.TrimPrefix(hr.Name, tenantReleasePrefix))
-			if p.below(namespace, rootSet) {
+			if namespace := tenantNamespaceOfRelease(hr); p.below(namespace, rootSet) {
 				p.setDeclared(namespace, hr)
 			}
 		case vmInstanceKind, kubernetesNodesKind:
@@ -499,7 +502,7 @@ func (r *REST) validateTenantGPUBudget(ctx context.Context, app *appsv1alpha1.Ap
 	old, _, _ := gpuDeclarations(oldRaw)
 	var errs field.ErrorList
 	written := client.ObjectKey{Namespace: app.Namespace, Name: tenantReleasePrefix + app.Name}
-	child := tenantNamespace(app.Namespace, app.Name)
+	child := r.childTenantNamespace(ctx, app.Namespace, app.Name)
 	keys := slices.Sorted(maps.Keys(declared))
 	p, err := readGPUChain(ctx, r.w, tenantParentNamespace(child))
 	if err != nil {

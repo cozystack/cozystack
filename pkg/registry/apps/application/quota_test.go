@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	"github.com/cozystack/cozystack/pkg/config"
 )
@@ -83,6 +84,9 @@ func newTenantREST(t *testing.T, objects ...client.Object) *REST {
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("register corev1 scheme: %v", err)
+	}
+	if err := internalv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("register internal scheme: %v", err)
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 	return &REST{
