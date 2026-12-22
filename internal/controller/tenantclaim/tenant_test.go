@@ -17,6 +17,8 @@ limitations under the License.
 package tenantclaim
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +29,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
@@ -448,6 +453,29 @@ func TestTeardownWaitsForAStuckModule(t *testing.T) {
 	e.collect("tenant-acme-dev")
 	if !exists(e, &internalv1alpha1.TenantAllocation{}, "", "tenant-acme-dev") {
 		t.Fatal("allocation collected while its claim is being torn down")
+	}
+}
+
+// A delete the API server refuses (an admission policy, say) is a blocker
+// too: the claim says so instead of keeping the last step it waited on.
+func TestTeardownReportsARefusedDelete(t *testing.T) {
+	e := newEnv(t, boundClaim(nil))
+	e.installTenant("tenant-acme", "dev")
+	e.r.Client = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+			if _, ok := o.(*corev1.Namespace); ok {
+				return apierrors.NewForbidden(corev1.Resource("namespaces"), o.GetName(), errors.New("denied by policy"))
+			}
+			return c.Delete(ctx, o, opts...)
+		},
+	})
+	e.deleteClaim("tenant-acme", "dev")
+	for i := 0; i < 6; i++ {
+		_, _ = e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "tenant-acme", Name: "dev"}})
+	}
+	c := meta.FindStatusCondition(e.getClaim("tenant-acme", "dev").Status.Conditions, ConditionDeleting)
+	if c == nil || c.Reason != "DeletingNamespace" || !strings.Contains(c.Message, "cannot delete the namespace") || !strings.Contains(c.Message, "denied by policy") {
+		t.Fatalf("condition %+v", c)
 	}
 }
 

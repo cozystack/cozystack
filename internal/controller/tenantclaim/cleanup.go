@@ -18,6 +18,7 @@ package tenantclaim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -100,6 +101,11 @@ func (r *Reconciler) cleanup(ctx context.Context, claim *internalv1alpha1.Tenant
 		for _, step := range steps {
 			waiting, err := step.run(ctx)
 			if err != nil {
+				// A refused delete is a blocker as much as a finalizer is:
+				// it goes to the claim, not only to the controller log.
+				if serr := r.setDeleting(ctx, claim, step.reason, fmt.Sprintf("cannot delete the %s: %v", step.what, err)); serr != nil {
+					return ctrl.Result{}, errors.Join(err, serr)
+				}
 				return ctrl.Result{}, err
 			}
 			if len(waiting) > 0 {
