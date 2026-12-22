@@ -304,7 +304,7 @@ const testMonitoringSchema = `{"type":"object","properties":{
 // release is rendered from them verbatim.
 func TestTenantModuleSettingsAreDefaultedAndValidated(t *testing.T) {
 	r := newTenantREST(t)
-	r.SetTenantModules(map[string]string{"Monitoring": testMonitoringSchema})
+	r.SetTenantModules(map[string]TenantModuleSource{"Monitoring": {Plural: "monitorings", OpenAPISchema: testMonitoringSchema}})
 	ctx := request.WithNamespace(context.Background(), "tenant-acme")
 
 	if _, err := r.Create(ctx, tenantApp("ok", "tenant-acme", `{"monitoring":true,"modules":{"monitoring":{"metricsStorages":[{"name":"shortterm","storage":"13Gi"}]}}}`), nil, &metav1.CreateOptions{}); err != nil {
