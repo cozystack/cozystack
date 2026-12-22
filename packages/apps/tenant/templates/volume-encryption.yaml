@@ -1,0 +1,15 @@
+{{- /* The one link between the tenant chart and the key controller of the
+       cozystack-encryption package, which reads nothing else of the Tenant. The keys and
+       their values are a contract: tests/volume_encryption_contract_test.yaml
+       pins what is rendered, and pkg/encryptionkey reads the same cases.
+       Rendered for every tenant, tenant-root included, so a missing ConfigMap
+       means only that the chart has not reconciled yet. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: volume-encryption
+  namespace: {{ include "tenant.name" . }}
+data:
+  mode: {{ .Values.encryption.mode | quote }}
+  state: {{ .Values.encryption.state | quote }}
+  keyGeneration: {{ .Values.encryption.keyGeneration | int | toString | quote }}

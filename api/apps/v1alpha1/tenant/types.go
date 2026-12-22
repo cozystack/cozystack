@@ -49,4 +49,26 @@ type ConfigSpec struct {
 	// Define resource quotas for the tenant.
 	// +kubebuilder:default:={}
 	ResourceQuotas map[string]resource.Quantity `json:"resourceQuotas,omitempty"`
+	// Volume encryption key of the tenant. Set by the owner of the Tenant, in the parent tenant's namespace.
+	// +kubebuilder:default:={}
+	Encryption Encryption `json:"encryption"`
 }
+
+type Encryption struct {
+	// Raise it to ask for a new key once the old one is destroyed. The key controller mints no key while a volume or snapshot still records a key of this generation or a later one.
+	// +kubebuilder:default:=1
+	// +kubebuilder:validation:Minimum=1
+	KeyGeneration int `json:"keyGeneration"`
+	// `platform`: the key controller writes the key on the tenant's first tenant-key volume and carries out `state`. `external`: someone else writes the key Secret, and the key controller never touches it. Changing the mode while a key exists is refused.
+	// +kubebuilder:default:="platform"
+	Mode EncryptionMode `json:"mode"`
+	// For a platform key. `Active`: volumes open with the key. `Locked`: the key Secret is moved aside, so no volume opens again until `Active`; volumes open now stay open until their pod stops. `Destroyed`: moved aside at once and deleted after the cozystack-encryption package's grace period, 7 days by default, but never while a volume under it is open; `Active` within the grace period cancels it. Only `Active` is supported in the `external` mode.
+	// +kubebuilder:default:="Active"
+	State EncryptionState `json:"state"`
+}
+
+// +kubebuilder:validation:Enum="platform";"external"
+type EncryptionMode string
+
+// +kubebuilder:validation:Enum="Active";"Locked";"Destroyed"
+type EncryptionState string
