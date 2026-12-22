@@ -33,7 +33,9 @@ kubernetesProvider:
 tests:
   - it: keeps the existing key in the alerta Secret
     template: templates/alerta/alerta.yaml
-    documentIndex: 0
+    documentSelector:
+      path: $[?(@.kind == "Secret")].metadata.name
+      value: alerta
     asserts:
       - isKind:
           of: Secret
