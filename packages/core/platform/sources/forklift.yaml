@@ -1,0 +1,29 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.forklift
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-packages
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    # The ForkliftController this package renders is reconciled by the
+    # operator, which brings the CRD with it. The operator then issues the
+    # serving certificates of every Forklift service through cert-manager, and
+    # the controller it starts watches KubeVirt and CDI objects, so all three
+    # have to be installed before the CR is applied.
+    dependsOn:
+    - cozystack.forklift-operator
+    - cozystack.cert-manager
+    - cozystack.kubevirt
+    - cozystack.kubevirt-cdi
+    components:
+    - name: forklift
+      path: system/forklift
+      install:
+        namespace: cozy-forklift
+        releaseName: forklift

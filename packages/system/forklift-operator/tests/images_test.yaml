@@ -21,13 +21,56 @@ tests:
             name: UI_PLUGIN_IMAGE
             value: quay.io/kubev2v/forklift-console-plugin:release-v2.6.7@sha256:99c34ac714604853f4abf589e1ccddb13cd9eaf1bd1eae2c928c622deb22304d
 
-  - it: pins the operator and controller images to immutable digests
+  # quay.io collects every digest the rolling release-2.11 tag moves off, so a
+  # quay.io pin for an image the cluster runs broke the install within weeks
+  # (ImagePullBackOff, manifest unknown). The six images every cluster with VM
+  # import runs come from the Cozystack re-hosts named in images/*.tag instead.
+  # The registry host is not asserted: the build stamps $(REGISTRY), which a
+  # nightly mirror rewrites.
+  - it: runs the operator from its Cozystack re-host, not from quay.io
     documentSelector:
       path: kind
       value: Deployment
     asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: CONTROLLER_IMAGE
-            value: quay.io/kubev2v/forklift-controller:release-2.11@sha256:2600e68a235e4c3351a38ce2dd97562206795a733abd8b0cfd8444a541b0db51
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ^[^ ]+/forklift-operator:[^ ]+$
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ^quay\.io/
+
+  - it: hands the operator the Cozystack re-host of every image it always starts
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "CONTROLLER_IMAGE")].value
+          pattern: ^[^ ]+/forklift-controller:[^ ]+$
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "CONTROLLER_IMAGE")].value
+          pattern: ^quay\.io/
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "API_IMAGE")].value
+          pattern: ^[^ ]+/forklift-api:[^ ]+$
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "API_IMAGE")].value
+          pattern: ^quay\.io/
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "VALIDATION_IMAGE")].value
+          pattern: ^[^ ]+/forklift-validation:[^ ]+$
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "VALIDATION_IMAGE")].value
+          pattern: ^quay\.io/
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "POPULATOR_CONTROLLER_IMAGE")].value
+          pattern: ^[^ ]+/forklift-populator-controller:[^ ]+$
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "POPULATOR_CONTROLLER_IMAGE")].value
+          pattern: ^quay\.io/
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "OVA_PROXY_IMAGE")].value
+          pattern: ^[^ ]+/forklift-ova-proxy:[^ ]+$
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "OVA_PROXY_IMAGE")].value
+          pattern: ^quay\.io/

@@ -13,8 +13,9 @@
 # into a multi-platform one.
 #
 # The packages in AMD64_ONLY pin `override PLATFORM := linux/amd64` because
-# what they build is amd64 by nature; they must yield exactly that platform
-# whatever the command line says.
+# what they build is amd64 by nature (the x86 e2e sandbox, and re-hosts of the
+# Forklift images upstream publishes for amd64 only); they must yield exactly
+# that platform whatever the command line says.
 #
 # Requires: make.
 
@@ -23,7 +24,7 @@ load test_helper
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 PROBE_PLATFORM="linux/riscv64"
 PROBE_MARKER="--build-arg=BUILDX_ARGS_PROBE=1"
-AMD64_ONLY="packages/core/testing"
+AMD64_ONLY="packages/core/testing packages/system/forklift-operator"
 
 @test "every package image target passes BUILDX_ARGS and PLATFORM to docker buildx" {
   command -v make >/dev/null || { echo "make is required" >&2; exit 1; }

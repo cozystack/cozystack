@@ -21,6 +21,7 @@ build: build-deps
 	make -C packages/system/backupstrategy-controller image
 	make -C packages/system/lineage-controller-webhook image
 	make -C packages/system/migration-controller image
+	make -C packages/system/forklift-operator image
 	make -C packages/system/flux-shard-operator image
 	make -C packages/system/flux-plunger image
 	make -C packages/system/cilium image

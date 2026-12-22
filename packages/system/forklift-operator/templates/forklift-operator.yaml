@@ -7481,21 +7481,21 @@ spec:
         - name: ANSIBLE_GATHERING
           value: explicit
         - name: CONTROLLER_IMAGE
-          value: quay.io/kubev2v/forklift-controller:release-2.11@sha256:2600e68a235e4c3351a38ce2dd97562206795a733abd8b0cfd8444a541b0db51
+          value: {{ .Files.Get "images/forklift-controller.tag" | trim }}
         - name: API_IMAGE
-          value: quay.io/kubev2v/forklift-api:release-2.11@sha256:f8ad08949f5d0f051a81b2e198df7273f55d16cfd41878f41133e3a0ed1ad5ec
+          value: {{ .Files.Get "images/forklift-api.tag" | trim }}
         - name: MUST_GATHER_IMAGE
           value: quay.io/kubev2v/forklift-must-gather:v2.7.1@sha256:62eecec1408be00e907fbde6b13be9223fdbca116933ecba85cd87d68d6acfbb
         - name: UI_PLUGIN_IMAGE
           value: quay.io/kubev2v/forklift-console-plugin:release-v2.6.7@sha256:99c34ac714604853f4abf589e1ccddb13cd9eaf1bd1eae2c928c622deb22304d
         - name: CLI_DOWNLOAD_IMAGE
-          value: quay.io/kubev2v/forklift-cli-download:release-2.11@sha256:8d59927b902bbdea6ecb76c0bae358c9d9d2ed40aaa56155d82d8c15ac56634a
+          value: quay.io/kubev2v/forklift-cli-download:release-2.11@sha256:96a2e96f0b4fde84eff6457350ed456f4b45732eaa8a61093be327e9e42a2155
         - name: VALIDATION_IMAGE
-          value: quay.io/kubev2v/forklift-validation:release-2.11@sha256:fc06f88fe54130ca24d39f4c9261e2359c122cb7b5146fa93403e8b0f0c0716f
+          value: {{ .Files.Get "images/forklift-validation.tag" | trim }}
         - name: VIRT_V2V_IMAGE
-          value: quay.io/kubev2v/forklift-virt-v2v:release-2.11@sha256:fe373a538db180c5bed2c99df667a450c432671ad02057d4c692776f7d7cc203
+          value: quay.io/kubev2v/forklift-virt-v2v:release-2.11@sha256:ef42cdfb2c51097be64dd9aff8411a169e2987642a4a8b6e182a71b2ed1a2a33
         - name: VIRT_V2V_IMAGE_XFS
-          value: quay.io/kubev2v/forklift-virt-v2v-xfs:release-2.11@sha256:5402dbc95daacb7d5caab2c855c1cb6889575e2d9d4d282ce9dae201d6cf0331
+          value: quay.io/kubev2v/forklift-virt-v2v-xfs:release-2.11@sha256:6c4cd88ae302bdc427939a8192d8e064bcd29cce38460d1cafef9c0df8012cca
         - name: VIRT_V2V_DONT_REQUEST_KVM
           value: "false"
         - name: SNAPSHOT_REMOVAL_TIMEOUT
@@ -7511,17 +7511,17 @@ spec:
         - name: BLOCK_OVERHEAD
           value: "0"
         - name: POPULATOR_CONTROLLER_IMAGE
-          value: quay.io/kubev2v/populator-controller:release-2.11@sha256:70d8dc184b41168496d280622e41e8d7fc15c82640be6f025c22d101c1f336bb
+          value: {{ .Files.Get "images/forklift-populator-controller.tag" | trim }}
         - name: OVIRT_POPULATOR_IMAGE
-          value: quay.io/kubev2v/ovirt-populator:release-2.11@sha256:223857c91dd2a1050d6d087c6b58845bada676a54d450a7ef7bc7c7bfec28784
+          value: quay.io/kubev2v/ovirt-populator:release-2.11@sha256:79ca55180adbb5a26f0cac8e7dcc9f79b70e158e7a722fbbb3e64d17ed44591a
         - name: OPENSTACK_POPULATOR_IMAGE
-          value: quay.io/kubev2v/openstack-populator:release-2.11@sha256:f50cfb4f4bc86666ba5cd304f1baa95bbefc843ee677ad338e927cbef88604b0
+          value: quay.io/kubev2v/openstack-populator:release-2.11@sha256:f22aff55a325ad9abf3c1f3e4be0ffb9edc6a87603b3c586322657be9bc13b78
         - name: OVA_PROVIDER_SERVER_IMAGE
-          value: quay.io/kubev2v/forklift-ova-provider-server:release-2.11@sha256:5901f34027354554f91f2be6669eb458bcb0a568d572c93188a3313904e0020a
+          value: quay.io/kubev2v/forklift-ova-provider-server:release-2.11@sha256:9dd17f4a57fc59a35f30fd341999144f9370a220f2556b2c28167ceeecb89c29
         - name: HYPERV_PROVIDER_SERVER_IMAGE
-          value: quay.io/kubev2v/forklift-hyperv-provider-server:release-2.11@sha256:7bba40b2fca79a96c3388cb1c4f4a71694f5059324ba52e5821342b3a3058e23
+          value: quay.io/kubev2v/forklift-hyperv-provider-server:release-2.11@sha256:b343083995761a69d2984565c1c9f74d4687a09bed03b2e3599cb9fa6a0b206c
         - name: OVA_PROXY_IMAGE
-          value: quay.io/kubev2v/forklift-ova-proxy:release-2.11@sha256:bd4e662e8c3055c7b4aa2ce1db80ec06b27016c9c39e0358d036031669fc88ca
+          value: {{ .Files.Get "images/forklift-ova-proxy.tag" | trim }}
         - name: OVIRT_OS_MAP
           value: ""
         - name: VSPHERE_OS_MAP
@@ -7529,8 +7529,8 @@ spec:
         - name: VIRT_CUSTOMIZE_MAP
           value: ""
         - name: VSPHERE_XCOPY_VOLUME_POPULATOR_IMAGE
-          value: quay.io/kubev2v/vsphere-xcopy-volume-populator:release-2.11@sha256:e63773d07e8612e9d153d9e2b93df757d0887980f2455ea278f02c32821fd954
-        image: quay.io/kubev2v/forklift-operator:release-2.11@sha256:1ffde2c6b88419a2aee17b871eaf36c078af1f1b21369bf131b84f7b93cb012f
+          value: quay.io/kubev2v/vsphere-xcopy-volume-populator:release-2.11@sha256:6f56192c1e5fbd0bb3a6abd4dc815bcdb5d49dc6df2ee2bee77f7b80a3ced341
+        image: {{ .Files.Get "images/forklift-operator.tag" | trim }}
         imagePullPolicy: Always
         livenessProbe:
           httpGet:
