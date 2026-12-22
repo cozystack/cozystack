@@ -1,0 +1,147 @@
+{{- if include "cozystack-encryption.enabled" . }}
+{{- $drivers := include "cozystack-encryption.drivers" . }}
+{{- $grace := .Values.keyController.destroyGrace | toString }}
+{{- if not (regexMatch "^([0-9]+(\\.[0-9]+)?(h|m|s))+$" $grace) }}
+{{- fail (printf "keyController.destroyGrace must be a duration such as 168h, got %q" $grace) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cozystack-key-controller
+  namespace: {{ .Release.Namespace }}
+---
+{{- /* What the key controller reads and writes, as the tenant encryption
+       keys proposal lists it. Secrets: get and delete only by the two key
+       names; create cannot be limited by name, and the admission policies
+       in admission-policies.yaml narrow it. It may not list or watch
+       Secrets, so it reads the two by name. ConfigMaps: the one name,
+       which a list or watch with a metadata.name field selector is
+       authorized against. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cozystack-key-controller
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["volume-encryption"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["default.encryption-key", "default.disabled-encryption-key"]
+  verbs: ["get", "delete"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims", "persistentvolumes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["list"]
+- apiGroups: ["storage.k8s.io"]
+  resources: ["storageclasses", "volumeattachments"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["encryption.cozystack.io"]
+  resources: ["volumeencryptionkeys"]
+  verbs: ["get", "list", "watch", "create"]
+- apiGroups: ["encryption.cozystack.io"]
+  resources: ["volumeencryptionkeys/status"]
+  verbs: ["update"]
+{{- if has "blockstor-csi" .Values.drivers }}
+{{- /* blockstor-csi records under which key each volume and snapshot is. */}}
+- apiGroups: ["blockstor.org"]
+  resources: ["resourcedefinitions", "snapshots"]
+  verbs: ["get", "list", "watch"]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cozystack-key-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cozystack-key-controller
+subjects:
+- kind: ServiceAccount
+  name: cozystack-key-controller
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cozystack-key-controller-leader-election
+  namespace: {{ .Release.Namespace }}
+rules:
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cozystack-key-controller-leader-election
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cozystack-key-controller-leader-election
+subjects:
+- kind: ServiceAccount
+  name: cozystack-key-controller
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cozystack-key-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: cozystack-key-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cozystack-key-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cozystack-key-controller
+    spec:
+      serviceAccountName: cozystack-key-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: key-controller
+          image: {{ .Values.keyController.image }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --leader-elect
+            - --drivers={{ $drivers }}
+            - --destroy-grace={{ $grace }}
+          ports:
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          resources:
+            {{- toYaml .Values.keyController.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

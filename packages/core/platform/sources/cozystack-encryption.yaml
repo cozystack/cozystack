@@ -1,0 +1,31 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.cozystack-encryption
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-packages
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    # The key controller reads what the storage backend records under each
+    # key, and refuses to decide anything without it, so the backend's
+    # package goes first.
+    dependsOn:
+    - cozystack.linstor
+    components:
+    - name: cozystack-encryption-crd
+      path: system/cozystack-encryption-crd
+      install:
+        namespace: cozy-system
+        releaseName: cozystack-encryption-crd
+    - name: cozystack-encryption
+      path: system/cozystack-encryption
+      install:
+        namespace: cozy-system
+        releaseName: cozystack-encryption
+        dependsOn:
+        - cozystack-encryption-crd

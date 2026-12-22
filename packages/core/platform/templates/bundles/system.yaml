@@ -117,6 +117,7 @@
 {{- $_ := include "cozystack.platform.storage.blockstorMigration" $ }}
 {{include "cozystack.platform.package.default" (list "cozystack.linstor" $) }}
 {{- end }}
+{{include "cozystack.platform.package.encryption" $ }}
 {{include "cozystack.platform.package" (list "cozystack.cozystack-scheduler" "linstor" $) }}
 {{- end }}
 
@@ -282,6 +283,7 @@
 {{- with include "cozystack.platform.storage.blockstorMigration" $ }}{{ $_ := set $linstorValues "blockstorMigration" . }}{{ end -}}
 {{- $linstorComponents := dict "linstor" (dict "values" $linstorValues) -}}
 {{include "cozystack.platform.package" (list "cozystack.linstor" "default" $ $linstorComponents) }}
+{{include "cozystack.platform.package.encryption" $ }}
 {{include "cozystack.platform.package" (list "cozystack.cozystack-scheduler" "linstor" $) }}
 {{- end }}
 
