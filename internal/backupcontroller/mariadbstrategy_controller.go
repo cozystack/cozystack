@@ -869,6 +869,17 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 				"k8s.mariadb.com/Restore did not complete within %s (%s; override via spec.options.restoreTimeoutSeconds)",
 				deadline, mariadbCompleteDetail(cond)))
 		}
+		// Replaces the reason of an earlier wait, which is over.
+		if apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  "RestoreRunning",
+			Message: fmt.Sprintf("waiting for k8s.mariadb.com/Restore %s/%s to complete", mdbRestore.Namespace, mdbRestore.Name),
+		}) {
+			if err := r.Status().Update(ctx, restoreJob); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{RequeueAfter: mariadbPollInterval}, nil
 	}
 }

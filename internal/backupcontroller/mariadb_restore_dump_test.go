@@ -387,6 +387,37 @@ func TestReconcileMariaDBRestore_RecordedDump(t *testing.T) {
 	})
 }
 
+func TestReconcileMariaDBRestore_RunningReplacesTheWaitingReason(t *testing.T) {
+	l := &fakeS3Lister{err: errors.New("Access Denied.")}
+	f := newMariaDBRestoreFixture(t, recordedDump(mdbRestoreDump), l, s3CredsSecret("tenant", "creds"))
+	f.wantWaiting(t, f.reconcile(t), "Access Denied.")
+
+	l.err = nil
+	l.objects = []s3ObjectInfo{{Key: mdbRestorePrefix + mdbRestoreDump, LastModified: mdbRestoreT0.Add(20 * time.Second)}}
+	res := f.reconcile(t)
+	f.wantRestore(t, mdbRestoreTime)
+	if res.RequeueAfter != mariadbPollInterval {
+		t.Errorf("RequeueAfter = %s, want %s", res.RequeueAfter, mariadbPollInterval)
+	}
+	persisted := &backupsv1alpha1.RestoreJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(f.rj), persisted); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	cond := apimeta.FindStatusCondition(persisted.Status.Conditions, "Ready")
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "RestoreRunning" || !strings.Contains(cond.Message, f.restores(t)[0].Name) {
+		t.Errorf("Ready = %+v, want False/RestoreRunning naming the operator Restore", cond)
+	}
+
+	f.reconcile(t)
+	again := &backupsv1alpha1.RestoreJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(f.rj), again); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	if again.ResourceVersion != persisted.ResourceVersion {
+		t.Error("a poll with nothing new wrote the RestoreJob status")
+	}
+}
+
 // An operator Restore outlives the RestoreJob that fails, so one created
 // past the deadline would write into the database of a failed RestoreJob.
 func TestReconcileMariaDBRestore_DumpFoundPastTheDeadline(t *testing.T) {
