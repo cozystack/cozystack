@@ -55,6 +55,8 @@ func Resource(resource string) schema.GroupResource {
 // RegisterStaticTypes adds *compile-time* resources such as TenantNamespace.
 func RegisterStaticTypes(scheme *runtime.Scheme) {
 	scheme.AddKnownTypes(SchemeGroupVersion,
+		&Tenant{},
+		&TenantList{},
 		&TenantNamespace{},
 		&TenantNamespaceList{},
 		&TenantSecret{},
@@ -70,5 +72,5 @@ func RegisterStaticTypes(scheme *runtime.Scheme) {
 		&CredentialRequest{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
-	klog.V(1).Info("Registered static kinds: TenantNamespace, TenantSecret, TenantModule, Option, Tap, Credential, CredentialRequest")
+	klog.V(1).Info("Registered static kinds: Tenant, TenantNamespace, TenantSecret, TenantModule, Option, Tap, Credential, CredentialRequest")
 }

@@ -63,7 +63,7 @@ func startStaticGroupsServer(t *testing.T, serveSDN bool) *httptest.Server {
 	}
 	cli := fake.NewClientBuilder().Build()
 	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
-	if err := apiserver.InstallStaticAPIGroups(srv, cli, cli, dyn, serveSDN, 0); err != nil {
+	if err := apiserver.InstallStaticAPIGroups(srv, cli, cli, dyn, serveSDN, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	srv.PrepareRun()
@@ -81,7 +81,7 @@ func get(t *testing.T, ts *httptest.Server, path string) (int, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)

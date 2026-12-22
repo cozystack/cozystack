@@ -20,6 +20,9 @@ import (
 // -----------------------------------------------------------------------------
 
 const (
+	// coreTenantRef is tenants.core.cozystack.io, whose spec carries the
+	// schema of the apps Tenant it is a second view of.
+	coreTenantRef = "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.Tenant"
 	apiPrefix     = "com.github.cozystack.cozystack.pkg.apis.apps.v1alpha1"
 	baseRef       = apiPrefix + ".Application"
 	baseListRef   = apiPrefix + ".ApplicationList"
@@ -181,6 +184,41 @@ func patchSpec(target *spec.Schema, raw string) error {
 /*  DRY helpers                                                             */
 /* ────────────────────────────────────────────────────────────────────────── */
 
+// patchCoreTenant publishes the Tenant application schema as the spec of
+// tenants.core.cozystack.io: the Go type holds the spec as free-form JSON,
+// as the apps kinds do, and the same schema is served for both views of a
+// tenant. Nothing happens in a document without the core Tenant.
+func patchCoreTenant(schemas map[string]*spec.Schema, kindSchemas map[string]string) error {
+	obj, ok := schemas[coreTenantRef]
+	if !ok || obj == nil {
+		return nil
+	}
+	raw, ok := kindSchemas["Tenant"]
+	if !ok {
+		return nil
+	}
+	if err := patchSpec(obj, raw); err != nil {
+		return fmt.Errorf("core Tenant: %w", err)
+	}
+	return nil
+}
+
+// isCoreTenantPath reports a path of tenants.core.cozystack.io, the
+// collection or one object, but not another core resource.
+func isCoreTenantPath(p string) bool {
+	const prefix = "/apis/core.cozystack.io/v1alpha1/"
+	if !strings.HasPrefix(p, prefix) {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(p, prefix), "/")
+	for i, part := range parts {
+		if part == "tenants" && (i == 0 || parts[i-1] != "namespaces") {
+			return true
+		}
+	}
+	return false
+}
+
 // cloneKindSchemas: from base schemas, create new schemas for a specific kind.
 func cloneKindSchemas(kind string, base, baseStatus, baseList *spec.Schema, v3 bool) (obj, status, list *spec.Schema) {
 	obj = deepCopySchema(base)
@@ -313,6 +351,19 @@ func BuildPostProcessV3(kindSchemas map[string]string) func(*spec3.OpenAPI) (*sp
 		}
 		if doc.Components.Schemas == nil {
 			doc.Components.Schemas = map[string]*spec.Schema{}
+		}
+		if err := patchCoreTenant(doc.Components.Schemas, kindSchemas); err != nil {
+			return nil, err
+		}
+		// The core Tenant holds its spec as free-form JSON like the apps
+		// kinds, so it cannot take a strategic merge patch either; kubectl
+		// picks the patch type from what a path's PATCH accepts.
+		if doc.Paths != nil {
+			for p, pi := range doc.Paths.Paths {
+				if isCoreTenantPath(p) && pi != nil && pi.Patch != nil && pi.Patch.RequestBody != nil {
+					delete(pi.Patch.RequestBody.Content, smp)
+				}
+			}
 		}
 
 		// Get base schemas
@@ -460,6 +511,12 @@ func ConfigureOpenAPI(cfg *genericapiserver.Config, kindSchemas map[string]strin
 func BuildPostProcessV2(kindSchemas map[string]string) func(*spec.Swagger) (*spec.Swagger, error) {
 	return func(sw *spec.Swagger) (*spec.Swagger, error) {
 		defs := sw.Definitions
+		if t, ok := defs[coreTenantRef]; ok {
+			if err := patchCoreTenant(map[string]*spec.Schema{coreTenantRef: &t}, kindSchemas); err != nil {
+				return nil, err
+			}
+			defs[coreTenantRef] = t
+		}
 		base, ok1 := defs[baseRef]
 		list, ok2 := defs[baseListRef]
 		stat, ok3 := defs[baseStatusRef]

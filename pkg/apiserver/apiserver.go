@@ -54,6 +54,7 @@ import (
 	credentialstorage "github.com/cozystack/cozystack/pkg/registry/core/credential"
 	optionstorage "github.com/cozystack/cozystack/pkg/registry/core/option"
 	tapstorage "github.com/cozystack/cozystack/pkg/registry/core/tap"
+	tenantstorage "github.com/cozystack/cozystack/pkg/registry/core/tenant"
 	tenantmodulestorage "github.com/cozystack/cozystack/pkg/registry/core/tenantmodule"
 	tenantnamespacestorage "github.com/cozystack/cozystack/pkg/registry/core/tenantnamespace"
 	tenantsecretstorage "github.com/cozystack/cozystack/pkg/registry/core/tenantsecret"
@@ -273,10 +274,6 @@ func (c completedConfig) New() (*CozyServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to build dynamic client: %w", err)
 	}
-	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.CredentialsCOSIWait); err != nil {
-		return nil, err
-	}
-
 	// --- dynamically-configured, per-tenant resources ---
 	appsV1alpha1Storage := map[string]rest.Storage{}
 	schemasByKind := map[string]string{}
@@ -292,6 +289,15 @@ func (c completedConfig) New() (*CozyServer, error) {
 	if tenantStorage != nil {
 		tenantStorage.SetTenantModules(schemasByKind)
 	}
+	// tenants.core.cozystack.io serves the apps Tenant storage under the core
+	// group, so it is built once the apps storages are.
+	var coreTenants tenantstorage.Backend
+	if tenantStorage != nil {
+		coreTenants = tenantStorage
+	}
+	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.CredentialsCOSIWait, coreTenants); err != nil {
+		return nil, err
+	}
 	if err := InstallAppsAPIGroup(s.GenericAPIServer, appsV1alpha1Storage); err != nil {
 		return nil, err
 	}
@@ -305,10 +311,14 @@ func (c completedConfig) New() (*CozyServer, error) {
 // /openapi/v3 index, so both backends list the group-version and fetching its
 // OpenAPI fails on a redirect whenever the two disagree on the hash.
 // credentialsCOSIWait bounds the wait of a mint or a revoke on an
-// engine-issued credential; zero keeps the default.
-func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, credentialsCOSIWait time.Duration) error {
+// engine-issued credential; zero keeps the default. tenants, when not nil,
+// is the apps Tenant storage that tenants.core.cozystack.io is served over.
+func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, credentialsCOSIWait time.Duration, tenants tenantstorage.Backend) error {
 	// --- static, cluster-scoped resource for core group ---
 	coreV1alpha1Storage := map[string]rest.Storage{}
+	if tenants != nil {
+		coreV1alpha1Storage["tenants"] = cozyregistry.RESTInPeace(tenantstorage.NewREST(tenants))
+	}
 	coreV1alpha1Storage["tenantnamespaces"] = cozyregistry.RESTInPeace(
 		tenantnamespacestorage.NewREST(cli, watchCli),
 	)

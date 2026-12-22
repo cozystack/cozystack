@@ -23,6 +23,7 @@ import (
 
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	celopenapi "k8s.io/apiserver/pkg/cel/openapi"
+	"k8s.io/kube-openapi/pkg/spec3"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 )
 
@@ -292,5 +293,84 @@ func TestPatchSpecSanitizesUserSuppliedBooleanAdditionalProperties(t *testing.T)
 				t.Fatalf("SchemaDeclType returned nil for %s", name)
 			}
 		})
+	}
+}
+
+// tenants.core.cozystack.io is a second view of the apps Tenant and publishes
+// the same spec schema, in both OpenAPI versions; other core kinds are left
+// as generated.
+func TestCoreTenantSpecCarriesTheTenantSchema(t *testing.T) {
+	kinds := map[string]string{"Tenant": tenantOpenAPISchema}
+	other := "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.TenantModule"
+
+	t.Run("v3", func(t *testing.T) {
+		doc := &spec3.OpenAPI{Components: &spec3.Components{Schemas: map[string]*spec.Schema{
+			coreTenantRef: newObjectContainer(),
+			other:         newObjectContainer(),
+		}}, Paths: &spec3.Paths{Paths: map[string]*spec3.Path{}}}
+		out, err := BuildPostProcessV3(kinds)(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := out.Components.Schemas[coreTenantRef].Properties["spec"].Properties["host"]; !ok {
+			t.Errorf("core Tenant spec lacks the Tenant schema: %+v", out.Components.Schemas[coreTenantRef].Properties["spec"])
+		}
+		if _, ok := out.Components.Schemas[other].Properties["spec"]; ok {
+			t.Errorf("another core kind got a spec")
+		}
+	})
+	t.Run("v2", func(t *testing.T) {
+		sw := &spec.Swagger{SwaggerProps: spec.SwaggerProps{
+			Definitions: spec.Definitions{coreTenantRef: *newObjectContainer()},
+			Paths:       &spec.Paths{Paths: map[string]spec.PathItem{}},
+		}}
+		out, err := BuildPostProcessV2(kinds)(sw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := out.Definitions[coreTenantRef].Properties["spec"].Properties["host"]; !ok {
+			t.Errorf("core Tenant spec lacks the Tenant schema: %+v", out.Definitions[coreTenantRef].Properties["spec"])
+		}
+	})
+}
+
+func TestCoreTenantPathsRefuseStrategicMergePatch(t *testing.T) {
+	patchOp := func() *spec3.Path {
+		return &spec3.Path{PathProps: spec3.PathProps{Patch: &spec3.Operation{OperationProps: spec3.OperationProps{
+			RequestBody: &spec3.RequestBody{RequestBodyProps: spec3.RequestBodyProps{Content: map[string]*spec3.MediaType{
+				smp:                            {},
+				"application/merge-patch+json": {},
+			}}},
+		}}}}
+	}
+	tenant := "/apis/core.cozystack.io/v1alpha1/namespaces/{namespace}/tenants/{name}"
+	module := "/apis/core.cozystack.io/v1alpha1/namespaces/{namespace}/tenantmodules/{name}"
+	doc := &spec3.OpenAPI{
+		Components: &spec3.Components{Schemas: map[string]*spec.Schema{}},
+		Paths:      &spec3.Paths{Paths: map[string]*spec3.Path{tenant: patchOp(), module: patchOp()}},
+	}
+	out, err := BuildPostProcessV3(nil)(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out.Paths.Paths[tenant].Patch.RequestBody.Content[smp]; ok {
+		t.Errorf("the core Tenant path still accepts a strategic merge patch")
+	}
+	if _, ok := out.Paths.Paths[tenant].Patch.RequestBody.Content["application/merge-patch+json"]; !ok {
+		t.Errorf("the core Tenant path lost the merge patch")
+	}
+	if _, ok := out.Paths.Paths[module].Patch.RequestBody.Content[smp]; !ok {
+		t.Errorf("another core path lost its strategic merge patch")
+	}
+	for p, want := range map[string]bool{
+		"/apis/core.cozystack.io/v1alpha1/tenants":                                 true,
+		"/apis/core.cozystack.io/v1alpha1/namespaces/{namespace}/tenants":          true,
+		"/apis/core.cozystack.io/v1alpha1/namespaces/{namespace}/tenantsecrets":    false,
+		"/apis/core.cozystack.io/v1alpha1/namespaces/tenants/tenantmodules/{name}": false,
+		"/apis/apps.cozystack.io/v1alpha1/namespaces/{namespace}/tenants":          false,
+	} {
+		if got := isCoreTenantPath(p); got != want {
+			t.Errorf("isCoreTenantPath(%q) = %v, want %v", p, got, want)
+		}
 	}
 }

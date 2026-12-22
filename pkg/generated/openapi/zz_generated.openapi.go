@@ -60,6 +60,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		corev1alpha1.TapSource{}.OpenAPIModelName():                      schema_pkg_apis_core_v1alpha1_TapSource(ref),
 		corev1alpha1.TapSpec{}.OpenAPIModelName():                        schema_pkg_apis_core_v1alpha1_TapSpec(ref),
 		corev1alpha1.TapVerify{}.OpenAPIModelName():                      schema_pkg_apis_core_v1alpha1_TapVerify(ref),
+		corev1alpha1.Tenant{}.OpenAPIModelName():                         schema_pkg_apis_core_v1alpha1_Tenant(ref),
+		corev1alpha1.TenantList{}.OpenAPIModelName():                     schema_pkg_apis_core_v1alpha1_TenantList(ref),
 		corev1alpha1.TenantModule{}.OpenAPIModelName():                   schema_pkg_apis_core_v1alpha1_TenantModule(ref),
 		corev1alpha1.TenantModuleList{}.OpenAPIModelName():               schema_pkg_apis_core_v1alpha1_TenantModuleList(ref),
 		corev1alpha1.TenantModuleStatus{}.OpenAPIModelName():             schema_pkg_apis_core_v1alpha1_TenantModuleStatus(ref),
@@ -67,6 +69,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		corev1alpha1.TenantNamespaceList{}.OpenAPIModelName():            schema_pkg_apis_core_v1alpha1_TenantNamespaceList(ref),
 		corev1alpha1.TenantSecret{}.OpenAPIModelName():                   schema_pkg_apis_core_v1alpha1_TenantSecret(ref),
 		corev1alpha1.TenantSecretList{}.OpenAPIModelName():               schema_pkg_apis_core_v1alpha1_TenantSecretList(ref),
+		corev1alpha1.TenantStatus{}.OpenAPIModelName():                   schema_pkg_apis_core_v1alpha1_TenantStatus(ref),
 		sdnv1alpha1.ApplicationReference{}.OpenAPIModelName():            schema_pkg_apis_sdn_v1alpha1_ApplicationReference(ref),
 		sdnv1alpha1.EgressRule{}.OpenAPIModelName():                      schema_pkg_apis_sdn_v1alpha1_EgressRule(ref),
 		sdnv1alpha1.FQDNSelector{}.OpenAPIModelName():                    schema_pkg_apis_sdn_v1alpha1_FQDNSelector(ref),
@@ -1216,6 +1219,102 @@ func schema_pkg_apis_core_v1alpha1_TapVerify(ref common.ReferenceCallback) commo
 	}
 }
 
+func schema_pkg_apis_core_v1alpha1_Tenant(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Tenant is a Cozystack tenant: a namespace of its own under its parent, the tenant's RBAC, quotas and network policies, and its modules (etcd, ingress, monitoring, ...). It is stored as a TenantClaim in the parent namespace and served here and, for compatibility, as tenants.apps.cozystack.io; both are views of the same claim, so a write through either is read through both.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Spec holds the tenant's settings, under the schema of the Tenant application: the module switches (etcd, ingress, monitoring, ...), their settings under modules.<module>, host, quotas and the rest.",
+							Ref:         ref(v1.JSON{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Status is the observed state of the tenant.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(corev1alpha1.TenantStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			corev1alpha1.TenantStatus{}.OpenAPIModelName(), v1.JSON{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_pkg_apis_core_v1alpha1_TenantList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "TenantList is a list of Tenants.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(corev1alpha1.Tenant{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			corev1alpha1.Tenant{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
 func schema_pkg_apis_core_v1alpha1_TenantModule(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1544,6 +1643,48 @@ func schema_pkg_apis_core_v1alpha1_TenantSecretList(ref common.ReferenceCallback
 		},
 		Dependencies: []string{
 			corev1alpha1.TenantSecret{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_pkg_apis_core_v1alpha1_TenantStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "TenantStatus is the observed state of a Tenant.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"namespace": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Namespace is the tenant's namespace, allocated by cozystack-controller.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"version": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Version is the version of the tenant chart last applied.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"conditions": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions are Bound (the namespace is allocated), Ready, Released, ModulesReady and, while the tenant is being deleted, Deleting.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

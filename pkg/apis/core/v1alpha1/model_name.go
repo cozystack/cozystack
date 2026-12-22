@@ -166,3 +166,15 @@ func (in CredentialSpec) OpenAPIModelName() string {
 func (in CredentialStatus) OpenAPIModelName() string {
 	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.CredentialStatus"
 }
+
+func (in Tenant) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.Tenant"
+}
+
+func (in TenantList) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.TenantList"
+}
+
+func (in TenantStatus) OpenAPIModelName() string {
+	return "com.github.cozystack.cozystack.pkg.apis.core.v1alpha1.TenantStatus"
+}

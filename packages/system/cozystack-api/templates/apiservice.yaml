@@ -21,7 +21,10 @@ metadata:
   name: v1alpha1.core.cozystack.io
 spec:
   group: core.cozystack.io
-  groupPriorityMinimum: 1000
+  # Above apps.cozystack.io, which also serves "tenants": a bare
+  # "kubectl get tenants" resolves to the primary Tenant kind here. At equal
+  # priority the groups sort by name and apps would win.
+  groupPriorityMinimum: 1001
   versionPriority: 15
   service:
     name: cozystack-api
