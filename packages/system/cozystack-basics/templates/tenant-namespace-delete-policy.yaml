@@ -15,8 +15,11 @@ spec:
       operations: ["DELETE"]
       resources: ["namespaces"]
   variables:
+  # cozystack-controller deletes a tenant namespace as the last step of the
+  # tenant's teardown, once the applications and modules in it are gone.
   - name: platformCaller
     expression: >-
+      request.userInfo.username == "system:serviceaccount:cozy-system:cozystack-controller" ||
       has(request.userInfo.groups) && request.userInfo.groups.exists(g,
         g == "system:serviceaccounts:cozy-fluxcd" ||
         g == "system:serviceaccounts:kube-system")
