@@ -32,11 +32,10 @@ set:
 tests:
   - it: renders a child claim of the primary interface for each of its addresses
     template: templates/portclaim.yaml
-    documentIndex: 2
+    documentSelector:
+      path: metadata.name
+      value: test-vm-web
     asserts:
-      - equal:
-          path: metadata.name
-          value: test-vm-web
       - equal:
           path: spec
           value:
@@ -48,11 +47,10 @@ tests:
 
   - it: passes a requested address on to the child claim
     template: templates/portclaim.yaml
-    documentIndex: 3
+    documentSelector:
+      path: metadata.name
+      value: test-vm-mail
     asserts:
-      - equal:
-          path: metadata.name
-          value: test-vm-mail
       - equal:
           path: spec.ip
           value: 10.10.0.9
@@ -62,11 +60,10 @@ tests:
 
   - it: renders a child claim of a secondary interface in that interface's VPC
     template: templates/portclaim.yaml
-    documentIndex: 4
+    documentSelector:
+      path: metadata.name
+      value: test-vm-back-db
     asserts:
-      - equal:
-          path: metadata.name
-          value: test-vm-back-db
       - equal:
           path: spec
           value:

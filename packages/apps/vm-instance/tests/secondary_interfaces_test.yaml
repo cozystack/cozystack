@@ -84,15 +84,18 @@ tests:
       - notExists:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
 
-  - it: claims each interface in its own VPC, with the address asked for
+  - it: claims each interface in its own VPC
     template: templates/portclaim.yaml
     asserts:
       - hasDocuments:
           count: 3
-      - equal:
-          path: metadata.name
-          value: test-vm
-        documentIndex: 0
+
+  - it: claims the pod interface in its VPC, with the address asked for
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm
+    asserts:
       - equal:
           path: spec
           value:
@@ -100,11 +103,13 @@ tests:
               namespace: tenant-test
               name: virtualprivatecloud-front
             ip: 10.10.0.5
-        documentIndex: 0
-      - equal:
-          path: metadata.name
-          value: test-vm-back
-        documentIndex: 1
+
+  - it: claims a secondary interface in its VPC, with the address asked for
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-back
+    asserts:
       - equal:
           path: spec
           value:
@@ -112,18 +117,19 @@ tests:
               namespace: tenant-test
               name: virtualprivatecloud-back
             ip: 10.20.0.5
-        documentIndex: 1
-      - equal:
-          path: metadata.name
-          value: test-vm-storage
-        documentIndex: 2
+
+  - it: claims a secondary interface without an address in its VPC
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-storage
+    asserts:
       - equal:
           path: spec
           value:
             vpcRef:
               namespace: tenant-test
               name: virtualprivatecloud-storage
-        documentIndex: 2
 
   - it: checks the address of a secondary network like the first one
     template: templates/vm.yaml
