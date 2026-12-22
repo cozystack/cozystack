@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check schema-defaults-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest preflight
 
 include hack/common-envs.mk
 
@@ -133,7 +133,7 @@ test:
 	make -C packages/core/testing apply
 	make -C packages/core/testing e2e
 
-unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check test-check-readiness migrations-target-check
+unit-tests: helm-unit-tests bats-unit-tests bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check schema-defaults-check test-check-readiness migrations-target-check
 
 helm-unit-tests:
 	hack/helm-unit-tests.sh
@@ -147,6 +147,13 @@ rd-presets-check:
 
 rd-consumption-check:
 	hack/check-rd-consumption.sh
+
+# Every default a tenant module's ApplicationDefinition schema applies must
+# equal its chart's values.yaml there: the API applies the schema's defaults
+# to spec.modules.<module>, so a drifted one renders the module differently
+# from the chart's own defaults.
+schema-defaults-check:
+	hack/check-schema-defaults.sh
 
 # Catch the off-by-one where migrations/<N> is added but
 # migrations.targetVersion in packages/core/platform/values.yaml is not
@@ -317,7 +324,7 @@ bats-posix-compat-tests:
 # own too; hack/unit-lane-no-cluster.bats fails when one is missing.
 NO_CLUSTER_TARGETS := unit-tests test-controllers helm-unit-tests bats-unit-tests \
 	bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check \
-	test-check-readiness migrations-target-check values-injection-check
+	schema-defaults-check test-check-readiness migrations-target-check values-injection-check
 $(NO_CLUSTER_TARGETS): export KUBECONFIG := /dev/null
 $(NO_CLUSTER_TARGETS): export KUBERNETES_SERVICE_HOST :=
 
