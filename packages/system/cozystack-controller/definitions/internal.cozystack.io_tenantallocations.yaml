@@ -196,6 +196,50 @@ spec:
                     description: VGPU entitles the tenant to virtual GPUs.
                     type: boolean
                 type: object
+              modules:
+                description: |-
+                  Modules is the state of each enabled module of the tenant: its release
+                  and every release that one creates, such as monitoring-system under
+                  monitoring. cozystack-controller computes it; the Tenant and
+                  TenantModule views read it.
+                items:
+                  description: TenantModuleState is the state of one enabled module
+                    of a tenant.
+                  properties:
+                    message:
+                      description: |-
+                        Message says, in tenant terms, which of the module's releases is not
+                        ready and why, such as "monitoring-system: install retries exhausted".
+                      type: string
+                    name:
+                      description: Name is the module, as it is named under the Tenant's
+                        spec.modules.
+                      type: string
+                    ready:
+                      description: |-
+                        Ready is True when the module's release and every release it creates
+                        are ready, False when one of them failed, and Unknown while one is
+                        still being installed or upgraded.
+                      type: string
+                    reason:
+                      description: Reason is a CamelCase word for Ready.
+                      type: string
+                    release:
+                      description: Release is the module's release in the tenant namespace.
+                      type: string
+                    version:
+                      description: Version is the chart version the module's release
+                        last attempted.
+                      type: string
+                  required:
+                  - name
+                  - ready
+                  - release
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               phase:
                 description: Phase of the allocation.
                 enum:

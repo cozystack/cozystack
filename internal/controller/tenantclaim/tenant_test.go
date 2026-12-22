@@ -166,6 +166,18 @@ func (e *env) installTenant(ns, name string) {
 	e.reconcile(ns, name)
 }
 
+// setReady gives a release a Ready condition, as helm-controller would.
+func (e *env) setReady(ns, name string, status metav1.ConditionStatus, reason string) *helmv2.HelmRelease {
+	e.t.Helper()
+	hr := e.release(ns, name)
+	hr.Status.History = helmv2.Snapshots{{Status: "deployed"}}
+	meta.SetStatusCondition(&hr.Status.Conditions, metav1.Condition{Type: "Ready", Status: status, Reason: reason, Message: "helm says something long", ObservedGeneration: hr.Generation})
+	if err := e.c.Status().Update(e.ctx, hr); err != nil {
+		e.t.Fatal(err)
+	}
+	return hr
+}
+
 func boundClaim(values map[string]any) *internalv1alpha1.TenantClaim {
 	c := claim("tenant-acme", "dev", "uid-1", values)
 	c.Spec.AllocationName = "tenant-acme-dev"
@@ -346,7 +358,9 @@ func TestComputePlaneNeedsItsPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.reconcile("tenant-acme", "dev")
-	e.release("tenant-acme-dev", "computeplane")
+	e.setReady("tenant-acme-dev", "computeplane", metav1.ConditionTrue, "UpgradeSucceeded")
+	e.setReady("tenant-acme-dev", "info", metav1.ConditionTrue, "InstallSucceeded")
+	e.reconcile("tenant-acme", "dev")
 	c = meta.FindStatusCondition(e.getClaim("tenant-acme", "dev").Status.Conditions, ConditionModules)
 	if c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("condition %+v", c)

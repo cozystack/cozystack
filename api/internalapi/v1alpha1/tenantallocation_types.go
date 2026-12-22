@@ -96,6 +96,37 @@ type TenantAllocationStatus struct {
 	// children of the tenant compute theirs from it.
 	// +optional
 	Context *TenantContext `json:"context,omitempty"`
+
+	// Modules is the state of each enabled module of the tenant: its release
+	// and every release that one creates, such as monitoring-system under
+	// monitoring. cozystack-controller computes it; the Tenant and
+	// TenantModule views read it.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Modules []TenantModuleState `json:"modules,omitempty"`
+}
+
+// TenantModuleState is the state of one enabled module of a tenant.
+type TenantModuleState struct {
+	// Name is the module, as it is named under the Tenant's spec.modules.
+	Name string `json:"name"`
+	// Release is the module's release in the tenant namespace.
+	Release string `json:"release"`
+	// Ready is True when the module's release and every release it creates
+	// are ready, False when one of them failed, and Unknown while one is
+	// still being installed or upgraded.
+	Ready metav1.ConditionStatus `json:"ready"`
+	// Reason is a CamelCase word for Ready.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+	// Message says, in tenant terms, which of the module's releases is not
+	// ready and why, such as "monitoring-system: install retries exhausted".
+	// +optional
+	Message string `json:"message,omitempty"`
+	// Version is the chart version the module's release last attempted.
+	// +optional
+	Version string `json:"version,omitempty"`
 }
 
 // TenantContext is the inherited context of a tenant namespace. Its fields
