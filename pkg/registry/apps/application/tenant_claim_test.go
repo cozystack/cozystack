@@ -267,3 +267,42 @@ func TestTenantNamespaceResolution(t *testing.T) {
 		t.Errorf("legacy namespace: %v %v", key, err)
 	}
 }
+
+const testMonitoringSchema = `{"type":"object","properties":{
+  "metricsStorages":{"type":"array","items":{"type":"object","required":["name","deduplicationInterval"],"properties":{
+    "name":{"type":"string"},
+    "storage":{"type":"string","default":"10Gi"},
+    "deduplicationInterval":{"type":"string","default":"15s"}}}},
+  "host":{"type":"string","default":""}}}`
+
+// A Tenant's module settings are defaulted and validated with the module's
+// own schema at the write, as a write to the module application was: the
+// release is rendered from them verbatim.
+func TestTenantModuleSettingsAreDefaultedAndValidated(t *testing.T) {
+	r := newTenantREST(t)
+	r.SetTenantModules(map[string]string{"Monitoring": testMonitoringSchema})
+	ctx := request.WithNamespace(context.Background(), "tenant-acme")
+
+	if _, err := r.Create(ctx, tenantApp("ok", "tenant-acme", `{"monitoring":true,"modules":{"monitoring":{"metricsStorages":[{"name":"shortterm","storage":"13Gi"}]}}}`), nil, &metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	claim := &internalv1alpha1.TenantClaim{}
+	if err := r.c.Get(ctx, client.ObjectKey{Namespace: "tenant-acme", Name: "ok"}, claim); err != nil {
+		t.Fatal(err)
+	}
+	got := string(claim.Spec.Values.Raw)
+	for _, want := range []string{`"deduplicationInterval":"15s"`, `"storage":"13Gi"`, `"host":""`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stored values %s lack %s", got, want)
+		}
+	}
+
+	_, err := r.Create(ctx, tenantApp("bad", "tenant-acme", `{"modules":{"monitoring":{"metricsStorages":[{"name":1}]}}}`), nil, &metav1.CreateOptions{})
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.modules.monitoring.metricsStorages[0].name") {
+		t.Fatalf("want Invalid naming the field, got %v", err)
+	}
+	_, err = r.Create(ctx, tenantApp("notobj", "tenant-acme", `{"modules":{"monitoring":true}}`), nil, &metav1.CreateOptions{})
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("want Invalid for a non-object module, got %v", err)
+	}
+}
