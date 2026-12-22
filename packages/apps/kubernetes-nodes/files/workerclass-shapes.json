@@ -5,7 +5,14 @@
       "bootstrapProvider": {"type": "string"},
       "infrastructureProvider": {"type": "string"},
       "bootstrapConfig": {"type": "object"},
-      "infrastructureConfig": {"type": "object"}
+      "infrastructureConfig": {"type": "object"},
+      "gpu": {
+        "type": "object",
+        "closed": true,
+        "fields": {
+          "modes": {"type": "list", "items": {"type": "string"}}
+        }
+      }
     }
   },
   "bootstrapConfig": {

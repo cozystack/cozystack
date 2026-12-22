@@ -450,7 +450,7 @@ another kind than the one the pool renders.
 {{- $config := $spec.bootstrapConfig | default dict -}}
 {{- include "kubernetes-nodes.checkClassShape" (dict "value" $config "shape" (index $shapes.bootstrapConfig $provider) "path" "bootstrapConfig" "class" $name) -}}
 {{- if eq $provider "kairos" -}}
-{{- include "kubernetes-nodes.kairosWorker" (dict "root" . "class" $name "imageRepository" $config.imageRepository "infrastructureConfig" ($spec.infrastructureConfig | default dict)) -}}
+{{- include "kubernetes-nodes.kairosWorker" (dict "root" . "class" $name "imageRepository" $config.imageRepository "infrastructureConfig" ($spec.infrastructureConfig | default dict) "gpu" ($spec.gpu | default dict)) -}}
 {{- $_ := set .Values "talos" dict -}}
 {{- $_ := set .Values "osImage" dict -}}
 {{- else -}}
@@ -519,8 +519,20 @@ and the disk it boots: the class's imageRepository with the tag the
 chart carries for the pool's Kubernetes minor, in images/kairos-worker-<minor>.tag,
 whose repository and digest the chart does not read. A worker pulls the disk
 by that tag, which a build never pushes again (docs/agents/image-refs.md). Sets
-.kairosDisk on the root context to the image and the Kubernetes release on it.
-Arguments: root, class, imageRepository and infrastructureConfig.
+.kairosDisk on the root context to the image, the Kubernetes release on it and
+how CDI pulls it.
+
+A class that lists GPU modes in gpu.modes has a hoster disk with the NVIDIA
+driver of those modes, which the node's container runtime pulls with the
+hoster's registry credentials, so no Secret with them reaches the tenant
+namespace. The application API checks the GPUClass modes of the pool's class
+entries against the list, when and how validateGPUClasses in
+pkg/registry/apps/application says; the chart reads no GPUClass. A class
+that lists vgpu carries the vGPU guest driver, which only a namespace
+entitled to vGPU may receive, pool GPUs or not. The entitlement is the
+namespace label the VMI webhook checks, not the vgpu key of _namespace,
+which a HelmRelease writer could set.
+Arguments: root, class, imageRepository, infrastructureConfig and gpu.
 */}}
 {{- define "kubernetes-nodes.kairosWorker" -}}
 {{- $root := .root -}}
@@ -537,8 +549,20 @@ Arguments: root, class, imageRepository and infrastructureConfig.
 {{- if ne ($root.Values.substrate | default "kubevirt" | toString) "kubevirt" -}}
 {{- fail (printf "WorkerClass %q bootstraps with kairos, and Kairos workers run on the kubevirt substrate only" .class) -}}
 {{- end -}}
-{{- if $root.Values.gpus -}}
-{{- fail (printf "WorkerClass %q bootstraps with kairos: gpus: Kairos workers have no NVIDIA driver path yet; name a Talos class for a GPU pool" .class) -}}
+{{- $modes := .gpu.modes | default list -}}
+{{- if and $root.Values.gpus (not $modes) -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos and lists no GPU mode in gpu.modes, so its disk carries no NVIDIA driver: name a class whose disk serves the pool's GPUs" .class) -}}
+{{- end -}}
+{{- range $i, $gpu := $root.Values.gpus | default list -}}
+{{- if and (kindIs "map" $gpu) (ne (dig "name" "" $gpu | toString) "") -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos: gpus[%d] names a resource, and a Kairos pool takes GPUs through className entries only" $.class $i) -}}
+{{- end -}}
+{{- end -}}
+{{- if has "vgpu" $modes -}}
+{{- $namespace := lookup "v1" "Namespace" "" $root.Release.Namespace | default dict -}}
+{{- if ne (dig "metadata" "labels" "namespace.cozystack.io/vgpu" "" $namespace | toString) "true" -}}
+{{- fail (printf "WorkerClass %q lists vgpu in gpu.modes, so its disk carries the vGPU guest driver: namespace %q is not entitled to vGPU (label namespace.cozystack.io/vgpu=true)" .class $root.Release.Namespace) -}}
+{{- end -}}
 {{- end -}}
 {{- $version := $root.Values.version | toString -}}
 {{- $minimum := ($root.Files.Get "files/kairos-defaults.json" | fromJson).kairosMinimumKubernetesMinor -}}
@@ -554,7 +578,7 @@ Arguments: root, class, imageRepository and infrastructureConfig.
 {{- if not (hasPrefix (printf "%s." $version) $release) -}}
 {{- fail (printf "images/kairos-worker-%s.tag names %q, which is not a disk of Kubernetes %s" $version $ref $version) -}}
 {{- end -}}
-{{- $_ := set $root "kairosDisk" (dict "image" (printf "%s:%s" $repository $tag) "release" $release) -}}
+{{- $_ := set $root "kairosDisk" (dict "image" (printf "%s:%s" $repository $tag) "release" $release "pullMethod" (ternary "node" "" (not (empty $modes)))) -}}
 {{- end -}}
 
 {{/*
