@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -31,25 +32,32 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
+	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 )
 
 const (
 	// ConditionBound reports whether the claim is bound to an allocation.
 	ConditionBound = "Bound"
 
+	// ConditionModules reports whether every enabled module has a release.
+	ConditionModules = "ModulesReady"
+
 	tenantChart = "cozystack-tenant-application-default-tenant"
 	tenantKind  = "Tenant"
 
-	// namespaceWait is how often a bound claim whose namespace the tenant
-	// release has not created yet is looked at again.
+	// namespaceWait is how often a bound claim waiting for its parent, or
+	// with a module it cannot render, is looked at again.
 	namespaceWait = 10 * time.Second
 )
 
@@ -61,11 +69,18 @@ type Reconciler struct {
 	// has not caught up does not make it allocate a second namespace.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
+	// SecretCache, when set, delivers cozystack-values Secret events, so a
+	// change of a parent's _cluster reaches its children's Secrets. It is a
+	// metadata cache: the Secrets themselves are read past it.
+	SecretCache cache.Cache
 }
 
 // +kubebuilder:rbac:groups=internal.cozystack.io,resources=tenantclaims;tenantallocations,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=internal.cozystack.io,resources=tenantclaims/status;tenantallocations/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=helm.toolkit.fluxcd.io,resources=helmreleases,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=cozystack.io,resources=packages,verbs=get;list;watch
 
 // Reconcile binds the claim and brings its tenant release and module
 // releases in line with it.
@@ -75,14 +90,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !claim.DeletionTimestamp.IsZero() {
-		// The tenant release goes with the claim through its owner
-		// reference; the allocation reconciler releases the allocation.
-		return ctrl.Result{}, nil
+		return r.cleanup(ctx, claim)
+	}
+	if !controllerutil.ContainsFinalizer(claim, CleanupFinalizer) {
+		patch := client.MergeFrom(claim.DeepCopy())
+		controllerutil.AddFinalizer(claim, CleanupFinalizer)
+		if err := r.Patch(ctx, claim, patch); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
 	}
 
 	values, err := decodeValues(claim.Spec.Values)
 	if err != nil {
-		return ctrl.Result{}, r.setStatus(ctx, claim, internalv1alpha1.TenantClaimPending, "", metav1.ConditionFalse, "InvalidValues", err.Error(), nil)
+		return ctrl.Result{}, r.setStatus(ctx, claim, internalv1alpha1.TenantClaimPending, "", metav1.ConditionFalse, "InvalidValues", err.Error(), nil, nil)
 	}
 
 	allocation, lost, err := r.bind(ctx, claim)
@@ -90,7 +110,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if lost != "" {
-		return ctrl.Result{}, r.setStatus(ctx, claim, internalv1alpha1.TenantClaimLost, claim.Spec.AllocationName, metav1.ConditionFalse, "AllocationLost", lost, nil)
+		return ctrl.Result{}, r.setStatus(ctx, claim, internalv1alpha1.TenantClaimLost, claim.Spec.AllocationName, metav1.ConditionFalse, "AllocationLost", lost, nil, nil)
 	}
 	namespace := allocation.Name
 
@@ -102,26 +122,52 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// The parent's context is not there yet; a context recorded on the
 		// parent allocation brings the claim back, the requeue covers
 		// tenant-root, whose context comes from a Secret.
-		return ctrl.Result{RequeueAfter: namespaceWait}, r.setStatus(ctx, claim, internalv1alpha1.TenantClaimBound, namespace, metav1.ConditionTrue, "Bound", fmt.Sprintf("bound to TenantAllocation %s, waiting for the context of its parent", namespace), nil)
+		return r.waiting(ctx, claim, namespace, "waiting for the context of its parent")
 	}
 
-	release, err := r.reconcileTenantRelease(ctx, claim, values, namespace, *tc)
+	// tenant-root's namespace and values Secret are cozystack-basics'.
+	if namespace != RootNamespace {
+		if _, ready, err := r.reconcileNamespace(ctx, claim.Namespace, namespace, *tc); err != nil || !ready {
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.waiting(ctx, claim, namespace, "waiting for the parent namespace "+claim.Namespace)
+		}
+		if ready, err := r.reconcileValuesSecret(ctx, claim.Namespace, namespace, *tc, values); err != nil || !ready {
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.waiting(ctx, claim, namespace, "waiting for the values Secret of the parent namespace "+claim.Namespace)
+		}
+	}
+
+	release, err := r.reconcileTenantRelease(ctx, claim, values, namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	requeue, err := r.reconcileModules(ctx, allocation, values)
+	requeue, problems, err := r.reconcileModules(ctx, allocation, values)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	modules := metav1.Condition{Type: ConditionModules, Status: metav1.ConditionTrue, Reason: "Reconciled", Message: "module releases are in line with the tenant"}
+	if len(problems) > 0 {
+		modules.Status, modules.Reason, modules.Message = metav1.ConditionFalse, "ModuleNotRendered", strings.Join(problems, "; ")
+	}
 
-	if err := r.setStatus(ctx, claim, internalv1alpha1.TenantClaimBound, namespace, metav1.ConditionTrue, "Bound", fmt.Sprintf("bound to TenantAllocation %s", namespace), release); err != nil {
+	if err := r.setStatus(ctx, claim, internalv1alpha1.TenantClaimBound, namespace, metav1.ConditionTrue, "Bound", fmt.Sprintf("bound to TenantAllocation %s", namespace), release, &modules); err != nil {
 		return ctrl.Result{}, err
 	}
-	if requeue {
+	if requeue || len(problems) > 0 {
 		return ctrl.Result{RequeueAfter: namespaceWait}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// waiting records a bound claim that cannot go further yet and looks at it
+// again shortly.
+func (r *Reconciler) waiting(ctx context.Context, claim *internalv1alpha1.TenantClaim, namespace, why string) (ctrl.Result, error) {
+	return ctrl.Result{RequeueAfter: namespaceWait}, r.setStatus(ctx, claim, internalv1alpha1.TenantClaimBound, namespace, metav1.ConditionTrue, "Bound", fmt.Sprintf("bound to TenantAllocation %s, %s", namespace, why), nil, nil)
 }
 
 // bind returns the allocation bound to the claim, creating and recording one
@@ -261,11 +307,12 @@ func (r *Reconciler) markBound(ctx context.Context, a *internalv1alpha1.TenantAl
 }
 
 // reconcileTenantRelease creates or takes over the tenant release: the
-// HelmRelease of the tenant chart in the claim's namespace, which renders the
-// tenant namespace and what lives in it. A release that already exists (one
+// HelmRelease of the tenant chart in the claim's namespace, which renders
+// what lives in the tenant namespace: quota, network policies, Keycloak
+// groups and RBAC. A release that already exists (one
 // the apps API created before claims did) is updated in place.
-func (r *Reconciler) reconcileTenantRelease(ctx context.Context, claim *internalv1alpha1.TenantClaim, values tenantValues, namespace string, tc internalv1alpha1.TenantContext) (*helmv2.HelmRelease, error) {
-	releaseValues, err := values.releaseValues(namespace, tc)
+func (r *Reconciler) reconcileTenantRelease(ctx context.Context, claim *internalv1alpha1.TenantClaim, values tenantValues, namespace string) (*helmv2.HelmRelease, error) {
+	releaseValues, err := values.releaseValues(namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -313,39 +360,53 @@ func defaultTenantRelease(hr *helmv2.HelmRelease) {
 
 // reconcileModules creates, updates or removes the module releases in the
 // tenant namespace. It reports requeue while that namespace does not exist
-// yet: the tenant release creates it.
-func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv1alpha1.TenantAllocation, values tenantValues) (bool, error) {
+// yet, and the modules it cannot render, with why.
+func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv1alpha1.TenantAllocation, values tenantValues) (bool, []string, error) {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: allocation.Name}, ns); err != nil {
 		if apierrors.IsNotFound(err) {
-			return true, nil
+			return true, nil, nil
 		}
-		return false, err
+		return false, nil, err
 	}
 	if !ns.DeletionTimestamp.IsZero() {
-		return false, nil
+		return false, nil, nil
 	}
+	var problems []string
 	for _, m := range Modules {
 		key := client.ObjectKey{Namespace: allocation.Name, Name: m.Release}
 		if !values.enabled(m) {
 			if err := r.removeModule(ctx, allocation, key); err != nil {
-				return false, err
+				return false, nil, err
 			}
 			continue
 		}
+		if m.Package != "" {
+			pkg := &cozyv1alpha1.Package{}
+			if err := r.Get(ctx, client.ObjectKey{Name: m.Package}, pkg); err != nil {
+				if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+					return false, nil, err
+				}
+				// The release is left as it is, as a chart that failed to
+				// render left it.
+				problems = append(problems, fmt.Sprintf("%s is enabled, but the %s package is not installed", m.Key, m.Package))
+				continue
+			}
+		}
 		moduleValues, err := values.moduleValues(m)
 		if err != nil {
-			return false, err
+			problems = append(problems, fmt.Sprintf("%s: %v", m.Key, err))
+			continue
 		}
 		hr := &helmv2.HelmRelease{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, hr, func() error {
 			applyModuleRelease(hr, m, allocation.Name, moduleValues)
 			return controllerutil.SetOwnerReference(allocation, hr, r.Scheme)
 		}); err != nil {
-			return false, fmt.Errorf("reconcile module release %s/%s: %w", key.Namespace, key.Name, err)
+			return false, nil, fmt.Errorf("reconcile module release %s/%s: %w", key.Namespace, key.Name, err)
 		}
 	}
-	return false, nil
+	return false, problems, nil
 }
 
 // removeModule deletes a module release this controller reconciles. A
@@ -362,12 +423,17 @@ func (r *Reconciler) removeModule(ctx context.Context, allocation *internalv1alp
 }
 
 // setStatus records the binding phase and the tenant release's conditions.
-func (r *Reconciler) setStatus(ctx context.Context, claim *internalv1alpha1.TenantClaim, phase internalv1alpha1.TenantClaimPhase, namespace string, bound metav1.ConditionStatus, reason, message string, release *helmv2.HelmRelease) error {
+func (r *Reconciler) setStatus(ctx context.Context, claim *internalv1alpha1.TenantClaim, phase internalv1alpha1.TenantClaimPhase, namespace string, bound metav1.ConditionStatus, reason, message string, release *helmv2.HelmRelease, modules *metav1.Condition) error {
 	patch := client.MergeFrom(claim.DeepCopy())
 	claim.Status.Phase = phase
 	claim.Status.Namespace = namespace
 	claim.Status.ObservedGeneration = claim.Generation
 	meta.SetStatusCondition(&claim.Status.Conditions, metav1.Condition{Type: ConditionBound, Status: bound, Reason: reason, Message: message, ObservedGeneration: claim.Generation})
+	meta.RemoveStatusCondition(&claim.Status.Conditions, ConditionDeleting)
+	if modules != nil {
+		modules.ObservedGeneration = claim.Generation
+		meta.SetStatusCondition(&claim.Status.Conditions, *modules)
+	}
 	if release != nil {
 		claim.Status.Version = release.Status.LastAttemptedRevision
 		for _, c := range release.GetConditions() {
@@ -395,10 +461,17 @@ func valueOr(v, def string) string {
 
 // SetupWithManager registers the claim reconciler. It watches the tenant
 // releases it owns for their status, the module releases through their
-// allocation, and allocations so a claim is looked at again when its
-// allocation changes.
+// allocation, allocations so a claim is looked at again when its allocation
+// changes, and, for a teardown, the objects it waits for: child claims and
+// releases going away in the tenant namespace, and the namespace itself.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	going := predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(e event.UpdateEvent) bool { return !e.ObjectNew.GetDeletionTimestamp().IsZero() },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named("tenantclaim").
 		For(&internalv1alpha1.TenantClaim{}).
 		Owns(&helmv2.HelmRelease{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
@@ -409,8 +482,38 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 				return o.GetLabels()[ModuleOwnerLabel] != ""
 			}))).
-		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.namespaceToClaim)).
-		Complete(r)
+		Watches(&helmv2.HelmRelease{}, handler.EnqueueRequestsFromMapFunc(r.namespaceOwner), builder.WithPredicates(going)).
+		Watches(&internalv1alpha1.TenantClaim{}, handler.EnqueueRequestsFromMapFunc(r.namespaceOwner), builder.WithPredicates(going)).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.namespaceToClaim))
+	if r.SecretCache != nil {
+		secret := &metav1.PartialObjectMetadata{}
+		secret.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+		b = b.WatchesRawSource(source.Kind(r.SecretCache, client.Object(secret),
+			handler.EnqueueRequestsFromMapFunc(r.valuesSecretToClaims),
+			predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == valuesSecret })))
+	}
+	return b.Complete(r)
+}
+
+// namespaceOwner maps an object to the claim of the tenant whose namespace
+// holds it, which may be tearing down and waiting for it.
+func (r *Reconciler) namespaceOwner(ctx context.Context, o client.Object) []reconcile.Request {
+	return r.allocationClaim(ctx, o.GetNamespace())
+}
+
+// valuesSecretToClaims maps a cozystack-values Secret to the claim of its
+// namespace, which writes it, and to the claims of the children there,
+// whose Secrets copy its _cluster.
+func (r *Reconciler) valuesSecretToClaims(ctx context.Context, o client.Object) []reconcile.Request {
+	requests := r.allocationClaim(ctx, o.GetNamespace())
+	children := &internalv1alpha1.TenantClaimList{}
+	if err := r.List(ctx, children, client.InNamespace(o.GetNamespace())); err != nil {
+		return requests
+	}
+	for _, c := range children.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: c.Namespace, Name: c.Name}})
+	}
+	return requests
 }
 
 func allocationToClaim(_ context.Context, o client.Object) []reconcile.Request {

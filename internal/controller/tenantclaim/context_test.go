@@ -124,8 +124,8 @@ func TestRootContext(t *testing.T) {
 	}
 }
 
-// A claim records its context on its allocation and hands it to the tenant
-// chart; a claim whose parent has no context yet waits for it.
+// A claim records its context on its allocation and labels its namespace
+// with it; a claim whose parent has no context yet waits for it.
 func TestContextIsRecordedAndHandedDown(t *testing.T) {
 	e := newEnv(t, claim("tenant-acme", "dev", "uid-1", map[string]any{"monitoring": true}))
 	e.reconcile("tenant-acme", "dev")
@@ -139,9 +139,12 @@ func TestContextIsRecordedAndHandedDown(t *testing.T) {
 	if a.Status.Context == nil || !reflect.DeepEqual(*a.Status.Context, want) {
 		t.Fatalf("recorded context %+v, want %+v", a.Status.Context, want)
 	}
-	v := decode(t, e.release("tenant-acme", "tenant-dev").Spec.Values)
-	if got := v[ContextValue].(map[string]any); got["monitoring"] != ns || got["host"] != "dev.acme.example.org" {
-		t.Fatalf("context handed to the chart: %v", got)
+	n := &corev1.Namespace{}
+	if err := e.c.Get(e.ctx, client.ObjectKey{Name: ns}, n); err != nil {
+		t.Fatal(err)
+	}
+	if n.Labels["namespace.cozystack.io/monitoring"] != ns || n.Labels["namespace.cozystack.io/host"] != "dev.acme.example.org" {
+		t.Fatalf("context not on the namespace: %v", n.Labels)
 	}
 
 	// A grandchild created before its parent has a context waits.

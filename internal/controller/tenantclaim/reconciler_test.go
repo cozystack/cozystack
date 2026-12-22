@@ -35,12 +35,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
+	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, internalv1alpha1.AddToScheme, helmv2.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, internalv1alpha1.AddToScheme, helmv2.AddToScheme, cozyv1alpha1.AddToScheme} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
 		}
@@ -98,14 +99,31 @@ func withParents(objs []client.Object) []client.Object {
 				a.Status.Context = &tc
 			}
 		}
-		if sec, ok := o.(*corev1.Secret); ok && sec.Namespace == rootNamespace && sec.Name == valuesSecret {
-			given["secret"] = true
+		if sec, ok := o.(*corev1.Secret); ok && sec.Name == valuesSecret {
+			if sec.Namespace == rootNamespace {
+				given["secret"] = true
+			}
+			given["secret/"+sec.Namespace] = true
+		}
+		if ns, ok := o.(*corev1.Namespace); ok {
+			given["ns/"+ns.Name] = true
 		}
 	}
 	if !given["secret"] {
 		objs = append(objs, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: rootNamespace, Name: valuesSecret},
 			Data:       map[string][]byte{"values.yaml": []byte("_cluster: {}\n_namespace:\n  host: example.org\n  etcd: tenant-root\n  ingress: tenant-root\n  monitoring: tenant-root\n  seaweedfs: tenant-root\n")},
+		})
+	}
+	for _, ns := range []string{rootNamespace, "tenant-acme"} {
+		if !given["ns/"+ns] {
+			objs = append(objs, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, UID: types.UID(ns + "-uid")}})
+		}
+	}
+	if !given["secret/tenant-acme"] {
+		objs = append(objs, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme", Name: valuesSecret},
+			Data:       map[string][]byte{"values.yaml": []byte("_cluster:\n  root-host: example.org\n_namespace:\n  host: acme.example.org\n  etcd: tenant-root\n  ingress: tenant-root\n  monitoring: tenant-acme\n  seaweedfs: tenant-root\n")},
 		})
 	}
 	if !given["tenant-acme"] {
@@ -405,12 +423,20 @@ func TestForeignModuleReleaseIsLeftAlone(t *testing.T) {
 	e.release("tenant-acme-dev", "monitoring")
 }
 
-func TestModuleWaitsForNamespace(t *testing.T) {
+func TestTenantWaitsForParentNamespace(t *testing.T) {
 	c := claim("tenant-acme", "dev", "uid-1", map[string]any{"monitoring": true})
 	c.Spec.AllocationName = "tenant-acme-dev"
-	e := newEnv(t, c)
+	e := newEnv(t, c, &internalv1alpha1.TenantAllocation{ObjectMeta: metav1.ObjectMeta{Name: "tenant-acme", Labels: map[string]string{fixtureLabel: "true"}},
+		Spec:   internalv1alpha1.TenantAllocationSpec{Parent: "tenant-root", ClaimRef: internalv1alpha1.TenantClaimReference{Namespace: "tenant-root", Name: "acme"}},
+		Status: internalv1alpha1.TenantAllocationStatus{Context: &internalv1alpha1.TenantContext{Host: "acme.example.org"}}})
+	if err := e.c.Delete(e.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-acme"}}); err != nil {
+		t.Fatal(err)
+	}
 	if res := e.reconcile("tenant-acme", "dev"); res.RequeueAfter == 0 {
-		t.Fatal("want a requeue while the tenant namespace does not exist")
+		t.Fatal("want a requeue while the parent namespace does not exist")
+	}
+	if err := e.c.Get(e.ctx, client.ObjectKey{Name: "tenant-acme-dev"}, &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("namespace created under a missing parent: %v", err)
 	}
 }
 
