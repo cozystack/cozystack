@@ -263,8 +263,8 @@ EOF
         # This compares whole states; the tests above assert specific branches.
         # Render twice so randomness cannot masquerade as state coverage.
         for run in first second; do
-            helm template tenant-check packages/apps/tenant -n tenant-test --set-string _tenantNamespace=tenant-test-check \
-                --api-versions v1.edp.epam.com/v1 -f "$fixture" > "$tmp/$state-$run.yaml"
+            helm template seaweedfs packages/extra/seaweedfs -n tenant-test \
+                -f "$fixture" > "$tmp/$state-$run.yaml"
         done
         cmp "$tmp/$state-first.yaml" "$tmp/$state-second.yaml"
         cp "$tmp/$state-first.yaml" "$tmp/$state.manifests"
