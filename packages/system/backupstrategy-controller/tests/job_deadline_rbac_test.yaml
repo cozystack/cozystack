@@ -1,0 +1,22 @@
+suite: RBAC of the backup Job deadline
+
+# The Job driver patches activeDeadlineSeconds onto a backup Job that never
+# started. The Go unit tests run with no authorization, so a missing verb only
+# shows up on a cluster, where that BackupJob would never reach Failed.
+
+templates:
+  - templates/rbac.yaml
+
+release:
+  name: backupstrategy-controller
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "ClusterRole can patch Jobs"
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["batch"]
+            resources: ["jobs"]
+            verbs: ["get", "list", "watch", "create", "patch", "delete"]
