@@ -6,7 +6,7 @@ Drop when: a linstor-csi release that includes that pull request, or an
 equivalent rebalance in LINSTOR itself, is the version built here.
 
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
-index 5849b81..8691b8e 100644
+index 5849b81..a751274 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
 @@ -610,6 +610,14 @@ func (s *Linstor) Clone(ctx context.Context, vol, src *volume.Info, params *volu
@@ -16,7 +16,7 @@ index 5849b81..8691b8e 100644
 +	if params.RelocateAfterClone {
 +		logger.Debug("relocate resources to optimal nodes")
 +
-+		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name); err != nil {
++		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name, params, topologies); err != nil {
 +			logger.WithError(err).Warn("resource relocation failed, volume is still usable")
 +		}
 +	}
@@ -31,7 +31,7 @@ index 5849b81..8691b8e 100644
 +	if snapParams != nil && snapParams.RelocateAfterRestore {
 +		logger.Debug("relocate resources to optimal nodes")
 +
-+		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name); err != nil {
++		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name, params, topologies); err != nil {
 +			logger.WithError(err).Warn("resource relocation failed, volume is still usable")
 +		}
 +	}
@@ -39,7 +39,7 @@ index 5849b81..8691b8e 100644
  	logger.Debug("reconcile extra properties")
  
  	err = s.reconcileInheritedProperties(ctx, vol)
-@@ -2316,6 +2332,114 @@ func (s *Linstor) reconcileResourcePlacement(ctx context.Context, vol *volume.In
+@@ -2316,6 +2332,121 @@ func (s *Linstor) reconcileResourcePlacement(ctx context.Context, vol *volume.In
  	return nil
  }
  
@@ -49,7 +49,9 @@ index 5849b81..8691b8e 100644
 +// LINSTOR's autoplacer considers optimal. This is a best-effort, fire-and-forget
 +// operation: migrate-disk API is asynchronous and the volume remains usable on its
 +// current nodes even if relocation fails.
-+func (s *Linstor) relocateResources(ctx context.Context, volID, rgName string) error {
++//
++// The autoplacer does not know the topology of the request, so nodes the volume may not be placed on are never targets.
++func (s *Linstor) relocateResources(ctx context.Context, volID, rgName string, params *volume.Parameters, topologies *csi.TopologyRequirement) error {
 +	logger := s.log.WithFields(logrus.Fields{
 +		"volume":        volID,
 +		"resourceGroup": rgName,
@@ -85,13 +87,18 @@ index 5849b81..8691b8e 100644
 +		return nil
 +	}
 +
++	allowedNodes, err := s.client.GetAllTopologyNodes(ctx, params.AllowRemoteVolumeAccess, topologies.GetRequisite())
++	if err != nil {
++		return fmt.Errorf("failed to get nodes for requisite topology: %w", err)
++	}
++
 +	// Build a map of optimal node -> storage pool.
 +	optimalPools := make(map[string]string, len(sizeInfo.SpaceInfo.NextSpawnResult))
 +	for _, r := range sizeInfo.SpaceInfo.NextSpawnResult {
 +		optimalPools[r.NodeName] = r.StorPoolName
 +	}
 +
-+	// Compute nodes to remove (current but not optimal) and nodes to add (optimal but not current).
++	// Compute nodes to remove (current but not optimal) and nodes to add (optimal and allowed, but not current).
 +	var nodesToRemove, nodesToAdd []string
 +
 +	for _, node := range currentNodes {
@@ -101,7 +108,7 @@ index 5849b81..8691b8e 100644
 +	}
 +
 +	for _, r := range sizeInfo.SpaceInfo.NextSpawnResult {
-+		if !slices.Contains(currentNodes, r.NodeName) {
++		if !slices.Contains(currentNodes, r.NodeName) && slices.Contains(allowedNodes, r.NodeName) {
 +			nodesToAdd = append(nodesToAdd, r.NodeName)
 +		}
 +	}
@@ -156,17 +163,19 @@ index 5849b81..8691b8e 100644
  	snapshotId, err := volume.ParseSnapshotId(id)
 diff --git a/pkg/client/linstor_relocate_test.go b/pkg/client/linstor_relocate_test.go
 new file mode 100644
-index 0000000..feb379d
+index 0000000..8454ec1
 --- /dev/null
 +++ b/pkg/client/linstor_relocate_test.go
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,131 @@
 +package client
 +
 +import (
++	"maps"
 +	"testing"
 +
 +	lapi "github.com/LINBIT/golinstor/client"
 +	"github.com/LINBIT/golinstor/clonestatus"
++	"github.com/container-storage-interface/spec/lib/go/csi"
 +	"github.com/sirupsen/logrus"
 +	"github.com/stretchr/testify/mock"
 +	"github.com/stretchr/testify/require"
@@ -177,63 +186,117 @@ index 0000000..feb379d
 +	"github.com/piraeusdatastore/linstor-csi/pkg/volume"
 +)
 +
-+// A clone starts next to its source, so it is moved to where the autoplacer wants it. A new volume was just placed
-+// for its consumer: moving it could leave the consumer on a node without the data.
-+func TestRelocateAfterCloneOnlyMovesClones(t *testing.T) {
-+	const (
-+		rgName = "rg"
-+		source = "pvc-source"
-+		target = "pvc-target"
-+	)
++const (
++	relocateRG     = "rg"
++	relocateSource = "pvc-source"
++	relocateTarget = "pvc-target"
++)
 +
-+	setup := func(t *testing.T) (*Linstor, *mocks.ResourceProvider, *volume.Parameters) {
-+		t.Helper()
++// relocateSetup returns a client for a volume with one replica on node-1 that the autoplacer would put on node-2.
++func relocateSetup(t *testing.T, rdProps, extraParams map[string]string) (*Linstor, *mocks.ResourceProvider, *volume.Parameters) {
++	t.Helper()
 +
-+		params, err := volume.NewParameters(map[string]string{
-+			"resourceGroup":   rgName,
-+			"placementPolicy": topology.Manual.String(),
-+		}, "")
-+		require.NoError(t, err)
-+		require.True(t, params.RelocateAfterClone, "relocation after clone is on by default")
++	scParams := map[string]string{
++		"resourceGroup":   relocateRG,
++		"placementPolicy": topology.Manual.String(),
++	}
++	maps.Copy(scParams, extraParams)
 +
-+		rgs := &mocks.ResourceGroupProvider{}
-+		rgs.On("Get", mock.Anything, rgName).Return(lapi.ResourceGroup{Name: rgName}, nil)
-+		rgs.On("Modify", mock.Anything, rgName, mock.Anything).Return(nil)
-+		rgs.On("QuerySizeInfo", mock.Anything, rgName, mock.Anything).Return(lapi.QuerySizeInfoResponse{
-+			SpaceInfo: &lapi.QuerySizeInfoResponseSpaceInfo{
-+				NextSpawnResult: []lapi.QuerySizeInfoSpawnResult{{NodeName: "node-2", StorPoolName: "data"}},
-+			},
-+		}, nil)
++	params, err := volume.NewParameters(scParams, "")
++	require.NoError(t, err)
++	require.True(t, params.RelocateAfterClone, "relocation after clone is on by default")
 +
-+		rds := &mocks.ResourceDefinitionProvider{}
-+		rds.On("Get", mock.Anything, target).Return(lapi.ResourceDefinition{Name: target, ResourceGroupName: rgName}, nil)
-+		rds.On("Modify", mock.Anything, target, mock.Anything).Return(nil)
-+		rds.On("CloneStatus", mock.Anything, source, target).Return(lapi.ResourceDefinitionCloneStatus{Status: clonestatus.Complete}, nil)
++	rgs := &mocks.ResourceGroupProvider{}
++	rgs.On("Get", mock.Anything, relocateRG).Return(lapi.ResourceGroup{Name: relocateRG}, nil)
++	rgs.On("Modify", mock.Anything, relocateRG, mock.Anything).Return(nil)
++	rgs.On("QuerySizeInfo", mock.Anything, relocateRG, mock.Anything).Return(lapi.QuerySizeInfoResponse{
++		SpaceInfo: &lapi.QuerySizeInfoResponseSpaceInfo{
++			NextSpawnResult: []lapi.QuerySizeInfoSpawnResult{{NodeName: "node-2", StorPoolName: "data"}},
++		},
++	}, nil)
 +
-+		res := &mocks.ResourceProvider{}
-+		res.On("GetAll", mock.Anything, target).Return([]lapi.Resource{{Name: target, NodeName: "node-1"}}, nil)
-+		res.On("MakeAvailable", mock.Anything, target, "node-2", mock.Anything).Return(nil)
-+		res.On("Migrate", mock.Anything, target, "node-1", "node-2", "data").Return(nil)
++	rds := &mocks.ResourceDefinitionProvider{}
++	rds.On("Get", mock.Anything, relocateTarget).Return(lapi.ResourceDefinition{
++		Name: relocateTarget, ResourceGroupName: relocateRG, Props: rdProps,
++	}, nil)
++	rds.On("Modify", mock.Anything, relocateTarget, mock.Anything).Return(nil)
++	rds.On("CloneStatus", mock.Anything, relocateSource, relocateTarget).Return(lapi.ResourceDefinitionCloneStatus{Status: clonestatus.Complete}, nil)
 +
-+		return &Linstor{
-+			client: &lc.HighLevelClient{Client: &lapi.Client{ResourceGroups: rgs, ResourceDefinitions: rds, Resources: res}},
-+			log:    logrus.WithField("test", t.Name()),
-+		}, res, &params
++	res := &mocks.ResourceProvider{}
++	res.On("GetAll", mock.Anything, relocateTarget).Return([]lapi.Resource{{Name: relocateTarget, NodeName: "node-1"}}, nil)
++	res.On("MakeAvailable", mock.Anything, relocateTarget, "node-2", mock.Anything).Return(nil)
++	res.On("Migrate", mock.Anything, relocateTarget, "node-1", "node-2", "data").Return(nil)
++
++	nodes := &mocks.NodeProvider{}
++	nodes.On("GetAll", mock.Anything, mock.Anything).Return([]lapi.Node{{Name: "node-1"}, {Name: "node-2"}}, nil)
++
++	return &Linstor{
++		client: &lc.HighLevelClient{Client: &lapi.Client{
++			ResourceGroups: rgs, ResourceDefinitions: rds, Resources: res, Nodes: nodes,
++		}},
++		log: logrus.WithField("test", t.Name()),
++	}, res, &params
++}
++
++func TestRelocateAfterClone(t *testing.T) {
++	requisite := func(node string) *csi.TopologyRequirement {
++		return &csi.TopologyRequirement{Requisite: []*csi.Topology{{Segments: map[string]string{topology.LinstorNodeKey: node}}}}
 +	}
 +
-+	t.Run("clone", func(t *testing.T) {
-+		cl, res, params := setup(t)
++	testcases := []struct {
++		name       string
++		rdProps    map[string]string
++		params     map[string]string
++		topologies *csi.TopologyRequirement
++		migrated   bool
++	}{
++		{name: "moved to the optimal node", migrated: true},
++		{
++			name:    "already triggered for this volume",
++			rdProps: map[string]string{propertyRelocationTriggered: relocateTarget},
++		},
++		{
++			name:       "local volume stays on its requisite node",
++			params:     map[string]string{"allowRemoteVolumeAccess": "false"},
++			topologies: requisite("node-1"),
++		},
++		{
++			name:       "local volume moves to its requisite node",
++			params:     map[string]string{"allowRemoteVolumeAccess": "false"},
++			topologies: requisite("node-2"),
++			migrated:   true,
++		},
++		{
++			name:       "remotely accessible volume is not bound to the requisite node",
++			params:     map[string]string{"allowRemoteVolumeAccess": "true"},
++			topologies: requisite("node-1"),
++			migrated:   true,
++		},
++	}
 +
-+		require.NoError(t, cl.Clone(t.Context(), &volume.Info{ID: volume.ID{ResourceName: target}}, &volume.Info{ID: volume.ID{ResourceName: source}}, params, nil))
-+		res.AssertCalled(t, "Migrate", mock.Anything, target, "node-1", "node-2", "data")
-+	})
++	for _, tc := range testcases {
++		t.Run(tc.name, func(t *testing.T) {
++			cl, res, params := relocateSetup(t, tc.rdProps, tc.params)
 +
-+	t.Run("new volume", func(t *testing.T) {
-+		cl, res, params := setup(t)
++			err := cl.Clone(t.Context(), &volume.Info{ID: volume.ID{ResourceName: relocateTarget}},
++				&volume.Info{ID: volume.ID{ResourceName: relocateSource}}, params, tc.topologies)
++			require.NoError(t, err)
 +
-+		require.NoError(t, cl.Create(t.Context(), &volume.Info{ID: volume.ID{ResourceName: target}}, params, nil))
-+		res.AssertNotCalled(t, "Migrate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-+	})
++			if tc.migrated {
++				res.AssertCalled(t, "Migrate", mock.Anything, relocateTarget, "node-1", "node-2", "data")
++			} else {
++				res.AssertNotCalled(t, "Migrate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
++			}
++		})
++	}
++}
++
++// A new volume was just placed for its consumer: moving it could leave the consumer on a node without the data.
++func TestCreateDoesNotRelocate(t *testing.T) {
++	cl, res, params := relocateSetup(t, nil, nil)
++
++	require.NoError(t, cl.Create(t.Context(), &volume.Info{ID: volume.ID{ResourceName: relocateTarget}}, params, nil))
++	res.AssertNotCalled(t, "Migrate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 +}
 diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
 index 7f12919..8a5b5cc 100644
