@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/registry/rest"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/dynamic"
@@ -265,7 +266,7 @@ func (c completedConfig) New() (*CozyServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to build dynamic client: %w", err)
 	}
-	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.CredentialsCOSIWait); err != nil {
+	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.GenericConfig.Authorization.Authorizer, c.ServeSDN, c.CredentialsCOSIWait); err != nil {
 		return nil, err
 	}
 
@@ -287,9 +288,10 @@ func (c completedConfig) New() (*CozyServer, error) {
 // another server owns the group: kube-aggregator still merges this server's
 // /openapi/v3 index, so both backends list the group-version and fetching its
 // OpenAPI fails on a redirect whenever the two disagree on the hash.
-// credentialsCOSIWait bounds the wait of a mint or a revoke on an
+// authz decides which namespaces a cluster-wide TenantModule list or watch
+// returns. credentialsCOSIWait bounds the wait of a mint or a revoke on an
 // engine-issued credential; zero keeps the default.
-func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, credentialsCOSIWait time.Duration) error {
+func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, authz authorizer.Authorizer, serveSDN bool, credentialsCOSIWait time.Duration) error {
 	// --- static, cluster-scoped resource for core group ---
 	coreV1alpha1Storage := map[string]rest.Storage{}
 	coreV1alpha1Storage["tenantnamespaces"] = cozyregistry.RESTInPeace(
@@ -299,7 +301,7 @@ func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli clien
 		tenantsecretstorage.NewREST(cli, watchCli),
 	)
 	coreV1alpha1Storage["tenantmodules"] = cozyregistry.RESTInPeace(
-		tenantmodulestorage.NewREST(cli, watchCli),
+		tenantmodulestorage.NewREST(cli, watchCli, authz),
 	)
 	optionProviders := optionstorage.DefaultProviders(dyn)
 	optionProviders["gpuclass"] = optionstorage.GPUClassProvider(dyn, applicationstorage.GPURemainingBudget(watchCli))
