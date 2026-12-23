@@ -1,11 +1,13 @@
 import { useK8sList, type K8sResource } from "@cozystack/k8s-client"
 import type { ApplicationDefinition, ApplicationInstance } from "@cozystack/types"
 import { appInstanceLabel } from "../../lib/labels.ts"
+import { useApplicationRoutes } from "./use-app-routes.ts"
 
 export interface ResourcePresence {
   workloads: boolean
   services: boolean
   ingresses: boolean
+  routes: boolean
 }
 
 /**
@@ -47,6 +49,7 @@ export function useResourcePresence(
     { apiGroup: "networking.k8s.io", apiVersion: "v1", plural: "ingresses", namespace: ns },
     opts,
   )
+  const { routes, attachments } = useApplicationRoutes(ad, instance)
 
   const has = (q: { data?: { items: unknown[] } }) => (q.data?.items.length ?? 0) > 0
 
@@ -54,5 +57,6 @@ export function useResourcePresence(
     workloads: has(deployments) || has(statefulsets) || has(daemonsets) || has(pods),
     services: has(services),
     ingresses: has(ingresses),
+    routes: routes.length > 0 || attachments.length > 0,
   }
 }
