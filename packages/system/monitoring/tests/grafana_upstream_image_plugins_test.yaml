@@ -19,7 +19,6 @@ tests:
       _cluster:
         issuer-name: letsencrypt-prod
         solver: http01
-        gateway-enabled: "false"
       _namespace:
         host: example.org
         ingress: tenant-root
@@ -36,7 +35,6 @@ tests:
       _cluster:
         issuer-name: letsencrypt-prod
         solver: http01
-        gateway-enabled: "false"
         images-registry: mirror.example.com
       _namespace:
         host: example.org
@@ -51,7 +49,6 @@ tests:
       _cluster:
         issuer-name: letsencrypt-prod
         solver: http01
-        gateway-enabled: "false"
       _namespace:
         host: example.org
         ingress: tenant-root

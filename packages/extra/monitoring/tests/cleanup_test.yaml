@@ -105,6 +105,25 @@ tests:
           path: spec.template.spec.containers[0].command[2]
           pattern: kubectl delete secret[^\n]*(-l |--all)
 
+  - it: leaves the TLS secrets of the ListenerSets to cozystack-controller
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Job
+        notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: kubectl delete secret
+      - documentSelector:
+          path: kind
+          value: Role
+        lengthEqual:
+          path: rules
+          count: 1
+
   - it: creates the cleanup ServiceAccount as a post-delete hook
     documentSelector:
       path: kind

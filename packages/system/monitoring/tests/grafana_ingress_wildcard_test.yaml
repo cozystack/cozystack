@@ -20,7 +20,6 @@ tests:
       _cluster:
         issuer-name: letsencrypt-prod
         solver: http01
-        gateway-enabled: "false"
         wildcard-secret-name: wildcard-tls
       _namespace:
         host: example.org
@@ -41,7 +40,6 @@ tests:
       _cluster:
         issuer-name: letsencrypt-prod
         solver: http01
-        gateway-enabled: "false"
       _namespace:
         host: example.org
         ingress: tenant-root

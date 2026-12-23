@@ -1,0 +1,139 @@
+suite: alerta follows the Gateway of its own tenant
+templates:
+  - templates/alerta/alerta.yaml
+  - templates/alerta/listenerset.yaml
+
+release:
+  name: monitoring-system
+  namespace: tenant-alice
+
+# The tenant owns its Gateway and the platform publishes elsewhere. The cluster
+# switch names the publishing tenant's Gateway, which does not admit this
+# namespace, so neither the switch nor expose-ingress may decide anything here.
+set:
+  _namespace:
+    host: alice.example.org
+    ingress: tenant-root
+  _cluster:
+    issuer-name: letsencrypt-prod
+    solver: http01
+    expose-ingress: tenant-root
+
+tests:
+  - it: renders the Ingress alone for a tenant without a Gateway, whatever the cluster switch says
+    set:
+      _cluster:
+        gateway-enabled: "true"
+      _namespace:
+        gateway: ""
+        gateway-cert-mode: ""
+    asserts:
+      - template: templates/alerta/alerta.yaml
+        containsDocument:
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          name: alerta
+          any: true
+      - template: templates/alerta/alerta.yaml
+        containsDocument:
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          name: alerta
+          any: true
+        not: true
+      - template: templates/alerta/listenerset.yaml
+        hasDocuments:
+          count: 0
+
+  - it: parents the route to its own ListenerSet under http01
+    set:
+      _cluster:
+        gateway-enabled: "false"
+      _namespace:
+        gateway: tenant-alice
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/alerta/alerta.yaml
+        containsDocument:
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          name: alerta
+          any: true
+        not: true
+      - template: templates/alerta/alerta.yaml
+        documentSelector:
+          path: kind
+          value: HTTPRoute
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: ListenerSet
+                name: alerta
+            hostnames:
+              - alerta.alice.example.org
+            rules:
+              - backendRefs:
+                  - name: alerta
+                    port: 80
+      - template: templates/alerta/listenerset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/alerta/listenerset.yaml
+        equal:
+          path: spec
+          value:
+            parentRef:
+              group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-alice
+            listeners:
+              - name: https
+                hostname: alerta.alice.example.org
+                port: 443
+                protocol: HTTPS
+                tls:
+                  mode: Terminate
+                  certificateRefs:
+                    - group: ""
+                      kind: Secret
+                      name: alerta-tls
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+      - template: templates/alerta/listenerset.yaml
+        equal:
+          path: metadata.labels
+          value:
+            app: alerta
+            gateway.cozystack.io/issue-certificates: "true"
+
+  - it: parents the route to the tenant's Gateway under dns01
+    set:
+      _namespace:
+        gateway: tenant-alice
+        gateway-cert-mode: dns01
+    asserts:
+      - template: templates/alerta/alerta.yaml
+        containsDocument:
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          name: alerta
+          any: true
+        not: true
+      - template: templates/alerta/alerta.yaml
+        documentSelector:
+          path: kind
+          value: HTTPRoute
+        equal:
+          path: spec.parentRefs
+          value:
+            - group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-alice
+      - template: templates/alerta/listenerset.yaml
+        hasDocuments:
+          count: 0

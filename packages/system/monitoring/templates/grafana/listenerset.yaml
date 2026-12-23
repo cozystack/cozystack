@@ -1,0 +1,12 @@
+{{- if include "cozy-lib.gateway.ownListener" . }}
+{{- $hostname := printf "grafana.%s" (.Values.host | default (include "cozy-lib.ns-host-required" .)) }}
+{{- /* The Secret of the Ingress; see cozy-lib.gateway.listenerset. */}}
+{{- $tlsSecret := "grafana-ingress-tls" }}
+---
+{{ include "cozy-lib.gateway.listenerset" (dict
+     "root"              $
+     "name"              "grafana"
+     "listeners"         (list (dict "name" "https" "hostname" $hostname "secretName" $tlsSecret))
+     "issueCertificates" true
+) }}
+{{- end }}

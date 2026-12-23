@@ -22,7 +22,6 @@ tests:
         issuer-name: letsencrypt-prod
         solver: http01
         expose-ingress: tenant-root
-        gateway-enabled: "false"
         wildcard-secret-name: wildcard-tls
       _namespace:
         host: example.org
@@ -44,7 +43,6 @@ tests:
         issuer-name: letsencrypt-prod
         solver: http01
         expose-ingress: tenant-root
-        gateway-enabled: "false"
       _namespace:
         host: example.org
         ingress: tenant-root
