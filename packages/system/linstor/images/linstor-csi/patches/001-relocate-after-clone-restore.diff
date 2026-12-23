@@ -165,10 +165,10 @@ index 5849b81..90f724b 100644
  	snapshotId, err := volume.ParseSnapshotId(id)
 diff --git a/pkg/client/linstor_relocate_test.go b/pkg/client/linstor_relocate_test.go
 new file mode 100644
-index 0000000..6e6867e
+index 0000000..775dd73
 --- /dev/null
 +++ b/pkg/client/linstor_relocate_test.go
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,157 @@
 +package client
 +
 +import (
@@ -217,11 +217,19 @@ index 0000000..6e6867e
 +		},
 +	}, nil)
 +
++	// Modify writes to the properties that Get returns, so a repeated request sees what the first one stored.
++	props := maps.Clone(rdProps)
++	if props == nil {
++		props = map[string]string{}
++	}
++
 +	rds := &mocks.ResourceDefinitionProvider{}
 +	rds.On("Get", mock.Anything, relocateTarget).Return(lapi.ResourceDefinition{
-+		Name: relocateTarget, ResourceGroupName: relocateRG, Props: rdProps,
++		Name: relocateTarget, ResourceGroupName: relocateRG, Props: props,
 +	}, nil)
-+	rds.On("Modify", mock.Anything, relocateTarget, mock.Anything).Return(nil)
++	rds.On("Modify", mock.Anything, relocateTarget, mock.Anything).Run(func(args mock.Arguments) {
++		maps.Copy(props, args.Get(2).(lapi.GenericPropsModify).OverrideProps)
++	}).Return(nil)
 +	rds.On("CloneStatus", mock.Anything, relocateSource, relocateTarget).Return(lapi.ResourceDefinitionCloneStatus{Status: clonestatus.Complete}, nil)
 +
 +	res := &mocks.ResourceProvider{}
@@ -296,6 +304,19 @@ index 0000000..6e6867e
 +			}
 +		})
 +	}
++}
++
++// The migration is asynchronous, so a retried request must not start a second one.
++func TestRelocateAfterCloneOnce(t *testing.T) {
++	cl, res, params := relocateSetup(t, nil, nil)
++
++	for range 2 {
++		err := cl.Clone(t.Context(), &volume.Info{ID: volume.ID{ResourceName: relocateTarget}},
++			&volume.Info{ID: volume.ID{ResourceName: relocateSource}}, params, nil)
++		require.NoError(t, err)
++	}
++
++	res.AssertNumberOfCalls(t, "Migrate", 1)
 +}
 +
 +// A new volume was just placed for its consumer: moving it could leave the consumer on a node without the data.
