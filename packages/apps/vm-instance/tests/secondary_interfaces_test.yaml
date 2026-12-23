@@ -224,3 +224,23 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'at most 16 additional interfaces, got 17 networks'
+
+  # An EndpointAttachment names any of the VM's claims, and binds one only to
+  # the application its labels name.
+  - it: labels a secondary claim with the application it belongs to
+    template: templates/portclaim.yaml
+    release:
+      name: vm-instance-box
+    set:
+      networks:
+        - name: back
+    documentSelector:
+      path: metadata.name
+      value: test-vm.back
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            apps.cozystack.io/application.group: apps.cozystack.io
+            apps.cozystack.io/application.kind: VMInstance
+            apps.cozystack.io/application.name: box

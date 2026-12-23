@@ -454,3 +454,15 @@ chart moves a release's network only once it sees that message on it.
 {{- end -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+The labels of every PortClaim of the VM. The lineage webhook does not label
+this kind, and an EndpointAttachment binds a claim only to the application
+these labels name.
+*/}}
+{{- define "virtual-machine.claimLabels" -}}
+{{ include "virtual-machine.labels" . }}
+apps.cozystack.io/application.group: apps.cozystack.io
+apps.cozystack.io/application.kind: VMInstance
+apps.cozystack.io/application.name: {{ trimPrefix "vm-instance-" .Release.Name | quote }}
+{{- end }}
