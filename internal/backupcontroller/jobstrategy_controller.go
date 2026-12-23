@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,16 @@ const (
 	// Polling cadence for the Job lifecycle. Mirrors the Altinity / CNPG /
 	// Velero strategy cadence so behaviour is uniform across drivers.
 	jobStrategyPollInterval = 5 * time.Second
+
+	// jobStrategyStartDeadline bounds how long a backup Job may go without a
+	// container of its pod starting: a node selector no node matches, an image
+	// that cannot be pulled, a quota that refuses the pod.
+	jobStrategyStartDeadline = 30 * time.Minute
+
+	// jobStrategyRunCeiling bounds a backup Job as a whole. The driver knows
+	// nothing of the tool it runs, so it cannot tell a slow dump from a wedged
+	// one, and the bound is as wide as psmdbRunningCeiling.
+	jobStrategyRunCeiling = 24 * time.Hour
 )
 
 // jobStrategyParameters extracts BackupClassStrategy parameters from a Backup's
@@ -248,8 +259,116 @@ func (r *BackupJobReconciler) reconcileJob(ctx context.Context, j *backupsv1alph
 		return r.markBackupJobFailed(ctx, j, message)
 
 	default:
+		return r.waitOnJobStrategyJob(ctx, j, batchJob)
+	}
+}
+
+// waitOnJobStrategyJob requeues the BackupJob while its Job is unfinished, and
+// fails it when no pod of the Job starts within jobStrategyStartDeadline.
+func (r *BackupJobReconciler) waitOnJobStrategyJob(ctx context.Context, j *backupsv1alpha1.BackupJob, batchJob *batchv1.Job) (ctrl.Result, error) {
+	// A Job created by a release that set no deadline.
+	if batchJob.Spec.ActiveDeadlineSeconds == nil {
+		if err := r.setJobDeadline(ctx, batchJob, jobStrategyRunCeiling); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	stall, err := jobNotStarted(ctx, r.Client, batchJob)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if stall != "" {
+		// The cache can still show pending a pod that has started.
+		if stall, err = jobNotStarted(ctx, r.apiReader(), batchJob); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if stall == "" {
 		return ctrl.Result{RequeueAfter: jobStrategyPollInterval}, nil
 	}
+
+	// The Job must not run later for a BackupJob that has failed. It is ended
+	// through its deadline rather than deleted: were the status write below
+	// lost, the next pass would take a missing Job for one to create.
+	if err := r.setJobDeadline(ctx, batchJob, time.Second); err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.markBackupJobFailed(ctx, j, fmt.Sprintf("backup Job %s/%s did not start within %s: %s",
+		batchJob.Namespace, batchJob.Name, jobStrategyStartDeadline, stall))
+}
+
+func (r *BackupJobReconciler) setJobDeadline(ctx context.Context, job *batchv1.Job, deadline time.Duration) error {
+	base := job.DeepCopy()
+	job.Spec.ActiveDeadlineSeconds = new(int64(deadline / time.Second))
+	if err := r.Patch(ctx, job, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("set activeDeadlineSeconds of Job %s/%s: %w", job.Namespace, job.Name, err)
+	}
+	return nil
+}
+
+// jobNotStarted says why no container of job has started for longer than
+// jobStrategyStartDeadline, or "" when that is not so. A retry counts from its
+// own pod, and between two attempts, when the Job has only finished pods or
+// none, nothing is overdue.
+func jobNotStarted(ctx context.Context, reader client.Reader, job *batchv1.Job) (string, error) {
+	overdue := func(since metav1.Time) bool {
+		return !since.IsZero() && time.Since(since.Time) > jobStrategyStartDeadline
+	}
+	if !overdue(job.CreationTimestamp) {
+		return "", nil
+	}
+	pods := &corev1.PodList{}
+	if err := reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels(job.Labels)); err != nil {
+		return "", fmt.Errorf("list pods of Job %s/%s: %w", job.Namespace, job.Name, err)
+	}
+	attempted := job.Status.Failed > 0 || job.Status.Succeeded > 0
+	stall := ""
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if !metav1.IsControlledBy(pod, job) {
+			continue
+		}
+		attempted = true
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if podHasStarted(pod) || !overdue(pod.CreationTimestamp) {
+			return "", nil
+		}
+		stall = fmt.Sprintf("pod %s is pending: %s", pod.Name, podPendingReason(pod))
+	}
+	if !attempted {
+		return "no pod was created for it, see the events of the Job", nil
+	}
+	return stall, nil
+}
+
+// podHasStarted reports whether any container of pod has ever run. A pod stays
+// Pending while its init containers run, and a strategy may do its work there.
+func podHasStarted(pod *corev1.Pod) bool {
+	if pod.Status.Phase != corev1.PodPending && pod.Status.Phase != "" {
+		return true
+	}
+	for _, s := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		if s.State.Running != nil || s.State.Terminated != nil || s.LastTerminationState.Terminated != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func podPendingReason(pod *corev1.Pod) string {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse {
+			return fmt.Sprintf("%s: %s", c.Reason, c.Message)
+		}
+	}
+	for _, s := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		if w := s.State.Waiting; w != nil && w.Reason != "PodInitializing" {
+			return fmt.Sprintf("container %s: %s: %s", s.Name, w.Reason, w.Message)
+		}
+	}
+	return "no reason recorded on the pod"
 }
 
 // ensureJobStrategyJob materialises a batch/v1.Job from the rendered
@@ -278,6 +397,7 @@ func (r *BackupJobReconciler) ensureJobStrategyJob(
 	maps.Copy(labels, ownerLabels)
 
 	desired := buildJobStrategyBatchJob(namespace, name, labels, rendered)
+	desired.Spec.ActiveDeadlineSeconds = new(int64(jobStrategyRunCeiling / time.Second))
 	if err := controllerutil.SetControllerReference(owner, desired, r.Scheme); err != nil {
 		return nil, fmt.Errorf("set controller reference on backup Job: %w", err)
 	}

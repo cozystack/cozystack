@@ -161,9 +161,11 @@ rules:
 # PodTemplateSpec into a Job in the application namespace and watches the
 # Job's terminal condition (Complete/Failed) to drive Cozystack Backup /
 # RestoreJob status transitions.
+# patch: the Job driver sets activeDeadlineSeconds on a backup Job that never
+# started, or that an earlier release created without a deadline.
 - apiGroups: ["batch"]
   resources: ["jobs"]
-  verbs: ["get", "list", "watch", "create", "delete"]
+  verbs: ["get", "list", "watch", "create", "patch", "delete"]
 # MariaDB strategy: read the operator-side MariaDB CR to surface "not yet
 # rendered" preconditions, create one-shot k8s.mariadb.com/Backup CRs on
 # the BackupJob path, and create k8s.mariadb.com/Restore CRs on the
