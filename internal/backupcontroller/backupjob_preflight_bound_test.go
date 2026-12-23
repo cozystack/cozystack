@@ -149,3 +149,22 @@ func TestReconcile_PreflightWaitEndsWhenResolved(t *testing.T) {
 		})
 	}
 }
+
+// TestReconcile_StrategyRefWithoutAPIGroupIsTerminal: a strategyRef with no
+// apiGroup names no strategy controller, this one or a third party's, so the
+// job says so instead of staying without a phase.
+func TestReconcile_StrategyRefWithoutAPIGroupIsTerminal(t *testing.T) {
+	for name, group := range map[string]*string{"unset": nil, "empty": new("")} {
+		t.Run(name, func(t *testing.T) {
+			got, res := reconcilePreflight(t, BackupCredentialsConfig{}, preflightJob(nil), preflightClass(group))
+			if got.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || res.RequeueAfter != 0 {
+				t.Fatalf("phase = %q, result = %+v, want Failed for good", got.Status.Phase, res)
+			}
+			for _, want := range []string{"apiGroup", `BackupClass "custom"`, strategyv1alpha1.GroupVersion.Group} {
+				if !strings.Contains(got.Status.Message, want) {
+					t.Errorf("message %q does not mention %q", got.Status.Message, want)
+				}
+			}
+		})
+	}
+}

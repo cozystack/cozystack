@@ -135,10 +135,12 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	strategyRef := resolved.StrategyRef
 
-	// Validate strategyRef
-	if strategyRef.APIGroup == nil {
-		logger.V(1).Info("BackupJob resolved StrategyRef has nil APIGroup, skipping", "backupjob", j.Name)
-		return ctrl.Result{}, nil
+	// Without an apiGroup the reference means the core API group, which no
+	// strategy controller serves, so nobody else will report on the job.
+	if strategyRef.APIGroup == nil || *strategyRef.APIGroup == "" {
+		return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
+			"BackupClass %q binds strategyRef %s/%s without an apiGroup; set strategyRef.apiGroup, %q for the platform strategies",
+			j.Spec.BackupClassName, strategyRef.Kind, strategyRef.Name, strategyv1alpha1.GroupVersion.Group))
 	}
 
 	if *strategyRef.APIGroup != strategyv1alpha1.GroupVersion.Group {
