@@ -369,7 +369,7 @@
           ]
         },
         "whitelist": {
-          "description": "A list of IP addresses or CIDR ranges that are allowed to access the filer service.",
+          "description": "A list of IP addresses or CIDR ranges that are allowed to access the filer service. Empty admits nobody. A Gateway with HTTP-01 certificates cannot filter by source address: when the tenant publishes through one, an empty list leaves the filer unpublished, and any other list is rejected unless it holds both `0.0.0.0/0` and `::/0`.",
           "type": "array",
           "default": [],
           "items": {

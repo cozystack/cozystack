@@ -1,0 +1,161 @@
+suite: seaweedfs publishes the filer through an Ingress or a passthrough listener
+templates:
+  - templates/ingress.yaml
+
+release:
+  name: seaweedfs
+  namespace: tenant-root
+
+# The template renders the filer's external Service in every state, so the
+# cases look for the kinds next to it.
+set:
+  filer:
+    grpcHost: filer.example.org
+    whitelist:
+      - 192.0.2.0/24
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+
+tests:
+  - it: renders the Ingress alone when the tenant publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+        gateway-cert-mode: ""
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        isKind:
+          of: Ingress
+      - documentIndex: 0
+        equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/whitelist-source-range"]
+          value: 192.0.2.0/24
+      - documentIndex: 1
+        isKind:
+          of: Service
+
+  - it: passes TLS through a listener of its own under http01
+    set:
+      filer:
+        whitelist:
+          - 0.0.0.0/0
+          - ::/0
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - hasDocuments:
+          count: 3
+      - documentIndex: 0
+        isKind:
+          of: ListenerSet
+      - documentIndex: 0
+        equal:
+          path: spec
+          value:
+            parentRef:
+              group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+            listeners:
+              - name: grpc
+                hostname: filer.example.org
+                port: 443
+                protocol: TLS
+                tls:
+                  mode: Passthrough
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+      - documentIndex: 1
+        equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - documentIndex: 1
+        isKind:
+          of: TLSRoute
+      - documentIndex: 1
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: ListenerSet
+                name: seaweedfs-filer-external
+            hostnames:
+              - filer.example.org
+            rules:
+              - backendRefs:
+                  - name: seaweedfs-filer-external
+                    port: 18888
+      - documentIndex: 2
+        isKind:
+          of: Service
+
+  - it: publishes nothing under http01 while the whitelist admits nobody
+    set:
+      filer:
+        whitelist: []
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Service
+
+  - it: refuses a whitelist that names networks under http01
+    set:
+      filer:
+        whitelist:
+          - 192.0.2.0/24
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - failedTemplate:
+          errorPattern: 'filer.whitelist names networks \(192.0.2.0/24\), but this tenant publishes through a Gateway, which cannot filter by source address'
+
+  - it: refuses a whitelist that admits every address of one family alone under http01
+    set:
+      filer:
+        whitelist:
+          - 0.0.0.0/0
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - failedTemplate:
+          errorPattern: 'filer.whitelist names networks \(0.0.0.0/0\), but this tenant publishes through a Gateway, which cannot filter by source address'
+
+  - it: keeps the Ingress under dns01
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        isKind:
+          of: Ingress
+
+  - it: refuses a host outside the domain of the tenant
+    set:
+      filer:
+        grpcHost: filer.example.com
+        whitelist:
+          - 0.0.0.0/0
+          - ::/0
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/ingress.yaml
+        failedTemplate:
+          errorPattern: 'hostname "filer.example.com" is outside the domain of this tenant'

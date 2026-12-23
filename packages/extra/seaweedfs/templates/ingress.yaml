@@ -1,6 +1,43 @@
 {{- $ingress := .Values._namespace.ingress }}
 {{- $host := .Values._namespace.host }}
 {{- if and (not (eq .Values.topology "Client")) (.Values.filer.grpcHost) }}
+{{- $sourceRange := include "seaweedfs.whitelist" .Values.filer.whitelist | default "0.0.0.0/32" }}
+{{- if include "cozy-lib.gateway.ownListener" . }}
+{{- /* Gateway API has no field for a source address allowlist. The default
+       whitelist admits nobody, so while it stands the filer is not published. A
+       list that names networks fails the render, because a route would open the
+       filer to every address. Only a list that already admits every address, of
+       both families, loses nothing here. */}}
+{{- if ne $sourceRange "0.0.0.0/32" }}
+{{- $ranges := list }}
+{{- range splitList "," $sourceRange }}
+{{- $ranges = append $ranges (trim .) }}
+{{- end }}
+{{- if not (and (has "0.0.0.0/0" $ranges) (has "::/0" $ranges)) }}
+{{- fail (printf "filer.whitelist names networks (%s), but this tenant publishes through a Gateway, which cannot filter by source address. Clear the list to keep the filer unpublished, list both 0.0.0.0/0 and ::/0 to open it to every address, or keep the tenant on an ingress class." $sourceRange) }}
+{{- end }}
+---
+{{ include "cozy-lib.gateway.listenerset" (dict
+     "root"      $
+     "name"      (printf "%s-filer-external" .Release.Name)
+     "listeners" (list (dict "name" "grpc" "hostname" .Values.filer.grpcHost "mode" "Passthrough"))
+) }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ .Release.Name }}-filer-external
+spec:
+  parentRefs:
+  - {{- include "cozy-lib.gateway.parentRef" (dict "name" (printf "%s-filer-external" .Release.Name)) | nindent 4 }}
+  hostnames:
+  - {{ .Values.filer.grpcHost | quote }}
+  rules:
+  - backendRefs:
+    - name: {{ .Release.Name }}-filer-external
+      port: 18888
+{{- end }}
+{{- else }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -8,7 +45,7 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/backend-protocol: GRPCS
     nginx.ingress.kubernetes.io/ssl-passthrough: "true"
-    nginx.ingress.kubernetes.io/whitelist-source-range: {{ include "seaweedfs.whitelist" .Values.filer.whitelist | default "0.0.0.0/32" | quote }}
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ $sourceRange | quote }}
   name: seaweedfs-filer-external
 spec:
   ingressClassName: tenant-root
@@ -23,6 +60,7 @@ spec:
               number: 18888
         path: /
         pathType: ImplementationSpecific
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
