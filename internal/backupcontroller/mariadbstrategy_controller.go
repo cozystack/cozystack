@@ -58,6 +58,10 @@ const (
 	mariadbDumpFileKey = "k8s.mariadb.com/dump-file"
 	mariadbDumpTimeKey = "k8s.mariadb.com/dump-time"
 
+	// UID of the RestoreJob an operator Restore was created for. The labels
+	// carry only its name, which a later RestoreJob can take.
+	mariadbRestoreJobUIDLabel = "backups.cozystack.io/restore-job-uid"
+
 	// Polling cadence for the operator Backup/Restore lifecycle.
 	mariadbPollInterval = 5 * time.Second
 
@@ -813,7 +817,7 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 		return ctrl.Result{}, err
 	}
 
-	mdbRestore, err := r.findMariaDBRestoreForJob(ctx, restoreJob)
+	mdbRestore, unfinished, err := r.findMariaDBRestoreForJob(ctx, restoreJob)
 	if err != nil {
 		// Retried: failing the RestoreJob here could fail it under an
 		// operator Restore that is running.
@@ -822,6 +826,11 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 	// The dump is chosen once, as the operator Restore is created; one that
 	// already exists has made its choice.
 	if mdbRestore == nil {
+		if unfinished != "" {
+			return r.markRestoreJobFailedReason(ctx, restoreJob, ConditionReasonConcurrentRestore, fmt.Sprintf(
+				"k8s.mariadb.com/Restore %s/%s of an earlier RestoreJob with this name has not finished; create a new RestoreJob once it has finished or is deleted",
+				restoreJob.Namespace, unfinished))
+		}
 		targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup, options)
 		var refused mariadbRestoreRefused
 		if errors.As(err, &refused) {
@@ -1018,11 +1027,14 @@ func (r *RestoreJobReconciler) awaitMariaDBDumpCheck(ctx context.Context, rj *ba
 	return ctrl.Result{RequeueAfter: mariadbDumpCheckRetryInterval}, nil
 }
 
-// findMariaDBRestoreForJob returns the k8s.mariadb.com/Restore labelled
-// with the RestoreJob, if a previous reconcile already created one. It is
-// read uncached: one the cache has not caught up with would be created
-// again, or, once its Backup is being deleted, refused while it runs.
-func (r *RestoreJobReconciler) findMariaDBRestoreForJob(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (*mariadbtypes.Restore, error) {
+// findMariaDBRestoreForJob returns the k8s.mariadb.com/Restore created for
+// the RestoreJob, if a previous reconcile already created one. An operator
+// Restore outlives its RestoreJob, so one of an earlier RestoreJob with the
+// same name is not returned; when it has not finished, unfinished names it.
+// The listing is uncached: a Restore the cache has not caught up with would
+// be created again, or, once its Backup is being deleted, refused while it
+// runs.
+func (r *RestoreJobReconciler) findMariaDBRestoreForJob(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (own *mariadbtypes.Restore, unfinished string, err error) {
 	list := &mariadbtypes.RestoreList{}
 	if err := r.apiReader().List(ctx, list,
 		client.InNamespace(rj.Namespace),
@@ -1031,16 +1043,40 @@ func (r *RestoreJobReconciler) findMariaDBRestoreForJob(ctx context.Context, rj 
 			backupsv1alpha1.OwningJobNamespaceLabel: rj.Namespace,
 		},
 	); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if len(list.Items) == 0 {
-		return nil, nil
+	for i := range list.Items {
+		restore := &list.Items[i]
+		if mariadbRestoreCreatedFor(restore, rj) {
+			return restore, "", nil
+		}
+		if !mariadbRestoreFinished(restore) {
+			unfinished = restore.Name
+		}
 	}
-	return &list.Items[0], nil
+	return nil, unfinished, nil
+}
+
+// mariadbRestoreCreatedFor reports whether restore, which carries the name
+// of rj, was created for rj and not for an earlier RestoreJob of that name.
+// One created before the UID was recorded is told by its age: a RestoreJob
+// is older than its operator Restore.
+func mariadbRestoreCreatedFor(restore *mariadbtypes.Restore, rj *backupsv1alpha1.RestoreJob) bool {
+	if uid := restore.Labels[mariadbRestoreJobUIDLabel]; uid != "" {
+		return uid == string(rj.UID)
+	}
+	return !restore.CreationTimestamp.Before(&rj.CreationTimestamp)
+}
+
+// mariadbRestoreFinished reports whether the import of restore has ended,
+// as reconcileMariaDBRestore reads it.
+func mariadbRestoreFinished(restore *mariadbtypes.Restore) bool {
+	cond := apimeta.FindStatusCondition(restore.Status.Conditions, mariadbtypes.ConditionTypeComplete)
+	return cond != nil && (cond.Status == metav1.ConditionTrue || cond.Reason == mariadbtypes.ConditionReasonJobFailed)
 }
 
 // createMariaDBRestore creates the k8s.mariadb.com/Restore of the
-// RestoreJob, labelled with it. targetRecoveryTime is RFC3339, or empty.
+// RestoreJob, marked with its name and UID. targetRecoveryTime is RFC3339, or empty.
 func (r *RestoreJobReconciler) createMariaDBRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob, sourceBackupName, targetMariaDBName, targetRecoveryTime string) (*mariadbtypes.Restore, error) {
 	obj := &mariadbtypes.Restore{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1049,6 +1085,7 @@ func (r *RestoreJobReconciler) createMariaDBRestore(ctx context.Context, rj *bac
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      rj.Name,
 				backupsv1alpha1.OwningJobNamespaceLabel: rj.Namespace,
+				mariadbRestoreJobUIDLabel:               string(rj.UID),
 			},
 		},
 		Spec: mariadbtypes.RestoreSpec{
