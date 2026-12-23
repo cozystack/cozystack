@@ -1,0 +1,13 @@
+{{- if and .Values.ui (include "cozy-lib.gateway.ownListener" .) }}
+{{- $name := printf "%s-ui" .Values.bucketName }}
+{{- $hostname := printf "%s.%s" .Values.bucketName (include "cozy-lib.ns-host-required" .) }}
+{{- /* The Secret of the Ingress; see cozy-lib.gateway.listenerset. */}}
+{{- $tlsSecret := printf "%s-tls" $name }}
+---
+{{ include "cozy-lib.gateway.listenerset" (dict
+     "root"              $
+     "name"              $name
+     "listeners"         (list (dict "name" "https" "hostname" $hostname "secretName" $tlsSecret))
+     "issueCertificates" true
+) }}
+{{- end }}

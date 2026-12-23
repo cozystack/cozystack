@@ -103,6 +103,31 @@ tests:
           path: spec.template.spec.containers[0].command[2]
           pattern: "delete .*-l acme.cert-manager.io/http01-solver=true"
 
+  - it: leaves the Certificate of the ListenerSet to cozystack-controller
+    documentIndex: 0
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "kubectl delete certificate"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'kubectl delete challenge -n tenant-root "\$ch" --ignore-not-found'
+
+  - it: deletes the Certificate under dns01, where an Ingress may have left one
+    documentIndex: 0
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "kubectl delete certificate my-bucket-ui-tls -n tenant-root"
+
   - it: sets resource requests and limits on the cleanup container
     documentIndex: 0
     asserts:

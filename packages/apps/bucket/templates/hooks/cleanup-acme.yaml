@@ -68,12 +68,19 @@ spec:
               # exits 0, prints "ACME cleanup complete.", and hook-succeeded
               # deletes the Job carrying those warnings (#4288). The whole
               # cleanup stays bounded by activeDeadlineSeconds above.
+              {{- if not (include "cozy-lib.gateway.ownListener" .) }}
               # Delete the per-bucket Certificate/Order/Challenge. cert-manager
               # then cascade-removes the cm-acme-http-solver-* solver objects it
               # owns. The release's TLS Certificate is named after the secret it
               # populates ({{ .Release.Name }}-ui-tls).
               kubectl delete certificate {{ .Release.Name }}-ui-tls -n {{ .Release.Namespace }} --ignore-not-found --wait=false \
                 || echo "WARNING: cert-manager cleanup failed for {{ .Release.Name }}; orphaned ACME resources may remain" >&2
+              {{- else }}
+              # The Certificate belongs to the ListenerSet of the
+              # {{ .Release.Name }}-system release, which may still be there. If it
+              # is, cozystack-controller would create the Certificate again and
+              # restart an order in flight, so it goes with the ListenerSet.
+              {{- end }}
               # Orders are owned by the Certificate and are removed by the cascade
               # above; Challenges carry no labels and are reaped by the
               # host-scoped .spec.dnsName sweep below. There is therefore no

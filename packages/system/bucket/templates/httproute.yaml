@@ -8,15 +8,16 @@ metadata:
   name: {{ .Values.bucketName }}-ui
 spec:
   parentRefs:
-  - group: gateway.networking.k8s.io
-    kind: Gateway
-    name: cozystack
-    namespace: {{ $gateway }}
+  - {{- include "cozy-lib.gateway.routeParentRef" (dict "root" $ "name" (printf "%s-ui" .Values.bucketName)) | nindent 4 }}
   hostnames:
   - {{ printf "%s.%s" .Values.bucketName $host | quote }}
   rules:
   - backendRefs:
     - name: {{ .Values.bucketName }}-ui
       port: 8080
+    {{- /* 0s switches the timeout off. The Ingress asks for 99999s to the same
+           end, and leaving the field out would mean Envoy's default of 15s. */}}
+    timeouts:
+      request: 0s
 {{- end }}
 {{- end }}
