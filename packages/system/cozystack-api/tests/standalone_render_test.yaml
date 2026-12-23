@@ -21,3 +21,6 @@ tests:
       - template: templates/api-tlsroute.yaml
         hasDocuments:
           count: 0
+      - template: templates/api-proxy.yaml
+        hasDocuments:
+          count: 0
