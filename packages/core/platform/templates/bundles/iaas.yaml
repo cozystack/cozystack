@@ -391,12 +391,8 @@
   pure cost for every other iaas cluster, so add these three to
   bundles.enabledPackages to turn it on.
 
-  The VDDK image travels here as configuration rather than living in the tree:
-  it is built from a proprietary VMware SDK that Cozystack can neither ship nor
-  mirror, so an operator who holds a licence builds it and names it in
-  vmImport.vddkImage. Only the reference travels, never a credential. Empty is
-  the normal state and makes the vSphere path report itself unavailable on each
-  VMImportSource instead of failing midway through a transfer.
+  The charts come from github.com/cozystack/vm-import. They read vSphere disks
+  with LibreVDDK; vmImport.vddkImage names another VDDK image to use instead.
 
   The key is vmImport rather than migration because the platform already has a
   top-level `migrations` for its own schema migrations, and two neighbouring

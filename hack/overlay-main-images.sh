@@ -108,7 +108,7 @@ skip=" packages/core/talos packages/core/installer $(echo "$BUILT_JSON" | tr -d 
 # named "a suffixed image key is a ref, not a config change" holds. And the
 # value has to contain a `/`, which a repository path always does and an
 # operator-settable knob named after an image does not: `vddkImage: ""`
-# (core/platform, migration-controller) is configuration the build never
+# (core/platform) is configuration the build never
 # stamps, and taking it from the artifact in silence is the opposite of what
 # this script is for. The exact-key branch keeps no such requirement, because
 # `tag:` and `digest:` legitimately hold values with no slash in them.

@@ -13,7 +13,6 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/request"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
-	migrationv1alpha1 "github.com/cozystack/cozystack/api/migration/v1alpha1"
 	corev1alpha1 "github.com/cozystack/cozystack/pkg/apis/core/v1alpha1"
 )
 
@@ -21,9 +20,9 @@ func inventoryConfigMap(namespace, source, payload string) *unstructured.Unstruc
 	o := &unstructured.Unstructured{}
 	o.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"})
 	o.SetNamespace(namespace)
-	o.SetName(migrationv1alpha1.InventoryConfigMapName(source))
+	o.SetName(importInventoryPrefix + source)
 	_ = unstructured.SetNestedStringMap(o.Object,
-		map[string]string{migrationv1alpha1.InventoryVMsKey: payload}, "data")
+		map[string]string{importInventoryKey: payload}, "data")
 	return o
 }
 

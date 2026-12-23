@@ -21,7 +21,6 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
 
-	migrationv1alpha1 "github.com/cozystack/cozystack/api/migration/v1alpha1"
 	"github.com/cozystack/cozystack/internal/gpu"
 	corev1alpha1 "github.com/cozystack/cozystack/pkg/apis/core/v1alpha1"
 )
@@ -96,6 +95,20 @@ func DefaultParamProviders(dyn dynamic.Interface) map[string]paramProviderFunc {
 	}
 }
 
+// The migration controller of github.com/cozystack/vm-import publishes the
+// machines of a VMImportSource as a JSON array under this key of a ConfigMap
+// with this name prefix. It publishes more fields than the picker needs.
+const (
+	importInventoryPrefix = "vmimport-inventory-"
+	importInventoryKey    = "vms"
+)
+
+type importVM struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
 // importVMProvider offers the machines of one import source.
 //
 // The list is not read from vCenter here. This process has no route to a
@@ -113,7 +126,7 @@ func importVMProvider(dyn dynamic.Interface) paramProviderFunc {
 			return nil, nil
 		}
 		cm, err := dyn.Resource(gvrConfigMaps).Namespace(namespace).
-			Get(ctx, migrationv1alpha1.InventoryConfigMapName(source), metav1.GetOptions{})
+			Get(ctx, importInventoryPrefix+source, metav1.GetOptions{})
 		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return nil, nil
@@ -121,11 +134,11 @@ func importVMProvider(dyn dynamic.Interface) paramProviderFunc {
 			return nil, err
 		}
 
-		raw, found, err := unstructured.NestedString(cm.Object, "data", migrationv1alpha1.InventoryVMsKey)
+		raw, found, err := unstructured.NestedString(cm.Object, "data", importInventoryKey)
 		if err != nil || !found || raw == "" {
 			return nil, nil
 		}
-		var vms []migrationv1alpha1.PublishedVM
+		var vms []importVM
 		if err := json.Unmarshal([]byte(raw), &vms); err != nil {
 			return nil, fmt.Errorf("decoding the published VM list for source %q: %w", source, err)
 		}
