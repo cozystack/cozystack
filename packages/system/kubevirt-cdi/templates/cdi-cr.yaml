@@ -1,3 +1,13 @@
+{{- $host := index .Values._cluster "root-host" }}
+{{- $exposeServices := splitList "," ((index .Values._cluster "expose-services") | default "") }}
+{{- $gatewayEnabled := (index .Values._cluster "gateway-enabled") | default "false" }}
+{{- /* CDI fills status.uploadProxyURL, which virtctl reads, from an Ingress or
+       an OpenShift Route and never from a TLSRoute. The bare host is the form
+       it takes from the Ingress. */}}
+{{- $uploadProxyURL := .Values.uploadProxyURL }}
+{{- if and (not $uploadProxyURL) (has "cdi-uploadproxy" $exposeServices) (eq $gatewayEnabled "true") }}
+{{- $uploadProxyURL = printf "cdi-uploadproxy.%s" $host }}
+{{- end }}
 apiVersion: cdi.kubevirt.io/v1beta1
 kind: CDI
 metadata:
@@ -7,7 +17,7 @@ spec:
   cloneStrategyOverride: {{ quote . }}
   {{- end }}
   config:
-    {{- with .Values.uploadProxyURL }}
+    {{- with $uploadProxyURL }}
     uploadProxyURLOverride: {{ quote . }}
     {{- end }}
     featureGates:
