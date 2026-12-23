@@ -66,11 +66,11 @@
        tenant count. buffer.tenant.totalLimitMB of it is shared evenly by the
        tenant outputs, each taking at most buffer.tenant.limitMBPerOutput; the
        rest is split among the three default outputs, which keep their share
-       when tenants come and go. A tenant output gives up a chunk after
-       buffer.tenant.retryLimit retries: a chunk holds one of the 2048 tasks a
-       Fluent Bit process has until its last retry, so a tenant store that
-       stays unreachable must not hold them for long, or every output on the
-       node stops. The default outputs retry for as long as their store needs. */ -}}
+       when tenants come and go. An output gives up a chunk after its
+       retryLimit: a chunk holds one of the 2048 tasks a Fluent Bit process has
+       until its last retry, so a store that stays unreachable, tenant-root's
+       included, must not hold them for long, or every output on the node
+       stops. */ -}}
 {{- define "monitoring-agents.fluentBit.outputBuffer" -}}
 {{- $ := index . 0 -}}
 {{- $kind := index . 1 -}}

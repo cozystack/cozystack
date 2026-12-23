@@ -236,7 +236,7 @@ tests:
           pattern: 'Condition Key_value_equals cozy_platform_only true\n\s+Condition Key_value_equals kubernetes_labels_apps.cozystack.io/application.kind Kubernetes\n\s+Condition Key_value_equals kubernetes_labels_cozystack.io/service kubernetes-etcd\n\s+Remove cozy_platform_only\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Name grep\n\s+Match kube\.\*\n\s+Exclude cozy_platform_only \^true\$\n'
+          pattern: 'Name grep\n\s+Match kube\.var\.\*\n\s+Exclude cozy_platform_only \^true\$\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n'
@@ -307,6 +307,31 @@ tests:
           path: data["fluent-bit.conf"]
           pattern: '\$TAG'
 
+  # The same for global.target's store: what is left for the default outputs is
+  # re-tagged to one tag per node, last in the chain, after the scoping has
+  # dropped what the store must not get. A filter that still matched kube.*
+  # would process the re-tagged records a second time.
+  - it: holds an unreachable default store to one chunk per flush
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Exclude cozy_platform_only \^true\$\n\[FILTER\]\n\s+Name rewrite_tag\n\s+Match kube\.var\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$log_source \. kube\.node false\n\s*\[OUTPUT\]'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\[FILTER\]\n\s+Name \S+\n\s+Match kube\.\*'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Match kube\.\*\n\s+Host vlinsert-generic\.tenant-root\.svc'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Alias audit\n(\s+.*\n)*?\s+Tag audit\.kube\n'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Retry_Limit (no_limits|no_retries|False)'
+
   - it: refuses a tenant budget that leaves the defaults nothing
     template: charts/fluent-bit/templates/configmap.yaml
     set:
@@ -326,7 +351,7 @@ tests:
           pattern: 'Tag kube\.\*\n(\s+.*\n)*?\s+DB /var/log/flb-tail-containers\.db\n(\s+.*\n)*?\s+storage.type filesystem\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Host vlinsert-generic\.tenant-root\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 853M\n\s+Retry_Limit no_limits\n'
+          pattern: 'Host vlinsert-generic\.tenant-root\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 853M\n\s+Retry_Limit 8\n'
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 6\n'

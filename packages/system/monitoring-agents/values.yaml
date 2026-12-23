@@ -551,19 +551,29 @@ fluent-bit:
   # tenant.limitMBPerOutput each; the three default outputs split the rest.
   # Each output drops its oldest chunks past its share.
   #
-  # The default outputs retry without a limit: their store is the platform's
-  # own. A tenant output gives up a chunk after tenant.retryLimit retries.
-  # Until its last retry a chunk holds one of the 2048 tasks of the Fluent Bit
-  # process, and an unreachable tenant store gets a new chunk on every flush
-  # (one tag per tenant, see rewrite_tag below), so it holds
-  # retry window / flush tasks. Retry n waits a random 5s to 5*2^n s (the
-  # default scheduler), so six retries take between 1 and 10.6 minutes: nine
-  # chunks in ten wait more than 3 minutes, half more than 5.5, so a store
-  # restart or rollout of a few minutes loses nothing. At a 5s flush one dead
-  # tenant store then holds at most 636 / 5 = 128 tasks (more if it writes
-  # over 2 MB, a chunk's size, per flush), so 16 tenant stores can be down on
-  # a node at once before the tasks run out. A tenant store down for longer
-  # loses the logs of that node older than its retries.
+  # An output gives up a chunk after its retryLimit. Until its last retry a
+  # chunk holds one of the 2048 tasks of the Fluent Bit process, whichever
+  # output it waits for, and a node out of tasks delivers nothing to any store.
+  # An unreachable store gets a new chunk per tag on every flush, so the records
+  # carry one tag per output rather than one per container file (see rewrite_tag
+  # below), and an output holds retry window / flush tasks, more if it writes
+  # over 2 MB, a chunk's size, per flush. Retry n waits a random 5s to 5*2^n s
+  # (the default scheduler).
+  #
+  # The default outputs (container logs, events, audit log) retry 8 times,
+  # which takes 22 minutes on average: 99 chunks in 100 wait more than 7, and
+  # none longer than 43. When tenant-root's store is down for longer, the logs
+  # older than that are lost, and the node delivers what it read since. In
+  # return the three hold 260 tasks each on average and 510 at most, 1530
+  # together, which leaves the tenant outputs room; one more retry could take
+  # all 2048.
+  #
+  # A tenant output retries 6 times, 5.5 minutes on average: nine chunks in ten
+  # wait more than 3, and none longer than 10.6, so a store restart or rollout
+  # of a few minutes loses nothing. One dead tenant store holds 65 tasks on
+  # average and 128 at most, so 16 can be down on a node at once, or 4 when
+  # tenant-root's store is down as well. A tenant store down for longer loses
+  # the logs of that node older than its retries.
   #
   # The path, and the inputs' offset databases beside it, lie in the /var/log
   # host mount; the databases sit directly in /var/log because SQLite does
@@ -571,7 +581,7 @@ fluent-bit:
   buffer:
     path: /var/log/flb-storage/
     totalLimitMB: 3072
-    retryLimit: no_limits
+    retryLimit: 8
     tenant:
       totalLimitMB: 512
       limitMBPerOutput: 64
@@ -613,7 +623,7 @@ fluent-bit:
           Alias audit
           Path /var/log/audit/kube/*.log
           Parser audit
-          Tag audit.*
+          Tag audit.kube
           DB /var/log/flb-tail-audit.db
           DB.locking true
           storage.type filesystem
@@ -643,9 +653,8 @@ fluent-bit:
       {{- /*
         The default outputs write to global.target's logs store. Without one
         (global.targetEnabled false) they would retry a Service that does not
-        exist for as long as it is missing, and every chunk they hold keeps a
-        Fluent Bit task: the tasks run out for the whole node, and the tenant
-        outputs stop as well. A null output takes those records instead; the
+        exist, holding tasks and disk for records nobody will take, and lose
+        them after the last retry. A null output takes those records instead; the
         tenant outputs below are unaffected.
       */}}
       {{- if ne (toString .Values.global.targetEnabled) "false" }}
@@ -715,13 +724,20 @@ fluent-bit:
     extraOutputs: ""
     filters: |
       {{- /*
+        The tail input tags a record kube.var.log.containers.<file>, which the
+        kubernetes filter reads the pod from. Everything below matches
+        kube.var.*, so the re-tagged records at the end of the chain, kube.node
+        and tenant.*, do not go through it again, while the outputs match both
+        forms with kube.*.
+      */}}
+      {{- /*
         Buffer_Size 0 lets the metadata answer grow as needed: a Kamaji
         control plane pod, with a checksum label per certificate, is larger
         than the 32k default, and its records would lose their metadata.
       */}}
       [FILTER]
           Name kubernetes
-          Match kube.*
+          Match kube.var.*
           Buffer_Size 0
           Merge_Log On
           Merge_Log_Key log_processed
@@ -730,7 +746,7 @@ fluent-bit:
           K8S-Logging.Exclude On
       [FILTER]
           Name nest
-          Match kube.*
+          Match kube.var.*
           Wildcard pod_name
           Operation lift
           Nested_under kubernetes
@@ -744,19 +760,19 @@ fluent-bit:
       */}}
       [FILTER]
           Name parser
-          Match kube.*
+          Match kube.var.*
           Key_Name cozy_log_file
           Parser cozy_container_log_path
           Reserve_Data On
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Copy cozy_path_namespace kubernetes_namespace_name
           Copy cozy_path_pod kubernetes_pod_name
           Copy cozy_path_container kubernetes_container_name
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Remove_wildcard cozy_path_
           Remove cozy_log_file
       {{- /*
@@ -768,13 +784,13 @@ fluent-bit:
       */}}
       [FILTER]
           Name nest
-          Match kube.*
+          Match kube.var.*
           Operation lift
           Nested_under kubernetes_labels
           Add_prefix kubernetes_labels_
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Add log_source container_log
       [FILTER]
           Name nest
@@ -816,13 +832,13 @@ fluent-bit:
       {{- if $platformOnly }}
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Condition Key_value_matches kubernetes_namespace_name ^({{ $platformOnly | join "|" }})$
           Set cozy_platform_only true
       {{- range .Values.platformLogs }}
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Condition Key_value_equals cozy_platform_only true
           {{- range $label, $value := . }}
           Condition Key_value_equals kubernetes_labels_{{ $label }} {{ $value }}
@@ -832,7 +848,7 @@ fluent-bit:
       {{- end }}
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Rename kubernetes_pod_name keep_kubernetes_pod_name
           Rename kubernetes_namespace_name keep_kubernetes_namespace_name
           Rename kubernetes_container_name keep_kubernetes_container_name
@@ -841,11 +857,11 @@ fluent-bit:
           Rename kubernetes_labels_apps.cozystack.io/application.name apps_cozystack_io_application_name
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Remove_wildcard kubernetes_
       [FILTER]
           Name modify
-          Match kube.*
+          Match kube.var.*
           Rename keep_kubernetes_pod_name kubernetes_pod_name
           Rename keep_kubernetes_namespace_name kubernetes_namespace_name
           Rename keep_kubernetes_container_name kubernetes_container_name
@@ -855,7 +871,7 @@ fluent-bit:
         root store no longer has them; with it they are copied, and the mark
         above drops all but the platform's own from the default outputs.
         rewrite_tag sits last so the re-tagged record already carries the
-        kube.* processing above; the record then re-enters the chain under its
+        kube.var.* processing above; the record then re-enters the chain under its
         new tag, where the Match * "Add tenant" is a no-op (Add never
         overwrites), hence the per-target Set.
         The new tag is one per tenant, not one per container file: a chunk
@@ -867,7 +883,7 @@ fluent-bit:
       {{- if $routes }}
       [FILTER]
           Name rewrite_tag
-          Match kube.*
+          Match kube.var.*
           Emitter_Storage.type filesystem
       {{- range $target, $namespaces := $routes }}
           Rule $kubernetes_namespace_name ^({{ $namespaces | sortAlpha | join "|" }})$ tenant.{{ $target }}.kube {{ $.Values.global.tenantRouting | default false }}
@@ -883,9 +899,21 @@ fluent-bit:
       {{- if $platformOnly }}
       [FILTER]
           Name grep
-          Match kube.*
+          Match kube.var.*
           Exclude cozy_platform_only ^true$
       {{- end }}
+      {{- /*
+        What is left for the default output leaves its per-file tag for one tag
+        per node, for the reason given at the tenant tags above. Nothing after
+        this reads the file from the tag: the pod metadata, the recovery from
+        cozy_log_file, the routing and the platformLogs scoping are all done on
+        record fields by now. Every record has log_source, set above.
+      */}}
+      [FILTER]
+          Name rewrite_tag
+          Match kube.var.*
+          Emitter_Storage.type filesystem
+          Rule $log_source . kube.node false
 scrapeRules:
   etcd:
     enabled: false

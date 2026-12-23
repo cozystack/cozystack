@@ -66,7 +66,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Name rewrite_tag\n\s+Match kube\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n\s+Rule \$kubernetes_namespace_name \^\(tenant-b\)\$ tenant\.tenant-b\.kube false\n'
+          pattern: 'Name rewrite_tag\n\s+Match kube\.var\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n\s+Rule \$kubernetes_namespace_name \^\(tenant-b\)\$ tenant\.tenant-b\.kube false\n'
 
   - it: writes one output per monitored tenant, to that tenant's vlinsert
     asserts:
