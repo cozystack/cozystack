@@ -21,7 +21,17 @@ tests:
               readonly: true
             Bob_1: {}
 
-  - it: renders no bucket-system release when there are no users
+  - it: hands on an empty map when there are no users
     asserts:
-      - hasDocuments:
-          count: 0
+      - equal:
+          path: spec.values.users
+          value: {}
+
+  - it: does not wait on a release that may hold no resources
+    asserts:
+      - equal:
+          path: spec.install.disableWait
+          value: true
+      - equal:
+          path: spec.upgrade.disableWait
+          value: true
