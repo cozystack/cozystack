@@ -1,4 +1,4 @@
 cozyplane-kpr:
   # The cozyplane release's image by tag and digest, for mirroring and
   # promotion; the vendored chart pins a digest only.
-  image: ghcr.io/lllamnyp/cozyplane-kpr:v0.1.6@sha256:15efe1e0cc9bccd1aea3451fa0e24a16ec4a477ab79c1351244c460c89f49ef5
+  image: ghcr.io/lllamnyp/cozyplane-kpr:v0.1.7@sha256:10adc0415a816a0396802b4edfe25c6c37762630bdcfaf7babc84df3dd6e8db1
