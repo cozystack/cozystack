@@ -14,8 +14,10 @@ kind: Policy
 omitStages:
   - RequestReceived
 rules:
-  # Who issued or revoked which account, and when. Metadata is all there is to
-  # record for a proxied request, and all there must ever be for this resource.
+  # Who issued or revoked which account, and when, and who browsed a bucket as
+  # one. Metadata is all there is to record for a proxied request, and all
+  # there must ever be for this resource: an answer of credentials/objects
+  # carries signed links to the objects.
   - level: Metadata
     resources:
       - group: core.cozystack.io
@@ -23,6 +25,7 @@ rules:
           - credentials
           - credentials/mint
           - credentials/revoke
+          - credentials/objects
   # Account Secrets and the tenantsecrets view carry stored password forms;
   # Metadata keeps their data out of the log.
   - level: Metadata

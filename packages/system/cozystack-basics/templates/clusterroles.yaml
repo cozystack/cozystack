@@ -66,6 +66,13 @@ rules:
   - credentials/mint
   - credentials/revoke
   verbs: ["create"]
+# Browsing a bucket acts in it with an account's keys: reading its objects,
+# and, on an account that is not read-only, uploading and deleting them.
+- apiGroups:
+  - core.cozystack.io
+  resources:
+  - credentials/objects
+  verbs: ["get", "create", "delete"]
 ---
 # == view cluster role ==
 # Aggregates all roles labeled for view access
@@ -337,6 +344,15 @@ rules:
   - credentials/revoke
   verbs:
   - create
+# Browsing a bucket reads and changes its objects with an account's keys,
+# which a mint would hand out anyway, so it sits at the same tier.
+- apiGroups: ["core.cozystack.io"]
+  resources:
+  - credentials/objects
+  verbs:
+  - get
+  - create
+  - delete
 - apiGroups: ["local.sdn.cozystack.io"]
   resources:
   - endpointattachments
