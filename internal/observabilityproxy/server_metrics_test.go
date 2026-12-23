@@ -309,11 +309,13 @@ func TestDefaultMetricsUpstreamURL(t *testing.T) {
 	}
 }
 
-// exportUpstream answers the series count with n series and the export
-// with lines series.
+// exportUpstream answers the series count with n series, the exact count
+// and the export with lines series.
 func exportUpstream(n, lines int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/query":
+			_, _ = io.WriteString(w, `{"status":"success","isPartial":false,"data":{"resultType":"vector","result":[{"metric":{},"value":[1,"`+strconv.Itoa(lines)+`"]}]}}`)
 		case "/api/v1/series":
 			data := make([]string, min(n, mustAtoi(r.PostForm.Get("limit"))))
 			for i := range data {
@@ -365,8 +367,68 @@ func TestServerMetricsExport(t *testing.T) {
 	if got := h.status(http.MethodGet, path, "good"); got != http.StatusUnprocessableEntity {
 		t.Errorf("export over the cap answered %d, want 422", got)
 	}
-	if reqs := h.requests(); len(reqs) != 1 {
-		t.Errorf("export over the cap reached the store: %+v", reqs)
+	if reqs := h.requests(); len(reqs) != 2 || reqs[1].path != "/api/v1/query" {
+		t.Errorf("export over the cap: upstream requests = %+v, want both counts only", reqs)
+	}
+}
+
+// vmselect lists the series of whole UTC days, so a list over the cap
+// decides nothing by itself: the series with samples in the window do.
+func TestServerMetricsExportCountsExactWindow(t *testing.T) {
+	start, end := testNow.Add(-time.Hour), testNow.Add(-55*time.Minute)
+	path := metricsRoot + "api/v1/export?match[]=up&match[]=" + url.QueryEscape(`{job="a"} # b`) + "&start=" + unix(start) + "&end=" + unix(end)
+
+	h := newHarness(t, Config{}, exportUpstream(4, 3))
+	if got := h.status(http.MethodGet, path, "good"); got != http.StatusOK {
+		t.Fatalf("export with 3 series in its window on a day of 4 answered %d, want 200", got)
+	}
+	reqs := h.requests()
+	if len(reqs) != 3 || reqs[1].path != "/api/v1/query" || reqs[2].path != "/api/v1/export" {
+		t.Fatalf("upstream requests = %+v", reqs)
+	}
+	form := reqs[1].form
+	if got, want := form.Get("query"), "count(union(last_over_time(up\n[300001ms]),last_over_time({job=\"a\"} # b\n[300001ms])))"; got != want {
+		t.Errorf("query = %q, want %q", got, want)
+	}
+	if got, want := form.Get("time"), formatTime(end); got != want {
+		t.Errorf("time = %s, want the export's end %s", got, want)
+	}
+	if form.Get("nocache") != "1" {
+		t.Error("without nocache vmselect shifts the window by its latency offset")
+	}
+	if !slices.Equal(form["extra_filters[]"], wantMetricsScope) {
+		t.Errorf("scope = %q", form["extra_filters[]"])
+	}
+
+	exact := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/query" {
+				exportUpstream(4, 0)(w, r)
+				return
+			}
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+		want int
+	}{
+		{"no series in the window", http.StatusOK, `{"status":"success","data":{"result":[]}}`, http.StatusOK},
+		{"store refuses the exact count", http.StatusUnprocessableEntity, `{"status":"error","error":"too many samples"}`, http.StatusUnprocessableEntity},
+		{"partial", http.StatusOK, `{"status":"success","isPartial":true,"data":{"result":[{"value":[1,"1"]}]}}`, http.StatusBadGateway},
+		{"status error", http.StatusOK, `{"status":"error"}`, http.StatusBadGateway},
+		{"truncated", http.StatusOK, `{"status":"success"`, http.StatusBadGateway},
+		{"no value", http.StatusOK, `{"status":"success","data":{"result":[{}]}}`, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Config{}, exact(tc.code, tc.body))
+			if got := h.status(http.MethodGet, path, "good"); got != tc.want {
+				t.Fatalf("answered %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -419,6 +481,8 @@ func fatSeriesUpstream(n, pad int) http.HandlerFunc {
 				_, _ = io.WriteString(w, `{"__name__":"up","id":"`+filler+`","i":"`+strconv.Itoa(i)+`"}`)
 			}
 			_, _ = io.WriteString(w, `]}`)
+		case "/api/v1/query":
+			_, _ = io.WriteString(w, `{"status":"success","data":{"result":[{"metric":{},"value":[1,"`+strconv.Itoa(n)+`"]}]}}`)
 		case "/api/v1/export":
 			for i := range n {
 				_, _ = io.WriteString(w, `{"metric":{"i":"`+strconv.Itoa(i)+`"},"values":[1],"timestamps":[1]}`+"\n")

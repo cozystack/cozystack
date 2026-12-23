@@ -384,6 +384,11 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 // search; the answer is read as a stream and its elements are counted, not
 // kept, so a list of large label sets under the cap is not refused for its
 // size.
+//
+// vmselect rounds the window of that list to whole UTC days, so it also
+// names series without a sample in the window. A list over limit is
+// therefore only a reason to count exactly, which reads the samples of the
+// whole window; an export under limit goes ahead on the list alone.
 func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, limit int) *HTTPError {
 	params := url.Values{}
 	for _, k := range []string{"match[]", "extra_filters[]", "start", "end", "timeout"} {
@@ -409,13 +414,91 @@ func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store m
 	}
 	switch {
 	case count > limit:
-		return errorf(http.StatusUnprocessableEntity, "the export matches more than %d series; narrow match[] or the window", limit)
+		return s.checkExportSeriesExact(ctx, r, store, req, limit)
 	case status != "success":
 		return errorf(http.StatusBadGateway, "metrics store answered status %q", status)
 	case partial:
 		return errorf(http.StatusBadGateway, "metrics store answered a partial series list")
 	}
 	return nil
+}
+
+// checkExportSeriesExact refuses an export of more than limit series that
+// have a sample in its window. It runs after vmselect has accepted every
+// match[] as a plain selector, so none of them can close the call it is
+// pasted into; the scope in extra_filters[] applies to each of them anyway.
+func (s *Server) checkExportSeriesExact(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, limit int) *HTTPError {
+	over := errorf(http.StatusUnprocessableEntity, "the export matches more than %d series; narrow match[] or the window", limit)
+	params := url.Values{}
+	for _, k := range []string{"extra_filters[]", "timeout"} {
+		params[k] = req.params[k]
+	}
+	params.Set("query", exportCountQuery(req))
+	params.Set("time", req.params.Get("end"))
+	// Without it vmselect moves a query near its clock back by the latency
+	// offset, and the window with it.
+	params.Set("nocache", "1")
+	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/api/v1/query", params, "metrics store", nil)
+	if herr != nil {
+		return herr
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		// The store would not count that many series or samples; the list
+		// is already over the cap, so its answer stands.
+		slog.Debug("exact export count refused", "namespace", store.tenant, "status", resp.StatusCode, "error", readErrorMessage(resp.Body))
+		return over
+	}
+	var answer struct {
+		Status    string `json:"status"`
+		IsPartial bool   `json:"isPartial"`
+		Data      struct {
+			Result []struct {
+				Value [2]json.RawMessage `json:"value"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&answer); err != nil {
+		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			return errorf(http.StatusGatewayTimeout, "metrics store did not answer in time")
+		}
+		return errorf(http.StatusBadGateway, "reading the export's series count: %v", err)
+	}
+	switch {
+	case answer.Status != "success":
+		return errorf(http.StatusBadGateway, "metrics store answered status %q", answer.Status)
+	case answer.IsPartial:
+		return errorf(http.StatusBadGateway, "metrics store answered a partial series count")
+	case len(answer.Data.Result) == 0:
+		// count over nothing answers no series: the window is empty.
+		return nil
+	}
+	var value string
+	if err := json.Unmarshal(answer.Data.Result[0].Value[1], &value); err != nil {
+		return errorf(http.StatusBadGateway, "reading the export's series count: %v", err)
+	}
+	count, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return errorf(http.StatusBadGateway, "reading the export's series count: %v", err)
+	}
+	if count > float64(limit) {
+		return over
+	}
+	return nil
+}
+
+// exportCountQuery counts the series with a sample in the export's window,
+// both ends included; a rollup window leaves its start out, hence the
+// extra millisecond. union drops a series that several match[] select, by
+// its full label set with the name, which last_over_time keeps. A selector
+// may end in a comment, so each is closed on a new line.
+func exportCountQuery(req metricsRequest) string {
+	window := req.to.UnixMilli() - req.from.UnixMilli() + 1
+	rollups := make([]string, 0, len(req.params["match[]"]))
+	for _, m := range req.params["match[]"] {
+		rollups = append(rollups, fmt.Sprintf("last_over_time(%s\n[%dms])", m, window))
+	}
+	return "count(union(" + strings.Join(rollups, ",") + "))"
 }
 
 // countSeries reads a /api/v1/series answer token by token and counts the
