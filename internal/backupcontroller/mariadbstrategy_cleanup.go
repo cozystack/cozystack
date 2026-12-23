@@ -306,9 +306,9 @@ func contestedMariaDBDump(ctx context.Context, lister s3ObjectLister, reader cli
 // activeRestoreOf names a restore from backup that has not finished: a
 // RestoreJob of it, or an operator Restore reading the dump of opName, the
 // operator Backup it was made of; "" when there is none. The operator
-// Restore is checked on its own because a RestoreJob can fail, on its
-// deadline, while the Restore it created keeps reading the dump.
-// mariadb-operator marks a Restore Complete=True once its Job has
+// Restore is checked on its own because a RestoreJob can be gone, or have
+// failed for a reason other than its import, while the Restore still reads
+// the dump. mariadb-operator marks a Restore Complete=True once its Job has
 // completed or failed.
 func (r *BackupReconciler) activeRestoreOf(ctx context.Context, backup *backupsv1alpha1.Backup, opName string) (string, error) {
 	list := &backupsv1alpha1.RestoreJobList{}

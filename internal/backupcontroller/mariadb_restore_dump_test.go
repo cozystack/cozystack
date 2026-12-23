@@ -69,7 +69,7 @@ func newMariaDBRestoreFixture(t *testing.T, driverMD map[string]string, lister *
 	}
 	started := metav1.Now()
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj", UID: "rj-uid"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef:            corev1.LocalObjectReference{Name: backup.Name},
 			TargetApplicationRef: &corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "target", APIGroup: &apps},

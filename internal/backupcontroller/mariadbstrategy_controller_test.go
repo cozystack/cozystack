@@ -1191,6 +1191,12 @@ func TestReconcileMariaDBRestore_CompleteConditionOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reconcileMariaDBRestore: %v", err)
 			}
+			// A run given up on is stopped first, and failed on the next pass.
+			if tc.expired && rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseRunning {
+				if res, err = r.reconcileMariaDBRestore(context.Background(), rj, cozyBackup); err != nil {
+					t.Fatalf("reconcileMariaDBRestore after the stop: %v", err)
+				}
+			}
 
 			stored := &backupsv1alpha1.RestoreJob{}
 			if err := c.Get(context.Background(), client.ObjectKeyFromObject(seed), stored); err != nil {

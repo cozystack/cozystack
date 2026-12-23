@@ -169,7 +169,7 @@ rules:
 # the BackupJob path, and create k8s.mariadb.com/Restore CRs on the
 # RestoreJob path. A Backup is deleted once the dump it wrote is, when its
 # Cozystack Backup is deleted, or when its BackupJob gives up on it before
-# it completes; a Restore is never deleted.
+# it completes; a Restore is deleted when its RestoreJob gives up on it.
 - apiGroups: ["k8s.mariadb.com"]
   resources: ["mariadbs"]
   verbs: ["get", "list", "watch"]
@@ -178,7 +178,7 @@ rules:
   verbs: ["get", "list", "watch", "create", "delete"]
 - apiGroups: ["k8s.mariadb.com"]
   resources: ["restores"]
-  verbs: ["get", "list", "watch", "create"]
+  verbs: ["get", "list", "watch", "create", "delete"]
 # MongoDB strategy: read the operator-side PerconaServerMongoDB CR to gate on
 # the backup preconditions, create one-shot PerconaServerMongoDBBackup CRs on the
 # BackupJob path, and create PerconaServerMongoDBRestore CRs on the RestoreJob

@@ -218,6 +218,16 @@ type RestoreSpec struct {
 	BackupRef          *BackupReference `json:"backupRef,omitempty"`
 	Databases          []string         `json:"databases,omitempty"`
 	TargetRecoveryTime string           `json:"targetRecoveryTime,omitempty"`
+
+	// InheritMetadata is set by the operator on the Job and the pods of the
+	// Restore.
+	InheritMetadata *Metadata `json:"inheritMetadata,omitempty"`
+}
+
+// Metadata mirrors the operator-side Metadata.
+type Metadata struct {
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // RestoreStatus mirrors Restore.status. Same condition convention as

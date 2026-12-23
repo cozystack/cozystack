@@ -50,12 +50,17 @@ func restoreAhead(ctx context.Context, reader client.Reader, c client.Client, rj
 		if other.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded || other.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
 			continue
 		}
-		if !other.DeletionTimestamp.IsZero() || !restoreGoesFirst(other, rj) {
+		if !restoreGoesFirst(other, rj) {
 			continue
 		}
 		otherTarget, ok, err := restoreJobTarget(ctx, c, other)
 		if err != nil {
 			return "", err
+		}
+		// Only the MariaDB driver keeps a deleted job until its import has
+		// stopped.
+		if !other.DeletionTimestamp.IsZero() && (otherTarget.Kind != mariadbAppKind || !restoreJobStarted(other)) {
+			continue
 		}
 		if ok && sameApplication(otherTarget, target) && (first == nil || restoreGoesFirst(other, first)) {
 			first = other

@@ -58,9 +58,15 @@ const (
 	mariadbDumpFileKey = "k8s.mariadb.com/dump-file"
 	mariadbDumpTimeKey = "k8s.mariadb.com/dump-time"
 
-	// UID of the RestoreJob an operator Restore was created for. The labels
-	// carry only its name, which a later RestoreJob can take.
+	// UID of the RestoreJob an operator Restore was created for, on the
+	// Restore and, through its inheritMetadata, on the Job and the pods of
+	// the import. The other labels carry only the name of the RestoreJob,
+	// which a later one can take.
 	mariadbRestoreJobUIDLabel = "backups.cozystack.io/restore-job-uid"
+
+	// Ready reason of a RestoreJob whose import is being stopped. Nothing
+	// else sets it, and the failure that follows replaces it.
+	mariadbReasonRestoreStopping = "RestoreStopping"
 
 	// Polling cadence for the operator Backup/Restore lifecycle.
 	mariadbPollInterval = 5 * time.Second
@@ -362,7 +368,7 @@ func (r *BackupJobReconciler) failMariaDBBackupJob(ctx context.Context, j *backu
 			continue
 		}
 		// Read before the delete, which takes the run's Job and pods with it.
-		stuck := r.mariadbRunStuckReason(ctx, run)
+		stuck := mariadbRunStuckReason(ctx, r.Client, run.Namespace, run.Name)
 		// The preconditions keep a run that completes after the listing from
 		// being deleted: the delete then conflicts and the next pass sees it.
 		policy := metav1.DeletePropagationBackground
@@ -399,12 +405,13 @@ func (r *BackupJobReconciler) failMariaDBBackupJob(ctx context.Context, j *backu
 }
 
 // mariadbRunStuckReason names what held up a run's pod, or "" when it
-// cannot tell. The operator names the Job after the run, and the Job
-// controller labels its pods with job-name.
-func (r *BackupJobReconciler) mariadbRunStuckReason(ctx context.Context, run *mariadbtypes.Backup) string {
+// cannot tell. A run is an operator Backup or Restore. The operator names
+// the Job after the run, and the Job controller labels its pods with
+// job-name.
+func mariadbRunStuckReason(ctx context.Context, c client.Reader, namespace, name string) string {
 	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.InNamespace(run.Namespace), client.MatchingLabels{"job-name": run.Name}); err != nil {
-		getLogger(ctx).Info("cannot read the pods of an operator Backup", "operatorBackup", run.Name, "error", err)
+	if err := c.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels{"job-name": name}); err != nil {
+		getLogger(ctx).Info("cannot read the pods of a mariadb-operator run", "run", name, "namespace", namespace, "error", err)
 		return ""
 	}
 	for i := range pods.Items {
@@ -764,6 +771,90 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 			"spec.options is not valid JSON; falling back to defaults: %v", err)
 	}
 
+	mdbRestore, unfinished, err := r.findMariaDBRestoreForJob(ctx, restoreJob)
+	if err != nil {
+		// Retried: failing the RestoreJob here could fail it under an
+		// operator Restore that is running.
+		return ctrl.Result{}, fmt.Errorf("find k8s.mariadb.com/Restore of RestoreJob %s/%s: %w", restoreJob.Namespace, restoreJob.Name, err)
+	}
+	if mdbRestore == nil {
+		// Either this driver deleted the Restore, or somebody else did. A
+		// new import must not start beside what is left of that one.
+		message := restoreJob.Status.Message
+		if message == "" {
+			message = "the k8s.mariadb.com/Restore of this RestoreJob was deleted"
+		}
+		if stopped, err := r.stopMariaDBImport(ctx, restoreJob, nil, message); err != nil || !stopped {
+			return ctrl.Result{RequeueAfter: mariadbPollInterval}, err
+		}
+		if restoreJob.Status.Message != "" {
+			return r.markRestoreJobFailed(ctx, restoreJob, restoreJob.Status.Message+
+				"; the import was stopped, and the target database may be partly restored")
+		}
+		if unfinished != "" {
+			return r.markRestoreJobFailedReason(ctx, restoreJob, ConditionReasonConcurrentRestore, fmt.Sprintf(
+				"k8s.mariadb.com/Restore %s/%s of an earlier RestoreJob with this name has not finished; create a new RestoreJob once it has finished or is deleted",
+				restoreJob.Namespace, unfinished))
+		}
+		return r.startMariaDBRestore(ctx, restoreJob, backup, target, options)
+	}
+
+	cond := apimeta.FindStatusCondition(mdbRestore.Status.Conditions, mariadbtypes.ConditionTypeComplete)
+	switch {
+	case cond != nil && cond.Reason == mariadbtypes.ConditionReasonJobFailed:
+		return r.markRestoreJobFailed(ctx, restoreJob, mariadbJobFailedMessage(ctx, r.Client, "Restore", mdbRestore.Namespace, mdbRestore.Name, cond))
+
+	case cond != nil && cond.Status == metav1.ConditionTrue && cond.Reason == mariadbtypes.ConditionReasonJobComplete:
+		now := metav1.Now()
+		restoreJob.Status.CompletedAt = &now
+		restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
+		// Left by stopMariaDBImport when the import completed ahead of it.
+		restoreJob.Status.Message = ""
+		apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionTrue,
+			Reason:  "RestoreCompleted",
+			Message: fmt.Sprintf("k8s.mariadb.com/Restore %s/%s completed", mdbRestore.Namespace, mdbRestore.Name),
+		})
+		if err := r.Status().Update(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
+
+	default:
+		if options.restoreDeadlinePassed(restoreJob) {
+			// The stuck pod is deleted with the import, so it is read first.
+			message := fmt.Sprintf("k8s.mariadb.com/Restore %s/%s did not complete within %s (%s; override via spec.options.restoreTimeoutSeconds)",
+				mdbRestore.Namespace, mdbRestore.Name, options.effectiveRestoreDeadline(), mariadbCompleteDetail(cond))
+			if stuck := mariadbRunStuckReason(ctx, r.Client, mdbRestore.Namespace, mdbRestore.Name); stuck != "" {
+				message += "; " + stuck
+			}
+			_, err := r.stopMariaDBImport(ctx, restoreJob, mdbRestore, message)
+			return ctrl.Result{RequeueAfter: mariadbPollInterval}, err
+		}
+		return r.awaitMariaDBRestore(ctx, restoreJob, mdbRestore)
+	}
+}
+
+// awaitMariaDBRestore polls a running operator Restore. Its status write
+// replaces the reason of an earlier wait, which is over.
+func (r *RestoreJobReconciler) awaitMariaDBRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, restore *mariadbtypes.Restore) (ctrl.Result, error) {
+	if apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+		Type:    "Ready",
+		Status:  metav1.ConditionFalse,
+		Reason:  "RestoreRunning",
+		Message: fmt.Sprintf("waiting for k8s.mariadb.com/Restore %s/%s to complete", restore.Namespace, restore.Name),
+	}) {
+		if err := r.Status().Update(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: mariadbPollInterval}, nil
+}
+
+// startMariaDBRestore creates the operator Restore of a RestoreJob that has
+// none, once its target exists and its dump is chosen.
+func (r *RestoreJobReconciler) startMariaDBRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, target mariadbRestoreTarget, options MariaDBRestoreOptions) (ctrl.Result, error) {
 	sourceBackupName := backup.Spec.DriverMetadata[mariadbBackupNameKey]
 	if sourceBackupName == "" {
 		return r.markRestoreJobFailed(ctx, restoreJob,
@@ -817,80 +908,162 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 		return ctrl.Result{}, err
 	}
 
-	mdbRestore, unfinished, err := r.findMariaDBRestoreForJob(ctx, restoreJob)
+	targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup, options)
+	var refused mariadbRestoreRefused
+	if errors.As(err, &refused) {
+		return r.markRestoreJobFailed(ctx, restoreJob, refused.Error())
+	}
 	if err != nil {
-		// Retried: failing the RestoreJob here could fail it under an
-		// operator Restore that is running.
-		return ctrl.Result{}, fmt.Errorf("find k8s.mariadb.com/Restore of RestoreJob %s/%s: %w", restoreJob.Namespace, restoreJob.Name, err)
+		return r.awaitMariaDBDumpCheck(ctx, restoreJob, options, err)
 	}
-	// The dump is chosen once, as the operator Restore is created; one that
-	// already exists has made its choice.
-	if mdbRestore == nil {
-		if unfinished != "" {
-			return r.markRestoreJobFailedReason(ctx, restoreJob, ConditionReasonConcurrentRestore, fmt.Sprintf(
-				"k8s.mariadb.com/Restore %s/%s of an earlier RestoreJob with this name has not finished; create a new RestoreJob once it has finished or is deleted",
-				restoreJob.Namespace, unfinished))
+	// One created past the deadline would be stopped on the next pass, by
+	// when it can have begun to write.
+	if options.restoreDeadlinePassed(restoreJob) {
+		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+			"the restore was not started within %s (override via spec.options.restoreTimeoutSeconds)",
+			options.effectiveRestoreDeadline()))
+	}
+	mdbRestore, err := r.createMariaDBRestore(ctx, restoreJob, sourceBackupName, targetMDBName, targetTime)
+	if err != nil {
+		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to ensure k8s.mariadb.com/Restore: %v", err))
+	}
+	return r.awaitMariaDBRestore(ctx, restoreJob, mdbRestore)
+}
+
+// stopMariaDBImport stops the import of a RestoreJob by deleting restore,
+// its unfinished operator Restore, which deletes the Job and the pods with
+// it. With no restore it waits for what is left of the import, and reports
+// true once nothing is. Until then the RestoreJob must neither end nor go
+// away: it is what holds the application against other restores and backups,
+// which would otherwise run beside an import still writing.
+//
+// message says why the import is stopped. It is kept in status.message, which
+// is empty for a RestoreJob that has not ended and has stopped nothing.
+func (r *RestoreJobReconciler) stopMariaDBImport(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, restore *mariadbtypes.Restore, message string) (bool, error) {
+	if restore == nil {
+		left, err := r.mariadbImportLeft(ctx, restoreJob)
+		if err != nil || left == "" {
+			return err == nil, err
 		}
-		targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup, options)
-		var refused mariadbRestoreRefused
-		if errors.As(err, &refused) {
-			return r.markRestoreJobFailed(ctx, restoreJob, refused.Error())
-		}
-		if err != nil {
-			return r.awaitMariaDBDumpCheck(ctx, restoreJob, options, err)
-		}
-		// The operator Restore is not deleted when the RestoreJob fails, so
-		// one created past the deadline would run under a failed RestoreJob.
-		if options.restoreDeadlinePassed(restoreJob) {
-			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
-				"the restore was not started within %s (override via spec.options.restoreTimeoutSeconds)",
-				options.effectiveRestoreDeadline()))
-		}
-		if mdbRestore, err = r.createMariaDBRestore(ctx, restoreJob, sourceBackupName, targetMDBName, targetTime); err != nil {
-			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to ensure k8s.mariadb.com/Restore: %v", err))
+		return false, r.reportMariaDBImportStopping(ctx, restoreJob, fmt.Sprintf("%s; stopping the import: waiting for %s to be gone", message, left))
+	}
+	// Already there on a retry, whose Ready says why the last delete failed.
+	if restoreJob.Status.Message != message {
+		restoreJob.Status.Message = message
+		if err := r.reportMariaDBImportStopping(ctx, restoreJob, message+"; stopping the import"); err != nil {
+			return false, err
 		}
 	}
-
-	cond := apimeta.FindStatusCondition(mdbRestore.Status.Conditions, mariadbtypes.ConditionTypeComplete)
-	switch {
-	case cond != nil && cond.Reason == mariadbtypes.ConditionReasonJobFailed:
-		return r.markRestoreJobFailed(ctx, restoreJob, mariadbJobFailedMessage(ctx, r.Client, "Restore", mdbRestore.Namespace, mdbRestore.Name, cond))
-
-	case cond != nil && cond.Status == metav1.ConditionTrue && cond.Reason == mariadbtypes.ConditionReasonJobComplete:
-		now := metav1.Now()
-		restoreJob.Status.CompletedAt = &now
-		restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
-		apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionTrue,
-			Reason:  "RestoreCompleted",
-			Message: fmt.Sprintf("k8s.mariadb.com/Restore %s/%s completed", mdbRestore.Namespace, mdbRestore.Name),
-		})
-		if err := r.Status().Update(ctx, restoreJob); err != nil {
-			return ctrl.Result{}, err
+	if err := r.deleteMariaDBRestore(ctx, restore); err != nil {
+		if updateErr := r.reportMariaDBImportStopping(ctx, restoreJob, fmt.Sprintf("%s; cannot stop the import, retrying: %v", message, err)); updateErr != nil {
+			getLogger(ctx).Info("cannot record the failed operator Restore delete", "restorejob", restoreJob.Name, "error", updateErr)
 		}
-		return ctrl.Result{}, nil
-
-	default:
-		deadline := options.effectiveRestoreDeadline()
-		if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
-			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
-				"k8s.mariadb.com/Restore did not complete within %s (%s; override via spec.options.restoreTimeoutSeconds)",
-				deadline, mariadbCompleteDetail(cond)))
-		}
-		// Replaces the reason of an earlier wait, which is over.
-		if apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "RestoreRunning",
-			Message: fmt.Sprintf("waiting for k8s.mariadb.com/Restore %s/%s to complete", mdbRestore.Namespace, mdbRestore.Name),
-		}) {
-			if err := r.Status().Update(ctx, restoreJob); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{RequeueAfter: mariadbPollInterval}, nil
+		return false, err
 	}
+	return false, nil
+}
+
+// stopDeletedMariaDBImport is stopMariaDBImport for a RestoreJob being
+// deleted. It reports true as well when the job has no import, or a finished
+// one.
+func (r *RestoreJobReconciler) stopDeletedMariaDBImport(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) (bool, error) {
+	restore, _, err := r.findMariaDBRestoreForJob(ctx, restoreJob)
+	if err != nil {
+		// Without the operator's CRDs no import can run.
+		if apimeta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("find k8s.mariadb.com/Restore of RestoreJob %s/%s: %w", restoreJob.Namespace, restoreJob.Name, err)
+	}
+	if restore != nil && mariadbRestoreFinished(restore) {
+		return true, nil
+	}
+	return r.stopMariaDBImport(ctx, restoreJob, restore, "the RestoreJob is being deleted")
+}
+
+// deleteMariaDBRestore deletes an unfinished operator Restore. The
+// preconditions keep an import that completes after the read from being
+// deleted: the delete then conflicts and the next pass sees it. The
+// propagation is not foreground, since mariadb-operator would create the Job
+// again while the Restore waits for it to go.
+func (r *RestoreJobReconciler) deleteMariaDBRestore(ctx context.Context, restore *mariadbtypes.Restore) error {
+	policy := metav1.DeletePropagationBackground
+	err := r.Delete(ctx, restore, &client.DeleteOptions{
+		PropagationPolicy: &policy,
+		Preconditions:     &metav1.Preconditions{UID: &restore.UID, ResourceVersion: &restore.ResourceVersion},
+	})
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("delete k8s.mariadb.com/Restore %s/%s: %w", restore.Namespace, restore.Name, err)
+	}
+	return nil
+}
+
+// mariadbImportLeft names what is left of the import of rj once its operator
+// Restore is gone: a Job that can still start a pod, or a pod that can still
+// write; "" when nothing is. They are read uncached: a pod the cache does not
+// show yet would be taken for one that is gone.
+func (r *RestoreJobReconciler) mariadbImportLeft(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (string, error) {
+	jobs := &batchv1.JobList{}
+	if err := r.apiReader().List(ctx, jobs, client.InNamespace(rj.Namespace)); err != nil {
+		return "", fmt.Errorf("list Jobs in %s: %w", rj.Namespace, err)
+	}
+	left := ""
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		owner := metav1.GetControllerOf(job)
+		if owner != nil && owner.Kind == "Restore" && !batchJobFinished(job) && mariadbImportOf(rj, job.Labels, job.Name) {
+			left = "Job " + job.Name
+		}
+	}
+	pods := &corev1.PodList{}
+	if err := r.apiReader().List(ctx, pods, client.InNamespace(rj.Namespace), client.HasLabels{"job-name"}); err != nil {
+		return "", fmt.Errorf("list the pods of Jobs in %s: %w", rj.Namespace, err)
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed &&
+			mariadbImportOf(rj, pod.Labels, pod.Labels["job-name"]) {
+			left = "pod " + pod.Name
+		}
+	}
+	return left, nil
+}
+
+func batchJobFinished(job *batchv1.Job) bool {
+	for _, c := range job.Status.Conditions {
+		if (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// mariadbImportOf reports whether a Job or a pod with these labels, of the
+// Job jobName, belongs to the import of rj. An import started before the UID
+// was recorded is told by the name of its Job, which is that of the operator
+// Restore, generated from the name of rj. That is asked only while rj is
+// stopping an import, since the run of a BackupJob with the name of rj has
+// the same form of name.
+func mariadbImportOf(rj *backupsv1alpha1.RestoreJob, labels map[string]string, jobName string) bool {
+	if uid := labels[mariadbRestoreJobUIDLabel]; uid != "" {
+		return uid == string(rj.UID)
+	}
+	const maxBase, suffix = 58, 5 // of a name the API server generates
+	base := rj.Name + "-"
+	base = base[:min(len(base), maxBase)]
+	ready := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready")
+	return ready != nil && ready.Reason == mariadbReasonRestoreStopping && strings.HasPrefix(jobName, base) && len(jobName) == len(base)+suffix
+}
+
+// reportMariaDBImportStopping writes the status of a RestoreJob whose import
+// is being stopped, when it has changed.
+func (r *RestoreJobReconciler) reportMariaDBImportStopping(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, message string) error {
+	if !apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+		Type: "Ready", Status: metav1.ConditionFalse, Reason: mariadbReasonRestoreStopping, Message: message,
+	}) {
+		return nil
+	}
+	return r.Status().Update(ctx, restoreJob)
 }
 
 // mariadbRestoreRefused is why the dump a RestoreJob asks for cannot be
@@ -1095,6 +1268,9 @@ func (r *RestoreJobReconciler) createMariaDBRestore(ctx context.Context, rj *bac
 				Name: sourceBackupName,
 			},
 			TargetRecoveryTime: targetRecoveryTime,
+			InheritMetadata: &mariadbtypes.Metadata{
+				Labels: map[string]string{mariadbRestoreJobUIDLabel: string(rj.UID)},
+			},
 		},
 	}
 	if err := r.Create(ctx, obj); err != nil {
@@ -1307,8 +1483,9 @@ func buildMariaDBBackupStorage(in strategyv1alpha1.MariaDBStorageTemplate) (mari
 // so the boundary parses lazily and keeps behaviour permissive.
 type MariaDBRestoreOptions struct {
 	// RestoreTimeoutSeconds caps the time the driver waits for the
-	// k8s.mariadb.com/Restore to terminate before it marks the RestoreJob
-	// Failed. Zero or unset falls back to mariadbDefaultRestoreDeadline.
+	// k8s.mariadb.com/Restore to terminate before it stops the import and
+	// marks the RestoreJob Failed. Zero or unset falls back to
+	// mariadbDefaultRestoreDeadline.
 	// +optional
 	RestoreTimeoutSeconds int64OrString `json:"restoreTimeoutSeconds,omitempty"`
 
