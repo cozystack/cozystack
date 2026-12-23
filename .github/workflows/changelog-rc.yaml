@@ -128,8 +128,7 @@ jobs:
     with:
       rc_tag: ${{ needs.parse.outputs.rc_tag }}
     secrets:
-      COZYSTACK_CI_APP_ID: ${{ secrets.COZYSTACK_CI_APP_ID }}
-      COZYSTACK_CI_PRIVATE_KEY: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
       COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
 
   # Commit the produced changelog onto the rc staging branch. Unlike promote-rc's
@@ -138,6 +137,7 @@ jobs:
   # action, so an empty result fails LOUDLY (first step) instead of finishing
   # green with nothing committed.
   commit:
+    environment: release
     name: Commit changelog to rc staging branch
     needs: [parse, generate]
     if: ${{ !cancelled() && needs.generate.result == 'success' }}
@@ -165,13 +165,14 @@ jobs:
 
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
           # Scope the token to this repo only — it never touches other repos.
           repositories: ${{ github.event.repository.name }}
+          permission-contents: write
 
       # The rc staging branch's existence was already verified UP FRONT in the
       # parse job (before generation), so it is not re-checked here — a checkout
@@ -224,8 +225,8 @@ jobs:
           RC_BRANCH: ${{ needs.parse.outputs.rc_branch }}
         run: |
           set -euo pipefail
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}"
           git add "docs/changelogs/v${STABLE_VERSION}.md"
           if git diff --cached --quiet; then

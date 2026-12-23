@@ -667,23 +667,29 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
     exit 1
   }
 
-  # The AI secret pair (and the Copilot token) must be forwarded, or generation
-  # cannot mint its read-only token.
-  for s in COZYSTACK_CI_APP_ID COZYSTACK_CI_PRIVATE_KEY COPILOT_GITHUB_TOKEN; do
+  # The release App's key and the Copilot token must be forwarded. The key is
+  # an environment secret: a caller that leaves it out hands the core an empty
+  # string, and only the core's job, which runs in the release environment,
+  # receives its value.
+  for s in RELEASE_APP_PRIVATE_KEY COPILOT_GITHUB_TOKEN; do
     printf '%s\n' "$block" | grep -q "$s:" || {
       echo "promote-rc's changelog job does not pass secret '$s' to the reusable core." >&2
       exit 1
     }
   done
 
-  # The reusable core must actually declare those three secrets, or a caller that
-  # forgets one would fail only at the AI step rather than at parse time.
-  for s in COZYSTACK_CI_APP_ID COZYSTACK_CI_PRIVATE_KEY COPILOT_GITHUB_TOKEN; do
-    grep -q "$s:" "$GENERATE" || {
+  # The reusable core must declare both, or a caller that forgets one would
+  # fail only at the token or AI step rather than at parse time.
+  for s in RELEASE_APP_PRIVATE_KEY COPILOT_GITHUB_TOKEN; do
+    grep -q "^      $s:" "$GENERATE" || {
       echo "changelog-generate.yaml does not declare secret '$s' in its workflow_call interface." >&2
       exit 1
     }
   done
+  printf '%s\n' "$(job_block changelog "$GENERATE")" | code_lines | grep -qE '^\s+environment: release$' || {
+    echo "changelog-generate.yaml's changelog job does not run in the release environment." >&2
+    exit 1
+  }
 }
 
 # 17. open-pr consumes the reusable core's `present` output through
@@ -810,7 +816,7 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
     echo "has forked the generation logic instead of sharing it with promote-rc." >&2
     exit 1
   }
-  for s in COZYSTACK_CI_APP_ID COZYSTACK_CI_PRIVATE_KEY COPILOT_GITHUB_TOKEN; do
+  for s in RELEASE_APP_PRIVATE_KEY COPILOT_GITHUB_TOKEN; do
     printf '%s\n' "$gen_block" | grep -q "$s:" || {
       echo "changelog-rc's generate job does not pass secret '$s' to the reusable core." >&2
       exit 1
