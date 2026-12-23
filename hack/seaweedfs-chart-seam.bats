@@ -11,8 +11,8 @@
 # the data-plane chart with exactly that, the way helm-controller does.
 #
 # What it leaves out: the tenant's cozystack-values Secret, which the release
-# also takes through valuesFrom; the tenant chart writes only _cluster and
-# _namespace into it (packages/apps/tenant/templates/namespace.yaml). The live
+# also takes through valuesFrom; cozystack-controller writes only _cluster and
+# _namespace into it (internal/controller/tenantclaim/namespace.go). The live
 # merge, Secret included, is asserted by hack/e2e-chainsaw/seaweedfs/.
 #
 # Run with: bats hack/seaweedfs-chart-seam.bats

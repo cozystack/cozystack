@@ -13,6 +13,8 @@ set:
   monitoring: true
 tests:
   - it: scopes the read egress to only the Grafana pods
+    set:
+      _tenantNamespace: tenant-ktj-deep
     documentSelector:
       path: metadata.name
       value: tenant-ktj-deep-egress-traces-central-read
@@ -26,6 +28,8 @@ tests:
             "k8s:app": grafana
 
   - it: allows only the tenant-root vmauth port, at any tenant depth
+    set:
+      _tenantNamespace: tenant-ktj-deep
     documentSelector:
       path: metadata.name
       value: tenant-ktj-deep-egress-traces-central-read
@@ -46,6 +50,7 @@ tests:
   - it: does not render by default (tracingCentral unset)
     set:
       tracingCentral: false
+      _tenantNamespace: tenant-ktj-deep
     asserts:
       - hasDocuments:
           count: 0
@@ -53,11 +58,14 @@ tests:
   - it: does not render when monitoring is off (no Grafana to grant it to)
     set:
       monitoring: false
+      _tenantNamespace: tenant-ktj-deep
     asserts:
       - hasDocuments:
           count: 0
 
   - it: never renders for tenant-root, which hosts the shared store
+    set:
+      _tenantNamespace: tenant-root
     release:
       name: tenant-root
       namespace: tenant-root

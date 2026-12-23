@@ -29,7 +29,11 @@ type chartConfig struct {
 var chartConfigs = map[string]chartConfig{
 	"postgres":   {args: []string{"--api-versions", "keda.sh/v1alpha1"}},
 	"kubernetes": {args: []string{"--api-versions", "sdn.cozystack.io/v1alpha1/VPC"}},
-	"tenant":     {release: "tenant-sub", args: []string{"--api-versions", "v1.edp.epam.com/v1"}},
+	// The tenant's namespace comes from cozystack-controller, never from a spec.
+	"tenant": {
+		release: "tenant-sub",
+		args:    []string{"--api-versions", "v1.edp.epam.com/v1", "--set-string", "_tenantNamespace=tenant-test-sub"},
+	},
 	"kubernetes-nodes": {
 		release: "kubernetes-nodes-render-check",
 		args:    []string{"--set-string", "cluster=render", "--api-versions", "sdn.cozystack.io/v1alpha1/VPC"},

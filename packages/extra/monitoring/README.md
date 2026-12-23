@@ -11,35 +11,35 @@
 
 ### Metrics storage configuration
 
-| Name                                             | Description                                 | Type       | Value   |
-| ------------------------------------------------ | ------------------------------------------- | ---------- | ------- |
-| `metricsStorages`                                | Configuration of metrics storage instances. | `[]object` | `[...]` |
-| `metricsStorages[i].name`                        | Name of the storage instance.               | `string`   | `""`    |
-| `metricsStorages[i].retentionPeriod`             | Retention period for metrics.               | `string`   | `""`    |
-| `metricsStorages[i].deduplicationInterval`       | Deduplication interval for metrics.         | `string`   | `""`    |
-| `metricsStorages[i].storage`                     | Persistent volume size.                     | `string`   | `10Gi`  |
-| `metricsStorages[i].storageClassName`            | StorageClass used for the data.             | `string`   | `""`    |
-| `metricsStorages[i].vminsert`                    | Configuration for vminsert.                 | `object`   | `{}`    |
-| `metricsStorages[i].vminsert.minAllowed`         | Minimum guaranteed resources.               | `object`   | `{}`    |
-| `metricsStorages[i].vminsert.minAllowed.cpu`     | CPU request.                                | `quantity` | `""`    |
-| `metricsStorages[i].vminsert.minAllowed.memory`  | Memory request.                             | `quantity` | `""`    |
-| `metricsStorages[i].vminsert.maxAllowed`         | Maximum allowed resources.                  | `object`   | `{}`    |
-| `metricsStorages[i].vminsert.maxAllowed.cpu`     | CPU limit.                                  | `quantity` | `""`    |
-| `metricsStorages[i].vminsert.maxAllowed.memory`  | Memory limit.                               | `quantity` | `""`    |
-| `metricsStorages[i].vmselect`                    | Configuration for vmselect.                 | `object`   | `{}`    |
-| `metricsStorages[i].vmselect.minAllowed`         | Minimum guaranteed resources.               | `object`   | `{}`    |
-| `metricsStorages[i].vmselect.minAllowed.cpu`     | CPU request.                                | `quantity` | `""`    |
-| `metricsStorages[i].vmselect.minAllowed.memory`  | Memory request.                             | `quantity` | `""`    |
-| `metricsStorages[i].vmselect.maxAllowed`         | Maximum allowed resources.                  | `object`   | `{}`    |
-| `metricsStorages[i].vmselect.maxAllowed.cpu`     | CPU limit.                                  | `quantity` | `""`    |
-| `metricsStorages[i].vmselect.maxAllowed.memory`  | Memory limit.                               | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage`                   | Configuration for vmstorage.                | `object`   | `{}`    |
-| `metricsStorages[i].vmstorage.minAllowed`        | Minimum guaranteed resources.               | `object`   | `{}`    |
-| `metricsStorages[i].vmstorage.minAllowed.cpu`    | CPU request.                                | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage.minAllowed.memory` | Memory request.                             | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage.maxAllowed`        | Maximum allowed resources.                  | `object`   | `{}`    |
-| `metricsStorages[i].vmstorage.maxAllowed.cpu`    | CPU limit.                                  | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage.maxAllowed.memory` | Memory limit.                               | `quantity` | `""`    |
+| Name                                             | Description                                                                                               | Type       | Value   |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------- | ---------- | ------- |
+| `metricsStorages`                                | Configuration of metrics storage instances.                                                               | `[]object` | `[...]` |
+| `metricsStorages[i].name`                        | Name of the storage instance.                                                                             | `string`   | `""`    |
+| `metricsStorages[i].retentionPeriod`             | Retention period for metrics.                                                                             | `string`   | `""`    |
+| `metricsStorages[i].deduplicationInterval`       | Deduplication interval for metrics. Defaults to 5m for a storage named longterm and to 15s for any other. | `string`   | `""`    |
+| `metricsStorages[i].storage`                     | Persistent volume size.                                                                                   | `string`   | `10Gi`  |
+| `metricsStorages[i].storageClassName`            | StorageClass used for the data.                                                                           | `string`   | `""`    |
+| `metricsStorages[i].vminsert`                    | Configuration for vminsert.                                                                               | `object`   | `{}`    |
+| `metricsStorages[i].vminsert.minAllowed`         | Minimum guaranteed resources.                                                                             | `object`   | `{}`    |
+| `metricsStorages[i].vminsert.minAllowed.cpu`     | CPU request.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vminsert.minAllowed.memory`  | Memory request.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vminsert.maxAllowed`         | Maximum allowed resources.                                                                                | `object`   | `{}`    |
+| `metricsStorages[i].vminsert.maxAllowed.cpu`     | CPU limit.                                                                                                | `quantity` | `""`    |
+| `metricsStorages[i].vminsert.maxAllowed.memory`  | Memory limit.                                                                                             | `quantity` | `""`    |
+| `metricsStorages[i].vmselect`                    | Configuration for vmselect.                                                                               | `object`   | `{}`    |
+| `metricsStorages[i].vmselect.minAllowed`         | Minimum guaranteed resources.                                                                             | `object`   | `{}`    |
+| `metricsStorages[i].vmselect.minAllowed.cpu`     | CPU request.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vmselect.minAllowed.memory`  | Memory request.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vmselect.maxAllowed`         | Maximum allowed resources.                                                                                | `object`   | `{}`    |
+| `metricsStorages[i].vmselect.maxAllowed.cpu`     | CPU limit.                                                                                                | `quantity` | `""`    |
+| `metricsStorages[i].vmselect.maxAllowed.memory`  | Memory limit.                                                                                             | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage`                   | Configuration for vmstorage.                                                                              | `object`   | `{}`    |
+| `metricsStorages[i].vmstorage.minAllowed`        | Minimum guaranteed resources.                                                                             | `object`   | `{}`    |
+| `metricsStorages[i].vmstorage.minAllowed.cpu`    | CPU request.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage.minAllowed.memory` | Memory request.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage.maxAllowed`        | Maximum allowed resources.                                                                                | `object`   | `{}`    |
+| `metricsStorages[i].vmstorage.maxAllowed.cpu`    | CPU limit.                                                                                                | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage.maxAllowed.memory` | Memory limit.                                                                                             | `quantity` | `""`    |
 
 
 ### Logs storage configuration

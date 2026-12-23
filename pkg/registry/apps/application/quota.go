@@ -117,7 +117,7 @@ func (r *REST) declaredQuotasByNamespace(ctx context.Context) (map[string]map[st
 	declared := map[string]map[string]resource.Quantity{}
 	for i := range list.Items {
 		hr := &list.Items[i]
-		name := strings.TrimPrefix(hr.Name, r.releaseConfig.Prefix)
+		namespace := tenantNamespaceOfRelease(hr)
 		quotas, err := declaredQuotasFromHelmRelease(hr)
 		if err != nil {
 			// A malformed tenant must not block an unrelated tenant write; count
@@ -125,7 +125,7 @@ func (r *REST) declaredQuotasByNamespace(ctx context.Context) (map[string]map[st
 			// separately).
 			klog.Warningf("skipping tenant %s/%s with unparseable quotas: %v", hr.Namespace, hr.Name, err)
 		}
-		declared[r.computeTenantNamespace(hr.Namespace, name)] = quotas
+		declared[namespace] = quotas
 	}
 	return declared, nil
 }
@@ -172,7 +172,7 @@ func (r *REST) validateTenantResourceQuotas(ctx context.Context, app *appsv1alph
 	}
 	// The incoming declaration replaces the stored one, so that the child's
 	// sub-tree draws what the child declares from the child.
-	childNamespace := r.computeTenantNamespace(app.Namespace, app.Name)
+	childNamespace := r.childTenantNamespace(ctx, app.Namespace, app.Name)
 	declared[childNamespace] = childQuota
 
 	for _, res := range sortedQuotaKeys(childQuota) {

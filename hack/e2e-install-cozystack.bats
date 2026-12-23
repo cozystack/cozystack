@@ -420,34 +420,13 @@
   rm -f "$pf_log"
 }
 
-@test "Aggregated API rejects Tenant name with dashes" {
-  # Regression guard: the tenant Helm chart's tenant.name helper splits the
-  # Release.Name on "-" and fails unless the result is exactly
-  # ["tenant", "<name>"]. The aggregated API must catch tenant names
-  # containing dashes up-front with a tenant-specific error, instead of
-  # silently accepting the Application and letting Flux fail later.
-
-  # Defensive cleanup: if a prior regression left foo-bar in the cluster,
-  # remove it before exercising the validation so we are not observing
-  # stale state. Safe even in the happy path because of --ignore-not-found.
+@test "Aggregated API accepts Tenant name with dashes and allocates its namespace" {
+  # A tenant namespace is allocated by cozystack-controller, not derived
+  # from the tenant name, so a dashed name is fine. The API stores the
+  # Tenant and returns at once; the namespace shows up in status once the
+  # claim is bound.
   kubectl delete tenants.apps.cozystack.io foo-bar -n tenant-root --ignore-not-found
-
-  # Preflight: tenant-root is created by earlier tests in this suite. Fail
-  # loudly if it is missing so this test does not silently trigger an
-  # unrelated "namespace not found" error and misreport as a pass.
-  kubectl get namespace tenant-root
-
-  # --validate=ignore forces kubectl to skip client-side OpenAPI validation
-  # and send the payload straight to the aggregated API. This guarantees the
-  # server-side name check runs and the error we grep for is the tenant
-  # contract error, not a kubectl schema rejection. (--validate=false is the
-  # deprecated alias.)
-  local output rc
-  # Run the apply in its own subshell so we can capture BOTH stdout+stderr
-  # AND the exit code explicitly, without `|| true` swallowing a real failure
-  # mode (e.g. network error, auth failure) that should also fail the test.
-  output=$(
-    kubectl apply --validate=ignore -f - 2>&1 <<EOF
+  kubectl apply -f - <<EOF
 apiVersion: apps.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
@@ -455,24 +434,20 @@ metadata:
   namespace: tenant-root
 spec: {}
 EOF
-  ) && rc=0 || rc=$?
-  echo "kubectl apply exit=$rc, output=$output"
-  # kubectl MUST have failed: success would mean validation regressed.
-  [ "$rc" -ne 0 ]
-  # Assert the tenant-specific message is present (distinguishes from
-  # generic DNS-1035 errors and from network/auth failures).
-  echo "$output" | grep -q "tenant names must"
-  # And assert kubectl did NOT report creation — if validation regressed
-  # into a "warn" variant, the server could still accept the object. A bare
-  # `! echo | grep` is vacuous under cozytest's `set -e` (suppressed for any
-  # command whose status is inverted with `!`), so the regression would slip
-  # through; assert via `if ...; false`.
-  if echo "$output" | grep -qi "created"; then echo "FAIL: kubectl reported the tenant as created — validation must reject it, not warn"; false; fi
-
-  # Post-condition cleanup: even though we expect validation to reject the
-  # create, removing foo-bar unconditionally keeps the cluster clean for
-  # subsequent tests in case validation regresses and the object is created.
-  kubectl delete tenants.apps.cozystack.io foo-bar -n tenant-root --ignore-not-found
+  local ns=""
+  for _ in $(seq 1 60); do
+    ns=$(kubectl get tenants.apps.cozystack.io foo-bar -n tenant-root -o jsonpath='{.status.namespace}')
+    [ -n "$ns" ] && break
+    sleep 2
+  done
+  echo "allocated namespace: ${ns:-<none>}"
+  case "$ns" in
+    tenant-?????) ;;
+    *) echo "FAIL: expected a generated tenant-<suffix> namespace"; false ;;
+  esac
+  kubectl get tenantallocations.internal.cozystack.io "$ns" -o jsonpath='{.spec.claimRef.name}' | grep -qx foo-bar
+  kubectl wait namespace "$ns" --for=jsonpath='{.status.phase}'=Active --timeout=5m
+  kubectl delete tenants.apps.cozystack.io foo-bar -n tenant-root --timeout=5m
 }
 
 @test "Create tenant with isolated mode enabled" {
@@ -714,20 +689,24 @@ EOF
   timeout 60 sh -ec 'until kubectl get hr/tenant-deleteprobe -n tenant-root >/dev/null 2>&1; do sleep 2; done'
   kubectl wait hr/tenant-deleteprobe -n tenant-root --timeout=1m --for=condition=ready
 
-  local selected output rc still_there
-  selected=$(kubectl get namespaces --selector tenant.cozystack.io/tenant-root --field-selector metadata.name=tenant-deleteprobe -o name)
-  [ "$selected" = "namespace/tenant-deleteprobe" ]
+  # The namespace is allocated by cozystack-controller; its name does not
+  # spell the tenant, the Tenant's status says which one it is.
+  local ns selected output rc still_there
+  ns=$(kubectl get tenants.apps.cozystack.io deleteprobe -n tenant-root -o jsonpath='{.status.namespace}')
+  [ -n "$ns" ]
+  selected=$(kubectl get namespaces --selector tenant.cozystack.io/tenant-root --field-selector "metadata.name=$ns" -o name)
+  [ "$selected" = "namespace/$ns" ]
 
-  output=$(kubectl delete namespace tenant-deleteprobe --dry-run=server 2>&1) && rc=0 || rc=$?
+  output=$(kubectl delete namespace "$ns" --dry-run=server 2>&1) && rc=0 || rc=$?
   echo "kubectl delete exit=$rc, output=$output"
   [ "$rc" -ne 0 ]
   echo "$output" | grep -qF "ValidatingAdmissionPolicy 'cozystack-tenant-namespace-delete-policy'"
   echo "$output" | grep -qF 'kubectl delete tenants.apps.cozystack.io deleteprobe --namespace tenant-root.'
 
   kubectl delete tenants.apps.cozystack.io deleteprobe -n tenant-root --timeout=5m
-  kubectl wait namespace/tenant-deleteprobe --for=delete --timeout=5m
-  if ! still_there=$(kubectl get namespace tenant-deleteprobe --ignore-not-found -o name); then
-    echo "FAIL: reading the tenant-deleteprobe namespace did not answer"; false
+  kubectl wait "namespace/$ns" --for=delete --timeout=5m
+  if ! still_there=$(kubectl get namespace "$ns" --ignore-not-found -o name); then
+    echo "FAIL: reading the $ns namespace did not answer"; false
   fi
   if [ -n "$still_there" ]; then echo "FAIL: deleting the Tenant must remove its namespace"; false; fi
 }

@@ -14,6 +14,7 @@ tests:
       resourceQuotas:
         l40s-24c.gpuclass.cozystack.io/devices: 2
         gpuclass.cozystack.io/devices: 4
+      _tenantNamespace: tenant-acme
     asserts:
       - hasDocuments:
           count: 0
@@ -24,6 +25,7 @@ tests:
         cpu: "4"
         h100.gpuclass.cozystack.io/devices: 2
         gpuclass.cozystack.io/devices: 4
+      _tenantNamespace: tenant-acme
     asserts:
       - hasDocuments:
           count: 2
@@ -48,6 +50,7 @@ tests:
     set:
       resourceQuotas:
         a.b.gpuclass.cozystack.io/units: 1
+      _tenantNamespace: tenant-acme
     asserts:
       - hasDocuments:
           count: 0
@@ -58,6 +61,7 @@ tests:
     set:
       resourceQuotas:
         xgpuclass.cozystack.io/devices: 1
+      _tenantNamespace: tenant-acme
     asserts:
       - hasDocuments:
           count: 1
@@ -74,6 +78,7 @@ tests:
     set:
       resourceQuotas:
         nvidia.com/AD102GL_L40S: 1
+      _tenantNamespace: tenant-acme
     asserts:
       - hasDocuments:
           count: 1
@@ -85,6 +90,8 @@ tests:
           pattern: ^tenant-quota$
 
   - it: renders nothing without resourceQuotas
+    set:
+      _tenantNamespace: tenant-acme
     asserts:
       - hasDocuments:
           count: 0
@@ -96,6 +103,7 @@ tests:
     set:
       resourceQuotas:
         nvidia.com/AD102GL_L40S: 1
+      _tenantNamespace: tenant-acme
     documentSelector:
       path: kind
       value: ResourceQuota

@@ -307,14 +307,12 @@ rules:
   - qdrants
   - rabbitmqs
   - redises
-  - seaweedfses
   - tcpbalancers
   - valkeys
   - virtualmachines
   - vmdisks
   - vminstances
   - vpns
-  - infos
   - virtualprivateclouds
   verbs:
   - create

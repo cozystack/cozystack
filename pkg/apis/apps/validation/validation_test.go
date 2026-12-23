@@ -70,7 +70,8 @@ func TestValidateApplicationName(t *testing.T) {
 		{"too long (64 chars)", strings.Repeat("a", 64), "MySQL", true},
 		{"way too long (100 chars)", strings.Repeat("a", 100), "MySQL", true},
 
-		// Tenant kind: stricter alphanumeric-only rule.
+		// Tenant kind: plain DNS-1035, dashes allowed since tenant namespaces
+		// are allocated rather than derived from the name.
 		// The tenant Helm chart's tenant.name helper (packages/apps/tenant/templates/_helpers.tpl)
 		// splits Release.Name on "-" and fails unless the result is exactly
 		// ["tenant", "<name>"]. Any dash inside <name> breaks that invariant, so
@@ -79,10 +80,10 @@ func TestValidateApplicationName(t *testing.T) {
 		{"tenant alphanumeric simple", "foo", "Tenant", false},
 		{"tenant alphanumeric with digits", "foo123", "Tenant", false},
 		{"tenant single char", "a", "Tenant", false},
-		{"tenant single hyphen", "foo-bar", "Tenant", true},
+		{"tenant single hyphen", "foo-bar", "Tenant", false},
 		{"tenant leading hyphen", "-foo", "Tenant", true},
 		{"tenant trailing hyphen", "foo-", "Tenant", true},
-		{"tenant double hyphen", "foo--bar", "Tenant", true},
+		{"tenant double hyphen", "foo--bar", "Tenant", false},
 		{"tenant uppercase", "Foo", "Tenant", true},
 		{"tenant underscore", "foo_bar", "Tenant", true},
 		{"tenant empty", "", "Tenant", true},
@@ -100,75 +101,5 @@ func TestValidateApplicationName(t *testing.T) {
 					tt.appName, tt.kindName, len(errs), tt.wantError, errs)
 			}
 		})
-	}
-}
-
-// TestValidateApplicationName_TenantErrorMessage pins the contract that when
-// a tenant name is invalid, the returned error message is specific to the
-// tenant naming rule — not the generic DNS-1035 message. Otherwise users get
-// back "must start with an alphabetic character" or similar and have no way
-// to know the constraint is tied to the tenant Helm chart.
-func TestValidateApplicationName_TenantErrorMessage(t *testing.T) {
-	// Every tenant-invalid name below must surface a tenant-specific error
-	// message. In particular, "123foo" starts with a digit — the original
-	// implementation let that fall through to DNS-1035 with a generic error;
-	// the regex is tightened specifically so this case fails up-front.
-	invalidTenantNames := []string{
-		"foo-bar",  // dash
-		"-foo",     // leading dash
-		"foo-",     // trailing dash
-		"foo--bar", // double dash
-		"Foo",      // uppercase
-		"foo_bar",  // underscore
-		"foo.bar",  // dot
-		"foo bar",  // space
-		"123foo",   // leading digit — must not fall through to DNS-1035
-	}
-
-	const wantSubstring = "tenant names must"
-
-	for _, name := range invalidTenantNames {
-		t.Run(name, func(t *testing.T) {
-			errs := ValidateApplicationName(name, "Tenant", field.NewPath("metadata").Child("name"))
-			if len(errs) == 0 {
-				t.Fatalf("expected error for tenant name %q, got none", name)
-			}
-			if !strings.Contains(errs[0].Detail, wantSubstring) {
-				t.Errorf("tenant name %q: error detail = %q, want substring %q (generic DNS-1035 message is not tenant-specific)",
-					name, errs[0].Detail, wantSubstring)
-			}
-		})
-	}
-}
-
-// TestValidateApplicationName_TenantLengthFallthrough documents the one
-// invalid-tenant case where the error message is intentionally NOT tenant-
-// specific: when a name contains only valid tenant characters but exceeds
-// the DNS-1035 63-char label limit, the length error comes from DNS-1035
-// because length is not a tenant-specific constraint (every application
-// kind is subject to the same Kubernetes label limit). REST.validateNameLength
-// further tightens the limit using the Helm release prefix, so tenants cannot
-// actually reach 64 characters end-to-end — this test only pins the package-
-// level fallthrough so a future refactor does not accidentally promote the
-// length error into tenant-specific wording.
-//
-// NOTE: this is an architectural decision, not a user-facing requirement.
-// If tenant length is ever promoted into a tenant-specific rule (e.g. to
-// include the Helm release prefix budget in this package's error message),
-// this test should be updated or deleted — it is not a backwards-compat
-// guarantee, just a checkpoint on the current layering.
-func TestValidateApplicationName_TenantLengthFallthrough(t *testing.T) {
-	name := strings.Repeat("a", 64) // valid tenant pattern, too long for DNS-1035
-
-	errs := ValidateApplicationName(name, "Tenant", field.NewPath("metadata").Child("name"))
-	if len(errs) == 0 {
-		t.Fatalf("expected DNS-1035 length error for 64-char tenant name, got none")
-	}
-	// This error is the generic DNS-1035 one, NOT the tenant-specific message.
-	// We deliberately do not assert against the exact upstream DNS-1035 text
-	// (that would tie this test to a k8s.io/apimachinery internal string and
-	// break on unrelated upstream wording changes).
-	if strings.Contains(errs[0].Detail, "tenant names must") {
-		t.Errorf("64-char tenant name should surface the generic DNS-1035 error, got tenant-specific: %q", errs[0].Detail)
 	}
 }

@@ -8,6 +8,8 @@ release:
   namespace: tenant-root
 tests:
   - it: does not render the egress rule by default (tracingCentral unset)
+    set:
+      _tenantNamespace: tenant-ktj
     asserts:
       - containsDocument:
           apiVersion: cilium.io/v2
@@ -20,6 +22,7 @@ tests:
     set:
       tracingCentral: true
       monitoring: false
+      _tenantNamespace: tenant-ktj
     asserts:
       - containsDocument:
           apiVersion: cilium.io/v2
@@ -31,6 +34,7 @@ tests:
     set:
       tracingCentral: true
       monitoring: true
+      _tenantNamespace: tenant-ktj
     asserts:
       - containsDocument:
           apiVersion: cilium.io/v2

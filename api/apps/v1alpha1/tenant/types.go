@@ -7,6 +7,7 @@ package tenant
 import (
 	resource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sRuntime "k8s.io/apimachinery/pkg/runtime"
 )
 
 // +kubebuilder:object:root=true
@@ -28,6 +29,9 @@ type ConfigSpec struct {
 	// Deploy own Monitoring Stack.
 	// +kubebuilder:default:=false
 	Monitoring bool `json:"monitoring"`
+	// Settings of the tenant's modules.
+	// +kubebuilder:default:={}
+	Modules Modules `json:"modules"`
 	// Send this tenant's traces to the shared VictoriaTraces store in tenant-root instead of a per-tenant backend; its Grafana reads them through a vmauth there that pins the tenant's own account, so tenants sharing the store cannot read each other's traces. It needs the tenant's own Monitoring (`monitoring: true`) and tenant-root hosting the store (`tracingCentralHost: true` on its Monitoring, with a `cluster`-mode tracingStorages entry named `generic`); without that the tenant's monitoring render fails rather than dropping spans. tenant-root, and whoever it admits to its Grafana, are inside the store's trust boundary. Applications should export over OTLP/HTTP, in requests below 3 MiB: spans above the platform's per-tenant write rate are retried over HTTP but dropped over gRPC, and a larger request is refused and not retried.
 	// +kubebuilder:default:=false
 	TracingCentral bool `json:"tracingCentral"`
@@ -69,4 +73,21 @@ type GPU struct {
 	// Entitle the tenant to vGPU classes. Takes effect only when the parent tenant is entitled too; the root tenant takes its value from the platform's `gpu.vgpu`.
 	// +kubebuilder:default:=false
 	Vgpu bool `json:"vgpu,omitempty"`
+}
+
+type Modules struct {
+	// Values of the tenant's ComputePlane, the same fields as the spec of a ComputePlane application (for example `nodeGroups`). Applied when `computeplane` is true and ignored otherwise; the ComputePlane can no longer be edited through the ComputePlane application.
+	Computeplane k8sRuntime.RawExtension `json:"computeplane,omitempty"`
+	// Values of the tenant's Etcd cluster, the same fields as the spec of an Etcd application. Applied when `etcd` is true and ignored otherwise; the cluster can no longer be edited through the Etcd application.
+	Etcd k8sRuntime.RawExtension `json:"etcd,omitempty"`
+	// Values of the tenant's own Gateway, applied when `gateway` is true. `gatewayClass` and `tlsOptions` above take precedence over the same settings here.
+	Gateway k8sRuntime.RawExtension `json:"gateway,omitempty"`
+	// Values of the tenant's Info application, which every tenant has; it can no longer be edited directly.
+	Info k8sRuntime.RawExtension `json:"info,omitempty"`
+	// Values of the tenant's Ingress controller, the same fields as the spec of an Ingress application. Applied when `ingress` is true and ignored otherwise; the controller can no longer be edited through the Ingress application.
+	Ingress k8sRuntime.RawExtension `json:"ingress,omitempty"`
+	// Values of the tenant's Monitoring stack, the same fields as the spec of a Monitoring application (for example `metricsStorages`, `logsStorages`, `alerta`, `grafana`). Applied from the first install of the stack when `monitoring` is true and ignored otherwise; the stack can no longer be edited through the Monitoring application.
+	Monitoring k8sRuntime.RawExtension `json:"monitoring,omitempty"`
+	// Values of the tenant's SeaweedFS object store, the same fields as the spec of a SeaweedFS application. Applied when `seaweedfs` is true and ignored otherwise; the store can no longer be edited through the SeaweedFS application.
+	Seaweedfs k8sRuntime.RawExtension `json:"seaweedfs,omitempty"`
 }

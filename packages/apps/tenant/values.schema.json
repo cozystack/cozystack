@@ -19,6 +19,48 @@
       "type": "boolean",
       "default": false
     },
+    "modules": {
+      "description": "Settings of the tenant's modules.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "computeplane": {
+          "description": "Values of the tenant's ComputePlane, the same fields as the spec of a ComputePlane application (for example `nodeGroups`). Applied when `computeplane` is true and ignored otherwise; the ComputePlane can no longer be edited through the ComputePlane application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "etcd": {
+          "description": "Values of the tenant's Etcd cluster, the same fields as the spec of an Etcd application. Applied when `etcd` is true and ignored otherwise; the cluster can no longer be edited through the Etcd application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "gateway": {
+          "description": "Values of the tenant's own Gateway, applied when `gateway` is true. `gatewayClass` and `tlsOptions` above take precedence over the same settings here.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "info": {
+          "description": "Values of the tenant's Info application, which every tenant has; it can no longer be edited directly.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "ingress": {
+          "description": "Values of the tenant's Ingress controller, the same fields as the spec of an Ingress application. Applied when `ingress` is true and ignored otherwise; the controller can no longer be edited through the Ingress application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "monitoring": {
+          "description": "Values of the tenant's Monitoring stack, the same fields as the spec of a Monitoring application (for example `metricsStorages`, `logsStorages`, `alerta`, `grafana`). Applied from the first install of the stack when `monitoring` is true and ignored otherwise; the stack can no longer be edited through the Monitoring application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        },
+        "seaweedfs": {
+          "description": "Values of the tenant's SeaweedFS object store, the same fields as the spec of a SeaweedFS application. Applied when `seaweedfs` is true and ignored otherwise; the store can no longer be edited through the SeaweedFS application.",
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+        }
+      }
+    },
     "tracingCentral": {
       "description": "Send this tenant's traces to the shared VictoriaTraces store in tenant-root instead of a per-tenant backend; its Grafana reads them through a vmauth there that pins the tenant's own account, so tenants sharing the store cannot read each other's traces. It needs the tenant's own Monitoring (`monitoring: true`) and tenant-root hosting the store (`tracingCentralHost: true` on its Monitoring, with a `cluster`-mode tracingStorages entry named `generic`); without that the tenant's monitoring render fails rather than dropping spans. tenant-root, and whoever it admits to its Grafana, are inside the store's trust boundary. Applications should export over OTLP/HTTP, in requests below 3 MiB: spans above the platform's per-tenant write rate are retried over HTTP but dropped over gRPC, and a larger request is refused and not retried.",
       "type": "boolean",

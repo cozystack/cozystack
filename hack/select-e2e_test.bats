@@ -1022,7 +1022,7 @@ assert_full_suite() {
     # unrecognised packages/ path instead, and this test passes on the wrong
     # rule.
     grep -rq 'path: system/cozystack-basics' "$tmp/sources"
-    echo "packages/system/cozystack-basics/templates/ingress-hostname-policy.yaml" > "$tmp/diff"
+    echo "packages/system/cozystack-basics/templates/clusterroles.yaml" > "$tmp/diff"
     alone=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources" 2>"$tmp/err")
     assert_full_suite "$alone"
     # The escalation has to say it happened. This is the branch most packages
@@ -1048,7 +1048,7 @@ assert_full_suite() {
     # contributing a suite name hid it, a second packages/ path included.
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
-    printf '%s\n' packages/system/cozystack-basics/templates/ingress-hostname-policy.yaml \
+    printf '%s\n' packages/system/cozystack-basics/templates/clusterroles.yaml \
         packages/apps/postgres/values.yaml > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     assert_full_suite "$output"

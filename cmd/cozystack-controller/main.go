@@ -49,6 +49,7 @@ import (
 	"github.com/cozystack/cozystack/internal/controller"
 	"github.com/cozystack/cozystack/internal/controller/cacert"
 	"github.com/cozystack/cozystack/internal/controller/endpointattachment"
+	"github.com/cozystack/cozystack/internal/controller/tenantclaim"
 	"github.com/cozystack/cozystack/internal/controller/tenantgateway"
 	"github.com/cozystack/cozystack/internal/controller/tenantlogrouting"
 	"github.com/cozystack/cozystack/internal/controller/tenantquota"
@@ -307,6 +308,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err = (&tenantclaim.AllocationReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "TenantAllocation")
+		os.Exit(1)
+	}
+
 	if err = (&tenantlogrouting.Reconciler{
 		Client: mgr.GetClient(),
 	}).SetupWithManager(mgr); err != nil {
@@ -344,6 +353,18 @@ func main() {
 	}
 	if err = mgr.Add(caSecretCluster); err != nil {
 		setupLog.Error(err, "unable to add the Secret metadata cache to the manager")
+		os.Exit(1)
+	}
+
+	// The tenant values Secrets are watched as metadata on the unscoped
+	// metadata cache and read uncached, for the same reason.
+	if err = (&tenantclaim.Reconciler{
+		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
+		Scheme:      mgr.GetScheme(),
+		SecretCache: caSecretCluster.GetCache(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "TenantClaim")
 		os.Exit(1)
 	}
 

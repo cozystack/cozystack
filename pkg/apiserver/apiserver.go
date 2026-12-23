@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"time"
 
+	internalv1alpha1 "github.com/cozystack/cozystack/api/internalapi/v1alpha1"
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
+	appsvalidation "github.com/cozystack/cozystack/pkg/apis/apps/validation"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -99,6 +101,10 @@ func init() {
 	// Register Cozystack types for WorkloadMonitor queries.
 	if err := cozyv1alpha1.AddToScheme(mgrScheme); err != nil {
 		panic(fmt.Errorf("failed to add Cozystack types to scheme: %w", err))
+	}
+	// Tenants are stored as TenantClaims and resolved through TenantAllocations.
+	if err := internalv1alpha1.AddToScheme(mgrScheme); err != nil {
+		panic(fmt.Errorf("failed to add internal types to scheme: %w", err))
 	}
 	// Add unversioned types.
 	metav1.AddToGroupVersion(Scheme, schema.GroupVersion{Version: "v1"})
@@ -209,6 +215,8 @@ func (c completedConfig) New() (*CozyServer, error) {
 		&corev1.Service{},
 		&rbacv1.RoleBinding{},
 		&cozyv1alpha1.WorkloadMonitor{},
+		&internalv1alpha1.TenantClaim{},
+		&internalv1alpha1.TenantAllocation{},
 	); err != nil {
 		return nil, fmt.Errorf("failed to get informers: %w", err)
 	}
@@ -271,9 +279,18 @@ func (c completedConfig) New() (*CozyServer, error) {
 
 	// --- dynamically-configured, per-tenant resources ---
 	appsV1alpha1Storage := map[string]rest.Storage{}
+	modulesByKind := map[string]applicationstorage.TenantModuleSource{}
+	var tenantStorage *applicationstorage.REST
 	for _, resConfig := range c.ResourceConfig.Resources {
 		storage := applicationstorage.NewREST(cli, watchCli, defaultsCache, &resConfig)
 		appsV1alpha1Storage[resConfig.Application.Plural] = cozyregistry.RESTInPeace(storage)
+		modulesByKind[resConfig.Application.Kind] = applicationstorage.TenantModuleSource{Plural: resConfig.Application.Plural, OpenAPISchema: resConfig.Application.OpenAPISchema}
+		if resConfig.Application.Kind == appsvalidation.TenantKind {
+			tenantStorage = storage
+		}
+	}
+	if tenantStorage != nil {
+		tenantStorage.SetTenantModules(modulesByKind)
 	}
 	if err := InstallAppsAPIGroup(s.GenericAPIServer, appsV1alpha1Storage); err != nil {
 		return nil, err

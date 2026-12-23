@@ -60,7 +60,8 @@ render() {
     bucket|harbor) set -- "$name-render-check" --set-string _namespace.seaweedfs=tenant-root ;;
     kubernetes-nodes) set -- kubernetes-nodes-render-check --set-string cluster=render \
       --set-string resources.cpu=2 --set-string resources.memory=4Gi ;;
-    tenant) set -- tenant-sub --api-versions v1.edp.epam.com/v1 ;;
+    tenant) set -- tenant-sub --api-versions v1.edp.epam.com/v1 \
+      --set-string _tenantNamespace=tenant-test-sub ;;
     vm-instance) set -- vm-instance-render-check --set-string instanceType= \
       --set-string instanceProfile= --set-string resources.cpu=1 \
       --set-string resources.sockets=1 --set-string resources.memory=1Gi ;;

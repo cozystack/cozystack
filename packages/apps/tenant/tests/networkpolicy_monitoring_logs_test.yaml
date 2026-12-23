@@ -27,6 +27,7 @@ tests:
         bundle-name: paas-full
       _namespace:
         monitoring: tenant-ktj
+      _tenantNamespace: tenant-ktj-sub
     documentSelector:
       path: metadata.name
       value: tenant-ktj-sub-egress
@@ -58,6 +59,7 @@ tests:
         bundle-name: paas-full
       _namespace:
         monitoring: tenant-root
+      _tenantNamespace: tenant-ktj-a-b
     documentSelector:
       path: metadata.name
       value: tenant-ktj-a-b-egress
@@ -90,6 +92,7 @@ tests:
         bundle-name: paas-full
       _namespace:
         monitoring: tenant-root
+      _tenantNamespace: tenant-ktj
     documentSelector:
       path: metadata.name
       value: tenant-ktj-egress
@@ -125,6 +128,7 @@ tests:
       monitoring: false
       _cluster:
         bundle-name: paas-full
+      _tenantNamespace: tenant-ktj-sub
     documentSelector:
       path: metadata.name
       value: tenant-ktj-sub-egress
@@ -166,6 +170,7 @@ tests:
         bundle-name: paas-full
       _namespace:
         monitoring: ""
+      _tenantNamespace: tenant-ktj-sub
     documentSelector:
       path: metadata.name
       value: tenant-ktj-sub-egress

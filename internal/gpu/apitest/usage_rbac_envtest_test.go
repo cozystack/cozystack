@@ -137,7 +137,8 @@ func renderedRBACObjects(t *testing.T) []*unstructured.Unstructured {
 			args = append(args, "--values", filepath.Join(chart, values))
 		}
 		if c.path == "apps/tenant" {
-			args = append(args, "--show-only", "templates/tenant.yaml")
+			args = append(args, "--show-only", "templates/tenant.yaml",
+				"--set-string", "_tenantNamespace=tenant-gpu")
 		}
 		if c.path == "system/kuberture" {
 			args = append(args, "--set-json", `kuberture.config.outputs=[{"name":"rbac-fixture","hostname":["api.example.test"],"serviceName":"kubernetes"}]`)

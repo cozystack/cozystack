@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const tenantImageSourcesPolicyPath = "../../../../packages/system/cozystack-basics/templates/tenant-image-sources-policy.yaml"
+const tenantImageSourcesPolicyPath = "../../../../packages/system/cozystack-policies/templates/tenant-image-sources-policy.yaml"
 
 func TestTenantImageSourcesPolicy_Binding(t *testing.T) {
 	policy, binding := loadPolicy(t, tenantImageSourcesPolicyPath)

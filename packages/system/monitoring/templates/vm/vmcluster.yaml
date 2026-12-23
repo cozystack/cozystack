@@ -27,7 +27,9 @@ spec:
     extraArgs:
       search.maxUniqueTimeseries: "600000"
       vmalert.proxyURL: http://vmalert-{{ .name }}.{{ $.Release.Namespace }}.svc:8080
-      dedup.minScrapeInterval: {{ .deduplicationInterval | quote}}
+      {{- /* An unset interval takes the default of today's values: 5m for
+           the longterm storage, 15s for any other. */}}
+      dedup.minScrapeInterval: {{ .deduplicationInterval | default (ternary "5m" "15s" (eq .name "longterm")) | quote }}
     cacheMountPath: /select-cache
     storage:
       volumeClaimTemplate:

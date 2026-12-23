@@ -11,6 +11,8 @@ set:
   monitoring: true
 tests:
   - it: targets tenant-root even for a tenant nested below a non-root parent
+    set:
+      _tenantNamespace: tenant-ktj-deep
     documentSelector:
       path: metadata.name
       value: tenant-ktj-deep-egress-traces-central

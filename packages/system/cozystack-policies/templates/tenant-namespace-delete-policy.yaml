@@ -1,0 +1,75 @@
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-tenant-namespace-delete-policy
+  labels:
+    internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["DELETE"]
+      resources: ["namespaces"]
+  variables:
+  # cozystack-controller deletes a tenant namespace as the last step of the
+  # tenant's teardown, once the applications and modules in it are gone.
+  - name: platformCaller
+    expression: >-
+      request.userInfo.username == "system:serviceaccount:cozy-system:cozystack-controller" ||
+      has(request.userInfo.groups) && request.userInfo.groups.exists(g,
+        g == "system:serviceaccounts:cozy-fluxcd" ||
+        g == "system:serviceaccounts:kube-system")
+  - name: name
+    expression: oldObject.metadata.name
+  # cozystack-controller labels a tenant namespace with the TenantClaim it
+  # belongs to. The name of a namespace allocated with generateName does not
+  # spell its tenant (tenant-acme-x9p2m is Tenant dev-team-2 in tenant-acme),
+  # so it is never parsed; a namespace without the labels gets the generic
+  # advice.
+  - name: labels
+    expression: 'has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}'
+  - name: tenant
+    expression: >-
+      "internal.cozystack.io/tenantclaim-name" in variables.labels
+        ? variables.labels["internal.cozystack.io/tenantclaim-name"] : ""
+  - name: parentNamespace
+    expression: >-
+      "internal.cozystack.io/tenantclaim-namespace" in variables.labels
+        ? variables.labels["internal.cozystack.io/tenantclaim-namespace"] : ""
+  - name: advice
+    expression: >-
+      variables.tenant != "" && variables.parentNamespace != ""
+        ? "belongs to the Tenant " + variables.tenant + " in " + variables.parentNamespace +
+          ". Delete the Tenant instead with kubectl delete tenants.apps.cozystack.io " +
+          variables.tenant + " --namespace " + variables.parentNamespace + "."
+        : "belongs to a tenant. Delete its Tenant instead."
+  validations:
+  - expression: variables.platformCaller
+    messageExpression: >-
+      "Namespace " + variables.name + " " + variables.advice +
+      " Deleting the namespace directly can remove the tenant etcd before the Kubernetes clusters that use it and leave the namespace stuck in Terminating." +
+      " If the Tenant is already gone, remove the label first with kubectl label namespace " + variables.name +
+      " tenant.cozystack.io/tenant-root-"
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-tenant-namespace-delete-policy
+  labels:
+    internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
+spec:
+  policyName: cozystack-tenant-namespace-delete-policy
+  validationActions: [Deny]
+  matchResources:
+    objectSelector:
+      matchExpressions:
+      - key: tenant.cozystack.io/tenant-root
+        operator: Exists
+{{- end }}
