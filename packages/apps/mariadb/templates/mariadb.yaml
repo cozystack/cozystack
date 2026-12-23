@@ -1,4 +1,7 @@
 {{- $certManagerIssued := (include "mariadb.tls.certManagerIssued" .) | eq "true" -}}
+{{- $vpcAnnotation := include "cozy-lib.primaryNetwork.annotation" $ -}}
+{{- $liveMariaDB := lookup "k8s.mariadb.com/v1alpha1" "MariaDB" .Release.Namespace .Release.Name -}}
+{{- include "cozy-lib.primaryNetwork.validate" (list $ $liveMariaDB (dig "spec" "inheritMetadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveMariaDB | default dict))) -}}
 ---
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: MariaDB
@@ -55,9 +58,29 @@ spec:
   {{- if gt (int .Values.replicas) 1 }}
   replication:
     enabled: true
+    {{- if $vpcAnnotation }}
+    # The agent checks the operator's requests with a TokenReview unless told
+    # otherwise, and a pod in a VPC cannot reach the Kubernetes API to make
+    # one. With basic auth it compares against a Secret the operator
+    # generates and mounts into the pod.
+    agent:
+      kubernetesAuth:
+        enabled: false
+      basicAuth:
+        enabled: true
+    {{- end }}
     #primary:
     #  podIndex: 0
     #  automaticFailover: true
+  {{- end }}
+
+  {{- with $vpcAnnotation }}
+  # inheritMetadata is the one field that reaches the internal headless
+  # Service, whose per-pod names the replicas and the operator address the
+  # pods by; it also covers the pods and every other Service of the instance.
+  inheritMetadata:
+    annotations:
+      {{- . | nindent 6 }}
   {{- end }}
 
   podMetadata:

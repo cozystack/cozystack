@@ -1,0 +1,120 @@
+suite: primaryNetwork puts MariaDB in a VPC
+
+templates:
+  - templates/mariadb.yaml
+
+release:
+  name: mariadb-test
+  namespace: tenant-test
+
+tests:
+  - it: annotates the pods and Services through inheritMetadata
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - equal:
+          path: spec.inheritMetadata.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+
+  - it: authenticates the operator to the agent without the Kubernetes API
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      replicas: 2
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - equal:
+          path: spec.replication.agent
+          value:
+            kubernetesAuth:
+              enabled: false
+            basicAuth:
+              enabled: true
+
+  - it: renders no replication block for a single replica in a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      replicas: 1
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - notExists:
+          path: spec.replication
+
+  - it: leaves the instance on the default network without primaryNetwork
+    set:
+      replicas: 2
+    asserts:
+      - notExists:
+          path: spec.inheritMetadata
+      - notExists:
+          path: spec.replication.agent
+
+  - it: refuses a VPC on a cluster without cozyplane
+    set:
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not serve sdn.cozystack.io"
+
+  - it: refuses moving a running instance into a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "k8s.mariadb.com/v1alpha1/MariaDB":
+          gvr:
+            group: k8s.mariadb.com
+            version: v1alpha1
+            resource: mariadbs
+          namespaced: true
+      objects:
+        - apiVersion: k8s.mariadb.com/v1alpha1
+          kind: MariaDB
+          metadata:
+            name: mariadb-test
+            namespace: tenant-test
+    asserts:
+      - failedTemplate:
+          errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
+
+  - it: keeps a running instance in its VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "k8s.mariadb.com/v1alpha1/MariaDB":
+          gvr:
+            group: k8s.mariadb.com
+            version: v1alpha1
+            resource: mariadbs
+          namespaced: true
+      objects:
+        - apiVersion: k8s.mariadb.com/v1alpha1
+          kind: MariaDB
+          metadata:
+            name: mariadb-test
+            namespace: tenant-test
+          spec:
+            inheritMetadata:
+              annotations:
+                sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    asserts:
+      - notFailedTemplate: {}
