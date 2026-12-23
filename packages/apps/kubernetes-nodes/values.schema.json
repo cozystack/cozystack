@@ -294,7 +294,7 @@
       "default": "30m"
     },
     "version": {
-      "description": "Kubernetes major.minor version the pool joins. Must not be ahead of the parent cluster's minor (workers may not lead the apiserver); it may lag behind during a rolling upgrade -- bump the parent Kubernetes CR first, then each pool. The render fails when it is ahead. On a Talos pool, its pairing with the Talos release of the pool's WorkerClass (its `version`, or the version its `osImage` names) is checked against the chart's Talos\u003c-\u003eKubernetes support matrix: for a Talos minor the matrix lists, a Kubernetes minor outside that minor's list is refused; a Talos minor the matrix does not list is not checked. On a Kairos WorkerClass the workers boot the disk the chart carries for this minor and run the Kubernetes release on it; Kairos workers start at v1.35.",
+      "description": "Kubernetes major.minor version the pool joins. Must not be ahead of the parent cluster's minor (workers may not lead the apiserver); it may lag behind during a rolling upgrade -- bump the parent Kubernetes CR first, then each pool. The render fails when it is ahead. On a Talos pool that gets new templates, its pairing with the Talos release of the pool's WorkerClass (its `version`, or the version its `osImage` names) is checked against the chart's Talos\u003c-\u003eKubernetes support matrix: for a Talos minor the matrix lists, a Kubernetes minor outside that minor's list is refused; a Talos minor the matrix does not list is not checked. On a Kairos WorkerClass the workers boot the disk the chart carries for this minor and run the Kubernetes release on it; Kairos workers start at v1.35.",
       "type": "string",
       "default": "v1.35",
       "enum": [

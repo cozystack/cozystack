@@ -17,11 +17,14 @@
   reach a different Talos release through osImage.builtin.version /
   osImage.factory.version, and that override is checked against the same matrix at
   the point it is resolved, below. Both call sites read one table, from
-  files/worker-defaults.json. A Kairos pool reads no Talos setting.
+  files/worker-defaults.json. A Kairos pool reads no Talos setting. A pool that
+  keeps its templates gets no new ones, so neither call checks it: a moved Talos
+  default must not refuse a pool still running the release it had.
 */}}
 {{- include "kubernetes-nodes.workerContext" . }}
 {{- $isKairos := eq .workerBootstrap "kairos" }}
-{{- if not $isKairos }}
+{{- $state := include "kubernetes-nodes.templateState" . | fromJson }}
+{{- if and (not $isKairos) (not $state.keep) }}
 {{- include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
       "root" .
       "talosVersion" .Values.talos.version
@@ -124,9 +127,10 @@
          previous release rolls its workers onto the old kernel while they
          claim the new one. hack/proxmox-talos-template.sh tags every template
          talos-<version>, which is the one link the chart can check; a tag set
-         that names no version is the operator's call and passes. */}}
+         that names no version is the operator's call and passes. A pool that
+         keeps its templates gets no new machine template to check. */}}
 {{-   range $.Values.proxmox.templateTags }}
-{{-     if and (regexMatch "^talos-v[0-9]+\\.[0-9]+\\.[0-9]+" .) (ne . (printf "talos-%s" $.Values.talos.version)) }}
+{{-     if and (not $state.keep) (regexMatch "^talos-v[0-9]+\\.[0-9]+\\.[0-9]+" .) (ne . (printf "talos-%s" $.Values.talos.version)) }}
 {{-       if ne (toString ($.Values.workerClassName | default "")) "" }}
 {{-         fail (printf "WorkerClass %q names a Proxmox template tagged %q in its templateTags, but its Talos release is %q: the workers would boot the template's Talos and not the one their machineconfig names. Name a class whose template tags and Talos release agree." (toString $.Values.workerClassName) . $.Values.talos.version) }}
 {{-       end }}
@@ -368,7 +372,7 @@ spec:
              which is exactly the silently-broken pairing the guard exists to
              refuse. No-op when osImage pins nothing, since the resolved version is
              then the one already checked above. */}}
-      {{- if ne ($reqVersion | toString) ($.Values.talos.version | toString) }}
+      {{- if and (not $.keepTemplates) (ne ($reqVersion | toString) ($.Values.talos.version | toString)) }}
       {{-   include "kubernetes-nodes.assertTalosSupportsKubernetes" (dict
               "root" $
               "talosVersion" $reqVersion
@@ -1123,7 +1127,6 @@ spec:
        recorded beside them are those of the templates it would get now for
        the Kubernetes release it runs, so a newer patch in the version map
        alone does not count as a difference. */}}
-{{- $state := include "kubernetes-nodes.templateState" $ | fromJson }}
 {{- $bootstrapArgs := dict "root" $ "group" $group }}
 {{- if $state.keep }}{{- $_ := set $bootstrapArgs "kubeletVersion" $state.version }}{{- end }}
 {{- $bootstrapTemplateName := "" }}

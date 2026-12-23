@@ -164,3 +164,69 @@ tests:
       - equal:
           path: spec.template.spec.templateSelector.matchTags
           value: [capmox-template, talos-worker]
+
+  - it: keeps rendering a pool whose template tags name another release than talos.version while it keeps its templates
+    set:
+      talos.version: v1.13.6
+    kubernetesProvider:
+      scheme: &scheme
+        "cluster.x-k8s.io/v1beta1/MachineDeployment":
+          gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+          namespaced: true
+        "cluster.x-k8s.io/v1beta1/MachineSet":
+          gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+          namespaced: true
+        "infrastructure.cluster.x-k8s.io/v1alpha1/ProxmoxMachineTemplate":
+          gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: proxmoxmachinetemplates}
+          namespaced: true
+      objects:
+        - &machineset
+          kind: MachineSet
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: ignored-ms, namespace: tenant-test}
+          spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+        - &template
+          kind: ProxmoxMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata:
+            name: kubernetes-myk8s-md0-bbbbbb
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+          spec: {template: {spec: {live: "true"}}}
+        - &md
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: ProxmoxMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.6
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.template.spec.infrastructureRef.name
+          value: kubernetes-myk8s-md0-bbbbbb
+
+  - it: refuses that pool once it asks for new templates
+    set:
+      talos.version: v1.13.6
+      templateRevision: "2"
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *machineset
+        - *template
+        - <<: *md
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: recorded
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.templateTags selects a template tagged "talos-v1.13.0", but talos.version is "v1.13.6"'

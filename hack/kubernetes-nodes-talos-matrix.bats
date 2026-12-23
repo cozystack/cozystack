@@ -140,3 +140,85 @@ EOF
     "Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.0\\..*nodeGroup md0 reaches this Talos release through the osImage of WorkerClass \"old\"\\. Set .version. to one of those, or name a class whose image release supports v1\\.30\\.") \
     || { echo "$out" >&2; return 1; }
 }
+
+# kept_pool <talos> <osImage> <annotations> <asserts> runs helm unittest on the
+# copy for a pool on Kubernetes v1.30, templateRevision "2", whose live
+# MachineDeployment carries the given annotations. Without annotations it is a
+# MachineDeployment an earlier chart rendered, which the pool keeps.
+kept_pool() {
+  chart_copy
+  cat > "$copy/tests/kept_matrix_test.yaml" <<EOF
+suite: a pool whose Kubernetes version is outside the row of its Talos release
+templates: [templates/nodegroup.yaml]
+release: {name: kubernetes-nodes-myk8s-md0, namespace: tenant-test}
+set:
+  cluster: myk8s
+  _cluster: {cluster-domain: cozy.local}
+  version: v1.30
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: 2, memory: 4Gi}
+  storageClass: replicated
+  templateRevision: "2"
+  talos: $1
+  osImage: $2
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata:
+        name: kubernetes-myk8s-md0-bbbbbb
+        namespace: tenant-test
+        annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+      spec: {template: {spec: {live: "true"}}}
+    - kind: MachineDeployment
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata:
+        name: kubernetes-myk8s-md0
+        namespace: tenant-test
+        annotations: $3
+      spec:
+        template:
+          spec:
+            bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+            infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+            version: v1.30.14
+tests:
+  - it: renders as asserted
+    asserts: $4
+EOF
+  helm unittest --skip-schema-validation --file tests/kept_matrix_test.yaml "$copy" 2>&1
+}
+
+@test "a pool that keeps its templates is not refused for the pairing it runs" {
+  out=$(kept_pool '{version: v1.13.6}' '{}' '{}' \
+    '[{equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}, documentSelector: {path: kind, value: MachineDeployment}}]') \
+    || { echo "$out" >&2; return 1; }
+}
+
+@test "a pool that keeps its templates is not refused for the release its osImage names" {
+  out=$(kept_pool '{version: v1.12.0}' '{factory: {version: v1.13.0}}' '{}' \
+    '[{equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}, documentSelector: {path: kind, value: MachineDeployment}}]') \
+    || { echo "$out" >&2; return 1; }
+}
+
+@test "the same pool is refused once it asks for new templates" {
+  out=$(kept_pool '{version: v1.13.6}' '{}' '{workerclasses.cozystack.io/template-revision: "1", workerclasses.cozystack.io/input-digest: recorded}' \
+    "[{failedTemplate: {errorPattern: 'Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.6\\.'}}]") \
+    || { echo "$out" >&2; return 1; }
+}
