@@ -128,7 +128,7 @@ tests:
   # cozyplane refuses any change to a claim's spec, so the render refuses a
   # network change against the claim the VM already holds.
   - it: refuses moving a default-network VM into a VPC
-    template: templates/portclaim.yaml
+    template: templates/vm.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -150,7 +150,7 @@ tests:
           errorPattern: 'PortClaim test-vm pins it to the default network, and primaryNetwork now asks for network mynet\. Delete the VM instance'
 
   - it: refuses moving a VM out of its VPC
-    template: templates/portclaim.yaml
+    template: templates/vm.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -170,7 +170,7 @@ tests:
           errorPattern: 'PortClaim test-vm pins it to network mynet, and primaryNetwork now asks for the default network'
 
   - it: refuses moving a VM to another VPC
-    template: templates/portclaim.yaml
+    template: templates/vm.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -225,7 +225,7 @@ tests:
   # Before primaryNetwork, the first entry of networks was the pod
   # interface's VPC. The refusal tells the user where that entry went.
   - it: points a VM written for the old networks shape to primaryNetwork
-    template: templates/portclaim.yaml
+    template: templates/vm.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC

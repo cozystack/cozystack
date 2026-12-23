@@ -399,3 +399,41 @@ is rendered back as it is until the instance stops using it.
 {{- end -}}
 {{- $out | toJson -}}
 {{- end }}
+
+{{/*
+Refuses a render that would move the VM's pod interface to another network.
+cozyplane refuses any change to a claim's spec, so a changed network would
+otherwise fail the upgrade later, as an immutable-spec error. Included first
+by every template that reads the networks, so that this refusal is the one a
+VM created before primaryNetwork existed reports: migration 72 of the platform
+chart moves a release's network only once it sees that message on it.
+*/}}
+{{- define "virtual-machine.primaryNetworkGuard" -}}
+{{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
+{{- $networks := .Values.networks | default .Values.subnets | default list -}}
+{{- $primary := .Values.primaryNetwork | default dict -}}
+{{- $vmName := include "virtual-machine.fullname" . -}}
+{{- $vpc := "" -}}
+{{- if $primary.name }}{{ $vpc = printf "virtualprivatecloud-%s" $primary.name }}{{ end -}}
+{{- $existing := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" .Release.Namespace $vmName -}}
+{{- if $existing -}}
+{{- $pinned := dig "spec" "vpcRef" "name" "" $existing -}}
+{{- if ne $pinned $vpc -}}
+{{- $describe := dict "" "the default network" -}}
+{{- if $pinned }}{{ $_ := set $describe $pinned (printf "network %s" (trimPrefix "virtualprivatecloud-" $pinned)) }}{{ end -}}
+{{- if $vpc }}{{ $_ := set $describe $vpc (printf "network %s" $primary.name) }}{{ end -}}
+{{- $hint := "Delete the VM instance and create it again with the new network; its disks are separate vm-disk applications and are kept" -}}
+{{- /* Before primaryNetwork existed, the first entry of networks was the pod
+       interface's VPC. Such a VM now asks for the default network. */ -}}
+{{- if and $pinned (not $vpc) -}}
+{{- range $net := $networks -}}
+{{- if eq (printf "virtualprivatecloud-%s" $net.name) $pinned -}}
+{{- $hint = printf "networks lists only the VM's additional interfaces now: move network %s from networks to primaryNetwork to keep the VM's pod interface in it" $net.name -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- fail (printf "the VM's pod interface cannot change network on the cozyplane networking variant: its PortClaim %s pins it to %s, and primaryNetwork now asks for %s. %s" $vmName (index $describe $pinned) (index $describe $vpc) $hint) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}

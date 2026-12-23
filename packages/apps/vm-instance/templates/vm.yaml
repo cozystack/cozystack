@@ -22,6 +22,7 @@
 {{- $networks := .Values.networks | default .Values.subnets | default list }}
 {{- $primary := .Values.primaryNetwork | default dict }}
 {{- $primaryVPC := $primary.name | default "" }}
+{{- include "virtual-machine.primaryNetworkGuard" . }}
 {{- /* networks are the VM's additional interfaces on both networking
        variants; the pod interface stays on the default network unless
        primaryNetwork names a VPC. On the cozyplane variant the VM joins that

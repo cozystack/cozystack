@@ -154,7 +154,7 @@ tests:
   # A claim in another VPC is a network change, refused before any identity
   # is rendered back.
   - it: refuses a restored claim in another VPC as a network change
-    template: templates/portclaim.yaml
+    template: templates/vm.yaml
     set:
       primaryNetwork:
         name: back

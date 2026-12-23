@@ -80,6 +80,7 @@ tests:
   # VPC an address from the second range would never be granted.
   - it: checks the family against the first range of a dual-stack VPC
     set:
+      fullnameOverride: new-vm
       primaryNetwork:
         name: dual
         ip: 10.30.0.7
@@ -89,6 +90,7 @@ tests:
 
   - it: accepts an address of the VPC's family
     set:
+      fullnameOverride: new-vm
       primaryNetwork:
         name: dual
         ip: fd00:30::7
@@ -99,6 +101,7 @@ tests:
   # family is left to cozyplane, which refuses it when the VM starts.
   - it: leaves the family to cozyplane when the VPC is not found
     set:
+      fullnameOverride: new-vm
       primaryNetwork:
         name: missing
         ip: fd00:40::7
@@ -130,12 +133,3 @@ tests:
       - failedTemplate:
           errorPattern: 'primaryNetwork\.ip cannot be removed while the interface was created with 10\.20\.0\.15'
 
-  # A claim in another VPC is a different interface; the address check does
-  # not speak for it.
-  - it: does not compare against a claim held in another VPC
-    set:
-      primaryNetwork:
-        name: dual
-        ip: fd00:30::9
-    asserts:
-      - notFailedTemplate: {}
