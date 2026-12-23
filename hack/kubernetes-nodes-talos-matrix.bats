@@ -50,7 +50,7 @@ render_pool() {
     echo "render succeeded with Kubernetes v1.30 on Talos v1.13.6" >&2
     return 1
   fi
-  printf '%s\n' "$out" | grep -qF "Kubernetes v1.30 is not supported by Talos v1.13.6. Supported versions: [v1.31 v1.32 v1.33 v1.34 v1.35 v1.36]. Bump 'version' or set talos.version explicitly." \
+  printf '%s\n' "$out" | grep -qF "Kubernetes v1.30 is not supported by Talos v1.13.6. Supported versions: [v1.31 v1.32 v1.33 v1.34 v1.35 v1.36]. Set 'version' to one of those, or name a WorkerClass whose Talos release supports v1.30." \
     || { echo "$out" >&2; return 1; }
 }
 
@@ -71,7 +71,7 @@ render_pool() {
     return 1
   fi
   printf '%s\n' "$out" | grep -qF 'Kubernetes v1.30 is not supported by Talos v1.13.0.' \
-    && printf '%s\n' "$out" | grep -qF 'nodeGroup md0 reaches this Talos release through its osImage override' \
+    && printf '%s\n' "$out" | grep -qF "nodeGroup md0 reaches this Talos release through its osImage override, not through talos.version. Set 'version' to one of those, or name a WorkerClass whose Talos release supports v1.30." \
     || { echo "$out" >&2; return 1; }
 }
 
@@ -131,12 +131,12 @@ EOF
 
 @test "a Kubernetes version outside the row of the class's Talos release names the class and the release" {
   out=$(class_pool '{version: v1.13.0, schematicID: class123, imageFactoryURL: "https://factory.example.com", installerRepository: registry.example.com/installer}' '{}' \
-    "Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.0\\..*WorkerClass \"old\" has v1\\.13\\.0\\.") \
+    "Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.0\\..* Set .version. to one of those, or name a WorkerClass whose Talos release supports v1\\.30; WorkerClass \"old\" has v1\\.13\\.0\\.") \
     || { echo "$out" >&2; return 1; }
 }
 
 @test "a Kubernetes version outside the row of the release the class's osImage names names the class" {
   out=$(class_pool '{version: v1.12.0, schematicID: class123, imageFactoryURL: "https://factory.example.com", installerRepository: registry.example.com/installer}' '{osImage: {factory: {version: v1.13.0}}}' \
-    "Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.0\\..*nodeGroup md0 reaches this Talos release through the osImage of WorkerClass \"old\"") \
+    "Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.0\\..*nodeGroup md0 reaches this Talos release through the osImage of WorkerClass \"old\"\\. Set .version. to one of those, or name a class whose image release supports v1\\.30\\.") \
     || { echo "$out" >&2; return 1; }
 }

@@ -117,7 +117,7 @@ tests:
           bridge: vmbr0
     asserts:
       - failedTemplate:
-          errorMessage: "substrate proxmox requires proxmox.templateTags: capmox clones a VM template and has no image URL to fall back on"
+          errorMessage: "substrate proxmox requires proxmox.templateTags: capmox clones a VM template and has no image URL to fall back on. Name a WorkerClass that serves proxmox."
 
   - it: rejects kubevirt-only knobs rather than accepting them silently
     set:
@@ -141,7 +141,7 @@ tests:
       proxmox.templateTags: [capmox-template, cozystack, talos, talos-v1.13.6]
     asserts:
       - failedTemplate:
-          errorPattern: 'proxmox.templateTags selects a template tagged "talos-v1.13.6", but talos.version is "v1.13.0"'
+          errorPattern: 'proxmox.templateTags selects a template tagged "talos-v1.13.6", but talos.version is "v1.13.0".* Name a WorkerClass whose template tags and Talos release agree\.$'
 
   - it: accepts template tags that name the release talos.version pins
     set:

@@ -823,7 +823,7 @@ error message, kubernetes-nodes.classPrefix).
 {{- $img := .osImage | default dict -}}
 {{- if and (hasKey $img "builtin") (hasKey $img "factory") -}}
 {{-   $field := ternary "infrastructureConfig.osImage" "osImage" (ne .classPrefix "") -}}
-{{-   fail (printf "%snodeGroup %q: set only one of %s.builtin or %s.factory" .classPrefix .groupName $field $field) -}}
+{{-   fail (printf "%snodeGroup %q: set only one of %s.builtin or %s.factory%s" .classPrefix .groupName $field $field (ternary "" ". Name a WorkerClass that sets one of them." (ne .classPrefix ""))) -}}
 {{- end -}}
 {{- /* hasKey, not truthiness: builtin/factory may be present but empty ({} means
        "clone / import with the pool's talos.* defaults"), and Go templates treat

@@ -270,7 +270,7 @@ tests:
           version: v9.9.9
     asserts:
       - failedTemplate:
-          errorPattern: 'osImage\.builtin requested golden image "talos-worker-doesnotexist-v9\.9\.9" not found in cozy-public'
+          errorPattern: 'osImage\.builtin requested golden image "talos-worker-doesnotexist-v9\.9\.9" not found in cozy-public.*, or name a WorkerClass that imports over HTTP\.$'
 
   - it: setting both osImage.builtin and osImage.factory fails the render
     set:
@@ -279,7 +279,7 @@ tests:
         factory: {}
     asserts:
       - failedTemplate:
-          errorPattern: 'set only one of osImage\.builtin or osImage\.factory'
+          errorPattern: 'set only one of osImage\.builtin or osImage\.factory\. Name a WorkerClass that sets one of them\.$'
 
   - it: osImage.builtin fails when the worker diskSize is smaller than the golden storage
     set:
@@ -375,7 +375,7 @@ tests:
         builtin: {}
     asserts:
       - failedTemplate:
-          errorPattern: 'storageClass "local" differs from golden image .* storageClass "replicated"'
+          errorPattern: 'storageClass "local" differs from golden image .* storageClass "replicated".* and name a WorkerClass whose infrastructureConfig\.osImage\.builtin points at it, or one that imports over HTTP;'
 
   - it: osImage.builtin clones when the pool storageClass matches the golden's
     set:

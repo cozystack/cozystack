@@ -329,7 +329,7 @@ tests:
       workerClassName: two-images
     asserts:
       - failedTemplate:
-          errorPattern: 'WorkerClass "two-images": nodeGroup "md0": set only one of infrastructureConfig\.osImage\.builtin or infrastructureConfig\.osImage\.factory'
+          errorPattern: 'WorkerClass "two-images": nodeGroup "md0": set only one of infrastructureConfig\.osImage\.builtin or infrastructureConfig\.osImage\.factory$'
 
   - it: fails the render when the WorkerClass API is not served
     asserts:
