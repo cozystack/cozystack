@@ -250,9 +250,10 @@ cozy_worker_upgrade_minor() {
 # The custom pool stores the baseline chart's whole Talos block, the image
 # factory aside when the in-sandbox mirror is up, so its legacy class carries
 # the baseline's settings alone and a later change of the chart defaults
-# reaches no key of it. It hosts no ingress-nginx: its reservations leave the
-# one vCPU too little for that DaemonSet's Pod when this worker is Ready first
-# and takes the tenant's Deployments.
+# reaches no key of it. v1.8.0 starts an ingress-nginx Pod on every worker,
+# whatever its roles, so the kubelet reservations leave room for it beside the
+# tenant's Deployments, which land here when this worker is Ready first. They
+# still differ from the chart's defaults: a candidate that drops them rolls it.
 cozy_worker_upgrade_create_custom() {
   local parent=$1 storage factory version schematic minor talos
   storage=$(cozy_e2e_storage_class) || return 1
@@ -282,8 +283,8 @@ spec:
   podCpuRequest: 100m
   kernelModules: []
   kubelet:
-    systemReservedCpu: 100m
-    kubeReservedCpu: 100m
+    systemReservedCpu: 60m
+    kubeReservedCpu: 60m
 EOF
 }
 
