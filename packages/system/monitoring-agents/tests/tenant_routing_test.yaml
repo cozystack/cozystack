@@ -180,10 +180,28 @@ tests:
       - equal:
           path: spec.statefulStorage.volumeClaimTemplate.spec.resources.requests.storage
           value: 50Gi
+      # Absent rather than empty: an empty class would turn off dynamic
+      # provisioning instead of taking the cluster's default.
+      - notExists:
+          path: spec.statefulStorage.volumeClaimTemplate.spec.storageClassName
       # The operator splits the volume among the URLs only while no
       # explicit per-URL cap is set.
       - notExists:
           path: spec.remoteWriteSettings
+
+  - it: puts the queue volume on the configured StorageClass
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+      vmagent.tenantRouting.storageClassName: replicated
+    asserts:
+      - equal:
+          path: spec.statefulStorage.volumeClaimTemplate.spec
+          value:
+            storageClassName: replicated
+            resources:
+              requests:
+                storage: 50Gi
 
   - it: writes to tenant-root alone when routing is off
     template: templates/vmagent.yaml

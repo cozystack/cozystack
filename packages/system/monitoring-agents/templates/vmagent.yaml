@@ -103,6 +103,9 @@ spec:
   statefulStorage:
     volumeClaimTemplate:
       spec:
+        {{- with .Values.vmagent.tenantRouting.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
         resources:
           requests:
             storage: {{ .Values.vmagent.tenantRouting.storage | quote }}

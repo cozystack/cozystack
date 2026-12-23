@@ -470,8 +470,14 @@ vmagent:
   # place of its Deployment, so its pod is replaced and what the old pod still
   # queued on its emptyDir is lost once; turning it off goes back. The claim
   # can only grow, never shrink.
+  #
+  # storageClassName is the StorageClass of that claim; empty, the claim takes
+  # the cluster's default class. Kubernetes does not change the class of an
+  # existing claim, so choose it, and one that allows expansion, before turning
+  # routing on.
   tenantRouting:
     storage: 50Gi
+    storageClassName: ""
   # Replaces the global promscrape.maxScrapeSize (32MB) for the kube-apiserver
   # job only. Its /metrics grows with the number of CRDs and outgrows 32MB on a
   # full install. vmagent buffers the whole uncompressed response even with
