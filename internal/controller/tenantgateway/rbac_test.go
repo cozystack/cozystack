@@ -59,6 +59,7 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 	}{
 		{"gateway.cozystack.io", "tenantgateways"},
 		{"gateway.networking.k8s.io", "gateways"},
+		{"gateway.networking.k8s.io", "listenersets"},
 		{"gateway.networking.k8s.io", "httproutes"},
 		{"gateway.networking.k8s.io", "tlsroutes"},
 		{"gateway.networking.k8s.io", "gatewayclasses"},

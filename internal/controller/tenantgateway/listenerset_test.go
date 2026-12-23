@@ -18,6 +18,7 @@ package tenantgateway
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -30,6 +31,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	gatewayv1alpha1 "github.com/cozystack/cozystack/api/gateway/v1alpha1"
@@ -165,8 +167,9 @@ func TestReconcile_RouteOnAListenerSetIsLeftAlone(t *testing.T) {
 
 // TestReconcile_HTTP01PublishesAClusterIssuer pins the object that
 // Certificates outside the tenant namespace are issued from: the
-// Issuer's ACME server and solver, an account key Secret no other
-// tenant shares, and labels in place of an owner reference.
+// Issuer's ACME server, a solver on the ACME ListenerSet, an account key
+// Secret no other tenant shares, and labels in place of an owner
+// reference.
 func TestReconcile_HTTP01PublishesAClusterIssuer(t *testing.T) {
 	for _, mode := range []gatewayv1alpha1.CertMode{"", gatewayv1alpha1.CertModeHTTP01} {
 		t.Run("certMode="+string(mode), func(t *testing.T) {
@@ -197,12 +200,21 @@ func TestReconcile_HTTP01PublishesAClusterIssuer(t *testing.T) {
 			if got.Spec.ACME.Server != letsencryptStageServer || got.Spec.ACME.Server != issuer.Spec.ACME.Server {
 				t.Errorf("server=%q, Issuer has %q, want %q in both", got.Spec.ACME.Server, issuer.Spec.ACME.Server, letsencryptStageServer)
 			}
-			if !reflect.DeepEqual(got.Spec.ACME.Solvers, issuer.Spec.ACME.Solvers) {
-				t.Errorf("solvers=%+v, want the Issuer's %+v", got.Spec.ACME.Solvers, issuer.Spec.ACME.Solvers)
+			if len(got.Spec.ACME.Solvers) != 1 || got.Spec.ACME.Solvers[0].HTTP01 == nil {
+				t.Fatalf("solvers=%+v, want one HTTP-01 solver", got.Spec.ACME.Solvers)
 			}
-			ref := got.Spec.ACME.Solvers[0].HTTP01.GatewayHTTPRoute.ParentRefs[0]
-			if ref.Namespace == nil || *ref.Namespace != "tenant-foo" || ref.Name != "cozystack" || ref.SectionName == nil || *ref.SectionName != "http" {
-				t.Errorf("solver parentRef=%+v, want tenant-foo/cozystack sectionName http", ref)
+			ns := gatewayv1.Namespace("tenant-foo")
+			wantRefs := []gatewayv1.ParentReference{{
+				Group:     ptrGroup("gateway.networking.k8s.io"),
+				Kind:      ptrKind("ListenerSet"),
+				Namespace: &ns,
+				Name:      "cozystack-acme",
+			}}
+			if refs := got.Spec.ACME.Solvers[0].HTTP01.GatewayHTTPRoute.ParentRefs; !reflect.DeepEqual(refs, wantRefs) {
+				t.Errorf("solver parentRefs=%+v, want ListenerSet tenant-foo/cozystack-acme", refs)
+			}
+			if _, ok := getACMEListenerSet(t, c); !ok {
+				t.Error("the ListenerSet the solver names does not exist")
 			}
 
 			other, ok := getClusterIssuer(t, c, "tenant-gateway-tenant-bar")
@@ -379,5 +391,327 @@ func TestReconcile_ForeignClusterIssuerIsLeftAlone(t *testing.T) {
 	}
 	if reqs := mapClusterIssuerToTenantGateway(context.TODO(), foreign); len(reqs) != 0 {
 		t.Errorf("foreign ClusterIssuer mapped to %v, want nothing", reqs)
+	}
+}
+
+func getACMEListenerSet(t *testing.T, c client.Client) (*gatewayv1.ListenerSet, bool) {
+	t.Helper()
+	got := &gatewayv1.ListenerSet{}
+	err := c.Get(context.TODO(), types.NamespacedName{Namespace: "tenant-foo", Name: "cozystack-acme"}, got)
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("get ListenerSet: %v", err)
+	}
+	return got, err == nil
+}
+
+func tenantNamespace(name, host, gateway string) *corev1.Namespace {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"namespace.cozystack.io/host": host}}}
+	if gateway != "" {
+		ns.Labels["namespace.cozystack.io/gateway"] = gateway
+	}
+	return ns
+}
+
+// TestReconcile_HTTP01RendersTheACMEListenerSet pins the set that
+// challenges from the attached namespaces are answered on, and that the
+// Gateway admits it: its namespace starts without the label
+// allowedListeners selects on, as on a first reconcile, and has it by
+// the time the set is written.
+func TestReconcile_HTTP01RendersTheACMEListenerSet(t *testing.T) {
+	for _, mode := range []gatewayv1alpha1.CertMode{"", gatewayv1alpha1.CertModeHTTP01} {
+		t.Run("certMode="+string(mode), func(t *testing.T) {
+			s := newScheme(t)
+			tgw := http01TenantGateway("cozystack", "tenant-foo")
+			tgw.Spec.CertMode = mode
+			labelledFirst := false
+			c := fake.NewClientBuilder().WithScheme(s).
+				WithObjects(tgw,
+					tenantNamespace("tenant-foo", "foo.example.com", ""),
+					tenantNamespace("tenant-foo-alice", "alice.foo.example.com", "tenant-foo"),
+					tenantNamespace("tenant-foo-bob", "bob.example.org", "tenant-foo"),
+				).
+				WithStatusSubresource(tgw).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Create: func(ctx context.Context, w client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						if _, isSet := obj.(*gatewayv1.ListenerSet); isSet {
+							ns := &corev1.Namespace{}
+							if err := w.Get(ctx, types.NamespacedName{Name: "tenant-foo"}, ns); err != nil {
+								return err
+							}
+							labelledFirst = ns.Labels["namespace.cozystack.io/gateway"] == "tenant-foo"
+						}
+						return w.Create(ctx, obj, opts...)
+					},
+				}).
+				Build()
+			r := &Reconciler{Client: c, Scheme: s}
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tgw)}
+			if _, err := r.Reconcile(context.TODO(), req); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			set, ok := getACMEListenerSet(t, c)
+			if !ok {
+				t.Fatal("ListenerSet cozystack-acme not created")
+			}
+			if !labelledFirst {
+				t.Error("the set was written before its namespace carried the label allowedListeners selects on")
+			}
+			if !ownedByTenantGateway(set.OwnerReferences, tgw) {
+				t.Errorf("ownerReferences=%+v, want the TenantGateway", set.OwnerReferences)
+			}
+			if p := set.Spec.ParentRef; p.Name != "cozystack" || p.Kind == nil || *p.Kind != "Gateway" || p.Namespace != nil {
+				t.Errorf("parentRef=%+v, want the Gateway of the same namespace", p)
+			}
+			gw := &gatewayv1.Gateway{}
+			if err := c.Get(context.TODO(), req.NamespacedName, gw); err != nil {
+				t.Fatalf("get Gateway: %v", err)
+			}
+			var hostnames []string
+			for _, l := range set.Spec.Listeners {
+				hostnames = append(hostnames, string(*l.Hostname))
+				if l.Port != 80 || l.Protocol != gatewayv1.HTTPProtocolType {
+					t.Errorf("listener %s on %s/%d, want HTTP/80", l.Name, l.Protocol, l.Port)
+				}
+				if len(l.AllowedRoutes.Kinds) != 1 || l.AllowedRoutes.Kinds[0].Kind != "HTTPRoute" {
+					t.Errorf("listener %s kinds=%+v, want HTTPRoute alone", l.Name, l.AllowedRoutes.Kinds)
+				}
+				if !reflect.DeepEqual(l.AllowedRoutes.Namespaces.Selector, gw.Spec.AllowedListeners.Namespaces.Selector) {
+					t.Errorf("listener %s selects %+v, want the gateway label", l.Name, l.AllowedRoutes.Namespaces.Selector)
+				}
+			}
+			// bob's domain lies outside the apex: the hostname policy
+			// would refuse the set whole.
+			if want := []string{"*.foo.example.com", "*.alice.foo.example.com"}; !reflect.DeepEqual(hostnames, want) {
+				t.Errorf("hostnames=%v, want %v", hostnames, want)
+			}
+
+			if _, err := r.Reconcile(context.TODO(), req); err != nil {
+				t.Fatalf("second reconcile: %v", err)
+			}
+			if again, _ := getACMEListenerSet(t, c); again.ResourceVersion != set.ResourceVersion {
+				t.Errorf("resourceVersion moved on a no-op reconcile: %s to %s", set.ResourceVersion, again.ResourceVersion)
+			}
+
+			set.Spec.Listeners = set.Spec.Listeners[:1]
+			set.Spec.Listeners[0].Port = 8080
+			if err := c.Update(context.TODO(), set); err != nil {
+				t.Fatalf("drift the ListenerSet: %v", err)
+			}
+			if _, err := r.Reconcile(context.TODO(), req); err != nil {
+				t.Fatalf("reconcile after drift: %v", err)
+			}
+			if fixed, _ := getACMEListenerSet(t, c); len(fixed.Spec.Listeners) != 2 || fixed.Spec.Listeners[0].Port != 80 {
+				t.Errorf("listeners=%+v after drift, want them restored", fixed.Spec.Listeners)
+			}
+		})
+	}
+}
+
+// TestRenderACMEListenerSet_StaysUnderTheListenerCap pins that a tenant
+// with more children than a ListenerSet holds listeners keeps the set.
+func TestRenderACMEListenerSet_StaysUnderTheListenerCap(t *testing.T) {
+	var children []string
+	for i := range 80 {
+		children = append(children, fmt.Sprintf("c%02d.foo.example.com", i))
+	}
+	r := &Reconciler{Scheme: newScheme(t)}
+	set, err := r.renderACMEListenerSet(http01TenantGateway("cozystack", "tenant-foo"), children)
+	if err != nil {
+		t.Fatalf("renderACMEListenerSet: %v", err)
+	}
+	if len(set.Spec.Listeners) != 64 || *set.Spec.Listeners[0].Hostname != "*.foo.example.com" {
+		t.Errorf("%d listeners, first %s; want 64 led by the apex wildcard", len(set.Spec.Listeners), *set.Spec.Listeners[0].Hostname)
+	}
+	names := map[gatewayv1.SectionName]struct{}{}
+	for _, l := range set.Spec.Listeners {
+		names[l.Name] = struct{}{}
+	}
+	if len(names) != len(set.Spec.Listeners) {
+		t.Errorf("%d distinct names for %d listeners", len(names), len(set.Spec.Listeners))
+	}
+}
+
+// TestReconcile_ACMEListenerSetGoesWithTheMode pins that the set and the
+// redirect's parentRef to it exist in http01 alone.
+func TestReconcile_ACMEListenerSetGoesWithTheMode(t *testing.T) {
+	for _, mode := range []gatewayv1alpha1.CertMode{
+		gatewayv1alpha1.CertModeDNS01,
+		gatewayv1alpha1.CertModeExistingSecret,
+		gatewayv1alpha1.CertModeEdge,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			s := newScheme(t)
+			tgw := http01TenantGateway("cozystack", "tenant-foo")
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(tgw).WithStatusSubresource(tgw).Build()
+			r := &Reconciler{Client: c, Scheme: s}
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tgw)}
+			if _, err := r.Reconcile(context.TODO(), req); err != nil {
+				t.Fatalf("http01 reconcile: %v", err)
+			}
+			if _, ok := getACMEListenerSet(t, c); !ok {
+				t.Fatal("precondition: no ListenerSet in http01")
+			}
+
+			if err := c.Get(context.TODO(), req.NamespacedName, tgw); err != nil {
+				t.Fatalf("get TenantGateway: %v", err)
+			}
+			tgw.Spec.CertMode = mode
+			tgw.Spec.WildcardSecretRef = &corev1.LocalObjectReference{Name: "wildcard"}
+			tgw.Spec.DNS01 = &gatewayv1alpha1.DNS01Config{
+				Provider: "cloudflare",
+				Cloudflare: &gatewayv1alpha1.CloudflareDNS01{
+					APITokenSecretRef: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "token"}, Key: "api-token"},
+				},
+			}
+			if err := c.Update(context.TODO(), tgw); err != nil {
+				t.Fatalf("update TenantGateway: %v", err)
+			}
+			if _, err := r.Reconcile(context.TODO(), req); err != nil {
+				t.Fatalf("%s reconcile: %v", mode, err)
+			}
+			if _, ok := getACMEListenerSet(t, c); ok {
+				t.Errorf("ListenerSet survived the switch to %s", mode)
+			}
+			if mode == gatewayv1alpha1.CertModeEdge {
+				return // edge has no redirect at all
+			}
+			redirect := &gatewayv1.HTTPRoute{}
+			if err := c.Get(context.TODO(), types.NamespacedName{Namespace: "tenant-foo", Name: "cozystack-http-redirect"}, redirect); err != nil {
+				t.Fatalf("get redirect: %v", err)
+			}
+			if refs := redirect.Spec.ParentRefs; len(refs) != 1 || *refs[0].Kind != "Gateway" {
+				t.Errorf("redirect parentRefs=%+v in %s, want the Gateway alone", refs, mode)
+			}
+		})
+	}
+}
+
+// TestReconcile_RedirectCoversTheACMEListenerSet pins the redirect's
+// second parent, and that the controller does not read it as a claim:
+// the redirect's hostnames cover the whole apex, so taking it for one
+// would refuse or provision for every name under it.
+func TestReconcile_RedirectCoversTheACMEListenerSet(t *testing.T) {
+	s := newScheme(t)
+	tgw := http01TenantGateway("cozystack", "tenant-foo")
+	route := httpRouteAttached("harbor", "tenant-foo", "harbor.foo.example.com")
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(tgw, route).WithStatusSubresource(tgw, route).Build()
+	r := &Reconciler{Client: c, Scheme: s}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tgw)}
+	// The second pass is the one that finds the redirect in place.
+	for range 2 {
+		if _, err := r.Reconcile(context.TODO(), req); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+
+	redirect := &gatewayv1.HTTPRoute{}
+	if err := c.Get(context.TODO(), types.NamespacedName{Namespace: "tenant-foo", Name: "cozystack-http-redirect"}, redirect); err != nil {
+		t.Fatalf("get redirect: %v", err)
+	}
+	section := gatewayv1.SectionName("http")
+	want := []gatewayv1.ParentReference{
+		{Group: ptrGroup("gateway.networking.k8s.io"), Kind: ptrKind("Gateway"), Name: "cozystack", SectionName: &section},
+		{Group: ptrGroup("gateway.networking.k8s.io"), Kind: ptrKind("ListenerSet"), Name: "cozystack-acme"},
+	}
+	if !reflect.DeepEqual(redirect.Spec.ParentRefs, want) {
+		t.Errorf("parentRefs=%+v, want the http listener and the ACME ListenerSet", redirect.Spec.ParentRefs)
+	}
+	if len(redirect.Status.Parents) != 0 {
+		t.Errorf("redirect status.parents=%+v, want none from this controller", redirect.Status.Parents)
+	}
+	gw := &gatewayv1.Gateway{}
+	if err := c.Get(context.TODO(), req.NamespacedName, gw); err != nil {
+		t.Fatalf("get Gateway: %v", err)
+	}
+	if len(gw.Spec.Listeners) != 2 {
+		t.Errorf("listeners=%+v, want http and harbor's own", gw.Spec.Listeners)
+	}
+	if cond := acceptedCondition(t, c, "harbor", "tenant-foo"); cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Errorf("harbor condition=%+v, want Accepted=True", cond)
+	}
+}
+
+// TestReconcile_ForeignACMEListenerSetIsLeftAlone pins the takeover
+// guard when writing and when cleaning up, and that the refusal does not
+// cost the tenant its redirect.
+func TestReconcile_ForeignACMEListenerSetIsLeftAlone(t *testing.T) {
+	s := newScheme(t)
+	tgw := http01TenantGateway("cozystack", "tenant-foo")
+	foreign := &gatewayv1.ListenerSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-foo", Name: "cozystack-acme"},
+		Spec:       gatewayv1.ListenerSetSpec{ParentRef: gatewayv1.ParentGatewayReference{Name: "elsewhere"}},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(tgw, foreign).WithStatusSubresource(tgw).Build()
+	r := &Reconciler{Client: c, Scheme: s}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tgw)}
+
+	_, err := r.Reconcile(context.TODO(), req)
+	if err == nil || !strings.Contains(err.Error(), "listenerset tenant-foo/cozystack-acme exists but is not owned") {
+		t.Fatalf("err=%v, want a takeover refusal", err)
+	}
+	if err := c.Get(context.TODO(), types.NamespacedName{Namespace: "tenant-foo", Name: "cozystack-http-redirect"}, &gatewayv1.HTTPRoute{}); err != nil {
+		t.Errorf("redirect withheld by the refusal: %v", err)
+	}
+	if err := c.Get(context.TODO(), req.NamespacedName, tgw); err != nil {
+		t.Fatalf("get TenantGateway: %v", err)
+	}
+	tgw.Spec.CertMode = gatewayv1alpha1.CertModeEdge
+	if err := c.Update(context.TODO(), tgw); err != nil {
+		t.Fatalf("update TenantGateway: %v", err)
+	}
+	if _, err := r.Reconcile(context.TODO(), req); err != nil {
+		t.Fatalf("edge reconcile: %v", err)
+	}
+	if got, ok := getACMEListenerSet(t, c); !ok || got.Spec.ParentRef.Name != "elsewhere" {
+		t.Errorf("foreign ListenerSet rewritten or deleted: %+v", got)
+	}
+}
+
+// TestReconcile_PlainHTTPRouteIsPointedAtTheACMEListenerSet pins what a
+// route on the http listener is told about names the ACME ListenerSet
+// answers: it stays Accepted, being attached, and the message names the
+// hostnames it gets no requests for and the parent to add.
+func TestReconcile_PlainHTTPRouteIsPointedAtTheACMEListenerSet(t *testing.T) {
+	const attached = "Route attached to TenantGateway tenant-foo/cozystack"
+	const told = attached + ", but plain HTTP for hostname(s) %s is served through ListenerSet tenant-foo/cozystack-acme: add it to parentRefs to receive those requests"
+	section := gatewayv1.SectionName("http")
+	port := gatewayv1.PortNumber(80)
+	set := gatewayv1.ParentReference{Kind: ptrKind("ListenerSet"), Name: "cozystack-acme"}
+	elsewhere := gatewayv1.Namespace("tenant-bar")
+	for _, tc := range []struct {
+		name      string
+		hostnames []gatewayv1.Hostname
+		pin       func(*gatewayv1.ParentReference)
+		extra     []gatewayv1.ParentReference
+		want      string
+	}{
+		{"pinned by name", []gatewayv1.Hostname{"b.foo.example.com", "foo.example.com", "a.foo.example.com"}, func(p *gatewayv1.ParentReference) { p.SectionName = &section }, nil, fmt.Sprintf(told, "a.foo.example.com, b.foo.example.com")},
+		{"pinned by port", []gatewayv1.Hostname{"*.foo.example.com"}, func(p *gatewayv1.ParentReference) { p.Port = &port }, nil, fmt.Sprintf(told, "*.foo.example.com")},
+		{"bare apex", []gatewayv1.Hostname{"foo.example.com"}, func(p *gatewayv1.ParentReference) { p.SectionName = &section }, nil, attached},
+		{"names the set too", []gatewayv1.Hostname{"a.foo.example.com"}, func(p *gatewayv1.ParentReference) { p.SectionName = &section }, []gatewayv1.ParentReference{set}, attached},
+		{"names a set of another namespace", []gatewayv1.Hostname{"a.foo.example.com"}, func(p *gatewayv1.ParentReference) { p.SectionName = &section }, []gatewayv1.ParentReference{{Kind: set.Kind, Name: set.Name, Namespace: &elsewhere}}, fmt.Sprintf(told, "a.foo.example.com")},
+		{"on the terminate listener", []gatewayv1.Hostname{"a.foo.example.com"}, func(*gatewayv1.ParentReference) {}, nil, attached},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newScheme(t)
+			tgw := http01TenantGateway("cozystack", "tenant-foo")
+			route := httpRouteAttached("plain", "tenant-foo", "unused.foo.example.com")
+			route.Spec.Hostnames = tc.hostnames
+			tc.pin(&route.Spec.ParentRefs[0])
+			route.Spec.ParentRefs = append(route.Spec.ParentRefs, tc.extra...)
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(tgw, route).WithStatusSubresource(tgw, route).Build()
+			r := &Reconciler{Client: c, Scheme: s}
+			if _, err := r.Reconcile(context.TODO(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tgw)}); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			cond := acceptedCondition(t, c, "plain", "tenant-foo")
+			if cond == nil || cond.Status != metav1.ConditionTrue {
+				t.Fatalf("condition=%+v, want Accepted=True", cond)
+			}
+			if cond.Message != tc.want {
+				t.Errorf("message %q, want %q", cond.Message, tc.want)
+			}
+		})
 	}
 }

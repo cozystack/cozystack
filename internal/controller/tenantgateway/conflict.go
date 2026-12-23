@@ -191,9 +191,10 @@ const (
 	// listener unless a passthrough listener takes the name.
 	httpClaimTerminates httpClaimVerdict = iota
 	// httpClaimServedPlain: the route selected the port-80 listener and
-	// is admitted by it, so it is served there as plain HTTP. It earns
-	// no terminate listener, which it would never attach to, and is
-	// refused nothing, because it is served exactly as it asked.
+	// is admitted by it. It earns no terminate listener, which it would
+	// never attach to, and is refused nothing, because it is attached
+	// exactly as it asked. Requests for a name under the apex go to the
+	// ACME ListenerSet all the same; see answeredByACMEListenerSet.
 	httpClaimServedPlain
 	// httpClaimRefused: the route attaches to no listener that could
 	// serve this hostname, for the cause carried in the returned
@@ -310,6 +311,41 @@ func judgeHTTPRouteClaim(ref routeRef, h string, tgw *gatewayv1alpha1.TenantGate
 // selector admits a route from namespace.
 func httpListenerAdmits(tgw *gatewayv1alpha1.TenantGateway, namespace string) bool {
 	return slices.Contains(httpListenerNamespaces(tgw), namespace)
+}
+
+// answeredByACMEListenerSet reports whether plain HTTP for hostname goes
+// to the ACME ListenerSet, whose *.<apex> is more specific than the http
+// listener's missing hostname, rather than to that listener. Read in
+// http01 alone, the one mode with a claims pass and the one with the set.
+func answeredByACMEListenerSet(hostname string, tgw *gatewayv1alpha1.TenantGateway) bool {
+	return hostname != tgw.Spec.Apex && hostnameWithinApex(hostname, tgw.Spec.Apex)
+}
+
+// attachedMessage is the Accepted=True message of ref. shadowed lists
+// the hostnames ref claims on the http listener that the ACME
+// ListenerSet answers instead. The route is attached, so Accepted stays
+// True, but nothing else would say why it gets no requests for them. A
+// route that names the set too, as cert-manager's solver route does, is
+// served there and has nothing to be told.
+func (r *Reconciler) attachedMessage(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway, ref routeRef, shadowed []string) (string, error) {
+	msg := fmt.Sprintf("Route attached to TenantGateway %s/%s", tgw.Namespace, tgw.Name)
+	if len(shadowed) == 0 {
+		return msg, nil
+	}
+	route := &gatewayv1.HTTPRoute{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: ref.namespace, Name: ref.name}, route); err != nil {
+		return "", fmt.Errorf("get HTTPRoute: %w", err)
+	}
+	set := acmeListenerSetName(tgw)
+	for _, p := range route.Spec.ParentRefs {
+		if p.Kind != nil && *p.Kind == "ListenerSet" && string(p.Name) == set &&
+			(p.Namespace == nil && route.Namespace == tgw.Namespace || p.Namespace != nil && string(*p.Namespace) == tgw.Namespace) {
+			return msg, nil
+		}
+	}
+	sort.Strings(shadowed)
+	return fmt.Sprintf("%s, but plain HTTP for hostname(s) %s is served through ListenerSet %s/%s: add it to parentRefs to receive those requests",
+		msg, strings.Join(slices.Compact(shadowed), ", "), tgw.Namespace, set), nil
 }
 
 // keepsLoss reports whether a refusal for cause leaves a loss the
@@ -616,6 +652,7 @@ func (r *Reconciler) updateRouteStatuses(
 	claimed map[routeRef]struct{},
 	losers map[routeRef][]string,
 	withdrawn map[routeRef][]withdrawnHostname,
+	shadowed map[routeRef][]string,
 ) error {
 	var errs []error
 
@@ -746,12 +783,17 @@ func (r *Reconciler) updateRouteStatuses(
 			}
 			continue
 		}
+		msg, err := r.attachedMessage(ctx, tgw, ref, shadowed[ref])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("describe %s %s/%s: %w", ref.kind, ref.namespace, ref.name, err))
+			continue
+		}
 		if err := r.updateRouteParentStatus(ctx, ref, []metav1.Condition{
 			{
 				Type:    "Accepted",
 				Status:  metav1.ConditionTrue,
 				Reason:  "Accepted",
-				Message: fmt.Sprintf("Route attached to TenantGateway %s/%s", tgw.Namespace, tgw.Name),
+				Message: msg,
 			},
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("update status of %s %s/%s: %w", ref.kind, ref.namespace, ref.name, err))

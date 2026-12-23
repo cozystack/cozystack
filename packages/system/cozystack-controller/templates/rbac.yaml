@@ -6,10 +6,10 @@ rules:
 - apiGroups: ['cozystack.io', 'gateway.cozystack.io']
   resources: ['*']
   verbs: ['*']
-# TenantGatewayReconciler renders Gateway / HTTPRoute / TLSRoute and
+# TenantGatewayReconciler renders Gateway / ListenerSet / HTTPRoute and
 # reads back their status to populate TenantGateway.Status.
 - apiGroups: ["gateway.networking.k8s.io"]
-  resources: ["gateways", "httproutes", "tlsroutes"]
+  resources: ["gateways", "listenersets", "httproutes", "tlsroutes"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["gateways/status", "httproutes/status", "tlsroutes/status"]

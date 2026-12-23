@@ -86,6 +86,19 @@ func httpRedirectRouteName(tgw *gatewayv1alpha1.TenantGateway) string {
 	return tgw.Name + "-http-redirect"
 }
 
+// acmeListenerSetName returns the name of the controller-owned
+// ListenerSet that HTTP-01 challenges from the attached namespaces are
+// answered on. Shared by everything that names the set as a parent.
+func acmeListenerSetName(tgw *gatewayv1alpha1.TenantGateway) string {
+	return tgw.Name + "-acme"
+}
+
+// solvesHTTP01 reports whether certificates for this Gateway are issued
+// through the HTTP-01 challenge, which is what an unset certMode means.
+func solvesHTTP01(tgw *gatewayv1alpha1.TenantGateway) bool {
+	return tgw.Spec.CertMode == gatewayv1alpha1.CertModeHTTP01 || tgw.Spec.CertMode == ""
+}
+
 // acmeChallengeNamespace is where cert-manager itself runs. Hardcoded to
 // the cozystack platform default; if you ever move cert-manager out of
 // cozy-cert-manager, add a TenantGateway spec field to override this.
@@ -301,6 +314,10 @@ func isReservedGatewayPort(port int32) bool {
 // Gateway.spec.listeners. Exceeding it fails admission on the whole
 // Gateway, so renderGateway checks the assembled total against it.
 const maxGatewayListeners = 64
+
+// maxListenerSetListeners is the same bound on ListenerSet.spec.listeners,
+// counted apart from the Gateway's.
+const maxListenerSetListeners = 64
 
 // maxGatewayNameLength is the bound Gateway API puts on both a listener
 // name (SectionName) and a listener hostname. Named once because the
@@ -725,6 +742,12 @@ func edgeChildListenerName(childApex string) gatewayv1.SectionName {
 	return gatewayv1.SectionName("edge-child-" + hostnameFirstLabel(childApex) + "-" + hostnameSuffix(childApex))
 }
 
+// acmeChildListenerName is childListenerName's counterpart for the
+// per-child-apex listener of the ACME ListenerSet.
+func acmeChildListenerName(childApex string) gatewayv1.SectionName {
+	return gatewayv1.SectionName("acme-child-" + hostnameFirstLabel(childApex) + "-" + hostnameSuffix(childApex))
+}
+
 // perListenerCertName produces the cert-manager Certificate name for
 // a per-listener cert: "<tgw>-<first-label>-<8-hex>-tls".
 func perListenerCertName(tgw *gatewayv1alpha1.TenantGateway, hostname string) string {
@@ -733,11 +756,22 @@ func perListenerCertName(tgw *gatewayv1alpha1.TenantGateway, hostname string) st
 
 // renderIssuer builds the per-tenant ACME Issuer. The solver block
 // is selected by certMode: HTTP-01 with a gatewayHTTPRoute solver
-// pointing back at the tenant's own Gateway/http listener, or DNS-01
+// pointing back at the tenant's own Gateway/http listener and at the
+// ACME ListenerSet that answers the names under the apex, or DNS-01
 // with the operator-supplied provider config. The ACME server URL is
 // selected by spec.issuerName.
 func (r *Reconciler) renderIssuer(tgw *gatewayv1alpha1.TenantGateway) (*cmv1.Issuer, error) {
-	config, err := acmeIssuerConfig(tgw, tgw.Name+"-acme-account")
+	solver, err := buildSolver(tgw)
+	if err != nil {
+		return nil, err
+	}
+	if solvesHTTP01(tgw) {
+		// Port 80 sends every name under the apex to the ACME
+		// ListenerSet, and the bare apex to the http listener.
+		refs := &solver.HTTP01.GatewayHTTPRoute.ParentRefs
+		*refs = append(*refs, acmeListenerSetParentRef(tgw))
+	}
+	config, err := acmeIssuerConfig(tgw, tgw.Name+"-acme-account", solver)
 	if err != nil {
 		return nil, err
 	}
@@ -759,14 +793,10 @@ func (r *Reconciler) renderIssuer(tgw *gatewayv1alpha1.TenantGateway) (*cmv1.Iss
 }
 
 // acmeIssuerConfig is the ACME configuration the per-tenant Issuer and
-// its cluster-scoped twin share, differing only in the Secret the
-// account key is kept in.
-func acmeIssuerConfig(tgw *gatewayv1alpha1.TenantGateway, accountSecret string) (cmv1.IssuerConfig, error) {
+// its cluster-scoped twin share, differing in the Secret the account
+// key is kept in and in where the solver publishes the challenge.
+func acmeIssuerConfig(tgw *gatewayv1alpha1.TenantGateway, accountSecret string, solver *cmacmev1.ACMEChallengeSolver) (cmv1.IssuerConfig, error) {
 	server, err := acmeServerForIssuer(tgw.Spec.IssuerName)
-	if err != nil {
-		return cmv1.IssuerConfig{}, err
-	}
-	solver, err := buildSolver(tgw)
 	if err != nil {
 		return cmv1.IssuerConfig{}, err
 	}
@@ -801,13 +831,17 @@ func clusterIssuerName(namespace string) string {
 // cluster resource namespace, shared by every tenant, so its name
 // carries the tenant namespace where the Issuer's does not have to.
 //
+// cert-manager creates the solver route in the Certificate's namespace,
+// which the Gateway's port-80 listener does not admit. The solver names
+// the ACME ListenerSet instead; see renderACMEListenerSet.
+//
 // No owner reference: a cluster-scoped object cannot be owned by a
 // namespaced one, and the garbage collector deletes a dependent that
 // claims it is. The labels name the TenantGateway instead; see
 // clusterIssuerBelongsTo.
 func renderClusterIssuer(tgw *gatewayv1alpha1.TenantGateway) (*cmv1.ClusterIssuer, error) {
 	name := clusterIssuerName(tgw.Namespace)
-	config, err := acmeIssuerConfig(tgw, name+"-acme-account")
+	config, err := acmeIssuerConfig(tgw, name+"-acme-account", http01Solver(acmeListenerSetParentRef(tgw)))
 	if err != nil {
 		return nil, err
 	}
@@ -824,6 +858,96 @@ func renderClusterIssuer(tgw *gatewayv1alpha1.TenantGateway) (*cmv1.ClusterIssue
 	}, nil
 }
 
+// renderACMEListenerSet builds the port-80 listeners that HTTP-01
+// challenges for Certificates outside the Gateway's own namespace are
+// answered on.
+//
+// They are not a wider allowedRoutes on the Gateway's http listener
+// because an app route that names the Gateway without a sectionName
+// attaches to every listener that admits its namespace, and would then
+// serve plaintext on port 80. A route attaches to a ListenerSet only by
+// naming it as its parent, so the same namespaces are admitted here and
+// the routes parented to the Gateway stay where they were.
+//
+// A child apex outside this Gateway's own gets no listener.
+// cozystack-listenerset-hostname-policy refuses a set carrying one
+// whole, which would take the challenges of every other name with it.
+func (r *Reconciler) renderACMEListenerSet(tgw *gatewayv1alpha1.TenantGateway, childApexes []string) (*gatewayv1.ListenerSet, error) {
+	allowedRoutes := buildAllowedRoutes(tgw)
+	allowedRoutes.Kinds = []gatewayv1.RouteGroupKind{{
+		Group: ptrGroup(gatewayv1.GroupName),
+		Kind:  "HTTPRoute",
+	}}
+	listener := func(name gatewayv1.SectionName, apex string) gatewayv1.ListenerEntry {
+		hostname := gatewayv1.Hostname("*." + apex)
+		return gatewayv1.ListenerEntry{
+			Name:          name,
+			Hostname:      &hostname,
+			Port:          httpListenerPort,
+			Protocol:      gatewayv1.HTTPProtocolType,
+			AllowedRoutes: allowedRoutes.DeepCopy(),
+		}
+	}
+
+	listeners := []gatewayv1.ListenerEntry{listener("acme", tgw.Spec.Apex)}
+	for _, apex := range childApexes {
+		// The wildcard of the Gateway's apex spans any number of labels,
+		// so a child past the cap is still answered by the first
+		// listener. Rendering it would have the whole set refused.
+		if len(listeners) == maxListenerSetListeners {
+			break
+		}
+		if hostnameWithinApex(apex, tgw.Spec.Apex) {
+			listeners = append(listeners, listener(acmeChildListenerName(apex), apex))
+		}
+	}
+
+	set := &gatewayv1.ListenerSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      acmeListenerSetName(tgw),
+			Namespace: tgw.Namespace,
+			Labels: map[string]string{
+				cozystackManagedByLabel:   cozystackManagedByValue,
+				cozystackTenantGatewayKey: tgw.Name,
+			},
+		},
+		Spec: gatewayv1.ListenerSetSpec{
+			ParentRef: gatewayv1.ParentGatewayReference{
+				Group: ptrGroup(gatewayv1.GroupName),
+				Kind:  ptrKind("Gateway"),
+				Name:  gatewayv1.ObjectName(tgw.Name),
+			},
+			Listeners: listeners,
+		},
+	}
+	if err := controllerutil.SetControllerReference(tgw, set, r.Scheme); err != nil {
+		return nil, err
+	}
+	return set, nil
+}
+
+// acmeListenerSetParentRef names the ACME ListenerSet from any namespace.
+func acmeListenerSetParentRef(tgw *gatewayv1alpha1.TenantGateway) gatewayv1.ParentReference {
+	ns := gatewayv1.Namespace(tgw.Namespace)
+	return gatewayv1.ParentReference{
+		Group:     ptrGroup(gatewayv1.GroupName),
+		Kind:      ptrKind("ListenerSet"),
+		Name:      gatewayv1.ObjectName(acmeListenerSetName(tgw)),
+		Namespace: &ns,
+	}
+}
+
+// http01Solver publishes the challenge route on parent.
+func http01Solver(parent gatewayv1.ParentReference) *cmacmev1.ACMEChallengeSolver {
+	return &cmacmev1.ACMEChallengeSolver{
+		HTTP01: &cmacmev1.ACMEChallengeSolverHTTP01{
+			GatewayHTTPRoute: &cmacmev1.ACMEChallengeSolverHTTP01GatewayHTTPRoute{
+				ParentRefs: []gatewayv1.ParentReference{parent},
+			},
+		},
+	}
+}
+
 func buildSolver(tgw *gatewayv1alpha1.TenantGateway) (*cmacmev1.ACMEChallengeSolver, error) {
 	switch tgw.Spec.CertMode {
 	case gatewayv1alpha1.CertModeHTTP01, "":
@@ -833,21 +957,13 @@ func buildSolver(tgw *gatewayv1alpha1.TenantGateway) (*cmacmev1.ACMEChallengeSol
 		// data plane forwards the ACME challenge HTTP request.
 		section := gatewayv1.SectionName("http")
 		ns := gatewayv1.Namespace(tgw.Namespace)
-		return &cmacmev1.ACMEChallengeSolver{
-			HTTP01: &cmacmev1.ACMEChallengeSolverHTTP01{
-				GatewayHTTPRoute: &cmacmev1.ACMEChallengeSolverHTTP01GatewayHTTPRoute{
-					ParentRefs: []gatewayv1.ParentReference{
-						{
-							Group:       ptrGroup(gatewayv1.GroupName),
-							Kind:        ptrKind("Gateway"),
-							Name:        gatewayv1.ObjectName(tgw.Name),
-							Namespace:   &ns,
-							SectionName: &section,
-						},
-					},
-				},
-			},
-		}, nil
+		return http01Solver(gatewayv1.ParentReference{
+			Group:       ptrGroup(gatewayv1.GroupName),
+			Kind:        ptrKind("Gateway"),
+			Name:        gatewayv1.ObjectName(tgw.Name),
+			Namespace:   &ns,
+			SectionName: &section,
+		}), nil
 
 	case gatewayv1alpha1.CertModeDNS01:
 		if tgw.Spec.DNS01 == nil {
@@ -1048,6 +1164,23 @@ func (r *Reconciler) renderHTTPRedirect(tgw *gatewayv1alpha1.TenantGateway) (*ga
 	section := gatewayv1.SectionName("http")
 	scheme := "https"
 	statusCode := 301
+	parents := []gatewayv1.ParentReference{{
+		Group:       ptrGroup(gatewayv1.GroupName),
+		Kind:        ptrKind("Gateway"),
+		Name:        gatewayv1.ObjectName(tgw.Name),
+		SectionName: &section,
+	}}
+	if solvesHTTP01(tgw) {
+		// A request goes to the listener with the most specific hostname
+		// and to no other, so every name under the apex lands on the ACME
+		// ListenerSet rather than on the http listener, and has to find
+		// the redirect there. The bare apex still lands on http.
+		parents = append(parents, gatewayv1.ParentReference{
+			Group: ptrGroup(gatewayv1.GroupName),
+			Kind:  ptrKind("ListenerSet"),
+			Name:  gatewayv1.ObjectName(acmeListenerSetName(tgw)),
+		})
+	}
 	route := &gatewayv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      httpRedirectRouteName(tgw),
@@ -1086,20 +1219,14 @@ func (r *Reconciler) renderHTTPRedirect(tgw *gatewayv1alpha1.TenantGateway) (*ga
 			// Gateway write carrying it is refused at admission whole,
 			// in reconcileGateway and before this route is rendered. A
 			// child apex under this one passes that check, and the
-			// wildcard above already covers it.
+			// wildcard above already covers it. The ACME ListenerSet
+			// holds to the same bound; see renderACMEListenerSet.
 			Hostnames: []gatewayv1.Hostname{
 				gatewayv1.Hostname(tgw.Spec.Apex),
 				gatewayv1.Hostname("*." + tgw.Spec.Apex),
 			},
 			CommonRouteSpec: gatewayv1.CommonRouteSpec{
-				ParentRefs: []gatewayv1.ParentReference{
-					{
-						Group:       ptrGroup(gatewayv1.GroupName),
-						Kind:        ptrKind("Gateway"),
-						Name:        gatewayv1.ObjectName(tgw.Name),
-						SectionName: &section,
-					},
-				},
+				ParentRefs: parents,
 			},
 			Rules: []gatewayv1.HTTPRouteRule{
 				{

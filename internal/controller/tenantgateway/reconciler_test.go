@@ -881,8 +881,10 @@ func TestReconcile_RendersHTTPToHTTPSRedirectRoute(t *testing.T) {
 	if err := c.Get(context.TODO(), types.NamespacedName{Name: "cozystack-http-redirect", Namespace: "tenant-foo"}, got); err != nil {
 		t.Fatalf("expected redirect HTTPRoute cozystack-http-redirect: %v", err)
 	}
-	if len(got.Spec.ParentRefs) != 1 {
-		t.Fatalf("expected one parentRef, got %+v", got.Spec.ParentRefs)
+	// The second parent is the ACME ListenerSet; see
+	// TestReconcile_RedirectCoversTheACMEListenerSet.
+	if len(got.Spec.ParentRefs) != 2 {
+		t.Fatalf("expected two parentRefs, got %+v", got.Spec.ParentRefs)
 	}
 	pr := got.Spec.ParentRefs[0]
 	if pr.SectionName == nil || string(*pr.SectionName) != "http" {
@@ -1562,9 +1564,10 @@ func TestReconcile_AlwaysCreatesIssuer(t *testing.T) {
 
 // TestReconcile_HTTP01IssuerHasGatewayHTTPRouteSolver pins the HTTP-01
 // path: the per-tenant Issuer's ACME solver block references the
-// tenant's own Gateway via gatewayHTTPRoute, sectionName=http. This is
-// what allows cert-manager to publish HTTP-01 challenge HTTPRoutes
-// onto the right Gateway.
+// tenant's own Gateway via gatewayHTTPRoute, sectionName=http, and the
+// ACME ListenerSet beside it. The first answers the challenge for the
+// bare apex and the second for every name under it, which port 80 sends
+// to the listener with the more specific hostname.
 func TestReconcile_HTTP01IssuerHasGatewayHTTPRouteSolver(t *testing.T) {
 	s := newScheme(t)
 	tgw := &gatewayv1alpha1.TenantGateway{
@@ -1598,8 +1601,18 @@ func TestReconcile_HTTP01IssuerHasGatewayHTTPRouteSolver(t *testing.T) {
 	if solver.HTTP01.GatewayHTTPRoute == nil {
 		t.Fatalf("expected gatewayHTTPRoute solver, got %+v", solver.HTTP01)
 	}
-	if len(solver.HTTP01.GatewayHTTPRoute.ParentRefs) != 1 {
-		t.Fatalf("expected exactly one parentRef, got %+v", solver.HTTP01.GatewayHTTPRoute.ParentRefs)
+	if len(solver.HTTP01.GatewayHTTPRoute.ParentRefs) != 2 {
+		t.Fatalf("expected exactly two parentRefs, got %+v", solver.HTTP01.GatewayHTTPRoute.ParentRefs)
+	}
+	ns := gatewayv1.Namespace("tenant-foo")
+	wantSet := gatewayv1.ParentReference{
+		Group:     ptrGroup("gateway.networking.k8s.io"),
+		Kind:      ptrKind("ListenerSet"),
+		Namespace: &ns,
+		Name:      "cozystack-acme",
+	}
+	if set := solver.HTTP01.GatewayHTTPRoute.ParentRefs[1]; !reflect.DeepEqual(set, wantSet) {
+		t.Errorf("second parentRef=%+v, want ListenerSet tenant-foo/cozystack-acme", set)
 	}
 	pr := solver.HTTP01.GatewayHTTPRoute.ParentRefs[0]
 	if pr.Name != "cozystack" {

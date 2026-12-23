@@ -133,7 +133,7 @@ const (
 // +kubebuilder:rbac:groups=gateway.cozystack.io,resources=tenantgateways,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.cozystack.io,resources=tenantgateways/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.cozystack.io,resources=tenantgateways/finalizers,verbs=update
-// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;httproutes;tlsroutes,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;listenersets;httproutes;tlsroutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways/status;httproutes/status;tlsroutes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers;clusterissuers,verbs=get;list;watch;create;update;patch;delete
@@ -294,6 +294,7 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 	}
 	dynHostnames := make([]string, 0, len(claims))
 	withdrawn := map[routeRef][]withdrawnHostname{}
+	shadowed := map[routeRef][]string{}
 	for h, refs := range claims {
 		// A TLS-passthrough listener terminates nothing: it forwards
 		// the stream it matched by SNI, so an HTTPRoute pinning one by
@@ -353,6 +354,9 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 				claimants = append(claimants, ref)
 			case httpClaimServedPlain:
 				plain = append(plain, ref)
+				if answeredByACMEListenerSet(h, tgw) {
+					shadowed[ref] = append(shadowed[ref], h)
+				}
 			case httpClaimRefused:
 				refused[ref] = struct{}{}
 				withdrawn[ref] = append(withdrawn[ref], w)
@@ -604,16 +608,19 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 		return err
 	}
 	var routeStatusErrs []error
-	if err := r.updateRouteStatuses(ctx, tgw, attached, claimed, losers, withdrawn); err != nil {
+	if err := r.updateRouteStatuses(ctx, tgw, attached, claimed, losers, withdrawn, shadowed); err != nil {
 		routeStatusErrs = append(routeStatusErrs, err)
 	}
 	if err := r.reconcileWholeApexRouteStatuses(ctx, tgw); err != nil {
 		routeStatusErrs = append(routeStatusErrs, err)
 	}
-	// Late on purpose: the ClusterIssuer serves Certificates outside this
-	// namespace, so a refusal to take over a foreign one must not hold
-	// back the listeners, certificates and redirect of the routes
-	// attached to the Gateway itself.
+	// Late on purpose: the ACME ListenerSet and the ClusterIssuer serve
+	// Certificates outside this namespace, so a refusal to take over a
+	// foreign one must not hold back the listeners, certificates and
+	// redirect of the routes attached to the Gateway itself.
+	if err := r.reconcileACMEListenerSet(ctx, tgw); err != nil {
+		return err
+	}
 	if err := r.reconcileClusterIssuer(ctx, tgw); err != nil {
 		return err
 	}
@@ -1355,6 +1362,61 @@ func (r *Reconciler) reconcileIssuer(ctx context.Context, tgw *gatewayv1alpha1.T
 	return nil
 }
 
+// reconcileACMEListenerSet keeps the ListenerSet the ClusterIssuer's
+// solver publishes challenges on, for as long as there is a
+// ClusterIssuer: in http01 only.
+func (r *Reconciler) reconcileACMEListenerSet(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway) error {
+	logger := log.FromContext(ctx)
+	key := types.NamespacedName{Namespace: tgw.Namespace, Name: acmeListenerSetName(tgw)}
+	existing := &gatewayv1.ListenerSet{}
+	getErr := r.Get(ctx, key, existing)
+	if getErr != nil && !apierrors.IsNotFound(getErr) {
+		return fmt.Errorf("get ACME ListenerSet: %w", getErr)
+	}
+	found := getErr == nil
+	owned := found && ownedByTenantGateway(existing.OwnerReferences, tgw)
+
+	if !solvesHTTP01(tgw) {
+		if !owned {
+			return nil
+		}
+		if err := r.Delete(ctx, existing); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete stale ACME ListenerSet %s: %w", key, err)
+		}
+		logger.V(1).Info("deleted stale ACME ListenerSet", "namespace", key.Namespace, "name", key.Name)
+		return nil
+	}
+
+	childApexes, err := r.collectInheritingChildApexes(ctx, tgw)
+	if err != nil {
+		return fmt.Errorf("collect inheriting child apexes: %w", err)
+	}
+	desired, err := r.renderACMEListenerSet(tgw, childApexes)
+	if err != nil {
+		return fmt.Errorf("render ACME ListenerSet: %w", err)
+	}
+	if !found {
+		if err := r.Create(ctx, desired); err != nil {
+			return fmt.Errorf("create ACME ListenerSet: %w", err)
+		}
+		logger.V(1).Info("created ACME ListenerSet", "namespace", key.Namespace, "name", key.Name)
+		return nil
+	}
+	// Same takeover guard as reconcileGateway.
+	if !owned {
+		return fmt.Errorf("listenerset %s exists but is not owned by TenantGateway %s; refusing to take over (delete it manually if you want the controller to manage this ListenerSet)", key, tgw.Name)
+	}
+	if equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
+		return nil
+	}
+	existing.Spec = desired.Spec
+	if err := r.Update(ctx, existing); err != nil {
+		return fmt.Errorf("update ACME ListenerSet: %w", err)
+	}
+	logger.V(1).Info("updated ACME ListenerSet", "namespace", key.Namespace, "name", key.Name)
+	return nil
+}
+
 // clusterIssuerBelongsTo reports whether issuer was rendered for the
 // TenantGateway key names. The labels stand in for the owner reference
 // a cluster-scoped object cannot have.
@@ -1374,7 +1436,7 @@ func clusterIssuerBelongsTo(issuer *cmv1.ClusterIssuer, key types.NamespacedName
 func (r *Reconciler) reconcileClusterIssuer(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway) error {
 	logger := log.FromContext(ctx)
 	key := client.ObjectKeyFromObject(tgw)
-	if tgw.Spec.CertMode != gatewayv1alpha1.CertModeHTTP01 && tgw.Spec.CertMode != "" {
+	if !solvesHTTP01(tgw) {
 		return r.deleteClusterIssuer(ctx, key)
 	}
 
@@ -1972,8 +2034,8 @@ func (r *Reconciler) stripNamespaceGatewayLabel(ctx context.Context, name string
 }
 
 // SetupWithManager wires the Reconciler into the controller manager
-// with For (TenantGateway as primary), Owns (Gateway, HTTPRoute,
-// Certificate and Issuer as owned children), Watches against HTTPRoute
+// with For (TenantGateway as primary), Owns (Gateway, ListenerSet,
+// HTTPRoute, Certificate and Issuer as owned children), Watches against HTTPRoute
 // and TLSRoute so route additions in attached namespaces re-trigger
 // reconciliation of the parent TenantGateway, a Watch against
 // GatewayClass so a class that changes its supportedFeatures re-judges
@@ -1984,6 +2046,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("tenantgateway-controller").
 		For(&gatewayv1alpha1.TenantGateway{}).
 		Owns(&gatewayv1.Gateway{}).
+		Owns(&gatewayv1.ListenerSet{}).
 		Owns(&gatewayv1.HTTPRoute{}).
 		Owns(&cmv1.Certificate{}).
 		Owns(&cmv1.Issuer{}).

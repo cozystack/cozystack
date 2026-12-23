@@ -56,6 +56,10 @@ func TestListenerSetHostnamePolicy_Decisions(t *testing.T) {
 		{name: "the apex", host: "foo.example.org", hostnames: []string{"foo.example.org"}},
 		{name: "a name under the apex", host: "foo.example.org", hostnames: []string{"harbor.foo.example.org"}},
 		{name: "a wildcard under the apex", host: "foo.example.org", hostnames: []string{"*.foo.example.org"}},
+		// The shape the controller's own ACME set takes with an inheriting
+		// child, and why it leaves out a child on a domain of its own.
+		{name: "the wildcards of the apex and a child apex", host: "foo.example.org", hostnames: []string{"*.foo.example.org", "*.alice.foo.example.org"}},
+		{name: "the wildcard of a child on another domain", host: "foo.example.org", hostnames: []string{"*.foo.example.org", "*.alice.example.com"}, denied: mustEqual},
 		{name: "an apex label in upper case", host: "Foo.example.org", hostnames: []string{"foo.example.org", "harbor.foo.example.org"}},
 		{name: "a name outside the apex", host: "foo.example.org", hostnames: []string{"dashboard.example.org"}, denied: mustEqual},
 		{name: "a sibling sharing the suffix without the dot", host: "foo.example.org", hostnames: []string{"evilfoo.example.org"}, denied: mustEqual},
