@@ -169,7 +169,7 @@ proxmox:
 ## @typedef {struct} IngressNginxAddon - Ingress-NGINX controller.
 ## @field {bool} enabled - Enable the controller (requires nodes labeled `ingress-nginx`).
 ## @field {IngressNginxExposeMethod} exposeMethod - Method to expose the controller. Allowed values: `Proxied`, `LoadBalancer`.
-## @field {[]string} hosts - Domains routed to this tenant cluster when `exposeMethod` is `Proxied`.
+## @field {[]string} hosts - Domains routed to this tenant cluster when `exposeMethod` is `Proxied`. When the tenant publishes through a Gateway with HTTP-01 certificates, only HTTPS reaches the cluster (plain HTTP is redirected to it), and every domain must be the tenant's own host or a name under it: any other domain is refused, and the release fails.
 ## @field {object} valuesOverride - Custom Helm values overrides.
 
 ## @typedef {struct} GPUOperatorAddon - NVIDIA GPU Operator.
