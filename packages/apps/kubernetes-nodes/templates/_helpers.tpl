@@ -256,14 +256,58 @@ alone, so changing one is no reason for new templates.
 {{- end -}}
 
 {{/*
+For a pool whose MachineDeployment an earlier chart rendered: "true" when the
+workers of its live templates are not what the values of .root ask for. That is
+another CPU, memory, instance type or GPUs than in the machine template .ref,
+or taints and kubelet-registered labels, which no such chart knew. A template
+that is gone or is of another kind or shape counts as the same size, since new
+templates roll the pool. Values are compared, not their spelling.
+*/}}
+{{- define "kubernetes-nodes.capacityDiffers" -}}
+{{- $values := .root.Values -}}
+{{- $isProxmox := eq ($values.substrate | default "kubevirt" | toString) "proxmox" -}}
+{{- $kind := ternary "ProxmoxMachineTemplate" "KubevirtMachineTemplate" $isProxmox -}}
+{{- $live := dig "spec" "template" "spec" dict (lookup "infrastructure.cluster.x-k8s.io/v1alpha1" $kind .root.Release.Namespace (get .ref "name") | default dict) -}}
+{{- $resources := $values.resources | default dict -}}
+{{- $want := dict -}}
+{{- $have := dict -}}
+{{- if and $isProxmox (hasKey $live "numCores") (hasKey $live "memoryMiB") $resources.cpu $resources.memory -}}
+{{- $want = dict "cpu" (ceil (divf (include "kubernetes.cpuToMillicores" $resources.cpu | float64) 1000.0)) "memory" (ceil (divf (include "cozy-lib.resources.toFloat" $resources.memory | float64) 1048576.0)) -}}
+{{- $have = dict "cpu" (float64 $live.numCores) "memory" (float64 $live.memoryMiB) -}}
+{{- else if not $isProxmox -}}
+{{- $vm := dig "virtualMachineTemplate" "spec" dict $live -}}
+{{- $domain := dig "template" "spec" "domain" dict $vm -}}
+{{- if $domain -}}
+{{- $gpus := include "cozy-lib.gpu.entries" (list $values.gpus $values._cluster) | fromJson -}}
+{{- $want = dict "cpu" 0.0 "memory" 0.0 "instanceType" "" "gpus" $gpus.names "classes" $gpus.classes -}}
+{{- with $resources.cpu -}}{{- $_ := set $want "cpu" (float64 (printf "v: %v" . | fromYaml).v) -}}{{- end -}}
+{{- with $resources.memory -}}{{- $_ := set $want "memory" (include "cozy-lib.resources.toFloat" . | float64) -}}{{- end -}}
+{{- if not (and $resources.cpu $resources.memory) -}}{{- $_ := set $want "instanceType" ($values.instanceType | default "" | toString) -}}{{- end -}}
+{{- $names := list -}}
+{{- range dig "devices" "gpus" list $domain -}}{{- $names = append $names (toString .deviceName) -}}{{- end -}}
+{{- $have = dict "cpu" (float64 (dig "cpu" "cores" 0 $domain)) "memory" 0.0 "instanceType" (dig "instancetype" "name" "" $vm) "gpus" $names -}}
+{{- with dig "memory" "guest" "" $domain -}}{{- $_ := set $have "memory" (include "cozy-lib.resources.toFloat" . | float64) -}}{{- end -}}
+{{- $_ := set $have "classes" (dig "template" "metadata" "annotations" "cozystack.io/gpus" "[]" $vm | fromJsonArray) -}}
+{{- end -}}
+{{- end -}}
+{{- $added := not (empty $values.taints) -}}
+{{- range $key, $_ := $values.labels | default dict -}}
+{{- if not (include "kubernetes-nodes.syncedLabel" $key) -}}{{- $added = true -}}{{- end -}}
+{{- end -}}
+{{- if or $added (ne (toJson $want) (toJson $have)) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 Whether the pool keeps the bootstrap and machine templates its live
 MachineDeployment references, as JSON with the revision and input digest to
 record. It gets new ones when it has no MachineDeployment, when its writer
 asks with another templateRevision, when a template input changes, its own
 value or the chart default of one it does not set, and when it moves from
 one class to another. A MachineDeployment an earlier chart rendered records
-nothing; the pool keeps its templates and records what it has now. Kept, the
-state carries the live references and Kubernetes release.
+nothing; the pool keeps its templates and records what it has now, unless
+kubernetes-nodes.capacityDiffers: the digest recorded would then hide that change
+from every later render. Kept, the state carries the live references and
+Kubernetes release.
 */}}
 {{- define "kubernetes-nodes.templateState" -}}
 {{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .Release.Namespace (printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .)) | default dict -}}
@@ -280,7 +324,11 @@ state carries the live references and Kubernetes release.
 {{- $recordedClass := get $annotations "workerclasses.cozystack.io/class" | toString -}}
 {{- $recordsNothing := not (or (hasKey $annotations "workerclasses.cozystack.io/template-revision") (hasKey $annotations "workerclasses.cozystack.io/input-digest")) -}}
 {{- $asks := or (ne $recordedRevision $revision) (ne $recordedDigest $state.digest) (and $recordedClass $class (ne $recordedClass $class)) -}}
-{{- if or $recordsNothing (not $asks) -}}
+{{- $keep := not $asks -}}
+{{- if $recordsNothing -}}
+{{- $keep = not (include "kubernetes-nodes.capacityDiffers" (dict "root" . "ref" (dig "infrastructureRef" dict $refs))) -}}
+{{- end -}}
+{{- if $keep -}}
 {{- $_ := set $state "keep" true -}}
 {{- $_ := set $state "bootstrapTemplate" $bootstrap -}}
 {{- $_ := set $state "infrastructureTemplate" $infrastructure -}}
