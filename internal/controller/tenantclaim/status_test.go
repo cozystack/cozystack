@@ -114,7 +114,7 @@ func TestStateOfPutsReleasesInTenantTerms(t *testing.T) {
 		status  metav1.ConditionStatus
 		message string
 	}{
-		"ready": {helmv2.HelmRelease{Status: helmv2.HelmReleaseStatus{Conditions: []metav1.Condition{cond("Ready", "True", "InstallSucceeded")}}}, metav1.ConditionTrue, "ready"},
+		"ready":            {helmv2.HelmRelease{Status: helmv2.HelmReleaseStatus{Conditions: []metav1.Condition{cond("Ready", "True", "InstallSucceeded")}}}, metav1.ConditionTrue, "ready"},
 		"no condition yet": {helmv2.HelmRelease{}, metav1.ConditionUnknown, "installing"},
 		"upgrading":        {helmv2.HelmRelease{Status: helmv2.HelmReleaseStatus{History: deployed, Conditions: []metav1.Condition{cond("Ready", "Unknown", "Progressing")}}}, metav1.ConditionUnknown, "upgrading"},
 		"stale ready": {helmv2.HelmRelease{ObjectMeta: metav1.ObjectMeta{Generation: 2}, Status: helmv2.HelmReleaseStatus{History: deployed, Conditions: []metav1.Condition{
