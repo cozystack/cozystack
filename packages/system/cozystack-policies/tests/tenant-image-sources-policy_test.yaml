@@ -2,7 +2,7 @@ suite: tenant image sources policy
 templates:
   - templates/tenant-image-sources-policy.yaml
 release:
-  name: cozystack-basics
+  name: cozystack-policies
   namespace: cozy-system
 capabilities:
   apiVersions:

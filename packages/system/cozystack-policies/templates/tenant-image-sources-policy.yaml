@@ -51,6 +51,7 @@ metadata:
   name: cozystack-tenant-image-sources-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -226,6 +227,7 @@ metadata:
   name: cozystack-tenant-image-sources-policy
   labels:
     internal.cozystack.io/managed-by-cozystack: ""
+  {{- include "cozystack-policies.annotations" . | nindent 2 }}
 spec:
   policyName: cozystack-tenant-image-sources-policy
   validationActions: [Deny]

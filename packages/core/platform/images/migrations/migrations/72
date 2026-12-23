@@ -236,6 +236,7 @@ cozystack-route-hostname-policy
 cozystack-route-hostname-policy-grpc
 cozystack-route-hostname-policy-tls
 cozystack-tenant-host-policy
+cozystack-tenant-image-sources-policy
 cozystack-tenant-namespace-delete-policy"
 for kind in validatingadmissionpolicy validatingadmissionpolicybinding; do
   for policy in $POLICIES; do

@@ -6,6 +6,7 @@ templates:
   - templates/ingress-hostname-policy.yaml
   - templates/database-external-tls-policy.yaml
   - templates/scheduling-class-policy.yaml
+  - templates/tenant-image-sources-policy.yaml
 release:
   name: cozystack-policies
   namespace: cozy-system
