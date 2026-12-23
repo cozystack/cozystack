@@ -33,7 +33,7 @@ spec:
       labels: {}
       record: cluster_verb_scope:apiserver_request_sli_duration_seconds_count:increase30d
     - annotations: {}
-      expr: sum by (verb,scope,le,cluster) (increase(apiserver_request_sli_duration_seconds_bucket[1h]))
+      expr: sum by (verb,scope,le,cluster) (increase(apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver"}[1h]))
       labels: {}
       record: cluster_verb_scope_le:apiserver_request_sli_duration_seconds_bucket:increase1h
     - annotations: {}
