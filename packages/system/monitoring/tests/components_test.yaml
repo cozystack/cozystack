@@ -1,0 +1,151 @@
+suite: Monitoring components
+templates:
+  - templates/alerta/alerta.yaml
+  - templates/alerta/alerta-db.yaml
+  - templates/alertmanager/alertmanager.yaml
+  - templates/vm/vmalert.yaml
+  - templates/vm/grafana-datasource.yaml
+  - templates/grafana/grafana.yaml
+  - templates/grafana/db.yaml
+  - templates/dashboards.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+  _namespace:
+    host: tenant-root.example.org
+    ingress: tenant-root
+
+tests:
+  - it: routes Alertmanager to Alerta by default
+    template: templates/alertmanager/alertmanager.yaml
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "receiver: \"alerta\"\n"
+
+  - it: drops the Alerta receivers when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta.enabled: false
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "receiver: \"blackhole\"\n"
+      - notMatchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: alerta
+
+  - it: keeps the email routes without the Alerta receivers when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta:
+        enabled: false
+        alerts:
+          email:
+            to: "oncall@example.org"
+            from: "alerts@example.org"
+            smarthost: "smtp.example.org:465"
+            alertnames:
+              - KubePodCrashLooping
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - notMatchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: alerta
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "- receiver: email\n"
+
+  - it: refuses Telegram settings when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta:
+        enabled: false
+        alerts:
+          telegram:
+            token: "123:abc"
+            chatID: "-100123"
+    asserts:
+      - failedTemplate:
+          errorMessage: "alerta.alerts.telegram is set while alerta.enabled is false: only Alerta sends to Telegram, so turn Alerta on or clear the Telegram settings"
+
+  - it: refuses Slack settings when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta:
+        enabled: false
+        alerts:
+          slack:
+            url: "https://hooks.slack.com/services/x"
+    asserts:
+      - failedTemplate:
+          errorMessage: "alerta.alerts.slack is set while alerta.enabled is false: only Alerta sends to Slack, so turn Alerta on or clear the Slack settings"
+
+  - it: keeps Alertmanager and VMAlert when Alerta is off
+    template: templates/vm/vmalert.yaml
+    set:
+      alerta.enabled: false
+    asserts:
+      - isKind:
+          of: VMAlert
+
+  - it: renders no Alerta when Alerta is off
+    template: templates/alerta/alerta.yaml
+    set:
+      alerta.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Alerta database when Alerta is off
+    template: templates/alerta/alerta-db.yaml
+    set:
+      alerta.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana when Grafana is off
+    template: templates/grafana/grafana.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana database when Grafana is off
+    template: templates/grafana/db.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana datasources when Grafana is off
+    template: templates/vm/grafana-datasource.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana dashboards when Grafana is off
+    template: templates/dashboards.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
