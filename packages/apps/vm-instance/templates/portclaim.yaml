@@ -98,7 +98,7 @@ kind: PortClaim
 metadata:
   name: {{ (get $children $addr.name).name }}
   labels:
-    {{- include "virtual-machine.labels" $ | nindent 4 }}
+    {{- include "virtual-machine.claimLabels" $ | nindent 4 }}
     vm-instance.cozystack.io/address: {{ $addr.name | quote }}
 spec:
   vpcRef:
