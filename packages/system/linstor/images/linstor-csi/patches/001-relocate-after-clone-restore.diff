@@ -1,8 +1,15 @@
+Relocate the replicas of cloned and restored volumes to the nodes the LINSTOR
+autoplacer would pick, since LINSTOR creates them next to their source.
+
+Upstream: https://github.com/piraeusdatastore/linstor-csi/pull/419 (open)
+Drop when: a linstor-csi release that includes that pull request, or an
+equivalent rebalance in LINSTOR itself, is the version built here.
+
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
-index 5849b81..d04895e 100644
+index 5849b81..8691b8e 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
-@@ -508,6 +508,14 @@ func (s *Linstor) Create(ctx context.Context, vol *volume.Info, params *volume.P
+@@ -610,6 +610,14 @@ func (s *Linstor) Clone(ctx context.Context, vol, src *volume.Info, params *volu
  		return err
  	}
  
@@ -16,7 +23,7 @@ index 5849b81..d04895e 100644
 +
  	logger.Debug("reconcile extra properties")
  
- 	err = s.client.ResourceDefinitions.Modify(ctx, vol.ResourceName, lapi.GenericPropsModify{OverrideProps: vol.Properties})
+ 	err = s.reconcileInheritedProperties(ctx, vol)
 @@ -1820,6 +1828,14 @@ func (s *Linstor) VolFromSnap(ctx context.Context, snap *volume.Snapshot, vol *v
  		return err
  	}
@@ -147,6 +154,87 @@ index 5849b81..d04895e 100644
  // FindSnapsByID searches the snapshot in the backend
  func (s *Linstor) FindSnapsByID(ctx context.Context, id string) ([]*volume.Snapshot, error) {
  	snapshotId, err := volume.ParseSnapshotId(id)
+diff --git a/pkg/client/linstor_relocate_test.go b/pkg/client/linstor_relocate_test.go
+new file mode 100644
+index 0000000..feb379d
+--- /dev/null
++++ b/pkg/client/linstor_relocate_test.go
+@@ -0,0 +1,75 @@
++package client
++
++import (
++	"testing"
++
++	lapi "github.com/LINBIT/golinstor/client"
++	"github.com/LINBIT/golinstor/clonestatus"
++	"github.com/sirupsen/logrus"
++	"github.com/stretchr/testify/mock"
++	"github.com/stretchr/testify/require"
++
++	"github.com/piraeusdatastore/linstor-csi/pkg/client/mocks"
++	lc "github.com/piraeusdatastore/linstor-csi/pkg/linstor/highlevelclient"
++	"github.com/piraeusdatastore/linstor-csi/pkg/topology"
++	"github.com/piraeusdatastore/linstor-csi/pkg/volume"
++)
++
++// A clone starts next to its source, so it is moved to where the autoplacer wants it. A new volume was just placed
++// for its consumer: moving it could leave the consumer on a node without the data.
++func TestRelocateAfterCloneOnlyMovesClones(t *testing.T) {
++	const (
++		rgName = "rg"
++		source = "pvc-source"
++		target = "pvc-target"
++	)
++
++	setup := func(t *testing.T) (*Linstor, *mocks.ResourceProvider, *volume.Parameters) {
++		t.Helper()
++
++		params, err := volume.NewParameters(map[string]string{
++			"resourceGroup":   rgName,
++			"placementPolicy": topology.Manual.String(),
++		}, "")
++		require.NoError(t, err)
++		require.True(t, params.RelocateAfterClone, "relocation after clone is on by default")
++
++		rgs := &mocks.ResourceGroupProvider{}
++		rgs.On("Get", mock.Anything, rgName).Return(lapi.ResourceGroup{Name: rgName}, nil)
++		rgs.On("Modify", mock.Anything, rgName, mock.Anything).Return(nil)
++		rgs.On("QuerySizeInfo", mock.Anything, rgName, mock.Anything).Return(lapi.QuerySizeInfoResponse{
++			SpaceInfo: &lapi.QuerySizeInfoResponseSpaceInfo{
++				NextSpawnResult: []lapi.QuerySizeInfoSpawnResult{{NodeName: "node-2", StorPoolName: "data"}},
++			},
++		}, nil)
++
++		rds := &mocks.ResourceDefinitionProvider{}
++		rds.On("Get", mock.Anything, target).Return(lapi.ResourceDefinition{Name: target, ResourceGroupName: rgName}, nil)
++		rds.On("Modify", mock.Anything, target, mock.Anything).Return(nil)
++		rds.On("CloneStatus", mock.Anything, source, target).Return(lapi.ResourceDefinitionCloneStatus{Status: clonestatus.Complete}, nil)
++
++		res := &mocks.ResourceProvider{}
++		res.On("GetAll", mock.Anything, target).Return([]lapi.Resource{{Name: target, NodeName: "node-1"}}, nil)
++		res.On("MakeAvailable", mock.Anything, target, "node-2", mock.Anything).Return(nil)
++		res.On("Migrate", mock.Anything, target, "node-1", "node-2", "data").Return(nil)
++
++		return &Linstor{
++			client: &lc.HighLevelClient{Client: &lapi.Client{ResourceGroups: rgs, ResourceDefinitions: rds, Resources: res}},
++			log:    logrus.WithField("test", t.Name()),
++		}, res, &params
++	}
++
++	t.Run("clone", func(t *testing.T) {
++		cl, res, params := setup(t)
++
++		require.NoError(t, cl.Clone(t.Context(), &volume.Info{ID: volume.ID{ResourceName: target}}, &volume.Info{ID: volume.ID{ResourceName: source}}, params, nil))
++		res.AssertCalled(t, "Migrate", mock.Anything, target, "node-1", "node-2", "data")
++	})
++
++	t.Run("new volume", func(t *testing.T) {
++		cl, res, params := setup(t)
++
++		require.NoError(t, cl.Create(t.Context(), &volume.Info{ID: volume.ID{ResourceName: target}}, params, nil))
++		res.AssertNotCalled(t, "Migrate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
++	})
++}
 diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
 index 7f12919..8a5b5cc 100644
 --- a/pkg/volume/parameter.go
