@@ -137,6 +137,52 @@ tests:
       - notEqual: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
       - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
 
+  # Labels and taints reach the KairosConfigTemplate the same way, and only an
+  # empty map or list and the labels Cluster API syncs stay out of the digest.
+  - it: renders new templates when a label is added to the pool
+    set:
+      labels:
+        example.com/team: storage
+    kubernetesProvider:
+      objects:
+        - *recorded
+    template: templates/nodegroup.yaml
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - notEqual: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-3f2cfc}
+      - notEqual: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
+
+  # Cluster API syncs these to the Nodes in place, so the pool keeps its
+  # templates while the label changes.
+  - it: keeps its templates when a label Cluster API syncs is added to the pool
+    set:
+      labels:
+        node-restriction.kubernetes.io/rack: r1
+        rack.node.cluster.x-k8s.io/row: "2"
+    kubernetesProvider:
+      objects:
+        - *recorded
+    template: templates/nodegroup.yaml
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-3f2cfc}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
+      - equal: {path: 'spec.template.metadata.labels["node-restriction.kubernetes.io/rack"]', value: r1}
+
+  - it: renders new templates when a taint is added to the pool
+    set:
+      taints:
+        - {key: example.com/dedicated, effect: NoSchedule}
+    kubernetesProvider:
+      objects:
+        - *recorded
+    template: templates/nodegroup.yaml
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - notEqual: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-3f2cfc}
+      - notEqual: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
+
   - it: renders new templates when the pool asks with another revision
     set:
       templateRevision: "2"

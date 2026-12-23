@@ -94,6 +94,14 @@ kubernetesProvider:
         infrastructureConfig: {osImage: {factory: {}}}
     - kind: WorkerClass
       apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos-gpu}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos-gpu}
+        infrastructureProvider: kubevirt
+        gpu: {modes: [passthrough]}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
       metadata: {name: hoster-talos}
       spec:
         bootstrapProvider: talos
@@ -388,6 +396,35 @@ tests:
       - matchRegex:
           path: data["spec.yaml"]
           pattern: '\n {8}joinConfiguration:\n {10}nodeRegistration:\n {12}kubeletExtraArgs:\n {14}- name: cloud-provider\n {16}value: external\n'
+
+  # HAMi's device plugin runs only on nodes labelled gpu=on, as a Talos GPU
+  # pool's are.
+  - it: labels the nodes of a GPU pool gpu=on
+    template: templates/kairos-reconcile-job.yaml
+    set:
+      workerClassName: kairos-gpu
+      _cluster.gpu-vm-enabled: "true"
+      gpus:
+        - className: l40s
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["spec.yaml"]
+          pattern: '\n {12}kubeletExtraArgs:\n {14}- name: cloud-provider\n {16}value: external\n {14}- name: node-labels\n {16}value: "gpu=on"\n {10}patches:\n'
+
+  - it: leaves the nodes of a pool without GPUs on a GPU class unlabelled
+    template: templates/kairos-reconcile-job.yaml
+    set:
+      workerClassName: kairos-gpu
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - notMatchRegex:
+          path: data["spec.yaml"]
+          pattern: 'node-labels'
 
   - it: gives the worker user a password no login can match
     template: templates/kairos-reconcile-job.yaml

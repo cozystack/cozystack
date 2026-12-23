@@ -83,6 +83,7 @@ jobs:
       touched: ${{ steps.p.outputs.touched }}
       talos: ${{ steps.p.outputs.talos }}
       kairos-worker: ${{ steps.p.outputs.kairos-worker }}
+      worker_upgrade: ${{ steps.p.outputs.worker_upgrade }}
     steps:
       # Claim the required context for THIS run before anything can be merged on
       # the strength of the last one. Commit statuses are latest-wins per (sha,
@@ -220,6 +221,13 @@ jobs:
           fi
           echo "Kairos worker disk build needed: $kairos_worker"
           echo "kairos-worker=$kairos_worker" >> "$GITHUB_OUTPUT"
+          if [ "$full" = true ]; then
+            worker_upgrade=required
+          else
+            worker_upgrade="$(bash hack/worker-upgrade-needed.sh /tmp/changed_norenames.txt)"
+          fi
+          echo "Worker upgrade: $worker_upgrade"
+          echo "worker_upgrade=$worker_upgrade" >> "$GITHUB_OUTPUT"
           # Package dirs the PR edited (packages/<area>/<name>). Their committed
           # refs are the PR's intent and must survive the current-main overlay —
           # otherwise an upstream image bump in a non-build-unit package would be
@@ -1033,6 +1041,40 @@ jobs:
           name: pr-patch
           path: _out/assets/pr.patch
           if-no-files-found: error
+      # Candidates for the worker upgrade lane (hack/worker-upgrade-inputs.sh
+      # defaults). These steps must not fail finalize, which the in-tree job
+      # needs: continue-on-error absorbs an error and the timeouts a hang.
+      - name: Build the worker upgrade candidates
+        id: worker_upgrade_candidates
+        if: needs.plan.outputs.worker_upgrade == 'required' && !github.event.pull_request.head.repo.fork
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/.docker
+          IMAGE_TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          defaults=(packages/apps/kubernetes-nodes/files/worker-defaults.json packages/system/kubernetes-worker-classes/files/worker-defaults.json)
+          git show "$(jq --raw-output .source hack/testdata/worker-upgrade-baseline.json):packages/apps/kubernetes-nodes/values.yaml" > "$RUNNER_TEMP/baseline-values.yaml"
+          cp packages/core/installer/values.yaml "$RUNNER_TEMP/installer-values.yaml"
+          for scenario in equal moved; do
+            bash hack/worker-upgrade-inputs.sh defaults "$scenario" "$RUNNER_TEMP/baseline-values.yaml"
+            if ! git diff --quiet HEAD -- "${defaults[@]}"; then
+              make -C packages/core/installer image-packages IMAGE_TAG="$IMAGE_TAG-worker-upgrade-$scenario"
+            fi
+            git diff --binary HEAD > "_out/assets/worker-upgrade-$scenario.patch"
+            git checkout HEAD -- "${defaults[@]}"
+            cp "$RUNNER_TEMP/installer-values.yaml" packages/core/installer/values.yaml
+          done
+      - name: Upload the worker upgrade candidates
+        if: steps.worker_upgrade_candidates.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-upgrade-candidates
+          path: _out/assets/worker-upgrade-*.patch
+          if-no-files-found: error
 
   resolve_assets:
     name: "Resolve assets"
@@ -1148,7 +1190,8 @@ jobs:
     runs-on: oracle-vm-32cpu-128gb-x86-64
     # Covers a green full suite. It does not cover a tenant-Kubernetes suite
     # running into its node-join deadline, so a red there can end as a
-    # cancelled job. Held to one figure across every lane that runs the suite.
+    # cancelled job. Held to one figure across every lane that runs the full
+    # suite.
     timeout-minutes: 265
     permissions:
       contents: read
@@ -1543,6 +1586,247 @@ jobs:
 
             Resume from inside: `breakpoint resume`. Otherwise the breakpoint
             exits 10 minutes after the last SSH session disconnects.
+
+  # The worker upgrade lane, described in hack/e2e-chainsaw/README.md. plan
+  # selects it (step p, hack/worker-upgrade-needed.sh).
+  e2e-worker-upgrade:
+    name: "E2E (worker upgrade, ${{ matrix.title }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: equal
+            title: Talos defaults of the baseline, then a rollback
+          - scenario: moved
+            title: one Talos default moved
+    runs-on: oracle-vm-32cpu-128gb-x86-64
+    # The cap is the sum of what this job runs, in seconds, for both runs.
+    # Measured on the green E2E (in-tree) job 142443879867 of run 46585857882:
+    # host and sandbox preparation 131 and the install 1916, which also stands
+    # for the baseline install, measured at 1584 on a run of this job on its
+    # release baseline; candidate OpenAPI checks 14, which only the moved run
+    # takes. Estimated, as no run has built it yet: the restore tool's build
+    # 300, which only the equal run takes. The suite at its Chainsaw ceilings,
+    # as cozy_worker_upgrade_reserve_from counts the lane's copy of
+    # kubernetes-latest: the cluster step 67m (4020), the upgrade 47m (2820),
+    # the rollback 59m (3540), the teardown 25m (1500) and Chainsaw's cleanup
+    # 5m (300), 12180 in all; the leak check after it 300. Report collection
+    # is reserved 35 minutes (2100) by the deadline. 2047 + 14 + 300 + 12180
+    # + 300 + 2100 = 16941s = 282.4 min, rounded up to 285.
+    # hack/worker-upgrade-inputs.sh takes its deadline from this cap and a
+    # test holds the two together.
+    timeout-minutes: 285
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    needs: ["plan", "finalize"]
+    if: |
+      !cancelled()
+      && !github.event.pull_request.head.repo.fork
+      && !contains(github.event.pull_request.labels.*.name, 'release')
+      && needs.finalize.result == 'success'
+      && needs.plan.outputs.worker_upgrade == 'required'
+    env:
+      COZY_WORKER_UPGRADE_MODE: required
+      COZY_WORKER_UPGRADE_SCENARIO: ${{ matrix.scenario }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Download the worker upgrade candidates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: worker-upgrade-candidates
+          path: _out/assets
+
+      - name: Apply the candidate of this run
+        run: |
+          git apply "_out/assets/worker-upgrade-${COZY_WORKER_UPGRADE_SCENARIO}.patch"
+
+      - name: Prepare immutable worker upgrade baseline
+        run: |
+          bash hack/worker-upgrade-inputs.sh prepare hack/testdata/worker-upgrade-baseline.json _out/worker-upgrade-baseline
+          bash hack/worker-upgrade-inputs.sh old-chart hack/testdata/worker-upgrade-baseline.json _out/worker-upgrade-baseline
+
+      # The rollback runs the restore tool in the sandbox, which has no Go;
+      # the binary reaches it with the tree the sandbox copies.
+      - name: Set up Go
+        if: matrix.scenario == 'equal'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build the restore tool
+        if: matrix.scenario == 'equal'
+        env:
+          GOPROXY: "https://proxy.golang.org|direct"
+        run: |
+          CGO_ENABLED=0 go build -o _out/bin/workerclass-restore ./cmd/workerclass-restore
+
+      - name: Record required upgrade job budget
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          JOB_NAME: "E2E (worker upgrade, ${{ matrix.title }})"
+        with:
+          script: |
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              ...context.repo, run_id: context.runId, filter: 'latest', per_page: 100,
+            });
+            const active = jobs.filter(job => job.name === process.env.JOB_NAME && job.status === 'in_progress');
+            if (active.length !== 1 || !active[0].started_at) {
+              throw new Error('Cannot establish the actual E2E job start for the upgrade budget');
+            }
+            core.exportVariable('COZY_WORKER_UPGRADE_JOB_STARTED_AT', active[0].started_at);
+
+      - name: Establish required upgrade deadline
+        run: |
+          deadline=$(bash hack/worker-upgrade-inputs.sh deadline "$COZY_WORKER_UPGRADE_JOB_STARTED_AT")
+          echo "COZY_WORKER_UPGRADE_DEADLINE=$deadline" >> "$GITHUB_ENV"
+
+      - name: Set sandbox ID
+        run: echo "SANDBOX_NAME=cozy-e2e-sandbox-$(echo "${GITHUB_REPOSITORY}:${GITHUB_WORKFLOW}:${GITHUB_REF}:worker-upgrade-${COZY_WORKER_UPGRADE_SCENARIO}" | sha256sum | cut -c1-10)" >> "$GITHUB_ENV"
+
+      - name: Prepare container-lane host
+        run: |
+          set -eu
+          echo "::group::Loading kernel modules required by the container lane"
+          for m in openvswitch zfs; do
+            if grep -q "^${m} " /proc/modules; then
+              echo "${m}: already loaded"
+              continue
+            fi
+            if [ "${m}" = zfs ]; then
+              sudo apt-get update -qq
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zfsutils-linux
+            fi
+            echo "${m}: loading"
+            sudo modprobe "${m}" || echo "${m}: modprobe failed"
+          done
+          echo "::endgroup::"
+          missing=''
+          for m in openvswitch zfs; do
+            grep -q "^${m} " /proc/modules || missing="${missing} ${m}"
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error title=container-lane host::kernel module(s) could not be loaded:${missing}"
+            echo "This is a host problem, not a product failure. The e2e nodes run as" >&2
+            echo "containers on this runner's kernel and Talos cannot load modules in" >&2
+            echo "container mode, so what is not here now is unavailable for the whole" >&2
+            echo "run: openvswitch backs the kube-ovn dataplane, zfs backs every" >&2
+            echo "LINSTOR pool. Failing here rather than an hour later is the point." >&2
+            exit 1
+          fi
+          grep -E '^(openvswitch|zfs) ' /proc/modules
+
+      # ▸ Prepare environment: see the same step of the e2e job.
+      - name: Prepare environment
+        run: |
+          attempt=0
+          until make SANDBOX_NAME="$SANDBOX_NAME" prepare-env-container; do
+            attempt=$((attempt + 1))
+            if [ $attempt -ge 3 ]; then
+              echo "Attempt $attempt failed, exiting..."
+              exit 1
+            fi
+            echo "Attempt $attempt failed, retrying..."
+            make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" delete-cluster-container || true
+          done
+          echo "Prepare environment completed after $((attempt + 1)) attempts"
+
+      - name: Select the install for kubernetes-latest
+        id: select
+        run: |
+          disabled="$(./hack/select-install.sh --disabled kubernetes-latest)"
+          echo "Disabled packages: ${disabled:-<none>}"
+          echo "disabled=${disabled}" >> "$GITHUB_OUTPUT"
+
+      - name: Install the baseline into sandbox
+        env:
+          COZY_APISERVER_ENDPOINT: https://192.168.123.11:6443
+          COZY_LINSTOR_DRBD_ENABLED: "false"
+          COZY_E2E_STORAGE_CLASS: local
+          COZY_DISABLED_PACKAGES: ${{ steps.select.outputs.disabled }}
+        run: |
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" install-cozystack; then
+            echo "❌ Install failed (no retry — see diagnostics below)"
+            echo "::group::Diagnostics: HelmRelease status"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -100' || true
+            echo "::endgroup::"
+            echo "::group::Diagnostics: not-Ready HelmReleases (describe)"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A --no-headers 2>/dev/null | awk "\$4 != \"True\" {print \$1\" \"\$2}"' \
+              | while read -r ns name; do
+                  echo "--- $ns/$name ---"
+                  docker exec "$SANDBOX_NAME" sh -c "kubectl describe hr '$name' -n '$ns' 2>&1 | tail -50" || true
+                done
+            echo "::endgroup::"
+            echo "::group::Diagnostics: recent events"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get events -A --sort-by=.lastTimestamp 2>&1 | tail -50' || true
+            echo "::endgroup::"
+            exit 1
+          fi
+
+      - name: Run the worker upgrade
+        env:
+          COZY_E2E_STORAGE_CLASS: local
+        run: |
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-chainsaw CHAINSAW_SUITES=kubernetes-latest; then
+            echo "❌ Chainsaw E2E failed (see the assertion diffs or LEAKED-PODS lines above and diagnostics below)"
+            echo "::group::Diagnostics: HelmRelease status"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -50' || true
+            echo "::endgroup::"
+            echo "::group::Diagnostics: recent events"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get events -A --sort-by=.lastTimestamp 2>&1 | tail -30' || true
+            echo "::endgroup::"
+            exit 1
+          fi
+          # A mode that never reaches the sandbox runs the plain suite on the
+          # baseline, which passes without upgrading anything.
+          if ! docker exec "$SANDBOX_NAME" test -f /workspace/_out/cozyreport/snapshots/worker-upgrade/verified; then
+            echo "::error title=worker-upgrade::the suite passed, but the run recorded no verification"
+            exit 1
+          fi
+          echo "✅ The worker upgrade passed"
+
+      - name: Collect chainsaw report
+        if: always()
+        run: |
+          mkdir -p _out
+          docker cp "$SANDBOX_NAME":/workspace/hack/e2e-chainsaw/chainsaw-report.xml \
+            _out/chainsaw-report.xml || true
+
+      - name: Upload chainsaw report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chainsaw-report-worker-upgrade-${{ matrix.scenario }}
+          path: _out/chainsaw-report.xml
+          if-no-files-found: ignore
+
+      - name: Collect report
+        id: collect_report
+        if: always()
+        timeout-minutes: 30
+        continue-on-error: true
+        run: |
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-report || true
+
+      - name: Report collection overran its ceiling
+        if: always() && steps.collect_report.outcome == 'failure'
+        run: |
+          echo "::warning title=cozyreport::Collect report ended non-zero -- its timeout-minutes fired, or the step failed before the collector ran; cozyreport.tgz is missing or partial for this run"
+
+      - name: Upload cozyreport.tgz
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cozyreport-worker-upgrade-${{ matrix.scenario }}
+          path: _out/cozyreport.tgz
+          if-no-files-found: ignore
 
   # Report the required "E2E Tests" gate as a commit status rather than relying
   # on a job named "E2E Tests". A required *job* that is skipped counts

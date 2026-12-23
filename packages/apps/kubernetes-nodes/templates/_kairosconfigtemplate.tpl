@@ -20,6 +20,7 @@
 {{- $root := .root }}
 {{- $group := .group }}
 {{- $kubeletVersion := .kubeletVersion | default $root.kairosDisk.release }}
+{{- $labelsAndTaints := include "kubernetes-nodes.labelsAndTaints" $root | fromYaml }}
 {{- $dnsDomain := include "kubernetes.tenantClusterDomain" $root }}
 {{- $apiserver := printf "%s.%s.svc" (include "kubernetes-nodes.clusterName" $root) $root.Release.Namespace }}
 {{- $mgmtClusterDomain := (index ($root.Values._cluster | default dict) "cluster-domain") | default "cozy.local" }}
@@ -97,6 +98,24 @@ spec:
             kubeletExtraArgs:
               - name: cloud-provider
                 value: external
+              {{- with $labelsAndTaints.kubelet }}
+              {{- $pairs := list }}
+              {{- range $k, $v := . }}
+              {{- $pairs = append $pairs (printf "%s=%s" $k $v) }}
+              {{- end }}
+              - name: node-labels
+                value: {{ join "," $pairs | quote }}
+              {{- end }}
+            {{- with $labelsAndTaints.taints }}
+            taints:
+              {{- range . }}
+              - key: {{ .key | quote }}
+                {{- if .value }}
+                value: {{ .value | quote }}
+                {{- end }}
+                effect: {{ .effect | quote }}
+              {{- end }}
+            {{- end }}
           patches:
             directory: /etc/kubernetes/kairos-patches
 {{- end }}
