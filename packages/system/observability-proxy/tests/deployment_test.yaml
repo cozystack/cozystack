@@ -232,6 +232,31 @@ tests:
       - failedTemplate:
           errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got 1e+19"
 
+  - it: refuses a negative integer limit
+    set:
+      observabilityProxy.limits:
+        max-tails: -1
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got -1"
+
+  - it: refuses a negative integer limit as a string
+    set:
+      observabilityProxy.limits:
+        max-tails: "-1"
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got -1"
+
+  - it: takes zero written as a number
+    set:
+      observabilityProxy.limits:
+        max-tails: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --max-tails=0
+
   - it: refuses an empty integer limit
     set:
       observabilityProxy.limits:

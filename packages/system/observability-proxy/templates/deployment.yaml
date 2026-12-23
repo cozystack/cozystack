@@ -68,7 +68,7 @@ spec:
         {{- if kindIs "string" $value }}
         {{- $value = toString $value }}
         {{- end }}
-        {{- $whole := or (and (or (kindIs "int" $value) (kindIs "int64" $value)) (lt (int64 $value) 1000000000000000000)) (and (kindIs "float64" $value) (eq (floor $value) $value) (lt $value 1e18)) }}
+        {{- $whole := or (and (or (kindIs "int" $value) (kindIs "int64" $value)) (ge (int64 $value) 0) (lt (int64 $value) 1000000000000000000)) (and (kindIs "float64" $value) (eq (floor $value) $value) (ge $value 0.0) (lt $value 1e18)) }}
         {{- if not (or $whole (and (kindIs "string" $value) (regexMatch "^(0|[1-9][0-9]{0,17})$" $value))) }}
         {{- fail (printf "observabilityProxy.limits: %s must be a whole number, got %v" $flag $value) }}
         {{- end }}
