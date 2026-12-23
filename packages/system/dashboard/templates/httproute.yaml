@@ -16,7 +16,26 @@ spec:
   hostnames:
   - {{ printf "dashboard.%s" $host | quote }}
   rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /openapi-ui
+    filters:
+    - type: RequestRedirect
+      requestRedirect:
+        path:
+          type: ReplaceFullPath
+          replaceFullPath: /
+        statusCode: 301
   - backendRefs:
     - name: incloud-web-gatekeeper
       port: 8000
+    {{- /* The console holds Kubernetes watches and VNC WebSockets open through
+           this route. nginx's 86400s bounds the silence between two reads,
+           while a route timeout bounds the whole response, so copying the
+           number would end a stream that is still in use. Unset, Cilium leaves
+           Envoy's 15s route default in place. A silent stream is still cut by
+           Envoy's 300s stream idle timeout, which no route field changes. */}}
+    timeouts:
+      request: 0s
 {{- end }}
