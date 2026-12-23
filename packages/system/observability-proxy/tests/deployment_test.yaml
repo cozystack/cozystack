@@ -265,17 +265,71 @@ tests:
       - failedTemplate:
           errorMessage: "observabilityProxy.limits: max-tails must be a whole number, got <nil>"
 
-  - it: keeps a limit that would break the argument list inside one argument
+  - it: refuses a limit that would break the argument list
     set:
       observabilityProxy.limits:
         request-timeout: "1m\n- --max-tails=0"
     asserts:
+      - failedTemplate:
+          errorPattern: "request-timeout must be a duration with a unit"
+
+  - it: refuses a duration without a unit
+    set:
+      observabilityProxy.limits:
+        request-timeout: 60
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: request-timeout must be a duration with a unit, such as 60s, or 0, got \"60\""
+
+  - it: refuses an empty duration
+    set:
+      observabilityProxy.limits:
+        request-timeout: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "request-timeout must be a duration with a unit"
+
+  - it: refuses a negative duration
+    set:
+      observabilityProxy.limits:
+        logs-max-range: "-1h"
+    asserts:
+      - failedTemplate:
+          errorPattern: "logs-max-range must be a duration with a unit"
+
+  - it: takes zero and compound durations
+    set:
+      observabilityProxy.limits:
+        request-timeout: 0
+        metrics-max-timeout: 1m30s
+        logs-max-range: 1.5h
+    asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: "--request-timeout=1m\n- --max-tails=0"
-      - notContains:
+          content: --request-timeout=0
+      - contains:
           path: spec.template.spec.containers[0].args
-          content: --max-tails=0
+          content: --metrics-max-timeout=1m30s
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --logs-max-range=1.5h
+
+  - it: refuses a negative request rate
+    set:
+      observabilityProxy.limits:
+        rate-limit-per-user: -5
+    asserts:
+      - failedTemplate:
+          errorMessage: "observabilityProxy.limits: rate-limit-per-user must be a number, 0 or more, got -5"
+
+  - it: takes a fractional request rate
+    set:
+      observabilityProxy.limits:
+        rate-limit-per-user: 0.5
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rate-limit-per-user=0.5
 
   - it: refuses a limit the proxy does not have
     set:
