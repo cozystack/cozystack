@@ -36,7 +36,7 @@ tests:
     template: templates/portclaim.yaml
     documentSelector:
       path: metadata.name
-      value: test-vm-8e9de4e3a7
+      value: test-vm.front.web
     asserts:
       - equal:
           path: metadata.labels["vm-instance.cozystack.io/address"]
@@ -54,7 +54,7 @@ tests:
     template: templates/portclaim.yaml
     documentSelector:
       path: metadata.name
-      value: test-vm-c844fd361d
+      value: test-vm.front.mail
     asserts:
       - equal:
           path: metadata.labels["vm-instance.cozystack.io/address"]
@@ -70,7 +70,7 @@ tests:
     template: templates/portclaim.yaml
     documentSelector:
       path: metadata.name
-      value: test-vm-7479bc786a
+      value: test-vm.back.db
     asserts:
       - equal:
           path: metadata.labels["vm-instance.cozystack.io/address"]

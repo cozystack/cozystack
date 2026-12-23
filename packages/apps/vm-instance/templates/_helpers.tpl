@@ -433,10 +433,11 @@ The PortClaims of the further addresses on one of the VM's interfaces, as JSON
 keyed by address name: {"<address>": {"name": ..., "spec": ..., "status": ...}}.
 Call as (list $ <interface claim name> <network>). A further address is a
 claim whose parentRef names the interface's claim, labelled with the address
-name; the chart finds it by those, not by its name, which for a new claim is
-a hash, so that no address name can collide with another claim's. Every
-address of the network gets an entry; "spec" and "status" are the live
-claim's, absent for a new one.
+name. The chart finds it by those and not by its name, so a claim created
+under an earlier naming keeps its name, and with it its address. A new one is
+named <vm>.<network>.<address>, see virtual-machine.claimName. Every address
+of the network gets an entry; "spec" and "status" are the live claim's, absent
+for a new one.
 */}}
 {{- define "virtual-machine.addressClaims" -}}
 {{- $root := index . 0 -}}
@@ -453,7 +454,7 @@ claim's, absent for a new one.
 {{- end -}}
 {{- $out := dict -}}
 {{- range $addr := ($net.extraAddresses | default list) -}}
-{{-   $_ := set $out $addr.name (get $existing $addr.name | default (dict "name" (printf "%s-%s" $vm (sha256sum (printf "%s/%s/%s" $vm $net.name $addr.name) | trunc 10)))) -}}
+{{-   $_ := set $out $addr.name (get $existing $addr.name | default (dict "name" (include "virtual-machine.claimName" (list $vm $net.name $addr.name)))) -}}
 {{- end -}}
 {{- $out | toJson -}}
 {{- end }}
@@ -461,8 +462,8 @@ claim's, absent for a new one.
 {{/*
 The name of a new PortClaim beside the VM's own, from the VM's full name and
 the parts that tell it apart, joined by dots: <vm>.<network> for an additional
-interface. An EndpointAttachment names a claim, so the name is one a person can
-write. A dot cannot occur in the name of a VM, so no VM's own claim, which is
+interface, <vm>.<network>.<address> for a further address on an interface. An
+EndpointAttachment names a claim, so the name is one a person can write. A dot cannot occur in the name of a VM, so no VM's own claim, which is
 named after the VM, can equal it. cozyplane copies a claim's name into a label
 on its Port, which holds 63 characters; a longer name falls back to the VM's
 name, cut to fit, and a hash of the parts. Call as (list <vm> <part>...).
