@@ -40,6 +40,7 @@ const (
 	cozystackManagedByValue   = "cozystack-controller"
 	cozystackTenantGatewayKey = "cozystack.io/tenantgateway"
 	cozystackPerListenerCert  = "cozystack.io/per-listener-cert"
+	cozystackGatewayKey       = "cozystack.io/gateway"
 
 	// namespaceGatewayLabel marks a Namespace as attaching to the
 	// Gateway owned by the tenant named in its value. Apps/tenant
@@ -736,12 +737,7 @@ func perListenerCertName(tgw *gatewayv1alpha1.TenantGateway, hostname string) st
 // with the operator-supplied provider config. The ACME server URL is
 // selected by spec.issuerName.
 func (r *Reconciler) renderIssuer(tgw *gatewayv1alpha1.TenantGateway) (*cmv1.Issuer, error) {
-	server, err := acmeServerForIssuer(tgw.Spec.IssuerName)
-	if err != nil {
-		return nil, err
-	}
-
-	solver, err := buildSolver(tgw)
+	config, err := acmeIssuerConfig(tgw, tgw.Name+"-acme-account")
 	if err != nil {
 		return nil, err
 	}
@@ -754,24 +750,78 @@ func (r *Reconciler) renderIssuer(tgw *gatewayv1alpha1.TenantGateway) (*cmv1.Iss
 				cozystackManagedByLabel: cozystackManagedByValue,
 			},
 		},
-		Spec: cmv1.IssuerSpec{
-			IssuerConfig: cmv1.IssuerConfig{
-				ACME: &cmacmev1.ACMEIssuer{
-					Server: server,
-					PrivateKey: cmmetav1.SecretKeySelector{
-						LocalObjectReference: cmmetav1.LocalObjectReference{
-							Name: tgw.Name + "-acme-account",
-						},
-					},
-					Solvers: []cmacmev1.ACMEChallengeSolver{*solver},
-				},
-			},
-		},
+		Spec: cmv1.IssuerSpec{IssuerConfig: config},
 	}
 	if err := controllerutil.SetControllerReference(tgw, issuer, r.Scheme); err != nil {
 		return nil, err
 	}
 	return issuer, nil
+}
+
+// acmeIssuerConfig is the ACME configuration the per-tenant Issuer and
+// its cluster-scoped twin share, differing only in the Secret the
+// account key is kept in.
+func acmeIssuerConfig(tgw *gatewayv1alpha1.TenantGateway, accountSecret string) (cmv1.IssuerConfig, error) {
+	server, err := acmeServerForIssuer(tgw.Spec.IssuerName)
+	if err != nil {
+		return cmv1.IssuerConfig{}, err
+	}
+	solver, err := buildSolver(tgw)
+	if err != nil {
+		return cmv1.IssuerConfig{}, err
+	}
+	return cmv1.IssuerConfig{
+		ACME: &cmacmev1.ACMEIssuer{
+			Server: server,
+			PrivateKey: cmmetav1.SecretKeySelector{
+				LocalObjectReference: cmmetav1.LocalObjectReference{
+					Name: accountSecret,
+				},
+			},
+			Solvers: []cmacmev1.ACMEChallengeSolver{*solver},
+		},
+	}, nil
+}
+
+// clusterIssuerName returns the name of the ClusterIssuer published for
+// the tenant Gateway in namespace. It is derived from the namespace
+// alone because that is all an application chart knows about the
+// Gateway it publishes on; cozy-lib.gateway.certificate builds the same
+// name, so the two have to agree.
+func clusterIssuerName(namespace string) string {
+	return "tenant-gateway-" + namespace
+}
+
+// renderClusterIssuer builds the cluster-scoped twin of renderIssuer.
+// An application that publishes through a ListenerSet keeps the
+// Certificate in its own namespace, where the namespaced Issuer cannot
+// be referenced.
+//
+// The account key Secret of a ClusterIssuer lives in cert-manager's
+// cluster resource namespace, shared by every tenant, so its name
+// carries the tenant namespace where the Issuer's does not have to.
+//
+// No owner reference: a cluster-scoped object cannot be owned by a
+// namespaced one, and the garbage collector deletes a dependent that
+// claims it is. The labels name the TenantGateway instead; see
+// clusterIssuerBelongsTo.
+func renderClusterIssuer(tgw *gatewayv1alpha1.TenantGateway) (*cmv1.ClusterIssuer, error) {
+	name := clusterIssuerName(tgw.Namespace)
+	config, err := acmeIssuerConfig(tgw, name+"-acme-account")
+	if err != nil {
+		return nil, err
+	}
+	return &cmv1.ClusterIssuer{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name,
+			Labels: map[string]string{
+				cozystackManagedByLabel:   cozystackManagedByValue,
+				cozystackGatewayKey:       tgw.Namespace,
+				cozystackTenantGatewayKey: tgw.Name,
+			},
+		},
+		Spec: cmv1.IssuerSpec{IssuerConfig: config},
+	}, nil
 }
 
 func buildSolver(tgw *gatewayv1alpha1.TenantGateway) (*cmacmev1.ACMEChallengeSolver, error) {

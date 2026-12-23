@@ -45,9 +45,11 @@ rules:
   resources: ["floatingips"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # TenantGatewayReconciler renders the per-tenant Issuer and the
-# wildcard / per-listener Certificates the Gateway listeners reference.
+# wildcard / per-listener Certificates the Gateway listeners reference, and
+# the ClusterIssuer that Certificates in the attached namespaces are issued
+# from.
 - apiGroups: ["cert-manager.io"]
-  resources: ["issuers", "certificates"]
+  resources: ["issuers", "clusterissuers", "certificates"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # TenantLogRoutingReconciler patches the forced-upgrade request annotations on
 # cozy-monitoring/monitoring-agents when a namespace monitoring label changes.

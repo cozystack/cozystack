@@ -64,6 +64,7 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 		{"gateway.networking.k8s.io", "gatewayclasses"},
 		{"cert-manager.io", "certificates"},
 		{"cert-manager.io", "issuers"},
+		{"cert-manager.io", "clusterissuers"},
 		{"", "namespaces"},
 		{"", "secrets"},
 	}

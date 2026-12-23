@@ -19,6 +19,7 @@ package tenantgateway
 import (
 	"context"
 
+	cmv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -102,4 +103,23 @@ func (r *Reconciler) mapGatewayClassToTenantGateways(ctx context.Context, obj cl
 		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: tgw.Namespace, Name: tgw.Name}})
 	}
 	return out
+}
+
+// mapClusterIssuerToTenantGateway requeues the TenantGateway a
+// ClusterIssuer was rendered for, read off its labels. The TenantGateway
+// is not looked up: one that is gone is the case that has the
+// ClusterIssuer collected.
+func mapClusterIssuerToTenantGateway(_ context.Context, obj client.Object) []reconcile.Request {
+	issuer, ok := obj.(*cmv1.ClusterIssuer)
+	if !ok {
+		return nil
+	}
+	key := types.NamespacedName{
+		Namespace: issuer.Labels[cozystackGatewayKey],
+		Name:      issuer.Labels[cozystackTenantGatewayKey],
+	}
+	if key.Namespace == "" || key.Name == "" || !clusterIssuerBelongsTo(issuer, key) {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: key}}
 }
