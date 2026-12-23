@@ -93,6 +93,14 @@ func claimAddress(pc *unstructured.Unstructured, family string) (ip string, held
 // reconcilePortClaimEndpoint binds the attachment's address to the VPC
 // address a PortClaim pins, through a FloatingIP.
 func (r *Reconciler) reconcilePortClaimEndpoint(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment) (ctrl.Result, error) {
+	res, err := r.bindPortClaim(ctx, ea)
+	if err == nil && res.RequeueAfter == 0 {
+		res = r.settled(r.portClaimWatched)
+	}
+	return res, err
+}
+
+func (r *Reconciler) bindPortClaim(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment) (ctrl.Result, error) {
 	name := ea.Spec.Endpoint.PortClaimRef.Name
 	served, err := kindServed(r.RESTMapper(), portClaimGVK)
 	if err != nil {
@@ -153,7 +161,18 @@ func (r *Reconciler) reconcilePortClaimEndpoint(ctx context.Context, ea *cozyv1a
 	if vpcNS, _, _ := unstructured.NestedString(pc.Object, "spec", "vpcRef", "namespace"); vpcNS != "" && vpcNS != ea.Namespace {
 		vb.Foreign = vpcNS + "/" + vpc
 	}
-	switch ip, held := claimAddress(pc, view.Family); {
+	ip, held := claimAddress(pc, view.Family)
+	if ip == "" {
+		// reconcileVPCAttachment keeps a binding while its target is unknown,
+		// which fits a Service whose pod is away. A claim without the address
+		// is not unknown: a claim recreated under this name has released
+		// what the binding targets to the VPC's pool.
+		if err := r.withdrawFloatingIP(ctx, ea, fip); err != nil {
+			return ctrl.Result{}, err
+		}
+		fip = nil
+	}
+	switch {
 	case ip != "":
 		vb.Targets = []vpcTarget{{VPC: vpc, IP: ip}}
 	case len(held) > 0:

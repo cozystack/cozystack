@@ -102,11 +102,12 @@ type Reconciler struct {
 	// previous reconcile. Nil falls back to the client.
 	Reader client.Reader
 
-	// claimWatched and floatingIPWatched record whether SetupWithManager could
-	// register those watches; a kind served only after startup is picked up by
+	// These record whether SetupWithManager could register the watch on each
+	// optional kind; a kind served only after startup is picked up by
 	// the requeue backstop instead, including once the attachment is settled.
 	claimWatched      bool
 	floatingIPWatched bool
+	portClaimWatched  bool
 }
 
 // settled is the result of a reconcile that reached its goal. Without a watch
@@ -794,6 +795,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if served, err := kindServed(mgr.GetRESTMapper(), portClaimGVK); served {
 		b = b.Watches(newPortClaim(), handler.EnqueueRequestsFromMapFunc(r.mapPortClaim))
+		r.portClaimWatched = true
 	} else if err != nil {
 		mgr.GetLogger().Error(err, "PortClaim discovery failed; PortClaim changes are picked up by periodic requeue", "kind", portClaimGVK.String())
 	}

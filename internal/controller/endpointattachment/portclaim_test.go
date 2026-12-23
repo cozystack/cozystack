@@ -286,3 +286,59 @@ func TestPortClaimEnqueuesItsAttachments(t *testing.T) {
 		t.Fatalf("requests = %v, want only the attachment naming the claim", reqs)
 	}
 }
+
+// TestPortClaimWithoutAddressDropsItsBinding: a claim recreated under the
+// same name holds no address until a pod binds it, and the one the old claim
+// held is back in the VPC's pool. The binding to it must go, or the public
+// address follows whichever VM is given that address next.
+func TestPortClaimWithoutAddressDropsItsBinding(t *testing.T) {
+	ea := claimAttachment("box-ip", "ea-1", "box")
+	pc := portClaim("box", "box", vpcName, vpcIP)
+	c := newPortClaimClient(t, portClaimFixture(ea, pc)...)
+	run(t, c, nil, ea)
+	setFloatingIPStatus(t, c, onlyFloatingIP(t, c, ea), "Ready", "203.0.113.7")
+
+	if err := c.Delete(context.TODO(), pc); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(context.TODO(), portClaim("box", "box", vpcName)); err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, c, nil, ea)
+	if n := len(ownedFloatingIPs(t, c, ea)); n != 0 {
+		t.Fatalf("the FloatingIP still binds the address the old claim held, got %d", n)
+	}
+	expectCondition(t, got, cozyv1alpha1.ConditionProvisioned, metav1.ConditionFalse, cozyv1alpha1.ReasonWaitingForVPCAddress)
+}
+
+// TestPortClaimEndpointPollsWithoutAWatch: when PortClaim could not be
+// watched at startup, nothing enqueues the attachment on a claim's changes.
+func TestPortClaimEndpointPollsWithoutAWatch(t *testing.T) {
+	for _, watched := range []bool{false, true} {
+		ea := claimAttachment("box-ip", "ea-1", "box")
+		c := newPortClaimClient(t, portClaimFixture(ea, portClaim("box", "box", vpcName, vpcIP))...)
+		r := &Reconciler{Client: c, claimWatched: true, floatingIPWatched: true, portClaimWatched: watched}
+		run(t, c, r, ea)
+		setFloatingIPStatus(t, c, onlyFloatingIP(t, c, ea), "Ready", "203.0.113.7")
+		res, err := reconcileOnce(r, ea)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectCondition(t, getAttachment(t, c, ea), cozyv1alpha1.ConditionProvisioned, metav1.ConditionTrue, cozyv1alpha1.ReasonProvisioned)
+		if watched != (res.RequeueAfter == 0) {
+			t.Fatalf("bound, portClaimWatched=%v: RequeueAfter = %s", watched, res.RequeueAfter)
+		}
+
+		missing := claimAttachment("gone-ip", "ea-2", "gone")
+		if err := c.Create(context.TODO(), missing); err != nil {
+			t.Fatal(err)
+		}
+		res, err = reconcileOnce(r, missing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if watched != (res.RequeueAfter == 0) {
+			t.Fatalf("missing claim, portClaimWatched=%v: RequeueAfter = %s", watched, res.RequeueAfter)
+		}
+	}
+}
