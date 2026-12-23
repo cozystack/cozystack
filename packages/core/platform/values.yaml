@@ -751,6 +751,17 @@ gateway:
   # Per-tenant opt-in is still governed by tenant.spec.gateway=true, which
   # materialises the Gateway itself. This flag only controls platform-wide
   # Gateway API integration (cert-manager solver + the per-service routes).
+  # Without gateway: true on Tenant/root the routes of the platform services
+  # point at a Gateway that does not exist, and nothing is published.
+  #
+  # Turning it on does not remove ingress-nginx. A cluster that publishes
+  # through the Gateway alone needs all of:
+  #   - gateway.enabled: true and ingress.rootEnabled: false here;
+  #   - gateway: true and ingress: false on Tenant/root;
+  #   - an address for the Service of the Gateway.
+  # publishing.proxyProtocol cannot be combined with that. On a running
+  # cluster this is an outage of minutes and has an order:
+  # https://cozystack.io/docs/v1/networking/switch-to-gateway-api/
   enabled: false
   # Default GatewayClass for tenant Gateways. A tenant picks another one
   # with `gatewayClass` on its Tenant resource; this is the value used when
@@ -867,8 +878,12 @@ ingress:
   # ingressClassName of their Ingresses) and every tenant inheriting from the
   # root read. Nothing in the charts sets Tenant/root spec.ingress, so keep
   # this in sync with it by hand; changing it re-renders cozystack-basics and
-  # the releases reading the cozystack-values Secret. The default is true only
-  # to keep the value existing clusters already render.
+  # the releases reading the cozystack-values Secret. Left true on a cluster
+  # without ingress, SeaweedFS in tenant-root waits for ingress-nginx-system
+  # forever, unless it publishes through a Gateway with HTTP-01 certificates.
+  # Set it to false together with gateway.enabled: true, see the comment
+  # there. The default is true only to keep the value existing clusters
+  # already render.
   rootEnabled: true
 
 # Platform object storage configuration.
