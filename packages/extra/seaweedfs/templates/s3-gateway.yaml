@@ -1,0 +1,19 @@
+{{- if and (ne .Values.topology "Client") (include "cozy-lib.gateway.ownListener" .) }}
+{{- $name := printf "%s-s3" .Release.Name }}
+{{- $hostname := .Values.host | default (printf "s3.%s" (include "cozy-lib.ns-host-required" .)) }}
+{{- /* The Secret of the Ingress; see cozy-lib.gateway.listenerset. */}}
+{{- $tlsSecret := printf "%s-ingress-tls" $name }}
+{{- /* Two limits of the Ingress have no counterpart. Gateway API cannot cap the
+       size of a request, so a single PUT over 5 GB is no longer refused at the
+       edge, and it has no switch for buffering, which nginx has off here.
+
+       The route is in packages/system/seaweedfs, which renders it once the CA of
+       the S3 certificate exists. */}}
+---
+{{ include "cozy-lib.gateway.listenerset" (dict
+     "root"              $
+     "name"              $name
+     "listeners"         (list (dict "name" "https" "hostname" $hostname "secretName" $tlsSecret))
+     "issueCertificates" true
+) }}
+{{- end }}

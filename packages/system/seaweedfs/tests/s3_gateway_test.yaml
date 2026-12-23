@@ -1,0 +1,91 @@
+suite: seaweedfs publishes S3 on a Gateway once its CA is known
+
+templates:
+  - templates/s3-gateway.yaml
+
+release:
+  name: seaweedfs-system
+  namespace: tenant-root
+
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  # The first install: the release orders the CA itself, so Flux has no value to
+  # pass yet. A route or a policy here would have the Gateway answer 500.
+  - it: renders neither a route nor a policy before the CA exists
+    set:
+      s3Gateway.listenerSet: seaweedfs-s3
+      s3Gateway.hostname: s3.example.org
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing without a ListenerSet, whatever the CA
+    set:
+      s3Gateway.ca: test-ca
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the CA, the policy and the route together
+    set:
+      s3Gateway.listenerSet: seaweedfs-s3
+      s3Gateway.hostname: s3.example.org
+      s3Gateway.ca: |
+        line one
+        line two
+    asserts:
+      - hasDocuments:
+          count: 3
+      - documentIndex: 0
+        isKind:
+          of: ConfigMap
+      - documentIndex: 0
+        equal:
+          path: metadata.name
+          value: seaweedfs-s3-backend
+      - documentIndex: 0
+        equal:
+          path: data["ca.crt"]
+          value: |
+            line one
+            line two
+      - documentIndex: 1
+        isKind:
+          of: BackendTLSPolicy
+      - documentIndex: 1
+        equal:
+          path: spec
+          value:
+            targetRefs:
+              - group: ""
+                kind: Service
+                name: seaweedfs-s3
+            validation:
+              hostname: seaweedfs-s3.tenant-root.svc
+              caCertificateRefs:
+                - group: ""
+                  kind: ConfigMap
+                  name: seaweedfs-s3-backend
+      - documentIndex: 2
+        isKind:
+          of: HTTPRoute
+      - documentIndex: 2
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: ListenerSet
+                name: seaweedfs-s3
+            hostnames:
+              - s3.example.org
+            rules:
+              - backendRefs:
+                  - name: seaweedfs-s3
+                    port: 8333
+                timeouts:
+                  request: 3600s

@@ -10,6 +10,13 @@ global:
       WEED_CLUSTER_SW_FILER: "seaweedfs-filer-client:8888"
     monitoring:
       enabled: true
+# Set by packages/extra/seaweedfs when S3 is published on a listener of its own.
+# ca is the PEM of the CA behind the S3 certificate; without it nothing is
+# rendered. See templates/s3-gateway.yaml.
+s3Gateway:
+  listenerSet: ""
+  hostname: ""
+  ca: ""
 seaweedfs:
   # Decouple the workload names from the Helm release name. Upstream 4.31 started
   # naming resources after the release, and the data-plane release is
