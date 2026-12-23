@@ -36,4 +36,10 @@ tests:
     set:
       terminationGracePeriodSeconds: -1
     asserts:
-      - failedTemplate: {errorPattern: 'terminationGracePeriodSeconds must be a whole number of seconds'}
+      - failedTemplate: {errorPattern: "/terminationGracePeriodSeconds.: minimum: got -1, want 0"}
+  # 2^63 is a whole, non-negative float64 that int64 cannot hold.
+  - it: rejects a grace period above the int64 range
+    set:
+      terminationGracePeriodSeconds: 9223372036854775808
+    asserts:
+      - failedTemplate: {errorPattern: 'terminationGracePeriodSeconds must be a whole number of seconds, from 0 to 9223372036854775807'}

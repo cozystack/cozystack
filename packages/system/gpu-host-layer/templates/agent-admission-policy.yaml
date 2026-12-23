@@ -1,0 +1,36 @@
+{{- /*
+  The agent's Role lets it delete any pod in this namespace. This narrows that
+  to what it is for: the vGPU device plugin pod on the node the agent's own pod
+  is bound to, read from the node-name claim of its service account token.
+*/ -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-host-agent-plugin-restart
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: agent
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:gpu-host-agent"
+  validations:
+    - expression: >-
+        'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+        oldObject.spec.nodeName in request.userInfo.extra['authentication.kubernetes.io/node-name'] &&
+        has(oldObject.metadata.labels) &&
+        oldObject.metadata.labels.exists(k, k == 'app.kubernetes.io/name' && oldObject.metadata.labels[k] == 'kubevirt-gpu-device-plugin') &&
+        oldObject.metadata.labels.exists(k, k == 'app.kubernetes.io/component' && oldObject.metadata.labels[k] == 'vgpu')
+      message: the GPU host agent may delete only the vGPU device plugin pod on its own node
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-host-agent-plugin-restart
+spec:
+  policyName: gpu-host-agent-plugin-restart
+  validationActions: ["Deny"]

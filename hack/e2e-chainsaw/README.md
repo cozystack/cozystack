@@ -26,7 +26,7 @@ A suite is a directory directly under `hack/e2e-chainsaw/` in or below which Cha
 
 A parked `chainsaw-test.yaml.disabled` is none of these: the directory is then not a suite, is selected by nothing and cannot be allowlisted.
 
-Suites: `postgres`, `bucket`, `mariadb`, `mongodb`, `redis`, `valkey`, `qdrant`, `clickhouse`, `kafka`, `kafka-metadata`, `rabbitmq`, `etcd`, `openbao`, `harbor`, `foundationdb`, `external-dns`, `kuberture`, `vminstance`, `gateway`, `opensearch`, `monitoring`, `kubernetes-latest`, `kubernetes-previous`, `securitygroup`, `seaweedfs`, `computeplane`, `observability-proxy`. `kubernetes-proxmox` is parked as `chainsaw-test.yaml.disabled` and runs only in `.github/workflows/e2e-proxmox.yaml`, which needs a Proxmox hypervisor.
+Suites: `postgres`, `bucket`, `mariadb`, `mongodb`, `redis`, `valkey`, `qdrant`, `clickhouse`, `kafka`, `kafka-metadata`, `rabbitmq`, `etcd`, `openbao`, `harbor`, `foundationdb`, `external-dns`, `kuberture`, `vminstance`, `gateway`, `opensearch`, `monitoring`, `kubernetes-latest`, `kubernetes-previous`, `securitygroup`, `seaweedfs`, `computeplane`, `observability-proxy`, `gpuclass`. `kubernetes-proxmox` is parked as `chainsaw-test.yaml.disabled` and runs only in `.github/workflows/e2e-proxmox.yaml`, which needs a Proxmox hypervisor.
 
 ## What Chainsaw buys over the BATS suite
 
@@ -61,6 +61,16 @@ Declarative suites assert on `status.conditions` and concrete fields. Inherently
 - `error` with a bare resource ref (name only) asserts the resource **does not exist** (used for "PVC reclaimed", "no backup schedule", "child has no Gateway HR").
 - `script` runs in the **test directory** with `$NAMESPACE` set to the config namespace (`tenant-test`).
 
+## Initial WorkerClass upgrade scenario
+
+`E2E (worker upgrade, …)` checks the WorkerClass migration of running classless pools: it installs the release pinned in `hack/testdata/worker-upgrade-baseline.json`, brings up a tenant cluster with classless pools on it and upgrades the platform to this candidate, then, in the run `cozy_worker_upgrade_rolls_back` names, rolls the cluster back below WorkerClass with `cmd/workerclass-restore`.
+
+The stages and what each requires are in `hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh`, from `cozy_worker_upgrade_apply` and `cozy_worker_upgrade_rollback`; the job is `e2e-worker-upgrade` in `.github/workflows/pull-requests.yaml`, with its cap in the comment beside `timeout-minutes`; `plan` selects it in its step `p` (`hack/worker-upgrade-needed.sh`); `hack/worker-upgrade-inputs.sh` guards the baseline (`prepare`) and writes each run's candidate (`defaults`).
+
+It also goes red on what is not a WorkerClass defect: a candidate with another KubeVirt version than the baseline, because KubeVirt replaces a worker that cannot live-migrate when its own version changes (`workloadUpdateStrategy` in `packages/system/kubevirt/templates/kubevirt-cr.yaml`); and in the rollback, a component that cannot go back to the baseline, or a platform package the baseline has no chart for whose releases `cozy_worker_upgrade_rollback` does not leave out.
+
+It runs in CI, for a pull request the `plan` job selects. `make bats-unit-tests` runs its unit tests; on macOS the upgrade library needs the GNU `gnubin` directory ahead of the system tools.
+
 ## Running locally
 
 Requires a cluster with Cozystack installed and a `tenant-test` namespace (the environment `hack/e2e-install-cozystack.bats` produces). `bucket` and `seaweedfs` additionally need `mc`, `nc`, and `jq` on the host; `kuberture`/`openbao`/`foundationdb`/`securitygroup`/`computeplane`/`kubernetes-latest`/`kubernetes-previous`/`vminstance` need `jq`; `observability-proxy` needs `curl` and `nc`.
@@ -82,3 +92,7 @@ chainsaw test postgres/
 ## CI integration
 
 The `e2e` job in `.github/workflows/pull-requests.yaml` runs `make -C packages/core/testing test-chainsaw` (which execs `hack/e2e-chainsaw-run.sh` inside the e2e sandbox) and uploads `chainsaw-report.xml`. The runner calls `chainsaw test` once per suite directory, fails a suite whose pods outlive its cleanup by more than the default `timeouts.cleanup` (`LEAKED-PODS suite=<dir>` in the log; see `docs/agents/e2e-testing.md` §8 and `_lib/leak-allowlist.txt` for known, filed leaks), and merges the per-suite reports into that one file. A local `chainsaw test` as shown above runs the same tests without the leak check. The sandbox image (`packages/core/testing/images/e2e-sandbox/Dockerfile`) ships the `chainsaw` binary alongside `kubectl`/`helm`/`mc`/`jq`/`nc`, built from source with a patch that keeps an assert polling through transient API errors such as an etcd leader change; a released `chainsaw` run locally fails the assert on the first such error instead.
+
+The `gpuclass` suite advertises a fake extended resource on a node compatible with its already populated disk. It checks class status, declared VM and worker-pool budgets, vGPU entitlement refusal, VMI GPU entries, launcher tolerations and scheduling, and GPU units in the launcher pod's existing `Workload`. Three later steps rename the backend resource of a running class, delete and recreate the class, and forge a pod annotation: the running class keeps its usage under the rename, the VMI keeps the class UID it was admitted under after the recreation, and the forged pod falls back to raw resource usage. CI has no GPU device plugin: the suite does not prove device allocation, VMI sync, guest boot or guest drivers. A launcher with no device plugin behind the fake resource exits after KubeVirt's `--qemu-timeout` (240s plus jitter, counted from launcher start), and the explicit step timeouts from `launcher-schedules-with-class-tolerations` to `recreated-class-does-not-rewrite-the-admitted-uid` sum to less, so a new step in that range has to fit the same budget.
+
+On a reused local cluster, a `gpuclass` run killed before its cleanup can leave the `gpu` Tenant with its VM and the fake GPU capacity on a node, and the next run fails on what is left. Before running it again, delete the `gpu` Tenant in `tenant-test` and wait until the `tenant-test-gpu` namespace is gone, then clear the node with the suite's own cleanup commands: `kubectl patch node <node> --subresource=status --type=json --patch '[{"op":"remove","path":"/status/capacity/nvidia.com~1E2E_FAKE_GPU"}]'` and `kubectl label node <node> e2e.cozystack.io/fake-gpu-`.

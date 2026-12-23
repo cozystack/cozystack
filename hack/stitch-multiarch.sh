@@ -32,6 +32,12 @@
 #   3. A is replaced with the index digest in the files hack/lib/image-refs.sh
 #      enumerates, and nowhere else.
 #
+# A repository hack/lib/image-refs.sh lists in IMAGE_REF_TAG_PULLED holds an
+# image per Kubernetes minor, each pushed under a tag of its own, so for its
+# refs <tag> is the tag <t> the ref carries rather than <image-tag>, and the
+# arm64 twin is <t>-arm64. A ref there whose A is already an index of several
+# platforms, because an earlier release stitched that tag, is left as it is.
+#
 # When <tag> already points at an index of A and an arm64 image, as it does on
 # a rerun of a stitch that failed partway, that index is used as is and copied
 # to the build's other tags still left on A. <tag> pointing anywhere else means
@@ -46,7 +52,7 @@
 # any sha256:A left under the tree outside charts/, gzip payloads included,
 # fails the run. A ref whose digest also sits in a file the rewrite does not
 # reach is skipped before anything is pushed, since rewriting only some of its
-# copies would split one image across two digests. The one gzip it rewrites is
+# copies would split one image across two digests. The gzips it rewrites are
 # declared in GZIP_COPIES below; see docs/agents/image-refs.md.
 #
 # Requires: skopeo, docker buildx, jq, sha256sum, gzip, yq (mikefarah), and a
@@ -141,15 +147,16 @@ skip() {
   echo "::warning::stitch: skipping $1: $2" >&2
 }
 
-# "<gzip>=<plain file>" pairs, root-relative. The kamaji provider's chart ships
-# its components only as files/components.gz, which the package's image target
-# builds from control-plane-components.yaml with `gzip -nc`. Both copies are
+# "<gzip>=<plain file>" pairs, root-relative. The charts of the providers built
+# here ship their components only as a gzip, which the package's image target
+# builds from the plain file with `gzip -n` at the default level. Both copies are
 # rewritten, the gzip by decompressing, rewriting and recompressing with -n,
 # which is byte for byte what that target writes as long as both run GNU gzip,
-# as CI does (Apple's gzip compresses differently). The list is not in
-# image-refs.sh: the mirror's host rewrite there cannot reach inside a gzip, and
-# declaring only the plain copy to it would split the two.
-GZIP_COPIES="system/capi-providers-cpprovider/files/components.gz=system/capi-providers-cpprovider/files/control-plane-components.yaml"
+# as CI does (Apple's gzip compresses differently). The kamaji pair is a known
+# gap of IMAGE_REF_GZIP_COPIES (see hack/lib/image-refs.sh), so it is listed
+# here.
+GZIP_COPIES="system/capi-providers-cpprovider/files/components.gz=system/capi-providers-cpprovider/files/control-plane-components.yaml
+$IMAGE_REF_GZIP_COPIES"
 
 ref_files="$(image_ref_files "$ROOT")"
 gz_files=""
@@ -191,8 +198,6 @@ pairs="$(collect_image_refs "$ROOT" \
   | awk '{ k = $1 " " $2; if (!(k in t)) { order[++n] = k; t[k] = "" } if ($3 != "-") t[k] = t[k] "," $3 }
       END { for (i = 1; i <= n; i++) { v = t[order[i]]; sub(/^,/, "", v); print order[i], (v == "" ? "-" : v) } }')" || true
 [ -n "$pairs" ] || { echo "no ${REGISTRY}/ refs found under ${ROOT}; is this a tree the build stamped?" >&2; exit 1; }
-tag="$IMAGE_TAG"
-
 stitched=""
 stitched_n=0
 stitched_digests=""
@@ -215,6 +220,14 @@ tags_at_a() {
 # fd 3, so a registry client that reads stdin cannot swallow the list.
 while read -r repo a reftags <&3; do
   name="${repo##*/}"
+  tag="$IMAGE_TAG"
+  if image_ref_tag_pulled "$repo"; then
+    case "$reftags" in
+      -|*,*) echo "::error::${repo}@${a} is pulled by tag and has to carry exactly one, not '${reftags}'" >&2; exit 1 ;;
+    esac
+    tag="$reftags"
+    name="${name}:${tag}"
+  fi
 
   b="$(manifest_digest "${repo}:${tag}-arm64")"
   if [ -z "$b" ]; then skip "$name" "no ${tag}-arm64 image"; continue; fi
@@ -281,12 +294,14 @@ done 3<<EOF
 $pairs
 EOF
 
+leftover=0
 for a in $stitched_digests; do
   left="$(pinned_in "$a")"
   if [ -n "$left" ]; then
     echo "::error::${a} is still pinned after the rewrite, in: $(echo "$left" | tr '\n' ' ')" >&2
-    exit 1
+    leftover=1
   fi
 done
+[ "$leftover" -eq 0 ] || exit 1
 
 echo "stitch: ${stitched_n} stitched (${stitched}); ${skipped_n} skipped (${skipped})"

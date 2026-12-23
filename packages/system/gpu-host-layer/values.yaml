@@ -1,0 +1,33 @@
+devicePlugin:
+  image:
+    repository: ghcr.io/cozystack/cozystack/kubevirt-gpu-device-plugin
+    tag: v0.0.0
+  # Where the host vGPU driver installed libnvidia-ml.so.1. Debian and Ubuntu
+  # use /usr/lib/aarch64-linux-gnu on arm64; find it with
+  # `ldconfig -p | grep libnvidia-ml`. Every vm-vgpu node needs it: without
+  # the file the vGPU plugin pod does not start, and the node's whole GPUs
+  # are not advertised either.
+  hostNVMLLibrary: /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
+  # Also used by the GPU host agent, which runs on the same nodes.
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+    - key: CriticalAddonsOnly
+      operator: Exists
+agent:
+  image: ghcr.io/cozystack/cozystack/gpu-host-agent:v0.0.0
+labeler:
+  image: ghcr.io/cozystack/cozystack/gpu-host-labeler:v0.0.0
+# Node layout: per node selector, the vGPU profile of each GPU model whose
+# GPUs on those nodes are split into VFs, as "<vendor>:<device>" in lowercase
+# hex to the profile the device plugin advertises. The first selector that
+# covers a node wins; GPU nodes outside every selector are passthrough.
+#   nodes:
+#     - selector:
+#         matchLabels:
+#           gpu.example.com/pool: l40s-24c
+#       profiles:
+#         "10de:26b9": NVIDIA_L40S-24C
+layout:
+  nodes: []

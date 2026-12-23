@@ -84,6 +84,7 @@ type ConfigSpec struct {
 	CloudInitSeed string `json:"cloudInitSeed"`
 	// Seconds the guest gets to shut down cleanly (ACPI power button, or the guest agent) before the VM is stopped forcefully. Raise it for guests that need longer, such as Windows or databases. A change takes effect after the VM's next restart.
 	// +kubebuilder:default:=30
+	// +kubebuilder:validation:Minimum=0
 	TerminationGracePeriodSeconds int `json:"terminationGracePeriodSeconds"`
 	// Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.
 	// +kubebuilder:default:=""
@@ -117,10 +118,14 @@ type Firmware struct {
 }
 
 type GPU struct {
-	// The name of the GPU resource to attach.
+	// GPUClass to take GPUs of.
+	ClassName string `json:"className,omitempty"`
+	// For class entries, a whole number of at least 1; omit count to use 1. All class entries of one VM together may not exceed 1024 GPUs. A raw-name entry is one GPU and ignores count; the API refuses count on it when the gpus list is written.
+	Count int `json:"count,omitempty"`
+	// Resource name of the GPU to request directly.
 	// +kubebuilder:validation:MaxLength=317
-	// +kubebuilder:validation:Pattern="^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
-	Name string `json:"name"`
+	// +kubebuilder:validation:Pattern="^((([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$"
+	Name string `json:"name,omitempty"`
 }
 
 type Network struct {
