@@ -1,0 +1,25 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.nri-volume-qos
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-packages
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    # cozystack.linstor: its CSI driver is what puts the limits on the
+    # VolumeAttachments this plugin reads. cozystack.prometheus-operator-crds:
+    # the chart ships a PrometheusRule.
+    dependsOn:
+    - cozystack.linstor
+    - cozystack.prometheus-operator-crds
+    components:
+    - name: nri-volume-qos
+      path: system/nri-volume-qos
+      install:
+        namespace: cozy-linstor
+        releaseName: nri-volume-qos
