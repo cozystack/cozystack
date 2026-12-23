@@ -12,26 +12,30 @@ tests:
     asserts:
       - hasDocuments:
           count: 2
-      - documentIndex: 0
-        equal:
+      - documentSelector:
           path: kind
           value: ValidatingAdmissionPolicy
-      - documentIndex: 0
         equal:
           path: metadata.name
           value: cozystack-tenant-namespace-delete-policy
-      - documentIndex: 1
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicyBinding
         equal:
           path: spec.policyName
           value: cozystack-tenant-namespace-delete-policy
-      - documentIndex: 1
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicyBinding
         equal:
           path: spec.validationActions
           value: [Deny]
 
   - it: matches only DELETE of core namespaces
     asserts:
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         equal:
           path: spec.matchConstraints.resourceRules
           value:
@@ -42,7 +46,9 @@ tests:
 
   - it: binds to the namespaces the tenant chart labels as descendants of tenant-root
     asserts:
-      - documentIndex: 1
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicyBinding
         equal:
           path: spec.matchResources.objectSelector
           value:
@@ -52,42 +58,60 @@ tests:
 
   - it: lets cozystack-controller delete a namespace it has torn the tenant down in
     asserts:
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         matchRegex:
           path: spec.variables[0].expression
           pattern: 'request\.userInfo\.username == "system:serviceaccount:cozy-system:cozystack-controller"'
 
   - it: names the Tenant from the namespace's claim labels, never from its name
     asserts:
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         matchRegex:
           path: spec.variables[3].expression
           pattern: 'internal\.cozystack\.io/tenantclaim-name'
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         matchRegex:
           path: spec.variables[4].expression
           pattern: 'internal\.cozystack\.io/tenantclaim-namespace'
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         notMatchRegex:
           path: spec.variables[0].expression
           pattern: 'lastIndexOf|substring'
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         notMatchRegex:
           path: spec.variables[1].expression
           pattern: 'lastIndexOf|substring'
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         notMatchRegex:
           path: spec.variables[2].expression
           pattern: 'lastIndexOf|substring'
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         notMatchRegex:
           path: spec.variables[3].expression
           pattern: 'lastIndexOf|substring'
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         notMatchRegex:
           path: spec.variables[4].expression
           pattern: 'lastIndexOf|substring'
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
         notMatchRegex:
           path: spec.variables[5].expression
           pattern: 'lastIndexOf|substring'

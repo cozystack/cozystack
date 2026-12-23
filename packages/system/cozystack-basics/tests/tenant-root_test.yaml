@@ -21,15 +21,15 @@ set:
 tests:
   - it: tenant-root namespace carries namespace.cozystack.io/host label
     asserts:
-      - documentIndex: 0
-        equal:
+      - documentSelector:
           path: kind
           value: Namespace
-      - documentIndex: 0
         equal:
           path: metadata.name
           value: tenant-root
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: Namespace
         equal:
           path: metadata.labels["namespace.cozystack.io/host"]
           value: example.org
@@ -39,7 +39,9 @@ tests:
       _cluster:
         root-host: customer1.io
     asserts:
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: Namespace
         equal:
           path: metadata.labels["namespace.cozystack.io/host"]
           value: customer1.io
@@ -60,7 +62,9 @@ tests:
       _cluster:
         gateway-enabled: "true"
     asserts:
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: Namespace
         equal:
           path: metadata.labels["namespace.cozystack.io/gateway"]
           value: tenant-root
@@ -69,32 +73,40 @@ tests:
     asserts:
       - hasDocuments:
           count: 2
-      - documentIndex: 1
-        equal:
+      - documentSelector:
           path: kind
           value: TenantClaim
-      - documentIndex: 1
         equal:
           path: metadata.name
           value: root
-      - documentIndex: 1
+      - documentSelector:
+          path: kind
+          value: TenantClaim
         equal:
           path: metadata.namespace
           value: tenant-root
-      - documentIndex: 1
+      - documentSelector:
+          path: kind
+          value: TenantClaim
         equal:
           path: spec.allocationName
           value: tenant-root
-      - documentIndex: 1
+      - documentSelector:
+          path: kind
+          value: TenantClaim
         equal:
           path: metadata.annotations["helm.sh/resource-policy"]
           value: keep
-      - documentIndex: 1
+      - documentSelector:
+          path: kind
+          value: TenantClaim
         notExists:
           path: spec.values
 
   - it: tenant-root namespace carries no tenant.cozystack.io/tenant-root label, which the tenant namespace delete policy selects on
     asserts:
-      - documentIndex: 0
+      - documentSelector:
+          path: kind
+          value: Namespace
         notExists:
           path: metadata.labels["tenant.cozystack.io/tenant-root"]
