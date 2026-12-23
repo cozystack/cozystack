@@ -1047,6 +1047,16 @@ func (r *Reconciler) renderHTTPRedirect(tgw *gatewayv1alpha1.TenantGateway) (*ga
 	return route, nil
 }
 
+// perListenerCertLabels marks a per-listener Certificate and, through its
+// secretTemplate, the Secret issued for it.
+func perListenerCertLabels(tenantGateway string) map[string]string {
+	return map[string]string{
+		cozystackManagedByLabel:   cozystackManagedByValue,
+		cozystackTenantGatewayKey: tenantGateway,
+		cozystackPerListenerCert:  "true",
+	}
+}
+
 // renderPerListenerCertificate builds a cert-manager Certificate for a
 // single hostname (HTTP-01 mode). Each per-app listener references
 // this cert via its TLS configuration. Returns an error if the
@@ -1059,14 +1069,13 @@ func (r *Reconciler) renderPerListenerCertificate(tgw *gatewayv1alpha1.TenantGat
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: tgw.Namespace,
-			Labels: map[string]string{
-				cozystackManagedByLabel:   cozystackManagedByValue,
-				cozystackTenantGatewayKey: tgw.Name,
-				cozystackPerListenerCert:  "true",
-			},
+			Labels:    perListenerCertLabels(tgw.Name),
 		},
 		Spec: cmv1.CertificateSpec{
 			SecretName: name,
+			SecretTemplate: &cmv1.CertificateSecretTemplate{
+				Labels: perListenerCertLabels(tgw.Name),
+			},
 			IssuerRef: cmmetav1.IssuerReference{
 				Kind: "Issuer",
 				Name: gatewayIssuerName(tgw),

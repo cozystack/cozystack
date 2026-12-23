@@ -65,6 +65,7 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 		{"cert-manager.io", "certificates"},
 		{"cert-manager.io", "issuers"},
 		{"", "namespaces"},
+		{"", "secrets"},
 	}
 
 	raw, err := os.ReadFile(clusterRolePath)

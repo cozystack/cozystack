@@ -105,7 +105,8 @@ rules:
 # reference, never a foreign Secret; the GPU license copier writes the
 # gpuclass-<class>-license copies labelled cozystack.io/gpuclass into namespaces
 # entitled to vGPU and deletes the copies no longer due, every one of them when
-# GPU features are off. The catch-all rule below covers read as well.
+# GPU features are off; TenantGatewayReconciler deletes the TLS Secret of a
+# published hostname that is gone. The catch-all rule below covers read as well.
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

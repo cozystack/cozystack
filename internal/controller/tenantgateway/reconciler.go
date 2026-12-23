@@ -137,12 +137,18 @@ const (
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways/status;httproutes/status;tlsroutes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;delete
 
 // Reconciler reconciles TenantGateway resources, owning the downstream
 // Gateway and Certificate state.
 type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// Reader reads past the cache. Secrets have to be read through it: the
+	// manager's Secret cache holds only the copies of the wildcard Secret, so
+	// through Client every other Secret looks absent. Falls back to Client.
+	Reader client.Reader
 }
 
 // routeStatusRetryDelay backs the retry of a retryably-failed route
@@ -161,7 +167,10 @@ const routeStatusRetryDelay = 10 * time.Second
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	tgw := &gatewayv1alpha1.TenantGateway{}
 	if err := r.Get(ctx, req.NamespacedName, tgw); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, r.sweepPerListenerSecrets(ctx, req.NamespacedName, nil, "")
+		}
+		return ctrl.Result{}, err
 	}
 
 	if err := r.runReconcileSteps(ctx, tgw); err != nil {
@@ -1064,6 +1073,7 @@ func (r *Reconciler) reconcilePerListenerCertificates(ctx context.Context, tgw *
 	if err := r.List(ctx, owned, client.InNamespace(tgw.Namespace), client.MatchingLabels{cozystackManagedByLabel: cozystackManagedByValue}); err != nil {
 		return fmt.Errorf("list owned Certificates: %w", err)
 	}
+	var retired []string
 	for i := range owned.Items {
 		c := &owned.Items[i]
 		if c.Name == gatewayCertificateName(tgw) {
@@ -1082,6 +1092,77 @@ func (r *Reconciler) reconcilePerListenerCertificates(ctx context.Context, tgw *
 			return fmt.Errorf("delete orphan Certificate %s: %w", c.Name, err)
 		}
 		logger.V(1).Info("deleted orphan Certificate", "namespace", tgw.Namespace, "name", c.Name)
+		retired = append(retired, c.Spec.SecretName)
+	}
+	inUse := ""
+	if tgw.Spec.WildcardSecretRef != nil {
+		inUse = tgw.Spec.WildcardSecretRef.Name
+	}
+	return r.sweepPerListenerSecrets(ctx, client.ObjectKeyFromObject(tgw), retired, inUse)
+}
+
+// sweepPerListenerSecrets deletes the Secrets of per-listener Certificates
+// that no longer exist. cert-manager keeps the Secret of a deleted Certificate,
+// and the private key in it with nothing left to use it.
+//
+// Secrets are found by the labels the Certificate's secretTemplate puts on
+// them, so one left by an interrupted pass is found again without its
+// Certificate. retired names the Secrets of the Certificates deleted in this
+// pass, for those issued before the template existed. inUse is left alone: an
+// operator may have pointed wildcardSecretRef at a Secret issued here.
+//
+// A candidate goes only if cert-manager wrote it for a Certificate of its own
+// name, which is how renderPerListenerCertificate names both. A Secret put in
+// place by hand carries no such annotation, or the one of the Certificate it
+// was copied from, until cert-manager takes it over.
+func (r *Reconciler) sweepPerListenerSecrets(ctx context.Context, gateway types.NamespacedName, retired []string, inUse string) error {
+	reader := r.Reader
+	if reader == nil {
+		reader = r.Client
+	}
+	secretKind := corev1.SchemeGroupVersion.WithKind("Secret")
+	// Metadata alone, so that no private key is read.
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(secretKind.GroupVersion().WithKind("SecretList"))
+	if err := reader.List(ctx, list, client.InNamespace(gateway.Namespace), client.MatchingLabels(perListenerCertLabels(gateway.Name))); err != nil {
+		return fmt.Errorf("list per-listener Secrets: %w", err)
+	}
+	candidates := list.Items
+	for _, name := range retired {
+		if slices.ContainsFunc(candidates, func(s metav1.PartialObjectMetadata) bool { return s.Name == name }) {
+			continue
+		}
+		secret := metav1.PartialObjectMetadata{}
+		secret.SetGroupVersionKind(secretKind)
+		err := reader.Get(ctx, types.NamespacedName{Namespace: gateway.Namespace, Name: name}, &secret)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("get per-listener Secret %s: %w", name, err)
+		}
+		candidates = append(candidates, secret)
+	}
+	for i := range candidates {
+		secret := &candidates[i]
+		if secret.Name == inUse || secret.Annotations[cmv1.CertificateNameKey] != secret.Name {
+			continue
+		}
+		// While the Certificate exists cert-manager would issue the Secret
+		// anew. Its deletion brings the TenantGateway back here.
+		err := reader.Get(ctx, client.ObjectKeyFromObject(secret), &cmv1.Certificate{})
+		if err == nil {
+			continue
+		}
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("get Certificate of Secret %s: %w", secret.Name, err)
+		}
+		// The preconditions spare a Secret replaced since it was judged.
+		orphan := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace, Name: secret.Name}}
+		if err := r.Delete(ctx, orphan, client.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete orphan Secret %s: %w", secret.Name, err)
+		}
+		log.FromContext(ctx).V(1).Info("deleted orphan Secret", "namespace", secret.Namespace, "name", secret.Name)
 	}
 	return nil
 }
