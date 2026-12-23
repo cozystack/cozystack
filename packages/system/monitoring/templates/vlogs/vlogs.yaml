@@ -17,6 +17,16 @@
 {{-     fail (printf "monitoring: logsStorages[%s].retentionDiskUsage %q is not a positive size; give a Kubernetes quantity such as 8Gi" $store (toString .)) }}
 {{-   end }}
 {{- end }}
+{{- $diskPercent := 0 }}
+{{- with .retentionDiskUsagePercent }}
+{{-   $diskPercent = int . }}
+{{-   if or (lt $diskPercent 1) (gt $diskPercent 100) }}
+{{-     fail (printf "monitoring: logsStorages[%s].retentionDiskUsagePercent %v is not a percentage from 1 to 100" $store .) }}
+{{-   end }}
+{{-   if $diskCap }}
+{{-     fail (printf "monitoring: logsStorages[%s] sets both retentionDiskUsage and retentionDiskUsagePercent; VictoriaLogs does not start with both limits, so keep one" $store) }}
+{{-   end }}
+{{- end }}
 ---
 apiVersion: operator.victoriametrics.com/v1
 kind: VLCluster
@@ -40,6 +50,10 @@ spec:
     retentionPeriod: {{ .retentionPeriod | quote }}
     {{- with $diskCap }}
     retentionMaxDiskSpaceUsageBytes: {{ . | quote }}
+    {{- end }}
+    {{- with $diskPercent }}
+    extraArgs:
+      retention.maxDiskUsagePercent: {{ . | quote }}
     {{- end }}
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vlstorage" .name "DoNotSchedule") | nindent 4 }}

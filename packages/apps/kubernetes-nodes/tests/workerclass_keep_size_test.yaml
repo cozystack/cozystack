@@ -1,0 +1,258 @@
+suite: a pool whose size changed in the first render after an upgrade gets new templates
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+    gpu-vm-enabled: "true"
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ""
+  storageClass: replicated
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterInstancetype":
+      gvr: {group: instancetype.kubevirt.io, version: v1beta1, resource: virtualmachineclusterinstancetypes}
+      namespaced: false
+  objects:
+    # The fake client copies numbers only as floats, hence 2.0.
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: VirtualMachineClusterInstancetype
+      apiVersion: instancetype.kubevirt.io/v1beta1
+      metadata: {name: u1.medium}
+      spec: {cpu: {guest: 1.0}, memory: {guest: 4Gi}}
+    - kind: VirtualMachineClusterInstancetype
+      apiVersion: instancetype.kubevirt.io/v1beta1
+      metadata: {name: u1.large}
+      spec: {cpu: {guest: 2.0}, memory: {guest: 8Gi}}
+    # Records neither a revision nor a digest, as an earlier chart left it.
+    - kind: MachineDeployment
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+      spec:
+        template:
+          spec:
+            bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+            infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+            version: v1.35.2
+
+tests:
+  - it: keeps the templates when the live machine template has the size the pool asks for
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+    kubernetesProvider:
+      objects:
+        - &sized
+          kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata: {name: kubernetes-myk8s-md0-bbbbbb, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    template:
+                      spec:
+                        domain:
+                          cpu: {threads: 1.0, cores: 2.0, sockets: 1.0}
+                          devices: {}
+                          memory: {guest: 4Gi}
+    asserts: &kept
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+
+  - it: keeps the templates when the same size is spelled differently
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: 2, memory: 4096Mi}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *kept
+
+  # YAML 1.1 reads 010 as octal, so this pool has 8 cores.
+  - it: keeps the templates when the CPU is spelled as an octal number
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "010", memory: 4Gi}
+    kubernetesProvider:
+      objects:
+        - kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata: {name: kubernetes-myk8s-md0-bbbbbb, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    template:
+                      spec:
+                        domain:
+                          cpu: {threads: 1.0, cores: 8.0, sockets: 1.0}
+                          devices: {}
+                          memory: {guest: 4Gi}
+    asserts: *kept
+
+  # The chart's own default instanceType is u1.medium, so this is every pool
+  # that sets its resources and nothing else.
+  - it: keeps the templates of a pool sized by its resources that has an instance type as well
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      instanceType: u1.medium
+      resources: {cpu: "2", memory: 4Gi}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *kept
+
+  - it: keeps the templates when the pool got a label Cluster API syncs to its Nodes
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      labels: {node.cluster.x-k8s.io/team: a}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *kept
+
+  - it: renders new templates when the memory changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 8Gi}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: &renewed
+      - matchRegex: {path: spec.template.spec.infrastructureRef.name, pattern: '^kubernetes-myk8s-md0-[0-9a-f]{6}$'}
+      - notEqual: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - notEqual: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
+
+  - it: renders new templates when the CPU changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "4", memory: 4Gi}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *renewed
+
+  - it: renders new templates when the pool got a label the kubelet registers
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      labels: {team: a}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *renewed
+
+  - it: renders new templates when the pool got a taint
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      taints: [{key: dedicated, value: gpu, effect: NoSchedule}]
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *renewed
+
+  - it: renders new templates when a GPU named by the host was added, so the announced GPU is one its workers have
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    kubernetesProvider:
+      objects: [*sized]
+    asserts:
+      - notEqual: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: 'metadata.annotations["capacity.cluster-autoscaler.kubernetes.io/gpu-count"]', value: "1"}
+
+  - it: renders new templates when a GPU of a class was added
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      gpus: [{className: l40s}]
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *renewed
+
+  - it: renders new templates when the pool moved to an instance type
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      instanceType: u1.medium
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *renewed
+
+  - it: keeps the templates of a pool on the same instance type and the same GPUs
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      instanceType: u1.medium
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    kubernetesProvider:
+      objects:
+        - &typed
+          kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata: {name: kubernetes-myk8s-md0-bbbbbb, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    instancetype: {kind: VirtualMachineClusterInstancetype, name: u1.medium}
+                    template:
+                      spec:
+                        domain:
+                          devices:
+                            gpus: [{name: gpu1, deviceName: nvidia.com/AD102GL_L40S}]
+    asserts: *kept
+
+  - it: renders new templates when the pool moved to another instance type
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      instanceType: u1.large
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    kubernetesProvider:
+      objects: [*typed]
+    asserts: *renewed
+
+  - it: keeps the templates of a pool with the same GPUs of a class
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      gpus: [{className: l40s, count: 2}]
+    kubernetesProvider:
+      objects:
+        - kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata: {name: kubernetes-myk8s-md0-bbbbbb, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    template:
+                      metadata:
+                        annotations: {cozystack.io/gpus: '[{"className":"l40s","count":2}]'}
+                      spec:
+                        domain:
+                          cpu: {threads: 1.0, cores: 2.0, sockets: 1.0}
+                          memory: {guest: 4Gi}
+    asserts: *kept

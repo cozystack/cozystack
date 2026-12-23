@@ -11,6 +11,16 @@ spec:
     relabelConfigs:
     - sourceLabels: [__meta_kubernetes_pod_node_name]
       targetLabel: node
+    {{- if .retentionDiskUsagePercent }}
+    {{- /* vlstorage reports either limit as vl_max_disk_space_usage_bytes.
+           A store held at a share of its volume sits at that limit by
+           design, so the cap alert leaves it out. */}}
+    metricRelabelConfigs:
+    - sourceLabels: [__name__]
+      regex: vl_max_disk_space_usage_bytes
+      targetLabel: retention_cap
+      replacement: percent
+    {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/component: monitoring
