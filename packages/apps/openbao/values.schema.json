@@ -125,7 +125,7 @@
       }
     },
     "external": {
-      "description": "Enable external access from outside the cluster.",
+      "description": "Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working.",
       "type": "boolean",
       "default": false
     },

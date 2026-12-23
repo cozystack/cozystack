@@ -74,7 +74,7 @@ size: 10Gi
 ## @x-cozystack-options {source: storageclass}
 storageClass: ""
 
-## @param {bool} external - Enable external access from outside the cluster.
+## @param {bool} external - Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working.
 ##   The LoadBalancer Services are published to external-dns as
 ##   <release>.<tenant-host> and <release>-dashboards.<tenant-host>. Releases created
 ##   before this naming was introduced were published under the in-cluster domain
