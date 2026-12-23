@@ -89,9 +89,30 @@ The publishing tenant is the one tenant that cannot move itself across that line
 
 ## External IP allocation
 
-The per-tenant Gateway's auto-created `LoadBalancer` Service draws its IP from whatever LB allocator the cluster admin has configured at the platform layer — same shape as ingress-nginx today. Cozystack itself ships MetalLB installed but does not render any `IPAddressPool` / `L2Advertisement` / `BGPAdvertisement` from this chart; admins set up the allocator that suits their environment (MetalLB pool with L2 / BGP, Cilium LB-IPAM with announcer, robotlb against a cloud provider, or `Service.spec.externalIPs` pinning).
+The per-tenant Gateway's auto-created `LoadBalancer` Service draws its IP from whatever LB allocator the cluster admin has configured at the platform layer — same shape as ingress-nginx today. Cozystack itself ships MetalLB installed but does not render any `IPAddressPool` / `L2Advertisement` / `BGPAdvertisement` from this chart; admins set up the allocator that suits their environment (MetalLB pool with L2 / BGP, Cilium LB-IPAM with announcer, or robotlb against a cloud provider).
 
-The tenant API stays mechanism-agnostic — no `gatewayIP` field, no allocator-specific manifest in the tenant chart. If a tenant needs a specific address (DNS already pinned, firewall rule, etc.), the operator pre-allocates it on the admin side: either pre-create the Service with `loadBalancerIP` set, or hand the tenant a reference to a named admin-managed pool. Per-Service IP uniqueness is the allocator's responsibility and works the same way as for any other LoadBalancer Service in the cluster.
+The tenant API stays mechanism-agnostic — no `gatewayIP` field, no allocator-specific manifest in the tenant chart. A tenant that needs a specific address (DNS already pinned, firewall rule, etc.) gets it from the allocator: the operator configures there which address the Service receives. Editing the generated Service does not work on the bundled `cilium` class, because its operator overwrites the Service spec, `externalIPs` and `loadBalancerIP` included, on every reconcile. Per-Service IP uniqueness is the allocator's responsibility and works the same way as for any other LoadBalancer Service in the cluster.
+
+### Node addresses (`publishing.externalIPs`)
+
+On an install that sets `publishing.externalIPs` the publishing tenant's Gateway answers on those addresses, with no allocator involved. While `gateway.enabled` is on, the controller moves that Gateway from `cilium` to the platform's `cilium-node-addresses` GatewayClass, whose Services carry `loadBalancerClass: gateway.cozystack.io/node-addresses`, and writes the addresses into the generated Service's status. `spec.gatewayClassName` of the `TenantGateway` stays `cilium`, and the class cannot be selected through `gateway.className` or `gateway.tenantSelectableClasses`. A publishing Gateway on any other class, or one whose TLS ends at the edge, is left alone.
+
+The class exists because two controllers claim a `LoadBalancer` Service that names none: Cilium LB-IPAM assigns addresses to it, and MetalLB installed without address pools clears them, each write triggering the other. The Gateway then keeps gaining and losing its addresses. This sidesteps the conflict for the publishing Gateway only; every other tenant Gateway still needs an allocator that is the only one to claim its Service.
+
+`loadBalancerClass` cannot be changed on an existing Service, so the controller deletes the one generated for this Gateway once and Cilium recreates it. The Gateway does not answer in between, and an address a pool had given it is replaced by the node addresses.
+
+The addresses are given to the Gateway only while no other Service has any of them on one of the Gateway's ports, since Cilium programs an address and port for a single Service. To move from ingress-nginx, remove the tenant's `ingress`: the Gateway takes the addresses as soon as that Service is gone, and until then it stays as it was. The `NodeAddressesAssigned` condition of the `TenantGateway` says where this stands:
+
+| Reason | Meaning |
+| --- | --- |
+| `Assigned` | The Gateway's Service carries the addresses. |
+| `AddressInUse` | Another Service answers on one of them; the message names it. If the Gateway had the addresses already, it keeps them. |
+| `Pending` | The Service is being recreated. |
+| `GatewayClassNotReady` | The `cilium-node-addresses` class is missing or not accepted yet. |
+| `InvalidAddress` | An entry of `publishing.externalIPs` is not an IP address. |
+| `ServiceKeepsClass` | The Gateway no longer belongs on the node addresses, but its Service still has them. Delete the Service named in the message to have it recreated for the cluster's allocator. |
+
+Every port of the Gateway and of the `ListenerSet`s attached to it is opened on the nodes' own addresses, which is why `cozystack-listenerset-hostname-policy` refuses the ports node services listen on.
 
 ## Layer-4 TLS passthrough on native ports
 

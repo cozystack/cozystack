@@ -67,6 +67,7 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 		{"cert-manager.io", "issuers"},
 		{"cert-manager.io", "clusterissuers"},
 		{"", "namespaces"},
+		{"", "services"},
 		{"", "secrets"},
 	}
 
@@ -107,6 +108,27 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 		}
 		if !granted {
 			t.Errorf("no rule names apiGroup %q resource %q with get/list/watch; the controller reaches it only through the read-everything rule, and narrowing that breaks the informer with Forbidden", want.group, want.resource)
+		}
+	}
+}
+
+// TestShippedClusterRoleLetsTheControllerAssignNodeAddresses pins the two
+// writes the node addresses take. The status is a subresource of its own, so
+// the write on services does not cover it.
+func TestShippedClusterRoleLetsTheControllerAssignNodeAddresses(t *testing.T) {
+	raw, err := os.ReadFile(clusterRolePath)
+	if err != nil {
+		t.Fatalf("read ClusterRole: %v", err)
+	}
+	var role rbacv1.ClusterRole
+	if err := yaml.Unmarshal(raw, &role); err != nil {
+		t.Fatalf("unmarshal ClusterRole: %v", err)
+	}
+	for resource, verb := range map[string]string{"services": "delete", "services/status": "patch"} {
+		if !slices.ContainsFunc(role.Rules, func(rule rbacv1.PolicyRule) bool {
+			return slices.Contains(rule.APIGroups, "") && slices.Contains(rule.Resources, resource) && slices.Contains(rule.Verbs, verb)
+		}) {
+			t.Errorf("no rule grants %s on core %s", verb, resource)
 		}
 	}
 }
