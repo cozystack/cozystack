@@ -26,6 +26,14 @@ spec:
         namespace: cozy-cilium
         releaseName: cilium
         dependsOn: []
+    - name: cilium-gateway-classes
+      path: system/cilium-gateway-classes
+      install:
+        privileged: true
+        namespace: cozy-cilium
+        releaseName: cilium-gateway-classes
+        dependsOn:
+        - cilium
     - name: cilium-networkpolicy
       path: system/cilium-networkpolicy
       install:
@@ -49,6 +57,14 @@ spec:
         namespace: cozy-cilium
         releaseName: cilium
         dependsOn: []
+    - name: cilium-gateway-classes
+      path: system/cilium-gateway-classes
+      install:
+        privileged: true
+        namespace: cozy-cilium
+        releaseName: cilium-gateway-classes
+        dependsOn:
+        - cilium
     - name: kilo
       path: system/kilo
       valuesFiles:
@@ -75,6 +91,14 @@ spec:
         namespace: cozy-cilium
         releaseName: cilium
         dependsOn: []
+    - name: cilium-gateway-classes
+      path: system/cilium-gateway-classes
+      install:
+        privileged: true
+        namespace: cozy-cilium
+        releaseName: cilium-gateway-classes
+        dependsOn:
+        - cilium
     - name: cilium-networkpolicy
       path: system/cilium-networkpolicy
       install:
@@ -98,6 +122,14 @@ spec:
         namespace: cozy-cilium
         releaseName: cilium
         dependsOn: []
+    - name: cilium-gateway-classes
+      path: system/cilium-gateway-classes
+      install:
+        privileged: true
+        namespace: cozy-cilium
+        releaseName: cilium-gateway-classes
+        dependsOn:
+        - cilium
     - name: cilium-networkpolicy
       path: system/cilium-networkpolicy
       install:
@@ -130,6 +162,14 @@ spec:
         namespace: cozy-cilium
         releaseName: cilium
         dependsOn: []
+    - name: cilium-gateway-classes
+      path: system/cilium-gateway-classes
+      install:
+        privileged: true
+        namespace: cozy-cilium
+        releaseName: cilium-gateway-classes
+        dependsOn:
+        - cilium
     - name: cilium-networkpolicy
       path: system/cilium-networkpolicy
       install:

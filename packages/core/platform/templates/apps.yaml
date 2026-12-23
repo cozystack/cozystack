@@ -237,6 +237,13 @@ stringData:
       {{- fail "gateway.className is only whitespace. Leave it unset to use the bundled cilium class, or name a real GatewayClass — resolving a blank value silently would decide TLS termination for every tenant that did not choose." }}
       {{- end }}
       {{- end }}
+      {{- /* Put on the publishing Gateway by the TenantGateway controller
+             while it publishes on node addresses. Any other Gateway on it
+             would wait for an address nothing assigns. */}}
+      {{- $nodeAddressesClass := "cilium-node-addresses" }}
+      {{- if eq ($rawClassName | default "" | trim) $nodeAddressesClass }}
+      {{- fail (printf "gateway.className must not be %q: the platform puts the publishing Gateway on it by itself when publishing.externalIPs is set. Leave className unset for the bundled cilium class." $nodeAddressesClass) }}
+      {{- end }}
       gateway-class-name: {{ $rawClassName | default "" | trim | default "cilium" | quote }}
       {{- /*
         A non-string entry is rejected here rather than travelling as
@@ -263,6 +270,9 @@ stringData:
       {{- range $tenantClasses }}
       {{- if not (kindIs "string" .) }}
       {{- fail (printf "gateway.tenantSelectableClasses must be a list of GatewayClass names, got %v" .) }}
+      {{- end }}
+      {{- if eq (trim .) $nodeAddressesClass }}
+      {{- fail (printf "gateway.tenantSelectableClasses must not list %q: a tenant Gateway on it would never get an address, because only the publishing Gateway is given one there." $nodeAddressesClass) }}
       {{- end }}
       {{- if contains "," (. | toString) }}
       {{- fail (printf "gateway.tenantSelectableClasses entry %q contains a comma; the list travels comma-joined and the name would be split" .) }}
