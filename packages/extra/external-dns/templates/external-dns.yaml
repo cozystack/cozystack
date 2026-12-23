@@ -14,6 +14,17 @@
 {{-     fail (printf "annotationPrefix %q must be a DNS name followed by \"/\", such as dns.example.com/" (toString .)) }}
 {{-   end }}
 {{- end }}
+{{- /* Without a Gateway there is nothing for the Gateway API sources to read. */}}
+{{- $gateway := (.Values._namespace | default dict).gateway | default "" }}
+{{- $gatewaySources := and .Values.gatewayAPI $gateway }}
+{{- /* external-dns exits on a repeated flag, so an instance that already sets
+       --gateway-namespace through extraArgs keeps its own. */}}
+{{- $ownGatewayNamespace := false }}
+{{- range .Values.extraArgs }}
+{{-   if regexMatch "^--gateway-namespace(=|$)" (toString .) }}
+{{-     $ownGatewayNamespace = true }}
+{{-   end }}
+{{- end }}
 {{- $godaddy := and (eq .Values.provider "godaddy") (or .Values.godaddy.apiKey .Values.godaddy.apiSecret) }}
 {{- if $godaddy }}
 apiVersion: v1
@@ -65,10 +76,21 @@ spec:
         name: {{ .Values.provider | quote }}
       sources:
         - ingress
-        {{- if .Values.gatewayAPI }}
+        {{- if $gatewaySources }}
         - gateway-httproute
         - gateway-tlsroute
         {{- end }}
+      {{- if and $gatewaySources (not $ownGatewayNamespace) }}
+      {{- /* A namespaced instance may not list Gateways cluster-wide, which is
+             what the sources do unless they are given a namespace. */}}
+      gatewayNamespace: {{ $gateway | quote }}
+      {{- /* The upstream chart names its Role in the Gateway's namespace and its
+             ClusterRole after the release, and tenants may use the same release
+             name. The hash keeps the name unique once it is cut to 63
+             characters, and where joining namespace and release is ambiguous. */}}
+      {{- $id := printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 8 }}
+      fullnameOverride: {{ printf "%s-%s" (printf "%s-%s" .Release.Namespace .Release.Name | trunc 54 | trimSuffix "-") $id | quote }}
+      {{- end }}
       {{- with .Values.domainFilters }}
       domainFilters:
         {{- toYaml . | nindent 8 }}
