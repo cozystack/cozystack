@@ -3,7 +3,10 @@
 # schema defaults a field differently from its values.yaml, and accept one in
 # step with it.
 
+load test_helper
+
 setup() {
+  strict_setup
   ROOT=$(git rev-parse --show-toplevel)
   WORK=$(mktemp -d)
   mkdir -p "$WORK/chart"
