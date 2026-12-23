@@ -417,7 +417,9 @@ func TestServerMetricsExportCountsExactWindow(t *testing.T) {
 		want int
 	}{
 		{"no series in the window", http.StatusOK, `{"status":"success","data":{"result":[]}}`, http.StatusOK},
-		{"store refuses the exact count", http.StatusUnprocessableEntity, `{"status":"error","error":"too many samples"}`, http.StatusUnprocessableEntity},
+		{"over a store limit", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot select more than -search.maxSamplesPerQuery=1 samples"}`, http.StatusUnprocessableEntity},
+		{"store timeout", http.StatusUnprocessableEntity, `{"status":"error","error":"timeout exceeded during the query: 30s; -search.maxQueryDuration"}`, http.StatusGatewayTimeout},
+		{"store failure", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot fetch data from vmstorage-0"}`, http.StatusBadGateway},
 		{"partial", http.StatusOK, `{"status":"success","isPartial":true,"data":{"result":[{"value":[1,"1"]}]}}`, http.StatusBadGateway},
 		{"status error", http.StatusOK, `{"status":"error"}`, http.StatusBadGateway},
 		{"truncated", http.StatusOK, `{"status":"success"`, http.StatusBadGateway},
@@ -550,6 +552,61 @@ func TestServerMetricsExportCountAnswers(t *testing.T) {
 				if r.path == "/api/v1/export" {
 					t.Fatalf("a refused export reached the store")
 				}
+			}
+		})
+	}
+}
+
+// A day of pod churn takes the series list past vmselect's own limit while
+// the export's window holds few series, so that refusal is counted exactly.
+func TestServerMetricsExportPastStoreSeriesLimit(t *testing.T) {
+	const limitError = `{"status":"error","error":"cannot search metric names on vmstorage vmstorage-shortterm-0: the number of matching timeseries exceeds 30000; either narrow down the search or increase -search.max* command-line flag values at vmselect"}`
+	path := metricsRoot + "api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+	upstream := func(listCode int, list string, exactCode, lines int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/api/v1/series":
+				w.WriteHeader(listCode)
+				_, _ = io.WriteString(w, list)
+			case r.URL.Path == "/api/v1/query" && exactCode != http.StatusOK:
+				w.WriteHeader(exactCode)
+				_, _ = io.WriteString(w, limitError)
+			default:
+				exportUpstream(0, lines)(w, r)
+			}
+		}
+	}
+	list, exact, export := "/api/v1/series", "/api/v1/query", "/api/v1/export"
+	for _, tc := range []struct {
+		name     string
+		upstream http.HandlerFunc
+		want     int
+		wantBody string
+		paths    []string
+	}{
+		{"few series in the window", upstream(http.StatusUnprocessableEntity, limitError, http.StatusOK, 3), http.StatusOK, "", []string{list, exact, export}},
+		{"over the cap in the window", upstream(http.StatusUnprocessableEntity, limitError, http.StatusOK, 4), http.StatusUnprocessableEntity, "more than 3 series", []string{list, exact}},
+		{"exact count refused too", upstream(http.StatusUnprocessableEntity, limitError, http.StatusUnprocessableEntity, 0), http.StatusUnprocessableEntity, "reads too much to count", []string{list, exact}},
+		{"another refusal is the client's to read", upstream(http.StatusUnprocessableEntity, `{"status":"error","error":"bad selector"}`, http.StatusOK, 3), http.StatusUnprocessableEntity, "bad selector", []string{list}},
+		{"another status is not the limit", upstream(http.StatusServiceUnavailable, limitError, http.StatusOK, 3), http.StatusServiceUnavailable, "", []string{list}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Config{}, tc.upstream)
+			resp := h.do(http.MethodGet, path, "good", nil, nil)
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want || !strings.Contains(string(body), tc.wantBody) {
+				t.Errorf("answered %d %q, want %d with %q", resp.StatusCode, body, tc.want, tc.wantBody)
+			}
+			if tc.want == http.StatusUnprocessableEntity && strings.Contains(string(body), "vmstorage") {
+				t.Errorf("the answer names the store's pods: %q", body)
+			}
+			var got []string
+			for _, r := range h.requests() {
+				got = append(got, r.path)
+			}
+			if !slices.Equal(got, tc.paths) {
+				t.Errorf("store saw %q, want %q", got, tc.paths)
 			}
 		})
 	}

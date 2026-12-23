@@ -388,7 +388,9 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 // vmselect rounds the window of that list to whole UTC days, so it also
 // names series without a sample in the window. A list over limit is
 // therefore only a reason to count exactly, which reads the samples of the
-// whole window; an export under limit goes ahead on the list alone.
+// whole window; an export under limit goes ahead on the list alone. The
+// same rounding can take the list past vmselect's -search.maxSeries, a
+// limit the export does not have, so that refusal is counted exactly too.
 func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, limit int) *HTTPError {
 	params := url.Values{}
 	for _, k := range []string{"match[]", "extra_filters[]", "start", "end", "timeout"} {
@@ -401,9 +403,13 @@ func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store m
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		// The store's own refusal, a bad selector among them, reaches the
-		// client as the export itself would have answered it.
-		return errorf(resp.StatusCode, "%s", readErrorMessage(resp.Body))
+		msg := readErrorMessage(resp.Body)
+		if resp.StatusCode == http.StatusUnprocessableEntity && strings.Contains(msg, seriesLimitError) {
+			return s.checkExportSeriesExact(ctx, r, store, req, limit)
+		}
+		// Any other refusal, a bad selector among them, reaches the client
+		// as the export itself would have answered it.
+		return errorf(resp.StatusCode, "%s", msg)
 	}
 	status, partial, count, err := countSeries(json.NewDecoder(resp.Body), limit)
 	if err != nil {
@@ -424,9 +430,13 @@ func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store m
 }
 
 // checkExportSeriesExact refuses an export of more than limit series that
-// have a sample in its window. It runs after vmselect has accepted every
-// match[] as a plain selector, so none of them can close the call it is
-// pasted into; the scope in extra_filters[] applies to each of them anyway.
+// have a sample in its window. A match[] is pasted into the query as it
+// came: vmselect echoes a bad selector in its error, so one that quotes
+// seriesLimitError gets here unparsed and can close the call around it.
+// That gains it nothing. The query then is one the client may send to
+// api/v1/query itself, under the same scope and timeout, only its count is
+// read, and the export still has vmselect parse the match[] and lineCap
+// hold the cap.
 func (s *Server) checkExportSeriesExact(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, limit int) *HTTPError {
 	over := errorf(http.StatusUnprocessableEntity, "the export matches more than %d series; narrow match[] or the window", limit)
 	params := url.Values{}
@@ -444,10 +454,19 @@ func (s *Server) checkExportSeriesExact(ctx context.Context, r *http.Request, st
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		// The store would not count that many series or samples; the list
-		// is already over the cap, so its answer stands.
-		slog.Debug("exact export count refused", "namespace", store.tenant, "status", resp.StatusCode, "error", readErrorMessage(resp.Body))
-		return over
+		// The text can name vmstorage nodes and flags, so it stays in the
+		// log. vmselect answers 422 to its own failures too, and only a
+		// -search.max* limit is one a narrower export gets past.
+		msg := readErrorMessage(resp.Body)
+		slog.Warn("exact export count refused by the store", "store", store.tenant, "status", resp.StatusCode, "error", msg)
+		switch {
+		case strings.Contains(msg, "timeout exceeded"):
+			return errorf(http.StatusGatewayTimeout, "counting the export's series did not finish in time; narrow match[] or the window")
+		case resp.StatusCode == http.StatusUnprocessableEntity && strings.Contains(msg, "-search.max"):
+			return errorf(http.StatusUnprocessableEntity, "the export reads too much to count its series; narrow match[] or the window")
+		default:
+			return errorf(http.StatusBadGateway, "counting the export's series failed")
+		}
 	}
 	var answer struct {
 		Status    string `json:"status"`
