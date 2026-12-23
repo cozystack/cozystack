@@ -41,8 +41,10 @@ spec:
     namespace: {{ .Release.Namespace }}
     name: {{ $vpc | quote }}
   {{- $restored := include "virtual-machine.restoredPortClaim" (list . (index $networks 0)) | fromJson }}
+  {{- if ne (include "virtual-machine.pinsHeldAddress" (list $existing (index $networks 0).ip)) "true" }}
   {{- with ((index $networks 0).ip | default $restored.ip) }}
   ip: {{ toString . | quote }}
+  {{- end }}
   {{- end }}
   {{- with $restored.mac }}
   mac: {{ . | quote }}
