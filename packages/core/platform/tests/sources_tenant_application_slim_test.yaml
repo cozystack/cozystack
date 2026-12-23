@@ -1,4 +1,4 @@
-suite: tenant-application slim variant waits only on packages the slim presets emit
+suite: tenant-application waits only on packages its platform variant emits
 # The slim platform variants emit no monitoring, etcd or seaweedfs application.
 # If the slim variant of tenant-application waited on any of them, the Package
 # would stay DependenciesNotReady and so would cozystack-basics and tenant-root.
@@ -20,7 +20,6 @@ tests:
           path: spec.variants[1].dependsOn
           value:
             - cozystack.networking
-            - cozystack.ingress-application
             - cozystack.gateway-application
             - cozystack.info-application
             - cozystack.cozystack-engine
@@ -35,3 +34,24 @@ tests:
               install:
                 namespace: cozy-system
                 releaseName: tenant-rd
+
+  # An operator without ingress-nginx may disable cozystack.ingress-application.
+  # A dependency on a Package that does not exist leaves tenant-application
+  # DependenciesNotReady, and tenant-root with it.
+  - it: waits for the gateway application but not for the ingress one
+    documentSelector:
+      path: metadata.name
+      value: cozystack.tenant-application
+    asserts:
+      - equal:
+          path: spec.variants[0].name
+          value: default
+      - contains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.gateway-application
+      - notContains:
+          path: spec.variants[0].dependsOn
+          content: cozystack.ingress-application
+      - notContains:
+          path: spec.variants[1].dependsOn
+          content: cozystack.ingress-application
