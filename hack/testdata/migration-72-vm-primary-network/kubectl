@@ -3,15 +3,19 @@
 # the calls migration 72 (and lib/cozystack-version.sh) make and appends one
 # line per call to $FAKE_CMDLOG.
 #
-#   FAKE_CMDLOG         file to append a record of each call to
-#   FAKE_HR_LIST        file holding the HelmRelease list JSON the scan returns
-#   FAKE_SDN            "cozyplane" => the sdn.cozystack.io group serves VPC;
-#                       "securitygroup" => the group serves SecurityGroup only;
-#                       "absent" => the group is NotFound;
-#                       "down" => discovery of the group fails (503)
-#   FAKE_REVISION       revision every ExternalArtifact reports (empty => none)
-#   FAKE_LIST_FAIL      non-empty => the release scan fails
-#   FAKE_PATCH_FAIL     non-empty => every HelmRelease patch fails
+#   FAKE_CMDLOG           file to append a record of each call to
+#   FAKE_HR_LIST          file holding the HelmRelease list JSON the scan
+#                         returns; a HelmRelease patch is applied to it, and
+#                         fails when its test operation does not hold
+#   FAKE_CLAIM_LIST       file holding the PortClaim list JSON
+#   FAKE_SDN              "cozyplane" => the sdn.cozystack.io group serves VPC;
+#                         "securitygroup" => the group serves SecurityGroup only;
+#                         "absent" => the group is NotFound;
+#                         "down" => discovery of the group fails (503)
+#   FAKE_LIST_FAIL        non-empty => the release scan fails
+#   FAKE_CLAIMS_FAIL      non-empty => the claim scan fails
+#   FAKE_PATCH_FAIL       non-empty => every HelmRelease patch fails
+#   FAKE_REQUIRE_CONTEXT  non-empty => a call without --context <this> fails
 #
 # Any other call fails loudly, so drift between the script and this fake does
 # not pass unnoticed.
@@ -20,6 +24,15 @@ set -u
 log() { printf '%s\n' "$*" >> "$FAKE_CMDLOG"; }
 
 arg_after() { k="$1"; shift; p=""; for a in "$@"; do [ "$p" = "$k" ] && { printf '%s' "$a"; return; }; p="$a"; done; }
+
+if [ -n "${FAKE_REQUIRE_CONTEXT:-}" ]; then
+  if [ "${1:-}" != "--context" ] || [ "${2:-}" != "$FAKE_REQUIRE_CONTEXT" ]; then
+    log "NO-CONTEXT $*"
+    echo "fake kubectl: call without --context $FAKE_REQUIRE_CONTEXT: $*" >&2
+    exit 1
+  fi
+  shift 2
+fi
 
 args="$*"
 JOB=cozystack-vm-primary-network-migration-72
@@ -49,9 +62,12 @@ case "$args" in
     cat "$FAKE_HR_LIST"
     exit 0
     ;;
-  "get externalartifacts.source.toolkit.fluxcd.io "*)
-    log "ARTIFACT $(arg_after --namespace "$@")/$3"
-    printf '%s' "${FAKE_REVISION-latest@sha256:old}"
+  "get portclaims.sdn.cozystack.io --all-namespaces --output json")
+    if [ -n "${FAKE_CLAIMS_FAIL:-}" ]; then
+      echo 'Error from server (ServiceUnavailable): the server is currently unable to handle the request' >&2
+      exit 1
+    fi
+    cat "$FAKE_CLAIM_LIST"
     exit 0
     ;;
   "patch helmreleases.helm.toolkit.fluxcd.io "*)
@@ -59,7 +75,23 @@ case "$args" in
       echo 'The request is invalid: the server rejected our request due to an error in our request' >&2
       exit 1
     fi
-    log "PATCH $(arg_after --namespace "$@") $3 $(arg_after --type "$@") $(arg_after --patch "$@")"
+    ns=$(arg_after --namespace "$@")
+    patch=$(arg_after --patch "$@")
+    if ! jq --arg ns "$ns" --arg name "$3" --argjson ops "$patch" '
+        .items |= map(
+          if .metadata.namespace == $ns and .metadata.name == $name then
+            reduce $ops[] as $o (.;
+              ($o.path | split("/")[1:]) as $p
+              | if $o.op == "test" then (if getpath($p) == $o.value then . else error("test failed") end)
+                elif $o.op == "remove" then delpaths([$p])
+                else setpath($p; $o.value) end)
+          else . end)' "$FAKE_HR_LIST" > "$FAKE_HR_LIST.new" 2>/dev/null; then
+      log "PATCH-CONFLICT $ns $3"
+      echo 'The request is invalid: the server rejected our request due to an error in our request' >&2
+      exit 1
+    fi
+    mv "$FAKE_HR_LIST.new" "$FAKE_HR_LIST"
+    log "PATCH $ns $3 $(arg_after --type "$@") $patch"
     exit 0
     ;;
   "get pod "*)
