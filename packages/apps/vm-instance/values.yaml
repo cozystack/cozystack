@@ -46,14 +46,14 @@
 ## @param {bool} external - Enable external access from outside the cluster.
 external: false
 
-## @param {ExternalMethod} externalMethod - Method to pass through traffic to the VM.
+## @param {ExternalMethod} externalMethod - Method to pass through traffic to the VM. WholeIP is refused on a cluster whose load balancer forwards to node ports.
 externalMethod: PortList
 
-## @param {[]int} externalPorts - Ports to forward from outside the cluster.
+## @param {[]int} externalPorts - Ports to forward from outside the cluster. On a cluster whose load balancer forwards to node ports they carry TCP only, at least one is required, and the balancer may limit how many it exposes.
 externalPorts:
 - 22
 
-## @param {bool} externalAllowICMP - Whether to accept ICMP traffic to the VM in PortList mode (preserves ping and PMTU discovery). No effect in WholeIP mode. Default true so ping behaves as users expect even when port filtering is in effect.
+## @param {bool} externalAllowICMP - Whether to accept ICMP traffic to the VM in PortList mode (preserves ping and PMTU discovery). No effect in WholeIP mode, nor on a cluster whose load balancer forwards to node ports. Default true so ping behaves as users expect even when port filtering is in effect.
 externalAllowICMP: true
 
 ## @enum {string} RunStrategy - Requested running state of the VirtualMachineInstance

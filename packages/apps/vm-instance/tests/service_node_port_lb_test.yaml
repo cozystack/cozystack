@@ -1,0 +1,78 @@
+suite: vm-instance external Service where the load balancer forwards to node ports
+
+# Such a balancer reaches the VM only through a TCP node port on the node's own
+# address. cozy-proxy matches on the Service address and serves no node ports,
+# so a Service delegated to it would sit behind the balancer with nothing
+# answering. PortList therefore becomes a plain Service with node ports, and
+# what needs the address itself is refused at render.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/service.yaml
+set:
+  fullnameOverride: test-vm
+  external: true
+  _cluster:
+    load-balancer-forwards-to-node-ports: "true"
+
+tests:
+  - it: renders PortList as a plain LoadBalancer Service with node ports
+    set:
+      externalMethod: PortList
+      externalPorts: [22, 443]
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+      - notExists:
+          path: spec.allocateLoadBalancerNodePorts
+      - notExists:
+          path: metadata.labels["service.kubernetes.io/service-proxy-name"]
+      - notExists:
+          path: metadata.annotations
+      - equal:
+          path: spec.ports
+          value:
+            - name: port-22
+              port: 22
+              targetPort: 22
+            - name: port-443
+              port: 443
+              targetPort: 443
+
+  - it: ignores externalAllowICMP
+    set:
+      externalMethod: PortList
+      externalPorts: [22]
+      externalAllowICMP: false
+    asserts:
+      - notExists:
+          path: metadata.annotations
+
+  - it: refuses PortList with no ports
+    set:
+      externalMethod: PortList
+      externalPorts: []
+    asserts:
+      - failedTemplate:
+          errorPattern: 'externalPorts is empty'
+
+  - it: refuses WholeIP with no ports
+    set:
+      externalMethod: WholeIP
+      externalPorts: []
+    asserts:
+      - failedTemplate:
+          errorPattern: 'externalMethod WholeIP is not available on this cluster'
+
+  - it: refuses WholeIP with ports
+    set:
+      externalMethod: WholeIP
+      externalPorts: [80]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'externalMethod WholeIP is not available on this cluster'
