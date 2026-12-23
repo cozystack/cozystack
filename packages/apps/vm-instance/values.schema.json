@@ -110,10 +110,10 @@
           "type": "string"
         },
         "name": {
-          "description": "Network attachment name.",
+          "description": "Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.",
           "type": "string",
           "maxLength": 253,
-          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
           "x-cozystack-options": {
             "source": "network"
           }
@@ -121,7 +121,7 @@
       }
     },
     "networks": {
-      "description": "Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name, so it holds only letters, digits, - and _. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. KubeVirt attaches a network added to a running VM at once when the cluster live-updates VMs, with an address from the VPC's pool; the interface takes the address requested here at the VM's next restart.",
+      "description": "Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. KubeVirt attaches a network added to a running VM at once when the cluster live-updates VMs, with an address from the VPC's pool; the interface takes the address requested here at the VM's next restart.",
       "type": "array",
       "default": [],
       "items": {
@@ -132,10 +132,10 @@
             "type": "string"
           },
           "name": {
-            "description": "Network attachment name.",
+            "description": "Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.",
             "type": "string",
             "maxLength": 253,
-            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
             "x-cozystack-options": {
               "source": "network"
             }
@@ -155,10 +155,10 @@
             "type": "string"
           },
           "name": {
-            "description": "Network attachment name.",
+            "description": "Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.",
             "type": "string",
             "maxLength": 253,
-            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
             "x-cozystack-options": {
               "source": "network"
             }

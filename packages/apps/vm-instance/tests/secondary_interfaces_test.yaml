@@ -177,6 +177,7 @@ tests:
           errorPattern: 'networks\[0\] repeats network "front", already in primaryNetwork'
 
   # KubeVirt refuses an interface name with a dot, after the VM is created.
+  # The schema refuses it when the VM is written.
   - it: refuses a network name KubeVirt cannot use as an interface name
     template: templates/vm.yaml
     set:
@@ -184,7 +185,7 @@ tests:
         - name: back.net
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\] is named "back\.net": the name becomes the VM''s interface name'
+          errorPattern: "/networks/0/name.: 'back.net' does not match pattern"
 
   - it: refuses more networks than cozyplane attaches
     template: templates/vm.yaml

@@ -44,9 +44,8 @@
 {{- $seen := dict }}
 {{- if $primaryVPC }}{{ $_ := set $seen $primaryVPC "primaryNetwork" }}{{ end }}
 {{- range $i, $net := $networks }}
-{{- /* The name becomes a KubeVirt interface name, which allows no dots. */}}
-{{-   if not (regexMatch "^[A-Za-z0-9_-]+$" (toString $net.name)) }}
-{{-     fail (printf "networks[%d] is named %q: the name becomes the VM's interface name, which may hold only letters, digits, - and _" $i (toString $net.name)) }}
+{{-   if not $net.name }}
+{{-     fail (printf "networks[%d] has no name: an additional interface needs the network it joins" $i) }}
 {{-   end }}
 {{-   if eq $net.name "default" }}
 {{-     fail (printf "networks[%d] is named default, which is the name of the VM's pod interface; an additional network needs another name" $i) }}

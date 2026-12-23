@@ -19,9 +19,9 @@
 ## @field {bool} [hotpluggable] - Allow attaching and detaching the disk while the VM is running. Requires the DeclarativeHotplugVolumes feature gate on the cluster, and bus to be "scsi" or "virtio". Such a disk has no boot priority unless bootOrder is set, so set it on a disk the VM boots from.
 
 ## @typedef {struct} Network - Network to attach the VM to.
-## @field {string} [name] - Network attachment name.
+## @field {string} [name] - Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.
 ## @maxLength 253
-## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
 ## @x-cozystack-options {source: network}
 ## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.
 
@@ -106,7 +106,7 @@ primaryNetwork: {}
 ##   name: subnet-84dbec17
 ##   ip: 10.10.0.5
 
-## @param {[]Network} networks - Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name, so it holds only letters, digits, - and _. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. KubeVirt attaches a network added to a running VM at once when the cluster live-updates VMs, with an address from the VPC's pool; the interface takes the address requested here at the VM's next restart.
+## @param {[]Network} networks - Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. KubeVirt attaches a network added to a running VM at once when the cluster live-updates VMs, with an address from the VPC's pool; the interface takes the address requested here at the VM's next restart.
 networks: []
 ## Example:
 ## networks:
