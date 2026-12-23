@@ -24,7 +24,7 @@ Drop when: kubevirt/cloud-provider-kubevirt writes the endpoints from the
 launcher pod, or the pinned commit includes an equivalent change.
 
 diff --git a/pkg/controller/kubevirteps/kubevirteps_controller.go b/pkg/controller/kubevirteps/kubevirteps_controller.go
-index e8f1a4488..9f16349a3 100644
+index e8f1a4488..dc02e2072 100644
 --- a/pkg/controller/kubevirteps/kubevirteps_controller.go
 +++ b/pkg/controller/kubevirteps/kubevirteps_controller.go
 @@ -4,6 +4,7 @@ import (
@@ -143,6 +143,24 @@ index e8f1a4488..9f16349a3 100644
  func vmiKey(obj interface{}) string {
  	u, ok := obj.(*unstructured.Unstructured)
  	if !ok {
+@@ -293,7 +364,7 @@ func vmiKey(obj interface{}) string {
+ }
+ 
+ // vmiEndpointFingerprint returns the parts of a VMI that influence the endpoints derived from it:
+-// the cluster it belongs to, the infra node it runs on, its phase and the address of its "default"
++// the cluster it belongs to, the infra node it runs on, its phase and the addresses of its "default"
+ // interface. Any other update, and a running VMI sees many, cannot change an EndpointSlice.
+ func vmiEndpointFingerprint(obj interface{}) string {
+ 	u, ok := obj.(*unstructured.Unstructured)
+@@ -308,7 +379,7 @@ func vmiEndpointFingerprint(obj interface{}) string {
+ 	ip := ""
+ 	for _, i := range vmi.Status.Interfaces {
+ 		if i.Name == "default" {
+-			ip = i.IP
++			ip = strings.Join(append([]string{i.IP}, i.IPs...), ",")
+ 			break
+ 		}
+ 	}
 @@ -371,11 +442,13 @@ func (c *Controller) Run(numWorkers int, stopCh <-chan struct{}, controllerManag
  	c.tenantFactory.Start(stopCh)
  	c.infraFactory.Start(stopCh)
@@ -349,7 +367,7 @@ index e8f1a4488..9f16349a3 100644
  	labels := make(map[string]string)
  	labelsChanged := false
 diff --git a/pkg/controller/kubevirteps/kubevirteps_controller_test.go b/pkg/controller/kubevirteps/kubevirteps_controller_test.go
-index 8fa76678b..e3007f6d9 100644
+index 8fa76678b..7c4c03802 100644
 --- a/pkg/controller/kubevirteps/kubevirteps_controller_test.go
 +++ b/pkg/controller/kubevirteps/kubevirteps_controller_test.go
 @@ -12,6 +12,7 @@ import (
@@ -497,7 +515,25 @@ index 8fa76678b..e3007f6d9 100644
  
  		Expect(endpoints).To(HaveLen(1))
  		Expect(endpoints[0].Addresses).To(ConsistOf("10.0.0.1"))
-@@ -1150,3 +1222,239 @@ func drainQueue(t *testKubevirtEPSController) {
+@@ -1137,6 +1209,17 @@ var _ = g.Describe("KubevirtEPSController VMI tracking", func() {
+ 		})
+ 		expectRequeueOf(t, "An address change should requeue the LoadBalancer Service")
+ 
++		updateVMI(t, "vmi-1", func(u *unstructured.Unstructured) {
++			Expect(unstructured.SetNestedSlice(u.Object, []interface{}{
++				map[string]interface{}{
++					"name":        "default",
++					"ipAddress":   "10.0.0.9",
++					"ipAddresses": []interface{}{"10.0.0.9", "fd10::9"},
++				},
++			}, "status", "interfaces")).To(Succeed())
++		})
++		expectRequeueOf(t, "An address of another family should requeue the LoadBalancer Service")
++
+ 		updateVMI(t, "vmi-1", func(u *unstructured.Unstructured) {
+ 			u.SetLabels(map[string]string{clusterNameLabel: "another-cluster"})
+ 		})
+@@ -1150,3 +1233,239 @@ func drainQueue(t *testKubevirtEPSController) {
  		t.controller.queue.Done(item)
  	}
  }
