@@ -365,8 +365,9 @@ Each network in the values gets an entry. So does a VPC the running
 VirtualMachineInstance still has an interface in after the network left the
 values: removing a network changes the VM's template, which takes effect at the
 VM's restart, and until then the launcher pod, and the target pod of a live
-migration, still name that claim. Its entry carries "keep": true, and the claim
-is rendered back as it is until the instance stops using it.
+migration, still name that claim. Its entry carries "keep": true and the
+instance's UID, and the claim is rendered back as it is, owned by that
+instance, so it is collected when the instance is gone.
 */}}
 {{- define "virtual-machine.secondaryClaims" -}}
 {{- $vm := include "virtual-machine.fullname" . -}}
@@ -393,7 +394,7 @@ is rendered back as it is until the instance stops using it.
 {{-   $ref := dig "multus" "networkName" "" $n -}}
 {{-   $vpc := last (splitList "/" $ref) -}}
 {{-   if and $ref (hasKey $existing $vpc) (not (hasKey $out $vpc)) -}}
-{{-     $_ := set $out $vpc (merge (dict "keep" true) (get $existing $vpc)) -}}
+{{-     $_ := set $out $vpc (merge (dict "keep" true "instanceUID" $vmi.metadata.uid) (get $existing $vpc)) -}}
 {{-   end -}}
 {{- end -}}
 {{- $out | toJson -}}

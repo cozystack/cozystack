@@ -69,7 +69,7 @@ kubernetesProvider:
         ip: 10.30.0.7
     - apiVersion: kubevirt.io/v1
       kind: VirtualMachineInstance
-      metadata: {name: test-vm, namespace: tenant-test}
+      metadata: {name: test-vm, namespace: tenant-test, uid: 0b0b6b6c-3f0e-4c57-9d5c-5c1f6f3a6a11}
       spec:
         networks:
           - name: default
@@ -158,6 +158,31 @@ tests:
         documentSelector:
           path: metadata.name
           value: test-vm-back
+      # Nothing renders the release again when the VM restarts, so the kept
+      # claim is owned by the instance and collected with it.
+      - equal:
+          path: metadata.ownerReferences
+          value:
+            - apiVersion: kubevirt.io/v1
+              kind: VirtualMachineInstance
+              name: test-vm
+              uid: 0b0b6b6c-3f0e-4c57-9d5c-5c1f6f3a6a11
+        documentSelector:
+          path: metadata.name
+          value: test-vm-back
+
+  - it: does not tie a claim still in the values to the instance
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-back
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.15
+    asserts:
+      - notExists:
+          path: metadata.ownerReferences
 
   - it: drops the removed network from the VM's template at once
     template: templates/vm.yaml

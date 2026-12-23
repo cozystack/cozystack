@@ -63,6 +63,16 @@ metadata:
   name: {{ $claim.name }}
   labels:
     {{- include "virtual-machine.labels" $ | nindent 4 }}
+  {{- /* A claim the running instance still uses after its network left the
+         values goes with that instance: the next render no longer lists it,
+         but nothing renders the release again when the VM restarts. */}}
+  {{- with $claim.instanceUID }}
+  ownerReferences:
+    - apiVersion: kubevirt.io/v1
+      kind: VirtualMachineInstance
+      name: {{ $vmName }}
+      uid: {{ . }}
+  {{- end }}
 spec:
   vpcRef:
     namespace: {{ $.Release.Namespace }}
