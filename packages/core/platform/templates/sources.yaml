@@ -1,4 +1,8 @@
+{{- $vmImport := include "cozystack.platform.vmImport.enabled" . }}
+{{- $vmImportSources := list "sources/forklift-operator.yaml" "sources/forklift.yaml" "sources/migration-controller.yaml" }}
 {{- range $path, $_ := .Files.Glob "sources/*.yaml" }}
+{{- if or $vmImport (not (has $path $vmImportSources)) }}
 ---
 {{ $.Files.Get $path }}
+{{- end }}
 {{- end }}

@@ -23,6 +23,7 @@ spec:
   PackageSources in sources/ read the charts from this artifact instead of
   cozystack-packages.
 */}}
+{{- if include "cozystack.platform.vmImport.enabled" . }}
 {{- with .Values.vmImport.source }}
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
@@ -30,6 +31,10 @@ kind: OCIRepository
 metadata:
   name: cozystack-vm-import
   namespace: cozy-system
+  annotations:
+    # The Packages outlive being turned off, and the guardrail below would
+    # refuse the delete and fail the upgrade.
+    helm.sh/resource-policy: keep
   labels:
     platform.cozystack.io/no-delete: "true"
 spec:
@@ -41,4 +46,5 @@ spec:
   secretRef:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+{{- end }}
 {{- end }}

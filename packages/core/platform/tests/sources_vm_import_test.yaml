@@ -6,6 +6,12 @@ release:
   namespace: cozy-system
 tests:
   - it: reads the forklift-operator chart from the VM import artifact
+    set:
+      bundles:
+        enabledPackages:
+          - cozystack.forklift-operator
+          - cozystack.forklift
+          - cozystack.migration-controller
     documentSelector:
       path: metadata.name
       value: cozystack.forklift-operator
@@ -14,10 +20,19 @@ tests:
           path: spec.sourceRef.name
           value: cozystack-vm-import
       - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - equal:
           path: spec.variants[0].components[0].path
           value: system/forklift-operator
 
   - it: reads the forklift chart from the VM import artifact
+    set:
+      bundles:
+        enabledPackages:
+          - cozystack.forklift-operator
+          - cozystack.forklift
+          - cozystack.migration-controller
     documentSelector:
       path: metadata.name
       value: cozystack.forklift
@@ -26,10 +41,19 @@ tests:
           path: spec.sourceRef.name
           value: cozystack-vm-import
       - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - equal:
           path: spec.variants[0].components[0].path
           value: system/forklift
 
   - it: reads the migration-controller chart from the VM import artifact
+    set:
+      bundles:
+        enabledPackages:
+          - cozystack.forklift-operator
+          - cozystack.forklift
+          - cozystack.migration-controller
     documentSelector:
       path: metadata.name
       value: cozystack.migration-controller
@@ -38,8 +62,32 @@ tests:
           path: spec.sourceRef.name
           value: cozystack-vm-import
       - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - equal:
           path: spec.variants[0].components[0].path
           value: system/migration-controller
+
+  - it: declares none of the sources while VM import is off
+    asserts:
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: PackageSource
+          name: cozystack.forklift-operator
+          any: true
+        not: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: PackageSource
+          name: cozystack.forklift
+          any: true
+        not: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: PackageSource
+          name: cozystack.migration-controller
+          any: true
+        not: true
 
 ---
 suite: the VM import artifact is declared next to the platform's own
@@ -50,6 +98,74 @@ release:
   namespace: cozy-system
 tests:
   - it: declares the artifact with the configured reference and pull secret
+    kubernetesProvider:
+      scheme:
+        "source.toolkit.fluxcd.io/v1/OCIRepository":
+          gvr:
+            group: source.toolkit.fluxcd.io
+            version: v1
+            resource: ocirepositories
+          namespaced: true
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            group: apiextensions.k8s.io
+            version: v1
+            resource: customresourcedefinitions
+          namespaced: false
+        "helm.toolkit.fluxcd.io/v2/HelmRelease":
+          gvr:
+            group: helm.toolkit.fluxcd.io
+            version: v2
+            resource: helmreleases
+          namespaced: true
+      objects:
+        - kind: OCIRepository
+          apiVersion: source.toolkit.fluxcd.io/v1
+          metadata:
+            name: cozystack-platform
+            namespace: cozy-system
+          spec:
+            url: oci://example.test/cozystack-packages
+        # The test client lists only the kinds it is given an object of.
+        - kind: HelmRelease
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          metadata:
+            name: unrelated
+            namespace: tenant-z
+          spec: {}
+    set:
+      bundles:
+        enabledPackages:
+          - cozystack.migration-controller
+      sourceRef:
+        kind: OCIRepository
+        name: cozystack-platform
+        namespace: cozy-system
+      vmImport:
+        source:
+          url: oci://registry.example.com/vm-import/packages
+          ref:
+            tag: v1.0.0
+          secretRef:
+            name: mirror
+    documentSelector:
+      path: metadata.name
+      value: cozystack-vm-import
+    asserts:
+      - equal:
+          path: spec.url
+          value: oci://registry.example.com/vm-import/packages
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - equal:
+          path: spec.ref.tag
+          value: v1.0.0
+      - equal:
+          path: spec.secretRef.name
+          value: mirror
+
+  - it: does not declare the artifact while VM import is off, so the platform does not wait for it
     kubernetesProvider:
       scheme:
         "source.toolkit.fluxcd.io/v1/OCIRepository":
@@ -97,16 +213,10 @@ tests:
             tag: v1.0.0
           secretRef:
             name: mirror
-    documentSelector:
-      path: metadata.name
-      value: cozystack-vm-import
     asserts:
-      - equal:
-          path: spec.url
-          value: oci://registry.example.com/vm-import/packages
-      - equal:
-          path: spec.ref.tag
-          value: v1.0.0
-      - equal:
-          path: spec.secretRef.name
-          value: mirror
+      - containsDocument:
+          apiVersion: source.toolkit.fluxcd.io/v1
+          kind: OCIRepository
+          name: cozystack-vm-import
+          any: true
+        not: true

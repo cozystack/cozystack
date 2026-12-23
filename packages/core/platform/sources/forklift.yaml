@@ -3,6 +3,9 @@ apiVersion: cozystack.io/v1alpha1
 kind: PackageSource
 metadata:
   name: cozystack.forklift
+  annotations:
+    # The Package outlives being turned off and still needs its source.
+    helm.sh/resource-policy: keep
 spec:
   sourceRef:
     kind: OCIRepository
