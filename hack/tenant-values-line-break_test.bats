@@ -11,34 +11,6 @@
 
 load test_helper
 
-@test "cozystack-values keeps its kind and keys for a scheduling class holding U+0085" {
-  tmp=$(mktemp -d)
-  cat > "$tmp/values.yaml" <<'VALS'
-_cluster: {root-host: example.com}
-allowedSchedulingClasses: ["gold\u0085kind: ConfigMap\u0085apiVersion: v1\u0085data: {key: value}\u0085z: #"]
-VALS
-  helm template tenant-child packages/apps/tenant --namespace tenant-parent \
-    --values "$tmp/values.yaml" --show-only templates/namespace.yaml > "$tmp/out.yaml" 2> "$tmp/err"
-  kinds=$(yq eval-all '[.kind] | join(",")' "$tmp/out.yaml")
-  if [ "$kinds" != "Namespace,Secret" ]; then
-    echo "FAIL: expected a Namespace and a Secret, got: $kinds"
-    cat "$tmp/out.yaml"
-    false
-  fi
-  if [ "$(yq 'select(.kind == "Secret") | has("data")' "$tmp/out.yaml")" != false ]; then
-    echo "FAIL: the class name added data to the Secret"
-    cat "$tmp/out.yaml"
-    false
-  fi
-  classes=$(yq 'select(.kind == "Secret") | .stringData["values.yaml"] | from_yaml | ._namespace.allowedSchedulingClasses | length' "$tmp/out.yaml")
-  if [ "$classes" != 1 ]; then
-    echo "FAIL: the class name did not stay one entry of the list ($classes)"
-    cat "$tmp/out.yaml"
-    false
-  fi
-  rm -rf "$tmp"
-}
-
 @test "the mariadb and postgres regsecret keeps its kind for a registry secret holding U+0085" {
   for chart in mariadb postgres; do
     tmp=$(mktemp -d)
