@@ -17,7 +17,7 @@ RUN git apply --check /patches/*.diff && git apply /patches/*.diff
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go test ./controllers ./pkg/...
+    go test . ./controllers ./pkg/...
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
