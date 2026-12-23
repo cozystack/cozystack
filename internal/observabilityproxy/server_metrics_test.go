@@ -387,7 +387,7 @@ func TestServerMetricsExportCountsExactWindow(t *testing.T) {
 		t.Fatalf("upstream requests = %+v", reqs)
 	}
 	form := reqs[1].form
-	if got, want := form.Get("query"), "count(union(last_over_time(up\n[300001ms]),last_over_time({job=\"a\"} # b\n[300001ms])))"; got != want {
+	if got, want := form.Get("query"), "count(union(stale_samples_over_time(up\n[300001ms]) keep_metric_names,stale_samples_over_time({job=\"a\"} # b\n[300001ms]) keep_metric_names))"; got != want {
 		t.Errorf("query = %q, want %q", got, want)
 	}
 	if got, want := form.Get("time"), formatTime(end); got != want {
@@ -419,6 +419,7 @@ func TestServerMetricsExportCountsExactWindow(t *testing.T) {
 		{"no series in the window", http.StatusOK, `{"status":"success","data":{"result":[]}}`, http.StatusOK},
 		{"over a store limit", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot select more than -search.maxSamplesPerQuery=1 samples"}`, http.StatusUnprocessableEntity},
 		{"store timeout", http.StatusUnprocessableEntity, `{"status":"error","error":"timeout exceeded during the query: 30s; -search.maxQueryDuration"}`, http.StatusGatewayTimeout},
+		{"vmstorage timeout", http.StatusServiceUnavailable, `{"status":"error","error":"cannot execute funcName=\"search_v7\" on vmstorage \"10.0.0.1:8401\" with timeout 3.000 seconds (elapsed 5.010 seconds); the timeout can be adjusted with ` + "`-search.maxQueryDuration`" + ` command-line flag"}`, http.StatusGatewayTimeout},
 		{"store failure", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot fetch data from vmstorage-0"}`, http.StatusBadGateway},
 		{"partial", http.StatusOK, `{"status":"success","isPartial":true,"data":{"result":[{"value":[1,"1"]}]}}`, http.StatusBadGateway},
 		{"status error", http.StatusOK, `{"status":"error"}`, http.StatusBadGateway},
@@ -561,6 +562,7 @@ func TestServerMetricsExportCountAnswers(t *testing.T) {
 // the export's window holds few series, so that refusal is counted exactly.
 func TestServerMetricsExportPastStoreSeriesLimit(t *testing.T) {
 	const limitError = `{"status":"error","error":"cannot search metric names on vmstorage vmstorage-shortterm-0: the number of matching timeseries exceeds 30000; either narrow down the search or increase -search.max* command-line flag values at vmselect"}`
+	const slowList = `{"status":"error","error":"cannot execute funcName=\"searchMetricNames_v3\" on vmstorage \"10.0.0.1:8401\" with timeout 5.000 seconds (elapsed 7.012 seconds); the timeout can be adjusted with -search.maxLabelsAPIDuration command-line flag"}`
 	path := metricsRoot + "api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
 	upstream := func(listCode int, list string, exactCode, lines int) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -585,6 +587,7 @@ func TestServerMetricsExportPastStoreSeriesLimit(t *testing.T) {
 		paths    []string
 	}{
 		{"few series in the window", upstream(http.StatusUnprocessableEntity, limitError, http.StatusOK, 3), http.StatusOK, "", []string{list, exact, export}},
+		{"list out of time", upstream(http.StatusServiceUnavailable, slowList, http.StatusOK, 3), http.StatusOK, "", []string{list, exact, export}},
 		{"over the cap in the window", upstream(http.StatusUnprocessableEntity, limitError, http.StatusOK, 4), http.StatusUnprocessableEntity, "more than 3 series", []string{list, exact}},
 		{"exact count refused too", upstream(http.StatusUnprocessableEntity, limitError, http.StatusUnprocessableEntity, 0), http.StatusUnprocessableEntity, "reads too much to count", []string{list, exact}},
 		{"another refusal is the client's to read", upstream(http.StatusUnprocessableEntity, `{"status":"error","error":"bad selector"}`, http.StatusOK, 3), http.StatusUnprocessableEntity, "bad selector", []string{list}},

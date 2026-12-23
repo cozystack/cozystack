@@ -389,8 +389,10 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 // names series without a sample in the window. A list over limit is
 // therefore only a reason to count exactly, which reads the samples of the
 // whole window; an export under limit goes ahead on the list alone. The
-// same rounding can take the list past vmselect's -search.maxSeries, a
-// limit the export does not have, so that refusal is counted exactly too.
+// same rounding can take the list past vmselect's -search.maxSeries, and a
+// slow one past its -search.maxLabelsAPIDuration, which no timeout sent
+// here raises. The export has neither limit, so both refusals are counted
+// exactly too.
 func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store metricsStore, req metricsRequest, limit int) *HTTPError {
 	params := url.Values{}
 	for _, k := range []string{"match[]", "extra_filters[]", "start", "end", "timeout"} {
@@ -404,7 +406,8 @@ func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store m
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		msg := readErrorMessage(resp.Body)
-		if resp.StatusCode == http.StatusUnprocessableEntity && strings.Contains(msg, seriesLimitError) {
+		if resp.StatusCode == http.StatusUnprocessableEntity && strings.Contains(msg, seriesLimitError) ||
+			strings.Contains(msg, "-search.maxLabelsAPIDuration") {
 			return s.checkExportSeriesExact(ctx, r, store, req, limit)
 		}
 		// Any other refusal, a bad selector among them, reaches the client
@@ -432,7 +435,7 @@ func (s *Server) checkExportSeries(ctx context.Context, r *http.Request, store m
 // checkExportSeriesExact refuses an export of more than limit series that
 // have a sample in its window. A match[] is pasted into the query as it
 // came: vmselect echoes a bad selector in its error, so one that quotes
-// seriesLimitError gets here unparsed and can close the call around it.
+// one of those limits gets here unparsed and can close the call around it.
 // That gains it nothing. The query then is one the client may send to
 // api/v1/query itself, under the same scope and timeout, only its count is
 // read, and the export still has vmselect parse the match[] and lineCap
@@ -460,7 +463,9 @@ func (s *Server) checkExportSeriesExact(ctx context.Context, r *http.Request, st
 		msg := readErrorMessage(resp.Body)
 		slog.Warn("exact export count refused by the store", "store", store.tenant, "status", resp.StatusCode, "error", msg)
 		switch {
-		case strings.Contains(msg, "timeout exceeded"):
+		// vmselect's own deadline and one it gave a vmstorage call are
+		// worded apart; the second names only the flag.
+		case strings.Contains(msg, "timeout exceeded"), strings.Contains(msg, "-search.maxQueryDuration"):
 			return errorf(http.StatusGatewayTimeout, "counting the export's series did not finish in time; narrow match[] or the window")
 		case resp.StatusCode == http.StatusUnprocessableEntity && strings.Contains(msg, "-search.max"):
 			return errorf(http.StatusUnprocessableEntity, "the export reads too much to count its series; narrow match[] or the window")
@@ -508,14 +513,18 @@ func (s *Server) checkExportSeriesExact(ctx context.Context, r *http.Request, st
 
 // exportCountQuery counts the series with a sample in the export's window,
 // both ends included; a rollup window leaves its start out, hence the
-// extra millisecond. union drops a series that several match[] select, by
-// its full label set with the name, which last_over_time keeps. A selector
-// may end in a comment, so each is closed on a new line.
+// extra millisecond. stale_samples_over_time is the rollup that keeps
+// staleness markers: a series with nothing else in the window is a line of
+// the export, and last_over_time would leave it out. Its value does not
+// matter, only that every series with a sample has one. union drops a
+// series that several match[] select, by its full label set, so the name
+// has to be kept. A selector may end in a comment, so each is closed on a
+// new line.
 func exportCountQuery(req metricsRequest) string {
 	window := req.to.UnixMilli() - req.from.UnixMilli() + 1
 	rollups := make([]string, 0, len(req.params["match[]"]))
 	for _, m := range req.params["match[]"] {
-		rollups = append(rollups, fmt.Sprintf("last_over_time(%s\n[%dms])", m, window))
+		rollups = append(rollups, fmt.Sprintf("stale_samples_over_time(%s\n[%dms]) keep_metric_names", m, window))
 	}
 	return "count(union(" + strings.Join(rollups, ",") + "))"
 }
