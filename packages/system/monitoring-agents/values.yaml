@@ -35,6 +35,8 @@ platformSeries:
   - vl_data_size_bytes
   - vl_max_disk_space_usage_bytes
   - vm_promscrape_max_scrape_size_exceeded_errors_total
+  - vmagent_remotewrite_retries_count_total
+  - vm_persistentqueue_bytes_dropped_total
 
 victoria-metrics-operator:
   enabled: false
