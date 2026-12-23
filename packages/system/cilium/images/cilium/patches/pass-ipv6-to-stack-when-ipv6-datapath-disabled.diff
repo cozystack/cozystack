@@ -20,8 +20,8 @@ host firewall, so a passthrough there would restore nothing.
 Regenerate for a new cilium version by re-applying the same three cases and
 running `make update`, which dry-runs this patch against the new tag.
 
---- a/bpf_host.c
-+++ b/bpf_host.c
+--- a/bpf/bpf_host.c
++++ b/bpf/bpf_host.c
 @@ -1277,6 +1277,18 @@
  
  		break;

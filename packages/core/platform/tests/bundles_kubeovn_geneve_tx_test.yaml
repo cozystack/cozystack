@@ -1,0 +1,209 @@
+suite: networking.kubeovn.SET_GENEVE_TX_OFF bundle wiring
+templates:
+  - templates/bundles/system.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  - it: leaves the switch to the kube-ovn chart default on talos
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - notExists:
+          path: spec.components.kubeovn.values.kube-ovn.func
+
+  - it: leaves the switch to the kube-ovn chart default on generic Linux
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - notExists:
+          path: spec.components.kubeovn.values.kube-ovn.func
+
+  - it: does not emit an explicit false
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      networking:
+        kubeovn:
+          SET_GENEVE_TX_OFF: false
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - notExists:
+          path: spec.components.kubeovn.values.kube-ovn.func
+
+  - it: treats an explicit null as unset
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+      networking:
+        kubeovn:
+          SET_GENEVE_TX_OFF: null
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - notExists:
+          path: spec.components.kubeovn.values.kube-ovn.func
+
+  - it: turns Geneve TX checksum off on talos
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      networking:
+        kubeovn:
+          SET_GENEVE_TX_OFF: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.kubeovn.values.kube-ovn.func
+          value:
+            SET_GENEVE_TX_OFF: true
+
+  - it: turns Geneve TX checksum off on generic Linux
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+      networking:
+        kubeovn:
+          SET_GENEVE_TX_OFF: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.kubeovn.values.kube-ovn.func
+          value:
+            SET_GENEVE_TX_OFF: true
+
+  - it: keeps MASTER_NODES next to the switch
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      networking:
+        kubeovn:
+          MASTER_NODES: 192.0.2.10
+          SET_GENEVE_TX_OFF: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.kubeovn.values.kube-ovn.MASTER_NODES
+          value: 192.0.2.10
+      - equal:
+          path: spec.components.kubeovn.values.kube-ovn.func.SET_GENEVE_TX_OFF
+          value: true
+
+  - it: keeps IPsec on talos when both switches are set
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      networking:
+        encryption:
+          enabled: true
+        kubeovn:
+          SET_GENEVE_TX_OFF: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.kubeovn.values.kube-ovn.func
+          value:
+            ENABLE_OVN_IPSEC: true
+            SET_GENEVE_TX_OFF: true
+
+  - it: keeps IPsec on generic Linux when both switches are set
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+      networking:
+        encryption:
+          enabled: true
+        kubeovn:
+          SET_GENEVE_TX_OFF: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.kubeovn.values.kube-ovn.func
+          value:
+            ENABLE_OVN_IPSEC: true
+            SET_GENEVE_TX_OFF: true
+
+  - it: resolves a quoted ON spelling as on
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      networking:
+        kubeovn:
+          SET_GENEVE_TX_OFF: "yes"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - equal:
+          path: spec.components.kubeovn.values.kube-ovn.func.SET_GENEVE_TX_OFF
+          value: true
+
+  - it: resolves a quoted OFF spelling as off, not as a non-empty string
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      networking:
+        kubeovn:
+          SET_GENEVE_TX_OFF: "false"
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - notExists:
+          path: spec.components.kubeovn.values.kube-ovn.func
+
+  - it: refuses a value that is neither true nor false
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+      networking:
+        kubeovn:
+          SET_GENEVE_TX_OFF: maybe
+    asserts:
+      - failedTemplate:
+          errorMessage: 'networking.kubeovn.SET_GENEVE_TX_OFF: expected a boolean, got "maybe" -- leaving it unset keeps TX checksum on'

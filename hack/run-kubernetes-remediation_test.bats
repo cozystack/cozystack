@@ -91,6 +91,16 @@ cozy_make_kubectl_stub() {
     cat > "$1/bin/kubectl" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >> "$FIXTURES/CALLS"
+skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in
+    --kubeconfig|--context|--namespace|-n) skip=1 ;;
+    -*) ;;
+    get|describe) break ;;
+    *) echo "kubectl stub: '$a' precedes the verb" >&2; exit 2 ;;
+  esac
+done
 mode=list
 name=
 for a in "$@"; do
@@ -535,6 +545,10 @@ STUB
     fi
     if ! printf '%s\n' "$out" | grep -q 'HelmRelease kubernetes-test-latest-version carries a failed or uninstalled Snapshot, and its install strategy is RetryOnFailure'; then
         echo "expected the failure to name the release and its strategy, got: $out" >&2
+        exit 1
+    fi
+    if ! printf '%s\n' "$out" | grep -q 'stub describe of kubernetes-test-latest-version'; then
+        echo "expected the failure to carry the release describe, got: $out" >&2
         exit 1
     fi
 

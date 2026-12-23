@@ -42,7 +42,8 @@
   content-hash name suffix over its whole rendered spec (the idiom of
   talos-reconcile-job.yaml and the KubevirtMachineTemplate name in the
   kubernetes-nodes chart): an identical render keeps the name and Helm no-ops it;
-  any change that flows into the spec — notably a new images/kubectl.tag —
+  any change that flows into the spec — notably a new images/kubectl-<version>.tag
+  or a new spec.version —
   yields a new name so a fresh Job runs and Helm prunes the old one. The
   hash also folds in the looked-up bootstrap token — both halves,
   bootstrapTokenId and bootstrapTokenSecret — because the token reaches
@@ -99,7 +100,7 @@ spec:
       {{- include "kubernetes.waitForAdminKubeconfig" . | nindent 6 }}
       containers:
         - name: kubectl
-          image: {{ include "cozy-lib.image" (list (.Files.Get "images/kubectl.tag" | trim) $) | quote }}
+          image: {{ include "kubernetes.tenantKubectlImage" . | quote }}
           env:
             - name: KUBECONFIG
               value: /etc/kubernetes/kubeconfig/super-admin.svc

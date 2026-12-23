@@ -1,0 +1,222 @@
+suite: a pool keeps its bootstrap provider
+
+# Moving a running pool between a Talos and a Kairos WorkerClass would roll
+# every worker onto the other OS, so the chart refuses it against the live
+# MachineDeployment, in both directions. A pool without a class renders
+# Talos and is held to the same rule.
+templates:
+  - templates/nodegroup.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+capabilities:
+  apiVersions:
+    - cozystack.io/v1alpha1/WorkerClass
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ""
+  diskSize: 20Gi
+  storageClass: replicated
+  resources:
+    cpu: "2"
+    memory: 4Gi
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: ignored-kmt, namespace: tenant-test}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos-gpu-driver}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos-gpu}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: hoster-talos}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: kubevirt
+tests:
+  - it: refuses to turn a running Talos pool into a Kairos one
+    set:
+      workerClassName: kairos
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-abcdef}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "kairos" bootstraps with kairos and the pool''s workers with TalosConfigTemplate: a pool cannot change its bootstrap provider'
+
+  - it: refuses to turn a running Kairos pool into a Talos one
+    set:
+      workerClassName: hoster-talos
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: KairosConfigTemplate, name: kubernetes-myk8s-md0-kairos-abcdef}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "hoster-talos" bootstraps with talos and the pool''s workers with KairosConfigTemplate: a pool cannot change its bootstrap provider'
+
+  - it: refuses to render a running Kairos pool without a class
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: KairosConfigTemplate, name: kubernetes-myk8s-md0-kairos-abcdef}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-abcdef}
+                version: v1.35.6
+    asserts:
+      - failedTemplate:
+          errorPattern: 'a pool without a WorkerClass bootstraps with talos and the pool''s workers with KairosConfigTemplate: a pool cannot change its bootstrap provider, name the WorkerClass its workers run on or replace it with a new pool'
+
+  - it: refuses to render a pool still on the kubeadm bootstrap without a class
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: KubeadmConfigTemplate, name: kubernetes-myk8s-md0-abcdef}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-abcdef}
+                version: v1.35.6
+    asserts:
+      - failedTemplate:
+          errorPattern: 'a pool without a WorkerClass bootstraps with talos and the pool''s workers with KubeadmConfigTemplate: a pool cannot change its bootstrap provider'
+
+  - it: renders a running Talos pool without a class
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-abcdef}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-abcdef}
+                version: v1.35.6
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: renders a running Talos pool on a Talos class
+    set:
+      workerClassName: hoster-talos
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-abcdef}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-abcdef}
+                version: v1.35.6
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses to move a pool still on the kubeadm bootstrap onto Kairos
+    set:
+      workerClassName: kairos
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: KubeadmConfigTemplate, name: kubernetes-myk8s-md0-abcdef}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "kairos" bootstraps with kairos and the pool''s workers with KubeadmConfigTemplate'
+
+  - it: moves a running Kairos pool onto another Kairos class
+    set:
+      workerClassName: kairos-gpu-driver
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: kairos
+              workerclasses.cozystack.io/template-revision: ""
+              workerclasses.cozystack.io/input-digest: recorded-before
+          spec:
+            template:
+              spec:
+                bootstrap:
+                  configRef: {kind: KairosConfigTemplate, name: kubernetes-myk8s-md0-kairos-abcdef}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-abcdef}
+                version: v1.35.6
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry.url
+          pattern: ^docker://registry\.example\.com/kairos-gpu:v1\.35\.[0-9]+-[0-9a-f]{12}$

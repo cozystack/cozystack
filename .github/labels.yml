@@ -405,8 +405,8 @@
 # backport/ — maintainer overrides of the backport batch rules
 # ──────────────────────────────────────────────
 
-# Read by cmd/backport-batch from the merged pull request on main;
-# docs/release/backports.md describes both.
+# Read by backport-batch (cozystack/release-tools) from the merged pull
+# request on main; docs/release/backports.md describes both.
 - name: backport/include
   color: 'c2e0c6'
   description: The backport batch takes this PR though rules 2-4 keep it out; it must still pick and pass CI

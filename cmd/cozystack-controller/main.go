@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -53,6 +54,8 @@ import (
 	"github.com/cozystack/cozystack/internal/controller/tenantlogrouting"
 	"github.com/cozystack/cozystack/internal/controller/tenantquota"
 	"github.com/cozystack/cozystack/internal/controller/wildcardsecret"
+	gpucontroller "github.com/cozystack/cozystack/internal/gpu/controller"
+	gpuwebhook "github.com/cozystack/cozystack/internal/gpu/webhook"
 	"github.com/cozystack/cozystack/internal/telemetry"
 	"github.com/cozystack/cozystack/pkg/reservation"
 
@@ -60,7 +63,6 @@ import (
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	cosiv1alpha1 "sigs.k8s.io/container-object-storage-interface-api/apis/objectstorage/v1alpha1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 	// +kubebuilder:scaffold:imports
 )
@@ -78,7 +80,6 @@ func init() {
 	utilruntime.Must(internalv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(localsdnv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(gatewayv1.Install(scheme))
-	utilruntime.Must(gatewayv1alpha2.Install(scheme))
 	utilruntime.Must(gatewayv1beta1.Install(scheme))
 	utilruntime.Must(cmv1.AddToScheme(scheme))
 	utilruntime.Must(helmv2.AddToScheme(scheme))
@@ -100,6 +101,8 @@ func main() {
 	var seaweedfsMetricsEndpoint string
 	var cozyProxyContractImplemented bool
 	var endpointAttachmentNodePorts bool
+	var enableGPU bool
+	var gpuResourceNames string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -125,13 +128,17 @@ func main() {
 			"Pair it with the cozystack-api flag of the same name, whose admission gate then enforces the pools.")
 	flag.StringVar(&seaweedfsMetricsEndpoint, "seaweedfs-metrics-endpoint", "",
 		"Base URL of a Prometheus-compatible query API to fetch SeaweedFS bucket size metrics from, e.g. https://vm.example.com/path/to/prometheus (/api/v1/query is appended). "+
-			"Overrides discovery via the namespace.cozystack.io/monitoring label; use when SeaweedFS and the monitoring stack that scrapes it run in a separate cluster. "+
+			"Overrides discovery via the namespace.cozystack.io/monitoring label; the chart points it at the platform store in tenant-root, or at a separate cluster where SeaweedFS and the monitoring stack that scrapes it run. "+
 			"Basic auth may be embedded as userinfo (https://user:pass@host/...). Empty keeps label-based discovery.")
 	flag.BoolVar(&cozyProxyContractImplemented, "cozy-proxy-contract-implemented", false,
 		"Declare that a service proxy answering to the cozy-proxy service-proxy-name is deployed, so EndpointAttachments may render method: WholeIP|PortList Services. "+
 			"Without it such attachments render no Service and report DatapathContractUnavailable: a load balancer would still attract the address while every proxy skipped the Service.")
 	flag.BoolVar(&endpointAttachmentNodePorts, "endpoint-attachment-allocate-node-ports", false,
 		"Allocate node ports on the LoadBalancer Services EndpointAttachments render. Off by default, matching the platform convention; needed only by load balancers that forward through node ports (Hetzner RobotLB).")
+	flag.BoolVar(&enableGPU, "enable-gpu", false,
+		"Compute GPUClass status, copy vGPU licenses into entitled namespaces and serve the GPU admission webhooks. Without it, existing license copies are deleted.")
+	flag.StringVar(&gpuResourceNames, "gpu-resource-names", "",
+		"Comma-separated GPU resource names besides those of GPUClasses and the KubeVirt permittedHostDevices table, such as nvidia.com/gpu.")
 	opts := zap.Options{
 		Development: false,
 	}
@@ -349,11 +356,11 @@ func main() {
 		o.Scheme = scheme
 	})
 	if err != nil {
-		setupLog.Error(err, "unable to build the CA source metadata cache")
+		setupLog.Error(err, "unable to build the Secret metadata cache")
 		os.Exit(1)
 	}
 	if err = mgr.Add(caSecretCluster); err != nil {
-		setupLog.Error(err, "unable to add the CA source metadata cache to the manager")
+		setupLog.Error(err, "unable to add the Secret metadata cache to the manager")
 		os.Exit(1)
 	}
 
@@ -407,6 +414,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The GPU license copier watches license Secrets on the same metadata-only
+	// cache, for the same reason.
+	if err = gpucontroller.Setup(mgr, enableGPU, caSecretCluster.GetCache()); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "GPU")
+		os.Exit(1)
+	}
+
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -415,6 +429,10 @@ func main() {
 	}
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
+		os.Exit(1)
+	}
+	if err := setupGPUWebhooks(mgr, enableGPU, gpuResourceNames); err != nil {
+		setupLog.Error(err, "unable to set up the GPU webhooks")
 		os.Exit(1)
 	}
 
@@ -436,4 +454,24 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// setupGPUWebhooks serves the GPU webhooks only with GPU enabled. They fail
+// closed, so a replica takes traffic only once its webhook server serves.
+func setupGPUWebhooks(mgr ctrl.Manager, enabled bool, resourceNames string) error {
+	if !enabled {
+		return nil
+	}
+	gpuwebhook.Register(mgr, splitNames(resourceNames))
+	return mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker())
+}
+
+func splitNames(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }

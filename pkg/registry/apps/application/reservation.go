@@ -325,18 +325,6 @@ func tenantOwnedNamespace(hrNamespace, hrName string) string {
 	}
 }
 
-// tenantParentNamespace is parentNamespaceOf for the tenant prefix.
-func tenantParentNamespace(ns string) string {
-	if ns == rootTenantNamespace || !strings.HasPrefix(ns, tenantNamespacePrefix) {
-		return ""
-	}
-	segments := strings.Split(ns, "-")
-	if len(segments) == 2 {
-		return rootTenantNamespace
-	}
-	return strings.Join(segments[:len(segments)-1], "-")
-}
-
 // budgetKey maps a resourceQuotas key onto the reservation vocabulary. An
 // operator may write requests.storage where a declaration reserves storage;
 // both name the same budget.

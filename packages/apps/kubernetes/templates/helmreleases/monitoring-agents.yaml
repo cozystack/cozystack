@@ -69,6 +69,7 @@ fluent-bit:
 
 {{- if .Values.addons.monitoringAgents.enabled }}
 {{- $values := deepCopy .Values.addons.monitoringAgents.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultMonitoringAgentsValues" .)) }}
+{{- $_ := set $values "victoria-metrics-operator" (mergeOverwrite (index $values "victoria-metrics-operator" | default dict) (dict "enabled" true "namespaceOverride" "cozy-victoria-metrics-operator")) }}
 {{- /*
   Coarse on purpose: monitoring-agents renders outputs and checks it exactly,
   but executing a tenant template here would run it in the management cluster.
@@ -101,13 +102,15 @@ spec:
   timeout: 10m
   install:
     createNamespace: true
-    remediation:
-      retries: -1
+    crds: CreateReplace
+    strategy:
+      name: RetryOnFailure
   upgrade:
-    remediation:
-      retries: -1
+    crds: CreateReplace
+    strategy:
+      name: RetryOnFailure
   dependsOn:
-  - name: {{ .Release.Name }}-cozy-victoria-metrics-operator
+  - name: {{ .Release.Name }}-cilium
     namespace: {{ .Release.Namespace }}
   - name: {{ .Release.Name }}-vertical-pod-autoscaler-crds
     namespace: {{ .Release.Namespace }}
