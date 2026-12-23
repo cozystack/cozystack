@@ -434,15 +434,22 @@
 {{- fail "publishing.proxyProtocol was previously enabled (the cozystack.ouroboros Package CR exists on the cluster). Flipping it back to false stops emitting the Package, BUT helm.sh/resource-policy: keep leaves the existing Package on the cluster — ouroboros stays installed and keeps re-applying its rewrite block to kube-system/coredns. Meanwhile the host ingress-nginx config reverts to no-PROXY-protocol while the upstream LB may still be injecting PROXY frames, breaking external traffic. Either: (a) restore publishing.proxyProtocol to true, or (b) flip the upstream LB off PROXY-protocol injection FIRST, then `kubectl delete package.cozystack.io cozystack.ouroboros` (the vendored chart's pre-delete hook then sed-strips the BEGIN/END block from kube-system/coredns automatically — manual sed is not needed in the happy path; the values.yaml comment ships a manual fallback recipe only for the rare case where the hook itself fails to land), then set publishing.proxyProtocolAcknowledgeUnclean: true to confirm." -}}
 {{- end -}}
 {{- end -}}
+{{- /* Both halves of publishing.proxyProtocol belong to the ingress-nginx of
+       the publishing tenant: it accepts the header, and ouroboros forwards to
+       its Service. Without that ingress ouroboros would send in-cluster
+       clients of every Ingress hostname to a Service that does not exist, and
+       the Gateway would get a header it is not configured to read.
+       ingress.rootEnabled describes tenant-root alone, so another publishing
+       tenant is not judged by it. */ -}}
+{{- $rootIngress := dig "rootEnabled" true (.Values.ingress | default dict) | toString -}}
+{{- $publishingTenant := .Values.publishing.ingressName | default "tenant-root" -}}
+{{- if and .Values.publishing.proxyProtocol .Values.gateway.enabled (eq $rootIngress "false") (eq $publishingTenant "tenant-root") -}}
+{{- fail "publishing.proxyProtocol is true, but the cluster publishes through Gateway API without ingress-nginx (gateway.enabled: true, ingress.rootEnabled: false). PROXY protocol is configured on the root ingress-nginx only, and the platform does not configure it on the Gateway. Either keep ingress-nginx (ingress.rootEnabled: true with spec.ingress: true on Tenant/root, and gateway.enabled: false), or stop the load balancer in front from sending PROXY headers and set publishing.proxyProtocol: false." -}}
+{{- end -}}
 {{- if .Values.publishing.proxyProtocol }}
-{{- /* Gateway-API watching is left at the upstream chart's default of
-       false on the host. Cozystack does not install Gateway-API CRDs
-       cluster-wide on the host — system/gateway-api-crds is referenced
-       only from packages/core/platform/sources/kubernetes-application.yaml
-       (tenant scope). Forcing --gateway-api on without CRDs would
-       CrashLoop the controller on WaitForCacheSync against missing
-       GVRs. Operators on hosts that do install Gateway-API CRDs out
-       of band can enable it via the standard Package values override. */ -}}
+{{- /* Gateway API watching stays off on the host. The proxy forwards to
+       ingress-nginx, which does not serve the hostnames of a Gateway, so
+       rewriting those to it would break them in-cluster. */ -}}
 {{- /* Point the ouroboros proxy at the HOST ingress-nginx Service. The
        wrapper chart default (cozy-ingress-nginx / ingress-nginx-controller)
        describes a managed Kubernetes tenant cluster, NOT the host: on the
