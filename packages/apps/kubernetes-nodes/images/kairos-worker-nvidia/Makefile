@@ -24,8 +24,9 @@
 # the same name in every build of a minor.
 #
 # The driver has to support the kernel of the worker OS: 595.91.07 builds on
-# Linux 7.3. Its open kernel modules need a GPU of the Turing generation or
-# later.
+# Linux 7.3. The disk gets NVIDIA's open kernel modules, which need a GPU of the
+# Turing generation or later. For vGPU, NVIDIA supports them from Ada Lovelace
+# on, so vGPU workers on older cards are not supported with this disk.
 #
 # This is not a target of the chart's Makefile because the Kairos part of that
 # file, where it would belong, is an input of the platform disk's tag.
