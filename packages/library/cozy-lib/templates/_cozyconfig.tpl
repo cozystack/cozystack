@@ -150,6 +150,16 @@ Usage: {{ include "cozy-lib.ns-ingress" . }}
 {{- end }}
 
 {{/*
+Get the namespace of the Gateway this namespace publishes on: its own when the
+tenant owns one, the nearest ancestor's otherwise. Empty when the namespace does
+not publish through Gateway API.
+Usage: {{ include "cozy-lib.ns-gateway" . }}
+*/}}
+{{- define "cozy-lib.ns-gateway" -}}
+{{- (.Values._namespace | default dict).gateway | default "" }}
+{{- end }}
+
+{{/*
 Get the monitoring namespace reference.
 Usage: {{ include "cozy-lib.ns-monitoring" . }}
 */}}
