@@ -156,6 +156,33 @@ tests:
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "1"}
       - equal: {path: 'metadata.annotations["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"]', value: "5"}
 
+  - it: keeps the templates of a pool that already had its taints and labels the kubelet registers
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      labels: {team: a}
+      taints: [{key: dedicated, value: gpu, effect: NoSchedule}]
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 17f4f0a7b1124dadee99e80f3875d5884224caa8499f944a26d5a3229f0fb59a
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 17f4f0a7b1124dadee99e80f3875d5884224caa8499f944a26d5a3229f0fb59a}
+
   - it: keeps the templates, the Kubernetes release and the live machine template when the chart renders the templates differently
     set:
       templateRevision: "1"
