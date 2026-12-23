@@ -100,7 +100,9 @@
 #         * a bounded `tcpdump` on the announcer node's geneve tunnel iface and
 #           the endpoint node's backend OVS/tap iface, run WHILE the probe is
 #           replayed, to show whether the packet crosses announcer->endpoint and
-#           reaches the backend's host-side interface.
+#           reaches the backend's host-side interface. Only a kube-ovn image
+#           built with DEBUG=true carries tcpdump; since v1.17 the standard
+#           build has none, and the capture file then says it was skipped.
 #         * the ovn-controller.log decisive lines for the window.
 #     In-guest capture INSIDE the worker VMI (tenant `cilium-dbg bpf lb list` /
 #     `tcpdump eth0`) is the one hop this cannot reach from the host; it is left
@@ -1716,6 +1718,8 @@ capture_lb_datapath() {
         echo "(endpoint node unknown -- endpoint-side tcpdump skipped)" >> "$_of" 2>&1 || true
       fi
 
+      # Checked in the container the capture runs in, not on the runner.
+      _td_gate="command -v tcpdump >/dev/null 2>&1 || { echo 'no tcpdump in this kube-ovn image (since v1.17 only a DEBUG=true build carries one); packet capture skipped'; exit 0; }"
       _an_pcap="$OUT/lb-${_ns}_${_name}.tcpdump-announcer.txt"
       _en_pcap="$OUT/lb-${_ns}_${_name}.tcpdump-endpoint.txt"
       _an_td=""
@@ -1726,7 +1730,7 @@ capture_lb_datapath() {
         {
           echo "# ANNOUNCER tcpdump node=${_annode:-<none>} iface=$GENEVE_IFACE filter='host $_lbip or host ${_epip:-0.0.0.0}'"
           dp_run "$(dp_clip 15)" kubectl exec -n "$KUBEOVN_NS" "$_an_cni" -c cni-server -- \
-            sh -c "timeout 10 tcpdump -n -i '$GENEVE_IFACE' -c 60 'host $_lbip or host ${_epip:-0.0.0.0}' 2>&1 || true"
+            sh -c "$_td_gate; timeout 10 tcpdump -n -i '$GENEVE_IFACE' -c 60 'host $_lbip or host ${_epip:-0.0.0.0}' 2>&1 || true"
         } >> "$_an_pcap" 2>&1 &
         _an_td=$!
       fi
@@ -1734,7 +1738,7 @@ capture_lb_datapath() {
         {
           echo "# ENDPOINT tcpdump node=${_epnode:-<none>} iface=$_en_iface filter='host $_lbip or host ${_epip:-0.0.0.0} or port ${_np:-0}'"
           dp_run "$(dp_clip 15)" kubectl exec -n "$KUBEOVN_NS" "$_en_cni" -c cni-server -- \
-            sh -c "timeout 10 tcpdump -n -i '$_en_iface' -c 60 'host $_lbip or host ${_epip:-0.0.0.0} or port ${_np:-0}' 2>&1 || true"
+            sh -c "$_td_gate; timeout 10 tcpdump -n -i '$_en_iface' -c 60 'host $_lbip or host ${_epip:-0.0.0.0} or port ${_np:-0}' 2>&1 || true"
         } >> "$_en_pcap" 2>&1 &
         _en_td=$!
       fi

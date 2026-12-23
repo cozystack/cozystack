@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -342,6 +343,45 @@ func TestResolveEtcdRestoreDestination_FallsBackToDriverMetadata(t *testing.T) {
 	}
 	if d.S3.ForcePathStyle == nil || !*d.S3.ForcePathStyle {
 		t.Errorf("ForcePathStyle should parse as true: %v", d.S3.ForcePathStyle)
+	}
+}
+
+// A restore that falls back to driverMetadata recreates the cluster
+// from it after deleting the live one, so it must carry the endpoint
+// trust the backup was taken with.
+func TestResolveEtcdRestoreDestination_DriverMetadataKeepsTLS(t *testing.T) {
+	md := map[string]string{
+		etcdBackupBucketKey:      "b",
+		etcdBackupEndpointKey:    "https://md",
+		etcdBackupCredsSecretKey: "creds",
+	}
+	withCA := map[string]string{etcdBackupCASecretNameKey: "s3-ca", etcdBackupCASecretKeyKey: "ca.crt"}
+	insecure := map[string]string{etcdBackupInsecureTLSKey: "true"}
+	merge := func(extra map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range md {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	resolve := func(m map[string]string) *etcdtypes.EtcdBackupS3 {
+		d, ok := resolveEtcdRestoreDestination(&backupsv1alpha1.Backup{Spec: backupsv1alpha1.BackupSpec{DriverMetadata: m}}, nil)
+		if !ok || d.S3 == nil {
+			t.Fatalf("expected S3 destination, got %+v ok=%v", d, ok)
+		}
+		return d.S3
+	}
+	if s := resolve(merge(withCA)); s.CASecretRef == nil || s.CASecretRef.Name != "s3-ca" || s.CASecretRef.Key != "ca.crt" || s.InsecureSkipTLSVerify {
+		t.Errorf("CA backup: got caSecretRef=%+v insecure=%v", s.CASecretRef, s.InsecureSkipTLSVerify)
+	}
+	if s := resolve(merge(insecure)); s.CASecretRef != nil || !s.InsecureSkipTLSVerify {
+		t.Errorf("insecure backup: got caSecretRef=%+v insecure=%v", s.CASecretRef, s.InsecureSkipTLSVerify)
+	}
+	if s := resolve(md); s.CASecretRef != nil || s.InsecureSkipTLSVerify {
+		t.Errorf("backup without TLS keys: got caSecretRef=%+v insecure=%v", s.CASecretRef, s.InsecureSkipTLSVerify)
 	}
 }
 
@@ -735,6 +775,12 @@ func TestCreateEtcdBackupArtifact_PassesSnapshotThrough(t *testing.T) {
 
 	eb := &etcdtypes.EtcdSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: "bj-1-abcde"},
+		Spec: etcdtypes.EtcdSnapshotSpec{Destination: etcdtypes.EtcdBackupDestination{S3: &etcdtypes.EtcdBackupS3{
+			Bucket:               "my-bucket",
+			Endpoint:             "https://s3.example",
+			Key:                  "etcd/",
+			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: "creds"},
+		}}},
 		Status: etcdtypes.EtcdSnapshotStatus{
 			Phase: etcdtypes.BackupPhaseComplete,
 			Artifact: &etcdtypes.EtcdSnapshotArtifact{
@@ -744,21 +790,11 @@ func TestCreateEtcdBackupArtifact_PassesSnapshotThrough(t *testing.T) {
 			},
 		},
 	}
-	rendered := &strategyv1alpha1.EtcdTemplate{
-		Destination: strategyv1alpha1.EtcdDestinationTemplate{
-			S3: &strategyv1alpha1.EtcdS3Template{
-				Bucket:               "my-bucket",
-				Endpoint:             "https://s3.example",
-				Key:                  "etcd/",
-				CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
-			},
-		},
-	}
 	resolved := &ResolvedBackupConfig{StrategyRef: corev1.TypedLocalObjectReference{
 		Kind: "Etcd", Name: "etcd-strategy-default",
 	}}
 
-	backup, err := r.createEtcdBackupArtifact(context.Background(), bj, resolved, eb, rendered)
+	backup, err := r.createEtcdBackupArtifact(context.Background(), bj, resolved, eb)
 	if err != nil {
 		t.Fatalf("createEtcdBackupArtifact: %v", err)
 	}
@@ -795,30 +831,141 @@ func TestCreateEtcdBackupArtifact_NoSnapshotLeavesArtifactNil(t *testing.T) {
 
 	eb := &etcdtypes.EtcdSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: "bj-2-xyz"},
+		Spec: etcdtypes.EtcdSnapshotSpec{Destination: etcdtypes.EtcdBackupDestination{S3: &etcdtypes.EtcdBackupS3{
+			Bucket:               "b",
+			Endpoint:             "https://e",
+			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: "creds"},
+		}}},
 		Status: etcdtypes.EtcdSnapshotStatus{
 			Phase: etcdtypes.BackupPhaseComplete,
 			// Snapshot is nil — older operator version.
-		},
-	}
-	rendered := &strategyv1alpha1.EtcdTemplate{
-		Destination: strategyv1alpha1.EtcdDestinationTemplate{
-			S3: &strategyv1alpha1.EtcdS3Template{
-				Bucket:               "b",
-				Endpoint:             "https://e",
-				CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
-			},
 		},
 	}
 	resolved := &ResolvedBackupConfig{StrategyRef: corev1.TypedLocalObjectReference{
 		Kind: "Etcd", Name: "etcd-strategy-default",
 	}}
 
-	backup, err := r.createEtcdBackupArtifact(context.Background(), bj, resolved, eb, rendered)
+	backup, err := r.createEtcdBackupArtifact(context.Background(), bj, resolved, eb)
 	if err != nil {
 		t.Fatalf("createEtcdBackupArtifact: %v", err)
 	}
 	if backup.Status.Artifact != nil {
 		t.Errorf("status.artifact: got %+v, want nil (older operator without snapshot field)", backup.Status.Artifact)
+	}
+}
+
+func TestCreateEtcdBackupArtifact_DriverMetadataRoundTripsTLS(t *testing.T) {
+	apps := etcdapp.GroupName
+	for _, tc := range []struct {
+		name     string
+		ca       *corev1.SecretKeySelector
+		insecure bool
+	}{
+		{name: "ca", ca: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"}, Key: "ca.crt"}},
+		{name: "insecure", insecure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bj := &backupsv1alpha1.BackupJob{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: "bj-tls-" + tc.name},
+				Spec: backupsv1alpha1.BackupJobSpec{
+					ApplicationRef: corev1.TypedLocalObjectReference{Kind: "Etcd", Name: "etcd", APIGroup: &apps},
+				},
+			}
+			r := &BackupJobReconciler{Client: newEtcdTestClient(t, bj), Scheme: newEtcdTestScheme(t)}
+			eb := &etcdtypes.EtcdSnapshot{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: bj.Name + "-xyz"},
+				Spec: etcdtypes.EtcdSnapshotSpec{Destination: etcdtypes.EtcdBackupDestination{S3: &etcdtypes.EtcdBackupS3{
+					Bucket:                "b",
+					Endpoint:              "https://e",
+					CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: "creds"},
+					CASecretRef:           tc.ca,
+					InsecureSkipTLSVerify: tc.insecure,
+				}}},
+				Status: etcdtypes.EtcdSnapshotStatus{Phase: etcdtypes.BackupPhaseComplete},
+			}
+			resolved := &ResolvedBackupConfig{StrategyRef: corev1.TypedLocalObjectReference{
+				Kind: "Etcd", Name: "etcd-strategy-default",
+			}}
+			backup, err := r.createEtcdBackupArtifact(context.Background(), bj, resolved, eb)
+			if err != nil {
+				t.Fatalf("createEtcdBackupArtifact: %v", err)
+			}
+			backup.Status.UnderlyingResources = nil
+			d, ok := resolveEtcdRestoreDestination(backup, nil)
+			if !ok || d.S3 == nil {
+				t.Fatalf("expected the driverMetadata fallback to resolve, got %+v ok=%v", d, ok)
+			}
+			if !reflect.DeepEqual(d.S3.CASecretRef, tc.ca) || d.S3.InsecureSkipTLSVerify != tc.insecure {
+				t.Errorf("fallback TLS: got caSecretRef=%+v insecure=%v, want %+v %v", d.S3.CASecretRef, d.S3.InsecureSkipTLSVerify, tc.ca, tc.insecure)
+			}
+		})
+	}
+}
+
+// The strategy is re-rendered on every reconcile, so an edit made while
+// the EtcdSnapshot ran must not end up in the Backup as the trust of a
+// snapshot that never used it.
+func TestReconcileEtcd_BackupRecordsTheDestinationTheSnapshotRanWith(t *testing.T) {
+	apps := etcdapp.GroupName
+	apiGroup := "strategy.backups.cozystack.io"
+	strategyRef := corev1.TypedLocalObjectReference{Kind: "Etcd", Name: "etcd-strategy-default", APIGroup: &apiGroup}
+	edited := &strategyv1alpha1.Etcd{
+		ObjectMeta: metav1.ObjectMeta{Name: "etcd-strategy-default"},
+		Spec: strategyv1alpha1.EtcdSpec{Template: strategyv1alpha1.EtcdTemplate{
+			Destination: strategyv1alpha1.EtcdDestinationTemplate{S3: &strategyv1alpha1.EtcdS3Template{
+				Bucket: "b", Endpoint: "https://e",
+				CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+			}},
+		}},
+	}
+	app := &etcdapp.Etcd{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "etcd"}}
+	cluster := &etcdtypes.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: etcdClusterName}}
+	apimeta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
+		Type: etcdtypes.ClusterConditionAvailable, Status: metav1.ConditionTrue, Reason: "Available",
+	})
+	started := metav1.Now()
+	bj := &backupsv1alpha1.BackupJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		Spec: backupsv1alpha1.BackupJobSpec{
+			ApplicationRef:  corev1.TypedLocalObjectReference{Kind: "Etcd", Name: "etcd", APIGroup: &apps},
+			BackupClassName: "etcd-default",
+		},
+		Status: backupsv1alpha1.BackupJobStatus{StartedAt: &started, Phase: backupsv1alpha1.BackupJobPhaseRunning},
+	}
+	ca := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"}, Key: "ca.crt"}
+	eb := &etcdtypes.EtcdSnapshot{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-abcde", Labels: map[string]string{
+			backupsv1alpha1.OwningJobNameLabel:      "bj",
+			backupsv1alpha1.OwningJobNamespaceLabel: "tenant",
+		}},
+		Spec: etcdtypes.EtcdSnapshotSpec{
+			ClusterRef: etcdtypes.EtcdLocalObjectReference{Name: etcdClusterName},
+			Destination: etcdtypes.EtcdBackupDestination{S3: &etcdtypes.EtcdBackupS3{
+				Bucket: "b", Endpoint: "https://e",
+				CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: "creds"},
+				CASecretRef:          ca,
+			}},
+		},
+		Status: etcdtypes.EtcdSnapshotStatus{Phase: etcdtypes.BackupPhaseComplete},
+	}
+	c := newEtcdTestClient(t, bj, edited, app, cluster, eb)
+	r := &BackupJobReconciler{Client: c, Scheme: newEtcdTestScheme(t), Recorder: record.NewFakeRecorder(10)}
+	if _, err := r.reconcileEtcd(context.Background(), bj, &ResolvedBackupConfig{StrategyRef: strategyRef}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	backup := &backupsv1alpha1.Backup{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant", Name: "bj"}, backup); err != nil {
+		t.Fatalf("get Backup: %v", err)
+	}
+	if md := backup.Spec.DriverMetadata; md[etcdBackupCASecretNameKey] != "s3-ca" || md[etcdBackupCASecretKeyKey] != "ca.crt" {
+		t.Errorf("driverMetadata lost the CA the snapshot ran with: %v", md)
+	}
+	snap, err := decodeEtcdBackupSnapshot(backup.Status.UnderlyingResources)
+	if err != nil || snap == nil || snap.Destination.S3 == nil {
+		t.Fatalf("decode underlyingResources: snap=%+v err=%v", snap, err)
+	}
+	if !reflect.DeepEqual(snap.Destination.S3.CASecretRef, ca) {
+		t.Errorf("underlyingResources caSecretRef: got %+v want %+v", snap.Destination.S3.CASecretRef, ca)
 	}
 }
 
@@ -1882,5 +2029,404 @@ func TestEffectiveRestoreDeadline_NegativeFallsBack(t *testing.T) {
 		if got := o.effectiveRestoreDeadline(); got != etcdDefaultRestoreDeadline {
 			t.Errorf("RestoreTimeoutSeconds=%d: deadline=%v want %v", in, got, etcdDefaultRestoreDeadline)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Private-CA trust: strategy -> EtcdSnapshot -> persisted snapshot -> restore
+// ---------------------------------------------------------------------------
+
+func TestEtcdS3CASecretRef_ReachesSnapshotAndRestore(t *testing.T) {
+	app := &etcdapp.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "etcd-src", Namespace: "tenant-root"}}
+	in := strategyv1alpha1.EtcdTemplate{
+		Destination: strategyv1alpha1.EtcdDestinationTemplate{
+			S3: &strategyv1alpha1.EtcdS3Template{
+				Bucket:               "b",
+				Endpoint:             "https://e",
+				Key:                  "etcd-src/",
+				CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+				CASecretRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "{{ .Application.metadata.name }}-s3-ca"},
+					Key:                  "ca.crt",
+				},
+			},
+		},
+	}
+	rendered, err := renderEtcdTemplate(in, app, nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	dest, err := strategyToEtcdBackupDestination(rendered.Destination)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	want := corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "etcd-src-s3-ca"}, Key: "ca.crt"}
+	if dest.S3.CASecretRef == nil || *dest.S3.CASecretRef != want {
+		t.Fatalf("snapshot destination caSecretRef: got %+v want %+v", dest.S3.CASecretRef, want)
+	}
+	raw, err := json.Marshal(dest.S3)
+	if err != nil {
+		t.Fatalf("marshal destination: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal destination: %v", err)
+	}
+	if _, ok := wire["insecureSkipTLSVerify"]; ok {
+		t.Errorf("insecureSkipTLSVerify must be omitted when false: %s", raw)
+	}
+
+	persisted, err := marshalEtcdBackupSnapshot(rendered, nil)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	snap, err := decodeEtcdBackupSnapshot(persisted)
+	if err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	backup := &backupsv1alpha1.Backup{Spec: backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{etcdBackupNameKey: "etcd-src-1"}}}
+	restore, ok := resolveEtcdRestoreDestination(backup, snap)
+	if !ok || restore.S3 == nil {
+		t.Fatalf("expected an S3 restore source, got %+v ok=%v", restore, ok)
+	}
+	if restore.S3.CASecretRef == nil || *restore.S3.CASecretRef != want {
+		t.Fatalf("restore source caSecretRef: got %+v want %+v", restore.S3.CASecretRef, want)
+	}
+	s3 := etcdBackupDestinationToUnstructured(restore)["s3"].(map[string]any)
+	ca, ok := s3["caSecretRef"].(map[string]any)
+	if !ok || ca["name"] != want.Name || ca["key"] != want.Key {
+		t.Errorf("EtcdCluster restore source caSecretRef: got %v", s3["caSecretRef"])
+	}
+	if _, ok := s3["insecureSkipTLSVerify"]; ok {
+		t.Errorf("insecureSkipTLSVerify must be omitted when false: %v", s3)
+	}
+}
+
+func TestEtcdS3InsecureSkipTLSVerify_ReachesSnapshotAndRestore(t *testing.T) {
+	rendered := &strategyv1alpha1.EtcdTemplate{
+		Destination: strategyv1alpha1.EtcdDestinationTemplate{
+			S3: &strategyv1alpha1.EtcdS3Template{
+				Bucket:                "b",
+				Endpoint:              "https://e",
+				CredentialsSecretRef:  strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+				InsecureSkipTLSVerify: true,
+			},
+		},
+	}
+	dest, err := strategyToEtcdBackupDestination(rendered.Destination)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if !dest.S3.InsecureSkipTLSVerify || dest.S3.CASecretRef != nil {
+		t.Fatalf("snapshot destination: %+v", dest.S3)
+	}
+	persisted, err := marshalEtcdBackupSnapshot(rendered, nil)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	snap, err := decodeEtcdBackupSnapshot(persisted)
+	if err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	restore, ok := resolveEtcdRestoreDestination(&backupsv1alpha1.Backup{}, snap)
+	if !ok {
+		t.Fatalf("expected an S3 restore source")
+	}
+	s3 := etcdBackupDestinationToUnstructured(restore)["s3"].(map[string]any)
+	if s3["insecureSkipTLSVerify"] != true {
+		t.Errorf("EtcdCluster restore source insecureSkipTLSVerify: got %v", s3["insecureSkipTLSVerify"])
+	}
+	if _, ok := s3["caSecretRef"]; ok {
+		t.Errorf("caSecretRef must be omitted when unset: %v", s3)
+	}
+}
+
+func TestValidateRenderedEtcdDestination_RejectsEmptyCASecretName(t *testing.T) {
+	d := strategyv1alpha1.EtcdDestinationTemplate{S3: &strategyv1alpha1.EtcdS3Template{
+		Bucket:               "b",
+		Endpoint:             "https://e",
+		CredentialsSecretRef: strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+		CASecretRef:          &corev1.SecretKeySelector{Key: "ca.crt"},
+	}}
+	if err := validateRenderedEtcdDestination(d); err == nil {
+		t.Fatal("expected an error for a caSecretRef whose name templated to empty")
+	}
+}
+
+// The operator starts no member of a cluster whose restore source names
+// a missing CA Secret, so the restore must hold before it deletes the
+// live cluster rather than recreate one that cannot come up.
+func TestReconcileEtcdRestore_MissingCASecretHoldsBeforePurge(t *testing.T) {
+	const ns = "tenant"
+	apps := etcdapp.GroupName
+	backup := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bk"},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: corev1.TypedLocalObjectReference{Kind: "Etcd", Name: "etcd", APIGroup: &apps},
+			DriverMetadata: map[string]string{
+				etcdBackupBucketKey:       "b",
+				etcdBackupEndpointKey:     "https://e",
+				etcdBackupCredsSecretKey:  "creds",
+				etcdBackupCASecretNameKey: "etcd-s3-ca",
+				etcdBackupCASecretKeyKey:  "ca.crt",
+			},
+		},
+	}
+	caSecret := func(data map[string][]byte) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "etcd-s3-ca"}, Data: data}
+	}
+	for _, tc := range []struct {
+		name       string
+		secret     *corev1.Secret
+		started    time.Time
+		suspended  bool
+		insecure   bool
+		wantPurge  bool
+		wantFailed bool
+		// wantSource is the restore source's TLS fields after the purge.
+		wantSource map[string]any
+	}{
+		{name: "secret missing holds", started: time.Now()},
+		{name: "holding resumes an HR suspended before a crash", started: time.Now(), suspended: true},
+		{name: "key missing holds", secret: caSecret(map[string][]byte{"other": []byte("x")}), started: time.Now()},
+		{name: "secret missing past deadline fails", started: time.Now().Add(-2 * etcdDefaultRestoreDeadline), wantFailed: true},
+		{name: "past deadline resumes an HR suspended before a crash", started: time.Now().Add(-2 * etcdDefaultRestoreDeadline), suspended: true, wantFailed: true},
+		{name: "secret present purges", secret: caSecret(map[string][]byte{"ca.crt": []byte("pem")}), started: time.Now(), wantPurge: true,
+			wantSource: map[string]any{"caSecretRef": map[string]any{"name": "etcd-s3-ca", "key": "ca.crt"}}},
+		{name: "secret present with skip-verify restores with the CA", secret: caSecret(map[string][]byte{"ca.crt": []byte("pem")}), insecure: true, started: time.Now(), wantPurge: true,
+			wantSource: map[string]any{"caSecretRef": map[string]any{"name": "etcd-s3-ca", "key": "ca.crt"}}},
+		{name: "secret missing with skip-verify restores without the CA", insecure: true, started: time.Now(), wantPurge: true,
+			wantSource: map[string]any{"insecureSkipTLSVerify": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := metav1.NewTime(tc.started)
+			rj := &backupsv1alpha1.RestoreJob{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rj"},
+				Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
+				Status: backupsv1alpha1.RestoreJobStatus{
+					StartedAt: &started,
+					Phase:     backupsv1alpha1.RestoreJobPhaseRunning,
+					Conditions: []metav1.Condition{
+						{Type: etcdRestoreCondClusterSpecCaptured, Status: metav1.ConditionTrue, Reason: "SpecCaptured",
+							Message: `{"replicas":3}`, LastTransitionTime: started},
+					},
+				},
+			}
+			cluster := &unstructured.Unstructured{}
+			cluster.SetGroupVersionKind(schema.GroupVersionKind{Group: etcdtypes.GroupName, Version: etcdtypes.Version, Kind: "EtcdCluster"})
+			cluster.SetNamespace(ns)
+			cluster.SetName(etcdClusterName)
+			_ = unstructured.SetNestedField(cluster.Object, int64(3), "spec", "replicas")
+			dyn := dynamicfake.NewSimpleDynamicClient(testEtcdDynamicScheme(t), cluster, suspendedHelmRelease(ns, etcdClusterName, tc.suspended))
+			bk := backup.DeepCopy()
+			if tc.insecure {
+				bk.Spec.DriverMetadata[etcdBackupInsecureTLSKey] = "true"
+			}
+			objs := []client.Object{bk, rj}
+			if tc.secret != nil {
+				objs = append(objs, tc.secret)
+			}
+			c := newEtcdTestClient(t, objs...)
+			r := &RestoreJobReconciler{Client: c, Interface: dyn, Scheme: newEtcdTestScheme(t), Recorder: record.NewFakeRecorder(10)}
+
+			if _, err := r.reconcileEtcdRestore(context.Background(), rj, bk); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			_, getErr := dyn.Resource(etcdClusterGVR).Namespace(ns).Get(context.Background(), etcdClusterName, metav1.GetOptions{})
+			if purged := getErr != nil; purged != tc.wantPurge {
+				t.Fatalf("live EtcdCluster purged=%v, want %v (get err: %v)", purged, tc.wantPurge, getErr)
+			}
+			if tc.wantPurge {
+				next := &backupsv1alpha1.RestoreJob{}
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(rj), next); err != nil {
+					t.Fatalf("refetch: %v", err)
+				}
+				if _, err := r.reconcileEtcdRestore(context.Background(), next, bk); err != nil {
+					t.Fatalf("recreate reconcile: %v", err)
+				}
+				recreated, err := dyn.Resource(etcdClusterGVR).Namespace(ns).Get(context.Background(), etcdClusterName, metav1.GetOptions{})
+				if err != nil {
+					t.Fatalf("recreated EtcdCluster: %v", err)
+				}
+				s3, _, _ := unstructured.NestedMap(recreated.Object, "spec", "bootstrap", "restore", "source", "s3")
+				got := map[string]any{}
+				for _, k := range []string{"caSecretRef", "insecureSkipTLSVerify"} {
+					if v, ok := s3[k]; ok {
+						got[k] = v
+					}
+				}
+				if !reflect.DeepEqual(got, tc.wantSource) {
+					t.Errorf("restore source TLS: got %v, want %v", got, tc.wantSource)
+				}
+				return
+			}
+			if hrSuspended(t, dyn, ns, etcdClusterName) {
+				t.Errorf("HelmRelease left suspended without a purge")
+			}
+			got := &backupsv1alpha1.RestoreJob{}
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(rj), got); err != nil {
+				t.Fatalf("refetch: %v", err)
+			}
+			if failed := got.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed; failed != tc.wantFailed {
+				t.Errorf("phase=%q, want failed=%v (msg=%q)", got.Status.Phase, tc.wantFailed, got.Status.Message)
+			}
+			cond := apimeta.FindStatusCondition(got.Status.Conditions, "Ready")
+			if cond == nil || cond.Reason != etcdRestoreReasonCAMissing || !strings.Contains(cond.Message, "etcd-s3-ca") {
+				t.Errorf("Ready condition: got %+v, want reason %s naming the Secret", cond, etcdRestoreReasonCAMissing)
+			}
+		})
+	}
+}
+
+// The pre-purge hold counts from the start of the restore; the recreated
+// cluster gets its own window from the purge, so a CA Secret that turns up
+// late does not let the purge run only for the restore to fail at once.
+func TestReconcileEtcdRestore_RecreateWindowStartsAtPurge(t *testing.T) {
+	const ns = "tenant"
+	apps := etcdapp.GroupName
+	backup := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bk"},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: corev1.TypedLocalObjectReference{Kind: "Etcd", Name: "etcd", APIGroup: &apps},
+			DriverMetadata: map[string]string{etcdBackupBucketKey: "b", etcdBackupEndpointKey: "https://e", etcdBackupCredsSecretKey: "creds"},
+		},
+	}
+	started := metav1.NewTime(time.Now().Add(-2 * etcdDefaultRestoreDeadline))
+	purgedAt := metav1.Now()
+	rj := &backupsv1alpha1.RestoreJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rj"},
+		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
+		Status: backupsv1alpha1.RestoreJobStatus{
+			StartedAt: &started,
+			Phase:     backupsv1alpha1.RestoreJobPhaseRunning,
+			Conditions: []metav1.Condition{
+				{Type: etcdRestoreCondClusterSpecCaptured, Status: metav1.ConditionTrue, Reason: "SpecCaptured",
+					Message: `{"replicas":3}`, LastTransitionTime: started},
+				{Type: etcdRestoreCondTargetPurged, Status: metav1.ConditionTrue, Reason: "ClusterPurged",
+					Message: "purged", LastTransitionTime: purgedAt},
+			},
+		},
+	}
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(schema.GroupVersionKind{Group: etcdtypes.GroupName, Version: etcdtypes.Version, Kind: "EtcdCluster"})
+	cluster.SetNamespace(ns)
+	cluster.SetName(etcdClusterName)
+	dyn := dynamicfake.NewSimpleDynamicClient(testEtcdDynamicScheme(t), cluster, suspendedHelmRelease(ns, etcdClusterName, true))
+	bootstrapping := &etcdtypes.EtcdCluster{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: etcdClusterName}}
+	c := newEtcdTestClient(t, backup, rj, bootstrapping)
+	r := &RestoreJobReconciler{Client: c, Interface: dyn, Scheme: newEtcdTestScheme(t), Recorder: record.NewFakeRecorder(10)}
+
+	if _, err := r.reconcileEtcdRestore(context.Background(), rj, backup); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got := &backupsv1alpha1.RestoreJob{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(rj), got); err != nil {
+		t.Fatalf("refetch: %v", err)
+	}
+	if got.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("restore failed right after the purge: %q", got.Status.Message)
+	}
+	if !hrSuspended(t, dyn, ns, etcdClusterName) {
+		t.Errorf("HelmRelease resumed while the recreated cluster bootstraps")
+	}
+}
+
+func TestResolveEtcdEndpointTrust(t *testing.T) {
+	const ns = "tenant"
+	ca := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"}, Key: "ca.crt"}
+	withCA := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "s3-ca"}, Data: map[string][]byte{"ca.crt": []byte("pem")}}
+	noKey := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "s3-ca"}, Data: map[string][]byte{"other": []byte("pem")}}
+	for _, tc := range []struct {
+		name         string
+		secret       *corev1.Secret
+		ca           *corev1.SecretKeySelector
+		insecure     bool
+		wantCA       bool
+		wantInsecure bool
+		wantMissing  bool
+	}{
+		{name: "no CA configured", insecure: true, wantInsecure: true},
+		{name: "CA present, skip-verify set", secret: withCA, ca: ca, insecure: true, wantCA: true},
+		{name: "CA missing, skip-verify set", ca: ca, insecure: true, wantInsecure: true},
+		{name: "CA key missing, skip-verify set", secret: noKey, ca: ca, insecure: true, wantInsecure: true},
+		{name: "CA missing, no skip-verify", ca: ca, wantCA: true, wantMissing: true},
+		{name: "CA present alone", secret: withCA, ca: ca, wantCA: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var objs []client.Object
+			if tc.secret != nil {
+				objs = append(objs, tc.secret)
+			}
+			in := etcdtypes.EtcdBackupDestination{S3: &etcdtypes.EtcdBackupS3{
+				Bucket: "b", Endpoint: "https://e",
+				CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: "creds"},
+				CASecretRef:           tc.ca,
+				InsecureSkipTLSVerify: tc.insecure,
+			}}
+			out, missing, err := resolveEtcdEndpointTrust(context.Background(), newEtcdTestClient(t, objs...), ns, in)
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if (out.S3.CASecretRef != nil) != tc.wantCA || out.S3.InsecureSkipTLSVerify != tc.wantInsecure || (missing != "") != tc.wantMissing {
+				t.Errorf("got caSecretRef=%+v insecure=%v missing=%q", out.S3.CASecretRef, out.S3.InsecureSkipTLSVerify, missing)
+			}
+			if in.S3.CASecretRef != tc.ca || in.S3.InsecureSkipTLSVerify != tc.insecure {
+				t.Errorf("input destination was modified")
+			}
+		})
+	}
+}
+
+// The operator refuses caSecretRef with insecureSkipTLSVerify, so the
+// snapshot gets the one the namespace can use, while the Backup records
+// both so a restore can choose again for the namespace as it is then.
+func TestEnsureEtcdSnapshot_EndpointTrustPerNamespace(t *testing.T) {
+	const ns = "tenant"
+	apps := etcdapp.GroupName
+	ca := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s3-ca"}, Key: "ca.crt"}
+	rendered := &strategyv1alpha1.EtcdTemplate{Destination: strategyv1alpha1.EtcdDestinationTemplate{S3: &strategyv1alpha1.EtcdS3Template{
+		Bucket: "b", Endpoint: "https://e",
+		CredentialsSecretRef:  strategyv1alpha1.EtcdLocalObjectReference{Name: "creds"},
+		CASecretRef:           ca,
+		InsecureSkipTLSVerify: true,
+	}}}
+	for _, tc := range []struct {
+		name         string
+		secret       bool
+		wantCA       bool
+		wantInsecure bool
+	}{
+		{name: "CA Secret present", secret: true, wantCA: true},
+		{name: "CA Secret missing", wantInsecure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bj := &backupsv1alpha1.BackupJob{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bj"},
+				Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{Kind: "Etcd", Name: "etcd", APIGroup: &apps}},
+			}
+			objs := []client.Object{bj}
+			if tc.secret {
+				objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "s3-ca"}, Data: map[string][]byte{"ca.crt": []byte("pem")}})
+			}
+			r := &BackupJobReconciler{Client: newEtcdTestClient(t, objs...), Scheme: newEtcdTestScheme(t)}
+			eb, err := r.ensureEtcdSnapshot(context.Background(), bj, rendered)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			if s := eb.Spec.Destination.S3; (s.CASecretRef != nil) != tc.wantCA || s.InsecureSkipTLSVerify != tc.wantInsecure {
+				t.Fatalf("EtcdSnapshot destination: caSecretRef=%+v insecure=%v", s.CASecretRef, s.InsecureSkipTLSVerify)
+			}
+			backup, err := r.createEtcdBackupArtifact(context.Background(), bj, &ResolvedBackupConfig{}, eb)
+			if err != nil {
+				t.Fatalf("artifact: %v", err)
+			}
+			if md := backup.Spec.DriverMetadata; md[etcdBackupCASecretNameKey] != "s3-ca" || md[etcdBackupInsecureTLSKey] != "true" {
+				t.Errorf("driverMetadata does not record both: %v", md)
+			}
+			snap, err := decodeEtcdBackupSnapshot(backup.Status.UnderlyingResources)
+			if err != nil || !reflect.DeepEqual(snap.Destination.S3.CASecretRef, ca) || !snap.Destination.S3.InsecureSkipTLSVerify {
+				t.Errorf("underlyingResources does not record both: %+v err=%v", snap, err)
+			}
+		})
 	}
 }

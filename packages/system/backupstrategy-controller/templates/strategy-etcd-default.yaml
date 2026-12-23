@@ -23,4 +23,17 @@ spec:
         # either side's key names ever change.
         credentialsSecretRef:
           name: cozy-backups-creds
+        # Both are passed through as set: the operator refuses the pair, so
+        # the controller picks one per namespace, the CA where the Secret
+        # holds ca.crt and skip-verify where it does not, as the CA mounts
+        # of the curl-based strategies do. With the CA alone, a namespace
+        # lacking the Secret waits for it and then fails.
+        {{- with .Values.backupStorage.endpointCASecretName }}
+        caSecretRef:
+          name: {{ . | quote }}
+          key: ca.crt
+        {{- end }}
+        {{- if eq (include "backupstrategy-controller.insecureSkipTLSVerify" .) "true" }}
+        insecureSkipTLSVerify: true
+        {{- end }}
 {{- end -}}

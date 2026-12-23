@@ -1,0 +1,10 @@
+[
+  "maxNodeProvisionTime",
+  "maxReplicas",
+  "maxUnavailable",
+  "maxUnhealthy",
+  "minReplicas",
+  "nodeStartupTimeout",
+  "readyFalseTimeout",
+  "readyUnknownTimeout"
+]

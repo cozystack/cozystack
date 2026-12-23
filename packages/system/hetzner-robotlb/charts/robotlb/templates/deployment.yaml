@@ -1,11 +1,22 @@
+{{- include "robotlb.validate" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "robotlb.fullname" . }}
+  name: {{ include "robotlb.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "robotlb.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.replicas }}
+  strategy:
+    {{- if include "robotlb.leaderElect" . }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    {{- else }}
+    type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "robotlb.selectorLabels" . | nindent 6 }}
@@ -25,32 +36,63 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "robotlb.serviceAccountName" . }}
+      serviceAccountName: {{ include "robotlb.serviceAccountName" . | quote }}
+      {{- with .Values.podSecurityContext }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
-        - name: {{ .Chart.Name }}
-          securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+        - name: robotlb
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
             - /usr/local/bin/robotlb
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}
-          {{- with .Values.envs }}
-          env:
-            {{- range $key, $val := . }}
-              - name: {{ $key | quote }}
-                value: {{ $val | quote }}
-            {{ end -}}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
+          env:
+            {{- range $name, $value := .Values.envs }}
+            - name: {{ $name | quote }}
+              value: {{ include "robotlb.envValue" $value | quote }}
+            {{- end }}
+            - name: ROBOTLB_METRICS_BIND_ADDRESS
+              value: ":{{ .Values.metrics.port }}"
+            - name: ROBOTLB_HEALTH_PROBE_BIND_ADDRESS
+              value: ":{{ .Values.probes.port }}"
+            - name: ROBOTLB_LEADER_ELECT
+              value: {{ eq (include "robotlb.leaderElect" .) "true" | toString | quote }}
+            - name: ROBOTLB_LEADER_ELECTION_ID
+              value: {{ include "robotlb.fullname" . | quote }}
+            {{- if include "robotlb.leaderElect" . }}
+            - name: ROBOTLB_LEADER_ELECTION_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            {{- end }}
           {{- with .Values.existingSecrets }}
           envFrom:
-            {{- range $val := . }}
+            {{- range . }}
             - secretRef:
-                name: {{ $val | quote }}
-            {{ end -}}
+                name: {{ . | quote }}
+            {{- end }}
+          {{- end }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+            - name: probes
+              containerPort: {{ .Values.probes.port }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

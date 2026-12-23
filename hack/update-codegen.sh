@@ -53,6 +53,7 @@ COZY_RD_CRDDIR=packages/system/application-definition-crd/definition
 BACKUPS_CORE_CRDDIR=packages/system/backup-controller/definitions
 BACKUPSTRATEGY_CRDDIR=packages/system/backupstrategy-controller/definitions
 MIGRATION_CRDDIR=packages/system/migration-controller/definitions
+WORKER_CRDDIR=packages/system/kubernetes-worker-classes-crds/definitions
 
 trap 'rm -rf ${TMPDIR}' EXIT
 
@@ -103,6 +104,7 @@ mv ${TMPDIR}/cozystack.io_applicationdefinitions.yaml \
 mv ${TMPDIR}/backups.cozystack.io*.yaml ${BACKUPS_CORE_CRDDIR}/
 mv ${TMPDIR}/strategy.backups.cozystack.io*.yaml ${BACKUPSTRATEGY_CRDDIR}/
 mv ${TMPDIR}/forklift.cozystack.io*.yaml ${MIGRATION_CRDDIR}/
+mv ${TMPDIR}/cozystack.io_workerclasses.yaml ${WORKER_CRDDIR}/
 
 mv ${TMPDIR}/*.yaml ${COZY_CONTROLLER_CRDDIR}/
 

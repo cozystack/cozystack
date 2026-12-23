@@ -1,0 +1,20 @@
+suite: tenant image sources policy
+templates:
+  - templates/tenant-image-sources-policy.yaml
+release:
+  name: cozystack-basics
+  namespace: cozy-system
+capabilities:
+  apiVersions:
+    - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+tests:
+  - it: renders the policy and its binding where the ValidatingAdmissionPolicy API is served
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: spec.policyName
+          value: cozystack-tenant-image-sources-policy
+        documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicyBinding
