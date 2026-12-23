@@ -4,16 +4,18 @@
 # bearer token, asks a SubjectAccessReview and forwards a rebuilt query to
 # the tenant's log store.
 #
-# Two sibling tenants, A (logsa) and B (logsb), both under tenant-test, so
-# both resolve to the root log store. A viewer of A reads A's logs and is
-# refused B's; parameters and headers a client adds cannot widen the scope
-# (the proxy forces the namespace filter and tenant 0:0); a live tail stays
-# open and keeps delivering lines past 60s.
+# Two sibling tenants, A (logsa) and B (logsb), both under tenant-test and
+# neither with a Monitoring of its own, so both are labelled with the root
+# tenant, which the proxy answers with 409. The suite then points both at a
+# store it seeds in A. A viewer of A reads A's logs and is refused B's;
+# parameters and headers a client adds cannot widen the scope (the proxy
+# forces the namespace filter and tenant 0:0); a live tail stays open and
+# keeps delivering lines past 60s.
 #
 # Not covered here: the OIDC gatekeeper (oauth2-proxy) in front of nginx,
 # because driving a Keycloak login needs a browser; and Fluent Bit writing
-# real pod logs, because the root log store is off in e2e and this suite
-# seeds its own (log-store.yaml).
+# real pod logs, because the store is the suite's own (log-store.yaml) and
+# nothing ships logs to it.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
