@@ -238,6 +238,10 @@ type BackupStatus struct {
 	Phase     string       `json:"phase,omitempty"`
 	Error     string       `json:"error,omitempty"`
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// ReconciliationStartedAt is when CloudNativePG last moved the Backup to
+	// started. StartedAt is no substitute while a plugin backup runs: CNPG
+	// fills it from the plugin's response, once the backup is over.
+	ReconciliationStartedAt *metav1.Time `json:"reconciliationStartedAt,omitempty"`
 	// BeginWal and EndWal record the WAL boundaries the backup spans.
 	// EndWal is the WAL filename CNPG flushes after pg_stop_backup; CNPG
 	// only sets it once the upload to object storage succeeds, so the
