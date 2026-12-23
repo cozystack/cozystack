@@ -356,11 +356,10 @@ true
 The PortClaims of the VM's secondary interfaces, as JSON keyed by VPC name:
 {"virtualprivatecloud-<network>": {"name": ..., "spec": ...}}. cozyplane binds
 a secondary claim by its spec.vpcRef, so the chart finds its claims by that
-and by the release label, never by the name: a name derived from the VM and
-the network can belong to another VM ("web" with network "db" against VM
-"web-db"). The name of a claim that does not exist yet is a hash, unique and
-otherwise meaningless. "spec" is the live claim's spec, absent for a new one,
-and "restored" says a backup restore recreated it.
+and by the release label, never by the name, so a claim keeps the name it was
+created with whatever names this chart gives new ones; see
+virtual-machine.claimName for those. "spec" is the live claim's spec, absent
+for a new one, and "restored" says a backup restore recreated it.
 
 Each network in the values gets an entry. So does a VPC the running
 VirtualMachineInstance still has an interface in after the network left the
@@ -387,7 +386,7 @@ is rendered back as it is until the instance stops using it.
 {{- end -}}
 {{- range $net := (.Values.networks | default .Values.subnets | default list) -}}
 {{-   $vpc := printf "virtualprivatecloud-%s" $net.name -}}
-{{-   $_ := set $out $vpc (get $existing $vpc | default (dict "name" (printf "%s-%s" $vm (sha256sum (printf "%s/%s" $vm $net.name) | trunc 10)))) -}}
+{{-   $_ := set $out $vpc (get $existing $vpc | default (dict "name" (include "virtual-machine.claimName" (list $vm $net.name)))) -}}
 {{- end -}}
 {{- $vmi := lookup "kubevirt.io/v1" "VirtualMachineInstance" .Release.Namespace $vm | default dict -}}
 {{- range $n := (dig "spec" "networks" (list) $vmi) -}}
@@ -398,6 +397,23 @@ is rendered back as it is until the instance stops using it.
 {{-   end -}}
 {{- end -}}
 {{- $out | toJson -}}
+{{- end }}
+
+{{/*
+The name of a new PortClaim beside the VM's own, from the VM's full name and
+the parts that tell it apart, joined by dots: <vm>.<network> for an additional
+interface. An EndpointAttachment names a claim, so the name is one a person can
+write. A dot cannot occur in the name of a VM, so no VM's own claim, which is
+named after the VM, can equal it. cozyplane copies a claim's name into a label
+on its Port, which holds 63 characters; a longer name falls back to the VM's
+name, cut to fit, and a hash of the parts. Call as (list <vm> <part>...).
+*/}}
+{{- define "virtual-machine.claimName" -}}
+{{- $name := join "." . -}}
+{{- if gt (len $name) 63 -}}
+{{- $name = printf "%s-%s" (index . 0 | trunc 52 | trimSuffix "-") (sha256sum $name | trunc 10) -}}
+{{- end -}}
+{{- $name -}}
 {{- end }}
 
 {{/*

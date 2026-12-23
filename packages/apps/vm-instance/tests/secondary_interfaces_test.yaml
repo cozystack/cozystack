@@ -70,14 +70,14 @@ tests:
               multus:
                 networkName: tenant-test/virtualprivatecloud-storage
 
-  # A new claim's name is a hash of the VM and the network: unique, and the
-  # same in every template of one render.
+  # A new claim is named <vm>.<network>, the name an EndpointAttachment's
+  # portClaimRef is written with.
   - it: lists the secondary claims on the pod
     template: templates/vm.yaml
     asserts:
       - equal:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
-          value: test-vm-9d13d96daf,test-vm-002fdcb0f3
+          value: test-vm.back,test-vm.storage
 
   - it: keeps the pod interface on the default network without primaryNetwork
     template: templates/vm.yaml
@@ -88,7 +88,18 @@ tests:
           path: spec.template.metadata.annotations["sdn.cozystack.io/vpc"]
       - equal:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
-          value: test-vm-9d13d96daf,test-vm-002fdcb0f3
+          value: test-vm.back,test-vm.storage
+
+  # cozyplane copies a claim's name into a label on its Port, 63 characters.
+  - it: falls back to a hashed name when the readable one is too long
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: a-network-whose-name-is-as-long-as-a-label-may-get-in-kubernetes
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+          pattern: ^test-vm-[0-9a-f]{10}$
 
   - it: lists no secondary claims without networks
     template: templates/vm.yaml
@@ -122,7 +133,7 @@ tests:
     template: templates/portclaim.yaml
     documentSelector:
       path: metadata.name
-      value: test-vm-9d13d96daf
+      value: test-vm.back
     asserts:
       - equal:
           path: spec
@@ -139,7 +150,7 @@ tests:
     template: templates/portclaim.yaml
     documentSelector:
       path: metadata.name
-      value: test-vm-002fdcb0f3
+      value: test-vm.storage
     asserts:
       - equal:
           path: spec

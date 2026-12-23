@@ -1,9 +1,8 @@
 suite: a secondary interface against the PortClaims and the instance that exist
 
 # The chart finds a secondary interface's claim by its VPC and the release
-# label, not by its name: a name made of the VM's and the network's names is
-# not unique ("web" with network "db" against "web-db"), and claims the chart
-# created before keep the names they were given.
+# label, not by its name, so a claim an earlier chart created keeps the name it
+# was given: renaming it would release its address and MAC.
 release:
   name: test-vm
   namespace: tenant-test
