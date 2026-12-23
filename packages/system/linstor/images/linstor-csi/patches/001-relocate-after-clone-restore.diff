@@ -6,7 +6,7 @@ Drop when: a linstor-csi release that includes that pull request, or an
 equivalent rebalance in LINSTOR itself, is the version built here.
 
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
-index 5849b81..a751274 100644
+index 5849b81..90f724b 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
 @@ -610,6 +610,14 @@ func (s *Linstor) Clone(ctx context.Context, vol, src *volume.Info, params *volu
@@ -39,10 +39,12 @@ index 5849b81..a751274 100644
  	logger.Debug("reconcile extra properties")
  
  	err = s.reconcileInheritedProperties(ctx, vol)
-@@ -2316,6 +2332,121 @@ func (s *Linstor) reconcileResourcePlacement(ctx context.Context, vol *volume.In
+@@ -2316,6 +2332,123 @@ func (s *Linstor) reconcileResourcePlacement(ctx context.Context, vol *volume.In
  	return nil
  }
  
++// propertyRelocationTriggered holds the name of the resource whose relocation was started. Clones and restores copy
++// the properties of their source, so a marker naming another resource was inherited and does not count.
 +const propertyRelocationTriggered = "Aux/csi-relocation-triggered"
 +
 +// relocateResources migrates replicas from their current nodes to the nodes that
@@ -63,7 +65,7 @@ index 5849b81..a751274 100644
 +		return fmt.Errorf("failed to get resource definition: %w", err)
 +	}
 +
-+	if rd.Props[propertyRelocationTriggered] != "" {
++	if rd.Props[propertyRelocationTriggered] == volID {
 +		logger.Debug("relocation already triggered, skipping")
 +		return nil
 +	}
@@ -124,7 +126,7 @@ index 5849b81..a751274 100644
 +
 +	// Mark relocation as triggered before starting migrations.
 +	err = s.client.ResourceDefinitions.Modify(ctx, volID, lapi.GenericPropsModify{
-+		OverrideProps: map[string]string{propertyRelocationTriggered: "true"},
++		OverrideProps: map[string]string{propertyRelocationTriggered: volID},
 +	})
 +	if err != nil {
 +		return fmt.Errorf("failed to set relocation property: %w", err)
@@ -163,10 +165,10 @@ index 5849b81..a751274 100644
  	snapshotId, err := volume.ParseSnapshotId(id)
 diff --git a/pkg/client/linstor_relocate_test.go b/pkg/client/linstor_relocate_test.go
 new file mode 100644
-index 0000000..8454ec1
+index 0000000..6e6867e
 --- /dev/null
 +++ b/pkg/client/linstor_relocate_test.go
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,136 @@
 +package client
 +
 +import (
@@ -251,6 +253,11 @@ index 0000000..8454ec1
 +		migrated   bool
 +	}{
 +		{name: "moved to the optimal node", migrated: true},
++		{
++			name:     "marker inherited from the source does not count",
++			rdProps:  map[string]string{propertyRelocationTriggered: relocateSource},
++			migrated: true,
++		},
 +		{
 +			name:    "already triggered for this volume",
 +			rdProps: map[string]string{propertyRelocationTriggered: relocateTarget},
