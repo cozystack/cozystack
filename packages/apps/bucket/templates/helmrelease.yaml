@@ -1,3 +1,9 @@
+{{- /*
+The bucket-system release only carries the per-user credentials. Without
+users it would be an empty release, and Helm waits out the whole timeout
+on an empty release, which keeps this one from becoming ready.
+*/ -}}
+{{- if .Values.users }}
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -23,3 +29,4 @@ spec:
   values:
     bucketName: {{ .Release.Name }}
     users: {{- include "cozy-lib.yaml.toYaml" (list .Values.users "users") | nindent 6 }}
+{{- end }}

@@ -21,8 +21,7 @@ tests:
               readonly: true
             Bob_1: {}
 
-  - it: hands on an empty map when there are no users
+  - it: renders no bucket-system release when there are no users
     asserts:
-      - equal:
-          path: spec.values.users
-          value: {}
+      - hasDocuments:
+          count: 0
