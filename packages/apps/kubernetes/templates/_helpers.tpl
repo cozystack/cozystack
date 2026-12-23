@@ -358,6 +358,13 @@ empty when the cluster runs on the default network.
 {{- end }}
 
 {{/*
+External hostname of the tenant apiserver.
+*/}}
+{{- define "kubernetes.apiServerHost" -}}
+{{- .Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .)) -}}
+{{- end -}}
+
+{{/*
 Labels that show an exposure object among the resources of the application.
 */}}
 {{- define "kubernetes.exposureLabels" -}}
