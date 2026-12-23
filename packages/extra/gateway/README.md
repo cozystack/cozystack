@@ -12,6 +12,8 @@ The `apps/tenant` chart writes a namespace label `namespace.cozystack.io/gateway
 
 Owning a separate Gateway makes sense for: a tenant that needs its own LB IP (DNS already pinned, firewall rule on a specific address), a tenant whose apex is not derived from the parent (custom `host`, e.g. `customer1.io` not under the platform apex — the ancestor's cert/Issuer can't cover it), or a tenant that wants its own ACME account / cert authority. Otherwise leave `gateway` unset and inherit.
 
+An application may also bring listeners of its own: outside `certMode: edge` the Gateway sets `spec.allowedListeners` to the same label selector, so a `ListenerSet` attaches from exactly the namespaces whose routes the HTTPS listeners admit. The controller leaves such a set and the routes parented to it alone, and renders neither a listener nor a `Certificate` for their hostnames. An edge-terminated Gateway admits no `ListenerSet`, because it serves plain HTTP on port 80 only.
+
 ## Cert mode: HTTP-01 (default) vs DNS-01 (opt-in) vs existing Secret vs edge
 
 The platform-wide `publishing.certificates.solver` value selects how the controller sources TLS certificates for the tenant Gateway. Setting `publishing.certificates.wildcardSecretName` switches to a third mode (existing Secret) that overrides the solver entirely, and putting the tenant's GatewayClass in `gateway.edgeTerminatedClasses` switches to a fourth that issues nothing at all — see below.

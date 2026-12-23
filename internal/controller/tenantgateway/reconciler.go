@@ -1737,6 +1737,7 @@ func (r *Reconciler) renderGateway(tgw *gatewayv1alpha1.TenantGateway, dynHostna
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: gatewayv1.ObjectName(className),
 			Listeners:        listeners,
+			AllowedListeners: buildAllowedListeners(tgw),
 		},
 	}
 	if err := controllerutil.SetControllerReference(tgw, gw, r.Scheme); err != nil {

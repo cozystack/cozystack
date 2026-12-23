@@ -134,6 +134,31 @@ func buildAllowedRoutes(tgw *gatewayv1alpha1.TenantGateway) *gatewayv1.AllowedRo
 	}
 }
 
+// buildAllowedListeners computes which namespaces may attach a
+// ListenerSet to this Gateway: the ones buildAllowedRoutes admits
+// routes from, by the same selector, so a namespace that may publish a
+// hostname through a route may publish it through a listener of its own
+// and no other namespace may.
+//
+// Edge gets none, which Gateway API reads as "no ListenerSets". TLS
+// ends at the class provider there and the Gateway serves plain HTTP on
+// port 80 alone, so a set carrying an HTTPS or a TLS-passthrough
+// listener would open a port nothing forwards to. Leaving the field out
+// has the set report NotAllowed instead of being accepted and never
+// reached.
+func buildAllowedListeners(tgw *gatewayv1alpha1.TenantGateway) *gatewayv1.AllowedListeners {
+	if tgw.Spec.CertMode == gatewayv1alpha1.CertModeEdge {
+		return nil
+	}
+	routes := buildAllowedRoutes(tgw).Namespaces
+	return &gatewayv1.AllowedListeners{
+		Namespaces: &gatewayv1.ListenerNamespaces{
+			From:     routes.From,
+			Selector: routes.Selector,
+		},
+	}
+}
+
 // buildHTTPListenerAllowedRoutes returns a strictly narrower
 // allowedRoutes for the port-80 listener: only the tenant namespace,
 // where both the controller-owned http→https redirect HTTPRoute and
