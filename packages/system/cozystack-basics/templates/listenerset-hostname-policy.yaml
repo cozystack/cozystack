@@ -1,0 +1,82 @@
+{{- /* Render only where the ValidatingAdmissionPolicy API is served (GA since Kubernetes 1.30; the management cluster requires 1.33+). Same guard as packages/core/platform/templates/deletion-protection.yaml. */}}
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
+# Counterpart of cozystack-gateway-hostname-policy for the listeners an
+# application brings in a ListenerSet of its own. A policy apart rather than
+# one more resource on the Gateway rule, because the two disagree about a
+# listener that names no hostname.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-listenerset-hostname-policy
+  labels:
+    internal.cozystack.io/managed-by-cozystack: ""
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["gateway.networking.k8s.io"]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["listenersets"]
+  matchConditions:
+  - name: tenant-namespace
+    expression: object.metadata.namespace.startsWith("tenant-")
+  variables:
+  - name: tenantHost
+    expression: >-
+      (namespaceObject != null &&
+       has(namespaceObject.metadata.labels) &&
+       "namespace.cozystack.io/host" in namespaceObject.metadata.labels)
+         ? namespaceObject.metadata.labels["namespace.cozystack.io/host"]
+         : ""
+  validations:
+  # A listener without a hostname matches every name on the address, which a
+  # ListenerSet shares with the Gateway it attaches to and with every other
+  # set on it. The Gateway policy lets such a listener through, because the
+  # tenant Gateway's own port-80 listener is one; no application needs it.
+  # The rule reads no label, so the fail-open exception below does not
+  # reach it.
+  #
+  # TCP is exempt because the Gateway API CRDs refuse a hostname on it: the
+  # stream carries no name to match. Such a listener owns its port on the
+  # shared Gateway instead, so what bounds it is the port, and it is kept off
+  # 80 and 443, where the listeners routed by hostname sit. Which set gets any
+  # other port is settled between listeners by the Gateway, not here: a policy
+  # sees one object at a time.
+  - expression: >-
+      !has(object.spec.listeners) ||
+      object.spec.listeners.all(l,
+        (has(l.hostname) && l.hostname != "") ||
+        (l.protocol == "TCP" && !(l.port in [80, 443]))
+      )
+    messageExpression: >-
+      "every ListenerSet listener must name a hostname, except a TCP one on a port other than 80 and 443: without it a listener would match every name on the shared Gateway address (namespace " + object.metadata.namespace + ")"
+    reason: Forbidden
+  # The Gateway policy's rule as it stands, its fail-open exception for a
+  # namespace without the host label included; see
+  # docs/security/threat-model.md.
+  - expression: >-
+      variables.tenantHost == "" ||
+      !has(object.spec.listeners) ||
+      object.spec.listeners.all(l,
+        !has(l.hostname) ||
+        l.hostname.lowerAscii() == variables.tenantHost.lowerAscii() ||
+        l.hostname.lowerAscii().endsWith("." + variables.tenantHost.lowerAscii())
+      )
+    messageExpression: >-
+      "ListenerSet listener hostname must equal " + variables.tenantHost +
+      " or end with ." + variables.tenantHost +
+      " (namespace " + object.metadata.namespace + " carries label namespace.cozystack.io/host=" + variables.tenantHost + ")"
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-listenerset-hostname-policy
+  labels:
+    internal.cozystack.io/managed-by-cozystack: ""
+spec:
+  policyName: cozystack-listenerset-hostname-policy
+  validationActions: [Deny]
+{{- end }}
