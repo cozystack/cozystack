@@ -32,10 +32,10 @@
        per VPC and at most 16 secondary ones, and refuses the pod otherwise,
        after the VM is created; the same limits are refused here first. */ -}}
 {{- $cozyplaneSDN := .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
-{{- if and (or $primaryVPC $primary.ip $primary.extraAddresses) (not $cozyplaneSDN) }}
+{{- if and (or $primaryVPC $primary.ip) (not $cozyplaneSDN) }}
 {{-   fail "primaryNetwork puts the VM's pod interface in a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: it needs the cozyplane networking variant. Leave primaryNetwork empty; networks lists the VM's additional interfaces" }}
 {{- end }}
-{{- if and (not $primaryVPC) (or $primary.ip $primary.extraAddresses) }}
+{{- if and (not $primaryVPC) $primary.ip }}
 {{-   fail "primaryNetwork sets an address but names no VirtualPrivateCloud: an address can be given only in a VPC. Name the VPC in primaryNetwork.name, or remove the address" }}
 {{- end }}
 {{- if and $cozyplaneSDN (gt (len $networks) 16) }}
