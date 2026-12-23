@@ -2836,24 +2836,7 @@ func (r *RestoreJobReconciler) purgeExistingCluster(ctx context.Context, namespa
 // Cluster + PVCs are fully gone so the next chart render lands
 // bootstrap.recovery on a clean slate. Idempotent.
 func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, namespace, name string, suspend bool) error {
-	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("get HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	currentSuspend, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
-	if currentSuspend == suspend {
-		return nil
-	}
-	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
-		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	return nil
+	return r.setHelmReleaseSuspended(ctx, namespace, name, suspend)
 }
 
 // cnpgTargetHelmActionInFlight reports whether helm-controller is running,

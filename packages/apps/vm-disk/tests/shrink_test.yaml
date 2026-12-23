@@ -1,0 +1,83 @@
+suite: vm-disk refuses to shrink
+
+# A PersistentVolumeClaim cannot be shrunk. A smaller storage used to be
+# accepted silently: the release succeeded and the VMDisk reported the
+# smaller size while the disk kept its original one. The chart now fails.
+release:
+  name: test-vm-disk
+  namespace: tenant-test
+templates:
+  - templates/pvc-resize-hook.yaml
+tests:
+  - it: rejects a storage smaller than the existing claim
+    set:
+      storage: 20Gi
+    kubernetesProvider:
+      scheme:
+        "v1/PersistentVolumeClaim":
+          gvr: {version: v1, resource: persistentvolumeclaims}
+          namespaced: true
+      objects:
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {resources: {requests: {storage: 25Gi}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'VMDisk storage cannot be reduced: the disk is 25Gi, the requested size is 20Gi'
+
+  - it: shows a claim recorded in bytes in Gi
+    set:
+      storage: 4Gi
+    kubernetesProvider:
+      scheme:
+        "v1/PersistentVolumeClaim":
+          gvr: {version: v1, resource: persistentvolumeclaims}
+          namespaced: true
+      objects:
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {resources: {requests: {storage: "5368709120"}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the disk is 5Gi, the requested size is 4Gi. Set storage back to 5Gi or larger'
+
+  - it: compares sizes, not their spelling
+    set:
+      storage: 25600Mi
+    kubernetesProvider:
+      scheme:
+        "v1/PersistentVolumeClaim":
+          gvr: {version: v1, resource: persistentvolumeclaims}
+          namespaced: true
+      objects:
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {resources: {requests: {storage: 25Gi}}}
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: still resizes a larger storage
+    set:
+      storage: 30Gi
+    kubernetesProvider:
+      scheme:
+        "v1/PersistentVolumeClaim":
+          gvr: {version: v1, resource: persistentvolumeclaims}
+          namespaced: true
+      objects:
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {resources: {requests: {storage: 25Gi}}}
+    asserts:
+      - containsDocument: {kind: Job, apiVersion: batch/v1}
+        documentSelector: {path: kind, value: Job}
+
+  - it: renders nothing for a new disk
+    set:
+      storage: 5Gi
+    asserts:
+      - hasDocuments: {count: 0}

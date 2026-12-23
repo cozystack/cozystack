@@ -20,7 +20,9 @@
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
        and MAC through the upgrade. Without a VPC the claim pins the VM's
-       default-network address and MAC instead. */}}
+       default-network address and MAC instead. The requested address is part of
+       the immutable spec too: vm.yaml refuses a change to it, and a VPC claim a
+       backup restore recreated is rendered back as it is. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
@@ -32,7 +34,66 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ $vpc | quote }}
+  {{- $restored := include "virtual-machine.restoredPortClaim" (list . (index $networks 0)) | fromJson }}
+  {{- with ((index $networks 0).ip | default $restored.ip) }}
+  ip: {{ toString . | quote }}
+  {{- end }}
+  {{- with $restored.mac }}
+  mac: {{ . | quote }}
+  {{- end }}
 {{- else }}
 spec: {}
+{{- end }}
+{{- /* One claim per secondary interface, in that interface's VPC, so it keeps
+       its address and MAC across restarts and migrations as the pod interface
+       does. vm.yaml lists them in sdn.cozystack.io/port-claims; cozyplane
+       matches each to the interface in the VPC its vpcRef names. Removing a
+       network deletes its claim, which is how its address changes. */}}
+{{- range $i, $net := $networks }}
+{{- if gt $i 0 }}
+{{- $claimName := include "virtual-machine.portClaimName" (list $ $i $net) }}
+{{- $restored := include "virtual-machine.restoredPortClaim" (list $ $net $claimName) | fromJson }}
+---
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ $claimName }}
+  labels:
+    {{- include "virtual-machine.labels" $ | nindent 4 }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ printf "virtualprivatecloud-%s" $net.name | quote }}
+  {{- with ($net.ip | default $restored.ip) }}
+  ip: {{ toString . | quote }}
+  {{- end }}
+  {{- with $restored.mac }}
+  mac: {{ . | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- /* One claim per secondary address, a child of the claim of the interface
+       it is added to. cozyplane finds them by parentRef when the launcher pod
+       starts, so the pod lists none of them, and an address added or removed
+       reaches the VM at its next start. */}}
+{{- range $i, $net := $networks }}
+{{- range $addr := ($net.extraAddresses | default list) }}
+---
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ include "virtual-machine.addressClaimName" (list $ $i $net $addr) }}
+  labels:
+    {{- include "virtual-machine.labels" $ | nindent 4 }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ printf "virtualprivatecloud-%s" $net.name | quote }}
+  parentRef:
+    name: {{ include "virtual-machine.portClaimName" (list $ $i $net) }}
+  {{- with $addr.ip }}
+  ip: {{ toString . | quote }}
+  {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

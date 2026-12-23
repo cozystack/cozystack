@@ -1,0 +1,148 @@
+suite: a cozyplane VM carries further addresses on an interface
+
+# A secondary address is a PortClaim whose parentRef names the claim of the
+# interface it is added to. The pod lists none of them: cozyplane finds the
+# children of the pod's interface claims when the launcher pod starts.
+release:
+  name: test-vm
+  namespace: tenant-test
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+  networks:
+    - name: front
+      extraAddresses:
+        - name: web
+        - name: mail
+          ip: 10.10.0.9
+    - name: back
+      extraAddresses:
+        - name: db
+tests:
+  - it: renders a child claim of the primary interface for each of its addresses
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-web
+    asserts:
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-front
+            parentRef:
+              name: test-vm
+
+  - it: passes a requested address on to the child claim
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-mail
+    asserts:
+      - equal:
+          path: spec.ip
+          value: 10.10.0.9
+      - equal:
+          path: spec.parentRef.name
+          value: test-vm
+
+  - it: renders a child claim of a secondary interface in that interface's VPC
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-back-db
+    asserts:
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-back
+            parentRef:
+              name: test-vm-back
+
+  - it: lists only interface claims on the pod
+    template: templates/vm.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claim"]
+          value: test-vm
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+          value: test-vm-back
+
+  - it: renders no child claim without extra addresses
+    template: templates/portclaim.yaml
+    set:
+      networks:
+        - name: front
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: refuses more than 8 addresses on an interface
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: front
+          extraAddresses:
+            - {name: a1}
+            - {name: a2}
+            - {name: a3}
+            - {name: a4}
+            - {name: a5}
+            - {name: a6}
+            - {name: a7}
+            - {name: a8}
+            - {name: a9}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses lists 9 addresses; cozyplane adds at most 8 to an interface'
+
+  - it: refuses an address whose claim would take a secondary interface's name
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: front
+          extraAddresses:
+            - name: back
+        - name: back
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses\[0\] is named "back", and its PortClaim test-vm-back would take the name networks\[1\] already uses'
+
+  - it: refuses one address name twice on an interface
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: front
+          extraAddresses:
+            - name: web
+            - name: web
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses\[1\] is named "web", and its PortClaim test-vm-web would take the name networks\[0\]\.extraAddresses\[0\] already uses'
+
+  - it: refuses an address that is not canonical
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: front
+          extraAddresses:
+            - name: web
+              ip: 010.10.0.9
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses\[0\]\.ip \(010\.10\.0\.9\) must be'

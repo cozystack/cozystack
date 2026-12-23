@@ -64,6 +64,10 @@ spec:
         # release, which is the only thing that re-runs the lookups.
         - name: BACKUP_DEFAULT_OBJECTS_BACKUPCLASS
           value: cozy-default
+        # The default Snapshot strategy is bound by the snapshot class, not by
+        # cozy-default, and is rendered behind the lookup of its own CRD.
+        - name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
+          value: Snapshot/cozy-default-snapshot
         - name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAME
           value: {{ .Release.Name | quote }}
         - name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAMESPACE

@@ -66,7 +66,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Name rewrite_tag\n\s+Match kube\.\*\n\s+Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.\$TAG false\n\s+Rule \$kubernetes_namespace_name \^\(tenant-b\)\$ tenant\.tenant-b\.\$TAG false\n'
+          pattern: 'Name rewrite_tag\n\s+Match kube\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.\$TAG false\n\s+Rule \$kubernetes_namespace_name \^\(tenant-b\)\$ tenant\.tenant-b\.\$TAG false\n'
 
   - it: writes one output per monitored tenant, to that tenant's vlinsert
     asserts:
@@ -86,14 +86,20 @@ tests:
           path: data["fluent-bit.conf"]
           pattern: 'Match tenant\.tenant-b\.\*\n\s+Set tenant tenant-b\n'
 
-  - it: leaves unlabelled, empty-labelled and global.target namespaces on the default outputs
+  - it: leaves unlabelled namespaces on the default outputs
     asserts:
       - notMatchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'cozy-system|tenant-empty|tenant-inherits-root'
+          pattern: 'cozy-system'
       - notMatchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'tenant\.tenant-root\.|\(tenant-root\)|Host vlinsert-generic\.\.svc|tenant\.\.'
+
+  - it: keeps only the platform's logs of a namespace with no store below global.target
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Condition Key_value_matches kubernetes_namespace_name \^\(tenant-empty\|tenant-inherits-root\)\$\n\s+Set cozy_platform_only true\n'
 
   - it: keeps global.target on the default outputs
     asserts:

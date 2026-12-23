@@ -63,6 +63,12 @@ rules:
 - apiGroups: ["cdi.kubevirt.io"]
   resources: ["datavolumes"]
   verbs: ["get", "list", "delete"]
+# A backup records the address and MAC each cozyplane PortClaim of the VM
+# pinned; an in-place restore deletes a claim that pins another identity, so
+# the restored one can pin the recorded identity again.
+- apiGroups: ["sdn.cozystack.io"]
+  resources: ["portclaims"]
+  verbs: ["get", "list", "delete"]
 # Kubernetes strategy: read where a tenant cluster keeps its etcd prefix, and
 # stop and resume its control plane, worker pools and cluster-autoscaler around
 # an in-place restore.
@@ -244,3 +250,30 @@ rules:
 - apiGroups: ["kafka.strimzi.io"]
   resources: ["kafkas"]
   verbs: ["get", "list", "watch"]
+# Snapshot strategy. A disk snapshot restored into a new VMDisk creates that
+# VMDisk, and deletes it again only when the restore fails or its RestoreJob
+# is deleted unfinished.
+- apiGroups: ["apps.cozystack.io"]
+  resources: ["vmdisks"]
+  verbs: ["create", "delete"]
+# A revert keeps a disk's claim aside and creates a new one from the snapshot.
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["update", "patch"]
+# The driver of an unbound volume is read from its StorageClass.
+- apiGroups: ["storage.k8s.io"]
+  resources: ["storageclasses"]
+  verbs: ["get"]
+# A VMDisk snapshot is a CSI VolumeSnapshot, of the class the strategy names
+# or the default one of the disk's driver.
+- apiGroups: ["snapshot.storage.k8s.io"]
+  resources: ["volumesnapshots"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["snapshot.storage.k8s.io"]
+  resources: ["volumesnapshotclasses"]
+  verbs: ["get", "list"]
+# A VMInstance snapshot is a KubeVirt VirtualMachineSnapshot, and its revert a
+# VirtualMachineRestore.
+- apiGroups: ["snapshot.kubevirt.io"]
+  resources: ["virtualmachinesnapshots", "virtualmachinerestores"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

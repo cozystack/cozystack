@@ -1,4 +1,5 @@
 {{- $platform := has .Release.Namespace (list "tenant-root" "cozy-monitoring") }}
+{{- if .Values.components.alerting }}
 {{- range .Values.metricsStorages }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
@@ -64,4 +65,5 @@ spec:
       namespace.cozystack.io/monitoring: {{ $.Release.Namespace }}
   {{- end }}
 {{- break }}
+{{- end }}
 {{- end }}

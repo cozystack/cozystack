@@ -374,7 +374,7 @@
           }
         },
         "monitoringAgents": {
-          "description": "Monitoring agents.",
+          "description": "Monitoring agents. They ship to the Monitoring of the cluster's own tenant or, unless its `monitoringFallback` is `drop`, of its nearest ancestor below tenant-root. Without one they ship only to destinations added through `valuesOverride`, and with none of those they ship nothing.",
           "type": "object",
           "default": {},
           "required": [

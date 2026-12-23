@@ -17,13 +17,18 @@ limitations under the License.
 package observabilityproxy
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
@@ -203,9 +208,299 @@ func TestServerMetricsConcurrency(t *testing.T) {
 	}
 }
 
+func TestServerMetricsTenantStores(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		tenantStores bool
+		want         string
+	}{
+		{"root tenant stores", false, "tenant-root"},
+		{"store of the monitoring label", true, "tenant-a-store"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, Config{Metrics: MetricsConfig{RootTenant: "tenant-root", TenantStores: tt.tenantStores}}, promUpstream)
+			if got := h.status(http.MethodGet, metricsRoot+"api/v1/query?query=up", "good"); got != http.StatusOK {
+				t.Fatalf("query answered %d", got)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if len(h.tenants) != 1 || h.tenants[0] != tt.want || h.stores[0] != "shortterm" {
+				t.Fatalf("read tenants %v, stores %v; want %s/shortterm", h.tenants, h.stores, tt.want)
+			}
+		})
+		// An application root looks its pods and PVCs up before the query;
+		// a lookup in another store would find none and narrow the query
+		// to nothing.
+		t.Run(tt.name+", application root", func(t *testing.T) {
+			cfg := Config{Metrics: MetricsConfig{RootTenant: "tenant-root", TenantStores: tt.tenantStores}}
+			h := newPolicyHarness(t, cfg, appMetricsUpstream([]string{"db-1"}, []string{"data-db-1"}, http.StatusOK), appPolicy, nil)
+			if got := h.status(http.MethodGet, appRoot+"db.main/metrics/api/v1/query?query=up", "good"); got != http.StatusOK {
+				t.Fatalf("query answered %d", got)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if len(h.tenants) != 3 {
+				t.Fatalf("store calls %d, want the pod lookup, the PVC lookup and the query", len(h.tenants))
+			}
+			for _, tenant := range h.tenants {
+				if tenant != tt.want {
+					t.Fatalf("read tenants %v; want every call in %s", h.tenants, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestServerMetricsTenantStoreUnresolved(t *testing.T) {
+	h := newHarness(t, Config{Metrics: MetricsConfig{TenantStores: true}}, promUpstream)
+	h.server.stores = failingStores{}
+	if got := h.status(http.MethodGet, metricsRoot+"api/v1/query?query=up", "good"); got != http.StatusServiceUnavailable {
+		t.Fatalf("unresolved store answered %d, want 503", got)
+	}
+	if n := len(h.requests()); n != 0 {
+		t.Fatalf("upstream saw %d requests", n)
+	}
+}
+
+// TestServerNoStore: a project without a telemetry store is told so, for
+// logs and metrics alike and whether or not metrics come from tenant
+// stores, and nothing is read from the root tenant's stores in its stead.
+func TestServerNoStore(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		tenantStores bool
+		path         string
+	}{
+		{"logs", false, logsRoot + "query?query=*"},
+		{"metrics from the root stores", false, metricsRoot + "api/v1/query?query=up"},
+		{"metrics from tenant stores", true, metricsRoot + "api/v1/query?query=up"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Config{Metrics: MetricsConfig{RootTenant: "tenant-root", TenantStores: tc.tenantStores}}, promUpstream)
+			h.server.stores = noStores{}
+			resp := h.do(http.MethodGet, tc.path, "good", nil, nil)
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			code, body := resp.StatusCode, string(raw)
+			if code != http.StatusConflict || body != "project has no telemetry store\n" {
+				t.Fatalf("answered %d %q, want 409 %q", code, body, "project has no telemetry store\n")
+			}
+			if n := len(h.requests()); n != 0 {
+				t.Fatalf("upstream saw %d requests", n)
+			}
+		})
+	}
+}
+
+type noStores struct{}
+
+func (noStores) Resolve(string) (string, error) { return "", ErrNoStore }
+
+type failingStores struct{}
+
+func (failingStores) Resolve(string) (string, error) {
+	return "", errors.New("namespace cache not synced")
+}
+
 func TestDefaultMetricsUpstreamURL(t *testing.T) {
-	s := NewServer(Config{ClusterDomain: "cozy.local", Metrics: MetricsConfig{RootTenant: "tenant-root"}}, nil, nil, nil, nil)
-	if got, want := s.cfg.Metrics.UpstreamURL("shortterm"), "http://vmselect-shortterm.tenant-root.svc.cozy.local:8481/select/0/prometheus"; got != want {
+	s := NewServer(Config{ClusterDomain: "cozy.local"}, nil, nil, nil, nil)
+	if got, want := s.cfg.Metrics.UpstreamURL("tenant-a", "shortterm"), "http://vmselect-shortterm.tenant-a.svc.cozy.local:8481/select/0/prometheus"; got != want {
 		t.Fatalf("upstream = %s, want %s", got, want)
 	}
+}
+
+// exportUpstream answers the series count with n series and the export
+// with lines series.
+func exportUpstream(n, lines int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/series":
+			data := make([]string, min(n, mustAtoi(r.PostForm.Get("limit"))))
+			for i := range data {
+				data[i] = `{"__name__":"up","i":"` + strconv.Itoa(i) + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"success","data":[`+strings.Join(data, ",")+`]}`)
+		case "/api/v1/export":
+			w.Header().Set("Content-Type", "application/stream+json")
+			for i := range lines {
+				_, _ = io.WriteString(w, `{"metric":{"__name__":"up","i":"`+strconv.Itoa(i)+`"},"values":[1],"timestamps":[1]}`+"\n")
+			}
+		}
+	}
+}
+
+func mustAtoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		panic(err)
+	}
+	return n
+}
+
+func TestServerMetricsExport(t *testing.T) {
+	path := metricsRoot + "api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+
+	h := newHarness(t, Config{}, exportUpstream(3, 3))
+	resp := h.do(http.MethodGet, path, "good", nil, nil)
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Count(string(body), "\n") != 3 {
+		t.Fatalf("export at the cap answered %d with %q", resp.StatusCode, body)
+	}
+	reqs := h.requests()
+	if len(reqs) != 2 || reqs[0].path != "/api/v1/series" || reqs[1].path != "/api/v1/export" {
+		t.Fatalf("upstream requests = %+v", reqs)
+	}
+	if got := reqs[0].form.Get("limit"); got != "4" {
+		t.Errorf("series count limit = %s, want the cap plus one", got)
+	}
+	for _, r := range reqs {
+		if !slices.Equal(r.form["extra_filters[]"], wantMetricsScope) || !slices.Equal(r.form["match[]"], []string{"up"}) {
+			t.Errorf("%s: scope %q, match %q", r.path, r.form["extra_filters[]"], r.form["match[]"])
+		}
+	}
+
+	h = newHarness(t, Config{}, exportUpstream(4, 4))
+	if got := h.status(http.MethodGet, path, "good"); got != http.StatusUnprocessableEntity {
+		t.Errorf("export over the cap answered %d, want 422", got)
+	}
+	if reqs := h.requests(); len(reqs) != 1 {
+		t.Errorf("export over the cap reached the store: %+v", reqs)
+	}
+}
+
+// A series created between the count and the export must not lift the
+// cap: the stream is cut rather than completed, and counted as cut.
+func TestServerMetricsExportCutPastCap(t *testing.T) {
+	h := newHarness(t, Config{}, exportUpstream(3, 5))
+	req, _ := http.NewRequest(http.MethodGet, h.proxy.URL+metricsRoot+"api/v1/export?match[]=up&start="+unix(testNow.Add(-time.Hour)), nil)
+	req.Header.Set("Authorization", "Bearer good")
+	// The cut can come before the headers are flushed or after; either
+	// way the connection breaks instead of the stream completing.
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("export answered %d %q, want a 200 that is cut", resp.StatusCode, body)
+		}
+		if readErr == nil {
+			t.Fatalf("stream past the cap completed with %d lines", strings.Count(string(body), "\n"))
+		}
+		if n := strings.Count(string(body), "\n"); n != 3 {
+			t.Fatalf("%d lines sent before the cut, want the cap of 3", n)
+		}
+	}
+	// ServeHTTP counts the request just before it aborts the connection,
+	// which the client may see first.
+	cut := h.server.requests.WithLabelValues(NamespaceMetrics.String(), "cut")
+	for deadline := time.Now().Add(time.Second); testutil.ToFloat64(cut) == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := testutil.ToFloat64(cut); got != 1 {
+		t.Fatalf("requests counted as cut = %v, want 1 (client error: %v)", got, err)
+	}
+}
+
+// fatSeriesUpstream answers like vmselect: the series list cut at limit,
+// each label set about pad bytes, and one export line per series.
+func fatSeriesUpstream(n, pad int) http.HandlerFunc {
+	filler := strings.Repeat("x", pad)
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/series":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"success","isPartial":false,"data":[`)
+			for i := range min(n, mustAtoi(r.PostForm.Get("limit"))) {
+				if i > 0 {
+					_, _ = io.WriteString(w, ",")
+				}
+				_, _ = io.WriteString(w, `{"__name__":"up","id":"`+filler+`","i":"`+strconv.Itoa(i)+`"}`)
+			}
+			_, _ = io.WriteString(w, `]}`)
+		case "/api/v1/export":
+			for i := range n {
+				_, _ = io.WriteString(w, `{"metric":{"i":"`+strconv.Itoa(i)+`"},"values":[1],"timestamps":[1]}`+"\n")
+			}
+		}
+	}
+}
+
+// The count of a cap-sized list of large label sets runs past any fixed
+// byte budget for the answer; it must still tell under the cap from over.
+func TestServerMetricsExportCountsLargeLabelSets(t *testing.T) {
+	lim := testMetricsLimits()
+	lim.MaxExportSeries = 10000
+	path := metricsRoot + "api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+	for _, tc := range []struct {
+		series, want int
+	}{
+		{9500, http.StatusOK},
+		{10001, http.StatusUnprocessableEntity},
+	} {
+		h := newHarness(t, Config{Metrics: MetricsConfig{Limits: lim}}, fatSeriesUpstream(tc.series, 1000))
+		if got := h.status(http.MethodGet, path, "good"); got != tc.want {
+			t.Errorf("%d series of ~1 KiB answered %d, want %d", tc.series, got, tc.want)
+		}
+	}
+}
+
+func TestServerMetricsExportCountAnswers(t *testing.T) {
+	path := metricsRoot + "api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+	seriesAnswer := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/series" {
+				exportUpstream(1, 1)(w, r)
+				return
+			}
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		upstream http.HandlerFunc
+		want     int
+	}{
+		// Without the export's window vmselect counts the last five
+		// minutes only, and an export over the cap would pass.
+		{"counted over the export's window", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/series" && (r.PostForm.Get("start") == "" || r.PostForm.Get("end") == "") {
+				exportUpstream(1, 1)(w, r)
+				return
+			}
+			exportUpstream(4, 4)(w, r)
+		}, http.StatusUnprocessableEntity},
+		{"store refuses the count", seriesAnswer(http.StatusUnprocessableEntity, `{"status":"error","error":"bad selector"}`), http.StatusUnprocessableEntity},
+		{"partial count", seriesAnswer(http.StatusOK, `{"status":"success","isPartial":true,"data":[{"__name__":"up"}]}`), http.StatusBadGateway},
+		{"count status error", seriesAnswer(http.StatusOK, `{"status":"error","data":[]}`), http.StatusBadGateway},
+		{"truncated count", seriesAnswer(http.StatusOK, `{"status":"success","data":[{"__name__":"up"}`), http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Config{}, tc.upstream)
+			if got := h.status(http.MethodGet, path, "good"); got != tc.want {
+				t.Fatalf("answered %d, want %d", got, tc.want)
+			}
+			for _, r := range h.requests() {
+				if r.path == "/api/v1/export" {
+					t.Fatalf("a refused export reached the store")
+				}
+			}
+		})
+	}
+}
+
+func TestLineCap(t *testing.T) {
+	var out strings.Builder
+	c := &lineCap{w: &out, left: 2}
+	for _, chunk := range []string{"a", "b\nc", "\n", "d"} {
+		if _, err := c.Write([]byte(chunk)); err != nil {
+			if out.String() != "ab\nc\n" {
+				t.Fatalf("wrote %q before refusing", out.String())
+			}
+			return
+		}
+	}
+	t.Fatalf("third line accepted: %q", out.String())
 }

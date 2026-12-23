@@ -40,6 +40,13 @@ spec:
     retentionPeriod: {{ .retentionPeriod | quote }}
     {{- with $diskCap }}
     retentionMaxDiskSpaceUsageBytes: {{ . | quote }}
+    {{- else }}
+    {{- /* Without a disk limit a full volume stops ingestion; with it the
+           store drops its oldest days instead, as the traces stores do.
+           VictoriaLogs refuses to start with both limits, so a store with a
+           byte cap keeps that one alone. */}}
+    extraArgs:
+      retention.maxDiskUsagePercent: "80"
     {{- end }}
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vlstorage" .name "DoNotSchedule") | nindent 4 }}

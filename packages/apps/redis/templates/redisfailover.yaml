@@ -144,7 +144,15 @@ spec:
         - name: REDIS_EXPORTER_LOG_FORMAT
           value: txt
     customConfig:
-      - tcp-keepalive 0
+      {{- /* 300 is the Redis default; written out because a dropped line would leave
+             running pods at the previous value. */}}
+      - tcp-keepalive 300
+      {{- /* Each client holds a 16 KiB reply buffer and up to 16 KiB of query buffer
+             (PROTO_REPLY_CHUNK_BYTES, PROTO_IOBUF_LEN), so a quarter of the memory limit
+             in 32 KiB connections, between 128 and the Redis default of 10000. */}}
+      {{- $redisLimits := include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | fromYaml }}
+      {{- $memoryLimit := include "cozy-lib.resources.toFloat" (dig "limits" "memory" "0" $redisLimits | toString) | float64 }}
+      - maxclients {{ max 128 (min 10000 (div ($memoryLimit | int64) 131072)) }}
       - loglevel notice
       {{- if not .Values.size }}
       - appendonly no

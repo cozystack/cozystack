@@ -89,6 +89,19 @@ spec:
                   Endpoint selects which tenant-facing Service of the application to
                   attach the address to.
                 properties:
+                  address:
+                    description: |-
+                      Address selects one of the further addresses a VM carries on its
+                      primary interface, by the name the VMInstance lists it under in the
+                      first network's extraAddresses. Empty binds the interface's own
+                      address. It applies only to method WholeIP on a backend in a cozyplane
+                      VPC, where the address is the PortClaim <interface claim>-<address>,
+                      a child of the claim the VM's interface is bound by; the controller
+                      reports AddressUnsupported anywhere else. Changing it re-points the
+                      binding without releasing the public address.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
                   serviceName:
                     description: |-
                       ServiceName is a tenant-facing Service of the application, in the
