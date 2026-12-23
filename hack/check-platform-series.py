@@ -24,7 +24,6 @@ VALUES = "packages/system/monitoring-agents/values.yaml"
 NO_TENANT_SERIES = [
     "ALERTS",  # written by vmalert, not by vmagent
     "address_controller_ipaddresses",  # class, phase
-    "aggregator_unavailable_apiservice(_total)?",
     "drbd_.*",
     "goldpinger_.*",
     "keda_build_info",
@@ -35,15 +34,17 @@ NO_TENANT_SERIES = [
     "metallb_.*",
     "node_.*",
     "ovn_.*",
-    "rest_client_requests_total",  # the rule reads job="kube-apiserver"
     "vmagent_remotewrite_pending_data_bytes",  # the rule reads the platform's vmagent
 ]
 
 # Families that carry a tenant's namespace too, since the platform vmagent also
 # scrapes the control planes of tenant clusters, under a job of their own. A
 # rule reads only the management cluster's when each selector names this job.
+# Every pattern ends with ".*".
 MANAGEMENT_JOB = {
+    "aggregator_unavailable_apiservice.*": "kube-apiserver",
     "apiserver_.*": "kube-apiserver",
+    "rest_client_requests_total.*": "kube-apiserver",
     "scheduler_.*": "kube-scheduler",
 }
 

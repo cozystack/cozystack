@@ -130,6 +130,8 @@ EOF
           expr: apiserver_objects{job="kube-apiserver"} > on (resource) apiserver_objects
         - alert: AnotherJob
           expr: apiserver_inflight{job="kube-scheduler"} > 0 and apiserver_storage{exported_job="kube-apiserver"}
+        - alert: OtherApiserverFamilies
+          expr: aggregator_unavailable_apiservice > 0 or rate(rest_client_requests_total[5m]) > 0
 EOF
     if run_check; then
         cat output
@@ -139,6 +141,8 @@ EOF
     grep -q '^apiserver_objects: ' output
     grep -q '^apiserver_inflight: ' output
     grep -q '^apiserver_storage: ' output
+    grep -q '^aggregator_unavailable_apiservice: ' output
+    grep -q '^rest_client_requests_total: ' output
 }
 
 @test "a scheduler family without the job of the management cluster fails" {
