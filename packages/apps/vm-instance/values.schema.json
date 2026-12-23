@@ -121,7 +121,7 @@
       }
     },
     "networks": {
-      "description": "Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. KubeVirt attaches a network added to a running VM at once when the cluster live-updates VMs, with an address from the VPC's pool; the interface takes the address requested here at the VM's next restart.",
+      "description": "Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches a network added to a running VM at once, through a live migration, with the address requested here; otherwise the network is attached at the VM's next restart.",
       "type": "array",
       "default": [],
       "items": {

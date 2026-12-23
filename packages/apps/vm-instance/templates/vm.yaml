@@ -139,6 +139,23 @@ metadata:
   name: {{ include "virtual-machine.fullname" . }}
   labels:
     {{- include "virtual-machine.labels" . | nindent 4 }}
+  {{- /* KubeVirt builds every launcher pod from the running instance, whose
+         annotations are those of the template it was started from. A network
+         added to a running VM is hot-plugged through a migration, so the
+         target pod has the new interface but not its claim in
+         sdn.cozystack.io/port-claims, and cozyplane would give it an address
+         from the pool, a new one at each migration. The lineage webhook reads
+         this map, VPC to claim, off the VM when a launcher pod is created and
+         names the claims of the networks that pod has. A claim the instance
+         still uses after its network left the values is listed too. */}}
+  {{- $claimsByNetwork := dict }}
+  {{- range $vpcName, $claim := $secondaryClaims }}
+  {{- $_ := set $claimsByNetwork (printf "%s/%s" $.Release.Namespace $vpcName) $claim.name }}
+  {{- end }}
+  {{- with $claimsByNetwork }}
+  annotations:
+    networking.cozystack.io/port-claims: {{ toJson . | quote }}
+  {{- end }}
 spec:
   runStrategy: {{ .Values.runStrategy | default "Always" | quote }}
   {{- with $instanceType }}

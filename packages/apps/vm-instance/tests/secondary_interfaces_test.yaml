@@ -107,6 +107,8 @@ tests:
       networks: []
     asserts:
       - notExists:
+          path: metadata.annotations
+      - notExists:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
 
   - it: claims each interface in its own VPC

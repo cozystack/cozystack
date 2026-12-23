@@ -88,6 +88,20 @@ tests:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
           value: test-vm-back
 
+  # The lineage webhook reads this map when a launcher pod is created, so a
+  # network added to a running VM is claimed on the migration target too.
+  - it: publishes each network's claim on the VirtualMachine
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.15
+        - name: storage
+    asserts:
+      - equal:
+          path: metadata.annotations["networking.cozystack.io/port-claims"]
+          value: '{"tenant-test/virtualprivatecloud-back":"test-vm-back","tenant-test/virtualprivatecloud-storage":"test-vm.storage"}'
+
   - it: renders the found claim's spec back, with its MAC
     template: templates/portclaim.yaml
     documentSelector:
@@ -189,6 +203,10 @@ tests:
     set:
       networks: []
     asserts:
+      # A migration target of the running instance still has the interface.
+      - equal:
+          path: metadata.annotations["networking.cozystack.io/port-claims"]
+          value: '{"tenant-test/virtualprivatecloud-back":"test-vm-back"}'
       - notExists:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
       - equal:
