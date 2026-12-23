@@ -9,7 +9,7 @@ using mTLS with the `linstor-client-tls` secret created by the `linstor` package
 
 ## Exposing the UI
 
-### Option 1 — Keycloak-protected Ingress (recommended)
+### Option 1 — Published behind Keycloak (recommended)
 
 The chart ships an `oauth2-proxy` based gatekeeper plus a `KeycloakClient` CRD
 so the UI can be published on `linstor-gui.<root-host>` behind the cluster
@@ -21,9 +21,12 @@ oauth2-proxy before any request reaches the UI or the LINSTOR controller.
 
 To turn it on, add `linstor-gui` to `publishing.exposedServices` in the core
 `cozystack` values (same list that controls `dashboard`). OIDC must be
-enabled (`authentication.oidc.enabled: true`) — if it is not, the Ingress and
-gatekeeper Deployment are deliberately **not** rendered, because the LINSTOR
+enabled (`authentication.oidc.enabled: true`) — if it is not, the public route
+and gatekeeper Deployment are deliberately **not** rendered, because the LINSTOR
 REST API surface must not be exposed unauthenticated.
+
+The public route is an Ingress, or an `HTTPRoute` on the publishing tenant's
+Gateway when `gateway.enabled` is `true`.
 
 Once enabled, the UI is reachable at `https://linstor-gui.<root-host>` and
 authentication is delegated to Keycloak via the `linstor-gui` client
