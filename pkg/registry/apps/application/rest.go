@@ -51,6 +51,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/cozystack/cozystack/internal/controller/tenantclaim"
 	fluxshard "github.com/cozystack/cozystack/internal/fluxshardoperator"
 	"github.com/cozystack/cozystack/pkg/apis/apps/defaulting"
 	"github.com/cozystack/cozystack/pkg/apis/apps/presets"
@@ -226,7 +227,7 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 	}
 
 	// Validate that values don't contain reserved keys (starting with "_")
-	if err := validateNoInternalKeys(app.Spec); err != nil {
+	if err := r.validateNoReservedKeys(app.Spec); err != nil {
 		return nil, apierrors.NewBadRequest(err.Error())
 	}
 
@@ -646,7 +647,7 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 	}
 
 	// Validate that values don't contain reserved keys (starting with "_")
-	if err := validateNoInternalKeys(app.Spec); err != nil {
+	if err := r.validateNoReservedKeys(app.Spec); err != nil {
 		return nil, false, apierrors.NewBadRequest(err.Error())
 	}
 
@@ -1615,6 +1616,31 @@ func validateNoInternalKeys(values *apiextv1.JSON) error {
 	for key := range data {
 		if strings.HasPrefix(key, "_") {
 			return fmt.Errorf("values key %q is reserved (keys starting with '_' are not allowed)", key)
+		}
+	}
+	return nil
+}
+
+// validateNoReservedKeys refuses the keys the platform keeps for itself, in
+// the values and, for a Tenant, in the settings of each module: those are the
+// values of the module's release.
+func (r *REST) validateNoReservedKeys(values *apiextv1.JSON) error {
+	if err := validateNoInternalKeys(values); err != nil || !r.claimBacked() || values == nil || len(values.Raw) == 0 {
+		return err
+	}
+	var spec struct {
+		Modules any `json:"modules"`
+	}
+	if err := json.Unmarshal(values.Raw, &spec); err != nil {
+		return err
+	}
+	modules, _ := spec.Modules.(map[string]any)
+	for module, value := range modules {
+		settings, _ := value.(map[string]any)
+		for key := range settings {
+			if tenantclaim.IsReservedKey(key) {
+				return fmt.Errorf("values key %q is reserved (keys starting with '_' are not allowed)", "modules."+module+"."+key)
+			}
 		}
 	}
 	return nil

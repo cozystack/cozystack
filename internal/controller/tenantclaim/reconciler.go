@@ -421,7 +421,8 @@ func (r *Reconciler) reconcileModules(ctx context.Context, allocation *internalv
 		}
 		moduleValues, err := values.moduleValues(m)
 		if err != nil {
-			notRendered(m, err.Error())
+			// Only a change of the claim helps, and that brings it back.
+			states = append(states, internalv1alpha1.TenantModuleState{Name: m.Key, Release: m.Release, Ready: metav1.ConditionFalse, Reason: "InvalidSettings", Message: m.Release + ": " + err.Error()})
 			continue
 		}
 		hr := &helmv2.HelmRelease{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}

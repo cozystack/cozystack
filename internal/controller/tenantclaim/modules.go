@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -198,7 +199,7 @@ func ModuleEnabled(values map[string]any, m Module) bool {
 
 // moduleValues returns the values of the module release, nil when there are
 // none: modules.<key>, with what the module derives from other Tenant fields
-// on top.
+// on top. Settings holding a reserved key are refused.
 func (v tenantValues) moduleValues(m Module) (*apiextensionsv1.JSON, error) {
 	values := map[string]any{}
 	modules, _ := v[modulesKey].(map[string]any)
@@ -208,6 +209,9 @@ func (v tenantValues) moduleValues(m Module) (*apiextensionsv1.JSON, error) {
 			return nil, fmt.Errorf("modules.%s must be an object", m.Key)
 		}
 		for k, val := range obj {
+			if IsReservedKey(k) {
+				return nil, fmt.Errorf("modules.%s.%s is reserved (keys starting with '_' are not allowed)", m.Key, k)
+			}
 			values[k] = val
 		}
 	}
@@ -229,6 +233,10 @@ func (v tenantValues) moduleValues(m Module) (*apiextensionsv1.JSON, error) {
 	}
 	return &apiextensionsv1.JSON{Raw: raw}, nil
 }
+
+// IsReservedKey reports whether a top-level values key belongs to the
+// platform, which sets such keys through the cozystack-values Secret.
+func IsReservedKey(key string) bool { return strings.HasPrefix(key, "_") }
 
 // annotationKey is the Gateway API AnnotationKey form a tlsOptions key must
 // take: it lands in the gateway release's values and from there on listeners.

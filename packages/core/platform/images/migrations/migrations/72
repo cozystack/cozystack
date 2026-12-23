@@ -156,7 +156,9 @@ printf '%s\n' "$releases" | jq -c '.items[]' | while read -r hr; do
     claim=$(printf '%s\n' "$hr" | jq -c \
       --arg name "$name" --arg ns "$parent" --arg alloc "$namespace" \
       --arg prefix "$LABEL_PREFIX" --argjson modules "$modules" '
-      ((.spec.values // {}) | with_entries(select(.key | startswith("_") | not))) as $values
+      def unreserved: with_entries(select(.key | startswith("_") | not));
+      ((.spec.values // {}) | unreserved
+        | if (.modules | type) == "object" then .modules |= map_values(if type == "object" then unreserved else . end) else . end) as $values
       | ($values + (if $modules == {} then {} else {modules: (($values.modules // {}) + $modules)} end)) as $spec
       | {
           apiVersion: "internal.cozystack.io/v1alpha1",

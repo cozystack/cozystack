@@ -253,7 +253,7 @@ func (r *REST) updateTenant(ctx context.Context, name string, objInfo rest.Updat
 	if app.UID != "" && app.UID != claim.UID {
 		return nil, false, apierrors.NewInvalid(r.gvk.GroupKind(), name, field.ErrorList{field.Invalid(field.NewPath("metadata", "uid"), app.UID, "field is immutable")})
 	}
-	if err := validateNoInternalKeys(app.Spec); err != nil {
+	if err := r.validateNoReservedKeys(app.Spec); err != nil {
 		return nil, false, apierrors.NewBadRequest(err.Error())
 	}
 	emptied, err := r.normalizeSpecNulls(app)

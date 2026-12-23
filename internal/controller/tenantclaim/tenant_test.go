@@ -367,6 +367,49 @@ func TestComputePlaneNeedsItsPackage(t *testing.T) {
 	}
 }
 
+// Module settings cannot set platform keys, also in a claim that did not come
+// through the API: the module is not rendered and not retried, and the claim
+// names the key.
+func TestModuleSettingsCannotSetPlatformKeys(t *testing.T) {
+	settings := map[string]map[string]any{
+		"ingress": {"_cluster": map[string]any{"expose-ingress": "tenant-acme-dev", "expose-external-ips": "203.0.113.10"}},
+		"gateway": {"_cluster": map[string]any{"gateway-attached-namespaces": "tenant-other"}},
+	}
+	for _, m := range Modules {
+		own := settings[m.Key]
+		if own == nil {
+			own = map[string]any{"_namespace": map[string]any{"host": "other.example.org"}}
+		}
+		key := sortedKeys(own)[0]
+		t.Run(m.Key, func(t *testing.T) {
+			e := newEnv(t, boundClaim(map[string]any{m.Key: true, "modules": map[string]any{m.Key: own}}), &cozyv1alpha1.Package{ObjectMeta: metav1.ObjectMeta{Name: "cozystack.computeplane-application"}})
+			e.installTenant("tenant-acme", "dev")
+			res := e.reconcile("tenant-acme", "dev")
+			if exists(e, &helmv2.HelmRelease{}, "tenant-acme-dev", m.Release) {
+				t.Fatalf("release rendered with %s", decode(t, e.release("tenant-acme-dev", m.Release).Spec.Values))
+			}
+			if res.RequeueAfter != 0 {
+				t.Errorf("retried in %s though only a change of the claim helps", res.RequeueAfter)
+			}
+			c := meta.FindStatusCondition(e.getClaim("tenant-acme", "dev").Status.Conditions, ConditionModules)
+			if c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "modules."+m.Key+"."+key) {
+				t.Fatalf("condition %+v", c)
+			}
+
+			// Corrected settings are rendered.
+			cur := e.getClaim("tenant-acme", "dev")
+			cur.Spec.Values = raw(t, map[string]any{m.Key: true, "modules": map[string]any{m.Key: map[string]any{"replicas": 2}}})
+			if err := e.c.Update(e.ctx, cur); err != nil {
+				t.Fatal(err)
+			}
+			e.reconcile("tenant-acme", "dev")
+			if got := decode(t, e.release("tenant-acme-dev", m.Release).Spec.Values); len(got) != 1 || got["replicas"] != float64(2) {
+				t.Fatalf("release values %v", got)
+			}
+		})
+	}
+}
+
 // deleteClaim deletes a claim the way the API does and returns it.
 func (e *env) deleteClaim(ns, name string) {
 	e.t.Helper()

@@ -18,6 +18,7 @@ package application
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,35 @@ func TestTenantModuleSettingsAreDefaultedAndValidated(t *testing.T) {
 	_, err = r.Create(ctx, tenantApp("notobj", "tenant-acme", `{"modules":{"monitoring":true}}`), nil, &metav1.CreateOptions{})
 	if !apierrors.IsInvalid(err) {
 		t.Fatalf("want Invalid for a non-object module, got %v", err)
+	}
+}
+
+// Module settings cannot set platform keys: they are refused on create and on
+// update as an application refuses them, also for a module no schema is known
+// for. Such a key deeper down is a plain setting.
+func TestTenantModuleSettingsRefuseReservedKeys(t *testing.T) {
+	r := newTenantREST(t)
+	ctx := request.WithNamespace(context.Background(), "tenant-acme")
+	if _, err := r.Create(ctx, tenantApp("dev", "tenant-acme", `{"ingress":true}`), nil, &metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, schemas := range []map[string]TenantModuleSource{nil, {"Monitoring": {Plural: "monitorings", OpenAPISchema: testMonitoringSchema}}} {
+		r.SetTenantModules(schemas)
+		for _, path := range []string{"monitoring._namespace", "monitoring._cluster", "ingress._cluster"} {
+			module, key, _ := strings.Cut(path, ".")
+			spec := fmt.Sprintf(`{"modules":{%q:{%q:{"host":"other.example.org"}}}}`, module, key)
+			_, err := r.Create(ctx, tenantApp("bad", "tenant-acme", spec), nil, &metav1.CreateOptions{})
+			if !apierrors.IsBadRequest(err) || !strings.Contains(err.Error(), "modules."+path) {
+				t.Errorf("create with %s: want BadRequest naming the key, got %v", path, err)
+			}
+			_, _, err = r.Update(ctx, "dev", rest.DefaultUpdatedObjectInfo(tenantApp("dev", "tenant-acme", spec)), nil, nil, false, &metav1.UpdateOptions{})
+			if !apierrors.IsBadRequest(err) || !strings.Contains(err.Error(), "modules."+path) {
+				t.Errorf("update with %s: want BadRequest naming the key, got %v", path, err)
+			}
+		}
+	}
+	if _, err := r.Create(ctx, tenantApp("nested", "tenant-acme", `{"modules":{"ingress":{"labels":{"_team":"a"}}}}`), nil, &metav1.CreateOptions{}); err != nil {
+		t.Errorf("a nested key: %v", err)
 	}
 }
 
