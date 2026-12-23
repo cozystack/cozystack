@@ -47,6 +47,7 @@ import { ConfigMapsTab } from "./ConfigMapsTab.tsx"
 import { useApplicationCredentials } from "./use-app-credentials.ts"
 import { CredentialsTab } from "./CredentialsTab.tsx"
 import { LogsTab } from "./LogsTab.tsx"
+import { ObjectsTab } from "./ObjectsTab.tsx"
 
 export function ApplicationDetailPage() {
   const { plural, name } = useParams<{ plural: string; name: string }>()
@@ -157,6 +158,10 @@ export function ApplicationDetailPage() {
     // Other resources: offer only the tabs the instance has content for.
     // Presence is watch-driven, so a tab appears as soon as the chart creates
     // its first matching resource (e.g. while an app is still provisioning).
+    // A bucket is opened for what is in it, so its objects lead.
+    if (kind === "Bucket") {
+      tabs.push({ to: `${base}/objects`, label: "Objects", end: false })
+    }
     if (presence.workloads) {
       tabs.push({ to: `${base}/workloads`, label: "Workloads", end: false })
     }
@@ -262,6 +267,19 @@ export function ApplicationDetailPage() {
                 isLoading={credentials.isLoading}
                 error={credentials.error}
                 onChanged={() => { void credentials.refetch() }}
+              />
+            }
+          />
+          <Route
+            path="objects"
+            element={
+              <ObjectsTab
+                namespace={tenantNamespace ?? ""}
+                instance={instance}
+                credentials={credentials.credentials}
+                isLoading={credentials.isLoading}
+                error={credentials.error}
+                credentialsHref={`${base}/credentials`}
               />
             }
           />
