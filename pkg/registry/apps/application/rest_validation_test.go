@@ -448,6 +448,35 @@ func (f *fakeWarningRecorder) AddWarning(_, text string) { f.warnings = append(f
 // Kubernetes CR that still carries nodeGroups / nodeHealthCheck /
 // maxNodeProvisionTime is accepted (the migration leaves them in place) but the
 // operator is warned that they no longer take effect. Other kinds never warn.
+func TestWarnRemovedBucketUI(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		kindName string
+		specJSON string
+		want     int
+	}{
+		{name: "a bucket with ui on warns", kindName: "Bucket", specJSON: `{"ui":true,"users":{}}`, want: 1},
+		{name: "a bucket with ui off warns too", kindName: "Bucket", specJSON: `{"ui":false}`, want: 1},
+		{name: "a bucket without the field does not warn", kindName: "Bucket", specJSON: `{"locking":true}`},
+		{name: "another kind keeps its own ui field", kindName: "OpenBAO", specJSON: `{"ui":true}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &fakeWarningRecorder{}
+			ctx := warning.WithWarningRecorder(context.Background(), rec)
+			r := &REST{kindName: tt.kindName}
+
+			r.warnRemovedBucketUI(ctx, &appsv1alpha1.Application{Spec: &apiextv1.JSON{Raw: []byte(tt.specJSON)}})
+
+			if len(rec.warnings) != tt.want {
+				t.Fatalf("expected %d warnings, got %v", tt.want, rec.warnings)
+			}
+			if tt.want == 1 && !strings.Contains(rec.warnings[0], "spec.ui is ignored") {
+				t.Errorf("unexpected warning: %s", rec.warnings[0])
+			}
+		})
+	}
+}
+
 func TestWarnRemovedKubernetesFields(t *testing.T) {
 	tests := []struct {
 		name     string

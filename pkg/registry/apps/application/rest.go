@@ -237,6 +237,7 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 	r.warnLegacyPresets(app)
 	r.warnRemovedKubernetesFields(ctx, app)
 	r.warnRemovedUserPasswords(ctx, app)
+	r.warnRemovedBucketUI(ctx, app)
 
 	gErrs, gErr := r.validateGPUBudget(ctx, app, nil)
 	if gErr != nil {
@@ -669,6 +670,7 @@ func (r *REST) updateAttempt(ctx context.Context, name string, objInfo rest.Upda
 	r.warnLegacyPresets(app)
 	r.warnRemovedKubernetesFields(ctx, app)
 	r.warnRemovedUserPasswords(ctx, app)
+	r.warnRemovedBucketUI(ctx, app)
 	r.warnUpgradeIntroducedCollisions(ctx, oldObj, app)
 
 	// Convert Application to HelmRelease
@@ -2377,6 +2379,27 @@ func (r *REST) warnRemovedKubernetesFields(ctx context.Context, app *appsv1alpha
 			warning.AddWarning(ctx, "", fmt.Sprintf(
 				"spec.%s is ignored on the Kubernetes resource since Phase 2: worker pools are managed as separate KubernetesNodes resources (see the kubernetes-nodes chart). The field is stored but has no effect.", key))
 		}
+	}
+}
+
+const bucketKind = "Bucket"
+
+// warnRemovedBucketUI emits a client-facing admission warning when a Bucket
+// still carries spec.ui, the switch of the per-bucket web UI that the chart no
+// longer deploys. Like the Kubernetes fields above the key is still accepted
+// and stored, so a bucket created before the upgrade keeps it until re-edited;
+// warn so an operator setting it is told where the bucket is browsed now
+// instead of getting a silent 200.
+func (r *REST) warnRemovedBucketUI(ctx context.Context, app *appsv1alpha1.Application) {
+	if r.kindName != bucketKind || app == nil || app.Spec == nil || len(app.Spec.Raw) == 0 {
+		return
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(app.Spec.Raw, &values); err != nil {
+		return
+	}
+	if _, present := values["ui"]; present {
+		warning.AddWarning(ctx, "", "spec.ui is ignored: the per-bucket web UI is no longer deployed. The objects of a bucket are browsed in the dashboard, on the bucket's page. The field is stored but has no effect.")
 	}
 }
 

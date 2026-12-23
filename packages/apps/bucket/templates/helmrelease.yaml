@@ -23,4 +23,3 @@ spec:
   values:
     bucketName: {{ .Release.Name }}
     users: {{- include "cozy-lib.yaml.toYaml" (list .Values.users "users") | nindent 6 }}
-    ui: {{ .Values.ui }}
