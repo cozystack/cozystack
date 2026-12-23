@@ -121,6 +121,18 @@ tests:
       - exists:
           path: spec.remoteWrite[1].inlineUrlRelabelConfig
 
+  # Which families the list must hold is checked against the rules by
+  # hack/check-platform-series.py; this pins that the default list is the one
+  # the drop rule is rendered from.
+  - it: renders the default platformSeries into the drop rule
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - matchRegex:
+          path: spec.remoteWrite[0].inlineUrlRelabelConfig[2].if
+          pattern: '^\{__name__!~"up\|kube_\.\*\|(.+\|)?cnpg_\.\*\|(.+\|)?keda_scaled_object_errors_total\|(.+\|)?vm_persistentqueue_bytes_dropped_total"\}$'
+
   - it: leaves the scrapes in routed namespaces to the tenants' own vmagents
     template: templates/vmagent.yaml
     set:

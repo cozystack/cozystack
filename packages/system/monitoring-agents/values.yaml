@@ -16,7 +16,10 @@ global:
 # routed to their own tenant or dropped, as regular expressions over the metric
 # name: what the platform's alert rules, autoscalers, controllers and cost
 # accounting read. A family that is missing here disappears from target for
-# those namespaces.
+# those namespaces; hack/check-platform-series.py fails when a rule in packages/
+# reads one. The dashboards of the applications tenants run (Redis, MariaDB,
+# ClickHouse and the like) are not a platform reader: they show a tenant's
+# applications in that tenant's own Grafana.
 platformSeries:
   - up
   - kube_.*
@@ -31,6 +34,16 @@ platformSeries:
   - kubevirt_.*
   - DCGM_.*
   - gotk_resource_info
+  - ingress_nginx_.*
+  - keda_scaled_object_errors_total
+  - address_controller_ipaddressclaims
+  # OpenCost reads back what its own exporter writes; container_* above covers
+  # the rest of it.
+  - pod_pvc_allocation
+  - kubecost_load_balancer_cost
+  - service_selector_labels
+  - deployment_match_labels
+  - statefulSet_match_labels
   - vl_storage_is_read_only
   - vl_data_size_bytes
   - vl_max_disk_space_usage_bytes
