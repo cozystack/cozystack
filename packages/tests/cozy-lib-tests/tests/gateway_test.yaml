@@ -114,6 +114,56 @@ tests:
       - notExists:
           path: metadata.labels
 
+  - it: takes the host of the tenant itself, whatever its case
+    set:
+      _namespace:
+        host: Alice.example.org
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, hostname: "alice.example.org", secretName: app-tls}]
+    asserts:
+      - equal:
+          path: spec.listeners[0].hostname
+          value: "alice.example.org"
+
+  - it: takes a wildcard under the host of the tenant
+    set:
+      _namespace:
+        host: alice.example.org
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, hostname: "*.apps.alice.example.org", secretName: app-tls}]
+    asserts:
+      - equal:
+          path: spec.listeners[0].hostname
+          value: "*.apps.alice.example.org"
+
+  - it: refuses a hostname outside the domain of the tenant
+    set:
+      _namespace:
+        host: alice.example.org
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, hostname: "app.example.com", secretName: app-tls}]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'hostname "app.example.com" is outside the domain of this tenant, "alice.example.org"'
+
+  - it: refuses a hostname that only ends in the same letters
+    set:
+      _namespace:
+        host: alice.example.org
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, hostname: "malice.example.org", secretName: app-tls}]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'hostname "malice.example.org" is outside the domain of this tenant, "alice.example.org"'
+
   - it: refuses a ListenerSet without a name
     set:
       gatewayTest:
@@ -210,3 +260,114 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "parentRef: name is required"
+
+  - it: takes the ACME solver as the certMode, http01 when none is set
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+    asserts:
+      - equal: {path: 'data["owner"]', value: "http01"}
+
+  - it: takes dns01 from the platform solver
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+      _cluster: {"solver": "dns01"}
+    asserts:
+      - equal: {path: 'data["owner"]', value: "dns01"}
+
+  - it: puts an operator wildcard Secret before the solver
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+      _cluster: {"solver": "http01", "wildcard-secret-name": "wildcard-tls"}
+    asserts:
+      - equal: {path: 'data["owner"]', value: "existingSecret"}
+
+  - it: puts an edge-terminated class before the wildcard Secret
+    set:
+      gatewayTest: {"mode": {"className": " tunnel "}}
+      _cluster: {"gateway-edge-classes": "other, tunnel", "wildcard-secret-name": "wildcard-tls"}
+    asserts:
+      - equal: {path: 'data["owner"]', value: "edge"}
+
+  - it: falls back to the platform class when the owner selects none
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+      _cluster: {"gateway-class-name": "tunnel", "gateway-edge-classes": "tunnel"}
+    asserts:
+      - equal: {path: 'data["owner"]', value: "edge"}
+
+  - it: believes the certMode in the namespace's Secret over the platform values
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+      _cluster: {"solver": "http01"}
+      _namespace: {"gateway": "tenant-root", "gateway-cert-mode": "edge"}
+    asserts:
+      - equal: {path: 'data["namespace"]', value: "edge"}
+      - equal: {path: 'data["own-listener"]', value: ""}
+
+  - it: brings its own listener under http01
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+      _namespace: {"gateway": "tenant-bob", "gateway-cert-mode": "http01"}
+    asserts:
+      - equal: {path: 'data["namespace"]', value: "http01"}
+      - equal: {path: 'data["own-listener"]', value: "true"}
+
+  - it: leaves the certMode unknown when the key is missing, whatever the platform solver
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+      _cluster: {"solver": "http01"}
+      _namespace: {"gateway": "tenant-root"}
+    asserts:
+      - equal: {path: 'data["namespace"]', value: ""}
+      - equal: {path: 'data["own-listener"]', value: ""}
+
+  - it: brings no listener in a namespace without a Gateway
+    set:
+      gatewayTest: {"mode": {"className": ""}}
+      _cluster: {"solver": "http01"}
+      _namespace: {"gateway": "", "gateway-cert-mode": "http01"}
+    asserts:
+      - equal: {path: 'data["namespace"]', value: ""}
+      - equal: {path: 'data["own-listener"]', value: ""}
+
+  - it: parents a route to the ListenerSet of an application with its own listener
+    set:
+      gatewayTest:
+        routeParentRef:
+          name: app
+      _namespace:
+        gateway-cert-mode: http01
+    asserts:
+      - equal:
+          path: spec.parentRefs
+          value:
+            - group: gateway.networking.k8s.io
+              kind: ListenerSet
+              name: app
+
+  - it: parents a route to the tenant Gateway when its wildcard listener serves the name
+    set:
+      gatewayTest:
+        routeParentRef:
+          name: app
+      _namespace:
+        gateway-cert-mode: dns01
+    asserts:
+      - equal:
+          path: spec.parentRefs
+          value:
+            - group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+
+  - it: refuses a route parent in a namespace without a Gateway
+    set:
+      gatewayTest:
+        routeParentRef:
+          name: app
+      _namespace:
+        gateway: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "cozy-lib.gateway.routeParentRef: this namespace publishes on no Gateway"

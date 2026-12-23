@@ -15,5 +15,6 @@ data:
   ns-etcd: {{ include "cozy-lib.ns-etcd" . | quote }}
   ns-ingress: {{ include "cozy-lib.ns-ingress" . | quote }}
   ns-gateway: {{ include "cozy-lib.ns-gateway" . | quote }}
+  ns-gateway-cert-mode: {{ include "cozy-lib.ns-gateway-cert-mode" . | quote }}
   ns-monitoring: {{ include "cozy-lib.ns-monitoring" . | quote }}
   ns-seaweedfs: {{ include "cozy-lib.ns-seaweedfs" . | quote }}

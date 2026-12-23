@@ -57,8 +57,13 @@
   that inherits.
 */}}
 {{- $gateway := $parentNamespace.gateway | default "" }}
+{{- $gatewayCertMode := include "cozy-lib.ns-gateway-cert-mode" . }}
 {{- if eq (include "tenant.gatewayEffective" .) "true" }}
 {{- $gateway = $tenantName }}
+{{- /* The class selected here is written nowhere else an inheriting tenant can
+       read, and it decides whether the Gateway terminates TLS at all, so the
+       mode travels with the Gateway's name. */}}
+{{- $gatewayCertMode = include "cozy-lib.gateway.certMode" (dict "cluster" .Values._cluster "className" .Values.gatewayClass) }}
 {{- end }}
 
 {{- $monitoring := $parentNamespace.monitoring | default "" }}
@@ -139,6 +144,7 @@ stringData:
       etcd: {{ $etcd | quote }}
       ingress: {{ $ingress | quote }}
       gateway: {{ $gateway | quote }}
+      gateway-cert-mode: {{ $gatewayCertMode | quote }}
       monitoring: {{ $monitoring | quote }}
       seaweedfs: {{ $seaweedfs | quote }}
       host: {{ $computedHost | quote }}

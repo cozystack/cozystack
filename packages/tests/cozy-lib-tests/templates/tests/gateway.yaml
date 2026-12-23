@@ -15,4 +15,25 @@ spec:
   - {{- include "cozy-lib.gateway.parentRef" . | nindent 4 }}
   {{- end }}
 {{- end }}
+{{- with .routeParentRef }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app
+spec:
+  parentRefs:
+  - {{- include "cozy-lib.gateway.routeParentRef" (merge (dict "root" $) .) | nindent 4 }}
+{{- end }}
+{{- with .mode }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mode
+data:
+  owner: {{ include "cozy-lib.gateway.certMode" (dict "cluster" $.Values._cluster "className" .className) | quote }}
+  namespace: {{ include "cozy-lib.ns-gateway-cert-mode" $ | quote }}
+  own-listener: {{ include "cozy-lib.gateway.ownListener" $ | quote }}
+{{- end }}
 {{- end }}
