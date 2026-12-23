@@ -18,6 +18,7 @@ platformSeries:
   - container_.*
   - SeaweedFS_.*
   - cnpg_.*
+  - capi_machine_.*
   - gotk_resource_info
   - pod_pvc_allocation
   - kubecost_load_balancer_cost
@@ -107,4 +108,60 @@ EOF
         return 1
     fi
     grep -q '^pod_pvc_allocation: read by OpenCost' output
+}
+
+@test "apiserver and scheduler families pass with the job of the management cluster" {
+    write_rule <<'EOF'
+      rules:
+        - alert: ApiServer
+          expr: sum(rate(apiserver_request_total{job="kube-apiserver",code=~"5.."}[5m])) > 1
+        - alert: Scheduler
+          expr: |-
+            histogram_quantile(0.99, sum by (le) (rate(scheduler_e2e_seconds_bucket{le!="1", job="kube-scheduler"}[5m]))) > 1
+EOF
+    run_check || { cat output; return 1; }
+}
+
+@test "an apiserver family without the job of the management cluster fails" {
+    write_rule <<'EOF'
+        - alert: Tenants
+          expr: rate(apiserver_request_total{namespace=~"tenant-.*",code=~"5.."}[5m]) > 0
+        - alert: OneSideOnly
+          expr: apiserver_objects{job="kube-apiserver"} > on (resource) apiserver_objects
+        - alert: AnotherJob
+          expr: apiserver_inflight{job="kube-scheduler"} > 0 and apiserver_storage{exported_job="kube-apiserver"}
+EOF
+    if run_check; then
+        cat output
+        return 1
+    fi
+    grep -q '^apiserver_request_total: ' output
+    grep -q '^apiserver_objects: ' output
+    grep -q '^apiserver_inflight: ' output
+    grep -q '^apiserver_storage: ' output
+}
+
+@test "a scheduler family without the job of the management cluster fails" {
+    write_rule <<'EOF'
+        - alert: Tenants
+          expr: rate(scheduler_schedule_attempts_total{result="error"}[5m]) > 0
+EOF
+    if run_check; then
+        cat output
+        return 1
+    fi
+    grep -q '^scheduler_schedule_attempts_total: ' output
+}
+
+@test "dropping the nodes of tenant clusters fails" {
+    sed -i.bak '/capi_machine_/d' packages/system/monitoring-agents/values.yaml
+    write_rule <<'EOF'
+        - alert: Fine
+          expr: kube_pod_info > 0
+EOF
+    if run_check; then
+        cat output
+        return 1
+    fi
+    grep -q '^capi_machine_info: read by tenants' output
 }

@@ -28,6 +28,8 @@ platformSeries:
   - etcd_.*
   - grpc_server_.*
   - cnpg_.*
+  # The nodes of a tenant's Kubernetes clusters.
+  - capi_machine_.*
   - kafka_.*
   - strimzi_.*
   - SeaweedFS_.*

@@ -5,7 +5,7 @@ tenant-root keeps only platformSeries (packages/system/monitoring-agents/
 values.yaml) of the tenant namespaces, so an alert or recording rule on any
 other family goes silent for tenants without an error. Every family read by a
 rule in packages/ must match platformSeries, be the output of a recording rule,
-or be listed in NO_TENANT_SERIES below.
+or be listed in NO_TENANT_SERIES or, with its job, in MANAGEMENT_JOB below.
 
 Usage: python3 hack/check-platform-series.py
 """
@@ -25,7 +25,6 @@ NO_TENANT_SERIES = [
     "ALERTS",  # written by vmalert, not by vmagent
     "address_controller_ipaddresses",  # class, phase
     "aggregator_unavailable_apiservice(_total)?",
-    "apiserver_.*",
     "drbd_.*",
     "goldpinger_.*",
     "keda_build_info",
@@ -37,9 +36,16 @@ NO_TENANT_SERIES = [
     "node_.*",
     "ovn_.*",
     "rest_client_requests_total",  # the rule reads job="kube-apiserver"
-    "scheduler_.*",
     "vmagent_remotewrite_pending_data_bytes",  # the rule reads the platform's vmagent
 ]
+
+# Families that carry a tenant's namespace too, since the platform vmagent also
+# scrapes the control planes of tenant clusters, under a job of their own. A
+# rule reads only the management cluster's when each selector names this job.
+MANAGEMENT_JOB = {
+    "apiserver_.*": "kube-apiserver",
+    "scheduler_.*": "kube-scheduler",
+}
 
 # Families with a tenant's namespace that something other than a rule reads from
 # tenant-root. Their queries are not in this repository or not in a rule file,
@@ -71,6 +77,11 @@ OTHER_READERS = {
         "container_cpu_usage_seconds_total",
         "kube_pod_labels",
     ],
+    "tenants counting the nodes of their clusters (kube-state-metrics values)": [
+        "capi_machine_info",
+        "capi_machine_status_condition",
+        "capi_machine_status_phase",
+    ],
     "flux/flux-stats dashboard": [
         "gotk_resource_info",
     ],
@@ -99,6 +110,21 @@ def families(expr):
                 and not expr[match.end():].lstrip().startswith("(")):
             names.add(match.group())
     return names
+
+
+def management_only(expr):
+    """The names of MANAGEMENT_JOB families that every selector in the
+    expression reads with the job of the management cluster."""
+    expr = re.sub(r"\{\{.*?\}\}", " ", expr, flags=re.S)
+    for job in MANAGEMENT_JOB.values():
+        expr = re.sub(rf"""\bjob\s*=\s*(["']){job}\1""", f"@{job}@", expr)
+    expr = re.sub(STRING, " ", expr)
+    expr = re.sub(r"#.*", " ", expr)
+    scoped, unscoped = set(), set()
+    for family, job in MANAGEMENT_JOB.items():
+        for match in re.finditer(rf"(?<![\w:])({family[:-2]}[\w:]*)\s*(\{{[^{{}}]*\}})?", expr):
+            (scoped if f"@{job}@" in (match[2] or "") else unscoped).add(match[1])
+    return scoped - unscoped
 
 
 def rules(text):
@@ -149,19 +175,23 @@ def main():
     if not files:
         sys.exit("no rule files found under packages/")
 
-    recorded, read = set(), {}
+    recorded, read, tenants = set(), {}, set()
     for file in files:
         for key, value in rules(Path(file).read_text()):
             if key == "record":
                 recorded.add(value)
                 continue
-            for name in families(value):
+            names = families(value)
+            tenants |= names - management_only(value)
+            for name in names:
                 read.setdefault(name, set()).add(file)
 
     kept = platform_series()
     known = re.compile("|".join(f"(?:{p})" for p in kept + NO_TENANT_SERIES))
+    management = re.compile("|".join(f"(?:{p})" for p in MANAGEMENT_JOB))
     missing = {name: sorted(files) for name, files in read.items()
-               if name not in recorded and not known.fullmatch(name)}
+               if name not in recorded and not known.fullmatch(name)
+               and (name in tenants or not management.fullmatch(name))}
     kept_only = re.compile("|".join(f"(?:{p})" for p in kept))
     for reader, names in OTHER_READERS.items():
         for name in names:
@@ -173,7 +203,9 @@ def main():
     if missing:
         sys.exit(f"\ntenant-root drops these families of tenant namespaces. Add them to "
                  f"platformSeries in {VALUES}, or to NO_TENANT_SERIES in {sys.argv[0]} when "
-                 "the exporter never labels them with a tenant's namespace.")
+                 "the exporter never labels them with a tenant's namespace. A rule on "
+                 "apiserver_* or scheduler_* of the management cluster needs "
+                 "job=\"kube-apiserver\" or job=\"kube-scheduler\" in every selector.")
     print(f"{len(read)} families in {len(files)} rule files are kept")
 
 
