@@ -22,7 +22,8 @@ render_chart() {
   chart=$1 fixture=$2
   name=$(basename "$chart")
   case "$name" in
-    tenant) set -- tenant-sub --api-versions v1.edp.epam.com/v1 ;;
+    # The namespace is allocated by cozystack-controller, never set in a spec.
+    tenant) set -- tenant-sub --api-versions v1.edp.epam.com/v1 --set-string _tenantNamespace=tenant-test-sub ;;
     # Satisfy the parent-cluster and release-name contract before the lookup.
     kubernetes-nodes) set -- kubernetes-nodes-render-check --set-string cluster=render ;;
     # Both refuse to render without S3 up the tenant chain.
