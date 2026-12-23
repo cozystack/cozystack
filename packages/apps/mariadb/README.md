@@ -153,6 +153,10 @@ Uninstalling the instance does this for you; only the turn-it-off-and-keep-runni
 
 ### Known issues
 
+- **One restart on the upgrade that brings the first-start fix**
+
+  The chart now sets the container command and an environment variable on every MariaDB, so that a new instance on a small CPU limit gets through its first start. The platform upgrade that delivers this restarts the pods of every existing instance once, replicas first and the primary last. An instance with `replicas: 1` is unavailable while its pod restarts. Existing data is not touched.
+
 - **Replication can't be finished with various errors**
 - **Replication can't be finished in case if `binlog` purged**
 
