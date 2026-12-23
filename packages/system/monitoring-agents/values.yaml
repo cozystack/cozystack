@@ -669,7 +669,7 @@ fluent-bit:
       {{- if ne (toString .Values.global.targetEnabled) "false" }}
       [OUTPUT]
           Name http
-          Match kube.*
+          Match_Regex ^kube\.(?!dropped$)
           Host vlinsert-generic.{{ .Values.global.target }}.svc
           port 9481
           compress gzip
@@ -730,6 +730,14 @@ fluent-bit:
     # Not passed through tpl. They are appended by the hook at the end of
     # outputs, so an outputs override must keep that hook; the render fails
     # when extraOutputs is set and outputs lacks it.
+    # An output here can match these tags:
+    # - kube.node: the container logs global.target keeps;
+    # - kube.dropped: those of tenants without a Monitoring of their own below
+    #   global.target, which it does not keep;
+    # - tenant.<tenant>.kube: those that go to a tenant's own store;
+    # - events.*, audit.kube: Kubernetes events and the audit log.
+    # Match * takes every record; with tenantRouting on, the platformLogs of a
+    # routed namespace come twice, as they go to both stores.
     extraOutputs: ""
     filters: |
       {{- /*
@@ -904,6 +912,34 @@ fluent-bit:
           Set tenant {{ $target }}
           Remove cozy_platform_only
       {{- end }}
+      {{- end }}
+      {{- /*
+        extraOutputs keep every record: those of dropped namespaces, which no
+        other output takes, move to a tag of their own, which the default
+        outputs do not match. The tag starts with kube. like that of any other
+        container log, so an output that matches kube.* gets them as well. A
+        routed record needs no such copy, its tenant.* one is there to match.
+        The mark stays on until the record is under the new tag, so one that
+        could not be re-tagged is still excluded below.
+      */}}
+      {{- $dropped := (include "monitoring-agents.tenantTargets" . | fromJson).dropped }}
+      {{- if and $dropped .Values.config.extraOutputs }}
+      [FILTER]
+          Name modify
+          Match kube.var.*
+          Condition Key_value_matches kubernetes_namespace_name ^({{ $dropped | sortAlpha | join "|" }})$
+          Condition Key_value_equals cozy_platform_only true
+          Set cozy_dropped true
+      [FILTER]
+          Name rewrite_tag
+          Match kube.var.*
+          Emitter_Storage.type filesystem
+          Rule $cozy_dropped ^true$ kube.dropped false
+      [FILTER]
+          Name modify
+          Match kube.dropped
+          Remove cozy_platform_only
+          Remove cozy_dropped
       {{- end }}
       {{- if $platformOnly }}
       [FILTER]

@@ -259,6 +259,46 @@ tests:
           path: data["fluent-bit.conf"]
           pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n'
 
+  # The records tenant-root does not keep go to a tag of their own, which an
+  # extra output with Match * or Match kube.* takes and no other output does.
+  # Those of routed namespaces are left out: their tenant.* copy is there to
+  # match. The mark is dropped from the record under the new tag.
+  - it: hands extraOutputs the logs of a namespace that drops
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      fluent-bit.config.extraOutputs: |
+        [OUTPUT]
+            Name stdout
+            Match *
+    asserts: &extraOutputsAsserts
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Condition Key_value_matches kubernetes_namespace_name \^\(tenant-empty\|tenant-inherits-root\)\$\n\s+Condition Key_value_equals cozy_platform_only true\n\s+Set cozy_dropped true\n\[FILTER\]\n\s+Name rewrite_tag\n\s+Match kube\.var\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$cozy_dropped \^true\$ kube\.dropped false\n\[FILTER\]\n\s+Name modify\n\s+Match kube\.dropped\n\s+Remove cozy_platform_only\n\s+Remove cozy_dropped\n\[FILTER\]\n\s+Name grep\n\s+Match kube\.var\.\*\n\s+Exclude cozy_platform_only \^true\$\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Match_Regex \^kube\\.\(\?!dropped\$\)\n\s+Host vlinsert-generic\.tenant-root\.svc'
+      # Nothing but the extra output matches kube.dropped.
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Match (\*|kube\.\*)\n\s+Host'
+
+  - it: hands extraOutputs the logs of a namespace that drops, not a second copy of routed ones, when routing is on
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      global.tenantRouting: true
+      fluent-bit.config.extraOutputs: |
+        [OUTPUT]
+            Name stdout
+            Match *
+    asserts: *extraOutputsAsserts
+
+  - it: re-tags nothing for extraOutputs when there are none
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'cozy_dropped|kube\.dropped'
+
   - it: copies routed logs and keeps only the platform's in tenant-root when routing is on
     template: charts/fluent-bit/templates/configmap.yaml
     set:
@@ -342,7 +382,7 @@ tests:
           pattern: '\[FILTER\]\n\s+Name \S+\n\s+Match kube\.\*'
       - matchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'Match kube\.\*\n\s+Host vlinsert-generic\.tenant-root\.svc'
+          pattern: 'Match_Regex \^kube\\.\(\?!dropped\$\)\n\s+Host vlinsert-generic\.tenant-root\.svc'
       - matchRegex:
           path: data["fluent-bit.conf"]
           pattern: 'Alias audit\n(\s+.*\n)*?\s+Tag audit\.kube\n'
