@@ -1,0 +1,27 @@
+nri-volume-qos:
+  image:
+    # Pulled directly from upstream, not mirrored under ghcr.io/cozystack/*.
+    # Bump the tag+digest here together with NRI_VOLUME_QOS_CHART_VERSION and
+    # NRI_VOLUME_QOS_CHART_DIGEST in the Makefile.
+    registry: quay.io
+    repository: piraeusdatastore/nri-volume-qos
+    tag: v0.1.3@sha256:cbe3e1ea2b6aaaf9c0d1c5bfa79e55e256a452d9a5efcc08194a0bb48fa4424a
+
+  # A limit is only enforced on nodes the plugin runs on, and a pod with a
+  # throttled volume can land on any node its own tolerations allow, so the
+  # plugin tolerates every taint, control-plane nodes included.
+  tolerations:
+    - operator: Exists
+
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+
+alerts:
+  # The runtime starts containers without limits whenever the plugin is not
+  # connected, so an unavailable plugin pod means unthrottled volumes on that
+  # node with nothing else reporting it.
+  enabled: true
