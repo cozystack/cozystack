@@ -927,8 +927,8 @@ monitoring:
   #   platformSeries);
   # - Fluent Bit keeps a copy of platform component logs (platformLogs) in
   #   tenant-root;
-  # - the observability proxy reads each namespace's metrics from the store
-  #   its label names.
+  # - the observability proxy is not covered: it reads metrics from
+  #   tenant-root, so it finds only platformSeries of these namespaces.
   # Off, the series of tenants with their own stack reach only tenant-root,
   # which keeps every series of them.
   # Either way, tenant-root no longer keeps the logs and metrics of a tenant
