@@ -13,8 +13,9 @@
 # can exit 1 where the real run's check passes. Without --dry-run the batch's
 # token has to be in BACKPORT_BATCH_TOKEN, and it is the only token gh sees:
 # the job's own GITHUB_TOKEN is never a fallback, because a push made with it
-# starts no CI on the batch pull request. The workflow passes the cozystack-ci
-# App's token; a maintainer running this by hand passes their own.
+# starts no CI on the batch pull request. The workflow passes the
+# cozystack-backport App's token; a maintainer running this by hand passes
+# their own.
 #
 # --no-workflow-files goes to run: an original that changes .github/workflows/
 # is left on the batch pull request for a maintainer instead of picked, for a
@@ -56,7 +57,7 @@ done
 push=()
 if ! $dry_run; then
   [ -n "${BACKPORT_BATCH_TOKEN:-}" ] ||
-    die "BACKPORT_BATCH_TOKEN is empty; the workflow sets it to the cozystack-ci App's token, a run by hand to your own (docs/release/backports.md#the-scheduled-run). The job's GITHUB_TOKEN is not used: its pushes start no CI."
+    die "BACKPORT_BATCH_TOKEN is empty; the workflow sets it to the cozystack-backport App's token, a run by hand to your own (docs/release/backports.md#the-scheduled-run). The job's GITHUB_TOKEN is not used: its pushes start no CI."
   export GH_TOKEN="$BACKPORT_BATCH_TOKEN"
   unset GITHUB_TOKEN
   push=(--push)
