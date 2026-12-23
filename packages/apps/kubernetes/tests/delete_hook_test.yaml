@@ -180,10 +180,10 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'delete certificates\.cert-manager\.io \\\n\s+test-k8s-talos-ca test-k8s-talos-tls-cert(?:[^\n]*\\\n)*[^\n]*--wait=false'
+          pattern: 'delete certificates\.cert-manager\.io \\\n\s+test-k8s-talos-ca test-k8s-talos-tls-cert test-k8s-monitoring-client(?:[^\n]*\\\n)*[^\n]*--wait=false'
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'delete secrets \\\n\s+test-k8s-talos-ca test-k8s-talos-tls-cert(?:[^\n]*\\\n)*[^\n]*--wait=false'
+          pattern: 'delete secrets \\\n\s+test-k8s-talos-ca test-k8s-talos-tls-cert test-k8s-monitoring-client(?:[^\n]*\\\n)*[^\n]*--wait=false'
       - notMatchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'delete secrets \\\n\s+test-k8s-talos-ca[\s\S]*delete certificates\.cert-manager\.io \\\n\s+test-k8s-talos-ca'
@@ -207,14 +207,14 @@ tests:
           content:
             apiGroups: ["cert-manager.io"]
             resources: ["certificates"]
-            resourceNames: ["test-k8s-talos-ca", "test-k8s-talos-tls-cert"]
+            resourceNames: ["test-k8s-talos-ca", "test-k8s-talos-tls-cert", "test-k8s-monitoring-client"]
             verbs: ["get", "delete"]
       - contains:
           path: rules
           content:
             apiGroups: [""]
             resources: ["secrets"]
-            resourceNames: ["test-k8s-talos-ca", "test-k8s-talos-tls-cert"]
+            resourceNames: ["test-k8s-talos-ca", "test-k8s-talos-tls-cert", "test-k8s-monitoring-client"]
             verbs: ["get", "delete"]
       - contains:
           path: rules

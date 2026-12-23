@@ -59,6 +59,10 @@ spec:
     ssl: {{ .Release.Name }}-ssl
   pause: false
   unmanaged: false
+  # From crVersion 1.18.0 the operator silently keeps the old PVC size unless
+  # this is on. It replaces the deprecated spec.enableVolumeExpansion.
+  storageScaling:
+    enableVolumeScaling: true
 
   tls:
     # This pins the operator's own default rather than choosing a posture: the
