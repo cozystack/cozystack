@@ -472,9 +472,10 @@ vmagent:
   # can only grow, never shrink.
   #
   # storageClassName is the StorageClass of that claim; empty, the claim takes
-  # the cluster's default class. Kubernetes does not change the class of an
-  # existing claim, so choose it, and one that allows expansion, before turning
-  # routing on.
+  # the cluster's default class. Choose it, and one that allows expansion,
+  # before turning routing on: once the claim exists, a change here has no
+  # effect and raises no error. The operator recreates the StatefulSet with the
+  # new class in its template, but the existing claim keeps the old one.
   tenantRouting:
     storage: 50Gi
     storageClassName: ""
