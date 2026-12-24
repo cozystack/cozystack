@@ -1,23 +1,27 @@
-{{- if and (include "tenant.ciliumPolicies" .) (include "tenant.tracingCentralEgress" .) }}
+{{- if and (include "tenant.policyEngine" .) (include "tenant.tracingCentralEgress" .) }}
 # Read hop of shared-central tracing: Grafana reaches the tenant-root vmauth,
 # never vtselect, which serves any account a client names.
-apiVersion: cilium.io/v2
-kind: CiliumClusterwideNetworkPolicy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: {{ include "tenant.name" . }}-egress-traces-central-read
+  name: tenant-egress-traces-central-read
+  namespace: {{ include "tenant.name" . }}
 spec:
-  endpointSelector:
+  podSelector:
     matchLabels:
-      "k8s:io.kubernetes.pod.namespace": "{{ include "tenant.name" . }}"
-      "k8s:app": grafana
+      app: grafana
+  policyTypes:
+  - Egress
   egress:
-  - toEndpoints:
-    - matchLabels:
-        "k8s:app.kubernetes.io/name": vmauth
-        "k8s:app.kubernetes.io/instance": traces-central
-        "k8s:io.kubernetes.pod.namespace": tenant-root
-    toPorts:
-    - ports:
-      - port: "8427"
-        protocol: TCP
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: tenant-root
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: vmauth
+          app.kubernetes.io/instance: traces-central
+    ports:
+    - port: 8427
+      protocol: TCP
 {{- end }}

@@ -2001,7 +2001,7 @@ spec:
 # same tenant egress allowances, a different port.
 #
 # Runs in tenant-root because that is where the host cluster's ingress-nginx
-# lives and where pods are permitted to reach it (allow-internal-communication),
+# lives and where pods are permitted to reach it (same-namespace egress),
 # so the deny is the only thing that can block the webhook port. From the
 # isolated tenant-test the probe would pass for the wrong reason.
 #

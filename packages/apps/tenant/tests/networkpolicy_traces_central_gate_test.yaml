@@ -9,11 +9,8 @@ release:
 tests:
   - it: does not render the egress rule by default (tracingCentral unset)
     asserts:
-      - containsDocument:
-          apiVersion: cilium.io/v2
-          kind: CiliumClusterwideNetworkPolicy
-          name: tenant-ktj-egress-traces-central
-        not: true
+      - hasDocuments:
+          count: 0
 
   # Without Monitoring there is no collector to grant the hop to.
   - it: does not render the egress rule when monitoring is off (no collector)
@@ -21,11 +18,8 @@ tests:
       tracingCentral: true
       monitoring: false
     asserts:
-      - containsDocument:
-          apiVersion: cilium.io/v2
-          kind: CiliumClusterwideNetworkPolicy
-          name: tenant-ktj-egress-traces-central
-        not: true
+      - hasDocuments:
+          count: 0
 
   - it: renders the egress rule when both tracingCentral and monitoring are on
     set:
@@ -33,6 +27,7 @@ tests:
       monitoring: true
     asserts:
       - containsDocument:
-          apiVersion: cilium.io/v2
-          kind: CiliumClusterwideNetworkPolicy
-          name: tenant-ktj-egress-traces-central
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          name: tenant-egress-traces-central
+          namespace: tenant-ktj

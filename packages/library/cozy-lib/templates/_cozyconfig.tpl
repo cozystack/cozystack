@@ -49,6 +49,15 @@ double slash in the rendered reference.
 {{- end }}
 
 {{/*
+Get the networking variant of the isp-full bundles: "kubeovn-cilium" or
+"cozyplane". Empty when the platform did not say.
+Usage: {{ include "cozy-lib.networking-variant" . }}
+*/}}
+{{- define "cozy-lib.networking-variant" -}}
+{{- (index (.Values._cluster | default dict) "networking-variant") | default "" }}
+{{- end }}
+
+{{/*
 Get the ipv4 cluster CIDR.
 Usage: {{ include "cozy-lib.ipv4-cluster-cidr" . }}
 */}}

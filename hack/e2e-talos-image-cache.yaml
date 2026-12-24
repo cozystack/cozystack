@@ -259,9 +259,9 @@ data:
 ---
 # CI-only: allow the tenant CDI importer Pods to reach the mirror.
 #
-# Tenant namespaces run under a default-deny Cilium egress installed by the tenant
-# chart (allow-internal-communication, allow-external-communication and the
-# `<tenant>-egress` CiliumClusterwideNetworkPolicy). Their union allows egress to
+# Tenant namespaces run under a default-deny egress installed by the tenant
+# chart (the tenant-egress and tenant-egress-tree NetworkPolicy objects and the
+# allow-external-communication CiliumNetworkPolicy). Their union allows egress to
 # same-namespace endpoints, the tenant tree and the `world` entity (so the public
 # factory works), but nothing permits egress to an arbitrary kube-system Service —
 # so a worker's CDI importer resolves talos-image-cache.kube-system.svc yet its TCP

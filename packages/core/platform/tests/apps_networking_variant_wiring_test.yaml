@@ -1,0 +1,59 @@
+suite: apps.yaml networking variant and pod CIDR → _cluster wiring
+templates:
+  - templates/apps.yaml
+
+release:
+  name: cozy-platform
+  namespace: cozy-system
+
+# The tenant chart picks the policy kind that the cluster's datapath enforces
+# from _cluster.networking-variant, and on cozyplane builds its out-of-cluster
+# egress peer from _cluster.ipv4-cluster-cidr. Neither reaches a tenant
+# HelmRelease any other way.
+
+tests:
+  - it: names the default variant and the chart's pod CIDR
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*networking-variant:\s*"kubeovn-cilium"$'
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*ipv4-cluster-cidr:\s*"10\.244\.0\.0/16"$'
+
+  - it: names cozyplane and a pod CIDR set in values
+    set:
+      bundles:
+        system:
+          networkingVariant: cozyplane
+      networking:
+        podCIDR: 10.42.0.0/16
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*networking-variant:\s*"cozyplane"$'
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*ipv4-cluster-cidr:\s*"10\.42\.0\.0/16"$'
+
+  # The generic variants take the pod CIDR from the cozy-system/cozystack
+  # ConfigMap, as the cozyplane agent's own egress settings do; the two must
+  # agree or the tenant's ipBlock excepts a range the pods are not in.
+  - it: prefers the pod CIDR of the cozystack ConfigMap
+    kubernetesProvider:
+      scheme:
+        "v1/ConfigMap":
+          gvr:
+            version: v1
+            resource: configmaps
+          namespaced: true
+      objects:
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata: {name: cozystack, namespace: cozy-system}
+          data:
+            ipv4-pod-cidr: "10.42.0.0/16"
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*ipv4-cluster-cidr:\s*"10\.42\.0\.0/16"$'

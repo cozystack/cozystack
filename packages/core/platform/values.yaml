@@ -146,10 +146,11 @@ bundles:
     # apiserver at the address networking.apiServerHost/apiServerPort
     # resolve to, and resolve a host name through the node's resolvers.
     # On "cozyplane", CiliumNetworkPolicy objects apply but are NOT ENFORCED
-    # (the CRDs ship inert so stock charts install): tenant network isolation
-    # on the default network, the Cilium host firewall, and the platform
-    # components' own Cilium policies (ingressDeny rules included) are not in
-    # effect.
+    # (the CRDs ship inert so stock charts install): the Cilium host firewall
+    # and the platform components' own Cilium policies (ingressDeny rules
+    # included) are not in effect. Tenants are confined on the default network
+    # by upstream NetworkPolicy, which cannot keep a tenant pod off a node
+    # address: every host-network listener stays reachable from tenant pods.
     # cozystack-api's SecurityGroup — a restricted interface over
     # CiliumNetworkPolicy — is not served either; cozyplane's own SecurityGroup
     # polices traffic inside and across VPCs instead.

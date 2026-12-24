@@ -152,9 +152,9 @@ spec:
   # (importing Cilium's LB control plane, no Cilium agent). See
   # docs/kube-proxy-replacement.md in the cozyplane repository.
   # NOTE: the CiliumNetworkPolicy objects stock charts ship apply but are not
-  # enforced on this variant. Tenant isolation on the default network is a
-  # follow-up, to be rebuilt on what cozyplane does enforce there: native
-  # NetworkPolicy and its operator-only HostFirewall.
+  # enforced on this variant. Tenants are isolated on the default network by
+  # the upstream NetworkPolicy objects of the tenant chart; traffic to a node
+  # address is gated only by cozyplane's operator-only HostFirewall.
   - name: cozyplane
     dependsOn:
     - cozystack.gateway-api-crds

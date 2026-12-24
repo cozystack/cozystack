@@ -112,15 +112,23 @@ tenant.cozystack.io/tenant-root: ""
 {{- if and (ne (include "tenant.name" .) "tenant-root") .Values.tracingCentral .Values.monitoring -}}true{{- end -}}
 {{- end -}}
 
-{{- /* Every variant but the isp-hosted ones installs Cilium itself, so the
-       policies render unconditionally there: a CRD missing at render time
-       must fail the install, not leave the tenant unisolated for good, since
-       helm-controller does not re-render a release when discovery changes.
-       isp-hosted runs on the host's CNI, which may or may not be Cilium. */ -}}
-{{- define "tenant.ciliumPolicies" -}}
-{{- if not (has (include "cozy-lib.bundle-name" .) (list "isp-hosted" "isp-hosted-slim")) -}}
-true
+{{- /* What enforces policy on the tenant's pods, which decides the two things
+       upstream NetworkPolicy leaves to the implementation: how to name the
+       world outside the cluster, and whether a node address can be a peer.
+
+       "cozyplane" on that networking variant. "cilium" on every other variant
+       but the isp-hosted ones, which install Cilium themselves: a CRD missing
+       at render time must fail the install there, not leave out the entity
+       rules for good, since helm-controller does not re-render a release when
+       discovery changes. isp-hosted runs on the host's CNI, so it is "cilium"
+       only when the host serves both kinds, and empty otherwise: nothing says
+       what that CNI enforces or where its pod network is. */ -}}
+{{- define "tenant.policyEngine" -}}
+{{- if eq (include "cozy-lib.networking-variant" .) "cozyplane" -}}
+cozyplane
+{{- else if not (has (include "cozy-lib.bundle-name" .) (list "isp-hosted" "isp-hosted-slim")) -}}
+cilium
 {{- else if and (.Capabilities.APIVersions.Has "cilium.io/v2/CiliumNetworkPolicy") (.Capabilities.APIVersions.Has "cilium.io/v2/CiliumClusterwideNetworkPolicy") -}}
-true
+cilium
 {{- end -}}
 {{- end -}}

@@ -12,8 +12,5 @@ set:
 tests:
   - it: is excluded even when tracingCentral is opted in
     asserts:
-      - containsDocument:
-          apiVersion: cilium.io/v2
-          kind: CiliumClusterwideNetworkPolicy
-          name: tenant-root-egress-traces-central
-        not: true
+      - hasDocuments:
+          count: 0
