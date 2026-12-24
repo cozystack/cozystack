@@ -31,7 +31,7 @@ spec:
   ip: {{ toString . | quote }}
   {{- end }}
   {{- end }}
-  {{- with $restored.mac }}
+  {{- with (include "virtual-machine.interfaceMAC" (list . $vmName $primary.name true) | fromJson).spec }}
   mac: {{ . | quote }}
   {{- end }}
 {{- else }}
@@ -76,7 +76,7 @@ spec:
   ip: {{ toString . | quote }}
   {{- end }}
   {{- end }}
-  {{- with (dig "spec" "mac" "" $claim) }}
+  {{- with (include "virtual-machine.interfaceMAC" (list $ $claim.name (trimPrefix "virtualprivatecloud-" $vpcName) false) | fromJson).spec }}
   mac: {{ . | quote }}
   {{- end }}
 {{- end }}
@@ -106,8 +106,8 @@ spec:
     name: {{ printf "virtualprivatecloud-%s" $p.net.name | quote }}
   parentRef:
     name: {{ $p.claim }}
-  {{- with $addr.ip }}
-  ip: {{ toString . | quote }}
+  {{- if ne (include "virtual-machine.pinsHeldAddress" (list (get $children $addr.name) $addr.ip)) "true" }}
+  ip: {{ toString $addr.ip | quote }}
   {{- end }}
 {{- end }}
 {{- end }}

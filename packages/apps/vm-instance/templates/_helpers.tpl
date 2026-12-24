@@ -525,3 +525,40 @@ apps.cozystack.io/application.group: apps.cozystack.io
 apps.cozystack.io/application.kind: VMInstance
 apps.cozystack.io/application.name: {{ trimPrefix "vm-instance-" .Release.Name | quote }}
 {{- end }}
+
+{{/*
+The MAC of one of the VM's interfaces in a VPC, as JSON: {"spec": <what the
+interface's PortClaim carries in spec.mac, "" for none>, "known": <the MAC the
+interface has or will have, "" while only cozyplane can tell>}. Call as
+(list $ <claim name> <network> <true for the pod interface>).
+
+cozyplane picks a MAC for a claim without spec.mac when a pod first binds it,
+after the chart has rendered, and nothing renders the release again once the
+VM is up. The network-data that adds further addresses matches the interface
+by MAC, so a new claim asks for one the chart can compute: fixed for the
+namespace, VM and network, locally administered. A claim that exists keeps the
+spec it has, which cannot change, and its MAC is read from its status.
+
+The pod interface of a VM that exists without a claim is the one case left to
+cozyplane: the VM predates PortClaims, cozyplane binds its Port to the new
+claim, and a MAC requested there would replace the one the running guest has.
+*/}}
+{{- define "virtual-machine.interfaceMAC" -}}
+{{- $root := index . 0 -}}
+{{- $claimName := index . 1 -}}
+{{- $network := index . 2 -}}
+{{- $podInterface := index . 3 -}}
+{{- $vm := include "virtual-machine.fullname" $root -}}
+{{- $out := dict "spec" "" "known" "" -}}
+{{- $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace $claimName -}}
+{{- if $claim -}}
+{{-   $_ := set $out "spec" (dig "spec" "mac" "" $claim) -}}
+{{-   $_ := set $out "known" (dig "status" "mac" "" $claim | default (dig "spec" "mac" "" $claim)) -}}
+{{- else if not (and $podInterface (lookup "kubevirt.io/v1" "VirtualMachine" $root.Release.Namespace $vm)) -}}
+{{-   $h := sha256sum (printf "%s/%s/%s" $root.Release.Namespace $vm $network) -}}
+{{-   $mac := printf "02:%s:%s:%s:%s:%s" (substr 0 2 $h) (substr 2 4 $h) (substr 4 6 $h) (substr 6 8 $h) (substr 8 10 $h) -}}
+{{-   $_ := set $out "spec" $mac -}}
+{{-   $_ := set $out "known" $mac -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end }}

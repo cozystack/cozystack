@@ -24,13 +24,13 @@
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
 ## @x-cozystack-options {source: network}
 ## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.
-## @field {[]Address} [extraAddresses] - Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<network>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data. cozyplane allocates a further address when the VM starts, so a further address appears in the guest after the VM is restarted, a new VM included; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.
+## @field {[]Address} [extraAddresses] - Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<network>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.
 
 ## @typedef {struct} Address - A further address on a VM's interface.
 ## @field {string} name - Address name, unique among the addresses of its network.
 ## @maxLength 63
 ## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-## @field {string} [ip] - Address to request, such as 10.0.0.6, written in canonical form. Empty lets the network assign one when the VM next starts. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
+## @field {string} ip - Address to request, such as 10.0.0.6, written in canonical form. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
 
 ## @typedef {struct} GPU - GPU configuration. Set exactly one of name and className; a list holds either only name entries or only className entries.
 ## @field {string} [name] - Resource name of the GPU to request directly.
@@ -114,6 +114,7 @@ primaryNetwork: {}
 ##   ip: 10.10.0.5
 ##   extraAddresses:
 ##     - name: web
+##       ip: 10.10.0.6
 
 ## @param {[]Network} networks - Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches a network added to a running VM at once, through a live migration, with the address requested here; otherwise the network is attached at the VM's next restart.
 networks: []

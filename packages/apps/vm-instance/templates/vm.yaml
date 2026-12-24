@@ -147,11 +147,9 @@
 {{-       end }}
 {{-       $_ := set $names $addr.name $field }}
 {{-       $ip := toString ($addr.ip | default "") }}
-{{-       if $ip }}
-{{-         include "virtual-machine.checkAddress" (list $ (printf "%s.ip" $field) $ip $net.name) }}
-{{-       end }}
+{{-       include "virtual-machine.checkAddress" (list $ (printf "%s.ip" $field) $ip $net.name) }}
 {{-       $claim := get $claims $addr.name }}
-{{-       if and $claim.spec (ne (dig "spec" "ip" "" $claim) $ip) }}
+{{-       if and $claim.spec (ne (dig "spec" "ip" "" $claim) $ip) (ne (include "virtual-machine.pinsHeldAddress" (list $claim $ip)) "true") }}
 {{-         $held := dig "status" "ip" "" $claim | default (dig "spec" "ip" "" $claim) }}
 {{-         fail (printf "%s.ip cannot change: address %q already has PortClaim %s%s, and a PortClaim cannot be changed. To use another address, remove this one and add it under another name." $field $addr.name $claim.name (ternary (printf ", holding %s" $held) "" (ne $held ""))) }}
 {{-       end }}

@@ -43,6 +43,7 @@ tests:
               namespace: tenant-test
               name: virtualprivatecloud-mynet
             ip: 10.20.0.15
+            mac: 02:f1:73:ec:9a:4a
 
   - it: renders one claim, for the VM's single network
     template: templates/portclaim.yaml
@@ -198,6 +199,7 @@ tests:
         - name: mynet
           extraAddresses:
             - name: web
+              ip: 10.20.0.8
     asserts:
       - failedTemplate:
           errorPattern: 'networks\[0\]\.extraAddresses adds addresses .* but the cluster does not serve sdn\.cozystack\.io'

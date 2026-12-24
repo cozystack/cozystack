@@ -25,12 +25,14 @@ set:
     name: front
     extraAddresses:
       - name: web
+        ip: 10.10.0.8
       - name: mail
         ip: 10.10.0.9
   networks:
     - name: back
       extraAddresses:
         - name: db
+          ip: 10.20.0.8
 tests:
   - it: renders a child claim of the primary interface for each of its addresses
     template: templates/portclaim.yaml
@@ -49,6 +51,7 @@ tests:
               name: virtualprivatecloud-front
             parentRef:
               name: test-vm
+            ip: 10.10.0.8
 
   - it: passes a requested address on to the child claim
     template: templates/portclaim.yaml
@@ -83,6 +86,7 @@ tests:
               name: virtualprivatecloud-back
             parentRef:
               name: test-vm.back
+            ip: 10.20.0.8
 
   - it: lists only interface claims on the pod
     template: templates/vm.yaml
@@ -111,21 +115,21 @@ tests:
       primaryNetwork:
         name: front
         extraAddresses:
-          - {name: a1}
-          - {name: a2}
-          - {name: a3}
-          - {name: a4}
-          - {name: a5}
-          - {name: a6}
-          - {name: a7}
-          - {name: a8}
-          - {name: a9}
+          - {name: a1, ip: 10.10.0.11}
+          - {name: a2, ip: 10.10.0.12}
+          - {name: a3, ip: 10.10.0.13}
+          - {name: a4, ip: 10.10.0.14}
+          - {name: a5, ip: 10.10.0.15}
+          - {name: a6, ip: 10.10.0.16}
+          - {name: a7, ip: 10.10.0.17}
+          - {name: a8, ip: 10.10.0.18}
+          - {name: a9, ip: 10.10.0.19}
     asserts:
       - failedTemplate:
           errorPattern: 'primaryNetwork\.extraAddresses lists 9 addresses; cozyplane adds at most 8 to an interface'
 
-  # Claims are named by hash, so an address named after a network, or after
-  # another VM, takes no claim name anyone else uses.
+  # An address claim's name has one part more than an interface claim's, so
+  # an address named after a network takes no claim name anyone else uses.
   - it: names an address after a network without a clash
     template: templates/portclaim.yaml
     set:
@@ -133,6 +137,7 @@ tests:
         - name: back
           extraAddresses:
             - name: front
+              ip: 10.20.0.8
     asserts:
       - hasDocuments:
           count: 5
@@ -144,7 +149,9 @@ tests:
         - name: back
           extraAddresses:
             - name: web
+              ip: 10.20.0.8
             - name: web
+              ip: 10.20.0.9
     asserts:
       - failedTemplate:
           errorPattern: 'networks\[0\]\.extraAddresses\[1\] repeats the name "web" of networks\[0\]\.extraAddresses\[0\]'

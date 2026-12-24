@@ -59,15 +59,33 @@ kubernetesProvider:
       status:
         ip: 10.10.0.7
 tests:
-  - it: keeps an address the network assigned
+  # A claim created before the address was required in the values holds the
+  # one the network assigned, and keeps it when the values name it.
+  - it: keeps an address the network assigned once the values name it
     template: templates/vm.yaml
     set:
       primaryNetwork:
         name: front
         extraAddresses:
           - name: web
+            ip: 10.10.0.7
     asserts:
       - notFailedTemplate: {}
+
+  - it: leaves the spec of such a claim as it is
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-web
+    set:
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - name: web
+            ip: 10.10.0.7
+    asserts:
+      - notExists:
+          path: spec.ip
 
   - it: refuses pinning an address that already has a claim
     template: templates/vm.yaml
@@ -105,6 +123,7 @@ tests:
         name: front
         extraAddresses:
           - name: web
+            ip: 10.10.0.7
     asserts:
       - equal:
           path: metadata.name
