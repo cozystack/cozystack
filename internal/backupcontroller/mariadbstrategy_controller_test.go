@@ -460,8 +460,35 @@ func TestParseMariaDBRestoreOptions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
-			if got.RestoreTimeoutSeconds != tc.want {
+			if int64(got.RestoreTimeoutSeconds) != tc.want {
 				t.Errorf("RestoreTimeoutSeconds: got %d want %d", got.RestoreTimeoutSeconds, tc.want)
+			}
+		})
+	}
+}
+
+func TestMariaDBRestoreOptions_BestEffortDump(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{`{"bestEffortDump":true,"restoreTimeoutSeconds":"7200"}`, true},
+		{`{"bestEffortDump":"true","restoreTimeoutSeconds":"7200"}`, true},
+		{`{"bestEffortDump":"\u0074rue","restoreTimeoutSeconds":7200}`, true},
+		{`{"bestEffortDump":"","restoreTimeoutSeconds":7200}`, false},
+		{`{"bestEffortDump":" ","restoreTimeoutSeconds":"7200"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			opts, err := parseMariaDBRestoreOptions(&runtime.RawExtension{Raw: []byte(tc.raw)})
+			if err != nil {
+				t.Fatalf("unexpected parse error: %v", err)
+			}
+			if bool(opts.BestEffortDump) != tc.want {
+				t.Errorf("bestEffortDump = %v, want %v", opts.BestEffortDump, tc.want)
+			}
+			if opts.RestoreTimeoutSeconds != 7200 {
+				t.Errorf("restoreTimeoutSeconds = %d, want 7200", opts.RestoreTimeoutSeconds)
 			}
 		})
 	}

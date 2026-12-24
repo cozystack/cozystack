@@ -276,31 +276,38 @@ func mariadbSnapshotStorage(backup *backupsv1alpha1.Backup) (mariadbtypes.Backup
 // it completes. A dump no longer in the bucket is contested by nobody:
 // deleting it again removes nothing.
 func contestedMariaDBDump(ctx context.Context, lister s3ObjectLister, reader client.Reader, op *mariadbtypes.Backup, name string) (string, bool, error) {
+	other, _, found, err := contestedMariaDBDumpEndpoint(ctx, lister, reader, op, name)
+	return other, found, err
+}
+
+// contestedMariaDBDumpEndpoint also returns the matching run's endpoint, so
+// the refusal can distinguish stores that only share a bucket and prefix.
+func contestedMariaDBDumpEndpoint(ctx context.Context, lister s3ObjectLister, reader client.Reader, op *mariadbtypes.Backup, name string) (string, string, bool, error) {
 	ts, ok := parseMariaDBLogicalBackupFile(name)
 	if !ok {
-		return "", false, fmt.Errorf("%q is not the name of a mariadb-operator dump", name)
+		return "", "", false, fmt.Errorf("%q is not the name of a mariadb-operator dump", name)
 	}
 	s3 := op.Spec.Storage.S3
 	key := mariadbOperatorS3Prefix(s3.Prefix) + name
 	objects, err := lister.ListObjects(ctx, s3.Bucket, key, false)
 	if err != nil {
-		return "", false, fmt.Errorf("list s3://%s/%s: %w", s3.Bucket, key, err)
+		return "", "", false, fmt.Errorf("list s3://%s/%s: %w", s3.Bucket, key, err)
 	}
 	i := slices.IndexFunc(objects, func(obj s3ObjectInfo) bool { return obj.Key == key })
 	if i < 0 {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	others, err := neighbourMariaDBRuns(ctx, reader, op, true)
 	if err != nil {
-		return "", true, fmt.Errorf("list operator Backups: %w", err)
+		return "", "", true, fmt.Errorf("list operator Backups: %w", err)
 	}
 	d := mariadbDump{Key: key, Name: name, Timestamp: ts, LastModified: objects[i].LastModified}
 	for _, other := range others {
 		if other.placesOnEitherClock(d) {
-			return other.name, true, nil
+			return other.name, other.endpoint, true, nil
 		}
 	}
-	return "", true, nil
+	return "", "", true, nil
 }
 
 // activeRestoreOf names a restore from backup that has not finished: a
