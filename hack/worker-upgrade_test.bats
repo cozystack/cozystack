@@ -76,6 +76,24 @@ load test_helper
   rm -rf "$tmp"
 }
 
+# Only a pool on a Kairos class boots these disks, and the lane's pools stay on
+# Talos before and after the migration.
+@test "the Kairos worker images alone do not select the upgrade" {
+  tmp=$(mktemp -d)
+  images=packages/apps/kubernetes-nodes/images
+  for path in $images/kairos-worker/Dockerfile $images/kairos-worker-disk/Dockerfile $images/kairos-worker-nvidia/Containerfile $images/kairos-worker-v1.35.tag $images/kairos-worker-base-v1.35.tag; do
+    printf '%s\n' "$path" > "$tmp/paths"
+    [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = off ] || { echo "$path selects the upgrade" >&2; false; }
+  done
+  printf '%s\n' $images/kairos-worker/Dockerfile packages/apps/kubernetes-nodes/values.yaml > "$tmp/paths"
+  [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = required ]
+  for path in $images/kubectl.tag packages/apps/kubernetes-nodes/files/kairos-defaults.json packages/apps/kubernetes-nodes/templates/_kairosconfigtemplate.tpl; do
+    printf '%s\n' "$path" > "$tmp/paths"
+    [ "$(bash hack/worker-upgrade-needed.sh "$tmp/paths")" = required ] || { echo "$path does not select the upgrade" >&2; false; }
+  done
+  rm -rf "$tmp"
+}
+
 # A promotion installs the release candidate it stamps, and its tag rewrites
 # touch the worker paths.
 @test "a release promotion does not run the worker upgrade job" {
@@ -362,6 +380,36 @@ replay_plan() {
   [ "$rc" -eq 0 ]
   actual=$(printf '%s' "$output" | yq --output-format=json)
   [ "$(printf '%s\n' "$actual" | jq --compact-output --sort-keys '.spec.talos')" = "$(printf '%s\n' "$baseline" | jq --compact-output --sort-keys '.imageFactoryURL = "https://mirror.example.com"')" ]
+}
+
+# The tenant's other Pods request 630m on the worker that is Ready first, and
+# the ingress-nginx Pod 200m.
+@test "the custom pool's reservations leave room for ingress-nginx and differ from the chart's defaults" {
+  tmp=$(mktemp -d) lib=$PWD/hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh
+  mkdir -p "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes"
+  printf 'talos: {version: v1.13.6, schematicID: abc123}\n' > "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml"
+  rc=0; output=$(cd "$tmp" && bash -c '
+    . "$1"
+    COZY_UPGRADE_CONTEXT=synthetic
+    cozy_e2e_storage_class() { echo local; }
+    cozy_worker_upgrade_minor() { echo v1.34; }
+    resolve_talos_image_factory_url() { :; }
+    kubectl() { cat; }
+    cozy_worker_upgrade_create_custom example
+  ' _ "$lib" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  spec=$(printf '%s' "$output" | yq --output-format=json | jq '.spec | {cluster, resources, kubelet}')
+  offered=$(printf '%s' "$spec" | jq '.resources.cpu * 1000 - ([.kubelet.systemReservedCpu, .kubelet.kubeReservedCpu] | map(rtrimstr("m") | tonumber) | add)')
+  [ "$offered" -ge 830 ] || { echo "the custom pool offers ${offered}m"; false; }
+  bootstrap() { printf '%s' "$spec" | jq "$1" > "$tmp/values.json" && helm template kubernetes-nodes-example-custom packages/apps/kubernetes-nodes --namespace tenant-test --values "$tmp/values.json" --set _cluster.cluster-domain=cozy.local | yq --unwrapScalar 'select(.kind == "MachineDeployment") | .spec.template.spec.bootstrap.configRef.name'; }
+  whole=$(bootstrap .)
+  case "$whole" in kubernetes-*) ;; *) false ;; esac
+  for key in systemReservedCpu kubeReservedCpu; do
+    without=$(bootstrap "del(.kubelet.$key)")
+    case "$without" in kubernetes-*) ;; *) false ;; esac
+    [ "$whole" != "$without" ] || { echo "$key equals the chart's default"; false; }
+  done
+  rm -rf "$tmp"
 }
 
 @test "custom legacy fixture refuses a baseline without a Talos version or schematic" {

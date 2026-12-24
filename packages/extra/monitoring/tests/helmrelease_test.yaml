@@ -233,6 +233,19 @@ tests:
           path: spec.values.logsStorages[0].retentionDiskUsage
           value: 8Gi
 
+  - it: passes a logs store share-of-volume cap through
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          storageClassName: replicated
+          retentionDiskUsagePercent: 80
+    asserts:
+      - equal:
+          path: spec.values.logsStorages[0].retentionDiskUsagePercent
+          value: 80
+
   - it: refuses a logs store disk cap that is not a Kubernetes quantity
     set:
       logsStorages:

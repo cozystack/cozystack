@@ -1,0 +1,442 @@
+suite: tenant routing
+
+templates:
+  - charts/fluent-bit/templates/configmap.yaml
+  - templates/vmagent.yaml
+release:
+  name: monitoring-agents
+  namespace: cozy-monitoring
+set:
+  global:
+    target: tenant-root
+kubernetesProvider:
+  scheme:
+    "v1/Namespace":
+      gvr:
+        version: v1
+        resource: namespaces
+      namespaced: false
+  objects:
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: cozy-system
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-empty
+        labels:
+          namespace.cozystack.io/monitoring: ""
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-root
+        labels:
+          namespace.cozystack.io/monitoring: tenant-root
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-inherits-root
+        labels:
+          namespace.cozystack.io/monitoring: tenant-root
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-a
+        labels:
+          namespace.cozystack.io/monitoring: tenant-a
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-a-child
+        labels:
+          namespace.cozystack.io/monitoring: tenant-a
+    - kind: Namespace
+      apiVersion: v1
+      metadata:
+        name: tenant-b
+        labels:
+          namespace.cozystack.io/monitoring: tenant-b
+# Fixture: tenant-a runs its own stack and holds tenant-a-child; tenant-b
+# runs its own stack; tenant-inherits-root has no stack below tenant-root,
+# which takes nothing of it, and tenant-empty has no stack anywhere.
+tests:
+  - it: writes each routed tenant's namespaces to its two stores
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - equal:
+          path: spec.remoteWrite[2].url
+          value: http://vminsert-shortterm.tenant-a.svc:8480/insert/0/prometheus
+      - equal:
+          path: spec.remoteWrite[3].url
+          value: http://vminsert-longterm.tenant-a.svc:8480/insert/0/prometheus
+      - contains:
+          path: spec.remoteWrite[2].inlineUrlRelabelConfig
+          content:
+            action: keep
+            sourceLabels: [__tmp_owner]
+            regex: tenant-a|tenant-a-child
+      - contains:
+          path: spec.remoteWrite[2].inlineUrlRelabelConfig
+          content:
+            targetLabel: tenant
+            replacement: tenant-a
+      - equal:
+          path: spec.remoteWrite[4].url
+          value: http://vminsert-shortterm.tenant-b.svc:8480/insert/0/prometheus
+      - lengthEqual:
+          path: spec.remoteWrite
+          count: 6
+
+  - it: takes the owner of a platform exporter's series from exported_namespace
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - contains:
+          path: spec.remoteWrite[2].inlineUrlRelabelConfig
+          content:
+            sourceLabels: [namespace, exported_namespace]
+            regex: "cozy-.*;(.+)"
+            targetLabel: __tmp_owner
+
+  - it: keeps only platformSeries of routed and dropped namespaces in tenant-root
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+      platformSeries: [up, kube_.*]
+    asserts:
+      - contains:
+          path: spec.remoteWrite[0].inlineUrlRelabelConfig
+          content:
+            action: drop
+            sourceLabels: [__tmp_owner]
+            regex: tenant-a|tenant-a-child|tenant-b|tenant-empty|tenant-inherits-root
+            if: '{__name__!~"up|kube_.*"}'
+      - equal:
+          path: spec.remoteWrite[1].url
+          value: http://vminsert-longterm.tenant-root.svc:8480/insert/0/prometheus
+      - exists:
+          path: spec.remoteWrite[1].inlineUrlRelabelConfig
+
+  # Which families the list must hold is checked against the rules by
+  # hack/check-platform-series.py; this pins that the default list is the one
+  # the drop rule is rendered from.
+  - it: renders the default platformSeries into the drop rule
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - matchRegex:
+          path: spec.remoteWrite[0].inlineUrlRelabelConfig[2].if
+          pattern: '^\{__name__!~"up\|kube_\.\*\|(.+\|)?cnpg_\.\*\|(.+\|)?keda_scaled_object_errors_total\|(.+\|)?vm_persistentqueue_bytes_dropped_total"\}$'
+
+  - it: leaves the scrapes in routed namespaces to the tenants' own vmagents
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+      vmagent.extraRemoteWrite:
+        - url: http://example.invalid/api/v1/write
+    asserts:
+      - contains:
+          path: spec.scrapeClasses[0].relabelConfigs
+          content:
+            sourceLabels: [__meta_kubernetes_namespace]
+            targetLabel: cozy_scrape_namespace
+      - contains:
+          path: spec.remoteWrite[2].inlineUrlRelabelConfig
+          content:
+            action: drop
+            sourceLabels: [cozy_scrape_namespace]
+            regex: tenant-a|tenant-a-child|tenant-b
+      - contains:
+          path: spec.remoteWrite[0].inlineUrlRelabelConfig
+          content:
+            action: labeldrop
+            regex: __tmp_owner|cozy_scrape_namespace
+      - contains:
+          path: spec.remoteWrite[2].inlineUrlRelabelConfig
+          content:
+            action: labeldrop
+            regex: __tmp_owner|cozy_scrape_namespace
+      - equal:
+          path: spec.remoteWrite[6]
+          value:
+            url: http://example.invalid/api/v1/write
+            inlineUrlRelabelConfig:
+              - action: labeldrop
+                regex: cozy_scrape_namespace
+
+  - it: queues remote writes on a volume
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - equal:
+          path: spec.statefulMode
+          value: true
+      - equal:
+          path: spec.statefulStorage.volumeClaimTemplate.spec.resources.requests.storage
+          value: 50Gi
+      # Absent rather than empty: an empty class would turn off dynamic
+      # provisioning instead of taking the cluster's default.
+      - notExists:
+          path: spec.statefulStorage.volumeClaimTemplate.spec.storageClassName
+      # The operator splits the volume among the URLs only while no
+      # explicit per-URL cap is set.
+      - notExists:
+          path: spec.remoteWriteSettings
+
+  - it: puts the queue volume on the configured StorageClass
+    template: templates/vmagent.yaml
+    set:
+      global.tenantRouting: true
+      vmagent.tenantRouting.storageClassName: replicated
+    asserts:
+      - equal:
+          path: spec.statefulStorage.volumeClaimTemplate.spec
+          value:
+            storageClassName: replicated
+            resources:
+              requests:
+                storage: 50Gi
+
+  - it: writes to tenant-root alone when routing is off
+    template: templates/vmagent.yaml
+    asserts:
+      - lengthEqual:
+          path: spec.remoteWrite
+          count: 2
+      - notExists:
+          path: spec.statefulMode
+
+  # Metrics follow logs: tenant-root keeps only what the platform reads of a
+  # namespace that drops, routing or not. Routed namespaces keep everything in
+  # tenant-root while routing is off, since nothing else gets their series.
+  - it: keeps only platformSeries of dropped namespaces in tenant-root when routing is off
+    template: templates/vmagent.yaml
+    set:
+      platformSeries: [up, kube_.*]
+    asserts:
+      - equal:
+          path: spec.remoteWrite[0].inlineUrlRelabelConfig
+          value:
+            - sourceLabels: [namespace]
+              targetLabel: __tmp_owner
+            - sourceLabels: [namespace, exported_namespace]
+              regex: "cozy-.*;(.+)"
+              targetLabel: __tmp_owner
+            - action: drop
+              sourceLabels: [__tmp_owner]
+              regex: tenant-empty|tenant-inherits-root
+              if: '{__name__!~"up|kube_.*"}'
+            - action: labeldrop
+              regex: __tmp_owner|cozy_scrape_namespace
+      - equal:
+          path: spec.remoteWrite[1].url
+          value: http://vminsert-longterm.tenant-root.svc:8480/insert/0/prometheus
+      - exists:
+          path: spec.remoteWrite[1].inlineUrlRelabelConfig
+
+  - it: drops the logs of a namespace that drops, except the platform's, when routing is off
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Condition Key_value_matches kubernetes_namespace_name \^\(tenant-empty\|tenant-inherits-root\)\$\n\s+Set cozy_platform_only true\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Condition Key_value_equals cozy_platform_only true\n\s+Condition Key_value_equals kubernetes_labels_apps.cozystack.io/application.kind Etcd\n\s+Remove cozy_platform_only\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Condition Key_value_equals cozy_platform_only true\n\s+Condition Key_value_equals kubernetes_labels_apps.cozystack.io/application.kind Kubernetes\n\s+Condition Key_value_equals kubernetes_labels_cozystack.io/service kubernetes-etcd\n\s+Remove cozy_platform_only\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Name grep\n\s+Match kube\.var\.\*\n\s+Exclude cozy_platform_only \^true\$\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n'
+
+  # The records tenant-root does not keep go to a tag of their own, which an
+  # extra output with Match * or Match kube.* takes and no other output does.
+  # Those of routed namespaces are left out: their tenant.* copy is there to
+  # match. The mark is dropped from the record under the new tag.
+  - it: hands extraOutputs the logs of a namespace that drops
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      fluent-bit.config.extraOutputs: |
+        [OUTPUT]
+            Name stdout
+            Match *
+    asserts: &extraOutputsAsserts
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Condition Key_value_matches kubernetes_namespace_name \^\(tenant-empty\|tenant-inherits-root\)\$\n\s+Condition Key_value_equals cozy_platform_only true\n\s+Set cozy_dropped true\n\[FILTER\]\n\s+Name rewrite_tag\n\s+Match kube\.var\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$cozy_dropped \^true\$ kube\.dropped false\n\[FILTER\]\n\s+Name modify\n\s+Match kube\.dropped\n\s+Remove cozy_platform_only\n\s+Remove cozy_dropped\n\[FILTER\]\n\s+Name grep\n\s+Match kube\.var\.\*\n\s+Exclude cozy_platform_only \^true\$\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Match_Regex \^kube\\.\(\?!dropped\$\)\n\s+Host vlinsert-generic\.tenant-root\.svc'
+      # Nothing but the extra output matches kube.dropped.
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Match (\*|kube\.\*)\n\s+Host'
+
+  - it: hands extraOutputs the logs of a namespace that drops, not a second copy of routed ones, when routing is on
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      global.tenantRouting: true
+      fluent-bit.config.extraOutputs: |
+        [OUTPUT]
+            Name stdout
+            Match *
+    asserts: *extraOutputsAsserts
+
+  - it: re-tags nothing for extraOutputs when there are none
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'cozy_dropped|kube\.dropped'
+
+  - it: copies routed logs and keeps only the platform's in tenant-root when routing is on
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Condition Key_value_matches kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\|tenant-b\|tenant-empty\|tenant-inherits-root\)\$\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube true\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Match tenant\.tenant-a\.\*\n\s+Set tenant tenant-a\n\s+Remove cozy_platform_only\n'
+
+  # Five outputs here: the three defaults and one per tenant with its own
+  # stack (tenant-a, tenant-b). The tenants share their part of the node's
+  # budget and the defaults split the rest, so the sum never exceeds the
+  # budget whatever the tenant count.
+  - it: holds the node's buffer to its budget
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      fluent-bit.buffer.totalLimitMB: 1000
+      fluent-bit.buffer.tenant.totalLimitMB: 100
+    asserts:
+      # Five outputs carry a share: three defaults at 300M, two tenants at
+      # 50M, 1000M in all.
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '(?:storage\.total_limit_size [^\n]*\n[\s\S]*?){5}'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '(?:storage\.total_limit_size [^\n]*\n[\s\S]*?){6}'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '(?:storage\.total_limit_size 300M\n[\s\S]*?){3}'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '(?:storage\.total_limit_size 50M\n[\s\S]*?){2}'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'storage\.total_limit_size (?:[^35]|3[^0]|30[^0]|300[^M]|5[^0]|50[^M])'
+
+  - it: caps each tenant output below its even share
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 6\n'
+
+  # An unreachable tenant store holds a Fluent Bit task per chunk until the
+  # chunk's last retry. One tag per tenant and a 5s flush keep that to one
+  # chunk per tenant per 5s; a tag per container file would hold one per file.
+  - it: holds an unreachable tenant store to one chunk per flush
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\[SERVICE\]\n(\s+.*\n)*?\s+Flush 5\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Rule \$kubernetes_namespace_name \^\([^)]*\)\$ tenant\.tenant-a\.kube (true|false)\n'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\$TAG'
+
+  # The same for global.target's store: what is left for the default outputs is
+  # re-tagged to one tag per node, last in the chain, after the scoping has
+  # dropped what the store must not get. A filter that still matched kube.*
+  # would process the re-tagged records a second time.
+  - it: holds an unreachable default store to one chunk per flush
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      global.tenantRouting: true
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Exclude cozy_platform_only \^true\$\n\[FILTER\]\n\s+Name rewrite_tag\n\s+Match kube\.var\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$log_source \. kube\.node false\n\s*\[OUTPUT\]'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\[FILTER\]\n\s+Name \S+\n\s+Match kube\.\*'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Match_Regex \^kube\\.\(\?!dropped\$\)\n\s+Host vlinsert-generic\.tenant-root\.svc'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Alias audit\n(\s+.*\n)*?\s+Tag audit\.kube\n'
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Retry_Limit (no_limits|no_retries|False)'
+
+  - it: refuses a tenant budget that leaves the defaults nothing
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      fluent-bit.buffer.totalLimitMB: 512
+    asserts:
+      - failedTemplate:
+          errorMessage: "fluent-bit.buffer.tenant.totalLimitMB (512) must be below fluent-bit.buffer.totalLimitMB (512): the default outputs take the rest"
+
+  - it: buffers logs on disk and keeps read offsets there, with routing off as well
+    template: charts/fluent-bit/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'storage.path /var/log/flb-storage/\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Tag kube\.\*\n(\s+.*\n)*?\s+DB /var/log/flb-tail-containers\.db\n(\s+.*\n)*?\s+storage.type filesystem\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-root\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 853M\n\s+Retry_Limit 8\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n\s+Retry_Limit 6\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Emitter_Storage.type filesystem\n'
+
+  # tenant-root without a logs store: the default outputs would retry a
+  # missing vlinsert forever and, holding a Fluent Bit task per chunk, run the
+  # node out of tasks, stopping the tenant outputs too.
+  - it: discards the default outputs' records when tenant-root has no logs store
+    template: charts/fluent-bit/templates/configmap.yaml
+    set:
+      global.targetEnabled: false
+      fluent-bit.buffer.totalLimitMB: 1000
+    asserts:
+      - notMatchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-root\.svc'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: '\[OUTPUT\]\n\s+Name null\n\s+Match_Regex \^\(kube\|events\|audit\)\\\.\.\*\$\n'
+      # The tenant outputs keep their own part and do not take the
+      # defaults' share.
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Host vlinsert-generic\.tenant-a\.svc\n(\s+.*\n)*?\s+storage.total_limit_size 64M\n'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Rule \$kubernetes_namespace_name \^\(tenant-a\|tenant-a-child\)\$ tenant\.tenant-a\.kube false\n'
