@@ -108,7 +108,9 @@ rules:
 # gpuclass-<class>-license copies labelled cozystack.io/gpuclass into namespaces
 # entitled to vGPU and deletes the copies no longer due, every one of them when
 # GPU features are off; TenantGatewayReconciler deletes the TLS Secret of a
-# published hostname that is gone. The catch-all rule below covers read as well.
+# published hostname that is gone, and patches the cert-manager annotations of the
+# Secret an application's ListenerSet serves, so that its certificate is not
+# ordered again when another Certificate takes it over. The catch-all rule below covers read as well.
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

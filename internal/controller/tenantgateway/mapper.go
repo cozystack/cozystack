@@ -123,3 +123,48 @@ func mapClusterIssuerToTenantGateway(_ context.Context, obj client.Object) []rec
 	}
 	return []reconcile.Request{{NamespacedName: key}}
 }
+
+// mapListenerSetToTenantGateway requeues the TenantGateway whose Gateway a
+// ListenerSet attaches to, opted in or not: a set that stops asking for
+// certificates has the ones it had collected.
+func mapListenerSetToTenantGateway(_ context.Context, obj client.Object) []reconcile.Request {
+	set, ok := obj.(*gatewayv1.ListenerSet)
+	if !ok {
+		return nil
+	}
+	key, ok := listenerSetGateway(set)
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: key}}
+}
+
+// mapCertificateToTenantGateways requeues the TenantGateways a Certificate
+// outside their own namespace matters to. Its labels name the one it was
+// issued through, whose Secret is swept once the Certificate is deleted. Any
+// other Certificate matters while it holds a Secret that an opted-in
+// ListenerSet waits for.
+func (r *Reconciler) mapCertificateToTenantGateways(ctx context.Context, obj client.Object) []reconcile.Request {
+	cert, ok := obj.(*cmv1.Certificate)
+	if !ok {
+		return nil
+	}
+	keys := map[types.NamespacedName]struct{}{}
+	if cert.Labels[cozystackManagedByLabel] == cozystackManagedByValue && cert.Labels[cozystackGatewayKey] != "" {
+		keys[types.NamespacedName{Namespace: cert.Labels[cozystackGatewayKey], Name: cert.Labels[cozystackTenantGatewayKey]}] = struct{}{}
+	}
+	sets := &gatewayv1.ListenerSetList{}
+	if err := r.List(ctx, sets, client.InNamespace(cert.Namespace), client.MatchingLabels{issueCertificatesLabel: "true"}); err != nil {
+		log.FromContext(ctx).Error(err, "list ListenerSets for Certificate mapper")
+	}
+	for i := range sets.Items {
+		if key, ok := listenerSetGateway(&sets.Items[i]); ok && servesSecret(&sets.Items[i], cert.Spec.SecretName) {
+			keys[key] = struct{}{}
+		}
+	}
+	out := make([]reconcile.Request, 0, len(keys))
+	for key := range keys {
+		out = append(out, reconcile.Request{NamespacedName: key})
+	}
+	return out
+}

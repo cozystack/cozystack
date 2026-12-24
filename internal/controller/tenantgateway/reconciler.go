@@ -43,10 +43,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	gatewayv1alpha1 "github.com/cozystack/cozystack/api/gateway/v1alpha1"
@@ -137,7 +139,7 @@ const (
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways/status;httproutes/status;tlsroutes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers;clusterissuers,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;patch;delete
 
 // Reconciler reconciles TenantGateway resources, owning the downstream
 // Gateway and Certificate state.
@@ -176,13 +178,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// controller was down.
 			return ctrl.Result{}, errors.Join(
 				r.sweepPerListenerSecrets(ctx, req.NamespacedName, nil, ""),
+				r.sweepListenerSetSecrets(ctx, req.NamespacedName, ""),
 				r.deleteClusterIssuer(ctx, req.NamespacedName),
 			)
 		}
 		return ctrl.Result{}, err
 	}
 
-	if err := r.runReconcileSteps(ctx, tgw); err != nil {
+	err := r.runReconcileSteps(ctx, tgw)
+	var routeWrite routeStatusWriteError
+	var again bool
+	var certErr error
+	if err == nil || errors.As(err, &routeWrite) {
+		// Not one of the steps, whose failure is written on the
+		// TenantGateway: the Certificates here are objects of the
+		// applications, and one tenant's Certificate quota must not mark a
+		// Gateway others share as failed. The error is still retried.
+		again, certErr = r.reconcileListenerSetCertificates(ctx, tgw)
+	}
+	if err != nil {
 		// A route-status write that failed retryably cost the pass
 		// nothing else: every desired-state step already ran, so the
 		// failure is not surfaced on the TenantGateway and the requeue
@@ -190,8 +204,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// the tenant for a race between two status writers, and on a
 		// fresh install could withhold the http-to-https redirect for as
 		// long as the race runs.
-		var rsw routeStatusWriteError
-		if errors.As(err, &rsw) && retryableRouteWrite(rsw.err) {
+		if routeWrite.err != nil && retryableRouteWrite(routeWrite.err) {
 			// Logged because the requeue is the only thing that acts on
 			// this and it says nothing: the tenant keeps reading Ready,
 			// no event is recorded, and returning a nil error opts out
@@ -201,7 +214,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// decision above not to pin Ready=False stands; what it
 			// gives up is the condition, not the record.
 			log.FromContext(ctx).V(1).Info("route status write failed retryably, requeueing",
-				"error", rsw.err, "requeueAfter", routeStatusRetryDelay)
+				"error", routeWrite.err, "requeueAfter", routeStatusRetryDelay)
+			if certErr != nil {
+				return ctrl.Result{}, certErr
+			}
 			return ctrl.Result{RequeueAfter: routeStatusRetryDelay}, nil
 		}
 		// Surface the failure on the TenantGateway status so
@@ -211,9 +227,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if statusErr := r.markFailed(ctx, tgw, err); statusErr != nil {
 			return ctrl.Result{}, fmt.Errorf("reconcile failed: %w (status update also failed: %v)", err, statusErr)
 		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(err, certErr)
 	}
-
+	if certErr != nil {
+		return ctrl.Result{}, certErr
+	}
+	if again {
+		return ctrl.Result{RequeueAfter: secretHandOverDelay}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -1139,10 +1160,7 @@ func (r *Reconciler) reconcilePerListenerCertificates(ctx context.Context, tgw *
 // place by hand carries no such annotation, or the one of the Certificate it
 // was copied from, until cert-manager takes it over.
 func (r *Reconciler) sweepPerListenerSecrets(ctx context.Context, gateway types.NamespacedName, retired []string, inUse string) error {
-	reader := r.Reader
-	if reader == nil {
-		reader = r.Client
-	}
+	reader := r.uncached()
 	secretKind := corev1.SchemeGroupVersion.WithKind("Secret")
 	// Metadata alone, so that no private key is read.
 	list := &metav1.PartialObjectMetadataList{}
@@ -1171,6 +1189,11 @@ func (r *Reconciler) sweepPerListenerSecrets(ctx context.Context, gateway types.
 		if secret.Name == inUse || secret.Annotations[cmv1.CertificateNameKey] != secret.Name {
 			continue
 		}
+		// An application in the Gateway's own namespace: its Secret is for
+		// sweepListenerSetSecrets to judge.
+		if secret.Labels[cozystackGatewayKey] != "" {
+			continue
+		}
 		// While the Certificate exists cert-manager would issue the Secret
 		// anew. Its deletion brings the TenantGateway back here.
 		err := reader.Get(ctx, client.ObjectKeyFromObject(secret), &cmv1.Certificate{})
@@ -1180,13 +1203,21 @@ func (r *Reconciler) sweepPerListenerSecrets(ctx context.Context, gateway types.
 		if !apierrors.IsNotFound(err) {
 			return fmt.Errorf("get Certificate of Secret %s: %w", secret.Name, err)
 		}
-		// The preconditions spare a Secret replaced since it was judged.
-		orphan := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace, Name: secret.Name}}
-		if err := r.Delete(ctx, orphan, client.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete orphan Secret %s: %w", secret.Name, err)
+		if err := r.deleteOrphanSecret(ctx, secret); err != nil {
+			return err
 		}
-		log.FromContext(ctx).V(1).Info("deleted orphan Secret", "namespace", secret.Namespace, "name", secret.Name)
 	}
+	return nil
+}
+
+// deleteOrphanSecret deletes a Secret a sweep has judged. The preconditions
+// spare one replaced since.
+func (r *Reconciler) deleteOrphanSecret(ctx context.Context, secret *metav1.PartialObjectMetadata) error {
+	orphan := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace, Name: secret.Name}}
+	if err := r.Delete(ctx, orphan, client.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete orphan Secret %s: %w", secret.Name, err)
+	}
+	log.FromContext(ctx).V(1).Info("deleted orphan Secret", "namespace", secret.Namespace, "name", secret.Name)
 	return nil
 }
 
@@ -1929,7 +1960,7 @@ func (r *Reconciler) collectInheritingChildApexes(ctx context.Context, tgw *gate
 		if nsObj.Name == tgw.Namespace {
 			continue
 		}
-		host := nsObj.Labels["namespace.cozystack.io/host"]
+		host := nsObj.Labels[namespaceHostLabel]
 		if host == "" {
 			continue
 		}
@@ -2039,8 +2070,11 @@ func (r *Reconciler) stripNamespaceGatewayLabel(ctx context.Context, name string
 // and TLSRoute so route additions in attached namespaces re-trigger
 // reconciliation of the parent TenantGateway, a Watch against
 // GatewayClass so a class that changes its supportedFeatures re-judges
-// the TenantGateways on it, and a Watch against ClusterIssuer in place
-// of the Owns its missing owner reference rules out.
+// the TenantGateways on it, a Watch against ClusterIssuer in place
+// of the Owns its missing owner reference rules out, and Watches against
+// the ListenerSets of applications and the Certificates in their
+// namespaces. The status of a ListenerSet decides nothing here and is
+// rewritten often, hence the predicate.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("tenantgateway-controller").
@@ -2065,6 +2099,15 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&cmv1.ClusterIssuer{},
 			handler.EnqueueRequestsFromMapFunc(mapClusterIssuerToTenantGateway),
+		).
+		Watches(
+			&gatewayv1.ListenerSet{},
+			handler.EnqueueRequestsFromMapFunc(mapListenerSetToTenantGateway),
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{})),
+		).
+		Watches(
+			&cmv1.Certificate{},
+			handler.EnqueueRequestsFromMapFunc(r.mapCertificateToTenantGateways),
 		).
 		Complete(r)
 }

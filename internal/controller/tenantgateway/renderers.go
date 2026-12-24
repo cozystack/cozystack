@@ -52,6 +52,10 @@ const (
 	// publishing Gateway alongside the tenant tree.
 	namespaceGatewayLabel = "namespace.cozystack.io/gateway"
 
+	// namespaceHostLabel carries the tenant's domain, which the hostname
+	// policies hold everything the namespace publishes to.
+	namespaceHostLabel = "namespace.cozystack.io/host"
+
 	// namespaceGatewayManagedByAnnotation tags namespaces the
 	// controller wrote namespaceGatewayLabel onto. Labels without
 	// this annotation are Helm-owned (apps/tenant chart) and the
