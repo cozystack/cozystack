@@ -5,9 +5,11 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,10 +42,14 @@ var (
 // of every matching GPU under root (/sys/bus/pci/devices). It never creates or
 // removes VFs and never resets a GPU. A VF carrying another profile is cleared
 // first. A VF whose creatable_vgpu_types no longer lists the profile, or whose
-// driver refuses the write, is left unconfigured and is not an error: the card
-// cannot take another instance. Losing write access to sysfs, or a catalog
-// line in neither known format, is an error. Apply reports whether it wrote
-// anything, also when it returns an error for another card.
+// driver refuses the write, is left unconfigured: the card cannot take another
+// instance. That is not an error once the card carries at least one instance;
+// a card that ends with none is. A profile the card does not offer at all is
+// an UnsupportedProfileError, and the card is left as it is. A wanted model
+// none of whose cards here has VFs is a NoVirtualFunctionsError. Losing write
+// access to sysfs, a catalog that cannot be read, or a catalog line in neither
+// known format, is an error. Apply reports whether it wrote anything, also
+// when it returns an error.
 func Apply(root string, want map[string]string, namer TypeNamer, log logr.Logger) (bool, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -51,23 +57,70 @@ func Apply(root string, want map[string]string, namer TypeNamer, log logr.Logger
 	}
 	changed := false
 	var errs []error
+	// A card of a split model may be given whole, but a model none of whose
+	// cards has VFs has nothing to carry its profile.
+	seen := map[string]bool{}
+	split := map[string]bool{}
+	var models []string
 	for _, entry := range entries {
 		pf := entry.Name()
-		profile, ok := want[pciID(root, pf)]
+		model := pciID(root, pf)
+		profile, ok := want[model]
 		if !ok {
 			continue
 		}
 		vfs := vendorVFs(root, pf)
+		if !seen[model] {
+			seen[model] = true
+			models = append(models, model)
+		}
 		if len(vfs) == 0 {
 			continue
 		}
+		split[model] = true
 		wrote, err := applyCard(root, pf, vfs, profile, namer, log.WithValues("pf", pf, "profile", profile))
 		changed = changed || wrote
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", pf, err))
 		}
 	}
+	for _, model := range models {
+		if !split[model] {
+			errs = append(errs, &NoVirtualFunctionsError{Model: model})
+		}
+	}
 	return changed, errors.Join(errs...)
+}
+
+// NoVirtualFunctionsError is a model the layout splits whose cards on this
+// node have no VFs in the vendor framework: not created yet, or every card of
+// the model given whole.
+type NoVirtualFunctionsError struct {
+	Model string
+}
+
+func (e *NoVirtualFunctionsError) Error() string {
+	return fmt.Sprintf("no %s GPU on this node has VFs on the NVIDIA vGPU framework for its profile", e.Model)
+}
+
+// UnsupportedProfileError is a profile the card's driver does not offer. The
+// card keeps the profiles it has.
+type UnsupportedProfileError struct {
+	PF      string
+	Profile string
+	// Offered is what the driver offers instead, sorted.
+	Offered []string
+}
+
+func (e *UnsupportedProfileError) Error() string {
+	return fmt.Sprintf("the card does not support %s and keeps its current profiles", e.Profile)
+}
+
+func (e *UnsupportedProfileError) offered() string {
+	if len(e.Offered) == 0 {
+		return "no vGPU type"
+	}
+	return strings.Join(e.Offered, ", ")
 }
 
 func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, log logr.Logger) (bool, error) {
@@ -83,15 +136,19 @@ func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, l
 		}
 	}
 	if wantID == "" {
-		log.Info("the card does not support the profile, leaving it as it is")
-		return false, nil
+		offered := slices.Sorted(maps.Values(names))
+		return false, &UnsupportedProfileError{PF: pf, Profile: profile, Offered: offered}
 	}
 
 	changed := false
+	carried := 0
 	for _, vf := range vfs {
 		cur, err := readTrimmed(currentFile(root, vf))
 		if err != nil {
 			return changed, err
+		}
+		if cur == wantID {
+			carried++
 		}
 		if cur == unconfigured || cur == wantID {
 			continue
@@ -103,17 +160,20 @@ func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, l
 		log.Info("cleared vGPU type", "vf", vf, "type", cur)
 	}
 
+	var errs []error
+	var refused error
 	for _, vf := range vfs {
 		cur, err := readTrimmed(currentFile(root, vf))
 		if err != nil {
-			return changed, err
+			return changed, errors.Join(append(errs, err)...)
 		}
 		if cur != unconfigured {
 			continue
 		}
 		ok, err := creatable(root, vf, wantID)
 		if err != nil {
-			return changed, err
+			errs = append(errs, err)
+			continue
 		}
 		if !ok {
 			continue
@@ -122,15 +182,24 @@ func applyCard(root, pf string, vfs []string, profile string, namer TypeNamer, l
 			// EPERM stays the card's refusal: which errno the driver picks for a
 			// type that does not fit is not documented.
 			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EROFS) {
-				return changed, fmt.Errorf("setting vGPU type %s on %s: %w", wantID, vf, err)
+				return changed, errors.Join(append(errs, fmt.Errorf("setting vGPU type %s on %s: %w", wantID, vf, err))...)
 			}
-			log.Info("the card refused another instance of the profile", "vf", vf, "error", err.Error())
+			refused = fmt.Errorf("setting vGPU type %s on %s: %w", wantID, vf, err)
+			log.Info("the card refused an instance of the profile", "vf", vf, "error", err.Error())
 			break
 		}
 		changed = true
+		carried++
 		log.Info("set vGPU type", "vf", vf, "type", wantID)
 	}
-	return changed, nil
+	if carried == 0 && len(errs) == 0 {
+		if refused != nil {
+			errs = append(errs, fmt.Errorf("no VF carries %s: the card refused the first instance: %w", profile, refused))
+		} else {
+			errs = append(errs, fmt.Errorf("no VF carries %s: no free VF's creatable_vgpu_types listed it", profile))
+		}
+	}
+	return changed, errors.Join(errs...)
 }
 
 // pciID returns "<vendor>:<device>" of a PCI function without the 0x prefix
@@ -182,7 +251,7 @@ func vendorVFs(root, pf string) []string {
 func creatable(root, vf, id string) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(root, vf, "nvidia", "creatable_vgpu_types"))
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	found := false
 	for line := range strings.SplitSeq(string(data), "\n") {

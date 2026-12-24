@@ -1,0 +1,136 @@
+suite: the post-upgrade hook that moves a pool onto a WorkerClass
+
+templates:
+  - templates/workerclass-migration.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+
+tests:
+  - it: is a post-upgrade hook of a pool without a class
+    capabilities: {apiVersions: [cozystack.io/v1alpha1/WorkerClass]}
+    asserts:
+      - hasDocuments: {count: 6}
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-upgrade
+
+  - it: is rendered before the WorkerClass API is served
+    asserts:
+      - hasDocuments: {count: 6}
+
+  - it: is not rendered for a pool with a class
+    set:
+      workerClassName: talos
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: lets the Job read and write only the pool's own HelmRelease and read its MachineDeployment and values
+    documentSelector: {path: kind, value: Role}
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["helm.toolkit.fluxcd.io"]
+              resources: ["helmreleases"]
+              resourceNames: ["kubernetes-nodes-myk8s-md0"]
+              verbs: ["get", "patch"]
+            - apiGroups: ["cluster.x-k8s.io"]
+              resources: ["machinedeployments"]
+              resourceNames: ["kubernetes-myk8s-md0"]
+              verbs: ["get"]
+            - apiGroups: [""]
+              resources: ["secrets"]
+              resourceNames: ["cozystack-values"]
+              verbs: ["get"]
+
+  - it: binds the package's ClusterRole to the hook's ServiceAccount
+    documentSelector: {path: kind, value: ClusterRoleBinding}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: tenant-test-kubernetes-nodes-myk8s-md0-workerclass-migration
+      - equal:
+          path: roleRef
+          value: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cozystack-workerclass-migration}
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: kubernetes-nodes-myk8s-md0-workerclass-migration, namespace: tenant-test}]
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation,hook-succeeded
+
+  - it: keeps the Job's identity, image and command whatever the tenant sends
+    documentSelector: {path: kind, value: Job}
+    set:
+      serviceAccountName: tenant
+      image: registry.example.org/tenant:latest
+      command: ["/bin/sh", "-c", "id"]
+      images: {kubectl: registry.example.org/tenant:latest}
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: kubernetes-nodes-myk8s-md0-workerclass-migration
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^docker\.io/alpine/k8s:[^@]+@sha256:[0-9a-f]{64}$'
+      - equal:
+          path: spec.template.spec.containers[0].command[0]
+          value: /bin/sh
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'moved onto the WorkerClass'
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation
+
+  - it: creates the hook's ConfigMap before its Job and replaces it on the next run
+    asserts:
+      - equal: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-workerclass-migration}
+        documentSelector: {path: kind, value: ConfigMap}
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: post-upgrade}
+        documentSelector: {path: kind, value: ConfigMap}
+      - equal: {path: 'metadata.annotations["helm.sh/hook-weight"]', value: "0"}
+        documentSelector: {path: kind, value: ConfigMap}
+      - equal: {path: 'metadata.annotations["helm.sh/hook-delete-policy"]', value: 'before-hook-creation,hook-succeeded'}
+        documentSelector: {path: kind, value: ConfigMap}
+      - equal: {path: 'metadata.annotations["helm.sh/hook-weight"]', value: "10"}
+        documentSelector: {path: kind, value: Job}
+
+  - it: removes its ServiceAccount, Role and RoleBinding when it succeeds
+    asserts:
+      - equal: {path: 'metadata.annotations["helm.sh/hook-delete-policy"]', value: 'before-hook-creation,hook-succeeded'}
+        documentSelector: {path: kind, value: ServiceAccount}
+      - equal: {path: 'metadata.annotations["helm.sh/hook-delete-policy"]', value: 'before-hook-creation,hook-succeeded'}
+        documentSelector: {path: kind, value: Role}
+      - equal: {path: 'metadata.annotations["helm.sh/hook-delete-policy"]', value: 'before-hook-creation,hook-succeeded'}
+        documentSelector: {path: kind, value: RoleBinding}
+
+  - it: passes the Job the OS keys as the pool stores them
+    documentSelector: {path: kind, value: ConfigMap}
+    set:
+      talos: {version: v1.13.6}
+      proxmox: {templateTags: [a]}
+    asserts:
+      - equal:
+          path: data["os-settings.json"]
+          value: '{"proxmox.templateTags":["a"],"talos":{"version":"v1.13.6"}}'
+
+  - it: gives the Job the OS keys as a file of the hook's ConfigMap
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OS_SETTINGS_FILE, value: /settings/os-settings.json}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: settings, mountPath: /settings, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: settings, configMap: {name: kubernetes-nodes-myk8s-md0-workerclass-migration, optional: true}}

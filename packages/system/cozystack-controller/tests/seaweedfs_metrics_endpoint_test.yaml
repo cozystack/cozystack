@@ -1,0 +1,43 @@
+suite: cozystack-controller SeaweedFS metrics endpoint
+templates:
+  - templates/deployment.yaml
+
+release:
+  name: cozystack-controller
+  namespace: cozy-system
+
+tests:
+  - it: reads bucket sizes from the platform store where the platform runs one
+    set:
+      _cluster:
+        monitoring-enabled: "true"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --seaweedfs-metrics-endpoint=http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
+
+  - it: keeps label discovery where the platform runs no monitoring stack
+    set:
+      _cluster:
+        monitoring-enabled: "false"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --seaweedfs-metrics-endpoint=http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
+
+  - it: keeps label discovery when rendered without cluster values
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --seaweedfs-metrics-endpoint=http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
+
+  - it: takes an explicit endpoint over the platform store
+    set:
+      _cluster:
+        monitoring-enabled: "true"
+      cozystackController:
+        seaweedfsMetricsEndpoint: https://vm.example.com/prometheus
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --seaweedfs-metrics-endpoint=https://vm.example.com/prometheus

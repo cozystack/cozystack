@@ -35,7 +35,10 @@ func IsLabelerOwned(key string) bool {
 }
 
 // ModelLabel returns the label key for a GPU model given as PCI vendor and
-// device IDs in lowercase hex, such as "10de" and "26b9".
+// device IDs in lowercase hex, such as "10de" and "26b9". Its value is the
+// profile the layout asks for, or the previous one while a profile change
+// waits for GPU VMs, not what the GPUs carry: the agent reports that in the
+// cozystack.io/GPULayoutApplied condition of its pod.
 func ModelLabel(vendor, device string) string {
 	return "cozystack.io/gpu-" + vendor + "-" + device
 }

@@ -34,8 +34,8 @@
 #               wrong tool. templates/nodegroup.yaml pattern-checks them. It also
 #               covers kernelModules, whose names and parameters
 #               templates/_helpers.tpl checks before rebuilding the list, and
-#               talos.installerRepository, which the schema and
-#               templates/_talosconfigtemplate.tpl both hold to an OCI
+#               talos.installerRepository, which
+#               templates/_talosconfigtemplate.tpl holds to an OCI
 #               repository; it is still escaped, and a legitimate repository
 #               is asserted to survive the shell literally.
 #               Sysctl map/value types and UTF-8 are validated before escaping.
@@ -112,21 +112,15 @@ storageClass: replicated
 roles: [ingress-nginx]
 resources: {cpu: "2", memory: 4Gi}
 VALS
-    # A substitution in installerRepository is refused by the schema, and again
-    # by the template when the schema is skipped, so neither layer alone
-    # carries it into the heredoc.
+    # The pool schema has no talos fields, so a substitution in the
+    # installerRepository a pool without a class stores is refused by the
+    # template before it reaches the heredoc.
     if helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
         --set 'talos.installerRepository=reg$(id)`x`y/installer' >/dev/null 2>"$work/err"; then
         echo "render accepted an installerRepository holding shell syntax" >&2; rm -rf "$work"; exit 1
     fi
-    grep -qF "at '/talos/installerRepository'" "$work/err" \
-        || { echo "render failed on installerRepository for some other reason:" >&2; cat "$work/err" >&2; rm -rf "$work"; exit 1; }
-    if helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
-        --skip-schema-validation --set 'talos.installerRepository=reg$(id)`x`y/installer' >/dev/null 2>"$work/err"; then
-        echo "render without the schema accepted an installerRepository holding shell syntax" >&2; rm -rf "$work"; exit 1
-    fi
     grep -qF 'is not an OCI repository' "$work/err" \
-        || { echo "render without the schema failed on installerRepository for some other reason:" >&2; cat "$work/err" >&2; rm -rf "$work"; exit 1; }
+        || { echo "render failed on installerRepository for some other reason:" >&2; cat "$work/err" >&2; rm -rf "$work"; exit 1; }
     # A repository with a registry port and a digest-like '@' is what the
     # pattern lets through, and it must still come out of the shell literally.
     helm template kubernetes-nodes-myk8s-md0 packages/apps/kubernetes-nodes -n tenant-test -f "$work/vals.yaml" \
@@ -424,16 +418,11 @@ VALUES
     rm -rf "$TMP"
 }
 
-@test "sysctl types are rejected by both the schema and the render-time guard" {
+@test "sysctl types a pool without a class stores are rejected at render" {
     TMP=$(mktemp -d)
     for value in '11255' 'false' 'null' '["1"]' '{"evil":"$(id)"}'; do
         input="talos.sysctls={\"kernel.panic\":$value}"
         if render_sysctl_pool "$TMP/r.yaml" --set-json "$input"; then
-            echo "FAIL: schema accepted a non-string sysctl: $value"
-            false
-        fi
-        grep -q 'values don.t meet the specifications' "$TMP/r.yaml.err"
-        if render_sysctl_pool "$TMP/r.yaml" --skip-schema-validation --set-json "$input"; then
             echo "FAIL: template accepted a non-string sysctl: $value"
             false
         fi
@@ -442,11 +431,6 @@ VALUES
     for value in '"$(id)"' 'false' '0' '[]' '["1"]'; do
         input="talos.sysctls=$value"
         if render_sysctl_pool "$TMP/r.yaml" --set-json "$input"; then
-            echo "FAIL: schema accepted a non-map sysctls: $value"
-            false
-        fi
-        grep -q 'values don.t meet the specifications' "$TMP/r.yaml.err"
-        if render_sysctl_pool "$TMP/r.yaml" --skip-schema-validation --set-json "$input"; then
             echo "FAIL: template accepted a non-map sysctls: $value"
             false
         fi

@@ -1,0 +1,87 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # 85% of the volume: past the warning threshold, below the critical one.
+  - name: a metrics store volume filling up
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", node="node-1", persistentvolumeclaim="vmstorage-db-vmstorage-shortterm-0"}'
+        values: '85x30'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", node="node-1", persistentvolumeclaim="vmstorage-db-vmstorage-shortterm-0"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 14m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFillingUp
+      - eval_time: 16m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFillingUp
+        exp_alerts:
+          - exp_labels:
+              job: kubelet
+              metrics_path: /metrics
+              cluster: cozystack
+              namespace: tenant-a
+              node: node-1
+              persistentvolumeclaim: vmstorage-db-vmstorage-shortterm-0
+              severity: warning
+              exported_instance: tenant-a/vmstorage-db-vmstorage-shortterm-0
+            exp_annotations:
+              summary: Metrics store volume is filling up.
+              description: The metrics store volume vmstorage-db-vmstorage-shortterm-0 in Namespace tenant-a is 85% full. The store stops accepting samples when it is full; grow the volume or shorten the retention.
+      - eval_time: 16m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFull
+
+  # 96% of the volume: the critical alert fires after 5m, well before the
+  # warning's 15m.
+  - name: a full metrics store volume
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", node="node-1", persistentvolumeclaim="vmstorage-db-vmstorage-shortterm-0"}'
+        values: '96x30'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", node="node-1", persistentvolumeclaim="vmstorage-db-vmstorage-shortterm-0"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 4m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFull
+      - eval_time: 6m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFull
+        exp_alerts:
+          - exp_labels:
+              job: kubelet
+              metrics_path: /metrics
+              cluster: cozystack
+              namespace: tenant-a
+              node: node-1
+              persistentvolumeclaim: vmstorage-db-vmstorage-shortterm-0
+              severity: critical
+              exported_instance: tenant-a/vmstorage-db-vmstorage-shortterm-0
+            exp_annotations:
+              summary: Metrics store volume is full.
+              description: The metrics store volume vmstorage-db-vmstorage-shortterm-0 in Namespace tenant-a is 96% full; its vmstorage node is read-only or about to be.
+      - eval_time: 6m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFillingUp
+
+  # Only vmstorage claims are metrics stores; a full database volume in the
+  # same namespace is somebody else's alert.
+  - name: another claim at 99%
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", node="node-1", persistentvolumeclaim="data-postgres-0"}'
+        values: '99x30'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", node="node-1", persistentvolumeclaim="data-postgres-0"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 30m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFillingUp
+      - eval_time: 30m
+        groupname: monitoring-stores
+        alertname: MonitoringMetricsStoreFull

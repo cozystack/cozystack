@@ -142,20 +142,40 @@ backupStorage:
   # so it has to be created in each of those namespaces; where a strategy
   # Pod's optional mount finds none, the Pod verifies against the image CA
   # store, which fails for a private CA rather than skipping verification.
+  # The etcd strategy hands the Secret to etcd-operator as caSecretRef, and
+  # the CA is trusted alongside the system roots rather than instead of
+  # them. The reference is not optional, so in an app namespace without the
+  # Secret with ca.crt an etcd snapshot waits for it and then fails, and a
+  # restore keeps the live cluster until it appears, unless
+  # insecureSkipTLSVerify is set.
   # Set it only for a private-CA endpoint: a mounted CA replaces the image CA
   # store for that Pod, so a publicly trusted endpoint stops verifying. Empty
   # by default: the projected endpoint is always https and the platform
   # bucket's ACME cert verifies against the image's system CA store unaided.
+  # ClickHouse applications on useSystemBucket get the bundle (ca.crt, else
+  # tls.crt) from their namespace through cozy-backups-creds; while the
+  # namespace lacks it, their backup and restore jobs fail and deleting a
+  # Backup leaves it in deletion with an ArtifactCleanupHeld Warning Event,
+  # so that its archive is not orphaned, unless insecureSkipTLSVerify is set,
+  # in which case they skip verification there as the strategy Pods do
+  # without a mounted CA. The sidecar loads it at its
+  # first S3 call, so a CA added or rotated later takes effect once the
+  # ClickHouse Pod restarts.
   endpointCASecretName: ""
   # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
   # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
   # mounted, for any endpoint, the platform bucket included, and in the
-  # cozy-default Velero BSL, object-store plugin and data mover alike, unless
-  # endpointCASecretName is set. The MongoDB strategy, which mounts no CA,
-  # passes it to its driver as is. Off by default and an explicit opt-in,
-  # never a fallback: leaving it false keeps an untrusted-cert endpoint
-  # failing closed instead of silently insecure. Prefer endpointCASecretName
-  # for a self-signed endpoint.
+  # cozy-default Velero BSL, object-store plugin and data mover alike,
+  # unless endpointCASecretName is set. The etcd snapshot and restore agents
+  # skip verification in an app namespace that lacks the
+  # endpointCASecretName Secret, as the strategy Pods do. ClickHouse
+  # applications on useSystemBucket get it as s3.disable_cert_verification
+  # wherever their namespace lacks that Secret, except a release that trusts
+  # the endpoint through its own backup.endpointCA, which keeps verifying.
+  # The MongoDB strategy, which mounts no CA, passes it to its driver as is.
+  # Off by default and an explicit opt-in, never a fallback: leaving it
+  # false keeps an untrusted-cert endpoint failing closed instead of silently
+  # insecure. Prefer endpointCASecretName for a self-signed endpoint.
   insecureSkipTLSVerify: false
   # checksumAlgorithm is passed to the cozy-default Velero
   # BackupStorageLocation and controls the per-object checksum

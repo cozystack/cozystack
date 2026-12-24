@@ -2,6 +2,7 @@
 package backupcontroller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,6 +132,60 @@ func validateAltinityApplicationRef(ref corev1.TypedLocalObjectReference) error 
 // its sync period (a minute by default) plus the Secret cache. About 75s was
 // measured; the margin covers the rest.
 const altinityCredentialsPropagation = 2 * time.Minute
+
+// altinityEndpointCAMissing explains why the clickhouse-backup sidecar of a
+// useSystemBucket application in namespace cannot verify the platform S3
+// endpoint: backupStorage.endpointCASecretName names a Secret the namespace
+// lacks, so the projection carries no bundle for it. It returns "" when the
+// application does not use the system bucket or trusts its own
+// backup.endpointCA, nothing is missing, the platform's
+// insecureSkipTLSVerify turns verification off where the bundle is missing,
+// or the Job jobName already exists: a run under way is left to finish.
+// jobs must read past the cache, which may not show a Job created a moment
+// ago.
+//
+// unprojected reports that the credentials Secret the sidecar mounts does
+// not match the namespace yet: it lacks the bundle the namespace has, or
+// still carries one the namespace dropped. The caller holds the Job until a
+// projection has rewritten it and stamped the Secret, which starts
+// credentialsPropagationWait.
+func altinityEndpointCAMissing(ctx context.Context, c client.Client, jobs client.Reader, cfg BackupCredentialsConfig, app map[string]any, namespace, jobName string) (missing string, unprojected bool, err error) {
+	if cfg.EndpointCASecretName == "" {
+		return "", false, nil
+	}
+	if useSystemBucket, _, _ := unstructured.NestedBool(app, "spec", "backup", "useSystemBucket"); !useSystemBucket {
+		return "", false, nil
+	}
+	// The application's own backup.endpointCA is on the sidecar's trust path
+	// too, and backups that verify through it must keep running.
+	if own, _, _ := unstructured.NestedString(app, "spec", "backup", "endpointCA", "name"); own != "" {
+		return "", false, nil
+	}
+	if err := jobs.Get(ctx, types.NamespacedName{Namespace: namespace, Name: jobName}, &batchv1.Job{}); err == nil {
+		return "", false, nil
+	} else if !apierrors.IsNotFound(err) {
+		return "", false, err
+	}
+	ca, err := clickHouseEndpointCA(ctx, c, cfg.EndpointCASecretName, namespace)
+	if err != nil {
+		return "", false, err
+	}
+	if len(ca) == 0 && !cfg.clickHouseSkipsVerification() {
+		return fmt.Sprintf("the platform trusts the backup S3 endpoint through the ca.crt (or tls.crt) key of Secret %s, which namespace %s lacks; create it there so the clickhouse-backup sidecar can verify the endpoint",
+			cfg.EndpointCASecretName, namespace), false, nil
+	}
+	if !cfg.IsEnabled() {
+		return "", false, nil
+	}
+	projected := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cfg.TargetSecretName}, projected); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", true, nil
+		}
+		return "", false, err
+	}
+	return "", !bytes.Equal(projected.Data[clickHouseBackupCAKey], ca), nil
+}
 
 // credentialsPropagationWait returns how long to hold back creating the
 // strategy Job named jobName in namespace, so that the clickhouse-backup
@@ -407,6 +462,14 @@ func (r *BackupJobReconciler) reconcileAltinity(ctx context.Context, j *backupsv
 	)
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Altinity strategy: %v", err))
+	}
+
+	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.apiReader(), r.CredentialsConfig, app, j.Namespace, jobNameForBackupJob(j)); err != nil {
+		return ctrl.Result{}, err
+	} else if missing != "" {
+		return r.markBackupJobFailed(ctx, j, missing)
+	} else if unprojected {
+		return ctrl.Result{RequeueAfter: altinityPollInterval}, nil
 	}
 
 	wait, err := credentialsPropagationWait(ctx, r.Client, r.CredentialsConfig.TargetSecretName, j.Namespace, jobNameForBackupJob(j))
@@ -919,6 +982,14 @@ func (r *RestoreJobReconciler) reconcileAltinityRestore(ctx context.Context, res
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to template Altinity strategy: %v", err))
 	}
 
+	if missing, unprojected, err := altinityEndpointCAMissing(ctx, r.Client, r.apiReader(), r.CredentialsConfig, app, targetNamespace, jobNameForRestoreJob(restoreJob)); err != nil {
+		return ctrl.Result{}, err
+	} else if missing != "" {
+		return r.markRestoreJobFailed(ctx, restoreJob, missing)
+	} else if unprojected {
+		return ctrl.Result{RequeueAfter: altinityPollInterval}, nil
+	}
+
 	wait, err := credentialsPropagationWait(ctx, r.Client, r.CredentialsConfig.TargetSecretName, targetNamespace, jobNameForRestoreJob(restoreJob))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -1137,6 +1208,39 @@ func (r *BackupReconciler) cleanupAltinityBackup(ctx context.Context, backup *ba
 		}
 		if wait := altinityCleanupRetryWait(ctx, backup, time.Now()); wait > 0 {
 			return ctrl.Result{RequeueAfter: wait}, nil
+		}
+		// The delete may be the sidecar's first S3 call since its Pod started,
+		// and that call fixes its trust pool for good: a platform CA must be
+		// projected, and reach the sidecar, before it.
+		var refreshErr error
+		if r.CredentialsConfig.EndpointCASecretName != "" {
+			if perr := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, backup.Namespace); perr != nil {
+				// Only an apiserver error is worth a retry here. A source that
+				// is gone or malformed may never come back, while the sidecar
+				// can delete with the credentials already in place; the check
+				// below still holds the delete if the CA in place is not the
+				// namespace's.
+				var projErr *ProjectionError
+				if !errors.As(perr, &projErr) || projErr.Reason == ReasonAPIError {
+					return ctrl.Result{}, perr
+				}
+				refreshErr = perr
+				logger.Info("could not refresh the projected credentials before the Altinity archive delete", "backup", backup.Name, "reason", perr.Error())
+			}
+		}
+		if missing, unprojected, merr := altinityEndpointCAMissing(ctx, r.Client, r.apiReader(), r.CredentialsConfig, app.Object, backup.Namespace, jobKey.Name); merr != nil {
+			return ctrl.Result{}, merr
+		} else if missing != "" {
+			r.holdAltinityCleanup(ctx, backup, archive, missing)
+			return ctrl.Result{RequeueAfter: altinityCredentialsPropagation}, nil
+		} else if unprojected {
+			if refreshErr != nil {
+				r.holdAltinityCleanup(ctx, backup, archive, fmt.Sprintf("Secret %s does not carry the backup S3 endpoint CA of Secret %s yet, and projecting it failed: %v",
+					r.CredentialsConfig.TargetSecretName, r.CredentialsConfig.EndpointCASecretName, refreshErr))
+				return ctrl.Result{RequeueAfter: altinityCredentialsPropagation}, nil
+			}
+			logger.Debug("holding the Altinity archive delete until the platform CA is projected", "backup", backup.Name)
+			return ctrl.Result{RequeueAfter: altinityPollInterval}, nil
 		}
 		// A sidecar that has not taken up the projected credentials yet still
 		// serves the bucket before them and answers "not found" there.
@@ -1387,6 +1491,15 @@ func altinityCleanupRetryWait(ctx context.Context, backup *backupsv1alpha1.Backu
 		return 0
 	}
 	return at.Sub(now)
+}
+
+// holdAltinityCleanup reports on the Backup why the delete of its archive
+// waits: the Backup stays in deletion meanwhile, with nothing else to say why.
+func (r *BackupReconciler) holdAltinityCleanup(ctx context.Context, backup *backupsv1alpha1.Backup, archive, reason string) {
+	getLogger(ctx).Info("holding the Altinity archive delete", "backup", backup.Name, "reason", reason)
+	if r.Recorder != nil {
+		r.Recorder.Eventf(backup, corev1.EventTypeWarning, "ArtifactCleanupHeld", "deleting archive %s waits: %s", archive, reason)
+	}
 }
 
 // isAltinityCleanupJob tells a cleanup Job this controller created from

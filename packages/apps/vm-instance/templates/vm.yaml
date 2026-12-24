@@ -45,11 +45,7 @@ metadata:
   labels:
     {{- include "virtual-machine.labels" . | nindent 4 }}
 spec:
-  {{- if hasKey .Values "runStrategy" }}
-  runStrategy: {{ .Values.runStrategy | quote }}
-  {{- else }}
-  runStrategy: {{ ternary "Always" "Halted" (.Values.running | default true) }}
-  {{- end }}
+  runStrategy: {{ .Values.runStrategy | default "Always" | quote }}
   {{- with $instanceType }}
   instancetype:
     kind: VirtualMachineClusterInstancetype
@@ -177,7 +173,12 @@ spec:
             # keys will be injected into metadata part of cloud-init disk
             noCloud: {}
       {{- end }}
-      terminationGracePeriodSeconds: 30
+      {{- $grace := .Values.terminationGracePeriodSeconds }}
+      {{- if kindIs "invalid" $grace }}{{ $grace = 30 }}{{ end }}
+      {{- if or (not (or (kindIs "float64" $grace) (kindIs "int64" $grace) (kindIs "int" $grace))) (lt (float64 $grace) 0.0) (ne (float64 $grace) (floor (float64 $grace))) (ge (float64 $grace) 9.223372036854775808e18) }}
+      {{-   fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, from 0 to 9223372036854775807, got %v" $grace) }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ int64 $grace }}
 
       {{- include "virtual-machine.nodeAffinity" . | nindent 6 }}
 

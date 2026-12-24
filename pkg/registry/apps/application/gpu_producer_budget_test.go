@@ -25,6 +25,9 @@ import (
 
 func renderCurrentGPUEntries(t *testing.T, raw string) ([]helmmodel.ClassEntry, error) {
 	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is required for the render integration test")
+	}
 	_, file, _, _ := runtime.Caller(0)
 	root := filepath.Clean(filepath.Join(filepath.Dir(file), "../../../.."))
 	helper, err := os.ReadFile(filepath.Join(root, "packages/library/cozy-lib/templates/_gpu.tpl"))

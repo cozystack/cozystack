@@ -44,6 +44,7 @@ describe("errorKindForStatus", () => {
     [401, "unauthorized"],
     [403, "forbidden"],
     [404, "not-available"],
+    [409, "no-store"],
     [422, "limit"],
     [429, "rate-limited"],
     [502, "store-unreachable"],
