@@ -209,6 +209,14 @@ stringData:
              use-proxy-protocol to the external-facing ingress (the namespace
              named by expose-ingress), keeping it host-scoped like expose-external-ips. */}}
       proxy-protocol: {{ .Values.publishing.proxyProtocol | default false | quote }}
+      {{- /* Unset, a cluster running MetalLB beside hetzner-robotlb keeps the
+             datapath MetalLB gives the Services charts render. Only written
+             when on, as tracing-central-tenant-bytes-per-second below. */}}
+      {{- $robotLB := eq (include "cozystack.platform.robotLBDeployed" $) "true" }}
+      {{- $metalLB := eq (include "cozystack.platform.system.commonPackageDeployed" (list $ "cozystack.metallb")) "true" }}
+      {{- if eq (include "cozystack.platform.loadBalancer.forwardsToNodePorts" (list $ (and $robotLB (not $metalLB)))) "true" }}
+      load-balancer-forwards-to-node-ports: "true"
+      {{- end }}
       gateway-enabled: {{ .Values.gateway.enabled | default false | quote }}
       gateway-attached-namespaces: {{ .Values.gateway.attachedNamespaces | default (list) | join "," | quote }}
       {{- /* Normalised once here rather than at each reader: two charts

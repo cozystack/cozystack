@@ -1,0 +1,150 @@
+suite: apps.yaml networking.loadBalancer.forwardsToNodePorts → _cluster wiring
+templates:
+  - templates/apps.yaml
+
+release:
+  name: cozy-platform
+  namespace: cozy-system
+
+# Charts learn whether the load balancer reaches Services through node ports
+# from _cluster.load-balancer-forwards-to-node-ports. Unset, the platform
+# derives it from the one such balancer it deploys, unless MetalLB runs beside
+# it and keeps delivering addresses; an explicit value wins in both directions.
+# The key is written only when true: every release in every tenant reads this
+# Secret, and a key appearing would upgrade all of them.
+
+tests:
+  - it: writes nothing when no node-port load balancer is deployed
+    set:
+      bundles.system.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'load-balancer-forwards-to-node-ports'
+
+  - it: writes true when cozystack.hetzner-robotlb replaces MetalLB
+    set:
+      bundles.system.enabled: true
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+      bundles.disabledPackages: [cozystack.metallb]
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*load-balancer-forwards-to-node-ports:\s*"true"'
+
+  - it: writes nothing when cozystack.hetzner-robotlb runs beside MetalLB
+    set:
+      bundles.system.enabled: true
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'load-balancer-forwards-to-node-ports'
+
+  # The slim variants emit MetalLB only on opt-in, and isp-hosted never does.
+  - it: writes true when cozystack.hetzner-robotlb is enabled on isp-slim
+    set:
+      bundles.system.enabled: true
+      bundles.system.variant: isp-slim
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*load-balancer-forwards-to-node-ports:\s*"true"'
+
+  - it: writes nothing when MetalLB is opted in beside cozystack.hetzner-robotlb on isp-slim
+    set:
+      bundles.system.enabled: true
+      bundles.system.variant: isp-slim
+      bundles.enabledPackages: [cozystack.hetzner-robotlb, cozystack.metallb]
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'load-balancer-forwards-to-node-ports'
+
+  - it: writes true when cozystack.hetzner-robotlb is enabled on isp-hosted
+    set:
+      bundles.system.enabled: true
+      bundles.system.variant: isp-hosted
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*load-balancer-forwards-to-node-ports:\s*"true"'
+
+  - it: writes nothing when cozystack.hetzner-robotlb is enabled and disabled
+    set:
+      bundles.system.enabled: true
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+      bundles.disabledPackages: [cozystack.hetzner-robotlb, cozystack.metallb]
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'load-balancer-forwards-to-node-ports'
+
+  # The package is emitted by the system bundle only.
+  - it: writes nothing when cozystack.hetzner-robotlb is enabled without the system bundle
+    set:
+      bundles.system.enabled: false
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+      bundles.disabledPackages: [cozystack.metallb]
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'load-balancer-forwards-to-node-ports'
+
+  - it: writes true when set explicitly without cozystack.hetzner-robotlb
+    set:
+      bundles.system.enabled: true
+      networking.loadBalancer.forwardsToNodePorts: true
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*load-balancer-forwards-to-node-ports:\s*"true"'
+
+  - it: writes nothing when set explicitly beside cozystack.hetzner-robotlb
+    set:
+      bundles.system.enabled: true
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+      bundles.disabledPackages: [cozystack.metallb]
+      networking.loadBalancer.forwardsToNodePorts: false
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'load-balancer-forwards-to-node-ports'
+
+  - it: derives the value when it is set to null
+    set:
+      bundles.system.enabled: true
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+      bundles.disabledPackages: [cozystack.metallb]
+      networking.loadBalancer.forwardsToNodePorts: null
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*load-balancer-forwards-to-node-ports:\s*"true"'
+
+  - it: derives the value when networking.loadBalancer is null
+    set:
+      bundles.system.enabled: true
+      bundles.enabledPackages: [cozystack.hetzner-robotlb]
+      bundles.disabledPackages: [cozystack.metallb]
+      networking.loadBalancer: null
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*load-balancer-forwards-to-node-ports:\s*"true"'
+
+  - it: refuses a value that is not a boolean
+    set:
+      networking.loadBalancer.forwardsToNodePorts: sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking\.loadBalancer\.forwardsToNodePorts: expected a boolean, got "sometimes"'
+
+  - it: refuses a networking.loadBalancer that is not a map
+    set:
+      networking.loadBalancer: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networking\.loadBalancer: expected a map, got bool'
