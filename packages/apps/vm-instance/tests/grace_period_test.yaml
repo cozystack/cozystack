@@ -1,0 +1,39 @@
+suite: vm-instance shutdown grace period
+
+# The grace period was fixed at 30 seconds, too short for guests such as
+# Windows or databases to shut down cleanly. It is now a value, 30 by default.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+tests:
+  - it: keeps 30 seconds by default
+    asserts:
+      - equal: {path: spec.template.spec.terminationGracePeriodSeconds, value: 30}
+  - it: renders a configured grace period
+    set:
+      terminationGracePeriodSeconds: 300
+    asserts:
+      - equal: {path: spec.template.spec.terminationGracePeriodSeconds, value: 300}
+  - it: allows zero
+    set:
+      terminationGracePeriodSeconds: 0
+    asserts:
+      - equal: {path: spec.template.spec.terminationGracePeriodSeconds, value: 0}
+  - it: rejects a negative grace period
+    set:
+      terminationGracePeriodSeconds: -1
+    asserts:
+      - failedTemplate: {errorPattern: 'terminationGracePeriodSeconds must be a whole number of seconds'}
