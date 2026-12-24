@@ -14,3 +14,6 @@ cozystackAPI:
   # owns the group; off drops both the APIService and the group itself
   # (--serve-sdn=false), so cozystack-api stops publishing its OpenAPI.
   serveSDN: true
+  # Group whose members see every tenant namespace. Empty keeps the built-in
+  # cozystack-cluster-admin. RBAC bindings naming that group are not changed.
+  clusterAdminGroup: ""

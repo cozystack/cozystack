@@ -1063,3 +1063,16 @@ func TestGet_RoleBindingListError(t *testing.T) {
 		t.Errorf("expected InternalError, got %v", err)
 	}
 }
+
+func TestHasAccessToNamespace_ConfiguredClusterAdminGroup(t *testing.T) {
+	r := NewREST(nil, nil, "my-own-admin-group")
+
+	ok, err := r.hasAccessToNamespaceForUser(context.Background(), "tenant-a", "oidc-user",
+		map[string]struct{}{"my-own-admin-group": {}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected the configured admin group to have access")
+	}
+}
