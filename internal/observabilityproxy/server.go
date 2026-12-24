@@ -54,6 +54,11 @@ var errAborted = &HTTPError{Code: http.StatusBadGateway, Message: "response abor
 // truncated exports show apart from the 200s they started as.
 var errExportCut = &HTTPError{Code: http.StatusBadGateway, Message: "export cut at its series cap"}
 
+// errExportAborted ends an export the store broke off or a deadline cut;
+// counted under code "aborted" for the same reason. An export its client
+// left is an errAborted: nothing went wrong on this side.
+var errExportAborted = &HTTPError{Code: http.StatusBadGateway, Message: "export aborted"}
+
 // errSeriesCap is the write error of a lineCap at its cap.
 var errSeriesCap = errors.New("export exceeded its series cap")
 
@@ -117,7 +122,7 @@ func NewServer(cfg Config, auth *Authorizer, stores StoreLookup, kinds KindLooku
 		now:    time.Now,
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "observability_proxy_requests_total",
-			Help: "Requests served, by route kind and status code.",
+			Help: "Requests served, by route kind and status code; an export broken off after its 200 counts as cut (at its series cap) or aborted (by the store or a deadline).",
 		}, []string{"route", "code"}),
 	}
 	if reg != nil {
@@ -164,7 +169,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if herr == nil {
 		herr = s.serve(rec, r, route)
 	}
-	aborted := herr == errAborted || herr == errExportCut
+	aborted := herr == errAborted || herr == errExportCut || herr == errExportAborted
 	if herr != nil && !aborted {
 		// net/http drains up to 256 KiB of an unread body before it sends
 		// the headers; closing the connection instead answers a refusal at
@@ -175,8 +180,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(rec, herr)
 	}
 	code := strconv.Itoa(rec.code)
-	if herr == errExportCut {
+	switch herr {
+	case errExportCut:
 		code = "cut"
+	case errExportAborted:
+		code = "aborted"
 	}
 	s.requests.WithLabelValues(route.Kind.String(), code).Inc()
 	if aborted {
@@ -370,6 +378,14 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		if errors.Is(err, errSeriesCap) {
 			slog.Warn("export cut at its series cap", "namespace", route.Namespace, "cap", maxSeries)
 			return errExportCut
+		}
+		// A failed write cancels the request's context as a client that
+		// left does, so a write that ran into the deadline is told apart by
+		// its own error.
+		left := r.Context().Err() != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded)
+		if req.path == exportEndpoint && !left {
+			slog.Warn("export aborted", "namespace", route.Namespace, "store", store.tenant, "error", err)
+			return errExportAborted
 		}
 		slog.Debug("copying upstream response", "error", err)
 		return errAborted
