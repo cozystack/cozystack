@@ -2,8 +2,9 @@
 Gateway API helpers for an application that publishes a hostname of its own.
 
 The application renders a ListenerSet in its namespace, attached to the tenant
-Gateway cozy-lib.ns-gateway names, the Certificate for it, and routes whose
-parentRef is that ListenerSet. The certificate Secret is read from the
+Gateway cozy-lib.ns-gateway names, and routes whose parentRef is that
+ListenerSet. cozystack-controller issues the certificate the ListenerSet asks for
+with issueCertificates. The certificate Secret is read from the
 ListenerSet's namespace, so nothing is copied into the Gateway's. Gate all of it
 on cozy-lib.ns-gateway being non-empty: the helpers that need the Gateway fail
 the render without one.
@@ -48,6 +49,15 @@ Parameters:
       - secretName (required for Terminate, refused for Passthrough) TLS Secret
                    in this namespace.
   - labels    (optional) metadata.labels.
+  - issueCertificates (optional) true to have cozystack-controller keep a
+                   Certificate for every secretName, and delete it and the Secret
+                   with the ListenerSet. It does so on a Gateway in certMode
+                   http01 alone. Leave it out when the Secret comes from elsewhere,
+                   and render no Certificate for the same Secret when it is set:
+                   the controller waits until that one is gone.
+
+The label issueCertificates sets is a contract with the controller
+(issueCertificatesLabel in internal/controller/tenantgateway), not a user API.
 
 Every listener takes routes from the ListenerSet's own namespace alone.
 */}}
@@ -64,8 +74,14 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: ListenerSet
 metadata:
   name: {{ $name | quote }}
-{{-   with .labels }}
-  labels: {{- toYaml . | nindent 4 }}
+{{-   if or .labels .issueCertificates }}
+  labels:
+{{-     with .labels }}
+    {{- toYaml . | nindent 4 }}
+{{-     end }}
+{{-     if .issueCertificates }}
+    gateway.cozystack.io/issue-certificates: "true"
+{{-     end }}
 {{-   end }}
 spec:
   parentRef:
@@ -108,6 +124,10 @@ spec:
 cozy-lib.gateway.certificate renders the cert-manager Certificate a Terminate
 listener serves, issued by the ClusterIssuer cozystack-controller publishes for
 the tenant Gateway.
+
+Prefer issueCertificates of cozy-lib.gateway.listenerset. A Helm release that
+holds a Certificate waits for its ACME order, and one that fails takes the
+ListenerSet down with the rollback.
 
 That ClusterIssuer exists only while the Gateway runs certMode http01, so a
 caller renders this in that mode alone. HTTP-01 issues no wildcard certificate,

@@ -74,6 +74,46 @@ tests:
                   namespaces:
                     from: Same
 
+  - it: asks the controller for certificates beside the labels of the caller
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          labels:
+            app.kubernetes.io/instance: app
+          issueCertificates: true
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - equal:
+          path: metadata.labels
+          value:
+            app.kubernetes.io/instance: app
+            gateway.cozystack.io/issue-certificates: "true"
+
+  - it: asks the controller for certificates without other labels
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          issueCertificates: true
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - equal:
+          path: metadata.labels
+          value:
+            gateway.cozystack.io/issue-certificates: "true"
+
+  - it: asks for no certificates unless told to
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          issueCertificates: false
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - notExists:
+          path: metadata.labels
+
   - it: refuses a ListenerSet without a name
     set:
       gatewayTest:
