@@ -129,6 +129,7 @@ tests:
             vpcRef:
               namespace: tenant-test
               name: virtualprivatecloud-front
+            mac: 02:28:09:96:91:40
             ip: 10.10.0.5
 
   - it: claims a secondary interface in its VPC, with the address asked for
@@ -143,6 +144,7 @@ tests:
             vpcRef:
               namespace: tenant-test
               name: virtualprivatecloud-back
+            mac: 02:0a:a7:1c:dd:33
             ip: 10.20.0.5
       - equal:
           path: metadata.labels["app.kubernetes.io/instance"]
@@ -160,6 +162,7 @@ tests:
             vpcRef:
               namespace: tenant-test
               name: virtualprivatecloud-storage
+            mac: 02:32:a8:fb:c4:08
 
   - it: checks the address of a secondary network like the primary one
     template: templates/vm.yaml

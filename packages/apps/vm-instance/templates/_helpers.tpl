@@ -385,6 +385,34 @@ instance, so it is collected when the instance is gone.
 {{- end }}
 
 {{/*
+Refuse an address requested for a VPC interface or a secondary address that
+cozyplane's API server would refuse, or that is of the other family than the
+range the VPC allocates from. Call as (list $ <field path> <ip> <network>);
+renders nothing.
+*/}}
+{{- define "virtual-machine.checkAddress" -}}
+{{- $root := index . 0 -}}
+{{- $field := index . 1 -}}
+{{- $ip := index . 2 -}}
+{{- $network := index . 3 -}}
+{{- $parsed := include "virtual-machine.parseIP" $ip | fromJson -}}
+{{- if not $parsed.canonical -}}
+  {{- fail (printf "%s (%s) must be an IPv4 or IPv6 address, such as 10.0.0.5 or fd00::5, with no prefix length" $field $ip) -}}
+{{- end -}}
+{{- if ne $parsed.canonical $ip -}}
+  {{- fail (printf "%s (%s) must be written in canonical form, as %s" $field $ip $parsed.canonical) -}}
+{{- end -}}
+{{- $vpc := lookup "sdn.cozystack.io/v1alpha1" "VPC" $root.Release.Namespace (printf "virtualprivatecloud-%s" $network) | default dict -}}
+{{- with (dig "spec" "cidrs" (list) $vpc) -}}
+  {{- $cidr := toString (first .) -}}
+  {{- $vpcFamily := ternary 6 4 (contains ":" $cidr) -}}
+  {{- if ne (int $parsed.family) $vpcFamily -}}
+    {{- fail (printf "%s (%s) is an IPv%d address, but VirtualPrivateCloud %q gives interfaces IPv%d addresses, from its first range %s" $field $ip (int $parsed.family) $network $vpcFamily $cidr) -}}
+  {{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 "true" when the values name the address a PortClaim already holds without
 having requested it: the claim was created with no spec.ip, cozyplane gave
 its interface an address, and the values now ask for that same address. The
@@ -401,10 +429,41 @@ true
 {{- end }}
 
 {{/*
+The PortClaims of the further addresses on one of the VM's interfaces, as JSON
+keyed by address name: {"<address>": {"name": ..., "spec": ..., "status": ...}}.
+Call as (list $ <interface claim name> <network>). A further address is a
+claim whose parentRef names the interface's claim, labelled with the address
+name. The chart finds it by those and not by its name, so a claim created
+under an earlier naming keeps its name, and with it its address. A new one is
+named <vm>.<network>.<address>, see virtual-machine.claimName. Every address
+of the network gets an entry; "spec" and "status" are the live claim's, absent
+for a new one.
+*/}}
+{{- define "virtual-machine.addressClaims" -}}
+{{- $root := index . 0 -}}
+{{- $parent := index . 1 -}}
+{{- $net := index . 2 -}}
+{{- $vm := include "virtual-machine.fullname" $root -}}
+{{- $existing := dict -}}
+{{- $claims := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace "" | default dict -}}
+{{- range $c := ($claims.items | default list) -}}
+{{-   $name := dig "metadata" "labels" "vm-instance.cozystack.io/address" "" $c -}}
+{{-   if and $name (eq (dig "metadata" "labels" "app.kubernetes.io/instance" "" $c) $root.Release.Name) (eq (dig "spec" "parentRef" "name" "" $c) $parent) -}}
+{{-     $_ := set $existing $name (dict "name" $c.metadata.name "spec" $c.spec "status" ($c.status | default dict)) -}}
+{{-   end -}}
+{{- end -}}
+{{- $out := dict -}}
+{{- range $addr := ($net.extraAddresses | default list) -}}
+{{-   $_ := set $out $addr.name (get $existing $addr.name | default (dict "name" (include "virtual-machine.claimName" (list $vm $net.name $addr.name)))) -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end }}
+
+{{/*
 The name of a new PortClaim beside the VM's own, from the VM's full name and
 the parts that tell it apart, joined by dots: <vm>.<network> for an additional
-interface. An EndpointAttachment names a claim, so the name is one a person can
-write. A dot cannot occur in the name of a VM, so no VM's own claim, which is
+interface, <vm>.<network>.<address> for a further address on an interface. An
+EndpointAttachment names a claim, so the name is one a person can write. A dot cannot occur in the name of a VM, so no VM's own claim, which is
 named after the VM, can equal it. cozyplane copies a claim's name into a label
 on its Port, which holds 63 characters; a longer name falls back to the VM's
 name, cut to fit, and a hash of the parts. Call as (list <vm> <part>...).
@@ -465,4 +524,41 @@ these labels name.
 apps.cozystack.io/application.group: apps.cozystack.io
 apps.cozystack.io/application.kind: VMInstance
 apps.cozystack.io/application.name: {{ trimPrefix "vm-instance-" .Release.Name | quote }}
+{{- end }}
+
+{{/*
+The MAC of one of the VM's interfaces in a VPC, as JSON: {"spec": <what the
+interface's PortClaim carries in spec.mac, "" for none>, "known": <the MAC the
+interface has or will have, "" while only cozyplane can tell>}. Call as
+(list $ <claim name> <network> <true for the pod interface>).
+
+cozyplane picks a MAC for a claim without spec.mac when a pod first binds it,
+after the chart has rendered, and nothing renders the release again once the
+VM is up. The network-data that adds further addresses matches the interface
+by MAC, so a new claim asks for one the chart can compute: fixed for the
+namespace, VM and network, locally administered. A claim that exists keeps the
+spec it has, which cannot change, and its MAC is read from its status.
+
+The pod interface of a VM that exists without a claim is the one case left to
+cozyplane: the VM predates PortClaims, cozyplane binds its Port to the new
+claim, and a MAC requested there would replace the one the running guest has.
+*/}}
+{{- define "virtual-machine.interfaceMAC" -}}
+{{- $root := index . 0 -}}
+{{- $claimName := index . 1 -}}
+{{- $network := index . 2 -}}
+{{- $podInterface := index . 3 -}}
+{{- $vm := include "virtual-machine.fullname" $root -}}
+{{- $out := dict "spec" "" "known" "" -}}
+{{- $claim := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" $root.Release.Namespace $claimName -}}
+{{- if $claim -}}
+{{-   $_ := set $out "spec" (dig "spec" "mac" "" $claim) -}}
+{{-   $_ := set $out "known" (dig "status" "mac" "" $claim | default (dig "spec" "mac" "" $claim)) -}}
+{{- else if not (and $podInterface (lookup "kubevirt.io/v1" "VirtualMachine" $root.Release.Namespace $vm)) -}}
+{{-   $h := sha256sum (printf "%s/%s/%s" $root.Release.Namespace $vm $network) -}}
+{{-   $mac := printf "02:%s:%s:%s:%s:%s" (substr 0 2 $h) (substr 2 4 $h) (substr 4 6 $h) (substr 6 8 $h) (substr 8 10 $h) -}}
+{{-   $_ := set $out "spec" $mac -}}
+{{-   $_ := set $out "known" $mac -}}
+{{- end -}}
+{{- $out | toJson -}}
 {{- end }}

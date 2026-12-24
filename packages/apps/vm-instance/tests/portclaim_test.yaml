@@ -42,8 +42,11 @@ tests:
           value:
             namespace: tenant-test
             name: virtualprivatecloud-mynet
-      - notExists:
+      # A new claim asks for a MAC the chart can compute, fixed for the
+      # namespace, VM and network.
+      - equal:
           path: spec.mac
+          value: 02:f1:73:ec:9a:4a
 
   # An EndpointAttachment binds a claim only to the application these labels
   # name, and the lineage webhook does not label PortClaims.

@@ -172,3 +172,14 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'primaryNetwork/name'
+
+  - it: refuses further addresses outside the cozyplane variant
+    set:
+      networks:
+        - name: back
+          extraAddresses:
+            - name: web
+              ip: 10.20.0.8
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses adds addresses .* but the cluster does not serve sdn\.cozystack\.io'
