@@ -320,19 +320,13 @@
        address, so the controller renders those modes only where the platform
        declares an implementor deployed. This chart is what deploys cozy-proxy,
        so the declaration is derived here rather than detected in the
-       controller: it renders the include cozystack.platform.system.common-packages
-       emits the cozy-proxy Package with, on the variants that call that helper,
-       so it cannot drift from the emission. Node ports follow cozy-lib's
-       convention: only Hetzner RobotLB forwards through them. */ -}}
-{{- $disabledPackages := default (list) .Values.bundles.disabledPackages -}}
-{{- $enabledPackages := default (list) .Values.bundles.enabledPackages -}}
-{{- $commonPackagesVariant := has .Values.bundles.system.variant (list "isp-full" "isp-slim" "isp-full-generic" "isp-slim-generic") -}}
-{{- $cozyProxyPackage := include "cozystack.platform.package.full.default" (list "cozystack.cozy-proxy" $) | trim -}}
-{{- $cozyProxyDeployed := and $commonPackagesVariant (ne $cozyProxyPackage "") -}}
-{{- $robotLBDeployed := and (has "cozystack.hetzner-robotlb" $enabledPackages) (not (has "cozystack.hetzner-robotlb" $disabledPackages)) -}}
+       controller. Node ports are allocated where the load balancer forwards
+       to them; unset, wherever hetzner-robotlb runs, MetalLB or not, because
+       an attachment's Service has no class by default and hetzner-robotlb
+       serves it beside MetalLB. */ -}}
 {{- $_ := set $controllerValues "endpointAttachments" (dict
-  "cozyProxyContractImplemented" $cozyProxyDeployed
-  "allocateLoadBalancerNodePorts" $robotLBDeployed) -}}
+  "cozyProxyContractImplemented" (eq (include "cozystack.platform.system.commonPackageDeployed" (list $ "cozystack.cozy-proxy")) "true")
+  "allocateLoadBalancerNodePorts" (eq (include "cozystack.platform.loadBalancer.forwardsToNodePorts" (list $ (eq (include "cozystack.platform.robotLBDeployed" $) "true"))) "true")) -}}
 {{- $_ := set $cozystackEngineComponents "cozystack-controller" (dict "values" (dict "cozystackController" $controllerValues)) -}}
 {{- $keycloakTruststores := .Values.authentication.oidc.keycloakTruststores -}}
 {{- $hasKeycloakTruststores := and (not (kindIs "invalid" $keycloakTruststores)) (or (not (kindIs "slice" $keycloakTruststores)) (not (empty $keycloakTruststores))) -}}
