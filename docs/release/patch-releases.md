@@ -44,7 +44,7 @@ gitGraph
        cherry-pick id: "patch 2"
    ```
 
-   Merge the open batch pull request first. Before the cut, `./backport-batch check --line release-1.2 --cut` (build it with `go build ./cmd/backport-batch`) has to exit 0: it exits 1 while a fix the rules take is not on the line, including one that is only on the open batch pull request, which the cut would not carry, and prints the URLs; it prints what the batch deferred as warnings. See [Cherry-pick triage before a patch](./backport-mechanics.md#cherry-pick-triage-before-a-patch).
+   Merge the open batch pull request first. Before the cut, `./backport-batch check --line release-1.2 --cut` has to exit 0 (install it at the release-tools version [`backport-batch.yaml`](../../.github/workflows/backport-batch.yaml) pins, with `api-gate` built from `main`, as [its README](https://github.com/cozystack/release-tools/blob/main/cmd/backport-batch/README.md#usage) describes): it exits 1 while a fix the rules take is not on the line, including one that is only on the open batch pull request, which the cut would not carry, and prints the URLs; it prints what the batch deferred as warnings. See [Cherry-pick triage before a patch](https://github.com/cozystack/release-tools/blob/main/docs/backport-mechanics.md#cherry-pick-triage-before-a-patch).
 
 2. The maintainer cuts a release candidate (`v1.2.1-rc.N`) via the [`Cut Pre-release Tag`](../../.github/workflows/cut-prerelease.yaml) workflow (manual dispatch **from `release-1.2`**), which tags that branch's `HEAD`. CI builds and publishes the rc, pushes the `release-1.2.1-rc.N` staging branch, and runs the mandatory full `rc-e2e` job against the published tag.
 3. Watch `rc-e2e` and wait for it to pass, then complete the other release checks. A successful manual `e2e-tag.yaml` run for `v1.2.1-rc.N` is also valid evidence if the latest `tags.yaml` run does not carry a green `rc-e2e`. **Optional:** press the `Generate RC Changelog` button ([`changelog-rc.yaml`](../../.github/workflows/changelog-rc.yaml)) to generate `docs/changelogs/v1.2.1.md` at rc time and bank it on the rc staging branch; promotion then reuses it instead of regenerating.
@@ -77,6 +77,6 @@ gitGraph
    1. Verifies the pinned packages candidate against the merged tree and the original rc artifact's container digests.
    2. Creates the tag `v1.2.1` at the newly created merge commit — write-once. The tag is published here for the first time, never moved.
    3. Cuts the write-once `api/apps/v1alpha1/v1.2.1` Go-module tag at the same commit.
-   4. Publishes the release page (`draft` → `latest`; `latest` moves only if `v1.2.1` is the newest published stable).
-   5. Retags the verified packages candidate and rc container images by digest to `v1.2.1` and publishes the stable `cozy-installer` chart — no container rebuild.
+   4. Retags the verified packages candidate and rc container images by digest to `v1.2.1` and publishes the stable `cozy-installer` chart — no container rebuild.
+   5. Publishes the release page (`draft` → `latest`; `latest` moves only if `v1.2.1` is the newest published stable). It goes last, so the page never announces a version whose images and chart are not in the registry yet.
 7. Once the release is published, merge the parked `cozystack/website` docs PR, then announce the release to the community.

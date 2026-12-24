@@ -59,15 +59,19 @@
           },
           "name": {
             "description": "Topic name.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 249,
+            "pattern": "^[a-zA-Z0-9._-]+$"
           },
           "partitions": {
             "description": "Number of partitions.",
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "replicas": {
-            "description": "Number of replicas.",
-            "type": "integer"
+            "description": "Number of replicas. At most `kafka.replicas`, the number of brokers that can hold one.",
+            "type": "integer",
+            "minimum": 1
           }
         }
       }
@@ -100,7 +104,8 @@
         "replicas": {
           "description": "Number of Kafka replicas.",
           "type": "integer",
-          "default": 3
+          "default": 3,
+          "minimum": 1
         },
         "resources": {
           "description": "Explicit CPU and memory configuration. When omitted, the preset defined in `resourcesPreset` is applied.",
@@ -207,6 +212,8 @@
           "description": "StorageClass used to store the Kafka data.",
           "type": "string",
           "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
           "x-kubernetes-validations": [
             {
               "rule": "self == oldSelf",

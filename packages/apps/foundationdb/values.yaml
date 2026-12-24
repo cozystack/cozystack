@@ -16,7 +16,11 @@ version: v7.3
 
 ## @typedef {struct} ClusterFaultDomain - Fault domain configuration.
 ## @field {string} key - Fault domain key.
+## @maxLength 317
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
 ## @field {string} valueFrom - Fault domain value source.
+## @maxLength 317
+## @pattern ^[A-Za-z0-9_.$'\[\]/-]*$
 
 ## @typedef {struct} Cluster - Cluster configuration.
 ## @field {ClusterProcessCounts} processCounts - Process counts for different roles.
@@ -41,6 +45,8 @@ cluster:
 ## @typedef {struct} Storage - Storage configuration.
 ## @field {quantity} size - Size of persistent volumes for each instance.
 ## @field {string} storageClass - Storage class (if not set, uses cluster default).
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @immutable
 ## @x-cozystack-options {source: storageclass}
 
@@ -114,7 +120,10 @@ resourcesPreset: "c1.small"
 
 ## @typedef {struct} BackupS3 - DEPRECATED S3 configuration for backups.
 ## @field {string} bucket - DEPRECATED S3 bucket name.
+## @maxLength 63
+## @pattern ^([a-z0-9][a-z0-9.-]*[a-z0-9])?$
 ## @field {string} endpoint - DEPRECATED S3 endpoint URL.
+## @pattern ^[^\s"'$`\x5c;&|<>(){}]*$
 ## @field {string} region - DEPRECATED S3 region.
 ## @field {BackupS3Credentials} credentials - DEPRECATED S3 credentials.
 

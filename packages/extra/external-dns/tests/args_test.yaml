@@ -1,0 +1,83 @@
+suite: external-dns values handed to the upstream chart
+templates:
+  - templates/external-dns.yaml
+
+set:
+  provider: inmemory
+
+# The upstream chart renders domainFilters, annotationPrefix and extraArgs into
+# its container args unquoted, and extraArgs through tpl as well. These cases
+# pin what reaches it.
+tests:
+  - it: refuses a domain filter that is not a DNS name
+    set:
+      domainFilters:
+        - "example.com\n- --source=service"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'domainFilters\[0\] is .*: a domain filter must be a DNS name'
+
+  - it: accepts domain filters that are DNS names, with a leading or trailing dot
+    set:
+      domainFilters: [example.com, .sub.example.com, example.org.]
+    asserts:
+      - equal:
+          path: spec.values.external-dns.domainFilters
+          value: [example.com, .sub.example.com, example.org.]
+
+  - it: refuses an annotation prefix that is not a DNS name followed by a slash
+    set:
+      annotationPrefix: 'dns.example.com/ #'
+    asserts:
+      - failedTemplate:
+          errorPattern: 'annotationPrefix .* must be a DNS name followed by "/"'
+
+  - it: hands an extra arg on quoted, with every template delimiter escaped
+    set:
+      extraArgs:
+        - '--fqdn-template={{.Name}}.example.com'
+        - '{{ print "x" }}'
+        - "--txt-prefix=a: b\n- --source=service"
+    asserts:
+      - equal:
+          path: spec.values.external-dns.extraArgs
+          value:
+            - '"--fqdn-template={{"{{"}}.Name}}.example.com"'
+            - '"{{"{{"}} print \"x\" }}"'
+            - '"--txt-prefix=a: b\n- --source=service"'
+
+  - it: keeps the GoDaddy credentials in a Secret read through the environment
+    set:
+      provider: godaddy
+      godaddy:
+        apiKey: 'key{{ print "x" }}'
+        apiSecret: "secret\n- --source=service"
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Secret
+        documentIndex: 0
+      - equal:
+          path: stringData
+          value:
+            apiKey: 'key{{ print "x" }}'
+            apiSecret: "secret\n- --source=service"
+        documentIndex: 0
+      - equal:
+          path: spec.values.external-dns.env
+          value:
+            - name: EXTERNAL_DNS_GODADDY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: RELEASE-NAME-godaddy-credentials
+                  key: apiKey
+            - name: EXTERNAL_DNS_GODADDY_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: RELEASE-NAME-godaddy-credentials
+                  key: apiSecret
+        documentIndex: 1
+      - notExists:
+          path: spec.values.external-dns.extraArgs
+        documentIndex: 1

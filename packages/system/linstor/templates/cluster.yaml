@@ -1,3 +1,6 @@
+{{- /* See linstor.piraeusExternal in _backend.tpl for why this follows it
+       rather than .Values.backend. */ -}}
+{{- $external := include "linstor.piraeusExternal" . -}}
 apiVersion: piraeus.io/v1
 kind: LinstorCluster
 metadata:
@@ -7,14 +10,46 @@ metadata:
 spec:
   #nodeSelector:
   #  node-role.kubernetes.io/linstor: ""
+  {{- if $external }}
+  {{- /* External mode: piraeus-operator runs no linstor-controller of its
+         own. linstor-csi talks to blockstor-apiserver, which serves the
+         LINSTOR REST API on the mTLS port :3371 only. The URL has to match
+         the Service and a SAN of its serving certificate, both in
+         blockstor-apiserver*.yaml. linstor-scheduler and linstor-gui read
+         this URL and clientSecretName below from this object too, so no
+         other package names blockstor's Service or Secret. */}}
+  externalController:
+    url: https://blockstor-apiserver.cozy-linstor.svc:3371
+  {{- else }}
   internalTLS:
     certManager:
       name: linstor-internal-ca
       kind: Issuer
+  {{- end }}
   apiTLS:
     certManager:
+      {{- if $external }}
+      {{- /* The operator issues linstor-csi-{controller,node}-tls from this
+             Issuer, so the CSI pods present a client certificate chained to
+             the CA blockstor-apiserver verifies. */}}
+      name: blockstor-api-ca
+      {{- else }}
       name: linstor-api-ca
+      {{- end }}
       kind: Issuer
+    {{- if $external }}
+    {{- /* The operator is a client of the API itself: it probes
+           /v1/controller/version before every LinstorCluster and
+           LinstorSatellite reconcile. In external mode it issues no
+           certificate for that client and only reads the Secret named here,
+           whose default, linstor-client-tls, either does not exist or, on a
+           cluster that ran the LINSTOR backend, still carries the old CA.
+           Either way the probe fails with "certificate signed by unknown
+           authority" and every reconcile stops before it starts, freezing the
+           satellite DaemonSets at their last spec. This is the client
+           certificate the chart issues from the same CA as the serving one. */}}
+    clientSecretName: blockstor-apiserver-client-tls
+    {{- end }}
   properties:
   {{- if .Values.linstor.autoDiskful.enabled }}
   - name: DrbdOptions/auto-diskful
@@ -32,6 +67,7 @@ spec:
     value: "20"
   - name: DrbdOptions/Net/timeout
     value: "100"
+  {{- if not $external }}
   controller:
     enabled: true
     podTemplate:
@@ -50,8 +86,9 @@ spec:
           resources:
             {{- toYaml .Values.controller.resources | nindent 12 }}
           # Partial override: piraeus-operator merges podTemplate as a strategic
-          # merge patch, so only these timing fields change. The operator's
-          # httpGet (GET /health on the api port) is preserved as-is.
+          # merge patch, so only these timing fields change. The operator supplies
+          # the probe body (an exec script since v2.12.0); see values.yaml for why
+          # timeoutSeconds must fit the script's keytool cert-rotation check.
           livenessProbe:
             timeoutSeconds: {{ .Values.controller.livenessProbe.timeoutSeconds }}
             failureThreshold: {{ .Values.controller.livenessProbe.failureThreshold }}
@@ -80,6 +117,7 @@ spec:
           configMap:
             name: linstor-plunger
             defaultMode: 0755
+  {{- end }}
   csiController:
     podTemplate:
       spec:
@@ -89,12 +127,10 @@ spec:
         containers:
         - name: linstor-csi
           image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
-        {{- /* piraeus-operator probes groupsnapshot.storage.k8s.io/v1beta2
+        {{- /* piraeus-operator probes groupsnapshot.storage.k8s.io/v1
                once, when it starts, and only for VolumeGroupSnapshot. Its
-               answer goes stale when the CRDs change after it started, and it
-               turns the gate on when that one kind is served without the
-               content or class kind. The gate is therefore always decided
-               here, from all three kinds. */}}
+               answer goes stale when the CRDs change after it started, so the
+               gate is always decided here, from all three kinds. */}}
         - name: csi-snapshotter
           env:
           - name: FEATURE_GATE_CSI_VOLUME_GROUP_SNAPSHOT
@@ -150,6 +186,7 @@ spec:
         - name: linstor-wait-node-online
           image: {{ .Values.linstorCSI.image.repository }}:{{ .Values.linstorCSI.image.tag }}
   patches:
+    {{- if not $external }}
     - target:
         kind: Deployment
         name: linstor-controller
@@ -157,6 +194,7 @@ spec:
         - op: add
           path: /metadata/annotations/reloader.stakater.com~1auto
           value: "true"
+    {{- end }}
     - target:
         kind: Deployment
         name: linstor-csi-controller

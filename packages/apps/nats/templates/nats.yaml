@@ -41,6 +41,25 @@
   {{- $merge = mergeOverwrite $merge (dict "accounts" (dict "A" $account)) }}
 {{- end }}
 
+{{- include "nats.assertPlainConfig" (list "config.merge" $merge) }}
+
+{{- /* One replica runs a standalone server: the upstream chart requires 2 or
+       more cluster replicas with JetStream, and a one-server cluster never
+       elects a meta leader. With clustering off the upstream chart always
+       runs one pod, so 0 stays a cluster scaled to zero. */}}
+{{- $standalone := eq (int .Values.replicas) 1 }}
+{{- if $standalone }}
+  {{- range $section, $block := $merge }}
+    {{- if and (has (lower $section) (list "cluster" "gateway")) (kindIs "map" $block) }}
+      {{- range $key, $value := $block }}
+        {{- if and (has (lower $key) (list "listen" "port")) $value }}
+          {{- fail (printf "nats: config.merge sets %s.%s, which makes the single server run JetStream as a cluster, and with no routes it does not start. Remove it, or run 2 or more replicas." $section $key) }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
 {{- if .Values.users }}
 apiVersion: v1
 kind: Secret
@@ -90,9 +109,9 @@ spec:
       config:
         {{- with $merge }}
         merge:
-          {{- toYaml . | nindent 10 }}
+          {{- include "cozy-lib.yaml.toYaml" (list . "config.merge") | nindent 10 }}
         {{- end }}
-        {{- with .Values.config.resolver }}
+        {{- with include "nats.resolver" (.Values.config.resolver | default dict) | fromJson }}
         resolver:
           {{- toYaml . | nindent 10 }}
         {{- end }}
@@ -103,13 +122,13 @@ spec:
             secretName: {{ .Release.Name }}-tls
         {{- end }}
         cluster:
-          enabled: true
+          enabled: {{ not $standalone }}
           routeURLs:
-            k8sClusterDomain: {{ $clusterDomain }}
+            k8sClusterDomain: {{ $clusterDomain | quote }}
             {{- if $tlsEnabled }}
             useFQDN: true
             {{- end }}
-          replicas: {{ .Values.replicas }}
+          replicas: {{ int .Values.replicas }}
           {{- if $tlsEnabled }}
           tls:
             enabled: true
@@ -123,9 +142,9 @@ spec:
             enabled: {{ .Values.jetstream.enabled }}
             pvc:
               enabled: true
-              size: {{ .Values.jetstream.size }}
+              size: {{ .Values.jetstream.size | toJson }}
               {{- with .Values.storageClass }}
-              storageClassName: {{ . }}
+              storageClassName: {{ . | quote }}
               {{- end }}
       {{- if .Values.external }}
       service:

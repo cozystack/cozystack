@@ -246,6 +246,26 @@ tests:
                 - "AccountID: 3333747902"
                 - "ProjectID: 2511166196"
 
+  # The collector's login keeps the label by which tenant-root refuses to drop
+  # the shared store while a tenant still writes to it.
+  - it: keeps only the collector's login when Grafana is off
+    release:
+      namespace: tenant-foo
+    set:
+      grafana.enabled: false
+      _namespace:
+        tracingCentral: true
+    template: templates/vtraces/vmuser.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: traces-central
+      - equal:
+          path: metadata.labels["tracing.cozystack.io/central-reader"]
+          value: "true"
+
   # A tenant re-created under a deleted tenant's name must not get its spans.
   - it: derives the account from the namespace UID as well as its name
     release:

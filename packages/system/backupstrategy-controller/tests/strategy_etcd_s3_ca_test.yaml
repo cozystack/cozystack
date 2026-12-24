@@ -1,0 +1,58 @@
+suite: Etcd strategy — S3 endpoint CA and skip-verify wiring
+
+# etcd-operator verifies the endpoint in its snapshot and restore agents from
+# the caSecretRef / insecureSkipTLSVerify the strategy carries. Both are
+# passed through: the controller, not the chart, picks one per namespace,
+# because whether the CA Secret exists differs between namespaces.
+
+templates:
+  - templates/strategy-etcd-default.yaml
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+set:
+  backupStorage.bucketNameOverride: test-bucket
+
+tests:
+  - it: "default: verifies against the system roots"
+    asserts:
+      - notExists:
+          path: spec.template.destination.s3.caSecretRef
+      - notExists:
+          path: spec.template.destination.s3.insecureSkipTLSVerify
+
+  - it: "endpointCASecretName: the CA Secret becomes caSecretRef"
+    set:
+      backupStorage.endpointCASecretName: my-s3-ca
+    asserts:
+      - equal:
+          path: spec.template.destination.s3.caSecretRef
+          value:
+            name: my-s3-ca
+            key: ca.crt
+      - notExists:
+          path: spec.template.destination.s3.insecureSkipTLSVerify
+
+  - it: "insecureSkipTLSVerify: a string spelling reaches the strategy as true"
+    set:
+      backupStorage.insecureSkipTLSVerify: "True"
+    asserts:
+      - equal:
+          path: spec.template.destination.s3.insecureSkipTLSVerify
+          value: true
+      - notExists:
+          path: spec.template.destination.s3.caSecretRef
+
+  - it: "both set: both reach the strategy for the controller to choose per namespace"
+    set:
+      backupStorage.endpointCASecretName: my-s3-ca
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - equal:
+          path: spec.template.destination.s3.caSecretRef.name
+          value: my-s3-ca
+      - equal:
+          path: spec.template.destination.s3.insecureSkipTLSVerify
+          value: true

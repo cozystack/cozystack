@@ -69,14 +69,17 @@ spec:
       containers:
         - name: kubectl
           image: {{ include "cozy-lib.image" (list "clastix/kubectl:v1.32@sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c" $) }}
+          env:
+            - name: BROKER_POOL
+              value: {{ $brokerPool | quote }}
+            - name: BROKER_MANIFEST
+              value: {{ include "kafka.brokerPoolManifest" (list $brokerPool $) | quote }}
+            - name: CONTROLLER_MANIFEST
+              value: {{ include "kafka.controllerPoolManifest" (list $controllerReplicas $) | quote }}
           command: [sh, -ec]
           args:
             - |
               set -eu
-
-              ns={{ .Release.Namespace | quote }}
-              name={{ .Release.Name | quote }}
-              brokerPool={{ $brokerPool | quote }}
 
               # Every apply here passes --openapi-patch=false. Without it, applying
               # an object that already exists makes kubectl download the cluster's
@@ -87,89 +90,78 @@ spec:
               # last-applied annotation. Not --server-side: fields that
               # "kubectl create" set on a pool stay co-owned by that manager, so
               # a server-side apply would never remove them.
-              broker_manifest=$(cat <<MANIFEST
-              apiVersion: kafka.strimzi.io/v1
-              kind: KafkaNodePool
-              metadata:
-                # "kafka" for a cluster migrated from ZooKeeper (that pool adopted
-                # its <cluster>-kafka-N brokers), "b-<hash>" otherwise. Resolved
-                # at render time by kafka.brokerPoolName.
-                name: ${brokerPool}
-                namespace: ${ns}
-                labels:
-                  strimzi.io/cluster: ${name}
-                  app.kubernetes.io/managed-by: Helm
-                  # Flux puts these on everything it renders, and the lineage
-                  # walk follows them to the application. A pool created here
-                  # has neither them nor an ownerReference, so without them its
-                  # broker and controller pods resolve to no application at all.
-                  helm.toolkit.fluxcd.io/name: ${name}
-                  helm.toolkit.fluxcd.io/namespace: ${ns}
-                annotations:
-                  meta.helm.sh/release-name: ${name}
-                  meta.helm.sh/release-namespace: ${ns}
-              spec:
-                replicas: {{ .Values.kafka.replicas }}
-                roles:
-                  - broker
-                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | nindent 18 }}
-                storage:
-                  type: jbod
-                  volumes:
-                  - id: 0
-                    type: persistent-claim
-                    {{- with .Values.kafka.size }}
-                    size: {{ . }}
-                    {{- end }}
-                    {{- with .Values.kafka.storageClass }}
-                    class: {{ . }}
-                    {{- end }}
-                    # Strimzi's PvcReconciler deletes a pool's PVCs when the pool
-                    # is removed; deleteClaim:false leaves the tenant's data on a
-                    # pool teardown.
-                    deleteClaim: false
-              MANIFEST
-              )
-
-              controller_manifest=$(cat <<MANIFEST
-              apiVersion: kafka.strimzi.io/v1
-              kind: KafkaNodePool
-              metadata:
-                name: {{ include "kafka.controllerPoolName" . }}
-                namespace: ${ns}
-                labels:
-                  strimzi.io/cluster: ${name}
-                  app.kubernetes.io/managed-by: Helm
-                  helm.toolkit.fluxcd.io/name: ${name}
-                  helm.toolkit.fluxcd.io/namespace: ${ns}
-                annotations:
-                  meta.helm.sh/release-name: ${name}
-                  meta.helm.sh/release-namespace: ${ns}
-                  # Controller node IDs start above the broker range, leaving
-                  # [0..replicas-1] to the broker pool. A cluster migrated from
-                  # ZooKeeper relies on it: its brokers kept their original IDs.
-                  strimzi.io/next-node-ids: "[{{ .Values.kafka.replicas }}-999]"
-              spec:
-                replicas: {{ $controllerReplicas }}
-                roles:
-                  - controller
-                resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $) | nindent 18 }}
-                storage:
-                  type: jbod
-                  volumes:
-                  - id: 0
-                    type: persistent-claim
-                    size: {{ .Values.kafka.controllerStorageSize | default "5Gi" }}
-                    {{- with .Values.kafka.storageClass }}
-                    class: {{ . }}
-                    {{- end }}
-                    kraftMetadata: shared
-                    deleteClaim: false
-              MANIFEST
-              )
-
-              echo "Ensuring broker KafkaNodePool \"$brokerPool\" exists..."
-              echo "$broker_manifest" | kubectl apply --openapi-patch=false -f -
+              echo "Ensuring broker KafkaNodePool \"$BROKER_POOL\" exists..."
+              printf '%s\n' "$BROKER_MANIFEST" | kubectl apply --openapi-patch=false -f -
 
               echo "Ensuring controller KafkaNodePool exists..."
-              echo "$controller_manifest" | kubectl apply --openapi-patch=false -f -
+              printf '%s\n' "$CONTROLLER_MANIFEST" | kubectl apply --openapi-patch=false -f -
+
+{{- define "kafka.brokerPoolManifest" }}
+{{- $brokerPool := index . 0 }}
+{{- $root := index . 1 }}
+{{- with $root }}
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: {{ $brokerPool | quote }}
+  {{- include "kafka.poolMetadata" . }}
+spec:
+  replicas: {{ int .Values.kafka.replicas }}
+  roles:
+    - broker
+  resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $root) | nindent 4 }}
+  storage:
+    type: jbod
+    volumes:
+    - id: 0
+      type: persistent-claim
+      {{- with .Values.kafka.size }}
+      size: {{ . | toJson }}
+      {{- end }}
+      {{- with .Values.kafka.storageClass }}
+      class: {{ . | quote }}
+      {{- end }}
+      deleteClaim: false
+{{- end }}
+{{- end }}
+
+{{- define "kafka.controllerPoolManifest" }}
+{{- $controllerReplicas := index . 0 }}
+{{- $root := index . 1 }}
+{{- with $root }}
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: {{ include "kafka.controllerPoolName" . | quote }}
+  {{- include "kafka.poolMetadata" . }}
+    strimzi.io/next-node-ids: {{ printf "[%d-999]" (int .Values.kafka.replicas) | quote }}
+spec:
+  replicas: {{ int $controllerReplicas }}
+  roles:
+    - controller
+  resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.kafka.resourcesPreset .Values.kafka.resources $root) | nindent 4 }}
+  storage:
+    type: jbod
+    volumes:
+    - id: 0
+      type: persistent-claim
+      size: {{ .Values.kafka.controllerStorageSize | default "5Gi" | toJson }}
+      {{- with .Values.kafka.storageClass }}
+      class: {{ . | quote }}
+      {{- end }}
+      kraftMetadata: shared
+      deleteClaim: false
+{{- end }}
+{{- end }}
+
+{{- define "kafka.poolMetadata" }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    strimzi.io/cluster: {{ .Release.Name | quote }}
+    app.kubernetes.io/managed-by: Helm
+    helm.toolkit.fluxcd.io/name: {{ .Release.Name | quote }}
+    helm.toolkit.fluxcd.io/namespace: {{ .Release.Namespace | quote }}
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace | quote }}
+{{- end }}

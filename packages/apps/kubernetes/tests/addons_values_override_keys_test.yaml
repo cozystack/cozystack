@@ -1,0 +1,45 @@
+suite: addons valuesOverride keys
+
+templates:
+  - templates/cluster.yaml
+
+values:
+  - values/common.yaml
+
+release:
+  name: test-k8s
+  namespace: tenant-test
+
+# Every addon's valuesOverride becomes the values of another chart, and charts
+# that follow the NATS chart's convention render the value under a "$tplYaml"
+# key with tpl, so such a key is refused.
+
+tests:
+  - it: lets an override through that holds no $tplYaml key
+    set:
+      addons.cilium.valuesOverride:
+        cilium:
+          podAnnotations:
+            example.com/tplYaml: "x"
+    asserts:
+      - isKind:
+          of: KamajiControlPlane
+        documentIndex: 1
+
+  - it: rejects a $tplYaml key at the top of an override
+    set:
+      addons.coredns.valuesOverride:
+        $tplYaml: '{{ print "x" }}'
+    asserts:
+      - failedTemplate:
+          errorMessage: 'addons.coredns.valuesOverride: key "$tplYaml" is not allowed, as charts that follow the NATS chart''s convention run its value as a template'
+
+  - it: rejects a $tplYaml key nested inside an override
+    set:
+      addons.cilium.valuesOverride:
+        cilium:
+          hubble:
+            - $tplYamlSpread: '{{ print "x" }}'
+    asserts:
+      - failedTemplate:
+          errorMessage: 'addons.cilium.valuesOverride.cilium.hubble[0]: key "$tplYamlSpread" is not allowed, as charts that follow the NATS chart''s convention run its value as a template'

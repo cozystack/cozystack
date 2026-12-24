@@ -1,0 +1,187 @@
+suite: a cozyplane VM carries further addresses on an interface
+
+# A further address is a PortClaim whose parentRef names the claim of the
+# interface it is added to, labelled with the address name. The pod lists none
+# of them: cozyplane finds the children of the pod's interface claims when the
+# launcher pod starts.
+release:
+  name: test-vm
+  namespace: tenant-test
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+  primaryNetwork:
+    name: front
+    extraAddresses:
+      - name: web
+        ip: 10.10.0.8
+      - name: mail
+        ip: 10.10.0.9
+  networks:
+    - name: back
+      extraAddresses:
+        - name: db
+          ip: 10.20.0.8
+tests:
+  - it: renders a child claim of the primary interface for each of its addresses
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm.front.web
+    asserts:
+      - equal:
+          path: metadata.labels["vm-instance.cozystack.io/address"]
+          value: web
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-front
+            parentRef:
+              name: test-vm
+            ip: 10.10.0.8
+
+  - it: passes a requested address on to the child claim
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm.front.mail
+    asserts:
+      - equal:
+          path: metadata.labels["vm-instance.cozystack.io/address"]
+          value: mail
+      - equal:
+          path: spec.ip
+          value: 10.10.0.9
+      - equal:
+          path: spec.parentRef.name
+          value: test-vm
+
+  - it: renders a child claim of a secondary interface in that interface's VPC
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm.back.db
+    asserts:
+      - equal:
+          path: metadata.labels["vm-instance.cozystack.io/address"]
+          value: db
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-back
+            parentRef:
+              name: test-vm.back
+            ip: 10.20.0.8
+
+  - it: lists only interface claims on the pod
+    template: templates/vm.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claim"]
+          value: test-vm
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
+          value: test-vm.back
+
+  - it: renders no child claim without extra addresses
+    template: templates/portclaim.yaml
+    set:
+      primaryNetwork:
+        name: front
+        extraAddresses: []
+      networks: []
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: refuses more than 8 addresses on an interface
+    template: templates/vm.yaml
+    set:
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - {name: a1, ip: 10.10.0.11}
+          - {name: a2, ip: 10.10.0.12}
+          - {name: a3, ip: 10.10.0.13}
+          - {name: a4, ip: 10.10.0.14}
+          - {name: a5, ip: 10.10.0.15}
+          - {name: a6, ip: 10.10.0.16}
+          - {name: a7, ip: 10.10.0.17}
+          - {name: a8, ip: 10.10.0.18}
+          - {name: a9, ip: 10.10.0.19}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'primaryNetwork\.extraAddresses lists 9 addresses; cozyplane adds at most 8 to an interface'
+
+  # An address claim's name has one part more than an interface claim's, so
+  # an address named after a network takes no claim name anyone else uses.
+  - it: names an address after a network without a clash
+    template: templates/portclaim.yaml
+    set:
+      networks:
+        - name: back
+          extraAddresses:
+            - name: front
+              ip: 10.20.0.8
+    asserts:
+      - hasDocuments:
+          count: 5
+
+  - it: refuses one address name twice on an interface
+    template: templates/vm.yaml
+    set:
+      networks:
+        - name: back
+          extraAddresses:
+            - name: web
+              ip: 10.20.0.8
+            - name: web
+              ip: 10.20.0.9
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses\[1\] repeats the name "web" of networks\[0\]\.extraAddresses\[0\]'
+
+  - it: refuses an address that is not canonical
+    template: templates/vm.yaml
+    set:
+      primaryNetwork:
+        name: front
+        extraAddresses:
+          - name: web
+            ip: 010.10.0.9
+    asserts:
+      - failedTemplate:
+          errorPattern: 'primaryNetwork\.extraAddresses\[0\]\.ip \(010\.10\.0\.9\) must be'
+
+  # An EndpointAttachment binds a public address to a further address by
+  # naming its claim, and binds a claim only to the application its labels
+  # name.
+  - it: labels an address claim with the application it belongs to
+    template: templates/portclaim.yaml
+    release:
+      name: vm-instance-box
+    documentSelector:
+      path: metadata.name
+      value: test-vm.front.mail
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            apps.cozystack.io/application.group: apps.cozystack.io
+            apps.cozystack.io/application.kind: VMInstance
+            apps.cozystack.io/application.name: box

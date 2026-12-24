@@ -9,7 +9,7 @@ spec:
       policy.cozystack.io/allow-to-apiserver: "true"
   shardCount: 1
   externalLabels:
-    cluster: {{ .Values.vmagent.externalLabels.cluster }}
+    cluster: {{ .Values.vmagent.externalLabels.cluster | quote }}
     tenant: {{ .Release.Namespace }}
     {{- if .Values.vmagent.externalLabels.environment }}
     environment: {{ .Values.vmagent.externalLabels.environment | quote }}

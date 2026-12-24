@@ -1,0 +1,131 @@
+suite: a netplan guest gets the further addresses of its interfaces through network-data
+
+# KubeVirt's DHCP offers one address per interface, so a further address
+# reaches the guest only through network-data, on the interface matched by
+# its MAC: the one an existing claim holds, or the one the chart asks for on
+# a new claim, so that a new VM has its addresses from the first boot.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/secret-network-config.yaml
+  - templates/secret.yaml
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  netplanDhcp: true
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+  primaryNetwork:
+    name: front
+    extraAddresses:
+      - name: web
+        ip: 10.10.0.7
+      - name: mail
+        ip: 10.10.0.9
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: portclaims
+      namespaced: true
+  objects:
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm
+        namespace: tenant-test
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-front
+      status:
+        ip: 10.10.0.4
+        mac: 02:00:00:00:00:04
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm-web
+        namespace: tenant-test
+        labels:
+          app.kubernetes.io/instance: test-vm
+          vm-instance.cozystack.io/address: web
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-front
+        parentRef:
+          name: test-vm
+      status:
+        ip: 10.10.0.7
+tests:
+  - it: adds the addresses to the interface with the MAC its claim holds
+    template: templates/secret-network-config.yaml
+    asserts:
+      - equal:
+          path: stringData.networkdata
+          value: |
+            network:
+              version: 2
+              ethernets:
+                cozy-addr-0:
+                  match:
+                    macaddress: "02:00:00:00:00:04"
+                  dhcp4: true
+                  dhcp4-overrides:
+                    use-domains: true
+                  addresses:
+                    - "10.10.0.7/32"
+                    - "10.10.0.9/32"
+                cozy-en:
+                  match:
+                    name: "en*"
+                  dhcp4: true
+                  dhcp4-overrides:
+                    use-domains: true
+                cozy-eth:
+                  match:
+                    name: "eth*"
+                  dhcp4: true
+                  dhcp4-overrides:
+                    use-domains: true
+
+  # Nothing renders the release again after a new VM's first start, so the
+  # stanza has to be there at the first render, before cozyplane has bound
+  # anything.
+  - it: matches a new interface by the MAC the chart asks for on its claim
+    template: templates/secret-network-config.yaml
+    set:
+      primaryNetwork: null
+      networks:
+        - name: back
+          extraAddresses:
+            - name: web
+              ip: 10.20.0.9
+    asserts:
+      - matchRegex:
+          path: stringData.networkdata
+          pattern: 'cozy-addr-0:\n\s+match:\n\s+macaddress: "02:0a:a7:1c:dd:33"\n(.*\n)+?\s+addresses:\n\s+- "10\.20\.0\.9/32"'
+
+  - it: asks cloud-init to render network-data on every boot
+    template: templates/secret.yaml
+    set:
+      sshKeys: ["ssh-ed25519 AAAA test"]
+    documentSelector:
+      path: metadata.name
+      value: test-vm-cloud-init
+    asserts:
+      - matchRegex:
+          path: stringData.userdata
+          pattern: 'updates:\n  network:\n    when: \["boot"\]'

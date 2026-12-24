@@ -19,6 +19,31 @@ rules:
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["gatewayclasses"]
   verbs: ["get", "list", "watch"]
+# EndpointAttachmentReconciler renders one additive LoadBalancer Service per
+# attachment and withdraws it; it identifies its own Services by controller
+# owner reference and never writes an application's Services.
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# EndpointAttachment is the one local.sdn.cozystack.io kind this controller
+# serves. The other kinds in the group belong to the address substrate: the
+# reconciler mints an IPAddressClaim per className attachment (owned by the
+# attachment, so garbage-collected with it) and reads classes and addresses
+# to set loadBalancerClass and detect a claim another Service already wears.
+# Those are read as unstructured; the grant is harmless where the substrate
+# is not installed.
+- apiGroups: ["local.sdn.cozystack.io"]
+  resources: ["endpointattachments", "endpointattachments/status"]
+  verbs: ['*']
+- apiGroups: ["local.sdn.cozystack.io"]
+  resources: ["ipaddressclaims"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+# EndpointAttachmentReconciler binds a whole-IP backend inside a cozyplane VPC
+# through a FloatingIP it owns, created, re-pointed and withdrawn with the
+# attachment. The kind exists only where cozyplane serves it.
+- apiGroups: ["sdn.cozystack.io"]
+  resources: ["floatingips"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # TenantGatewayReconciler renders the per-tenant Issuer and the
 # wildcard / per-listener Certificates the Gateway listeners reference.
 - apiGroups: ["cert-manager.io"]
@@ -39,6 +64,19 @@ rules:
 # writes their Ready status. It never creates or deletes a sentinel; that is
 # the chart's (helm-controller's) job. No tenant role grants any verb on
 # internal.cozystack.io, which is what keeps sentinels out of tenant reach.
+# COSICredentialReconciler creates the BucketAccess an engine-issued
+# CredentialTemplate names, adopts one the conversion marked, and deletes it on
+# a mint or a revoke, which makes the COSI sidecar revoke the old keys,
+# re-creating it for a mint. No tenant role grants any verb on
+# objectstorage.k8s.io.
+- apiGroups: ["objectstorage.k8s.io"]
+  resources: ["bucketaccesses"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
+# It reads the class and the claim of a BucketAccess the sidecar has not
+# finalized, to tell whether a deleted template can release it at once.
+- apiGroups: ["objectstorage.k8s.io"]
+  resources: ["bucketaccessclasses", "bucketclaims"]
+  verbs: ["get"]
 - apiGroups: ["internal.cozystack.io"]
   resources: ["tenantprojections"]
   verbs: ["get", "list", "watch"]
@@ -59,13 +97,15 @@ rules:
 - apiGroups: [""]
   resources: ["events"]
   verbs: ["create", "patch"]
-# Two reconcilers share this one Secret write grant on the platform controller's
-# own ServiceAccount; it widens no tenant's RBAC. WildcardSecretReconciler
-# replicates the operator wildcard TLS Secret into each tenant namespace;
-# CACertReconciler writes — and withdraws — the key-free "<release>.tenant-ca"
-# projection, deleting only a projection it owns by owner reference, never a
-# foreign Secret. Read was already covered by the catch-all rule below;
-# create/update/patch/delete are the new grants.
+# Several reconcilers share this one Secret write grant on the platform
+# controller's own ServiceAccount; it widens no tenant's RBAC. Among them,
+# WildcardSecretReconciler replicates the operator wildcard TLS Secret into each
+# tenant namespace; CACertReconciler writes — and withdraws — the key-free
+# "<release>.tenant-ca" projection, deleting only a projection it owns by owner
+# reference, never a foreign Secret; the GPU license copier writes the
+# gpuclass-<class>-license copies labelled cozystack.io/gpuclass into namespaces
+# entitled to vGPU and deletes the copies no longer due, every one of them when
+# GPU features are off. The catch-all rule below covers read as well.
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

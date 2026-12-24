@@ -100,9 +100,11 @@
       "default": false
     },
     "host": {
-      "description": "Host used to substitute into generated URLs.",
+      "description": "Host used to substitute into generated URLs: a DNS name, an IPv4 address or an IPv6 address.",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^(([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*)|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)?$"
     },
     "users": {
       "description": "Users configuration map.",

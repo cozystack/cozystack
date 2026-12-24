@@ -1,0 +1,85 @@
+suite: Alertmanager posts to Alerta with the key the alerta Secret holds
+templates:
+  - templates/alerta/alerta.yaml
+  - templates/alertmanager/alertmanager.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+  _namespace:
+    host: tenant-root.example.org
+    ingress: tenant-root
+
+kubernetesProvider:
+  scheme:
+    "v1/Secret":
+      gvr:
+        version: v1
+        resource: secrets
+      namespaced: true
+  objects:
+    - kind: Secret
+      apiVersion: v1
+      metadata:
+        name: alerta
+        namespace: tenant-root
+      data:
+        alerta-api-key: a2VwdDAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJz
+
+tests:
+  - it: keeps the existing key in the alerta Secret
+    template: templates/alerta/alerta.yaml
+    # The template renders several documents named alerta; the Secret is the
+    # one carrying the key, and a fresh key leaves nothing to select.
+    documentSelector:
+      path: data.alerta-api-key
+      value: a2VwdDAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJz
+    asserts:
+      - isKind:
+          of: Secret
+      - equal:
+          path: metadata.name
+          value: alerta
+
+  - it: embeds the same key in the Alertmanager webhook
+    template: templates/alertmanager/alertmanager.yaml
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "api/webhooks/prometheus\\?api-key=kept0123456789abcdefghijklmnopqrs'"
+
+  # On a fresh install there is no Secret to read, so each template would draw
+  # a random key of its own were the first one not kept for the render.
+  - it: writes the key of this render to the alerta Secret on a fresh install
+    template: templates/alerta/alerta.yaml
+    kubernetesProvider:
+      objects: []
+    set:
+      _alertaApiKey: sharedkey
+    documentSelector:
+      path: data.alerta-api-key
+      value: c2hhcmVka2V5
+    asserts:
+      - isKind:
+          of: Secret
+
+  - it: posts with the key of this render on a fresh install
+    template: templates/alertmanager/alertmanager.yaml
+    kubernetesProvider:
+      objects: []
+    set:
+      _alertaApiKey: sharedkey
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "api/webhooks/prometheus\\?api-key=sharedkey'"

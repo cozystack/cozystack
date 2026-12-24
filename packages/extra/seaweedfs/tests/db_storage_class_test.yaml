@@ -20,11 +20,10 @@ tests:
           path: spec.values.db.storageClass
           value: "123"
 
-  - it: keeps a storage class with a line break inside its own field
+  - it: refuses a storage class with a line break
     set:
       db:
         storageClass: "local\n      replicas: 9"
     asserts:
-      - equal:
-          path: spec.values.db.storageClass
-          value: "local\n      replicas: 9"
+      - failedTemplate:
+          errorPattern: "storageClass.*does not match pattern"

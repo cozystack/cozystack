@@ -17,7 +17,7 @@
 ## @param {Provider} provider - DNS provider name.
 # provider:
 
-## @param {[]string} domainFilters - List of domains this external-dns instance can manage.
+## @param {[]string} domainFilters - List of domains this external-dns instance can manage. Each must be a DNS name such as `example.com`, optionally with a leading or trailing dot.
 domainFilters: []
 
 ## @enum {string} Policy - How DNS records are synchronized.
@@ -28,13 +28,13 @@ domainFilters: []
 ## @param {Policy} policy="upsert-only" - How DNS records are synchronized.
 policy: "upsert-only"
 
-## @param {[]string} extraArgs - Extra arguments for external-dns.
+## @param {[]string} extraArgs - Extra arguments for external-dns, each passed to it as written.
 extraArgs: []
 
 ## @param {bool} gatewayAPI=false - Enable Gateway API HTTPRoute and TLSRoute as sources for DNS records.
 gatewayAPI: false
 
-## @param {string} [annotationPrefix] - Custom annotation prefix for external-dns (useful for running multiple instances).
+## @param {string} [annotationPrefix] - Custom annotation prefix for external-dns (useful for running multiple instances): a DNS name followed by `/`, such as `dns.example.com/`.
 annotationPrefix: ""
 
 ##

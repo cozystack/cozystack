@@ -166,6 +166,29 @@ load test_helper
   done
 }
 
+@test "gpu-operator serves VMs and permits the fake GPU unless the selection drops it" {
+  manifest=$(hack/e2e-platform-packages.sh)
+  enabled=$(printf '%s\n' "$manifest" | yq '.spec.components.platform.values.bundles.enabledPackages | join(",")')
+  fake=$(printf '%s\n' "$manifest" | yq '.spec.components.platform.values.gpu.permittedHostDevices.pciHostDevices[] | select(.resourceName == "nvidia.com/E2E_FAKE_GPU") | .externalResourceProvider')
+
+  if ! printf '%s\n' "$enabled" | tr ',' '\n' | grep -qx 'cozystack.gpu-operator'; then
+    echo "an unscoped install does not enable gpu-operator: $enabled" >&2
+    return 1
+  fi
+  if [ "$fake" != "true" ]; then
+    echo "the fake GPU resource name is not permitted as an external provider: '$fake'" >&2
+    return 1
+  fi
+
+  manifest=$(COZY_DISABLED_PACKAGES="cozystack.gpu-operator" hack/e2e-platform-packages.sh)
+  enabled=$(printf '%s\n' "$manifest" | yq '.spec.components.platform.values.bundles.enabledPackages | join(",")')
+  gpu=$(printf '%s\n' "$manifest" | yq '.spec.components.platform.values | has("gpu")')
+  if printf '%s\n' "$enabled" | tr ',' '\n' | grep -qx 'cozystack.gpu-operator' || [ "$gpu" != "false" ]; then
+    echo "a selection without gpu-operator still enables it: enabled=$enabled gpu=$gpu" >&2
+    return 1
+  fi
+}
+
 @test "a malformed package name fails before emitting YAML" {
   for bad in "goldpinger" "cozystack." "cozystack.Gold" "cozystack.a;b"; do
     if manifest=$(COZY_DISABLED_PACKAGES="cozystack.keda $bad" hack/e2e-platform-packages.sh 2>/dev/null); then
@@ -200,4 +223,45 @@ load test_helper
       return 1
     fi
   done
+}
+
+@test "the linstor default leaves the platform Package without a storage block" {
+  manifest=$(hack/e2e-platform-packages.sh)
+  if printf '%s\n' "$manifest" | grep -q '^        storage:'; then
+    echo "the default install names a storage backend it never used to" >&2
+    return 1
+  fi
+}
+
+@test "blockstor reaches the platform as storage.backend" {
+  manifest=$(COZY_STORAGE_BACKEND=blockstor hack/e2e-platform-packages.sh)
+  backend=$(printf '%s\n' "$manifest" | yq 'select(.metadata.name == "cozystack.cozystack-platform") | .spec.components.platform.values.storage.backend')
+  if [ "$backend" != blockstor ]; then
+    echo "storage.backend is '$backend', want blockstor" >&2
+    return 1
+  fi
+  # The block sits in the values, not inside bundles.
+  bundles=$(printf '%s\n' "$manifest" | yq 'select(.metadata.name == "cozystack.cozystack-platform") | .spec.components.platform.values.bundles | keys | join(",")')
+  if [ "$bundles" != enabledPackages ]; then
+    echo "bundles carries '$bundles'" >&2
+    return 1
+  fi
+}
+
+@test "an unknown storage backend fails before emitting YAML" {
+  if manifest=$(COZY_STORAGE_BACKEND=blokstor hack/e2e-platform-packages.sh); then
+    echo "an unknown backend unexpectedly succeeded" >&2
+    return 1
+  fi
+  if [ -n "$manifest" ]; then
+    echo "an unknown backend emitted a partial manifest" >&2
+    return 1
+  fi
+}
+
+@test "blockstor on the container lane is refused" {
+  if manifest=$(COZY_STORAGE_BACKEND=blockstor COZY_LINSTOR_DRBD_ENABLED=false hack/e2e-platform-packages.sh); then
+    echo "blockstor without a block device unexpectedly succeeded" >&2
+    return 1
+  fi
 }

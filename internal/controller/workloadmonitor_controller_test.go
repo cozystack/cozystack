@@ -9,10 +9,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -41,6 +43,7 @@ func TestReconcile_OperationalStatusPersisted(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	minReplicas := int32(2)
@@ -107,6 +110,7 @@ func TestReconcile_OperationalTrue_WhenEnoughReplicas(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	minReplicas := int32(1)
@@ -236,6 +240,7 @@ func TestReconcile_MonitorLabelsPropagatedToPodWorkload(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	monitor := &cozyv1alpha1.WorkloadMonitor{
@@ -308,6 +313,7 @@ func TestReconcile_BackwardCompat_NoMonitorLabels(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	monitor := &cozyv1alpha1.WorkloadMonitor{
@@ -360,6 +366,7 @@ func TestReconcile_OperationalTrue_WhenNoMinReplicas(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
 	_ = cosiv1alpha1.AddToScheme(scheme)
 
 	monitor := &cozyv1alpha1.WorkloadMonitor{
@@ -404,6 +411,7 @@ func newTestScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = cozyv1alpha1.AddToScheme(s)
 	_ = corev1.AddToScheme(s)
+	_ = batchv1.AddToScheme(s)
 	_ = cosiv1alpha1.AddToScheme(s)
 	return s
 }
@@ -1518,6 +1526,74 @@ func TestReconcile_PVCStorageClassResourceKey(t *testing.T) {
 	}
 }
 
+func TestReconcile_ServiceIPPoolResourceKey(t *testing.T) {
+	const (
+		current    = "metallb.io/ip-allocated-from-pool"
+		deprecated = "metallb.universe.tf/ip-allocated-from-pool"
+	)
+	cases := []struct {
+		name        string
+		annotations map[string]string
+		wantKey     string
+	}{
+		{"current key", map[string]string{current: "public"}, "public.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"deprecated key", map[string]string{deprecated: "legacy"}, "legacy.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"current key wins", map[string]string{current: "public", deprecated: "legacy"}, "public.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"no annotations fall back to default", nil, "default.ipaddresspool.metallb.io/requests.ipaddresses"},
+		{"empty value falls back to default", map[string]string{current: ""}, "default.ipaddresspool.metallb.io/requests.ipaddresses"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := newTestScheme()
+			monitor := &cozyv1alpha1.WorkloadMonitor{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-monitor", Namespace: "default"},
+				Spec: cozyv1alpha1.WorkloadMonitorSpec{
+					Selector: map[string]string{"app": "test"},
+					Kind:     "ingress",
+					Type:     "controller",
+				},
+			}
+			svc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "lb",
+					Namespace:   "default",
+					Labels:      map[string]string{"app": "test"},
+					Annotations: tc.annotations,
+				},
+				Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+				Status: corev1.ServiceStatus{
+					LoadBalancer: corev1.LoadBalancerStatus{
+						Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.10"}},
+					},
+				},
+			}
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(monitor, svc).
+				WithStatusSubresource(monitor).
+				Build()
+
+			reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: scheme}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-monitor", Namespace: "default"}}
+			if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
+				t.Fatalf("Reconcile returned error: %v", err)
+			}
+
+			workload := &cozyv1alpha1.Workload{}
+			if err := fakeClient.Get(context.TODO(), types.NamespacedName{Name: "svc-lb", Namespace: "default"}, workload); err != nil {
+				t.Fatalf("Failed to get Workload: %v", err)
+			}
+			got, ok := workload.Status.Resources[tc.wantKey]
+			if !ok || len(workload.Status.Resources) != 1 {
+				t.Fatalf("expected only resource key %q, got %v", tc.wantKey, workload.Status.Resources)
+			}
+			if got.Cmp(resource.MustParse("1")) != 0 {
+				t.Errorf("expected one address, got %s", got.String())
+			}
+		})
+	}
+}
+
 func newDataVolume(name string, labels map[string]string, phase *string) *unstructured.Unstructured {
 	dv := &unstructured.Unstructured{}
 	dv.SetGroupVersionKind(dataVolumeGVK)
@@ -1558,7 +1634,7 @@ func reconcileDataVolumeMonitor(t *testing.T, withReader bool, listErr error, dv
 
 	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s}
 	if withReader {
-		reconciler.DataVolumeReader = fakeClient
+		reconciler.dataVolumes.reader = fakeClient
 	}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: monitor.Name, Namespace: monitor.Namespace}}
 	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
@@ -1763,7 +1839,7 @@ func TestReconcile_PopulatedDataVolumeClearsTheLastVerdict(t *testing.T) {
 		WithObjects(monitor, newDataVolume("vm-disk-test", selector, &done)).
 		WithStatusSubresource(monitor).
 		Build()
-	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, DataVolumeReader: fakeClient}
+	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, dataVolumes: kindWatch{reader: fakeClient}}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: monitor.Name, Namespace: monitor.Namespace}}
 	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
 		t.Fatalf("Reconcile returned error: %v", err)
@@ -1816,7 +1892,7 @@ func TestDataVolumesMessage_DoesNotDependOnListOrder(t *testing.T) {
 		Build()
 	const want = "DataVolume a is ImportInProgress; DataVolume b is Failed"
 	for _, reader := range []client.Reader{fakeClient, reversedReader{fakeClient}} {
-		r := &WorkloadMonitorReconciler{DataVolumeReader: reader}
+		r := &WorkloadMonitorReconciler{dataVolumes: kindWatch{reader: reader}}
 		got, _, _, err := r.dataVolumesMessage(context.Background(), monitor)
 		if err != nil || got != want {
 			t.Errorf("message = %q, %v; want %q", got, err, want)
@@ -1889,9 +1965,9 @@ func reconcileWithUnreadableDataVolumesEvents(t *testing.T, withReader, syncing 
 	recorder := record.NewFakeRecorder(10)
 	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, Recorder: recorder}
 	if withReader {
-		reconciler.DataVolumeReader = fakeClient
+		reconciler.dataVolumes.reader = fakeClient
 	}
-	reconciler.dataVolumeWatchSyncing = syncing
+	reconciler.dataVolumes.syncing = syncing
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "m", Namespace: "default"}}
 	result, err := reconciler.Reconcile(context.TODO(), req)
 	updated := &cozyv1alpha1.WorkloadMonitor{}
@@ -1971,14 +2047,14 @@ func TestReconcile_NoDataVolumeReaderSkipsDataVolumes(t *testing.T) {
 
 func TestDataVolumeAPIServed(t *testing.T) {
 	empty := meta.NewDefaultRESTMapper(nil)
-	served, err := dataVolumeAPIServed(empty)
+	served, err := kindServed(empty, dataVolumeGVK)
 	if err != nil || served {
 		t.Errorf("empty mapper: served=%v err=%v, want false, nil", served, err)
 	}
 
 	withCDI := meta.NewDefaultRESTMapper(nil)
 	withCDI.Add(dataVolumeGVK, meta.RESTScopeNamespace)
-	served, err = dataVolumeAPIServed(withCDI)
+	served, err = kindServed(withCDI, dataVolumeGVK)
 	if err != nil || !served {
 		t.Errorf("mapper with DataVolume: served=%v err=%v, want true, nil", served, err)
 	}
@@ -1991,7 +2067,7 @@ func (failingRESTMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMap
 }
 
 func TestDataVolumeAPIServed_DiscoveryErrorIsReturned(t *testing.T) {
-	served, err := dataVolumeAPIServed(failingRESTMapper{meta.NewDefaultRESTMapper(nil)})
+	served, err := kindServed(failingRESTMapper{meta.NewDefaultRESTMapper(nil)}, dataVolumeGVK)
 	if err == nil || served {
 		t.Errorf("served=%v err=%v, want false and the discovery error", served, err)
 	}
@@ -2000,6 +2076,9 @@ func TestDataVolumeAPIServed_DiscoveryErrorIsReturned(t *testing.T) {
 // startingWatcher starts every source it is given, as a controller that has
 // already started its sources does.
 type startingWatcher struct {
+	// mu serialises Watch, as the controller does: each kind has its own
+	// goroutine calling it.
+	mu      sync.Mutex
 	sources []source.Source
 	err     error
 	// onWatch runs when Watch is called, before the source starts.
@@ -2008,6 +2087,8 @@ type startingWatcher struct {
 }
 
 func (w *startingWatcher) Watch(src source.Source) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.onWatch != nil {
 		w.onWatch()
 	}
@@ -2022,9 +2103,9 @@ func (w *startingWatcher) Watch(src source.Source) error {
 }
 
 func readerOf(r *WorkloadMonitorReconciler) client.Reader {
-	r.dataVolumeMu.RLock()
-	defer r.dataVolumeMu.RUnlock()
-	return r.DataVolumeReader
+	r.dataVolumes.mu.RLock()
+	defer r.dataVolumes.mu.RUnlock()
+	return r.dataVolumes.reader
 }
 
 func watchReconciler() *WorkloadMonitorReconciler {
@@ -2082,7 +2163,7 @@ func TestTryStartDataVolumeWatch_WaitsUntilTheKindIsServed(t *testing.T) {
 	informers := &informertest.FakeInformers{}
 	fakeDataVolumeInformer(t, informers)
 
-	done, err := r.tryStartDataVolumeWatch(context.Background(), mapper, w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, mapper, w, informers, time.Second)
 	if err != nil || done {
 		t.Fatalf("before CDI: done=%v err=%v, want false, nil", done, err)
 	}
@@ -2091,7 +2172,7 @@ func TestTryStartDataVolumeWatch_WaitsUntilTheKindIsServed(t *testing.T) {
 	}
 
 	mapper.Add(dataVolumeGVK, meta.RESTScopeNamespace)
-	done, err = r.tryStartDataVolumeWatch(context.Background(), mapper, w, informers, time.Second)
+	done, err = r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, mapper, w, informers, time.Second)
 	if err != nil || !done {
 		t.Fatalf("after CDI: done=%v err=%v, want true, nil", done, err)
 	}
@@ -2115,7 +2196,7 @@ func TestWatchDataVolumes_StartsOnTheFirstReconcile(t *testing.T) {
 	informers := &informertest.FakeInformers{}
 	fakeDataVolumeInformer(t, informers)
 	ctx := t.Context()
-	go r.watchDataVolumes(ctx, servedMapper(), &startingWatcher{}, informers, time.Hour)
+	go r.watchKind(ctx, &r.dataVolumes, dataVolumeGVK, servedMapper(), &startingWatcher{}, informers, time.Hour)
 
 	time.Sleep(100 * time.Millisecond)
 	if readerOf(r) != nil {
@@ -2138,7 +2219,7 @@ func TestTryStartDataVolumeWatch_UnsyncedSourceLeavesNoReaderAndRetries(t *testi
 	informers, fi := dataVolumeInformers(false)
 
 	for attempt := 0; attempt < 3; attempt++ {
-		done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, 50*time.Millisecond)
+		done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, 50*time.Millisecond)
 		if err == nil || done || readerOf(r) != nil {
 			t.Fatalf("informer never synced: done=%v err=%v reader=%v, want an error, not done, no reader", done, err, readerOf(r))
 		}
@@ -2146,7 +2227,7 @@ func TestTryStartDataVolumeWatch_UnsyncedSourceLeavesNoReaderAndRetries(t *testi
 
 	fi.Synced()
 
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err != nil || !done || readerOf(r) == nil {
 		t.Fatalf("retry after sync: done=%v err=%v reader=%v, want done and a reader", done, err, readerOf(r))
 	}
@@ -2163,7 +2244,7 @@ func TestTryStartDataVolumeWatch_StoppingManagerLeavesNoReader(t *testing.T) {
 	informers, _ := dataVolumeInformers(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done, err := r.tryStartDataVolumeWatch(ctx, servedMapper(), &startingWatcher{}, informers, time.Second)
+	done, err := r.tryStartKindWatch(ctx, &r.dataVolumes, dataVolumeGVK, servedMapper(), &startingWatcher{}, informers, time.Second)
 	if done || readerOf(r) != nil {
 		t.Fatalf("done=%v reader=%v, want no reader when the manager is stopping", done, readerOf(r))
 	}
@@ -2188,14 +2269,14 @@ func TestTryStartDataVolumeWatch_ReconcileBeforeTheReaderIsRetried(t *testing.T)
 					_, _, _, errDuringWatch = r.dataVolumesMessage(context.Background(), monitor)
 				}
 			}
-			_, _ = r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, 50*time.Millisecond)
+			_, _ = r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, 50*time.Millisecond)
 			if errDuringWatch == nil {
 				t.Error("reading DataVolumes while the watch syncs returned no error, want one so the reconcile is retried")
 			}
 			// The started source keeps delivering events after a sync timeout,
 			// so a reconcile between attempts has to be retried as well.
-			if _, _, _, err := r.dataVolumesMessage(context.Background(), monitor); !synced && !errors.Is(err, errDataVolumeWatchSyncing) {
-				t.Errorf("after a sync timeout: %v, want errDataVolumeWatchSyncing until the reader is installed", err)
+			if _, _, _, err := r.dataVolumesMessage(context.Background(), monitor); !synced && !errors.Is(err, errKindWatchSyncing) {
+				t.Errorf("after a sync timeout: %v, want errKindWatchSyncing until the reader is installed", err)
 			}
 		})
 	}
@@ -2240,7 +2321,7 @@ func TestTryStartDataVolumeWatch_StoredVerdictIsRecomputedOnceTheReaderIsInstall
 			t.Error("monitors queued before the reader is installed would reconcile without it")
 		}
 	}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err != nil || !done {
 		t.Fatalf("done=%v err=%v, want the reader installed", done, err)
 	}
@@ -2284,13 +2365,13 @@ func TestTryStartDataVolumeWatch_FailedMonitorListIsRetried(t *testing.T) {
 	informers := &informertest.FakeInformers{}
 	fakeDataVolumeInformer(t, informers)
 	w := &startingWatcher{}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err == nil || done {
 		t.Fatalf("done=%v err=%v, want an error and a retry: a monitor left unqueued keeps a stale verdict", done, err)
 	}
 
 	listFails = false
-	done, err = r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err = r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err != nil || !done || w.kindSources() != 1 || w.queue.Len() != 1 {
 		t.Fatalf("retry: done=%v err=%v kind sources=%d queued=%d, want done, the source reused and the monitor queued", done, err, w.kindSources(), w.queue.Len())
 	}
@@ -2299,7 +2380,7 @@ func TestTryStartDataVolumeWatch_FailedMonitorListIsRetried(t *testing.T) {
 func TestTryStartDataVolumeWatch_DiscoveryErrorRetries(t *testing.T) {
 	r := &WorkloadMonitorReconciler{}
 	w := &startingWatcher{}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), failingRESTMapper{meta.NewDefaultRESTMapper(nil)}, w, &informertest.FakeInformers{}, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, failingRESTMapper{meta.NewDefaultRESTMapper(nil)}, w, &informertest.FakeInformers{}, time.Second)
 	if err == nil || done || len(w.sources) != 0 || readerOf(r) != nil {
 		t.Fatalf("done=%v err=%v watches=%d reader=%v, want an error and nothing registered", done, err, len(w.sources), readerOf(r))
 	}
@@ -2308,7 +2389,7 @@ func TestTryStartDataVolumeWatch_DiscoveryErrorRetries(t *testing.T) {
 func TestTryStartDataVolumeWatch_FailedWatchLeavesNoReader(t *testing.T) {
 	r := &WorkloadMonitorReconciler{}
 	w := &startingWatcher{err: fmt.Errorf("watch failed")}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, &informertest.FakeInformers{}, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, &informertest.FakeInformers{}, time.Second)
 	if err == nil || done || readerOf(r) != nil {
 		t.Fatalf("done=%v err=%v reader=%v, want an error, not done, no reader", done, err, readerOf(r))
 	}
@@ -2354,7 +2435,7 @@ func TestReconcile_UnchangedStatusIsNotWritten(t *testing.T) {
 					},
 				}).
 				Build()
-			r := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, dataVolumeWatchSyncing: true}
+			r := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, dataVolumes: kindWatch{syncing: true}}
 			result, err := r.Reconcile(context.TODO(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "m", Namespace: "default"}})
 			if err != nil || result.RequeueAfter <= 0 {
 				t.Fatalf("Reconcile = %+v, %v, want a requeue while the watch syncs", result, err)
@@ -2419,7 +2500,7 @@ func TestReconcile_PVCOfANotReadyDataVolumeIsNotOperational(t *testing.T) {
 			fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(monitor).Build()
 			r := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s}
 			if tc.reader {
-				r.DataVolumeReader = fakeClient
+				r.dataVolumes.reader = fakeClient
 			}
 			if _, err := r.Reconcile(context.TODO(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "vm-disk-test", Namespace: "default"}}); err != nil {
 				t.Fatalf("Reconcile: %v", err)
@@ -2991,7 +3072,7 @@ func reconcileBucketMonitor(t *testing.T, c client.Client, s *runtime.Scheme, wi
 	t.Helper()
 	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s}
 	if withReader {
-		reconciler.DataVolumeReader = c
+		reconciler.dataVolumes.reader = c
 	}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "my-bucket", Namespace: "default"}}
 	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
@@ -3105,5 +3186,252 @@ func TestReconcile_DataVolumeVerdictOutranksBucketClaim(t *testing.T) {
 	}
 	if got.Status.Message != "DataVolume my-bucket is ImportInProgress" {
 		t.Errorf("Message = %q", got.Status.Message)
+	}
+}
+
+func newJob(name string, labels map[string]string, conditions ...batchv1.JobCondition) *batchv1.Job {
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: labels},
+		Status:     batchv1.JobStatus{Conditions: conditions},
+	}
+}
+
+func jobFailed(reason, message string) batchv1.JobCondition {
+	return batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: reason, Message: message}
+}
+
+func newJobMonitorClient(s *runtime.Scheme, minReplicas int32, objs ...client.Object) client.Client {
+	monitor := &cozyv1alpha1.WorkloadMonitor{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default"},
+		Spec: cozyv1alpha1.WorkloadMonitorSpec{
+			Selector:    map[string]string{"app.kubernetes.io/instance": "db"},
+			MinReplicas: ptr.To(minReplicas),
+		},
+	}
+	return fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(append([]client.Object{monitor}, objs...)...).
+		WithStatusSubresource(monitor).
+		Build()
+}
+
+func reconcileJobMonitor(t *testing.T, c client.Client, s *runtime.Scheme) *cozyv1alpha1.WorkloadMonitor {
+	t.Helper()
+	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s, dataVolumes: kindWatch{reader: c}}
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "db", Namespace: "default"}}
+	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
+		t.Fatalf("Reconcile returned error: %v", err)
+	}
+	updated := &cozyv1alpha1.WorkloadMonitor{}
+	if err := c.Get(context.TODO(), req.NamespacedName, updated); err != nil {
+		t.Fatalf("Failed to get updated WorkloadMonitor: %v", err)
+	}
+	if updated.Status.Operational == nil {
+		t.Fatal("Expected Operational to be set, got nil")
+	}
+	return updated
+}
+
+func TestReconcile_FailedJobDecidesOperational(t *testing.T) {
+	selected := map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	cases := []struct {
+		name    string
+		job     *batchv1.Job
+		message string
+	}{
+		{
+			"failed",
+			newJob("db-repair", selected, jobFailed("BackoffLimitExceeded", "Job has reached the specified backoff limit")),
+			"Job db-repair failed: BackoffLimitExceeded: Job has reached the specified backoff limit",
+		},
+		{"failed without a message", newJob("db-repair", selected, jobFailed("DeadlineExceeded", "")), "Job db-repair failed: DeadlineExceeded"},
+		{"failed without a reason", newJob("db-repair", selected, jobFailed("", "")), "Job db-repair failed"},
+		{"succeeded", newJob("db-repair", selected, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}), ""},
+		{"running", newJob("db-repair", selected), ""},
+		{"Failed condition not true", newJob("db-repair", selected, batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionFalse}), ""},
+		{"outside the selector", newJob("other", map[string]string{"app.kubernetes.io/instance": "other", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}, jobFailed("BackoffLimitExceeded", "")), ""},
+		{"not opted in", newJob("db-1-initdb", map[string]string{"app.kubernetes.io/instance": "db"}, jobFailed("BackoffLimitExceeded", "")), ""},
+		{"opted out", newJob("db-repair", map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "false"}, jobFailed("BackoffLimitExceeded", "")), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestScheme()
+			got := reconcileJobMonitor(t, newJobMonitorClient(s, 0, tc.job), s)
+			if *got.Status.Operational != (tc.message == "") {
+				t.Errorf("Operational = %v, want %v", *got.Status.Operational, tc.message == "")
+			}
+			if got.Status.Message != tc.message {
+				t.Errorf("Message = %q, want %q", got.Status.Message, tc.message)
+			}
+			wantReason := ""
+			if tc.message != "" {
+				wantReason = cozyv1alpha1.WorkloadMonitorReasonJobFailed
+			}
+			if got.Status.Reason != wantReason {
+				t.Errorf("Reason = %q, want %q", got.Status.Reason, wantReason)
+			}
+		})
+	}
+}
+
+func TestReconcile_FailedJobVerdictClears(t *testing.T) {
+	selected := map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	for _, tc := range []struct {
+		name  string
+		clear func(c client.Client, job *batchv1.Job) error
+	}{
+		{"deleted", func(c client.Client, job *batchv1.Job) error { return c.Delete(context.TODO(), job) }},
+		{"replaced by a run that succeeded", func(c client.Client, job *batchv1.Job) error {
+			if err := c.Delete(context.TODO(), job); err != nil {
+				return err
+			}
+			return c.Create(context.TODO(), newJob("db-repair", selected, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestScheme()
+			job := newJob("db-repair", selected, jobFailed("BackoffLimitExceeded", ""))
+			c := newJobMonitorClient(s, 0, job)
+			got := reconcileJobMonitor(t, c, s)
+			if *got.Status.Operational || got.Status.Reason != cozyv1alpha1.WorkloadMonitorReasonJobFailed {
+				t.Fatalf("before: Operational = %v, Reason = %q", *got.Status.Operational, got.Status.Reason)
+			}
+			if err := tc.clear(c, job); err != nil {
+				t.Fatal(err)
+			}
+			got = reconcileJobMonitor(t, c, s)
+			if !*got.Status.Operational || got.Status.Message != "" || got.Status.Reason != "" {
+				t.Errorf("after: Operational = %v, Message = %q, Reason = %q", *got.Status.Operational, got.Status.Message, got.Status.Reason)
+			}
+		})
+	}
+}
+
+func TestReconcile_StaleFailedJobVerdictClearsWithoutDataVolumeReader(t *testing.T) {
+	s := newTestScheme()
+	monitor := &cozyv1alpha1.WorkloadMonitor{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default"},
+		Spec:       cozyv1alpha1.WorkloadMonitorSpec{Selector: map[string]string{"app.kubernetes.io/instance": "db"}},
+		Status: cozyv1alpha1.WorkloadMonitorStatus{
+			Operational: ptr.To(false),
+			Message:     "Job db-repair failed: BackoffLimitExceeded",
+			Reason:      cozyv1alpha1.WorkloadMonitorReasonJobFailed,
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(monitor).WithStatusSubresource(monitor).Build()
+	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s}
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "db", Namespace: "default"}}
+	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
+		t.Fatalf("Reconcile returned error: %v", err)
+	}
+	got := &cozyv1alpha1.WorkloadMonitor{}
+	if err := c.Get(context.TODO(), req.NamespacedName, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Operational == nil || !*got.Status.Operational || got.Status.Message != "" || got.Status.Reason != "" {
+		t.Errorf("Operational = %v, Message = %q, Reason = %q, want true and both cleared", got.Status.Operational, got.Status.Message, got.Status.Reason)
+	}
+}
+
+func TestReconcile_FailedJobPrecedence(t *testing.T) {
+	selected := map[string]string{"app.kubernetes.io/instance": "db", cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	failed := newJob("db-repair", selected, jobFailed("BackoffLimitExceeded", ""))
+	importing := "ImportInProgress"
+	cases := []struct {
+		name        string
+		minReplicas int32
+		objs        []client.Object
+		reason      string
+		message     string
+	}{
+		{"below minReplicas", 1, []client.Object{failed}, cozyv1alpha1.WorkloadMonitorReasonJobFailed, "Job db-repair failed: BackoffLimitExceeded"},
+		{"outranks an unprovisioned BucketClaim", 0, []client.Object{failed, newBucketClaim("db", selected, "", false)}, cozyv1alpha1.WorkloadMonitorReasonJobFailed, "Job db-repair failed: BackoffLimitExceeded"},
+		{"outranked by a DataVolume verdict", 0, []client.Object{failed, newDataVolume("db", selected, &importing)}, cozyv1alpha1.WorkloadMonitorReasonDataVolumeNotReady, "DataVolume db is ImportInProgress"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestScheme()
+			got := reconcileJobMonitor(t, newJobMonitorClient(s, tc.minReplicas, tc.objs...), s)
+			if *got.Status.Operational {
+				t.Error("Operational = true, want false")
+			}
+			if got.Status.Reason != tc.reason || got.Status.Message != tc.message {
+				t.Errorf("Reason = %q, Message = %q, want %q, %q", got.Status.Reason, got.Status.Message, tc.reason, tc.message)
+			}
+		})
+	}
+}
+
+func TestFailedJobsMessage(t *testing.T) {
+	failed := jobFailed("BackoffLimitExceeded", "")
+	complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+	ownedBy := func(job *batchv1.Job, uid types.UID, created time.Time) batchv1.Job {
+		job.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "CronJob", Name: "backup", UID: uid, Controller: ptr.To(true)}}
+		job.CreationTimestamp = metav1.NewTime(created)
+		return *job
+	}
+	now := time.Now()
+	cases := []struct {
+		name string
+		jobs []batchv1.Job
+		want string
+	}{
+		{
+			"sorted by name",
+			[]batchv1.Job{*newJob("b", nil, failed), *newJob("a", nil, failed)},
+			"Job a failed: BackoffLimitExceeded; Job b failed: BackoffLimitExceeded",
+		},
+		{
+			"bounded",
+			[]batchv1.Job{*newJob("e", nil, failed), *newJob("d", nil, failed), *newJob("c", nil, failed), *newJob("b", nil, failed), *newJob("a", nil, failed)},
+			"Job a failed: BackoffLimitExceeded; Job b failed: BackoffLimitExceeded; Job c failed: BackoffLimitExceeded; 2 more Jobs failed",
+		},
+		{
+			"a later run of the same controller succeeded",
+			[]batchv1.Job{ownedBy(newJob("backup-1", nil, failed), "cron", now.Add(-time.Hour)), ownedBy(newJob("backup-2", nil, complete), "cron", now)},
+			"",
+		},
+		{
+			"the latest run of the controller failed",
+			[]batchv1.Job{ownedBy(newJob("backup-1", nil, complete), "cron", now.Add(-time.Hour)), ownedBy(newJob("backup-2", nil, failed), "cron", now)},
+			"Job backup-2 failed: BackoffLimitExceeded",
+		},
+		{
+			"being deleted",
+			[]batchv1.Job{func() batchv1.Job {
+				j := newJob("a", nil, failed)
+				j.DeletionTimestamp = ptr.To(metav1.NewTime(now))
+				return *j
+			}()},
+			"",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := failedJobsMessage(tc.jobs); got != tc.want {
+				t.Errorf("failedJobsMessage = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStripJobKeepsWhatTheMonitorReads(t *testing.T) {
+	job := newJob("db-repair", map[string]string{"app.kubernetes.io/instance": "db"}, jobFailed("BackoffLimitExceeded", "limit"))
+	job.OwnerReferences = []metav1.OwnerReference{{Name: "owner", UID: "u", Controller: ptr.To(true)}}
+	job.ResourceVersion = "7"
+	job.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "kube-controller-manager"}}
+	job.Spec.Template.Spec.Containers = []corev1.Container{{Name: "repair", Image: "postgres"}}
+
+	out, err := stripJob(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.(*batchv1.Job)
+	if got.Name != job.Name || got.Namespace != job.Namespace || got.ResourceVersion != "7" ||
+		len(got.Labels) != 1 || len(got.OwnerReferences) != 1 || failedJobsMessage([]batchv1.Job{*got}) != "Job db-repair failed: BackoffLimitExceeded: limit" {
+		t.Errorf("stripped Job lost what the monitor reads: %+v", got)
+	}
+	if len(got.ManagedFields) != 0 || len(got.Spec.Template.Spec.Containers) != 0 {
+		t.Errorf("stripped Job kept its spec or managed fields: %+v", got)
 	}
 }

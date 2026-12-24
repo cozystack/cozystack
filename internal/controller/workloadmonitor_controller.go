@@ -19,15 +19,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/apimachinery/pkg/util/wait"
-	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
-	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -36,13 +34,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
+	"github.com/cozystack/cozystack/internal/gpu/model"
 	cosiv1alpha1 "sigs.k8s.io/container-object-storage-interface-api/apis/objectstorage/v1alpha1"
 )
 
@@ -77,22 +76,15 @@ type WorkloadMonitorReconciler struct {
 	// SeaweedfsMetricsEndpoint, when non-empty, is the base URL of the
 	// Prometheus-compatible query API to fetch SeaweedFS bucket size metrics
 	// from, instead of discovering the monitoring stack via the
-	// namespace.cozystack.io/monitoring label. Used when SeaweedFS and the
-	// stack that scrapes it run outside this cluster.
+	// namespace.cozystack.io/monitoring label: the platform's own store, or
+	// one outside this cluster where SeaweedFS and the stack that scrapes it
+	// run.
 	SeaweedfsMetricsEndpoint string
-	// DataVolumeReader reads CDI DataVolumes. Nil until the DataVolume informer
-	// has synced; until then a monitor keeps its stored DataVolume verdict.
-	DataVolumeReader client.Reader
-	dataVolumeMu     sync.RWMutex
-	// dataVolumeWatchSyncing is set while the DataVolume watch is started and
-	// its reader is not installed yet. The source replays every DataVolume to
-	// the handler in that window, and a reconcile it queues must be requeued:
-	// nothing queues it again once the reader is in place.
-	dataVolumeWatchSyncing bool
-	// dataVolumeWatchStarted is set once Watch has started the DataVolume
-	// source. A started Kind source adds an event handler to the informer and
-	// never removes it, so a retry waits for the sync instead of watching again.
-	dataVolumeWatchStarted bool
+	// dataVolumes watches CDI DataVolumes, which ship with the IaaS bundle only.
+	dataVolumes kindWatch
+	// operatorResources watches the kinds in operatorKinds, by index.
+	operatorResources [len(operatorKinds)]kindWatch
+	reconciledMu      sync.Mutex
 	// reconciled is closed by the first Reconcile. controller-runtime starts the
 	// workers only after the controller has started its sources
 	// (pkg/internal/controller/controller.go, Controller.Start), so from then on
@@ -101,41 +93,13 @@ type WorkloadMonitorReconciler struct {
 	reconciledOnce sync.Once
 }
 
-const (
-	// dataVolumeAPIPollInterval is how often the controller looks for the
-	// DataVolume kind until CDI is installed.
-	dataVolumeAPIPollInterval = 30 * time.Second
-	// dataVolumeSyncTimeout bounds the wait for the DataVolume informer to sync.
-	// A reconcile context has no deadline, so a reader installed on an informer
-	// that never syncs would park every WorkloadMonitor reconcile for good.
-	dataVolumeSyncTimeout = time.Minute
-	dataVolumeSyncRequeue = 5 * time.Second
-)
-
-var errDataVolumeWatchSyncing = errors.New("the DataVolume watch has not synced yet")
-
-func (r *WorkloadMonitorReconciler) dataVolumeReader() (client.Reader, error) {
-	r.dataVolumeMu.RLock()
-	defer r.dataVolumeMu.RUnlock()
-	if r.DataVolumeReader == nil && r.dataVolumeWatchSyncing {
-		return nil, errDataVolumeWatchSyncing
-	}
-	return r.DataVolumeReader, nil
-}
-
 func (r *WorkloadMonitorReconciler) reconciledCh() chan struct{} {
-	r.dataVolumeMu.Lock()
-	defer r.dataVolumeMu.Unlock()
+	r.reconciledMu.Lock()
+	defer r.reconciledMu.Unlock()
 	if r.reconciled == nil {
 		r.reconciled = make(chan struct{})
 	}
 	return r.reconciled
-}
-
-func (r *WorkloadMonitorReconciler) setDataVolumeWatchSyncing(syncing bool) {
-	r.dataVolumeMu.Lock()
-	defer r.dataVolumeMu.Unlock()
-	r.dataVolumeWatchSyncing = syncing
 }
 
 var dataVolumeGVK = schema.GroupVersionKind{Group: "cdi.kubevirt.io", Version: "v1beta1", Kind: "DataVolume"}
@@ -215,111 +179,12 @@ func dataVolumeFailureMessage(dv *unstructured.Unstructured) string {
 	return ""
 }
 
-// dataVolumeAPIServed treats a NoMatch as not served and returns any other
-// discovery error, so the caller retries instead of concluding CDI is absent.
-func dataVolumeAPIServed(mapper meta.RESTMapper) (bool, error) {
-	_, err := mapper.RESTMapping(dataVolumeGVK.GroupKind(), dataVolumeGVK.Version)
-	if meta.IsNoMatchError(err) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-type sourceWatcher interface {
-	Watch(src source.Source) error
-}
-
-// tryStartDataVolumeWatch registers the DataVolume watch and reader once the
-// kind is served, and reports whether it did. The reader is set only after the
-// informer has synced: the cache blocks a List on an unsynced informer until
-// the caller's context ends. The source is started once, on the manager's
-// context, and a call that times out leaves it running for the next call to
-// wait on.
-func (r *WorkloadMonitorReconciler) tryStartDataVolumeWatch(ctx context.Context, mapper meta.RESTMapper, c sourceWatcher, informers cache.Cache, syncTimeout time.Duration) (bool, error) {
-	served, err := dataVolumeAPIServed(mapper)
-	if err != nil || !served {
-		return false, err
-	}
-	dv := &unstructured.Unstructured{}
-	dv.SetGroupVersionKind(dataVolumeGVK)
-	if !r.dataVolumeWatchStarted {
-		src := source.Kind[client.Object](informers, dv,
-			handler.EnqueueRequestsFromMapFunc(mapObjectToMonitor(client.Object(dv), r.Client)))
-		r.setDataVolumeWatchSyncing(true)
-		if err := c.Watch(src); err != nil {
-			r.setDataVolumeWatchSyncing(false)
-			return false, fmt.Errorf("watching DataVolumes: %w", err)
-		}
-		r.dataVolumeWatchStarted = true
-	}
-	syncCtx, cancel := context.WithTimeout(ctx, syncTimeout)
-	defer cancel()
-	informer, err := informers.GetInformer(syncCtx, dv)
-	if err == nil && !toolscache.WaitForCacheSync(syncCtx.Done(), informer.HasSynced) {
-		err = syncCtx.Err()
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if err != nil {
-		return false, fmt.Errorf("waiting for the DataVolume informer to sync: %w", err)
-	}
-	r.dataVolumeMu.Lock()
-	// The manager's client reads unstructured objects straight from the API
-	// server; the cache shares the informer the watch above starts.
-	r.DataVolumeReader = informers
-	r.dataVolumeWatchSyncing = false
-	r.dataVolumeMu.Unlock()
-	// A reconcile that ran before the watch started kept its stored verdict and
-	// was not requeued, and the source's replay cannot deliver a DataVolume
-	// deleted while the controller was down.
-	if err := c.Watch(source.Func(r.enqueueMonitorsWithDataVolumeVerdict)); err != nil {
-		return false, fmt.Errorf("queueing monitors with a DataVolume verdict: %w", err)
-	}
-	return true, nil
-}
-
-func (r *WorkloadMonitorReconciler) enqueueMonitorsWithDataVolumeVerdict(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-	var monitors cozyv1alpha1.WorkloadMonitorList
-	if err := r.List(ctx, &monitors); err != nil {
-		return err
-	}
-	for i := range monitors.Items {
-		if monitors.Items[i].Status.Message != "" {
-			queue.Add(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&monitors.Items[i])})
-		}
-	}
-	return nil
-}
-
-// watchDataVolumes adds the DataVolume watch once the first reconcile has run
-// and the kind is served, checking discovery again every interval until it is.
-// Starting on the first reconcile rather than on the next tick keeps a disk
-// created right after a controller restart from reading populated until then.
-func (r *WorkloadMonitorReconciler) watchDataVolumes(ctx context.Context, mapper meta.RESTMapper, c sourceWatcher, informers cache.Cache, interval time.Duration) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-r.reconciledCh():
-	}
-	logger := log.FromContext(ctx)
-	// The condition never returns an error, so the poll ends only when the
-	// watch is added or the manager stops.
-	_ = wait.PollUntilContextCancel(ctx, interval, true, func(ctx context.Context) (bool, error) {
-		done, err := r.tryStartDataVolumeWatch(ctx, mapper, c, informers, dataVolumeSyncTimeout)
-		if err != nil {
-			logger.Error(err, "Unable to start the DataVolume watch, retrying")
-		}
-		return done, nil
-	})
-}
-
 // dataVolumesMessage names every DataVolume the monitor selects that is not
 // ready, with its phase, and is empty when there is none; notReady holds their
 // names. A NoMatch from the reader counts as no DataVolumes. read is false when
 // the DataVolumes could not be read: no reader yet, or a failed List.
 func (r *WorkloadMonitorReconciler) dataVolumesMessage(ctx context.Context, monitor *cozyv1alpha1.WorkloadMonitor) (message string, notReady map[string]bool, read bool, err error) {
-	reader, err := r.dataVolumeReader()
+	reader, err := r.dataVolumes.getReader()
 	if reader == nil {
 		return "", nil, false, err
 	}
@@ -368,6 +233,8 @@ func (r *WorkloadMonitorReconciler) dataVolumesMessage(ctx context.Context, moni
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=objectstorage.k8s.io,resources=bucketclaims,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cdi.kubevirt.io,resources=datavolumes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=psmdb.percona.com,resources=perconaservermongodbs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
 
 // isBucketClaimReady checks if the BucketClaim has been provisioned.
 func (r *WorkloadMonitorReconciler) isBucketClaimReady(bc *cosiv1alpha1.BucketClaim) bool {
@@ -391,6 +258,107 @@ func (r *WorkloadMonitorReconciler) bucketClaimsMessage(claims []cosiv1alpha1.Bu
 	}
 	sort.Strings(pending)
 	return strings.Join(pending, "; ")
+}
+
+// maxFailedJobsInMessage bounds how many failed Jobs a monitor's message names.
+const maxFailedJobsInMessage = 3
+
+// jobFailedCondition returns the Failed=True condition of a Job, or nil.
+func jobFailedCondition(job *batchv1.Job) *batchv1.JobCondition {
+	for i := range job.Status.Conditions {
+		c := &job.Status.Conditions[i]
+		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
+			return c
+		}
+	}
+	return nil
+}
+
+func jobIsNewer(a, b *batchv1.Job) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return b.CreationTimestamp.Before(&a.CreationTimestamp)
+	}
+	return a.Name > b.Name
+}
+
+// failedJobsMessage names the failed Jobs with the reason and message of their
+// Failed condition, and is empty when there is none. Of the Jobs one controller
+// owns, only the newest counts: a CronJob keeps failed runs in its history
+// after a later run succeeds.
+func failedJobsMessage(jobs []batchv1.Job) string {
+	var current []*batchv1.Job
+	newestByOwner := map[types.UID]*batchv1.Job{}
+	for i := range jobs {
+		job := &jobs[i]
+		if job.DeletionTimestamp != nil {
+			continue
+		}
+		owner := metav1.GetControllerOfNoCopy(job)
+		if owner == nil {
+			current = append(current, job)
+			continue
+		}
+		if prev, ok := newestByOwner[owner.UID]; !ok || jobIsNewer(job, prev) {
+			newestByOwner[owner.UID] = job
+		}
+	}
+	for _, job := range newestByOwner {
+		current = append(current, job)
+	}
+	sort.Slice(current, func(i, j int) bool { return current[i].Name < current[j].Name })
+
+	var failed []string
+	for _, job := range current {
+		cond := jobFailedCondition(job)
+		if cond == nil {
+			continue
+		}
+		entry := fmt.Sprintf("Job %s failed", job.Name)
+		if cond.Reason != "" {
+			entry += ": " + cond.Reason
+		}
+		if cond.Message != "" {
+			entry += ": " + cond.Message
+		}
+		failed = append(failed, entry)
+	}
+	if extra := len(failed) - maxFailedJobsInMessage; extra > 0 {
+		failed = append(failed[:maxFailedJobsInMessage], fmt.Sprintf("%d more Jobs failed", extra))
+	}
+	return strings.Join(failed, "; ")
+}
+
+// JobCacheByObject returns the cache options the cozystack-controller manager
+// applies to Jobs. The WorkloadMonitor reconciler, their only reader there,
+// reads only Jobs that opted in with WorkloadMonitorReportFailureLabel, and of
+// them only labels, owners and conditions.
+func JobCacheByObject() cache.ByObject {
+	return cache.ByObject{
+		Label:     labels.SelectorFromSet(labels.Set{cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}),
+		Transform: stripJob,
+	}
+}
+
+func stripJob(obj any) (any, error) {
+	job, ok := obj.(*batchv1.Job)
+	if !ok {
+		return obj, nil
+	}
+	return &batchv1.Job{
+		TypeMeta: job.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              job.Name,
+			Namespace:         job.Namespace,
+			UID:               job.UID,
+			ResourceVersion:   job.ResourceVersion,
+			Generation:        job.Generation,
+			CreationTimestamp: job.CreationTimestamp,
+			DeletionTimestamp: job.DeletionTimestamp,
+			Labels:            job.Labels,
+			OwnerReferences:   job.OwnerReferences,
+		},
+		Status: batchv1.JobStatus{Conditions: job.Status.Conditions},
+	}, nil
 }
 
 // isServiceReady checks if the service has an external IP bound
@@ -816,6 +784,21 @@ func (r *WorkloadMonitorReconciler) reconcileBucketClaimForMonitor(
 	return nil
 }
 
+// allocatedPool names the MetalLB pool a Service's address came from. MetalLB
+// writes the metallb.io key since v0.14.9; the metallb.universe.tf key is read
+// for Services still annotated by an older MetalLB.
+func allocatedPool(annotations map[string]string) string {
+	for _, key := range []string{
+		"metallb.io/ip-allocated-from-pool",
+		"metallb.universe.tf/ip-allocated-from-pool",
+	} {
+		if pool := annotations[key]; pool != "" {
+			return pool
+		}
+	}
+	return "default"
+}
+
 // reconcileServiceForMonitor creates or updates a Workload object for the given Service and WorkloadMonitor.
 func (r *WorkloadMonitorReconciler) reconcileServiceForMonitor(
 	ctx context.Context,
@@ -841,15 +824,7 @@ func (r *WorkloadMonitorReconciler) reconcileServiceForMonitor(
 		}
 	}
 
-	var resourceLabel string
-	if svc.Annotations != nil {
-		var ok bool
-		resourceLabel, ok = svc.Annotations["metallb.universe.tf/ip-allocated-from-pool"]
-		if !ok {
-			resourceLabel = "default"
-		}
-	}
-	resourceLabel = fmt.Sprintf("%s.ipaddresspool.metallb.io/requests.ipaddresses", resourceLabel)
+	resourceLabel := fmt.Sprintf("%s.ipaddresspool.metallb.io/requests.ipaddresses", allocatedPool(svc.Annotations))
 	resources[resourceLabel] = quantity
 
 	monitorLabels := r.getMonitorLabels(monitor)
@@ -992,6 +967,17 @@ func (r *WorkloadMonitorReconciler) reconcilePodForMonitor(
 		}
 	}
 
+	for key := range totalResources {
+		if model.IsGPUQuotaKey(corev1.ResourceName(key)) {
+			delete(totalResources, key)
+		}
+	}
+	usage := model.PodGPUUsage(&pod)
+	for _, item := range usage {
+		delete(totalResources, item.ResourceName)
+		totalResources[string(model.ClassQuotaKey(item.ClassName))] = *resource.NewQuantity(int64(item.Count), resource.DecimalSI)
+	}
+
 	workload := &cozyv1alpha1.Workload{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      fmt.Sprintf("pod-%s", pod.Name),
@@ -1002,7 +988,11 @@ func (r *WorkloadMonitorReconciler) reconcilePodForMonitor(
 
 	metaLabels := r.getWorkloadMetadata(&pod)
 	monitorLabels := r.getMonitorLabels(monitor)
-	_, err := ctrl.CreateOrUpdate(ctx, r.Client, workload, func() error {
+	writer := r.Client
+	if len(usage) != 0 {
+		writer = client.WithFieldValidation(writer, metav1.FieldValidationStrict)
+	}
+	_, err := ctrl.CreateOrUpdate(ctx, writer, workload, func() error {
 		// Update owner references with the new monitor
 		updateOwnerReferences(workload.GetObjectMeta(), &pod)
 
@@ -1021,6 +1011,7 @@ func (r *WorkloadMonitorReconciler) reconcilePodForMonitor(
 		workload.Status.Kind = monitor.Spec.Kind
 		workload.Status.Type = monitor.Spec.Type
 		workload.Status.Resources = totalResources
+		workload.Status.GPUUsage = usage
 		workload.Status.Operational = r.isPodReady(&pod)
 
 		return nil
@@ -1065,23 +1056,24 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	var observedReplicas, availableReplicas int32
+	var podErrors []error
 
 	// For each matching Pod, reconcile the corresponding Workload
 	for _, pod := range podList.Items {
 		observedReplicas++
-		if err := r.reconcilePodForMonitor(ctx, monitor, pod); err != nil {
-			logger.Error(err, "Failed to reconcile Workload for Pod", "pod", pod.Name)
-			continue
-		}
 		if r.isPodReady(&pod) {
 			availableReplicas++
+		}
+		if err := r.reconcilePodForMonitor(ctx, monitor, pod); err != nil {
+			logger.Error(err, "Failed to reconcile Workload for Pod", "pod", pod.Name)
+			podErrors = append(podErrors, err)
 		}
 	}
 
 	dataVolumesMessage, notReadyDataVolumes, dataVolumesRead, dataVolumesErr := r.dataVolumesMessage(ctx, monitor)
 	// The sync window is expected; an error here would count as a
 	// reconcile failure for every monitor in the cluster while it lasts.
-	dataVolumeWatchSyncing := errors.Is(dataVolumesErr, errDataVolumeWatchSyncing)
+	dataVolumeWatchSyncing := errors.Is(dataVolumesErr, errKindWatchSyncing)
 	if dataVolumeWatchSyncing {
 		dataVolumesErr = nil
 	}
@@ -1090,6 +1082,19 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		if r.Recorder != nil {
 			r.Recorder.Eventf(monitor, corev1.EventTypeWarning, "DataVolumesUnavailable",
 				"Failed to read DataVolumes, keeping the last DataVolume verdict: %v", dataVolumesErr)
+		}
+	}
+
+	operatorWatches := make([]*kindWatch, len(operatorKinds))
+	for i := range operatorWatches {
+		operatorWatches[i] = &r.operatorResources[i]
+	}
+	operator := readOperatorResources(ctx, monitor, operatorKinds[:], operatorWatches)
+	if operator.err != nil {
+		logger.Error(operator.err, "Unable to read operator resources for WorkloadMonitor, keeping the last operator verdict", "monitor", monitor.Name)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(monitor, corev1.EventTypeWarning, "OperatorResourcesUnavailable",
+				"Failed to read operator resources, keeping the last operator verdict: %v", operator.err)
 		}
 	}
 
@@ -1178,6 +1183,22 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	bucketsMessage := r.bucketClaimsMessage(bucketClaimList.Items)
 
+	reportedJobs := client.MatchingLabels{cozyv1alpha1.WorkloadMonitorReportFailureLabel: "true"}
+	for k, v := range monitor.Spec.Selector {
+		reportedJobs[k] = v
+	}
+	jobList := &batchv1.JobList{}
+	if err := r.List(
+		ctx,
+		jobList,
+		client.InNamespace(monitor.Namespace),
+		reportedJobs,
+	); err != nil {
+		logger.Error(err, "Unable to list Jobs for WorkloadMonitor", "monitor", monitor.Name)
+		return ctrl.Result{}, err
+	}
+	jobsMessage := failedJobsMessage(jobList.Items)
+
 	// Update WorkloadMonitor status based on observed pods
 	monitor.Status.ObservedReplicas = observedReplicas
 	monitor.Status.AvailableReplicas = availableReplicas
@@ -1201,17 +1222,37 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 		// A stored DataVolume verdict is the last one: kept while no reader is
 		// installed yet, so a controller restart does not report a stuck disk as
-		// ready. BucketClaims are listed on every pass, so their verdict is
-		// recomputed and only fills fields no DataVolume verdict holds.
+		// ready. Jobs and BucketClaims are listed on every pass, so their
+		// verdicts are recomputed and only fill fields no DataVolume verdict
+		// holds. A failed Job outranks an unprovisioned BucketClaim: it stays
+		// failed until something replaces it, while a claim is usually still
+		// being provisioned.
 		if dataVolumesRead {
 			fresh.Status.Message = dataVolumesMessage
 			fresh.Status.Reason = ""
 			if dataVolumesMessage != "" {
 				fresh.Status.Reason = cozyv1alpha1.WorkloadMonitorReasonDataVolumeNotReady
 			}
-		} else if fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonBucketClaimNotReady {
+		} else if fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonBucketClaimNotReady ||
+			fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonJobFailed ||
+			fresh.Status.Reason == cozyv1alpha1.WorkloadMonitorReasonOperatorResourceNotReady {
 			fresh.Status.Message = ""
 			fresh.Status.Reason = ""
+		}
+		// An operator verdict is sticky the same way, below a DataVolume one.
+		if fresh.Status.Message == "" {
+			switch {
+			case operator.message != "":
+				fresh.Status.Message = operator.message
+				fresh.Status.Reason = cozyv1alpha1.WorkloadMonitorReasonOperatorResourceNotReady
+			case !operator.read && stored.Reason == cozyv1alpha1.WorkloadMonitorReasonOperatorResourceNotReady:
+				fresh.Status.Message = stored.Message
+				fresh.Status.Reason = stored.Reason
+			}
+		}
+		if fresh.Status.Message == "" && jobsMessage != "" {
+			fresh.Status.Message = jobsMessage
+			fresh.Status.Reason = cozyv1alpha1.WorkloadMonitorReasonJobFailed
 		}
 		if fresh.Status.Message == "" && bucketsMessage != "" {
 			fresh.Status.Message = bucketsMessage
@@ -1230,15 +1271,16 @@ func (r *WorkloadMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
-	// Returning the metrics or DataVolume error makes the failure count in
-	// controller-runtime's reconcile error metrics and retries with backoff
-	// instead of quietly waiting for the next periodic requeue.
-	if bucketMetricsErr != nil || dataVolumesErr != nil {
-		return ctrl.Result{}, errors.Join(bucketMetricsErr, dataVolumesErr)
+	// Returning the metrics, DataVolume or operator resource error makes the
+	// failure count in controller-runtime's reconcile error metrics and
+	// retries with backoff instead of quietly waiting for the next periodic
+	// requeue.
+	if podErr := errors.Join(podErrors...); podErr != nil || bucketMetricsErr != nil || dataVolumesErr != nil || operator.err != nil {
+		return ctrl.Result{}, errors.Join(podErr, bucketMetricsErr, dataVolumesErr, operator.err)
 	}
 
-	if dataVolumeWatchSyncing {
-		return ctrl.Result{RequeueAfter: dataVolumeSyncRequeue}, nil
+	if dataVolumeWatchSyncing || operator.syncing {
+		return ctrl.Result{RequeueAfter: kindWatchSyncRequeue}, nil
 	}
 
 	// Requeue periodically if there are BucketClaims to keep sizes up to date.
@@ -1270,6 +1312,11 @@ func (r *WorkloadMonitorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&cosiv1alpha1.BucketClaim{},
 			handler.EnqueueRequestsFromMapFunc(mapObjectToMonitor(&cosiv1alpha1.BucketClaim{}, r.Client)),
 		).
+		// Cached Jobs carry only what JobCacheByObject keeps.
+		Watches(
+			&batchv1.Job{},
+			handler.EnqueueRequestsFromMapFunc(mapObjectToMonitor(&batchv1.Job{}, r.Client)),
+		).
 		// Watch for changes to Workload objects we create (owned by WorkloadMonitor)
 		Owns(&cozyv1alpha1.Workload{})
 	c, err := builder.Build(r)
@@ -1280,9 +1327,10 @@ func (r *WorkloadMonitorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// A watch on a kind whose CRD is absent never syncs, and controller-runtime
 	// does not start a controller with unsynced caches. CDI ships with the IaaS
 	// bundle only and can be installed while this controller is running, so
-	// the DataVolume watch is added once the kind appears rather than at setup.
+	// the DataVolume watch, like each operator resource watch, is added once
+	// its kind appears rather than at setup.
 	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		r.watchDataVolumes(ctx, mgr.GetRESTMapper(), c, mgr.GetCache(), dataVolumeAPIPollInterval)
+		r.watchOptionalKinds(ctx, mgr.GetRESTMapper(), c, mgr.GetCache(), kindWatchPollInterval)
 		return nil
 	}))
 }

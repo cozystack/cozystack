@@ -1,31 +1,37 @@
 {{- $clusterDomain := (index .Values._cluster "cluster-domain") | default "cozy.local" }}
+{{- include "clickhouse.accountsGuard" $ }}
+{{- /*
+  <release>-credentials holds only the platform's backup account, which the
+  backup sidecar and the legacy CronJob log in with. It stays chart-generated
+  and is kept from tenants: no ApplicationDefinition selects it, no Role
+  grants it, and the label keeps the lineage webhook from marking it tenant
+  visible. Tenant accounts live in their account Secrets (credentials.yaml).
+*/}}
 {{- $existingSecret := lookup "v1" "Secret" .Release.Namespace (printf "%s-credentials" .Release.Name) }}
-{{- $passwords := dict }}
-{{- $users := .Values.users }}
-{{- $_ := set $users "backup" dict }}
-
+{{- $backupPassword := "" }}
 {{- with (index $existingSecret "data") }}
-  {{- range $k, $v := . }}
-    {{- $_ := set $passwords $k (b64dec $v) }}
+  {{- with .backup }}
+    {{- $backupPassword = b64dec . }}
   {{- end }}
 {{- end }}
-
-{{- range $user, $u := $users }}
-  {{- if $u.password }}
-    {{- $_ := set $passwords $user $u.password }}
-  {{- else if not (index $passwords $user) }}
-    {{- $_ := set $passwords $user (randAlphaNum 16) }}
+{{- if not $backupPassword }}
+  {{- $backupPassword = randAlphaNum 16 }}
+{{- end }}
+{{- range $user, $_ := .Values.users }}
+  {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_.-]*$" $user) }}
+    {{- fail (printf "invalid username %q: a username may contain only letters, digits and the characters _.- and must start with a letter or an underscore" $user) }}
   {{- end }}
 {{- end }}
+{{- $backupRotated := dig "metadata" "annotations" "credentials.cozystack.io/rotated" "" ($existingSecret | default dict) }}
 
 apiVersion: v1
 kind: Secret
 metadata:
   name: {{ .Release.Name }}-credentials
+  labels:
+    internal.cozystack.io/tenantresource: "false"
 stringData:
-  {{- range $user, $u := .Values.users }}
-  {{ quote $user }}: {{ quote (index $passwords $user) }}
-  {{- end }}
+  backup: {{ quote $backupPassword }}
 
 ---
 apiVersion: "clickhouse.altinity.com/v1"
@@ -40,14 +46,23 @@ spec:
       podTemplate: clickhouse-per-host
       serviceTemplate: svc-template
   configuration:
-    {{- with $users }}
     users:
-      {{- range $name, $u := . }}
-      {{ $name }}/password_sha256_hex: {{ sha256sum (index $passwords $name) }}
-      {{ $name }}/profile: {{ ternary "readonly" "default" (index $u "readonly" | default false) }}
-      {{ $name }}/networks/ip: ["::/0"]
+      {{- /*
+        A tenant account with no verifier in the values yet, as before
+        cozystack-controller has seeded its Secret, is left out: without a
+        password the operator would give it the password "default".
+      */}}
+      {{- range $name, $u := .Values.users }}
+      {{- $verifier := include "clickhouse.accountVerifier" (list $ $name) }}
+      {{- if $verifier }}
+      {{ printf "%s/password_sha256_hex" $name | quote }}: {{ $verifier | quote }}
+      {{ printf "%s/profile" $name | quote }}: {{ ternary "readonly" "default" (index $u "readonly" | default false) }}
+      {{ printf "%s/networks/ip" $name | quote }}: ["::/0"]
       {{- end }}
-    {{- end }}
+      {{- end }}
+      backup/password_sha256_hex: {{ sha256sum $backupPassword | quote }}
+      backup/profile: default
+      backup/networks/ip: ["::/0"]
     files:
       config.d/z_log_disable.xml: |
         <clickhouse>
@@ -69,7 +84,7 @@ spec:
                 <table>query_log</table>
                 <engine>ENGINE = MergeTree PARTITION BY (event_date)
                         ORDER BY (event_time)
-                        TTL event_date + INTERVAL {{ .Values.logTTL }} DAY DELETE
+                        TTL event_date + INTERVAL {{ .Values.logTTL | int }} DAY DELETE
                 </engine>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_log>
@@ -78,7 +93,7 @@ spec:
                 <table>query_thread_log</table>
                 <engine>ENGINE = MergeTree PARTITION BY (event_date)
                         ORDER BY (event_time)
-                        TTL event_date + INTERVAL {{ .Values.logTTL }} DAY DELETE
+                        TTL event_date + INTERVAL {{ .Values.logTTL | int }} DAY DELETE
                 </engine>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_thread_log>
@@ -88,8 +103,8 @@ spec:
     clusters:
       - name: "clickhouse"
         layout:
-          shardsCount: {{ .Values.shards }}
-          replicasCount: {{ .Values.replicas }}
+          shardsCount: {{ .Values.shards | int }}
+          replicasCount: {{ .Values.replicas | int }}
     {{- if .Values.clickhouseKeeper.enabled }}
     zookeeper:
       nodes:
@@ -112,7 +127,7 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .Values.size }}
+              storage: {{ .Values.size | quote }}
       - name: log-volume-template
         metadata:
           labels:
@@ -122,12 +137,20 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .Values.logStorageSize }}
+              storage: {{ .Values.logStorageSize | quote }}
     podTemplates:
       - name: clickhouse-per-host
         metadata:
           labels:
             app.kubernetes.io/instance: {{ .Release.Name }}
+          {{- if and .Values.backup.enabled $backupRotated }}
+          {{- /*
+            The backup sidecar reads the backup password from its environment
+            at start, so a rotation of it restarts the pods once.
+          */}}
+          annotations:
+            credentials.cozystack.io/backup-rotated: {{ $backupRotated | quote }}
+          {{- end }}
         spec:
           affinity:
             podAntiAffinity:
@@ -260,6 +283,17 @@ spec:
                 {{- if .Values.backup.useSystemBucket }}
                 - name: CLICKHOUSE_BACKUP_CONFIG
                   value: /etc/clickhouse-backup-s3/config.yml
+                {{- /*
+                  Go loads the system trust pool once, at the first TLS
+                  handshake. With metrics on, clickhouse-backup lists the
+                  remote backups as its server starts, so a Pod started
+                  before the platform CA is projected keeps a pool without
+                  it. Off, the first S3 call is the strategy's, made after
+                  the projection. Nothing in the platform scrapes these
+                  metrics.
+                */}}
+                - name: API_ENABLE_METRICS
+                  value: "false"
                 {{- else if or (not (eq (default "" .Values.backup.s3CredentialsSecret.name) "")) .Values.backup.endpoint }}
                 - name: S3_FORCE_PATH_STYLE
                   value: "true"
@@ -307,14 +341,28 @@ spec:
                 - name: S3_SECRET_KEY
                   valueFrom: { secretKeyRef: { name: {{ $sidecarSecretName | quote }}, key: {{ $secretKeyKey | quote }} } }
                 {{- end }}
-{{- if $endpointCAName }}
-                # Trust the mounted private-CA bundle for the S3 endpoint (see
-                # the `backup.endpointCA` field in values.yaml). SSL_CERT_DIR,
-                # not AWS_CA_BUNDLE: Go reads it in addition to the system store,
-                # so a private and a public endpoint both verify, whereas
-                # AWS_CA_BUNDLE replaces the trust pool and breaks public S3.
+{{- $caDirs := list }}
+{{- if $endpointCAName }}{{ $caDirs = append $caDirs "/etc/ssl/cozy-s3-ca" }}{{ end }}
+{{- if .Values.backup.useSystemBucket }}{{ $caDirs = append $caDirs "/etc/clickhouse-backup-s3/ca" }}{{ end }}
+{{- if $caDirs }}
+                # Trust the mounted private-CA bundles for the S3 endpoint: the
+                # `backup.endpointCA` field in values.yaml, and on useSystemBucket
+                # the platform's, which cozy-backups-creds carries when the
+                # platform configures one. SSL_CERT_DIR, not AWS_CA_BUNDLE: Go
+                # reads it in addition to the system store, so a private and a
+                # public endpoint both verify, whereas AWS_CA_BUNDLE replaces the
+                # trust pool and breaks public S3.
                 - name: SSL_CERT_DIR
-                  value: /etc/ssl/cozy-s3-ca:/etc/ssl/certs
+                  value: {{ append $caDirs "/etc/ssl/certs" | join ":" }}
+{{- end }}
+{{- if and $endpointCAName .Values.backup.useSystemBucket }}
+                # The projected config turns verification off where the
+                # namespace lacks the platform's CA Secret and the platform
+                # sets insecureSkipTLSVerify; it cannot see that this release
+                # trusts the endpoint through its own CA. clickhouse-backup
+                # applies the environment after the config file.
+                - name: S3_DISABLE_CERT_VERIFICATION
+                  value: "false"
 {{- end }}
               resources:
                 requests:
@@ -383,6 +431,8 @@ spec:
                 items:
                   - key: clickhouse-backup.yml
                     path: config.yml
+                  - key: clickhouse-backup-ca.crt
+                    path: ca/ca.crt
 {{- end }}
 {{- end }}
 {{- end }}

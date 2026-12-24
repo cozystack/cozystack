@@ -1,0 +1,10 @@
+profiles:
+  # kubelet.*ReservedCpu: an explicit reservation of a whole core needs a node large enough to hold it
+  - resources: {cpu: 8, memory: 16Gi}
+  # proxmox.*: the proxmox substrate needs a template, a bridge and DNS servers; a target storage needs a full clone
+  - substrate: proxmox
+    proxmox:
+      templateTags: [talos-v1.13.12]
+      full: true
+      network: {bridge: vmbr0}
+      dnsServers: [192.0.2.53]

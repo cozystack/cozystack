@@ -37,12 +37,24 @@ type MetricsLimits struct {
 	MaxRange   time.Duration
 	MaxPoints  int
 	MaxTimeout time.Duration
+	// MaxExportSeries bounds the series one export may return: unlike a
+	// query, an export sends every raw sample of every series it matches.
+	MaxExportSeries int
 }
 
-// MetricsConfig names the vmselect stores of the root tenant and the
-// retention that decides between them.
+// exportEndpoint streams raw samples as JSON lines, one series per line.
+const exportEndpoint = "api/v1/export"
+
+// MetricsConfig names the vmselect stores and the retention that decides
+// between them.
 type MetricsConfig struct {
-	RootTenant         string
+	RootTenant string
+	// TenantStores reads a namespace's metrics from the stores of the tenant
+	// its monitoring label names, as for logs; unset, every namespace is
+	// read from the root tenant's stores. It must match where the cluster
+	// vmagent writes: a tenant's series are in its own stores only when
+	// they are routed there.
+	TenantStores       bool
 	ShortTermStore     string
 	LongTermStore      string
 	ShortTermRetention time.Duration
@@ -51,13 +63,24 @@ type MetricsConfig struct {
 	// PlatformNamespacePrefix names the namespaces whose exporters may
 	// attribute a series to another namespace; empty trusts none.
 	PlatformNamespacePrefix string
-	// UpstreamURL maps a store name to its Prometheus API base URL, without
-	// a trailing slash; nil means the in-cluster vmselect Service.
-	UpstreamURL func(store string) string
+	// UpstreamURL maps the namespace of a tenant and the name of one of its
+	// stores to the Prometheus API base URL, without a trailing slash; nil
+	// means the in-cluster vmselect Service.
+	UpstreamURL func(tenant, store string) string
 }
+
+// metricsStore is one vmselect: the tenant namespace it runs in and its
+// VMCluster name.
+type metricsStore struct {
+	tenant, name string
+}
+
+func (c MetricsConfig) url(s metricsStore) string { return c.UpstreamURL(s.tenant, s.name) }
 
 // store picks the short-term store when everything from start on is still
 // within its retention, so a live graph never waits on the downsampled one.
+// Every tenant's stores are taken to share the root tenant's names and
+// short-term retention.
 func (c MetricsConfig) store(start, now time.Time) string {
 	if now.Sub(start) <= c.ShortTermRetention {
 		return c.ShortTermStore
@@ -118,12 +141,21 @@ func namespaceSelector(ns string) string {
 // this guarantee for both values alike.
 func (c MetricsConfig) namespaceScope(ns string) []string {
 	scope := []string{namespaceSelector(ns)}
-	if c.PlatformNamespacePrefix != "" {
-		// MetricsQL anchors =~ at both ends.
-		platform := strconv.Quote(regexp.QuoteMeta(c.PlatformNamespacePrefix) + ".*")
-		scope = append(scope, "{namespace=~"+platform+",exported_namespace="+strconv.Quote(ns)+"}")
+	if exporter := c.exporterMatchers(ns); exporter != "" {
+		scope = append(scope, "{"+exporter+"}")
 	}
 	return scope
+}
+
+// exporterMatchers selects, without braces, the series a platform exporter
+// attributes to ns; "" when no namespace is trusted as a platform one.
+func (c MetricsConfig) exporterMatchers(ns string) string {
+	if c.PlatformNamespacePrefix == "" {
+		return ""
+	}
+	// MetricsQL anchors =~ at both ends.
+	platform := strconv.Quote(regexp.QuoteMeta(c.PlatformNamespacePrefix) + ".*")
+	return "namespace=~" + platform + ",exported_namespace=" + strconv.Quote(ns)
 }
 
 // BuildMetricsParams rebuilds the upstream parameters from an allowlist and
@@ -225,8 +257,13 @@ func BuildMetricsParams(endpoint string, in url.Values, scope []string, now time
 		if !labelName.MatchString(name) {
 			return req, errorf(http.StatusBadRequest, "invalid label name %q", name)
 		}
-	} else if endpoint != "api/v1/series" && endpoint != "api/v1/labels" {
+	} else if endpoint != "api/v1/series" && endpoint != "api/v1/labels" && endpoint != exportEndpoint {
 		return req, errorf(http.StatusNotFound, "not found")
+	}
+	// Without start vmselect exports from the beginning of time; the
+	// labels default of five minutes would silently return a sliver.
+	if endpoint == exportEndpoint && in.Get("start") == "" {
+		return req, errorf(http.StatusBadRequest, "start is required")
 	}
 	start, end, herr := metricsWindow(in, now, lim)
 	if herr != nil {
@@ -247,7 +284,7 @@ func BuildMetricsParams(endpoint string, in url.Values, scope []string, now time
 		out.Add("match[]", m)
 	}
 	if len(matchers) == 0 {
-		if endpoint == "api/v1/series" {
+		if endpoint == "api/v1/series" || endpoint == exportEndpoint {
 			return req, errorf(http.StatusBadRequest, "match[] is required")
 		}
 		// vmselect started with -search.ignoreExtraFiltersAtLabelsAPI drops

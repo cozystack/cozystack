@@ -1,7 +1,7 @@
 {{- define "cozystack.defaultCoreDNSValues" -}}
 coredns:
   service:
-    clusterIP: "10.95.0.10"
+    clusterIP: {{ include "kubernetes.tenantDNSServiceIP" . | quote }}
 {{- end }}
 
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -33,4 +33,4 @@ spec:
     remediation:
       retries: -1
   values:
-    {{- toYaml (deepCopy .Values.addons.coredns.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultCoreDNSValues" .))) | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list (deepCopy .Values.addons.coredns.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultCoreDNSValues" .))) "addons.coredns.valuesOverride") | nindent 4 }}

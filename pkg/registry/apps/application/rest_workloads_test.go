@@ -25,7 +25,7 @@ func newTestRESTWithSchemes(objs ...runtime.Object) *REST {
 	}
 	c := builder.Build()
 
-	return NewREST(c, nil, &config.Resource{
+	return NewREST(c, c, nil, &config.Resource{
 		Application: config.ApplicationConfig{
 			Kind:     "PostgreSQL",
 			Plural:   "postgresqls",
@@ -393,6 +393,14 @@ func TestConvertConditions_WorkloadsReadyCarriesMonitorMessages(t *testing.T) {
 			},
 			"DataVolume b is Failed",
 			cozyv1alpha1.WorkloadMonitorReasonDataVolumeNotReady,
+		},
+		{
+			"a failed Job",
+			[]runtime.Object{
+				monitor("mon-a", false, "Job mydb-repair failed: BackoffLimitExceeded: Job has reached the specified backoff limit", cozyv1alpha1.WorkloadMonitorReasonJobFailed),
+			},
+			"Job mydb-repair failed: BackoffLimitExceeded: Job has reached the specified backoff limit",
+			cozyv1alpha1.WorkloadMonitorReasonJobFailed,
 		},
 		{
 			"generic message when no monitor names a cause",

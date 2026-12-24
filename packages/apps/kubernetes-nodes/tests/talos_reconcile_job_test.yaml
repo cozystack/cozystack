@@ -18,6 +18,9 @@ release:
   name: kubernetes-nodes-myk8s-md0
   namespace: tenant-test
 set:
+  # Pinned rather than tracking the chart default: the template-name hashes
+  # below were computed from this release, so a Talos bump leaves it alone.
+  talos.version: v1.13.12
   cluster: myk8s
   _cluster:
     cluster-domain: cozy.local

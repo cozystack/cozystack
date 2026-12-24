@@ -5,7 +5,9 @@
     "host": {
       "description": "The hostname used to access SeaweedFS externally (defaults to 's3' subdomain for the tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "topology": {
       "description": "The topology of the SeaweedFS cluster.",
@@ -136,7 +138,9 @@
         "storageClass": {
           "description": "StorageClass used to store the data.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         }
       }
     },
@@ -237,6 +241,15 @@
             "2xlarge"
           ]
         },
+        "topologySpreadPolicy": {
+          "description": "How strictly the masters are kept one per node. `hard` keeps them apart through a drain, but counts every node, including one the masters cannot run on such as a tainted control plane, so with such a node the masters need as many usable nodes as replicas. `soft` drops the spread constraint and keeps only the preferred anti-affinity, for clusters with fewer usable nodes than masters.",
+          "type": "string",
+          "default": "hard",
+          "enum": [
+            "hard",
+            "soft"
+          ]
+        },
         "volumeSizeLimitMB": {
           "description": "Size in MB at which a volume stops taking writes, and the divisor that sets how many buckets a volume server can serve. Lower it to fit more buckets on the same disk, at the cost of more volume files for the same stored data; on a large volume it is worth raising instead. Changing it on an instance that already holds data costs something either way: lowering it stops writes to every bucket whose volumes all reach the new value until that bucket can grow, and raising it takes the room new buckets grow into, so run the check in docs/operations/seaweedfs-lowering-the-volume-size-limit.md first. Must be between 1 and 30000. A value close to or above `volume.size` leaves each volume server a single slot rather than failing, since the server floors its slot count at one.",
           "type": "integer",
@@ -254,7 +267,9 @@
         "grpcHost": {
           "description": "The hostname used to expose or access the filer service externally.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "grpcPort": {
           "description": "The port used to access the filer service externally.",
@@ -491,7 +506,9 @@
               },
               "storageClass": {
                 "description": "Kubernetes StorageClass for the pool. Defaults to volume.storageClass.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
               }
             }
           }
@@ -605,7 +622,9 @@
         "storageClass": {
           "description": "StorageClass used to store the data.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "zones": {
           "description": "A map of zones for MultiZone topology. Each zone can have its own number of replicas and size.",
@@ -616,7 +635,9 @@
             "properties": {
               "dataCenter": {
                 "description": "SeaweedFS data center name for this zone. Defaults to the zone name.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
               },
               "nodeSelector": {
                 "description": "YAML nodeSelector for this zone (default: topology.kubernetes.io/zone: \u003czoneName\u003e).",
@@ -739,7 +760,9 @@
                     },
                     "storageClass": {
                       "description": "Kubernetes StorageClass for the pool. Defaults to volume.storageClass.",
-                      "type": "string"
+                      "type": "string",
+                      "maxLength": 253,
+                      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
                     }
                   }
                 }
@@ -763,7 +786,9 @@
               },
               "storageClass": {
                 "description": "StorageClass used to store zone data. Defaults to volume.storageClass.",
-                "type": "string"
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
               }
             }
           }

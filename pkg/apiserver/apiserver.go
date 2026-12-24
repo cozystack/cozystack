@@ -25,6 +25,8 @@ import (
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -47,6 +49,7 @@ import (
 	"github.com/cozystack/cozystack/pkg/config"
 	cozyregistry "github.com/cozystack/cozystack/pkg/registry"
 	applicationstorage "github.com/cozystack/cozystack/pkg/registry/apps/application"
+	credentialstorage "github.com/cozystack/cozystack/pkg/registry/core/credential"
 	optionstorage "github.com/cozystack/cozystack/pkg/registry/core/option"
 	tapstorage "github.com/cozystack/cozystack/pkg/registry/core/tap"
 	tenantmodulestorage "github.com/cozystack/cozystack/pkg/registry/core/tenantmodule"
@@ -116,6 +119,9 @@ type Config struct {
 	GenericConfig  *genericapiserver.RecommendedConfig
 	ResourceConfig *config.ResourceConfig
 	ServeSDN       bool
+	// CredentialsCOSIWait bounds the wait of a mint or a revoke on an
+	// engine-issued credential; zero keeps the default.
+	CredentialsCOSIWait time.Duration
 }
 
 // CozyServer holds the state for the Kubernetes master/api server.
@@ -124,9 +130,10 @@ type CozyServer struct {
 }
 
 type completedConfig struct {
-	GenericConfig  genericapiserver.CompletedConfig
-	ResourceConfig *config.ResourceConfig
-	ServeSDN       bool
+	GenericConfig       genericapiserver.CompletedConfig
+	ResourceConfig      *config.ResourceConfig
+	ServeSDN            bool
+	CredentialsCOSIWait time.Duration
 }
 
 // CompletedConfig embeds a private pointer that cannot be created outside of this package.
@@ -140,9 +147,21 @@ func (cfg *Config) Complete() CompletedConfig {
 		cfg.GenericConfig.Complete(),
 		cfg.ResourceConfig,
 		cfg.ServeSDN,
+		cfg.CredentialsCOSIWait,
 	}
 
 	return CompletedConfig{&c}
+}
+
+func runDNSVisibilityMigration(ctx context.Context, watchCli client.WithWatch) error {
+	err := securitygroupstorage.MigrateDNSVisibility(ctx, watchCli)
+	// SecurityGroup operations already fail loudly without Cilium. A missing
+	// backend must not prevent unrelated aggregated API groups from starting.
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		klog.Warningf("Skipping SecurityGroup DNS visibility migration because CiliumNetworkPolicy is unavailable: %v", err)
+		return nil
+	}
+	return err
 }
 
 // New returns a new instance of CozyServer from the given configuration.
@@ -204,10 +223,40 @@ func (c completedConfig) New() (*CozyServer, error) {
 		return nil, fmt.Errorf("cache sync failed")
 	}
 
+	// The create path reads installation defaults from this cache. The API waits
+	// for the first sync so a create does not race it, but only for a bounded
+	// time: the defaults are optional and an unreadable ConfigMap must not keep
+	// the whole API from serving.
+	defaultsCache, err := applicationstorage.NewInstallationDefaultsCache(cfg, mgrScheme)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build application defaults cache: %w", err)
+	}
+	if _, err := defaultsCache.GetInformer(ctx, &corev1.ConfigMap{}); err != nil {
+		return nil, fmt.Errorf("failed to get application defaults informer: %w", err)
+	}
+	go func() {
+		if err := defaultsCache.Start(ctx); err != nil {
+			panic(fmt.Errorf("application defaults cache start failed: %w", err))
+		}
+	}()
+	syncCtx, cancelSync := context.WithTimeout(ctx, applicationstorage.InstallationDefaultsSyncTimeout)
+	defer cancelSync()
+	if ok := defaultsCache.WaitForCacheSync(syncCtx); !ok {
+		klog.Warning("Application defaults cache did not sync; creates skip installation defaults until it does")
+	}
+
 	cli := mgr.GetClient()
 	watchCli, err := client.NewWithWatch(cfg, client.Options{Scheme: mgrScheme})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build watch client: %w", err)
+	}
+	if c.ServeSDN {
+		// Writes project the helper for new and updated SecurityGroups. Upgrade
+		// policies already stored before serving reads, or existing FQDN rules
+		// would remain without DNS discovery until every tenant re-saved them.
+		if err := runDNSVisibilityMigration(ctx, watchCli); err != nil {
+			return nil, fmt.Errorf("failed to migrate SecurityGroup DNS visibility: %w", err)
+		}
 	}
 	// Dynamic client for the Option resource's providers — direct (uncached)
 	// reads of arbitrary kinds (Nodes, KubeVirt, instancetypes, …) without
@@ -216,14 +265,14 @@ func (c completedConfig) New() (*CozyServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to build dynamic client: %w", err)
 	}
-	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN); err != nil {
+	if err := InstallStaticAPIGroups(s.GenericAPIServer, cli, watchCli, dyn, c.ServeSDN, c.CredentialsCOSIWait); err != nil {
 		return nil, err
 	}
 
 	// --- dynamically-configured, per-tenant resources ---
 	appsV1alpha1Storage := map[string]rest.Storage{}
 	for _, resConfig := range c.ResourceConfig.Resources {
-		storage := applicationstorage.NewREST(cli, watchCli, &resConfig)
+		storage := applicationstorage.NewREST(cli, watchCli, defaultsCache, &resConfig)
 		appsV1alpha1Storage[resConfig.Application.Plural] = cozyregistry.RESTInPeace(storage)
 	}
 	if err := InstallAppsAPIGroup(s.GenericAPIServer, appsV1alpha1Storage); err != nil {
@@ -238,7 +287,9 @@ func (c completedConfig) New() (*CozyServer, error) {
 // another server owns the group: kube-aggregator still merges this server's
 // /openapi/v3 index, so both backends list the group-version and fetching its
 // OpenAPI fails on a redirect whenever the two disagree on the hash.
-func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool) error {
+// credentialsCOSIWait bounds the wait of a mint or a revoke on an
+// engine-issued credential; zero keeps the default.
+func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli client.Client, watchCli client.WithWatch, dyn dynamic.Interface, serveSDN bool, credentialsCOSIWait time.Duration) error {
 	// --- static, cluster-scoped resource for core group ---
 	coreV1alpha1Storage := map[string]rest.Storage{}
 	coreV1alpha1Storage["tenantnamespaces"] = cozyregistry.RESTInPeace(
@@ -250,15 +301,24 @@ func InstallStaticAPIGroups(server *genericapiserver.GenericAPIServer, cli clien
 	coreV1alpha1Storage["tenantmodules"] = cozyregistry.RESTInPeace(
 		tenantmodulestorage.NewREST(cli, watchCli),
 	)
+	optionProviders := optionstorage.DefaultProviders(dyn)
+	optionProviders["gpuclass"] = optionstorage.GPUClassProvider(dyn, applicationstorage.GPURemainingBudget(watchCli))
 	coreV1alpha1Storage["options"] = cozyregistry.RESTInPeace(
 		optionstorage.NewRESTWithParams(
-			optionstorage.DefaultProviders(dyn),
+			optionProviders,
 			optionstorage.DefaultParamProviders(dyn),
 		),
 	)
 	coreV1alpha1Storage["taps"] = cozyregistry.RESTInPeace(
 		tapstorage.NewREST(dyn),
 	)
+	credentials := credentialstorage.NewREST(cli, watchCli)
+	if credentialsCOSIWait > 0 {
+		credentials.SetCOSIWait(credentialsCOSIWait)
+	}
+	coreV1alpha1Storage["credentials"] = cozyregistry.RESTInPeace(credentials)
+	coreV1alpha1Storage["credentials/mint"] = credentialstorage.NewMintREST(credentials)
+	coreV1alpha1Storage["credentials/revoke"] = credentialstorage.NewRevokeREST(credentials)
 
 	coreApiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(core.GroupName, Scheme, metav1.ParameterCodec, Codecs)
 	coreApiGroupInfo.VersionedResourcesStorageMap["v1alpha1"] = coreV1alpha1Storage

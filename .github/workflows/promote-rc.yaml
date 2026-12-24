@@ -83,6 +83,23 @@ jobs:
       line: ${{ steps.parse.outputs.line }}
       e2e_verification: ${{ steps.e2e-gate.outputs.verification || steps.e2e-bypass.outputs.verification }}
     steps:
+      # A dispatch runs the copy of this workflow at the ref it was dispatched
+      # from, so a dispatch from release-X.Y runs that branch's older copy (on
+      # 2026-10-16 one job instead of five) and, now that release assets are
+      # signed, would fail at the upload step after the staging branch, the
+      # promotion-* candidate and the draft already exist.
+      # docs/release/signatures-and-sbom.md also pins the signature identity
+      # to this workflow on main. Refuse anything else here, before the first
+      # write.
+      - name: Refuse a dispatch from any ref but main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Promote RC must be dispatched from 'main' (got '$REF'); pick 'main' as the branch and let rc_tag choose the line."
+            exit 1
+          fi
+
       # Validate the dispatch input against a strict rc pattern before it ever
       # reaches a shell or an API call. Derives the stable version, the rc
       # staging branch, and the maintenance line.
@@ -247,6 +264,7 @@ jobs:
           printf '## ⚠️ RC E2E gate bypassed\n\n`%s` is being promoted without verified green full E2E evidence.\n' "$RC_TAG" >> "$GITHUB_STEP_SUMMARY"
 
   promote:
+    environment: release
     name: Promote ${{ needs.parse.outputs.rc_tag }}
     needs: parse
     runs-on: [oracle-vm-4cpu-16gb-x86-64]
@@ -276,11 +294,12 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
           # Scope the token to this repo only — it never touches other repos.
           repositories: ${{ github.event.repository.name }}
+          permission-contents: write
 
       # Gate: the rc must exist as a (draft) release and the stable tag must NOT
       # exist yet. Refuse to promote twice or to an already-shipped version.
@@ -356,6 +375,10 @@ jobs:
               ['hack/verify-promoted-packages.sh', 'EXPECTED_PACKAGES_REPOSITORY'],
               ['hack/lib/image-refs.sh', 'collect_image_refs()'],
               ['hack/lib/promoted-packages.sh', 'PACKAGES_DIGEST_REF_PATTERN'],
+              // The promote PR is opened by cozystack-release[bot]; a line whose
+              // gates still name only cozystack-ci[bot] would skip its finalize.
+              ['.github/workflows/pull-requests.yaml', `contains(fromJSON('["cozystack-release[bot]"`],
+              ['.github/workflows/pull-requests-release.yaml', `contains(fromJSON('["cozystack-release[bot]"`],
             ];
             for (const [path, marker] of requiredBaseFiles) {
               let file;
@@ -488,8 +511,8 @@ jobs:
           RC_TAG: ${{ needs.parse.outputs.rc_tag }}
           PROMOTION_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}
           # Rewrite the rc version substring -> stable in vendored image tags.
           # The logic lives in a script, not inline here, so that
@@ -616,6 +639,25 @@ jobs:
         with:
           cosign-release: v3.1.3
 
+      # The stable release ships the rc's image digests, so their signatures
+      # are the rc's too: tags.yaml signed each index in the repository that
+      # finalize's retag copies the digest within, where cosign keeps the
+      # signature. Checked here, before any stable asset is uploaded, with the
+      # rc tree's script, so an rc cut from a tree without it is promoted as it
+      # always was, and one whose signatures are missing never reaches the
+      # promote PR.
+      - name: Verify the rc image signatures
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/.docker
+          REGISTRY: ghcr.io/cozystack/cozystack
+          RC_TAG: ${{ needs.parse.outputs.rc_tag }}
+        run: |
+          if [ -f hack/sign-release-images.sh ]; then
+            hack/sign-release-images.sh --verify-only packages "$REGISTRY"
+          else
+            echo "::notice::${RC_TAG} was cut from a tree without hack/sign-release-images.sh, so its images carry no signature to check"
+          fi
+
       - name: Create draft stable release and upload assets
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -638,9 +680,9 @@ jobs:
   #
   #    Previously this lived in tags.yaml::generate-changelog, gated on the stable
   #    tag push. Under the promote flow that tag is created by
-  #    pull-requests-release.yaml finalize — i.e. AFTER the release is published —
-  #    so the changelog PR could only ever be opened once the release was already
-  #    public. Moving generation here is the only fix; re-gating the tag-triggered
+  #    pull-requests-release.yaml finalize, in the run that publishes the release
+  #    once the retag and the chart are done, so the changelog PR could never be
+  #    reviewed before the release went public. Moving generation here is the only fix; re-gating the tag-triggered
   #    job cannot help.
   #
   #    The generation logic is factored into .github/workflows/changelog-generate.yaml
@@ -672,8 +714,7 @@ jobs:
     with:
       rc_tag: ${{ needs.parse.outputs.rc_tag }}
     secrets:
-      COZYSTACK_CI_APP_ID: ${{ secrets.COZYSTACK_CI_APP_ID }}
-      COZYSTACK_CI_PRIVATE_KEY: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
       COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
 
   # ── Website docs: open the cozystack/website "update managed apps reference" PR
@@ -701,6 +742,7 @@ jobs:
   #    needs.website-docs.result) and never blocks the promotion. The tag-time
   #    backstop backfills the same branch.
   website-docs:
+    environment: release
     name: Update website docs
     runs-on: ubuntu-latest
     needs: [parse, promote]
@@ -712,11 +754,12 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
-          # No `repositories:` scope: this token must reach cozystack/website, not
-          # just this repo (matches tags.yaml::update-website-docs).
+          client-id: ${{ vars.WEBSITE_CLIENT_ID }}
+          private-key: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: website
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Checkout website repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -804,8 +847,8 @@ jobs:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ needs.parse.outputs.stable_version }}
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-website[bot]"
+          git config user.email "369852808+cozystack-website[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${APP_TOKEN}@github.com/cozystack/website"
           git add content hugo.yaml data/versions
           if git diff --cached --quiet; then
@@ -852,6 +895,7 @@ jobs:
   # then opens the release PR. Split out of `promote` so changelog generation can
   # run concurrently with the asset staging rather than after it.
   open-pr:
+    environment: release
     name: Open promote PR
     runs-on: ubuntu-latest
     needs: [promote, changelog, website-docs]
@@ -877,10 +921,12 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
           repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
 
       # Credentials are persisted here (unlike the other checkouts in this
       # workflow): the Open PR step runs `git ls-remote` to pick the base branch
@@ -977,8 +1023,8 @@ jobs:
           STABLE_BRANCH: ${{ needs.promote.outputs.stable_branch }}
         run: |
           set -euo pipefail
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}"
           git add "docs/changelogs/v${STABLE_VERSION}.md"
           if git diff --cached --quiet; then

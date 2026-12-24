@@ -14,7 +14,7 @@ spec:
     clusters:
       - name: "cluster1"
         layout:
-          replicasCount: {{ .Values.clickhouseKeeper.replicas }}
+          replicasCount: {{ .Values.clickhouseKeeper.replicas | int }}
     settings:
       logger/level: "trace"
       logger/console: "true"
@@ -72,7 +72,7 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: "{{ .Values.clickhouseKeeper.size }}"
+              storage: {{ .Values.clickhouseKeeper.size | quote }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape

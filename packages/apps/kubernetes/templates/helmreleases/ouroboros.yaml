@@ -157,7 +157,7 @@ spec:
            addons.gatewayAPI.enabled=false CrashLoops the controller
            on WaitForCacheSync against missing GVRs. Both are
            documented on the OuroborosAddon field. */ -}}
-    {{- toYaml (deepCopy .Values.addons.ouroboros.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultOuroborosValues" .))) | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list (deepCopy .Values.addons.ouroboros.valuesOverride | mergeOverwrite (fromYaml (include "cozystack.defaultOuroborosValues" .))) "addons.ouroboros.valuesOverride") | nindent 4 }}
   dependsOn:
   - name: {{ .Release.Name }}-cilium
     namespace: {{ .Release.Namespace }}

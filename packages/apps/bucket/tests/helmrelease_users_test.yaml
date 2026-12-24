@@ -1,0 +1,28 @@
+suite: bucket users reach the bucket-system release
+templates:
+  - templates/helmrelease.yaml
+
+release:
+  name: bucket-my-bucket
+  namespace: tenant-root
+
+tests:
+  - it: hands the users on as a map
+    set:
+      users:
+        alice:
+          readonly: true
+        Bob_1: {}
+    asserts:
+      - equal:
+          path: spec.values.users
+          value:
+            alice:
+              readonly: true
+            Bob_1: {}
+
+  - it: hands on an empty map when there are no users
+    asserts:
+      - equal:
+          path: spec.values.users
+          value: {}

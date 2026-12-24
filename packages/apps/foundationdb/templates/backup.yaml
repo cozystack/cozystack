@@ -48,10 +48,10 @@ spec:
   snapshotPeriodSeconds: 3600
   
   blobStoreConfiguration:
-    accountName: {{ .Values.backup.s3.bucket }}
-    bucket: {{ .Values.backup.s3.bucket }}
+    accountName: {{ .Values.backup.s3.bucket | quote }}
+    bucket: {{ .Values.backup.s3.bucket | quote }}
     {{- if .Values.backup.s3.endpoint }}
-    endpoint: {{ .Values.backup.s3.endpoint }}
+    endpoint: {{ .Values.backup.s3.endpoint | quote }}
     {{- end }}
     credentials:
       AWS_ACCESS_KEY_ID:

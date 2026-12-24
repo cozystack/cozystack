@@ -91,9 +91,9 @@ spec:
           whenScaled: Retain
         dataStorage:
           enabled: true
-          size: {{ .Values.size }}
+          size: {{ .Values.size | quote }}
           {{- with .Values.storageClass }}
-          storageClass: {{ . }}
+          storageClass: {{ . | quote }}
           {{- end }}
         {{- if $static }}
         # The upstream chart mounts each Secret at /openbao/userconfig/<name>/.
@@ -110,7 +110,7 @@ spec:
           enabled: false
         ha:
           enabled: true
-          replicas: {{ .Values.replicas }}
+          replicas: {{ .Values.replicas | int }}
           raft:
             enabled: true
             setNodeId: true
@@ -135,10 +135,10 @@ spec:
 
               seal "static" {
                 current_key_id = {{ $seal.keyId | quote }}
-                current_key = "file:///openbao/userconfig/{{ $seal.secretName }}/key"
+                current_key = {{ printf "file:///openbao/userconfig/%s/key" $seal.secretName | quote }}
                 {{- if $seal.previousSecretName }}
                 previous_key_id = {{ $seal.previousKeyId | quote }}
-                previous_key = "file:///openbao/userconfig/{{ $seal.previousSecretName }}/key"
+                previous_key = {{ printf "file:///openbao/userconfig/%s/key" $seal.previousSecretName | quote }}
                 {{- end }}
               }
               {{- end }}
@@ -163,10 +163,10 @@ spec:
 
             seal "static" {
               current_key_id = {{ $seal.keyId | quote }}
-              current_key = "file:///openbao/userconfig/{{ $seal.secretName }}/key"
+              current_key = {{ printf "file:///openbao/userconfig/%s/key" $seal.secretName | quote }}
               {{- if $seal.previousSecretName }}
               previous_key_id = {{ $seal.previousKeyId | quote }}
-              previous_key = "file:///openbao/userconfig/{{ $seal.previousSecretName }}/key"
+              previous_key = {{ printf "file:///openbao/userconfig/%s/key" $seal.previousSecretName | quote }}
               {{- end }}
             }
             {{- end }}

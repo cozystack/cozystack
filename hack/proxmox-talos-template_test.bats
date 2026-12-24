@@ -9,9 +9,9 @@ load test_helper
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/hack/proxmox-talos-template.sh"
-VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/values.yaml"
+VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/files/worker-defaults.json"
 
-chart() { sed -n "/^talos:/,/^[^ #]/s/^  $1: \"\(.*\)\"$/\1/p" "$VALUES"; }
+chart() { yq --unwrapScalar ".talos.$1" "$VALUES"; }
 
 # Stubs for the hypervisor side of the program. Each call to qm and curl is
 # logged, so a test can tell what ran and, as importantly, what did not.
@@ -159,10 +159,10 @@ EOF
 @test "a template already carrying the same tag set stops the program before the download" {
   stub="$(mktemp -d)"
   stub_pve "$stub"
-  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"talos-v1.13.12;Talos;schematic-%s;cozystack"}]' \
+  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"talos-v1.13.0;Talos;schematic-%s;cozystack"}]' \
     "$(chart schematicID | cut -c1-8)" > "$stub/resources.json"
   rc=0
-  out="$("$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh 2>&1)" || rc=$?
+  out="$(COZY_TALOS_VERSION=v1.13.0 "$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh 2>&1)" || rc=$?
   calls="$(cat "$stub/calls")"
   [ "$rc" -ne 0 ]
   case "$out" in *"already carries"*"9000 (old) on pve1"*) ;; *) echo "$out" >&2; exit 1 ;; esac
@@ -173,9 +173,9 @@ EOF
 @test "a template whose tags are a superset does not count, and the template is built" {
   stub="$(mktemp -d)"
   stub_pve "$stub"
-  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"cozystack;schematic-%s;talos;talos-v1.13.12;zfs"},{"vmid":101,"name":"vm","node":"pve1","template":0}]' \
+  printf '[{"vmid":9000,"name":"old","node":"pve1","template":1,"tags":"cozystack;schematic-%s;talos;talos-v1.13.0;zfs"},{"vmid":101,"name":"vm","node":"pve1","template":0}]' \
     "$(chart schematicID | cut -c1-8)" > "$stub/resources.json"
-  "$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh >/dev/null
+  COZY_TALOS_VERSION=v1.13.0 "$SCRIPT" print 9002 main-pool | PATH="$stub:$PATH" TMPDIR="$stub" sh >/dev/null
   calls="$(cat "$stub/calls")"
   printf '%s\n' "$calls" | grep -q '^curl .*/nocloud-amd64.raw.xz$'
   printf '%s\n' "$calls" | grep -qE '^qm create 9002 .*--scsi0 main-pool:0,import-from=[^ ]*/disk.raw,'
@@ -198,7 +198,7 @@ EOF
   rm -rf "$stub"
 }
 
-@test "create runs the printed program on the hypervisor over ssh and prints the pool's selector" {
+@test "create runs the printed program on the hypervisor over ssh and prints a WorkerClass for the template" {
   stub="$(mktemp -d)"
   printf '#!/bin/sh\necho "$*" > "%s/args"\ncat > "%s/stdin"\n' "$stub" "$stub" > "$stub/ssh"
   chmod +x "$stub/ssh"
@@ -207,18 +207,20 @@ EOF
   sent="$(cat "$stub/stdin")"
   case "$args" in *"root@pve sh -s") ;; *) echo "$args" >&2; exit 1 ;; esac
   [ "$sent" = "$("$SCRIPT" print 9002 main-pool)" ]
-  printf '%s' "$out" | grep -qxF '      - "talos-'"$(chart version)"'"'
-  printf '%s' "$out" | grep -qxF '    schematicID: "'"$(chart schematicID)"'"'
+  class="$(printf '%s\n' "$out" | sed -n '/^apiVersion:/,$p')"
+  [ "$(printf '%s' "$class" | yq '.kind + " " + .spec.bootstrapProvider + " " + .spec.infrastructureProvider')" = "WorkerClass talos proxmox" ]
+  [ "$(printf '%s' "$class" | yq --output-format=json --indent=0 '.spec.bootstrapConfig')" = "$(yq --output-format=json --indent=0 '.talos | {"version": .version, "schematicID": .schematicID, "imageFactoryURL": .imageFactoryURL, "installerRepository": .installerRepository}' "$VALUES")" ]
+  printf '%s' "$class" | yq --exit-status '.spec.infrastructureConfig.templateTags | any_c(. == "talos-'"$(chart version)"'")' >/dev/null
   rm -rf "$stub"
 }
 
-@test "create fails when the hypervisor program fails, and prints no selector" {
+@test "create fails when the hypervisor program fails, and prints no WorkerClass" {
   stub="$(mktemp -d)"
   printf '#!/bin/sh\ncat >/dev/null\necho "ssh: connect to host pve: Connection refused" >&2\nexit 255\n' > "$stub/ssh"
   chmod +x "$stub/ssh"
   rc=0
   out="$(PATH="$stub:$PATH" COZY_PVE_SSH=root@pve "$SCRIPT" create 9002 main-pool 2>&1)" || rc=$?
   [ "$rc" -ne 0 ]
-  case "$out" in *templateTags*) echo "$out" >&2; exit 1 ;; esac
+  case "$out" in *WorkerClass*|*templateTags*) echo "$out" >&2; exit 1 ;; esac
   rm -rf "$stub"
 }

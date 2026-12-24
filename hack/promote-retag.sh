@@ -81,6 +81,11 @@ ref_repo() {
   fi
 }
 ref_digest() { printf '%s' "${1##*@}"; }               # sha256:...
+ref_tag() {
+  _rt_img="${1%@*}"
+  _rt_img="${_rt_img##*/}"
+  case "$_rt_img" in *:*) printf '%s' "${_rt_img##*:}" ;; esac
+}
 
 # manifest_digest <ref> — the digest of <ref>'s raw manifest, or empty output if
 # the tag is PROVEN not to exist. Anything else is indeterminate and returns
@@ -150,6 +155,8 @@ for raw in $(collect_refs); do
   #     ghcr.io/cozystack — see those packages' values.yaml)
   #   - ghcr.io/cozystack/ingress-nginx-with-protobuf-exporter/*, which is a
   #     cozystack-org repo but sits outside $REGISTRY's path
+  #   - ghcr.io/cozystack/blockstor-*, released from the blockstor repository
+  #     under its own version (see packages/system/linstor/values.yaml)
   #   - non-ref scalars, e.g. a "--migrate-image=..." arg string
   # Note kilo, kube-ovn and keycloak-operator are NOT in that list: all three
   # are built and pushed to $REGISTRY, and are selected by shapes 3 and 4. An
@@ -159,7 +166,13 @@ for raw in $(collect_refs); do
     "${REGISTRY}/"*) ;;
     *) continue ;;
   esac
-  refs="${refs}${_repo}@$(ref_digest "$raw")
+  _tag=""
+  if image_ref_tag_pulled "$_repo"; then
+    _tag="$(ref_tag "$raw")"
+    [ -n "$_tag" ] || { echo "::error::${raw} is pulled by tag and carries none" >&2; exit 1; }
+    _tag=":${_tag}"
+  fi
+  refs="${refs}${_repo}${_tag}@$(ref_digest "$raw")
 "
 done
 refs="$(printf '%s' "$refs" | sort -u)"
@@ -169,7 +182,25 @@ echo "$refs" | while IFS= read -r ref; do
   [ -n "$ref" ] || continue
   repo="${ref%@*}"
   digest="${ref##*@}"
+  pulled_tag="$(ref_tag "$ref")"
+  repo="${repo%":${pulled_tag}"}"
   echo "▸ ${repo}  ${digest}"
+  # An image a cluster pulls by tag (IMAGE_REF_TAG_PULLED) gets no stable or
+  # latest tag, which every image of its repository would share; its own tag,
+  # published before the promotion, has to serve the bytes the tree pins.
+  if [ -n "$pulled_tag" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "DRY-RUN verify docker://${repo}:${pulled_tag} serves ${digest}; no stable tag for an image pulled by tag"
+      continue
+    fi
+    got="$(manifest_digest "${repo}:${pulled_tag}")"
+    if [ "$got" != "$digest" ]; then
+      echo "::error::${repo}:${pulled_tag} resolved to '${got}', expected '${digest}'" >&2
+      exit 1
+    fi
+    echo "  = ${repo}:${pulled_tag} serves ${digest}; no stable tag for an image pulled by tag"
+    continue
+  fi
   # The stable tag is write-once at the image level: resolve the destination's
   # raw manifest digest before copying. No-op if it already points at this rc
   # digest (idempotent re-run), fail if it points elsewhere (a partial run or

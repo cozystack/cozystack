@@ -1,3 +1,6 @@
+{{- $componentDefaults := dict "resourcesPreset" "t1.small" }}
+{{- $core := .Values.core | default $componentDefaults }}
+{{- $registry := .Values.registry | default $componentDefaults }}
 {{- $host := include "cozy-lib.ns-host-required" . }}
 {{- $harborHost := .Values.host | default (printf "%s.%s" .Release.Name $host) }}
 
@@ -9,6 +12,37 @@
   {{- if hasKey $existingSecret.data "redis-password" }}
     {{- $redisPassword = index $existingSecret.data "redis-password" | b64dec }}
   {{- end }}
+{{- end }}
+
+{{- /*
+  The inner registry authenticates Harbor core and jobservice with htpasswd
+  basic auth. Left unset, the vendored chart falls back to the credential
+  published in its values.yaml, which anyone who can reach the registry
+  Service can use to bypass Harbor's authorisation. Each release gets its own
+  random password instead.
+
+  The htpasswd line is stored next to the password rather than computed on
+  every render: bcrypt salts each call, and a hash that changed on every
+  reconcile would change the registry Secret checksum and restart the registry
+  each time. Both keys are regenerated together when either is missing, so the
+  pair always matches. The Secret is kept out of the tenant allowlist on
+  purpose: nothing but core and jobservice needs this credential.
+*/}}
+{{- $registrySecretName := printf "%s-registry-credentials" .Release.Name }}
+{{- $registryUser := "harbor_registry_user" }}
+{{- $registryPassword := "" }}
+{{- $registryHtpasswd := "" }}
+{{- $existingRegistrySecret := lookup "v1" "Secret" .Release.Namespace $registrySecretName }}
+{{- if $existingRegistrySecret }}
+  {{- $registryData := $existingRegistrySecret.data | default dict }}
+  {{- if and (hasKey $registryData "password") (hasKey $registryData "htpasswd") }}
+    {{- $registryPassword = index $registryData "password" | b64dec }}
+    {{- $registryHtpasswd = index $registryData "htpasswd" | b64dec }}
+  {{- end }}
+{{- end }}
+{{- if not (and $registryPassword $registryHtpasswd) }}
+  {{- $registryPassword = randAlphaNum 32 }}
+  {{- $registryHtpasswd = htpasswd $registryUser $registryPassword }}
 {{- end }}
 
 {{- $existingCoreSecret := lookup "v1" "Secret" .Release.Namespace (printf "%s-core" .Release.Name) }}
@@ -27,10 +61,12 @@
   storageClassName on a PVC is immutable, and a StatefulSet's volumeClaimTemplate
   cannot be patched at all. The upstream chart renders both the jobservice PVC and
   the trivy VCT without a storageClassName unless one is passed, so on first install
-  the default-StorageClass admission stamps the cluster default onto the live object.
-  To avoid an immutable-field rejection on upgrade we keep the rendered value equal
-  to the live one: preserve an existing object's storageClassName, and only fall back
-  to the configured storageClass for a fresh install. See issue #2368.
+  the default-StorageClass admission stamps the cluster default onto the jobservice
+  PVC, while the StatefulSet keeps its template as rendered and only the PVCs it
+  creates get the default. To avoid an immutable-field rejection on upgrade we keep
+  the rendered value equal to the live one: preserve the storageClassName of the
+  jobservice PVC and of the trivy StatefulSet's template, and only fall back to the
+  configured storageClass for a fresh install. See issue #2368.
 
   A live object pinned to an explicit "" (no dynamic provisioning) must round-trip
   too: upstream maps the "-" sentinel back to storageClassName: "", so forward "-"
@@ -49,13 +85,15 @@
   {{- end }}
 {{- end }}
 
-{{- /* The trivy StatefulSet's VCT is named "data", so its PVCs are
-       data-<release>-trivy-0..N; the class is identical across ordinals, so the
-       first ordinal is representative. */}}
-{{- $trivyPvc := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "data-%s-trivy-0" .Release.Name) }}
+{{- $trivySts := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-trivy" .Release.Name) }}
 {{- $trivyStorageClass := .Values.storageClass }}
-{{- if $trivyPvc }}
-  {{- $trivySpec := $trivyPvc.spec | default dict }}
+{{- if $trivySts }}
+  {{- $trivySpec := dict }}
+  {{- range ($trivySts.spec.volumeClaimTemplates | default list) }}
+    {{- if eq .metadata.name "data" }}
+      {{- $trivySpec = .spec | default dict }}
+    {{- end }}
+  {{- end }}
   {{- if hasKey $trivySpec "storageClassName" }}
     {{- $trivyStorageClass = $trivySpec.storageClassName | default "-" }}
   {{- else }}
@@ -72,7 +110,17 @@ metadata:
 stringData:
   admin-password: {{ $adminPassword | quote }}
   redis-password: {{ $redisPassword | quote }}
-  url: https://{{ $harborHost }}
+  url: {{ printf "https://%s" $harborHost | quote }}
+
+---
+
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $registrySecretName }}
+stringData:
+  password: {{ $registryPassword | quote }}
+  htpasswd: {{ $registryHtpasswd | quote }}
 
 ---
 
@@ -123,6 +171,28 @@ spec:
       retryInterval: 30s
     remediation:
       retries: -1
+  {{- /* jobservice mounts a ReadWriteOnce job-log volume, and the upstream
+         chart rolls it with a surge: a replacement scheduled on another node
+         waits on the attach for good and the upgrade fails as stalled. With
+         no surge the old pod goes first and releases the volume. The chart's
+         own switch, updateStrategy=Recreate, also covers the registry, which
+         keeps its data in S3 and should keep rolling without an outage. */}}
+  postRenderers:
+  - kustomize:
+      patches:
+      - target:
+          group: apps
+          version: v1
+          kind: Deployment
+          name: {{ .Release.Name }}-jobservice
+        patch: |
+          - op: replace
+            path: /spec/strategy
+            value:
+              type: RollingUpdate
+              rollingUpdate:
+                maxSurge: 0
+                maxUnavailable: 1
   valuesFrom:
   - kind: Secret
     name: cozystack-values
@@ -134,6 +204,14 @@ spec:
     name: {{ .Release.Name }}-credentials
     valuesKey: redis-password
     targetPath: harbor.redis.external.password
+  - kind: Secret
+    name: {{ $registrySecretName }}
+    valuesKey: password
+    targetPath: harbor.registry.credentials.password
+  - kind: Secret
+    name: {{ $registrySecretName }}
+    valuesKey: htpasswd
+    targetPath: harbor.registry.credentials.htpasswdString
   # BucketInfo is the JSON blob populated by the COSI BucketAccess controller.
   # Merge it at the values root (no targetPath) so Flux unmarshals it as YAML
   # instead of running it through Helm's strvals parser, which would split the
@@ -144,21 +222,21 @@ spec:
     valuesKey: BucketInfo
   values:
     db:
-      replicas: {{ .Values.database.replicas }}
-      size: {{ .Values.database.size }}
+      replicas: {{ .Values.database.replicas | toJson }}
+      size: {{ .Values.database.size | toJson }}
       {{- with .Values.storageClass }}
-      storageClass: {{ . }}
+      storageClass: {{ . | quote }}
       {{- end }}
     redis:
-      replicas: {{ .Values.redis.replicas }}
-      size: {{ .Values.redis.size }}
+      replicas: {{ .Values.redis.replicas | toJson }}
+      size: {{ .Values.redis.size | toJson }}
       {{- with .Values.storageClass }}
-      storageClass: {{ . }}
+      storageClass: {{ . | quote }}
       {{- end }}
     harbor:
       fullnameOverride: {{ .Release.Name }}
       harborAdminPassword: {{ $adminPassword | quote }}
-      externalURL: https://{{ $harborHost }}
+      externalURL: {{ printf "https://%s" $harborHost | quote }}
       expose:
         type: clusterIP
         clusterIP:
@@ -185,31 +263,37 @@ spec:
           {{- end }}
           {{- if .Values.trivy.enabled }}
           trivy:
-            size: {{ .Values.trivy.size }}
+            size: {{ .Values.trivy.size | toJson }}
             {{- with $trivyStorageClass }}
             storageClass: {{ . | quote }}
             {{- end }}
           {{- end }}
         {{- end }}
       nginx:
+        {{- include "harbor.replicaPlacement" (list (.Values.nginx).replicas $) | nindent 8 }}
         resources: {{- include "cozy-lib.resources.defaultingSanitize" (list "t1.small" (dict) $) | nindent 10 }}
       portal:
+        {{- include "harbor.replicaPlacement" (list (.Values.portal).replicas $) | nindent 8 }}
         resources: {{- include "cozy-lib.resources.defaultingSanitize" (list "t1.micro" (dict) $) | nindent 10 }}
       core:
+        {{- include "harbor.replicaPlacement" (list $core.replicas $) | nindent 8 }}
         {{- if and $tokenKey $tokenCert }}
         tokenKey: {{ $tokenKey | quote }}
         tokenCert: {{ $tokenCert | quote }}
         {{- end }}
-        resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.core.resourcesPreset .Values.core.resources $) | nindent 10 }}
+        resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $core.resourcesPreset $core.resources $) | nindent 10 }}
       registry:
+        {{- include "harbor.replicaPlacement" (list $registry.replicas $) | nindent 8 }}
+        credentials:
+          username: {{ $registryUser | quote }}
         registry:
-          resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.registry.resourcesPreset .Values.registry.resources $) | nindent 12 }}
+          resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $registry.resourcesPreset $registry.resources $) | nindent 12 }}
         controller:
-          resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.registry.resourcesPreset .Values.registry.resources $) | nindent 12 }}
+          resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $registry.resourcesPreset $registry.resources $) | nindent 12 }}
       jobservice:
         resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.jobservice.resourcesPreset .Values.jobservice.resources $) | nindent 10 }}
       trivy:
-        enabled: {{ .Values.trivy.enabled }}
+        enabled: {{ .Values.trivy.enabled | toJson }}
         {{- if .Values.trivy.enabled }}
         resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.trivy.resourcesPreset .Values.trivy.resources $) | nindent 10 }}
         {{- end }}
@@ -243,9 +327,9 @@ kind: WorkloadMonitor
 metadata:
   name: {{ $.Release.Name }}-core
   labels:
-    workloads.cozystack.io/resource-preset: {{ .Values.core.resourcesPreset | quote }}
+    workloads.cozystack.io/resource-preset: {{ $core.resourcesPreset | quote }}
 spec:
-  replicas: 1
+  replicas: {{ default 1 $core.replicas }}
   minReplicas: 1
   kind: harbor
   type: core
@@ -261,9 +345,9 @@ kind: WorkloadMonitor
 metadata:
   name: {{ $.Release.Name }}-registry
   labels:
-    workloads.cozystack.io/resource-preset: {{ .Values.registry.resourcesPreset | quote }}
+    workloads.cozystack.io/resource-preset: {{ $registry.resourcesPreset | quote }}
 spec:
-  replicas: 1
+  replicas: {{ default 1 $registry.replicas }}
   minReplicas: 1
   kind: harbor
   type: registry
@@ -279,7 +363,7 @@ kind: WorkloadMonitor
 metadata:
   name: {{ $.Release.Name }}-portal
 spec:
-  replicas: 1
+  replicas: {{ default 1 (.Values.portal).replicas }}
   minReplicas: 1
   kind: harbor
   type: portal

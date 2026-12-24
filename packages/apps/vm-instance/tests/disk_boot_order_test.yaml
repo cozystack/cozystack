@@ -126,3 +126,30 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "minimum"
+
+  # KubeVirt's schema wants arrays here; an empty block renders as null and
+  # the VirtualMachine is refused ("must be of type array").
+  - it: renders an empty disk and volume list for a VM without disks
+    set:
+      disks: []
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.disks
+          value: []
+      - equal:
+          path: spec.template.spec.volumes
+          value: []
+
+  - it: keeps only the cloud-init disk for a VM without disks but with cloud-init
+    set:
+      disks: []
+      cloudInit: "#cloud-config"
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.disks
+          value:
+            - name: cloudinitdisk
+              disk: {}
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1

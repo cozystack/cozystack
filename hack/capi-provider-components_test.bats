@@ -33,7 +33,8 @@ check_pair() {
     if [ "$blob" = components.gz ] && grep -q '^components:' "$REPO_ROOT/packages/system/$pkg/Makefile" 2>/dev/null; then
       echo "run: make -C packages/system/$pkg components" >&2
     else
-      echo "regenerate: gzip -9 -n -c files/$yaml > files/$blob" >&2
+      regenerate=$(grep -F "> files/$blob" "$REPO_ROOT/packages/system/$pkg/Makefile" 2>/dev/null | head -1 | sed 's/^[[:space:]]*//')
+      echo "regenerate: ${regenerate:-gzip -9 -n -c files/$yaml > files/$blob}" >&2
     fi
     head -40 "$work/decompressed.yaml" > "$work/a"
     head -40 "$dir/$yaml" > "$work/b"
@@ -186,8 +187,8 @@ check_patched_sums() {
   check_version capi-providers-core CAPI_VERSION
 }
 
-# capi-providers-bootstrap ships two providers, kubeadm and Talos, each with its
-# own ConfigMap and BootstrapProvider, so the single-provider check above does
+# capi-providers-bootstrap ships several providers, each with its own
+# ConfigMap and BootstrapProvider, so the single-provider check above does
 # not fit it. This asserts that the ConfigMap and the provider object for one of
 # them both carry <Makefile version>-<suffix>.
 check_bootstrap_version() {
@@ -202,6 +203,7 @@ check_bootstrap_version() {
   case "$suffix" in
     bootstrap) provider=kubeadm ;;
     bootstrap-talos) provider=talos ;;
+    bootstrap-kairos) provider=kairos ;;
     *) return 1 ;;
   esac
   helm template provider "$dir" --kube-version 1.33.0 > "$rendered"
@@ -248,6 +250,78 @@ check_bootstrap_version() {
   while IFS= read -r account; do
     [ "$account" = cabpt-manager ]
   done <<< "$accounts"
+}
+
+@test "Kairos bootstrap ships the version its Makefile vendored" {
+  check_bootstrap_version KAIROS_COMPONENT_VERSION bootstrap-kairos
+}
+
+# The upstream manager role also serves the KairosControlPlane path, which
+# mints ServiceAccount tokens and writes Roles; patches/kairos/0002 drops what
+# a worker-only platform never calls.
+@test "the Kairos bootstrap manager role grants no token minting and no Role writes" {
+  role=$(yq --output-format=json 'select(.kind == "ClusterRole" and .metadata.name == "capi-kairos-bootstrap-bootstrap-manager-role") | .rules' \
+    "$REPO_ROOT/packages/system/capi-providers-bootstrap/files/bootstrap-components-kairos.yaml")
+  [ -n "$role" ] && [ "$role" != null ] || { echo "no capi-kairos-bootstrap-bootstrap-manager-role ClusterRole in the manifest" >&2; false; }
+  jq --exit-status 'all(.[]; (.resources | index("serviceaccounts") or index("serviceaccounts/token") or index("virtualmachineinstances")) | not)' <<< "$role" >/dev/null || { echo "the manager role still names serviceaccounts or VMIs: $role" >&2; false; }
+  jq --exit-status 'all(.[] | select(.apiGroups | index("rbac.authorization.k8s.io")); (.resources | index("rolebindings") | not) and .verbs == ["list"])' <<< "$role" >/dev/null || { echo "the manager role still writes Roles or RoleBindings: $role" >&2; false; }
+}
+
+@test "Kairos bootstrap components-kairos.gz matches the vendored bootstrap-components-kairos.yaml" {
+  check_pair capi-providers-bootstrap bootstrap-components-kairos.yaml components-kairos.gz
+}
+
+# capi-operator resolves a provider's version to the one ConfigMap its selector
+# matches, reading the version label and falling back to the ConfigMap name.
+@test "every bootstrap provider selects exactly one ConfigMap at its requested version" {
+  helm template provider "$REPO_ROOT/packages/system/capi-providers-bootstrap" --kube-version 1.33.0 \
+    | yq --output-format=json --no-doc '.' \
+    | jq --slurp --exit-status '. as $objects | [.[] | select(.kind == "BootstrapProvider")] |
+        (map(.metadata.name) | sort) == ["kairos", "kubeadm", "talos"] and all(.[]; . as $provider |
+          [$objects[] | select(.kind == "ConfigMap") | select(.metadata.labels as $labels |
+            $provider.spec.fetchConfig.selector.matchLabels | to_entries | all(.[]; $labels[.key] == .value))] |
+          length == 1 and ((.[0].metadata.labels["provider.cluster.x-k8s.io/version"] // .[0].metadata.name) == $provider.spec.version))'
+}
+
+# The Kairos manifests are rendered from the upstream release the image is
+# built from, and the component version names that release. A bump of one
+# without the others ships manifests of one release running the code of another.
+@test "Kairos bootstrap version names the upstream release its image is built from" {
+  local dir="$REPO_ROOT/packages/system/capi-providers-bootstrap"
+  local release version
+  release="$(sed -n 's/^ARG VERSION=//p' "$dir/images/cluster-api-provider-kairos/Dockerfile")"
+  version="$(sed -n 's/^KAIROS_COMPONENT_VERSION *= *//p' "$dir/Makefile")"
+  [[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Dockerfile pins no upstream release tag: '$release'" >&2; return 1; }
+  case "$version" in
+    "$release"-cozystack.[0-9]*) ;;
+    *) echo "KAIROS_COMPONENT_VERSION '$version' is not $release-cozystack.N" >&2; return 1 ;;
+  esac
+}
+
+# clusterctl maps a provider version to its contract through the release
+# series in the metadata, and refuses a version whose minor has no series.
+@test "Kairos bootstrap metadata declares the release series of the version it ships" {
+  local dir="$REPO_ROOT/packages/system/capi-providers-bootstrap"
+  local version major minor
+  version="$(sed -n 's/^KAIROS_COMPONENT_VERSION *= *//p' "$dir/Makefile")"
+  [[ "$version" =~ ^v([0-9]+)\.([0-9]+)\. ]] || { echo "unparseable version '$version'" >&2; return 1; }
+  major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+  [ "$(yq -r ".releaseSeries[] | select(.major == $major and .minor == $minor) | .contract" "$dir/files/metadata-kairos.yaml")" = v1beta2 ] \
+    || { echo "files/metadata-kairos.yaml has no v1beta2 series for $major.$minor" >&2; return 1; }
+}
+
+@test "Kairos bootstrap manifests run the manager image this package builds" {
+  local dir="$REPO_ROOT/packages/system/capi-providers-bootstrap"
+  local tag version
+  tag="$(cat "$dir/images/cluster-api-provider-kairos.tag")"
+  version="$(sed -n 's/^KAIROS_COMPONENT_VERSION *= *//p' "$dir/Makefile")"
+  # Bare until the first build of a new version stamps its digest.
+  [[ "$tag" =~ /cluster-api-provider-kairos:${version//./\\.}(@sha256:[0-9a-f]{64})?$ ]] \
+    || { echo "images/cluster-api-provider-kairos.tag '$tag' is not $version" >&2; return 1; }
+  local images
+  images="$(sed -n 's/^ *image: //p' "$dir/files/bootstrap-components-kairos.yaml" | sort -u)"
+  [ "$images" = "$tag" ] \
+    || { echo "bootstrap-components-kairos.yaml runs '$images', the package builds '$tag'" >&2; return 1; }
 }
 
 @test "kubeadm bootstrap components.gz matches the vendored bootstrap-components.yaml" {
@@ -316,4 +390,179 @@ check_bootstrap_version() {
     [ -n "$probe" ]
     jq --exit-status '.httpGet.path == "/healthz" and .httpGet.port == "healthz" and .failureThreshold * .periodSeconds >= 300' <<< "$probe"
   done
+}
+
+# capi-operator refuses a provider when its selector matches more than one
+# ConfigMap, and it does that before it reads spec.version
+# (processProviderConfigMaps in v0.30). During a Helm upgrade that renames the
+# ConfigMap the old and the new one coexist for the length of the release, so a
+# selector that does not pin the version matches both and the reconcile fails.
+# Every selector therefore carries provider.cluster.x-k8s.io/version, and every
+# ConfigMap carries it with the value the operator compares against.
+#
+# The old and new ConfigMaps are synthesised here rather than waiting for a
+# bump: adding the retained copy of the current release beside the rendered one
+# is the same state the upgrade window creates.
+check_selectors_pin_the_version() {
+  local pkg="$1" provider_kind="$2"
+  local dir="$REPO_ROOT/packages/system/$pkg" rendered="$BATS_TEST_TMPDIR/$pkg.yaml"
+
+  helm template provider "$dir" --namespace cozy-cluster-api --kube-version 1.33.0 > "$rendered" \
+    || { echo "$pkg: does not render" >&2; return 1; }
+
+  # One provider object and one components bundle, both carrying the same
+  # non-empty version label, and the selector's version equal to that label.
+  # Only ConfigMaps marked compressed are bundles: capi-providers-core also
+  # ships its upgrade script in one, which no selector matches.
+  yq --output-format=json --no-doc '.' "$rendered" | jq --slurp --exit-status --arg kind "$provider_kind" --arg pkg "$pkg" '
+    [.[] | select(.kind == $kind)] as $providers
+    | [.[] | select(.kind == "ConfigMap"
+                    and .metadata.annotations["provider.cluster.x-k8s.io/compressed"] == "true")] as $maps
+    | ($providers | length) == 1
+    and ($maps | length) == 1
+    and ($maps[0].metadata.labels["provider.cluster.x-k8s.io/version"] // "") != ""
+    and $providers[0].spec.fetchConfig.selector.matchLabels["provider.cluster.x-k8s.io/version"]
+        == $maps[0].metadata.labels["provider.cluster.x-k8s.io/version"]
+    and $providers[0].spec.fetchConfig.selector.matchLabels["provider.cluster.x-k8s.io/version"]
+        == $providers[0].spec.version
+  ' > /dev/null || { echo "$pkg: selector does not pin the ConfigMap version" >&2; return 1; }
+}
+
+@test "every provider selector pins the ConfigMap version" {
+  check_selectors_pin_the_version capi-providers-infraprovider InfrastructureProvider
+  check_selectors_pin_the_version capi-providers-infraprovider-proxmox InfrastructureProvider
+  check_selectors_pin_the_version capi-providers-cpprovider ControlPlaneProvider
+  check_selectors_pin_the_version capi-providers-ipam-in-cluster IPAMProvider
+  check_selectors_pin_the_version capi-providers-core CoreProvider
+}
+
+# The upgrade window itself: with the previous release's ConfigMap still in the
+# namespace, the selector must still match exactly one object. Reverting the
+# version label out of both the selector and the ConfigMap reproduces the bug
+# this guard is for, so the fixture below proves the assertion can fail.
+check_one_match_during_upgrade() {
+  local pkg="$1" provider_kind="$2" drop_version="$3"
+  local dir="$REPO_ROOT/packages/system/$pkg" rendered="$BATS_TEST_TMPDIR/$pkg-upgrade.yaml"
+  local objects="$BATS_TEST_TMPDIR/$pkg-upgrade.json"
+
+  helm template provider "$dir" --namespace cozy-cluster-api --kube-version 1.33.0 > "$rendered" \
+    || { echo "$pkg: does not render" >&2; return 1; }
+
+  yq --output-format=json --no-doc '.' "$rendered" | jq --slurp --arg kind "$provider_kind" \
+    --arg drop "$drop_version" '
+    # The components bundle the previous release left behind, one version lower.
+    . + [([.[] | select(.kind == "ConfigMap"
+                        and .metadata.annotations["provider.cluster.x-k8s.io/compressed"] == "true")][0]
+           | .metadata.name = "v0.0.1-previous"
+           | if $drop == "true" then del(.metadata.labels["provider.cluster.x-k8s.io/version"])
+             else .metadata.labels["provider.cluster.x-k8s.io/version"] = "v0.0.1-previous" end)]
+    | if $drop == "true" then
+        map(if (.kind == $kind) then del(.spec.fetchConfig.selector.matchLabels["provider.cluster.x-k8s.io/version"]) else . end)
+      else . end
+  ' > "$objects"
+
+  jq --slurp --exit-status --arg kind "$provider_kind" --arg pkg "$pkg" --arg drop "$drop_version" '
+    .[0] as $all
+    | [$all[] | select(.kind == $kind)][0] as $provider
+    | [$all[] | select(.kind == "ConfigMap"
+                       and .metadata.annotations["provider.cluster.x-k8s.io/compressed"] == "true")
+       | select(.metadata.labels as $labels
+                | $provider.spec.fetchConfig.selector.matchLabels | to_entries | all(.[]; $labels[.key] == .value))]
+    | if $drop == "true" then
+        # The regression: without the version in the selector both ConfigMaps
+        # match, which is what the operator rejects.
+        length != 1
+      else
+        length == 1
+      end
+  ' "$objects" > /dev/null || {
+    if [ "$drop_version" = "true" ]; then
+      echo "$pkg: fixture no longer reproduces a double match" >&2
+    else
+      echo "$pkg: an upgrade matches more than one ConfigMap" >&2
+    fi
+    return 1
+  }
+}
+
+@test "an upgrade with the previous ConfigMap present still matches one bundle" {
+  check_one_match_during_upgrade capi-providers-infraprovider InfrastructureProvider false
+  check_one_match_during_upgrade capi-providers-infraprovider-proxmox InfrastructureProvider false
+  check_one_match_during_upgrade capi-providers-cpprovider ControlPlaneProvider false
+  check_one_match_during_upgrade capi-providers-ipam-in-cluster IPAMProvider false
+}
+
+@test "the double-match fixture fails when the version label is removed" {
+  check_one_match_during_upgrade capi-providers-infraprovider-proxmox InfrastructureProvider true
+}
+
+# capi-providers-bootstrap carries several providers and their ConfigMaps, so
+# the single-provider helpers above do not fit it. Each pair has to pin its own
+# version, and selects exactly one bundle while the other providers' ConfigMaps
+# are present.
+@test "every bootstrap provider pins its own ConfigMap version" {
+  local rendered="$BATS_TEST_TMPDIR/capi-providers-bootstrap.yaml" objects="$BATS_TEST_TMPDIR/capi-providers-bootstrap.json"
+  helm template provider "$REPO_ROOT/packages/system/capi-providers-bootstrap" --namespace cozy-cluster-api --kube-version 1.33.0 > "$rendered"
+  yq --output-format=json --no-doc '.' "$rendered" | jq --slurp '.' > "$objects"
+
+  for provider in kubeadm talos kairos; do
+    jq --slurp --exit-status --arg provider "$provider" '
+      .[0] as $all
+      | [$all[] | select(.kind == "BootstrapProvider" and .metadata.name == $provider)][0] as $p
+      | $p.spec.fetchConfig.selector.matchLabels["provider.cluster.x-k8s.io/version"] == $p.spec.version
+      and ([$all[] | select(.kind == "ConfigMap")
+             | select(.metadata.labels as $labels
+                      | $p.spec.fetchConfig.selector.matchLabels | to_entries | all(.[]; $labels[.key] == .value))] | length) == 1
+    ' "$objects" > /dev/null || { echo "capi-providers-bootstrap: $provider does not select exactly one bundle" >&2; return 1; }
+  done
+}
+
+# capi-operator installs every provider into one namespace, so a selector that
+# only names labels the providers share (control-plane: controller-manager)
+# spreads over every provider's pods: a Service sends a webhook call to a
+# foreign pod, which fails TLS, and a Deployment selector overlaps the others'.
+# Each Service and each Deployment has to select the pods of exactly one
+# Deployment across every provider the platform ships.
+@test "every provider selector selects the pods of exactly one provider Deployment" {
+  local work; work="$(mktemp -d)"
+  local f
+  for f in "$REPO_ROOT"/packages/system/capi-providers-*/files/*.gz; do
+    gzip -dc "$f" | yq -o=json -I=0 'select(.kind == "Deployment") | {"name": .metadata.name, "labels": .spec.template.metadata.labels}' >> "$work/deployments"
+    gzip -dc "$f" | yq -o=json -I=0 'select(.kind == "Service" and .spec.selector != null) | {"name": "Service " + .metadata.name, "selector": .spec.selector}' >> "$work/selectors"
+    gzip -dc "$f" | yq -o=json -I=0 'select(.kind == "Deployment") | {"name": "Deployment " + .metadata.name, "selector": .spec.selector.matchLabels}' >> "$work/selectors"
+  done
+  [ -s "$work/selectors" ] || { echo "no provider selector found" >&2; return 1; }
+  local sel name count
+  while IFS= read -r sel; do
+    name="$(jq -r .name <<<"$sel")"
+    count="$(jq -s --argjson s "$(jq -c .selector <<<"$sel")" \
+      '[.[] | select(.labels as $l | $s | to_entries | all(.key as $k | .value as $v | $l[$k] == $v))] | length' "$work/deployments")"
+    if [ "$count" -ne 1 ]; then
+      echo "$name selects the pods of $count provider Deployments, want 1" >&2
+      rm -rf "$work"
+      return 1
+    fi
+  done < "$work/selectors"
+  rm -rf "$work"
+}
+
+@test "the Kairos provider source is checked against a pinned digest before it is unpacked" {
+  dockerfile="$REPO_ROOT/packages/system/capi-providers-bootstrap/images/cluster-api-provider-kairos/Dockerfile"
+  grep -qE '^ARG SOURCE_SHA256=[0-9a-f]{64}$' "$dockerfile"
+  grep -qF 'echo "${SOURCE_SHA256}  /tmp/source.tar.gz" | sha256sum -c -' "$dockerfile"
+  if grep -qE 'curl [^|]*\| *tar' "$dockerfile"; then
+    echo "the provider source is unpacked straight from curl" >&2
+    false
+  fi
+}
+
+@test "update-kairos renders the manifests from the source the image is built from" {
+  out=$(make -n -C "$REPO_ROOT/packages/system/capi-providers-bootstrap" update-kairos COZYSTACK_VERSION=0)
+  sum=$(sed -n 's/^ARG SOURCE_SHA256=//p' "$REPO_ROOT/packages/system/capi-providers-bootstrap/images/cluster-api-provider-kairos/Dockerfile")
+  [ -n "$sum" ]
+  printf '%s\n' "$out" | grep -qF "echo \"$sum  .update-kairos-tmp/source.tar.gz\" | sha256sum -c -"
+  if printf '%s\n' "$out" | grep -qE 'curl [^|]*\| *tar'; then
+    echo "update-kairos unpacks the source straight from curl" >&2
+    false
+  fi
 }

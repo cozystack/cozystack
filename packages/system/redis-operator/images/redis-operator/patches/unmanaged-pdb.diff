@@ -1,0 +1,283 @@
+# Downstream carry: the operator deletes the Sentinel or Redis PDB it created
+# once disablePodDisruptionBudget is set for that component. v3.3.5 only stops
+# ensuring the PDB, and its owner reference removes it only together with the
+# RedisFailover, so an instance scaled down to one Sentinel keeps a
+# minAvailable: 1 PDB that blocks every drain. A PDB this RedisFailover does
+# not control is left alone, and no delete is sent when there is no PDB.
+#
+# Its context includes the tlsHash parameter tls.diff adds, so it applies
+# after that patch. Retire it when a release carrying the upstream pull
+# request lands.
+#
+# Upstream: https://github.com/freshworks-oss/redis-operator/pull/93
+diff --git a/mocks/service/k8s/Services.go b/mocks/service/k8s/Services.go
+index 142eaeef44d0..8162d06b9c8a 100644
+--- a/mocks/service/k8s/Services.go
++++ b/mocks/service/k8s/Services.go
+@@ -431,17 +431,17 @@ func (_m *Services) DeletePod(namespace string, name string) error {
+ 	return r0
+ }
+ 
+-// DeletePodDisruptionBudget provides a mock function with given fields: namespace, name
+-func (_m *Services) DeletePodDisruptionBudget(namespace string, name string) error {
+-	ret := _m.Called(namespace, name)
++// DeletePodDisruptionBudget provides a mock function with given fields: namespace, name, options
++func (_m *Services) DeletePodDisruptionBudget(namespace string, name string, options metav1.DeleteOptions) error {
++	ret := _m.Called(namespace, name, options)
+ 
+ 	if len(ret) == 0 {
+ 		panic("no return value specified for DeletePodDisruptionBudget")
+ 	}
+ 
+ 	var r0 error
+-	if rf, ok := ret.Get(0).(func(string, string) error); ok {
+-		r0 = rf(namespace, name)
++	if rf, ok := ret.Get(0).(func(string, string, metav1.DeleteOptions) error); ok {
++		r0 = rf(namespace, name, options)
+ 	} else {
+ 		r0 = ret.Error(0)
+ 	}
+diff --git a/operator/redisfailover/service/client.go b/operator/redisfailover/service/client.go
+index b83ba64e1151..50638f81fe61 100644
+--- a/operator/redisfailover/service/client.go
++++ b/operator/redisfailover/service/client.go
+@@ -116,10 +116,12 @@ func (r *RedisFailoverKubeClient) EnsureSentinelConfigMap(rf *redisfailoverv1.Re
+ // EnsureSentinelDeployment makes sure the sentinel deployment exists in the desired state.
+ // tlsHash is stamped on the pod template so a renewed TLS Secret rolls the pods.
+ func (r *RedisFailoverKubeClient) EnsureSentinelDeployment(rf *redisfailoverv1.RedisFailover, labels map[string]string, ownerRefs []metav1.OwnerReference, tlsHash string) error {
+-	if !rf.Spec.Sentinel.DisablePodDisruptionBudget {
+-		if err := r.ensurePodDisruptionBudget(rf, sentinelName, sentinelRoleName, labels, ownerRefs); err != nil {
++	if rf.Spec.Sentinel.DisablePodDisruptionBudget {
++		if err := r.ensureNotPresentPodDisruptionBudget(rf, sentinelName); err != nil {
+ 			return err
+ 		}
++	} else if err := r.ensurePodDisruptionBudget(rf, sentinelName, sentinelRoleName, labels, ownerRefs); err != nil {
++		return err
+ 	}
+ 	d := generateSentinelDeployment(rf, labels, ownerRefs, tlsHash)
+ 	err := r.K8SService.CreateOrUpdateDeployment(rf.Namespace, d)
+@@ -131,10 +133,12 @@ func (r *RedisFailoverKubeClient) EnsureSentinelDeployment(rf *redisfailoverv1.R
+ // EnsureRedisStatefulset makes sure the redis statefulset exists in the desired state.
+ // tlsHash is stamped on the pod template so a renewed TLS Secret rolls the pods.
+ func (r *RedisFailoverKubeClient) EnsureRedisStatefulset(rf *redisfailoverv1.RedisFailover, labels map[string]string, ownerRefs []metav1.OwnerReference, tlsHash string) error {
+-	if !rf.Spec.Redis.DisablePodDisruptionBudget {
+-		if err := r.ensurePodDisruptionBudget(rf, redisName, redisRoleName, labels, ownerRefs); err != nil {
++	if rf.Spec.Redis.DisablePodDisruptionBudget {
++		if err := r.ensureNotPresentPodDisruptionBudget(rf, redisName); err != nil {
+ 			return err
+ 		}
++	} else if err := r.ensurePodDisruptionBudget(rf, redisName, redisRoleName, labels, ownerRefs); err != nil {
++		return err
+ 	}
+ 
+ 	// Check and validate StatefulSet before creation/update
+@@ -412,6 +416,31 @@ func (r *RedisFailoverKubeClient) ensurePodDisruptionBudget(rf *redisfailoverv1.
+ 	return err
+ }
+ 
++// ensureNotPresentPodDisruptionBudget deletes the PDB a previous reconcile
++// created: its owner reference removes it only with the RedisFailover, so
++// disabling the PDB would otherwise leave the last one in force. A PDB this
++// RedisFailover does not control was not created by the operator and stays.
++func (r *RedisFailoverKubeClient) ensureNotPresentPodDisruptionBudget(rf *redisfailoverv1.RedisFailover, name string) error {
++	name = generateName(name, rf.Name)
++	pdb, err := r.K8SService.GetPodDisruptionBudget(rf.Namespace, name)
++	if apierrors.IsNotFound(err) {
++		return nil
++	}
++	if err != nil {
++		return err
++	}
++	if !metav1.IsControlledBy(pdb, rf) {
++		return nil
++	}
++	err = r.K8SService.DeletePodDisruptionBudget(rf.Namespace, name, metav1.DeleteOptions{
++		Preconditions: &metav1.Preconditions{UID: &pdb.UID, ResourceVersion: &pdb.ResourceVersion},
++	})
++	if apierrors.IsNotFound(err) {
++		return nil
++	}
++	return err
++}
++
+ func (r *RedisFailoverKubeClient) setEnsureOperationMetrics(objectNamespace string, objectName string, objectKind string, ownerName string, err error) {
+ 	if nil != err {
+ 		r.metricsClient.RecordEnsureOperation(objectNamespace, objectName, objectKind, ownerName, metrics.FAIL)
+diff --git a/operator/redisfailover/service/generator_test.go b/operator/redisfailover/service/generator_test.go
+index 39bbcfdd6f02..173a5f68f8cb 100644
+--- a/operator/redisfailover/service/generator_test.go
++++ b/operator/redisfailover/service/generator_test.go
+@@ -8,10 +8,12 @@ import (
+ 	"github.com/stretchr/testify/mock"
+ 	appsv1 "k8s.io/api/apps/v1"
+ 	corev1 "k8s.io/api/core/v1"
++	policyv1 "k8s.io/api/policy/v1"
+ 	"k8s.io/apimachinery/pkg/api/errors"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
++	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/apimachinery/pkg/util/intstr"
+ 
+ 	redisfailoverv1 "github.com/freshworks/redis-operator/api/redisfailover/v1"
+@@ -2926,3 +2928,85 @@ func TestDisableMyMaster(t *testing.T) {
+ 		assert.Equal(test.expectedRedisShutdownSHScriptConfigMap.Data, generatedRedisConfigMap.Data)
+ 	}
+ }
++
++func TestDisabledPodDisruptionBudgetIsDeleted(t *testing.T) {
++	notFound := errors.NewNotFound(schema.GroupResource{}, "")
++	isController := true
++	pdbOwnedBy := func(uid string) *policyv1.PodDisruptionBudget {
++		return &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{
++			UID: "pdb-uid", ResourceVersion: "42",
++			OwnerReferences: []metav1.OwnerReference{{UID: types.UID(uid), Controller: &isController}},
++		}}
++	}
++	tests := []struct {
++		name       string
++		stored     *policyv1.PodDisruptionBudget
++		getErr     error
++		wantDelete bool
++		deleteErr  error
++		wantErr    bool
++	}{
++		{name: "owned PDB is deleted", stored: pdbOwnedBy("rf-uid"), wantDelete: true},
++		{name: "PDB without an owner is kept", stored: &policyv1.PodDisruptionBudget{}},
++		{name: "PDB with a foreign owner is kept", stored: pdbOwnedBy("other-uid")},
++		{name: "absent PDB is not deleted", getErr: notFound},
++		{name: "PDB gone before the delete is not an error", stored: pdbOwnedBy("rf-uid"), wantDelete: true, deleteErr: notFound},
++		{name: "changed PDB returns a conflict", stored: pdbOwnedBy("rf-uid"), wantDelete: true, deleteErr: errors.NewConflict(schema.GroupResource{Resource: "poddisruptionbudgets"}, "rfs-test", fmt.Errorf("precondition failed")), wantErr: true},
++	}
++
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			rf := generateRF()
++			rf.UID = "rf-uid"
++			rf.Spec.Sentinel.DisablePodDisruptionBudget = true
++			rf.Spec.Redis.DisablePodDisruptionBudget = true
++
++			ms := &mK8SService.Services{}
++			for _, pdbName := range []string{sentinelName, redisName} {
++				ms.On("GetPodDisruptionBudget", namespace, pdbName).Once().Return(test.stored, test.getErr)
++				if test.wantDelete {
++					ms.On("DeletePodDisruptionBudget", namespace, pdbName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &test.stored.UID, ResourceVersion: &test.stored.ResourceVersion}}).Once().Return(test.deleteErr)
++				}
++			}
++			if !test.wantErr {
++				ms.On("GetStatefulSet", namespace, mock.Anything).Once().Return(nil, notFound)
++				ms.On("CreateOrUpdateDeployment", namespace, mock.Anything).Once().Return(nil)
++				ms.On("CreateOrUpdateStatefulSet", namespace, mock.Anything).Once().Return(nil)
++			}
++
++			client := rfservice.NewRedisFailoverKubeClient(ms, log.Dummy, metrics.Dummy, "cluster.local")
++			sentinelErr := client.EnsureSentinelDeployment(rf, nil, []metav1.OwnerReference{}, "")
++			redisErr := client.EnsureRedisStatefulset(rf, nil, []metav1.OwnerReference{}, "")
++			if test.wantErr {
++				assert.ErrorIs(t, sentinelErr, test.deleteErr)
++				assert.ErrorIs(t, redisErr, test.deleteErr)
++			} else {
++				assert.NoError(t, sentinelErr)
++				assert.NoError(t, redisErr)
++			}
++			ms.AssertExpectations(t)
++			if !test.wantDelete {
++				ms.AssertNotCalled(t, "DeletePodDisruptionBudget", mock.Anything, mock.Anything, mock.Anything)
++			}
++		})
++	}
++}
++
++func TestDisabledPodDisruptionBudgetLookupErrorIsReturned(t *testing.T) {
++	forbidden := errors.NewForbidden(schema.GroupResource{Resource: "poddisruptionbudgets"}, "rfs-test", fmt.Errorf("denied"))
++	rf := generateRF()
++	rf.Spec.Sentinel.DisablePodDisruptionBudget = true
++	rf.Spec.Redis.DisablePodDisruptionBudget = true
++
++	ms := &mK8SService.Services{}
++	ms.On("GetPodDisruptionBudget", namespace, sentinelName).Once().Return(nil, forbidden)
++	ms.On("GetPodDisruptionBudget", namespace, redisName).Once().Return(nil, forbidden)
++
++	client := rfservice.NewRedisFailoverKubeClient(ms, log.Dummy, metrics.Dummy, "cluster.local")
++	assert.ErrorIs(t, client.EnsureSentinelDeployment(rf, nil, []metav1.OwnerReference{}, ""), forbidden)
++	assert.ErrorIs(t, client.EnsureRedisStatefulset(rf, nil, []metav1.OwnerReference{}, ""), forbidden)
++	ms.AssertExpectations(t)
++	ms.AssertNotCalled(t, "DeletePodDisruptionBudget", mock.Anything, mock.Anything, mock.Anything)
++	ms.AssertNotCalled(t, "CreateOrUpdateDeployment", mock.Anything, mock.Anything)
++	ms.AssertNotCalled(t, "CreateOrUpdateStatefulSet", mock.Anything, mock.Anything)
++}
+diff --git a/service/k8s/poddisruptionbudget.go b/service/k8s/poddisruptionbudget.go
+index 7aff70708946..e9592405ed3c 100644
+--- a/service/k8s/poddisruptionbudget.go
++++ b/service/k8s/poddisruptionbudget.go
+@@ -18,7 +18,7 @@ type PodDisruptionBudget interface {
+ 	CreatePodDisruptionBudget(namespace string, podDisruptionBudget *policyv1.PodDisruptionBudget) error
+ 	UpdatePodDisruptionBudget(namespace string, podDisruptionBudget *policyv1.PodDisruptionBudget) error
+ 	CreateOrUpdatePodDisruptionBudget(namespace string, podDisruptionBudget *policyv1.PodDisruptionBudget) error
+-	DeletePodDisruptionBudget(namespace string, name string) error
++	DeletePodDisruptionBudget(namespace string, name string, options metav1.DeleteOptions) error
+ }
+ 
+ // PodDisruptionBudgetService is the podDisruptionBudget service implementation using API calls to kubernetes.
+@@ -85,8 +85,8 @@ func (p *PodDisruptionBudgetService) CreateOrUpdatePodDisruptionBudget(namespace
+ 	return p.UpdatePodDisruptionBudget(namespace, podDisruptionBudget)
+ }
+ 
+-func (p *PodDisruptionBudgetService) DeletePodDisruptionBudget(namespace string, name string) error {
+-	err := p.kubeClient.PolicyV1().PodDisruptionBudgets(namespace).Delete(context.TODO(), name, metav1.DeleteOptions{})
++func (p *PodDisruptionBudgetService) DeletePodDisruptionBudget(namespace string, name string, options metav1.DeleteOptions) error {
++	err := p.kubeClient.PolicyV1().PodDisruptionBudgets(namespace).Delete(context.TODO(), name, options)
+ 	recordMetrics(namespace, "PodDisruptionBudget", name, "DELETE", err, p.metricsRecorder)
+ 	return err
+ }
+diff --git a/service/k8s/poddisruptionbudget_test.go b/service/k8s/poddisruptionbudget_test.go
+index 8d8de2e9f7df..d16a0745a0e0 100644
+--- a/service/k8s/poddisruptionbudget_test.go
++++ b/service/k8s/poddisruptionbudget_test.go
+@@ -10,6 +10,7 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
++	"k8s.io/apimachinery/pkg/types"
+ 	kubernetes "k8s.io/client-go/kubernetes/fake"
+ 	kubetesting "k8s.io/client-go/testing"
+ 
+@@ -115,3 +116,38 @@ func TestPodDisruptionBudgetServiceGetCreateOrUpdate(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestPodDisruptionBudgetDeletePreconditions(t *testing.T) {
++	uid := types.UID("pdb-uid")
++	version := "42"
++	options := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}}
++	for _, test := range []struct {
++		name           string
++		currentUID     types.UID
++		currentVersion string
++		wantConflict   bool
++	}{
++		{name: "unchanged object is deleted", currentUID: uid, currentVersion: version},
++		{name: "replacement object is kept", currentUID: "replacement-uid", currentVersion: version, wantConflict: true},
++		{name: "same object with a changed owner is kept", currentUID: uid, currentVersion: "43", wantConflict: true},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			client := &kubernetes.Clientset{}
++			deleted := false
++			client.AddReactor("delete", "poddisruptionbudgets", func(action kubetesting.Action) (bool, runtime.Object, error) {
++				preconditions := action.(kubetesting.DeleteAction).GetDeleteOptions().Preconditions
++				if preconditions != nil && ((preconditions.UID != nil && *preconditions.UID != test.currentUID) ||
++					(preconditions.ResourceVersion != nil && *preconditions.ResourceVersion != test.currentVersion)) {
++					return true, nil, kubeerrors.NewConflict(schema.GroupResource{Resource: "poddisruptionbudgets"}, "test-pdb", errors.New("precondition failed"))
++				}
++				deleted = true
++				return true, nil, nil
++			})
++			service := k8s.NewPodDisruptionBudgetService(client, log.Dummy, metrics.Dummy)
++			err := service.DeletePodDisruptionBudget("testns", "test-pdb", options)
++			assert.Equal(t, test.wantConflict, kubeerrors.IsConflict(err))
++			assert.Equal(t, !test.wantConflict, deleted)
++			assert.Len(t, client.Actions(), 1)
++		})
++	}
++}

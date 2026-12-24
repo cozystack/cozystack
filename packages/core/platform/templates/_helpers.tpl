@@ -11,6 +11,9 @@
 {{- if eq $name "cozystack.networking" -}}
 {{- include "cozystack.platform.networking.variantGuard" (list $root $variant) -}}
 {{- end }}
+{{- if eq $name "cozystack.linstor" -}}
+{{- include "cozystack.platform.storage.backendGuard" $root -}}
+{{- end }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: Package
@@ -46,6 +49,31 @@ Call as (list $ <variant about to be rendered>).
 {{- $ack := dig "acknowledgeVariantChange" "" ($root.Values.networking | default dict) | toString -}}
 {{- if and (ne $liveVariant $variant) (ne $ack $variant) -}}
 {{- fail (printf "the live cozystack.networking Package runs variant %q and this render would switch it to %q (bundles.system.variant: %s). The operator then deletes any HelmRelease of that Package the new variant does not install (none if it installs everything the current one does): isp-full to isp-hosted removes Cilium and Kube-OVN and leaves every pod without networking, isp-full to isp-slim removes Kube-OVN. Either restore the previous spec.variant of the cozystack.cozystack-platform Package, or, once the cluster has another CNI or no longer needs the removed one, set networking.acknowledgeVariantChange: %q in its spec.components.platform.values to confirm this exact switch. If the live variant was set by hand and has to stay, add cozystack.networking to bundles.disabledPackages: acknowledging lets this render replace it." $liveVariant $variant $root.Values.bundles.system.variant $variant) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Refuses to change the storage backend of a live cozystack.linstor Package.
+The two backends keep their state in different places, so a switch leaves
+linstor-csi talking to a control plane that knows none of the existing
+volumes, and blockstor-satellite's startup cleanup downs the DRBD resources it
+does not consider healthy, whoever owns them. A live Package without a backend
+value runs linstor, the chart default. As with the networking guard, the
+acknowledgement names the target, and the guard is inert where lookup returns
+nothing: helm template, client-side dry-run, first install.
+*/}}
+{{- define "cozystack.platform.storage.backendGuard" -}}
+{{- $live := lookup "cozystack.io/v1alpha1" "Package" "" "cozystack.linstor" -}}
+{{- if $live -}}
+{{- $liveBackend := dig "spec" "components" "linstor" "values" "backend" "linstor" $live | toString -}}
+{{- $backend := include "cozystack.platform.storage.backend" . -}}
+{{- $ack := "" -}}
+{{- if kindIs "map" .Values.storage -}}
+{{- $ack = dig "acknowledgeBackendChange" "" .Values.storage | toString -}}
+{{- end -}}
+{{- if and (ne $liveBackend $backend) (ne $ack $backend) -}}
+{{- fail (printf "the live cozystack.linstor Package runs the %q storage backend and this render would switch it to %q. The volumes this cluster already has are known only to the current backend: after the switch the CSI driver cannot attach, resize, snapshot or delete them. Restore storage.backend: %q, or set storage.acknowledgeBackendChange: %q to confirm this exact switch. On a cluster that holds no volumes that is enough. A cluster with LINSTOR volumes moves to blockstor only together with storage.blockstorMigration: hold, in the order packages/system/linstor/README.md gives." $liveBackend $backend $liveBackend $backend) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -116,6 +144,11 @@ on the slim ones. Takes the same arguments as cozystack.platform.package.
 {{- end -}}
 {{ end }}
 
+{{- /* Disabled rather than not rendered: Packages carry resource-policy keep, so only a disabled component makes the operator remove the release a previous variant installed. Call as (list <package> <component> $). */ -}}
+{{- define "cozystack.platform.package.disabled" -}}
+{{- include "cozystack.platform.package" (list (index . 0) "default" (index . 2) (dict (index . 1) (dict "enabled" false))) }}
+{{- end }}
+
 {{/*
 Emits the cozystack.networking Package. Call as
 (list $ <components> <full variant> <slim variant>). The slim variants run Cilium
@@ -171,6 +204,26 @@ unrecognised stops the render.
 {{- $root := index . 0 -}}
 {{- $default := index . 1 -}}
 {{- $value := dig "stageCniPlugins" nil ($root.Values.networking | default dict) -}}
+{{- include "cozystack.platform.boolean" (list $value $default "networking.stageCniPlugins" "leaving it unset follows the bundle variant") -}}
+{{- end }}
+
+{{/*
+Resolve networking.kubeovn.SET_GENEVE_TX_OFF; unset is false, the kube-ovn chart
+default. Emits the string "true" or "false".
+*/}}
+{{- define "cozystack.platform.kubeovn.setGeneveTxOff" -}}
+{{- $value := dig "kubeovn" "SET_GENEVE_TX_OFF" nil .Values.networking -}}
+{{- include "cozystack.platform.boolean" (list $value false "networking.kubeovn.SET_GENEVE_TX_OFF" "leaving it unset keeps TX checksum on") -}}
+{{- end }}
+
+{{/*
+A boolean platform value, with nil and the spellings handled as described above
+cozystack.platform.stageCniPlugins. Call as (list <value> <default-bool> <key>
+<what leaving it unset does>); emits the string "true" or "false".
+*/}}
+{{- define "cozystack.platform.boolean" -}}
+{{- $value := index . 0 -}}
+{{- $default := index . 1 -}}
 {{- if kindIs "invalid" $value -}}
 {{- $default | toString -}}
 {{- else -}}
@@ -180,7 +233,7 @@ true
 {{- else if or (eq $spelling "false") (eq $spelling "no") (eq $spelling "off") (eq $spelling "0") -}}
 false
 {{- else -}}
-{{- fail (printf "networking.stageCniPlugins: expected a boolean, got %q -- leaving it unset follows the bundle variant" ($value | toString)) -}}
+{{- fail (printf "%s: expected a boolean, got %q -- %s" (index . 2) ($value | toString) (index . 3)) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -221,12 +274,18 @@ cozystack-scheduler (emitted with its own variant in both branches)
 {{- $root := . -}}
 {{- $networkingVariant := $root.Values.bundles.system.networkingVariant | default "kubeovn-cilium" -}}
 {{- /* The cozyplane variant runs no kube-ovn, so its control plane is orphaned
-       there (and the fail-closed kube-ovn admission webhook would block
-       resource creation once cert-manager lands). Multus is coupled the same
-       way; it is emitted per-bundle in system.yaml and gated there. */ -}}
-{{- if and (not (include "cozystack.platform.slim" $root)) (ne $networkingVariant "cozyplane") -}}
+       there (and the fail-closed kube-ovn admission webhook would block pod
+       creation in every namespace but kube-system and those labelled
+       cozystack.io/system). Multus is coupled the same way; it is emitted
+       per-bundle in system.yaml and gated there. */ -}}
+{{- if not (include "cozystack.platform.slim" $root) -}}
+{{- if eq $networkingVariant "cozyplane" -}}
+{{include "cozystack.platform.package.disabled" (list "cozystack.kubeovn-webhook" "kubeovn-webhook" $root) }}
+{{include "cozystack.platform.package.disabled" (list "cozystack.kubeovn-plunger" "kubeovn-plunger" $root) }}
+{{- else -}}
 {{include "cozystack.platform.package.default" (list "cozystack.kubeovn-webhook" $root) }}
 {{include "cozystack.platform.package.default" (list "cozystack.kubeovn-plunger" $root) }}
+{{- end }}
 {{- end }}
 {{include "cozystack.platform.package.full.default" (list "cozystack.cozy-proxy" $root) }}
 {{- $metallb := include "cozystack.platform.package.full.default" (list "cozystack.metallb" $root) }}
@@ -239,7 +298,23 @@ cozystack-scheduler (emitted with its own variant in both branches)
 {{include "cozystack.platform.package.optional.default" (list "cozystack.metallb-iad" $root) }}
 {{- end }}
 {{include "cozystack.platform.package.default" (list "cozystack.reloader" $root) }}
+{{- /* linstor-scheduler and linstor-gui, the LINSTOR API consumers outside
+       the linstor package, are told only the backend. Under blockstor each
+       reads where the API is, and with which client certificate, from the
+       LinstorCluster the linstor package renders, the object that points
+       linstor-csi there too, so the names of blockstor's Service and Secret
+       stay in that package alone. Under linstor they get nothing and keep
+       their own defaults, linstor-controller and linstor-client-tls, and so
+       they do while a blockstorMigration is in progress (see
+       blockstorServesApi). The backend is passed rather than left to the
+       lookup alone so that a switch changes their values and Helm renders
+       them again. */ -}}
+{{- if include "cozystack.platform.storage.blockstorServesApi" $root }}
+{{- $schedulerComponents := dict "linstor-scheduler" (dict "values" (dict "linstor-scheduler" (dict "linstor" (dict "backend" "blockstor")))) -}}
+{{include "cozystack.platform.package" (list "cozystack.linstor-scheduler" "default" $root $schedulerComponents) }}
+{{- else }}
 {{include "cozystack.platform.package.default" (list "cozystack.linstor-scheduler" $root) }}
+{{- end }}
 {{include "cozystack.platform.package.default" (list "cozystack.snapshot-controller" $root) }}
 {{- /* securitygroup-controller maintains membership labels for CiliumNetworkPolicy-backed
        SecurityGroups, so it only makes sense where Cilium runs. Keeping it here with the
@@ -253,6 +328,69 @@ cozystack-scheduler (emitted with its own variant in both branches)
 {{include "cozystack.platform.package.default" (list "cozystack.securitygroup-controller" $root) }}
 {{- end }}
 {{- end }}
+
+{{- /*
+The migration step for the linstor package, empty when none is in progress.
+Checked here as well as in the linstor chart, so a typo fails the platform
+render instead of leaving the cozystack.linstor HelmRelease failing.
+*/ -}}
+{{- define "cozystack.platform.storage.blockstorMigration" -}}
+{{- $migration := "" -}}
+{{- if and (kindIs "map" .Values.storage) (hasKey .Values.storage "blockstorMigration") -}}
+{{- $migration = .Values.storage.blockstorMigration -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $migration) (has $migration (list "" "hold" "adopt"))) -}}
+{{- fail (printf "storage.blockstorMigration must be \"\", \"hold\" or \"adopt\", got %#v" $migration) -}}
+{{- end -}}
+{{- if and $migration (ne (include "cozystack.platform.storage.backend" .) "blockstor") -}}
+{{- fail (printf "storage.blockstorMigration %q is only valid with storage.backend: blockstor; remove it together with switching the backend back" $migration) -}}
+{{- end -}}
+{{- $migration -}}
+{{- end -}}
+
+{{- /*
+Resolve the storage backend for the linstor package.
+
+Defaults to `linstor`, which is what every existing cluster runs, and only
+when the key is absent. `blockstor` is experimental and must be asked for
+explicitly. Any value present but not one of the two strings fails the render,
+empty ones included: `default` would map "", false or 0 to linstor, and on a
+blockstor cluster that switches the control plane back. A null is the one
+spelling the template cannot see, because Helm removes a key set to null
+before rendering, so it reads as absent.
+*/ -}}
+{{- define "cozystack.platform.storage.backend" -}}
+{{- $backend := "linstor" -}}
+{{- if hasKey .Values "storage" -}}
+{{- if not (kindIs "map" .Values.storage) -}}
+{{- fail (printf "storage must be a map with a backend key, got %v" .Values.storage) -}}
+{{- end -}}
+{{- if hasKey .Values.storage "backend" -}}
+{{- $backend = .Values.storage.backend -}}
+{{- end -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $backend) (has $backend (list "linstor" "blockstor"))) -}}
+{{- fail (printf "storage.backend must be \"linstor\" or \"blockstor\", got %#v" $backend) -}}
+{{- end -}}
+{{- $backend -}}
+{{- end -}}
+
+{{- /*
+Whether the LINSTOR API consumers outside the linstor package are told the
+blockstor backend, and so follow the LinstorCluster to blockstor-apiserver:
+backend blockstor once blockstorMigration is cleared, the same step in which
+piraeus-operator repoints linstor-csi there. Until then LINSTOR's state is the
+one CSI acts on, while blockstor-apiserver serves nothing (hold, before the
+converted manifests are in) or Resources it has not adopted yet, with no
+volume state. linstor-scheduler reads a replica's disk state from the first
+volume of every Resource of a pod's volume, and on a Resource without volumes
+it panics rather than answering. Left on the stopped linstor-controller, it
+fails a scheduling attempt instead, the pod stays Pending and is retried, and
+nothing is placed on what blockstor half knows.
+*/ -}}
+{{- define "cozystack.platform.storage.blockstorServesApi" -}}
+{{- if and (eq (include "cozystack.platform.storage.backend" .) "blockstor") (not (include "cozystack.platform.storage.blockstorMigration" .)) }}true{{ end -}}
+{{- end -}}
 
 {{/*
 The block Cilium takes its own addresses from on the kube-ovn variants, the
@@ -294,6 +432,80 @@ sliced into /24s ever allowed.
 
 {{- define "cozystack.platform.ipv4" -}}
 {{- printf "%d.%d.%d.%d" (div . 16777216) (mod (div . 65536) 256) (mod (div . 256) 256) (mod . 256) -}}
+{{- end }}
+
+{{- define "cozystack.platform.isIPv4" -}}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])" -}}
+{{- if regexMatch (printf "^(%s\\.){3}%s$" $octet $octet) . }}true{{ end -}}
+{{- end }}
+
+{{/*
+"true" for an IPv6 address in RFC 4291 text form, without a zone or brackets:
+at most one "::", groups of one to four hex digits, and an IPv4 address
+allowed only at the very end, in place of the last two groups. Sprig has no
+IP parser.
+*/}}
+{{- define "cozystack.platform.isIPv6" -}}
+{{- $halves := splitList "::" . -}}
+{{- $groups := list -}}
+{{- range $halves -}}
+{{- if . }}{{ $groups = concat $groups (splitList ":" .) }}{{ end -}}
+{{- end -}}
+{{- $ok := le (len $halves) 2 -}}
+{{- $width := 0 -}}
+{{- range $i, $group := $groups -}}
+{{- if regexMatch "^[0-9A-Fa-f]{1,4}$" $group -}}
+{{- $width = add $width 1 -}}
+{{- else if and (eq $i (sub (len $groups) 1)) (not (hasSuffix "::" $)) (include "cozystack.platform.isIPv4" $group) -}}
+{{- $width = add $width 2 -}}
+{{- else -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (len $halves) 1 -}}
+{{- $ok = and $ok (eq $width 8) -}}
+{{- else -}}
+{{- $ok = and $ok (le $width 7) -}}
+{{- end -}}
+{{- if $ok }}true{{ end -}}
+{{- end }}
+
+{{/*
+cozyplane's egress values, as YAML, from a networking dict: the chart takes
+the cluster's CIDRs and DNS address as values rather than discovering them.
+clusterDNS follows the kubeadm convention, the service network's address plus
+10, unless networking.clusterDNS says otherwise.
+*/}}
+{{- define "cozystack.platform.cozyplane.egress" -}}
+{{- $net := . -}}
+{{- if dig "encryption" "enabled" false $net -}}
+{{- fail "networking.encryption.enabled is not supported on the cozyplane networking variant: it does not encrypt cross-node traffic" -}}
+{{- end -}}
+{{- /* Validated loudly: an empty podCIDR would silently drop the agent's
+       masquerade and the controller's internal denies. */ -}}
+{{- if not (and (dig "podCIDR" "" $net) (dig "serviceCIDR" "" $net)) -}}
+{{- fail "networkingVariant cozyplane requires networking.podCIDR and networking.serviceCIDR" -}}
+{{- end -}}
+{{- $clusterDNS := dig "clusterDNS" "" $net -}}
+{{- if not $clusterDNS -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" $net.serviceCIDR) -}}
+{{- fail (printf "cannot derive networking.clusterDNS from serviceCIDR %q (not an IPv4 CIDR); set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
+{{- end -}}
+{{- $parts := splitList "/" $net.serviceCIDR -}}
+{{- $address := 0 -}}
+{{- range splitList "." (first $parts) -}}
+{{- $address = add (mul $address 256) (atoi .) -}}
+{{- end -}}
+{{- $size := 1 -}}
+{{- range until (sub 32 (atoi (last $parts)) | int) -}}
+{{- $size = mul $size 2 -}}
+{{- end -}}
+{{- if le $size 10 -}}
+{{- fail (printf "serviceCIDR %s has no address 10 to derive networking.clusterDNS from; set networking.clusterDNS explicitly" $net.serviceCIDR) -}}
+{{- end -}}
+{{- $clusterDNS = include "cozystack.platform.ipv4" (add (sub $address (mod $address $size)) 10) -}}
+{{- end -}}
+{{- dict "clusterCIDR" $net.podCIDR "serviceCIDR" $net.serviceCIDR "clusterDNS" $clusterDNS | toYaml -}}
 {{- end }}
 
 {{- define "cozystack.platform.ciliumPool" -}}
@@ -447,4 +659,58 @@ sliced into /24s ever allowed.
 {{- fail (printf "kafkas.kafka.strimzi.io serves neither v1beta2 nor v1 (served: %v); refusing to upgrade the platform without checking Kafka for KRaft" $served) -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Prints "true" when the cozystack.gpu-operator package is enabled: listed in
+bundles.enabledPackages and not in bundles.disabledPackages, which wins.
+*/}}
+{{- define "cozystack.platform.gpu.operatorEnabled" -}}
+{{- $name := "cozystack.gpu-operator" -}}
+{{- if and (has $name (default (list) .Values.bundles.enabledPackages)) (not (has $name (default (list) .Values.bundles.disabledPackages))) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Prints "true" when gpu-operator serves GPUs to VirtualMachines: the iaas
+bundle emits it and its variant is default or vgpu. The container variant
+serves GPUs to pods only, which no GPUClass describes.
+*/}}
+{{- define "cozystack.platform.gpu.vmEnabled" -}}
+{{- $bundles := .Values.bundles -}}
+{{- $iaas := and $bundles.system.enabled $bundles.iaas.enabled (has $bundles.system.variant (list "isp-full" "isp-full-generic")) -}}
+{{- $enabled := and $iaas (eq (include "cozystack.platform.gpu.operatorEnabled" .) "true") -}}
+{{- if and $enabled (has ($bundles.iaas.gpuOperatorVariant | default "default") (list "default" "vgpu")) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Validated gpu.resourceNames, as YAML. The controller takes the list as one
+comma-separated flag, so a name carrying a comma would arrive as two names.
+*/}}
+{{- define "cozystack.platform.gpu.resourceNames" -}}
+{{- /* default would also turn false, 0, "" and {} into an empty list. */ -}}
+{{- $names := (.Values.gpu | default dict).resourceNames -}}
+{{- if kindIs "invalid" $names -}}
+{{- $names = list -}}
+{{- end -}}
+{{- if not (kindIs "slice" $names) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" $names) -}}
+{{- end -}}
+{{- range $names -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" .) -}}
+{{- end -}}
+{{- if contains "," . -}}
+{{- fail (printf "gpu.resourceNames entry %q contains a comma; the list travels comma-joined and the name would be split" .) -}}
+{{- end -}}
+{{- /* Kubernetes treats a name without a domain, or one containing
+       kubernetes.io/, as a native resource such as memory. */ -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" .)) (contains "kubernetes.io/" .) -}}
+{{- fail (printf "gpu.resourceNames entry %q is not an extended resource name, such as nvidia.com/gpu" .) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $names -}}
 {{- end }}

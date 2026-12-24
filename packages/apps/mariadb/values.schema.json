@@ -112,6 +112,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",
@@ -159,17 +161,14 @@
       ]
     },
     "users": {
-      "description": "Users configuration map. Passwords (including the `root` account) are always auto-generated and stored in the `\u003crelease\u003e-credentials` Secret; they cannot be set from values — read a user's password from that Secret. A `password` left over in values from before the field was removed is ignored by the render and draws an admission warning, but it is not inert on an upgraded release: the chart preserves whatever password is already in the Secret, which on the first upgrade is the value that was set before removal, so that value stays the live credential until it is rotated (dedicated rotation is tracked in cozystack/community#72). The live password lives only in the Secret.",
+      "description": "Users configuration map. Each user is a MariaDB account the operator manages from an account Secret the platform keeps. Passwords are issued through the Cozystack credentials API: a mint on the account's `Credential` (`core.cozystack.io`) returns a new password once and stores only its `mysql_native_password` hash, and a revoke retires the password without issuing one. A `password` key here is ignored and draws an admission warning. A password set inside MariaDB is reverted by the operator. `root` is the platform's own account: a `root` entry here is ignored, and its password is not readable by tenants.",
       "type": "object",
       "default": {},
       "additionalProperties": {
         "type": "object",
-        "required": [
-          "maxUserConnections"
-        ],
         "properties": {
           "maxUserConnections": {
-            "description": "Maximum number of connections.",
+            "description": "Maximum number of simultaneous connections the user can open. Defaults to 10.",
             "type": "integer"
           }
         }
@@ -223,7 +222,8 @@
         "cleanupStrategy": {
           "description": "DEPRECATED: Retention strategy for cleaning up old backups.",
           "type": "string",
-          "default": "--keep-last=3 --keep-daily=3 --keep-within-weekly=1m"
+          "default": "--keep-last=3 --keep-daily=3 --keep-within-weekly=1m",
+          "pattern": "^( *(--keep-(last|hourly|daily|weekly|monthly|yearly|tag|within|within-hourly|within-daily|within-weekly|within-monthly|within-yearly)(=| +)|-[lHdwmy](=| *))[A-Za-z0-9:_,./-]+)* *$"
         },
         "enabled": {
           "description": "DEPRECATED: Enable regular backups (default: false).",
@@ -243,12 +243,14 @@
         "s3Bucket": {
           "description": "DEPRECATED: S3 bucket used for storing backups.",
           "type": "string",
-          "default": "s3.example.org/mariadb-backups"
+          "default": "s3.example.org/mariadb-backups",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "s3Region": {
           "description": "DEPRECATED: AWS S3 region where backups are stored.",
           "type": "string",
-          "default": "us-east-1"
+          "default": "us-east-1",
+          "pattern": "^[A-Za-z0-9_.-]*$"
         },
         "s3SecretKey": {
           "description": "DEPRECATED: Secret key for S3 authentication.",
@@ -258,7 +260,8 @@
         "schedule": {
           "description": "DEPRECATED: Cron schedule for automated backups.",
           "type": "string",
-          "default": "0 2 * * *"
+          "default": "0 2 * * *",
+          "pattern": "^[-0-9A-Za-z*/,@? ]*$"
         }
       }
     },

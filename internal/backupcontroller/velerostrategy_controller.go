@@ -190,6 +190,23 @@ func resolveRestoreTarget(restoreJob *backupsv1alpha1.RestoreJob, backup *backup
 	}
 }
 
+// tenantSubtreeLabelPrefix is the prefix of the label cozystack stamps on every
+// tenant namespace for each of its ancestors including itself
+// (packages/apps/tenant/templates/_helpers.tpl). The Cilium egress and
+// tenant-namespace delete policies use the same marker to decide whether one
+// tenant namespace is within another's subtree.
+const tenantSubtreeLabelPrefix = "tenant.cozystack.io/"
+
+// namespaceInTenantSubtree reports whether target is tenantNamespace itself or a
+// descendant tenant namespace, by the tenant.cozystack.io/<tenantNamespace>
+// subtree label. tenant-root carries no tenant.cozystack.io/* label of its own,
+// so a target of tenant-root is reachable only as an in-place restore
+// (IsCopy=false), which never reaches this check.
+func namespaceInTenantSubtree(target *corev1.Namespace, tenantNamespace string) bool {
+	_, ok := target.Labels[tenantSubtreeLabelPrefix+tenantNamespace]
+	return ok
+}
+
 // vmInstanceResources contains VM-specific underlying resources discovered during backup.
 type vmInstanceResources struct {
 	DataVolumes []backupsv1alpha1.DataVolumeResource `json:"dataVolumes,omitempty"`
@@ -359,7 +376,7 @@ func (r *BackupJobReconciler) reconcileVelero(ctx context.Context, j *backupsv1a
 	}
 
 	// Step 5: On failure
-	if phase == "Failed" || phase == "PartiallyFailed" {
+	if phase == "Failed" || phase == "PartiallyFailed" || phase == "FailedValidation" {
 		// The Velero backup is deleted by deleteFailedJobVeleroBackups once
 		// the Failed phase written here triggers the next reconcile.
 		message := formatVeleroBackupFailureMessageForBackupJob(ctx, r.Client, veleroBackup)
@@ -632,6 +649,20 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 			}
 			return ctrl.Result{}, fmt.Errorf("failed to check target namespace %q: %w", target.Namespace, err)
 		}
+
+		// The target namespace must be within the requesting tenant's subtree.
+		// A RestoreJob lives in its tenant's namespace, and every tenant
+		// namespace carries a tenant.cozystack.io/<ancestor> label for each of
+		// its ancestors including itself. A target lacking
+		// tenant.cozystack.io/<restoreJob.Namespace> is a different tenant, a
+		// parent, a sibling or a system namespace: refusing here keeps the
+		// Velero Restore, which runs with cluster privileges, from writing a
+		// tenant's backup into another tenant's namespace.
+		if !namespaceInTenantSubtree(targetNS, restoreJob.Namespace) {
+			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+				"target namespace %q is not within tenant %q; a cross-tenant restore is not allowed",
+				target.Namespace, restoreJob.Namespace))
+		}
 	}
 
 	// Validate: same-namespace restore with a different app name is not supported
@@ -886,38 +917,16 @@ func marshalPatchData(v any) (string, error) {
 
 // createResourceModifiersConfigMap creates a Velero resource modifiers ConfigMap
 // that patches VM resources during restore:
-//   - PVC adoption: adds cdi.kubevirt.io/allowClaimAdoption=true to all
-//     restored PVCs. CDI v1.66 does not read it there, only on the DataVolume,
-//     so adoption of a restored PVC rests on the vm-disk chart annotating the
-//     DataVolume it recreates. Without it, CDI refuses that DataVolume unless
-//     the DataVolumeClaimAdoption feature gate is on.
 //   - OVN IP/MAC: sets OVN annotations on the VirtualMachine for correct ssh access to restored VM.
+//
+// It returns nil when there is nothing to patch: Velero fails validation of a
+// Restore whose resource modifier has no rules.
 func (r *RestoreJobReconciler) createResourceModifiersConfigMap(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, target restoreTarget, opts RestoreOptions) (*corev1.ConfigMap, error) {
 	logger := getLogger(ctx)
 
 	targetNS := target.Namespace
 
 	var rules []resourceModifierRule
-
-	// Inert for CDI, which reads allowClaimAdoption only on the DataVolume.
-	pvcPatch, err := marshalPatchData(map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				cdiAllowClaimAdoption: "true",
-			},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	rules = append(rules, resourceModifierRule{
-		Conditions: resourceModifierConditions{
-			GroupResource:     "persistentvolumeclaims",
-			ResourceNameRegex: ".*",
-			Namespaces:        []string{targetNS},
-		},
-		MergePatches: []mergePatch{{PatchData: pvcPatch}},
-	})
 
 	// For cross-namespace restore: strip Velero's dynamic PV restore selector and
 	// volumeName from PVCs so the storage provisioner can dynamically provision new PVs.
@@ -978,6 +987,10 @@ func (r *RestoreJobReconciler) createResourceModifiersConfigMap(ctx context.Cont
 				MergePatches: []mergePatch{{PatchData: vmPatch}},
 			})
 		}
+	}
+
+	if len(rules) == 0 {
+		return nil, nil
 	}
 
 	rulesYAML, err := yaml.Marshal(resourceModifiers{

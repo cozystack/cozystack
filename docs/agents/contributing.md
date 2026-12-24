@@ -10,7 +10,11 @@ Project-side conventions for commits, branches, and pull requests in Cozystack.
 - [ ] Branch is rebased on `upstream/main` (no extra commits)
 - [ ] PR body includes description and release note
 - [ ] Ran `make generate` in every package whose `values.yaml`, `values.schema.json`, `Chart.yaml`, or `README.md` was touched, and committed the regenerated files
+- [ ] If the change implements a design proposal, the PR stays draft until the proposal is merged in cozystack/community ([CONTRIBUTING.md](../../CONTRIBUTING.md#where-do-i-file))
+- [ ] Every new or changed test was seen to fail without the change it covers, or under a mutation of the behaviour it pins, and the commit body says how; if an e2e failure could not be observed locally or in CI, the commit body says so and why, for the reviewer to decide (see [New Tests and Checks](#new-tests-and-checks))
+- [ ] Filled in "New checks" in the PR template for anything that can fail somebody else's change, or wrote "None"
 - [ ] Walked the [Downstream Repositories](#downstream-repositories) trigger map against the diff, and linked a follow-up (a PR, or an issue when the PR is out of scope) in every repository the change reaches
+- [ ] Every downstream patch the PR adds or changes links its upstream counterpart, or the PR says why there is none (see [Patches to other projects' code](../../CONTRIBUTING.md#patches-to-other-projects-code))
 
 ## Regenerate Artifacts Before Committing
 
@@ -52,9 +56,9 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/) with `--sign
 git commit --signoff --message "type(scope): brief description"
 ```
 
-**Types:** `feat`, `fix`, `security`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`
+**Types:** `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`
 
-`security` is the type of a fix that comes through a security advisory ([`SECURITY.md`](../../SECURITY.md)); any other correction of wrong behaviour is `fix`. Both reach the release lines through the [backport batch](../release/backports.md).
+A fix that comes through a security advisory ([`SECURITY.md`](../../SECURITY.md)) is a `fix` like any other correction of wrong behaviour, under embargo and in the open alike, so that its title does not point at the vulnerability before the advisory is published. Its commit messages, pull request description, code comments, tests and branch name follow [What a fix says in public](../security/incident-response.md#what-a-fix-says-in-public). A fix developed in the open reaches the release lines through the [backport batch](../release/backports.md); one developed under embargo lands on them through pull requests of its own on its release day ([incident response](../security/incident-response.md#release-day)).
 
 **Scopes** (examples — not an exhaustive list; pick the most specific scope that describes the change, and introduce a new one if a genuinely new area needs its own):
 
@@ -62,9 +66,9 @@ git commit --signoff --message "type(scope): brief description"
 - Apps, e.g.: `postgres`, `mariadb`, `redis`, `kafka`, `clickhouse`, `virtual-machine`, `kubernetes`
 - Other, e.g.: `api`, `hack`, `tests`, `ci`, `docs`, `agents`, `maintenance`
 
-Breaking changes: append `!` after type/scope (`feat(api)!: ...`) or add a `BREAKING CHANGE:` footer.
+Breaking changes: append `!` after type/scope (`feat(api)!: ...`) or add a `BREAKING CHANGE:` footer. What counts as breaking is defined in [What counts as breaking](#what-counts-as-breaking).
 
-The subject is imperative and specific; `fix`, `wip` and `update` are not subjects. The body, when there is one, explains why the change is made and only that: the diff already shows what changed and how. Write for a reader who has only `git log`, so no review-iteration or planning vocabulary (`address review comments`, `pass 2`, `batch 1`, `as discussed`) and no bare issue or ticket number in place of the explanation.
+The subject is imperative and specific; `fix`, `wip` and `update` are not subjects. The body, when there is one, explains why the change is made and only that: the diff already shows what changed and how. The one exception is a line on how the change was tested, which the diff cannot show (see [New Tests and Checks](#new-tests-and-checks)). Write for a reader who has only `git log`, so no review-iteration or planning vocabulary (`address review comments`, `pass 2`, `batch 1`, `as discussed`) and no bare issue or ticket number in place of the explanation.
 
 **Examples:**
 
@@ -83,6 +87,14 @@ A commit is the unit a backport cherry-picks and a revert undoes, so it carries 
 A commit that fixes a defect introduced by an earlier commit carries a kernel-style `Fixes:` trailer with at least 12 characters of the hash and the full subject, on one unbroken line, which `git log --max-count=1 --abbrev=12 --format='Fixes: %h ("%s")' <sha>` prints. `Fixes: #N` is not used, so that the `Fixes:` trailer always points at a commit.
 
 Use `Closes: #N` only when the change fully resolves the issue. For partial work, use a non-closing reference such as `Refs: #N`; a closing commit trailer can close the issue when it reaches the default branch even if the PR body uses a non-closing link. For an issue in another repository, qualify the reference as `owner/repository#N`, including in a closing trailer (`Closes: owner/repository#N`). Reference trailers go after the body and before `Assisted-by:` and `Signed-off-by:`.
+
+### What counts as breaking
+
+A change is breaking when, after the upgrade, an existing install, client or consumer is refused, loses something it used, or has to be edited to keep working. That covers a refusal at render, admission or runtime of something that worked before, including a refusal that hits only new or changed objects while existing ones keep working. Losing something covers a removed or renamed key, field or name, and a name or format a consumer reads.
+
+A change is not breaking when it only accepts more, makes something broken work, changes how a working install runs while it keeps working and there is nothing for the user to do, or refuses only what never worked, even if that rendered or deployed. The commit type does not exempt a change, and neither does the old behaviour having been a bug, as long as an install was running on it.
+
+The `release-note` block describes the consequence and what to do about it; it does not stand in for the marker. A release note that asks the operator to act, with an `Action required` line for instance, is a prompt to apply the definition above, and a change the definition calls breaking carries the `!` or the footer as well as the note.
 
 ### AI Agent Attribution
 
@@ -122,7 +134,7 @@ Editing the title does not re-run it. The `edited` trigger was dropped in #3211 
 | docs | kind/documentation |
 | chore | kind/cleanup |
 | refactor | kind/cleanup |
-| security, style, perf, test, build, ci, revert | (no kind label) |
+| style, perf, test, build, ci, revert | (no kind label) |
 
 **Scope → `area/*`** (full mapping in `.github/workflows/pr-labeler.yaml`):
 
@@ -166,7 +178,7 @@ git push --force origin my-feature
 
 ## Pull Request Body
 
-Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block and the [Downstream Repositories](#downstream-repositories) checklist.
+Fill in the template at [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md). It includes the required `release-note` block, the "New checks" section, which takes an entry per check or "None" (see [New Tests and Checks](#new-tests-and-checks)), and the [Downstream Repositories](#downstream-repositories) checklist.
 
 Link the issues the PR addresses in its body. Use `Closes #N` when it fully resolves an issue, or `Closes owner/repository#N` for another repository; link partial work without a closing keyword. A closing keyword in a commit can close the issue on merge into the default branch, but does not create the PR's linked-issue entry. Put the reference in the PR body even when the commit already carries it.
 
@@ -184,7 +196,7 @@ gh pr create --draft --title "type(scope): brief description" --body-file /tmp/p
 
 ### What Goes in the Commit, What Goes in the PR Body
 
-The commit message is the permanent record: a reader of `git log` or `git blame` years later has it and nothing else. It carries what broke or was missing and for whom, the exact error string verbatim when there is one, so that `git log --grep` finds it, why this design and not the obvious alternative, why it is safe where the diff does not show that, and one line on how it was tested, including the failure path when the change adds one.
+The commit message is the permanent record: a reader of `git log` or `git blame` years later has it and nothing else. It carries what broke or was missing and for whom, the exact error string verbatim when there is one, so that `git log --grep` finds it, why this design and not the obvious alternative, why it is safe where the diff does not show that, and one line on how it was tested, including the failure path when the change adds one. A fix that comes through a security advisory is the exception: what broke and for whom is the vulnerability itself, so its message keeps to what the code does now and why, as [What a fix says in public](../security/incident-response.md#what-a-fix-says-in-public) describes.
 
 The PR body is read once, next to those commits, so it does not repeat them. Its first screen says what is broken or missing, where, and what that costs. After that come one sentence per commit and only what no single commit can carry: results that need the whole series, the environment they came from, decisions the reviewer has to make across commits. Questions to reviewers and open doubts belong in the PR body and never in a commit, where they go stale the day it merges. A fact that fits both goes in the commit.
 
@@ -311,10 +323,22 @@ The rest of the organisation's repositories do not restate anything this one own
 
 The release process keeps a **separate** list of repositories, in [`changelog.md`](./changelog.md), checked for tags cut during a release window. That list exists to assemble release notes; this one exists to catch code coupling. They overlap but are not interchangeable, and neither replaces the other.
 
+## New Tests and Checks
+
+A test proves something only if it can fail. Before committing a test that covers a change in behaviour, see it fail without that change: revert the fix, or break the one line the test is about, and run it. A test that pins behaviour which is not changing has no change to revert: a `FIXME(#N)` test pinning a known bug (rule 5 of [Test first, failure path first](./overview.md#test-first-failure-path-first)), or a test written before a refactor to hold what the refactor must keep. Such a test shows it can fail by mutating the behaviour it pins. Either way, put the result in the commit body as one line, with what was reverted or mutated and the failure message. This is the line on how the change was tested that [What Goes in the Commit](#what-goes-in-the-commit-what-goes-in-the-pr-body) asks for, and the one place where the body says how. A test that stays green under that revert or mutation checks nothing and blocks the PR.
+
+An e2e test that cannot run locally gets the same evidence from CI: push a temporary commit that reverts the change or mutates the pinned behaviour, take the failure message from that run, and drop the commit before asking for review. When even that is not possible, the commit body says the failure was not observed and why, and the reviewer decides whether that is enough.
+
+Do not add a separate failing commit for this. Pull requests into `main` are merged with a merge commit (squash and rebase merges are switched off in the repository settings), so every commit of the branch lands on `main` as it is, and each one has to build and pass on its own for `git bisect` to stay usable. The evidence goes into the message, not into the history.
+
+A check that can fail somebody else's change needs more than that: a test that reads files outside its own package or chart, a lint, a validator, a schema restriction, a CI gate. Such a check becomes a rule for the whole repository the moment it merges. In the "New checks" section of the PR template, name the requirement of the system's behaviour it protects, with a link to where that requirement is stated, and the code that consumes the artifact it checks. A test plan is not such a requirement, the Testing section of a design proposal included: it says how the work was meant to be verified, not what the system must do.
+
+A check whose only source is a test plan or how the tree looks today, or one over an artifact nothing reads yet, is a proposal for a new rule. Agree that rule first, in an issue or in an accepted design proposal in [cozystack/community](https://github.com/cozystack/community), before opening the PR that adds the check. A design proposal is accepted when its PR is merged, as defined by the [proposal approval process](https://github.com/cozystack/community/blob/main/design-proposals/README.md#approval-process). Approving the PR that adds the check is not the discussion: an ordinary code-owner approval does not say that the rule was weighed. When review finds such a check asked for by a proposal's test plan, the proposal is amended with a [decision record](https://github.com/cozystack/community/blob/main/design-proposals/README.md#decision-records) under it, and the check is not added just because the plan asked for it.
+
 ## Review Expectations
 
 - A bug-fix PR should include a behavioural regression test, not just a single field assertion — prove the bug can no longer recur.
-- Keep the PR description aligned with the template: `## What this PR does` plus the `release-note` block.
+- Keep the PR description aligned with the template: fill in every section that applies, from `## What this PR does` to the `release-note` block.
 - Before posting a claim about a set ("all callers", "the only user", "never happens"), grep for the counterexample, or state the mechanism instead.
 - Disagreement carries a mechanism: a code path, a number, a spec clause, a failing test. Time spent and urgency are not arguments.
 - Answer the point directly and explain why it is accepted or declined. Read brief feedback literally rather than inferring tone, and avoid unnecessary notifications. Follow the [prose guidance](../../AGENTS.md#working-principles).

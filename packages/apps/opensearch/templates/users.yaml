@@ -1,10 +1,14 @@
 {{- range $username, $user := .Values.users }}
+{{- $secretName := printf "%s-user-%s" $.Release.Name $username }}
+{{- if or (gt (len $secretName) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $secretName)) }}
+{{- fail (printf "invalid username %q: it also names the Secret %q, which Kubernetes requires to be a DNS-1123 subdomain (lowercase letters, digits, \"-\" and \".\", starting and ending with a letter or digit)" $username $secretName) }}
+{{- end }}
 {{- $existingSecret := lookup "v1" "Secret" $.Release.Namespace (printf "%s-user-%s" $.Release.Name $username) }}
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ $.Release.Name }}-user-{{ $username }}
+  name: {{ $secretName | quote }}
   labels:
     opensearch.opster.io/credentials: "true"
 type: kubernetes.io/basic-auth

@@ -33,7 +33,7 @@ spec:
       retries: -1
   {{- with .Values.addons.hami.valuesOverride }}
   values:
-    {{- toYaml . | nindent 4 }}
+    {{- include "cozy-lib.yaml.toYaml" (list . "addons.hami.valuesOverride") | nindent 4 }}
   {{- end }}
 
   dependsOn:

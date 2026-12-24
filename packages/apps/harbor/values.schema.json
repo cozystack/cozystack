@@ -5,7 +5,9 @@
     "host": {
       "description": "Hostname for external access to Harbor (defaults to 'harbor' subdomain for the tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "managementWhitelist": {
       "description": "IP addresses or CIDR ranges allowed to reach the Harbor web portal and API. `/v2/` and `/service/token`, which `docker login`, image pulls and pushes use, are not restricted by this list. For the portal and API it replaces the tenant ingress `whitelist` rather than narrowing it, and it is matched against the client address the ingress controller sees, which is a proxy or a forwarded header rather than the real client when something in front of the controller rewrites it. Empty allows every address. Requires Ingress publishing; rejected when the tenant publishes through Gateway API.",
@@ -19,6 +21,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",
@@ -29,11 +33,46 @@
         "source": "storageclass"
       }
     },
+    "nginx": {
+      "description": "Entry-point proxy configuration.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "replicas": {
+          "description": "Number of replicas of the proxy every `docker login`, pull and push goes through. Above 1, adds a PodDisruptionBudget and spreads the replicas by the platform's `globalAppTopologySpreadConstraints`, or softly across zones and nodes when it is unset.",
+          "type": "integer",
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 1
+        }
+      }
+    },
+    "portal": {
+      "description": "Web portal configuration.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "replicas": {
+          "description": "Number of web portal replicas. Above 1, adds a PodDisruptionBudget and spreads the replicas by the platform's `globalAppTopologySpreadConstraints`, or softly across zones and nodes when it is unset.",
+          "type": "integer",
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 1
+        }
+      }
+    },
     "core": {
       "description": "Core API server configuration.",
       "type": "object",
       "default": {},
       "properties": {
+        "replicas": {
+          "description": "Number of core replicas, which issue the token every pull and push needs. Above 1, adds a PodDisruptionBudget and spreads the replicas by the platform's `globalAppTopologySpreadConstraints`, or softly across zones and nodes when it is unset.",
+          "type": "integer",
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 1
+        },
         "resources": {
           "description": "Explicit CPU and memory configuration. When omitted, the preset defined in `resourcesPreset` is applied.",
           "type": "object",
@@ -128,6 +167,13 @@
       "type": "object",
       "default": {},
       "properties": {
+        "replicas": {
+          "description": "Number of registry replicas; they share the S3 bucket and no local state. Above 1, adds a PodDisruptionBudget and spreads the replicas by the platform's `globalAppTopologySpreadConstraints`, or softly across zones and nodes when it is unset.",
+          "type": "integer",
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 1
+        },
         "resources": {
           "description": "Explicit CPU and memory configuration. When omitted, the preset defined in `resourcesPreset` is applied.",
           "type": "object",
@@ -438,7 +484,7 @@
       ],
       "properties": {
         "replicas": {
-          "description": "Number of database instances.",
+          "description": "Number of database instances. Above 1, they are spread by the platform's `globalAppTopologySpreadConstraints`, or softly across zones when it is unset.",
           "type": "integer",
           "default": 2
         },
@@ -468,7 +514,7 @@
       ],
       "properties": {
         "replicas": {
-          "description": "Number of Redis replicas.",
+          "description": "Number of Redis replicas. Above 1, they are spread by the platform's `globalAppTopologySpreadConstraints`, or softly across zones when it is unset; the three sentinels always are.",
           "type": "integer",
           "default": 2
         },

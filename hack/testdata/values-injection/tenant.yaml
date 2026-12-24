@@ -1,0 +1,3 @@
+profiles:
+  # gatewayClass: read only when the tenant owns its Gateway
+  - {gateway: true}

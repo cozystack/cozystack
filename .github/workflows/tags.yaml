@@ -28,10 +28,11 @@ jobs:
   # e2e sandbox is amd64 only, so none of them has an arm64 half here.
   build-arm64:
     name: Build arm64 images
-    if: contains(github.ref_name, '-')
+    if: ${{ github.repository == 'cozystack/cozystack' && (contains(github.ref_name, '-')) }}
     runs-on: oracle-vm-24cpu-96gb-arm64
     # Starts from build-amd64's budget; re-measure after the first runs.
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     permissions:
       contents: read
       packages: write
@@ -101,6 +102,9 @@ jobs:
         with:
           driver: docker-container
           buildkitd-config: hack/buildkitd.toml
+          # The runner is thrown away after the job; removing the builder only
+          # costs time.
+          cleanup: false
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
 
@@ -108,14 +112,14 @@ jobs:
         if: steps.check_release.outputs.release_exists == 'false'
         run: |
           set -euo pipefail
-          # Assigned and checked before the loop: a build-matrix.sh failure
-          # inside `for unit in $(...)` would run no iteration and leave a
-          # green job that built nothing.
-          units="$(MATRIX_ARCH=arm64 hack/build-matrix.sh | jq -r '.[]')"
-          [ -n "$units" ]
-          for unit in $units; do
-            make -C "$unit" image
-          done
+          # The rc builds are the only arm64 builds a release line has, so they
+          # keep the line's arm64 cache themselves. They import main's nightly
+          # cache too, which is all the first rc of a line has.
+          line="release-$(echo "${GITHUB_REF_NAME#v}" | cut --delimiter=. --fields=1-2)"
+          export CACHE_TAG="buildcache-arm64-$line"
+          export CACHE_FROM_TAGS="buildcache-arm64-$line buildcache-arm64"
+          MATRIX_ARCH=arm64 hack/build-units.sh
+          make -C packages/apps/kubernetes-nodes image
           make -C packages/core/installer image-operator
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
@@ -123,10 +127,7 @@ jobs:
           SBOM: '1'
           PLATFORM: linux/arm64
           CACHE_REGISTRY: iad.ocir.io/idyksih5sir9/cozystack
-          # Read the arm64 cache build-arm64-nightly.yaml keeps warm; a release
-          # build never writes one.
-          CACHE_TAG: buildcache-arm64
-          WRITE_CACHE: '0'
+          WRITE_CACHE: '1'
           IMAGE_TAG: ${{ github.ref_name }}-arm64
           PUBLISH_VERSIONED: '0'
           PUBLISH_FLOATING: '0'
@@ -140,14 +141,16 @@ jobs:
   # It runs for every tag, since the release-exists no-op and the rejection of
   # a hand-pushed stable tag live here.
   build-amd64:
+    if: github.repository == 'cozystack/cozystack'
     name: Build amd64 images and assets
     # Ephemeral pool, not the dedicated self-hosted runner (#2937 decommission).
-    # Serial `make build` + `make assets` is CPU-bound, so use the large shape —
-    # same as the main cache warmer (build-main.yaml).
+    # `make build-parallel` runs several image builds at once, so use the large
+    # shape, as the main cache warmer (build-main.yaml) does.
     runs-on: oracle-vm-24cpu-96gb-x86-64
     # The budget prepare-release had while it also built; the stitch and the
     # uploads it no longer runs moved to prepare-release with their own.
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     env:
       # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
       GOPROXY: "https://proxy.golang.org|direct"
@@ -304,6 +307,9 @@ jobs:
           driver: docker-container
           buildkitd-config: hack/buildkitd.toml
           use: false
+          # The runner is thrown away after the job; removing the builder only
+          # costs time.
+          cleanup: false
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
 
@@ -312,7 +318,7 @@ jobs:
         if: steps.check_release.outputs.release_exists == 'false'
         run: |
           mkdir -p "${PUSHED_TAGS_LOG%/*}"
-          make build
+          make build-parallel
           # The arm64 assets published below install this image, and building
           # its arm64 half needs no QEMU, so it is pushed again as both arches.
           make -C packages/core/talos image-talos PLATFORM=linux/amd64,linux/arm64
@@ -328,6 +334,9 @@ jobs:
           # them from OCIR while pushing images to GHCR. A missing :buildcache
           # ref 404s harmlessly into a cold build.
           CACHE_REGISTRY: iad.ocir.io/idyksih5sir9/cozystack
+          # The line's own cache, which build-release.yaml writes on every push
+          # to the line, and main's.
+          CACHE_FROM_TAGS: buildcache-release-${{ steps.tag.outputs.line }} buildcache
           # amd64 here; build-arm64 builds arm64 natively.
           PLATFORM: linux/amd64
           # Push the release tag as :IMAGE_TAG (vX.Y.Z-rc.N) and the component
@@ -383,12 +392,13 @@ jobs:
           retention-days: 7
 
   prepare-release:
+    environment: release
     name: Prepare Release
     needs: [build-amd64, build-arm64]
     # build-arm64 is skipped only for a stable tag, which never builds. On a
     # pre-release, either half failing or being cancelled leaves this job
     # skipped and the run red: an rc ships multi-arch or not at all.
-    if: ${{ !cancelled() && needs.build-amd64.result == 'success' && (needs.build-arm64.result == 'success' || needs.build-arm64.result == 'skipped') }}
+    if: ${{ github.repository == 'cozystack/cozystack' && (!cancelled() && needs.build-amd64.result == 'success' && (needs.build-arm64.result == 'success' || needs.build-arm64.result == 'skipped')) }}
     runs-on: oracle-vm-24cpu-96gb-x86-64
     # The stitch reads and writes every first-party image once, then the
     # packages artifact, the chart and the assets are pushed; start there and
@@ -409,9 +419,11 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
 
       - name: Checkout code
         if: needs.build-amd64.outputs.release_exists == 'false'
@@ -489,8 +501,8 @@ jobs:
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}
           git add .
           git commit -m "Prepare release ${GITHUB_REF#refs/tags/}" -s || echo "No changes to commit"
@@ -502,7 +514,56 @@ jobs:
       # tag is cut by pull-requests-release.yaml finalize, at the stable tag's
       # merge commit (#2677 goal 3).
 
+      # hack/upload-assets.sh writes the release SBOM with syft and signs the
+      # checksums of every asset with cosign, keylessly, as this job. syft is
+      # the release tarball checked against a committed SHA-256, for the reason
+      # given at the same step in promote-rc.yaml: this job holds the app token,
+      # the GHCR login and an OIDC token for the signing identity, so it runs no
+      # install script fetched at run time. Bump with promote-rc.yaml.
+      - name: Set up syft
+        if: needs.build-amd64.outputs.release_exists == 'false'
+        env:
+          SYFT_VERSION: "1.54.1"
+          SYFT_SHA256: "c069905b391cc4c20a5ba65ad5c10be2a7ba074f8ea6ad203e24d14e303dad47"
+        run: |
+          syft_dir="${RUNNER_TEMP}/syft"
+          mkdir -p "$syft_dir"
+          curl -fsSL -o "$syft_dir/syft.tar.gz" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$SYFT_SHA256" "$syft_dir/syft.tar.gz" | sha256sum -c -
+          tar -xzf "$syft_dir/syft.tar.gz" -C "$syft_dir" syft
+          rm -f "$syft_dir/syft.tar.gz"
+          echo "$syft_dir" >> "$GITHUB_PATH"
+      # cosign is the version docs/release/signatures-and-sbom.md asks users
+      # for, as in promote-rc.yaml. Bump with it.
+      - name: Set up cosign
+        if: needs.build-amd64.outputs.release_exists == 'false'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+
+      # Every index the stitch repinned the tree on is signed by digest with
+      # this job's OIDC identity, and the SBOM attestation each carries is read
+      # back into one archive, before anything is uploaded: a signature that
+      # does not verify, or an image that lost its SBOM, fails the job with no
+      # asset uploaded. The checksums hack/upload-assets.sh signs next cover
+      # the archive and the image list. The signature over an index covers its
+      # attestation manifest, and promotion copies the digest within the same
+      # repository, so the stable release needs no signing step of its own.
+      - name: Sign the release images and collect their SBOMs
+        if: needs.build-amd64.outputs.release_exists == 'false'
+        run: |
+          set -eu
+          hack/sign-release-images.sh --list _out/assets/cozystack-images.txt packages "$REGISTRY"
+          hack/collect-image-sboms.sh packages "$REGISTRY" _out/assets/cozystack-images-sbom.tar.gz
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/.docker
+          REGISTRY: ghcr.io/cozystack/cozystack
+
       # Create or reuse draft release
+      # Created only after the images are signed and their SBOMs collected: a
+      # draft left by a run that failed before that makes the re-run see an
+      # existing release and skip the whole preparation, leaving the rc unpublished.
       - name: Create / reuse draft release
         if: needs.build-amd64.outputs.release_exists == 'false'
         id: release
@@ -535,34 +596,6 @@ jobs:
             }
 
             core.setOutput('upload_url', rel.upload_url);
-
-      # hack/upload-assets.sh writes the release SBOM with syft and signs the
-      # checksums of every asset with cosign, keylessly, as this job. syft is
-      # the release tarball checked against a committed SHA-256, for the reason
-      # given at the same step in promote-rc.yaml: this job holds the app token,
-      # the GHCR login and an OIDC token for the signing identity, so it runs no
-      # install script fetched at run time. Bump with promote-rc.yaml.
-      - name: Set up syft
-        if: needs.build-amd64.outputs.release_exists == 'false'
-        env:
-          SYFT_VERSION: "1.54.1"
-          SYFT_SHA256: "c069905b391cc4c20a5ba65ad5c10be2a7ba074f8ea6ad203e24d14e303dad47"
-        run: |
-          syft_dir="${RUNNER_TEMP}/syft"
-          mkdir -p "$syft_dir"
-          curl -fsSL -o "$syft_dir/syft.tar.gz" \
-            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
-          printf '%s  %s\n' "$SYFT_SHA256" "$syft_dir/syft.tar.gz" | sha256sum -c -
-          tar -xzf "$syft_dir/syft.tar.gz" -C "$syft_dir" syft
-          rm -f "$syft_dir/syft.tar.gz"
-          echo "$syft_dir" >> "$GITHUB_PATH"
-      # cosign is the version docs/release/signatures-and-sbom.md asks users
-      # for, as in promote-rc.yaml. Bump with it.
-      - name: Set up cosign
-        if: needs.build-amd64.outputs.release_exists == 'false'
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-        with:
-          cosign-release: v3.1.3
 
       # The assets were built by build-amd64; the operator manifests are
       # rendered here, from the tree pinned on the index digests.
@@ -609,8 +642,8 @@ jobs:
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}
           BRANCH="release-${GITHUB_REF#refs/tags/v}"
           LOCAL="$(git rev-parse HEAD)"
@@ -643,7 +676,7 @@ jobs:
     # !cancelled(): every job below build-arm64 carries a status function,
     # since a stable tag skips build-arm64. This one only runs for an rc,
     # where build-arm64 always runs, so here it just follows that rule.
-    if: ${{ !cancelled() && needs.prepare-release.result == 'success' && contains(github.ref_name, '-rc.') }}
+    if: ${{ github.repository == 'cozystack/cozystack' && (!cancelled() && needs.prepare-release.result == 'success' && contains(github.ref_name, '-rc.')) }}
     # A caller's permissions are the ceiling for every job in the called
     # workflow, and GitHub validates that ceiling STATICALLY, when it creates the
     # run — before this job's `if:` is evaluated, let alone before a step runs.
@@ -667,8 +700,8 @@ jobs:
   # release-X.Y.Z branch so it rides the promote PR and is on the base branch the
   # moment finalize publishes the release. That is the whole point of
   # generating it there: at the time THIS job runs the stable tag has already been
-  # pushed by finalize, which means the release is already public — too late for a
-  # changelog PR to be of any use to a reader.
+  # pushed by finalize, whose run publishes the release once the retag and the chart
+  # are done — too late for a changelog PR to be of any use to a reader.
   #
   # What the freeze changed: promote-rc.yaml bases its promote PR on release-X.Y
   # whenever that branch exists, and cutting vX.Y.0-rc.1 now creates it. So EVERY
@@ -687,6 +720,7 @@ jobs:
   # self-skip on `exists` survives, but it now means the file reached main some
   # other way — a hand-commit, or an earlier run of this job.
   generate-changelog:
+    environment: release
     name: Generate Changelog (backstop)
     # git + node + copilot CLI only — no docker, no repo toolchain: GitHub-hosted.
     runs-on: ubuntu-latest
@@ -700,18 +734,21 @@ jobs:
     # finalized at the stable release, so the changelog is generated then.
     # !cancelled(): this job runs on stable tags only, which skip build-arm64,
     # and a skipped ancestor makes the implicit success() false.
-    if: ${{ !cancelled() && needs.prepare-release.result == 'success' && !contains(github.ref_name, '-') }}
-    # Non-blocking: this is a best-effort backfill of an already-published
-    # release, never a gate on one.
+    if: ${{ github.repository == 'cozystack/cozystack' && (!cancelled() && needs.prepare-release.result == 'success' && !contains(github.ref_name, '-')) }}
+    # Non-blocking: this is a best-effort backfill for the release finalize
+    # publishes, never a gate on one.
     continue-on-error: true
     steps:
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
 
       # Read-only token for the AI step. Minting a separate scoped token
       # means the Generate changelog using AI step cannot push branches,
@@ -721,9 +758,10 @@ jobs:
         id: app-token-read
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
           permission-contents: read
           permission-pull-requests: read
           permission-metadata: read
@@ -769,8 +807,8 @@ jobs:
       # promote flow it normally is, because the promote PR carried it onto
       # release-X.Y and the stable tag sits on that merge commit. Since the freeze
       # that PR always targets the line, so this is the usual state on arrival:
-      # `exists` false, `at_tag` true, a reviewed and already-published changelog
-      # sitting right here — port it rather than regenerate.
+      # `exists` false, `at_tag` true, the reviewed changelog finalize publishes as
+      # the release body sitting right here — port it rather than regenerate.
       #
       # Only when both are false is there genuinely no changelog to publish, and
       # only then does the AI run.
@@ -793,7 +831,7 @@ jobs:
           # it reaches the tag via the merge commit. That PR targets the maintenance
           # line for every release since the freeze, so the file lands on
           # release-X.Y and never reaches main — `exists` above is false even though
-          # a reviewed, already-PUBLISHED changelog exists right here.
+          # the reviewed changelog finalize publishes as the body exists right here.
           #
           # Regenerating in that case would spend a second AI run and, once the
           # backstop PR merged, update-releasenotes.yaml would overwrite the
@@ -840,7 +878,7 @@ jobs:
           CHANGELOG_BRANCH="changelog-v${VERSION}"
 
           # Two ways the file can be here: ported verbatim from the tag commit
-          # (at_tag=true — the reviewed, already-published changelog reaching main
+          # (at_tag=true — the reviewed changelog finalize publishes, reaching main
           # for the first time), or freshly generated above. Either is valid.
           if [ ! -f "$CHANGELOG_FILE" ]; then
             echo "::error::Changelog file $CHANGELOG_FILE is absent — it was neither present at the tag nor produced by the Generate changelog using AI step"
@@ -861,8 +899,8 @@ jobs:
           trap 'rm -f "$TEMP_FILE"' EXIT
           cp "$CHANGELOG_FILE" "$TEMP_FILE"
 
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}"
 
           git fetch origin main
@@ -946,6 +984,7 @@ jobs:
   # promote already did the work. Behaviour is deliberately unchanged — at tag time
   # the stable tag exists, so its BRANCH=RELEASE_TAG fetch resolves.
   update-website-docs:
+    environment: release
     name: Update Website Docs
     # bash + git + yq + gh against the website repo — no docker: GitHub-hosted.
     runs-on: ubuntu-latest
@@ -959,7 +998,7 @@ jobs:
     # promoted stable.
     # Stable tags only — a prerelease (ref_name contains '-') would otherwise open
     # an "update managed apps for vX.Y.Z-rc.N" website PR on every rc.
-    if: ${{ !cancelled() && needs.prepare-release.result == 'success' && !contains(github.ref_name, '-') }}
+    if: ${{ github.repository == 'cozystack/cozystack' && (!cancelled() && needs.prepare-release.result == 'success' && !contains(github.ref_name, '-')) }}
     permissions:
       contents: read
     steps:
@@ -967,9 +1006,12 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.WEBSITE_CLIENT_ID }}
+          private-key: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: website
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Parse tag
         id: tag
@@ -1042,8 +1084,8 @@ jobs:
       - name: Commit and push
         id: commit
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-website[bot]"
+          git config user.email "369852808+cozystack-website[bot]@users.noreply.github.com"
           git add content hugo.yaml data/versions
           if git diff --cached --quiet; then
             echo "No changes to commit"

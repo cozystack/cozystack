@@ -43,6 +43,23 @@ const WorkloadMonitorReasonDataVolumeNotReady = "DataVolumeNotReady"
 // that is not operational because a BucketClaim it selects is not provisioned.
 const WorkloadMonitorReasonBucketClaimNotReady = "BucketClaimNotReady"
 
+// WorkloadMonitorReasonOperatorResourceNotReady is the status Reason of a
+// monitor that is not operational because the operator has not applied the
+// current spec of a resource it reconciles for the workload, such as a
+// PerconaServerMongoDB the monitor selects, or reports an error on it.
+const WorkloadMonitorReasonOperatorResourceNotReady = "OperatorResourceNotReady"
+
+// WorkloadMonitorReasonJobFailed is the status Reason of a monitor that is not
+// operational because a Job it selects, opted in with
+// WorkloadMonitorReportFailureLabel, has failed.
+const WorkloadMonitorReasonJobFailed = "JobFailed"
+
+// WorkloadMonitorReportFailureLabel set to "true" on a Job that also carries a
+// monitor's selector labels makes a failure of that Job a failure of the
+// workload. Other Jobs, such as those an operator labels by inheritance from
+// the workload, never affect the monitor.
+const WorkloadMonitorReportFailureLabel = "workloads.cozystack.io/report-failure"
+
 // WorkloadMonitorStatus defines the observed state of WorkloadMonitor
 type WorkloadMonitorStatus struct {
 	// Operational indicates if the workload meets all operational requirements

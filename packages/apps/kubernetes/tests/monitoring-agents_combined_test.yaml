@@ -1,0 +1,100 @@
+suite: guest monitoring owns its operator in the agents release
+
+templates:
+  - templates/helmreleases/monitoring-agents.yaml
+
+values:
+  - values/common.yaml
+
+release:
+  name: kubernetes-test
+  namespace: tenant-test
+
+set:
+  addons.monitoringAgents.enabled: true
+
+tests:
+  - it: keeps the agents release and storage identity
+    asserts:
+      - equal:
+          path: spec.releaseName
+          value: cozy-monitoring-agents
+      - equal:
+          path: spec.targetNamespace
+          value: cozy-monitoring
+      - equal:
+          path: spec.storageNamespace
+          value: cozy-monitoring
+      - equal:
+          path: metadata.labels["cozystack.io/target-cluster-name"]
+          value: kubernetes-test
+
+  - it: includes the operator in its existing namespace
+    asserts:
+      - equal:
+          path: spec.values.victoria-metrics-operator.enabled
+          value: true
+      - equal:
+          path: spec.values.victoria-metrics-operator.namespaceOverride
+          value: cozy-victoria-metrics-operator
+
+  - it: does not allow valuesOverride to detach the operator
+    set:
+      addons.monitoringAgents.valuesOverride:
+        victoria-metrics-operator:
+          enabled: false
+          namespaceOverride: another-namespace
+    asserts:
+      - equal:
+          path: spec.values.victoria-metrics-operator.enabled
+          value: true
+      - equal:
+          path: spec.values.victoria-metrics-operator.namespaceOverride
+          value: cozy-victoria-metrics-operator
+
+  - it: retries without removing the operator while its webhook starts
+    asserts:
+      - equal:
+          path: spec.install.strategy.name
+          value: RetryOnFailure
+      - equal:
+          path: spec.upgrade.strategy.name
+          value: RetryOnFailure
+      - notExists:
+          path: spec.install.remediation
+      - notExists:
+          path: spec.upgrade.remediation
+
+  - it: updates native operator CRDs on both installation and upgrades
+    asserts:
+      - equal:
+          path: spec.install.crds
+          value: CreateReplace
+      - equal:
+          path: spec.upgrade.crds
+          value: CreateReplace
+
+  - it: retains namespace prerequisites without depending on the retired operator release
+    asserts:
+      - notContains:
+          path: spec.dependsOn
+          content:
+            name: kubernetes-test-cozy-victoria-metrics-operator
+            namespace: tenant-test
+      - contains:
+          path: spec.dependsOn
+          content:
+            name: kubernetes-test-prometheus-operator-crds
+            namespace: tenant-test
+      - contains:
+          path: spec.dependsOn
+          content:
+            name: kubernetes-test-cilium
+            namespace: tenant-test
+
+  - it: leaves monitoring disabled when the addon is off
+    set:
+      addons.monitoringAgents.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

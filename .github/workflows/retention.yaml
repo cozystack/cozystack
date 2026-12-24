@@ -25,7 +25,7 @@ name: Artifact Retention
 # Dry-run by default; flip the input or the RETENTION_APPLY repo variable to
 # actually delete. Deletion is irreversible.
 #
-# NOTE (admin): the cozystack-ci app installation token cannot delete here: it
+# NOTE (admin): the release App's installation token cannot delete here: it
 # lists package versions, yet DELETE of a listed version answered "404 Package
 # not found". This repository's GITHUB_TOKEN, with the job's packages: write
 # and no change to package settings, deleted the same version from a package
@@ -57,6 +57,8 @@ concurrency:
 
 jobs:
   prune:
+    environment: release
+    if: github.repository == 'cozystack/cozystack'
     name: Prune old GHCR temporary artifacts
     runs-on: ubuntu-latest
     permissions:
@@ -78,9 +80,13 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: read
+          permission-packages: read
 
       - name: Prune
         env:
@@ -131,7 +137,7 @@ jobs:
           # protected set is unknown.
           release_pr_shas="$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
             | jq -s -r --arg repo "$GITHUB_REPOSITORY" 'add[]
-              | select(.user.login == "cozystack-ci[bot]")
+              | select(.user.login == "cozystack-release[bot]" or .user.login == "cozystack-ci[bot]")
               | select(.head.repo.full_name == $repo)
               | select(.head.ref | test("^release-[0-9]+\\.[0-9]+\\.[0-9]+$"))
               | select(any(.labels[]?; .name == "release"))

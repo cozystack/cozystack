@@ -32,9 +32,6 @@
 {{-   if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $poolName) }}
 {{-     fail (printf "volume.pools key '%s' must be a valid DNS label (lowercase alphanumeric and hyphens, no dots)." $poolName) }}
 {{-   end }}
-{{-   if or (hasSuffix "-lock" $poolName) (hasSuffix "-readonly" $poolName) (hasSuffix "-public" $poolName) (eq "public" $poolName) }}
-{{-     fail (printf "volume.pools key '%s' must not be 'public' or end with '-lock', '-readonly' or '-public' (reserved for COSI resources)." $poolName) }}
-{{-   end }}
 {{-   if not $pool.diskType }}
 {{-     fail (printf "volume.pools.%s.diskType is required." $poolName) }}
 {{-   end }}
@@ -46,14 +43,42 @@
 {{-   end }}
 {{-   $_ := set $allPools $poolName $pool.diskType }}
 {{- end }}
+{{- $zoneNodeSelectors := dict }}
+{{- range $zoneName, $zone := ternary .Values.volume.zones dict (eq .Values.topology "MultiZone") }}
+{{-   if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $zoneName) }}
+{{-     fail (printf "volume.zones key %q must be a valid DNS label (lowercase alphanumeric and hyphens, no dots)." $zoneName) }}
+{{-   end }}
+{{-   with $zone.dataCenter }}
+{{-     if not (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" .) }}
+{{-       fail (printf "volume.zones.%s.dataCenter %q must be letters, digits, '-', '_' or '.', starting and ending with a letter or digit." $zoneName .) }}
+{{-     end }}
+{{-   end }}
+{{-   $selector := dict "topology.kubernetes.io/zone" $zoneName }}
+{{-   with $zone.nodeSelector }}
+{{-     $selector = fromYaml . }}
+{{- /* fromYaml reports a parse error as the one key "Error", holding a
+       message that starts with "error ". A selector on a label named Error
+       never looks like that, as a label value holds no space. The test is
+       cozy-lib.yaml.fromYaml's, inline to keep this field's message. */}}
+{{-     if and (eq (len $selector) 1) (hasPrefix "error " (toString (get $selector "Error"))) }}
+{{-       fail (printf "volume.zones.%s.nodeSelector must be a YAML map of node labels: %s" $zoneName (get $selector "Error")) }}
+{{-     end }}
+{{-     range $key, $value := $selector }}
+{{-       if not (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" $key) }}
+{{-         fail (printf "volume.zones.%s.nodeSelector key %q is not a valid label key." $zoneName $key) }}
+{{-       end }}
+{{-       if not (and (kindIs "string" $value) (regexMatch "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$" $value) (le (len $value) 63)) }}
+{{-         fail (printf "volume.zones.%s.nodeSelector value of %q must be a label value string." $zoneName $key) }}
+{{-       end }}
+{{-     end }}
+{{-   end }}
+{{-   $_ := set $zoneNodeSelectors $zoneName (printf "%s\n" (toYaml $selector)) }}
+{{- end }}
 {{- if eq .Values.topology "MultiZone" }}
 {{-   range $zoneName, $zone := .Values.volume.zones }}
 {{-     range $poolName, $pool := (dig "pools" dict $zone) }}
 {{-       if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $poolName) }}
 {{-         fail (printf "volume.zones.%s.pools key '%s' must be a valid DNS label." $zoneName $poolName) }}
-{{-       end }}
-{{-       if or (hasSuffix "-lock" $poolName) (hasSuffix "-readonly" $poolName) (hasSuffix "-public" $poolName) (eq "public" $poolName) }}
-{{-         fail (printf "volume.zones.%s.pools key '%s' must not be 'public' or end with '-lock', '-readonly' or '-public' (reserved for COSI resources)." $zoneName $poolName) }}
 {{-       end }}
 {{-       if not $pool.diskType }}
 {{-         fail (printf "volume.zones.%s.pools.%s.diskType is required." $zoneName $poolName) }}
@@ -76,10 +101,11 @@
 {{-   end }}
 {{- end }}
 
-{{- /* -lock-noretention is not a reserved suffix: releases with pools named
-       that way predate the class, and refusing the name would block their
-       upgrade. Only an actual clash between rendered class names fails,
-       across both pool paths and against the base classes. */ -}}
+{{- /* No pool name or suffix is reserved: a reserved suffix would refuse
+       names that collide with nothing and block the upgrade of releases
+       already using them each time a class variant is added. Only an
+       actual clash between rendered class names fails, across both pool
+       paths and against the base classes. */ -}}
 {{- if gt (len $allPools) 0 }}
 {{-   $classOwners := dict }}
 {{-   range $suffix := list "" "-lock" "-lock-noretention" }}
@@ -275,6 +301,9 @@ spec:
         defaultReplicaPlacement: "{{ sub .Values.replicationFactor 1 }}00"
         {{- end }}
         replicas: {{ .Values.master.replicas }}
+        {{- if eq (.Values.master.topologySpreadPolicy | default "hard") "soft" }}
+        topologySpreadConstraints: ""
+        {{- end }}
         {{- /* An explicit null is dropped before schema validation, so neither
                bound sees it, and the master exits on the empty flag it renders. */}}
         volumeSizeLimitMB: {{ required "master.volumeSizeLimitMB must be set" .Values.master.volumeSizeLimitMB }}
@@ -307,7 +336,7 @@ spec:
       volumes:
         {{- if eq .Values.topology "Simple" }}
         {{- range $poolName, $pool := .Values.volume.pools }}
-        {{ $poolName }}:
+        {{ $poolName | quote }}:
           replicas: {{ ternary $pool.replicas $.Values.volume.replicas (hasKey $pool "replicas") }}
 {{- $poolResources := include "cozy-lib.resources.defaultingSanitize" (list ($pool.resourcesPreset | default $.Values.volume.resourcesPreset) (default dict $pool.resources) $) | fromYaml }}
           resources: {{- toYaml $poolResources | nindent 12 }}
@@ -329,7 +358,7 @@ spec:
         {{- end }}
         {{- else if eq .Values.topology "MultiZone" }}
         {{- range $zoneName, $zone := .Values.volume.zones }}
-        {{ $zoneName }}:
+        {{ $zoneName | quote }}:
           replicas: {{ ternary $zone.replicas $.Values.volume.replicas (hasKey $zone "replicas") }}
           resources: {{- toYaml $volumeResources | nindent 12 }}
           extraEnvironmentVars:
@@ -342,13 +371,8 @@ spec:
             storageClass: {{ . | quote }}
             {{- end }}
             maxVolumes: 0
-          nodeSelector: |
-            {{- with $zone.nodeSelector }}
-{{ . | indent 12 }}
-            {{- else }}
-            topology.kubernetes.io/zone: {{ $zoneName }}
-            {{- end }}
-          dataCenter: {{ $zone.dataCenter | default $zoneName }}
+          nodeSelector: {{ get $zoneNodeSelectors $zoneName | quote }}
+          dataCenter: {{ $zone.dataCenter | default $zoneName | quote }}
           {{- if $.Values.volume.diskType }}
           extraArgs:
           - "-disk={{ $.Values.volume.diskType }}"
@@ -356,7 +380,7 @@ spec:
         {{- end }}
         {{- range $zoneName, $zone := .Values.volume.zones }}
         {{- range $poolName, $pool := (dig "pools" dict $zone) }}
-        {{ $zoneName }}-{{ $poolName }}:
+        {{ printf "%s-%s" $zoneName $poolName | quote }}:
           replicas: {{ ternary $pool.replicas (ternary $zone.replicas $.Values.volume.replicas (hasKey $zone "replicas")) (hasKey $pool "replicas") }}
 {{- $poolResources := include "cozy-lib.resources.defaultingSanitize" (list ($pool.resourcesPreset | default $.Values.volume.resourcesPreset) (default dict $pool.resources) $) | fromYaml }}
           resources: {{- toYaml $poolResources | nindent 12 }}
@@ -373,13 +397,8 @@ spec:
             storageClass: {{ . | quote }}
             {{- end }}
             maxVolumes: 0
-          nodeSelector: |
-            {{- with $zone.nodeSelector }}
-{{ . | indent 12 }}
-            {{- else }}
-            topology.kubernetes.io/zone: {{ $zoneName }}
-            {{- end }}
-          dataCenter: {{ $zone.dataCenter | default $zoneName }}
+          nodeSelector: {{ get $zoneNodeSelectors $zoneName | quote }}
+          dataCenter: {{ $zone.dataCenter | default $zoneName | quote }}
           extraArgs:
           - "-disk={{ $pool.diskType }}"
         {{- end }}
@@ -394,7 +413,7 @@ spec:
         {{- end }}
         replicas: {{ .Values.filer.replicas }}
         s3:
-          domainName: {{ .Values.host | default (printf "s3.%s" $host) }}
+          domainName: {{ .Values.host | default (printf "s3.%s" $host) | quote }}
 {{- $filerResources := include "cozy-lib.resources.defaultingSanitize" (list .Values.filer.resourcesPreset .Values.filer.resources $) | fromYaml }}
         resources: {{- toYaml $filerResources | nindent 10 }}
         extraEnvironmentVars:
@@ -404,7 +423,7 @@ spec:
         ingress:
           enabled: {{ not (empty $ingress) }}
           className: {{ $ingress }}
-          host: {{ .Values.host | default (printf "s3.%s" $host) }}
+          host: {{ .Values.host | default (printf "s3.%s" $host) | quote }}
           annotations:
             # Limit single PUT request to 5GB to enforce multipart uploads for large files.
             # This prevents issues with large file uploads and reduces support load.
@@ -427,7 +446,7 @@ spec:
             {{- end }}
           tls:
             - hosts:
-              - {{ .Values.host | default (printf "s3.%s" $host) }}
+              - {{ .Values.host | default (printf "s3.%s" $host) | quote }}
               {{- /* Operator wildcard mode: no per-host secret — ingress-nginx
                      falls back to the default SSL certificate while the tls
                      section keeps the HTTP-to-HTTPS redirect enforced. */}}

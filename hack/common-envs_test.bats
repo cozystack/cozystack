@@ -144,6 +144,22 @@ load test_helper
   echo "$out" | grep -q -- '--push=0 --load=1'
 }
 
+@test "a PUSH=1 or LOAD=1 on the make command line cannot undo the OCI_EXPORT_DIR guard" {
+  # A make command-line variable skips a plain assignment in the makefile, so
+  # this is the path the environment case above does not reach.
+  out=$(make -n -C packages/system/cozystack-controller image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b OCI_EXPORT_DIR=/tmp/ocitest PUSH=1)
+  echo "$out" | grep -q -- '--push=0 --load=0' || { echo "FAIL: command-line PUSH=1 pushes under OCI_EXPORT_DIR"; false; }
+  out=$(make -n -C packages/system/cozystack-controller image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b OCI_EXPORT_DIR=/tmp/ocitest LOAD=1)
+  echo "$out" | grep -q -- '--push=0 --load=0' || { echo "FAIL: command-line LOAD=1 loads under OCI_EXPORT_DIR"; false; }
+}
+
+@test "an empty PUSH or LOAD on the make command line falls back to the default" {
+  out=$(make -n -C packages/system/cozystack-controller image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b PUSH= LOAD=)
+  echo "$out" | grep -q -- '--push=1 --load=0' || { echo "FAIL: empty command-line PUSH/LOAD reach buildx as empty flags"; false; }
+  out=$(make -n -C packages/system/cozystack-controller image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b PUSH= LOAD=1)
+  echo "$out" | grep -q -- '--push=0 --load=1' || { echo "FAIL: empty command-line PUSH ignores LOAD=1"; false; }
+}
+
 @test "SBOM=1 attaches an SPDX attestation from a scanner pinned by digest and a mode=min provenance, and the default builds none" {
   # An image built with an attestation is an index, not a plain manifest, which
   # the stitch and the gate have to read, so it stays off unless a build asks.
@@ -200,6 +216,30 @@ load test_helper
   rm -rf "$tmp"
   echo "$out" | grep -q -- '--cache-from type=registry,ref=[^ ]*/img:buildcache-arm64 '
   echo "$out" | grep -q -- '--cache-to type=registry,ref=[^ ]*/img:buildcache-arm64,'
+}
+
+@test "CACHE_FROM_TAGS imports every cache it lists and the build still writes only CACHE_TAG" {
+  # A release line imports its own cache and main's, whose Dockerfiles drift
+  # away from the line's over time.
+  pkg=packages/system/cozystack-controller
+  out=$(make -n -C "$pkg" image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b WRITE_CACHE=1 CACHE_TAG=buildcache-release-1.7 'CACHE_FROM_TAGS=buildcache-release-1.7 buildcache')
+  echo "$out" | grep -q -- '--cache-from type=registry,ref=[^ ]*/cozystack-controller:buildcache-release-1.7 '
+  echo "$out" | grep -q -- '--cache-from type=registry,ref=[^ ]*/cozystack-controller:buildcache '
+  echo "$out" | grep -q -- '--cache-to type=registry,ref=[^ ]*/cozystack-controller:buildcache-release-1.7,'
+  # A failed cache write must not fail the build: OCIR refuses a blob upload now
+  # and then.
+  echo "$out" | grep -q -- '--cache-to type=registry,ref=[^ ]*/cozystack-controller:buildcache-release-1.7,[^ ]*ignore-error=true'
+  [ "$(echo "$out" | grep -o -- '--cache-to' | wc -l)" -eq 1 ]
+  # Importing from several caches writes none of them unless WRITE_CACHE=1:
+  # PR builds and the amd64 rc build only read.
+  for write in '' WRITE_CACHE=0; do
+    out=$(make -n -C "$pkg" image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b $write 'CACHE_FROM_TAGS=buildcache-release-1.7 buildcache')
+    [ "$(echo "$out" | grep -o -- '--cache-from' | wc -l)" -eq 2 ]
+    [ "$(echo "$out" | grep -o -- '--cache-to' | wc -l)" -eq 0 ]
+  done
+  # Without it, a build imports exactly the one cache it would write.
+  out=$(make -n -C "$pkg" image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b)
+  [ "$(echo "$out" | grep -o -- '--cache-from' | wc -l)" -eq 1 ]
 }
 
 @test "the kamaji provider image is pushed under the build's IMAGE_TAG like every other image" {

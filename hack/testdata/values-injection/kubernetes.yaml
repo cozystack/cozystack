@@ -1,0 +1,22 @@
+profiles:
+  # addons.hami.*: HAMi runs on top of the GPU operator
+  - addons: {gpuOperator: {enabled: true}}
+  # addons.ouroboros.*: ouroboros fixes hairpin NAT for the tenant ingress-nginx
+  - addons: {ingressNginx: {enabled: true}}
+  # addons.verticalPodAutoscaler.*: the VPA is installed with the monitoring agents
+  - addons: {monitoringAgents: {enabled: true}}
+  # controlPlane.apiServer.extraVolumeMounts[0].*: a mount must name a volume declared in extraVolumes
+  - controlPlane:
+      apiServer:
+        extraVolumes: [{name: authn, configMap: {name: authn}}]
+        extraVolumeMounts: [{name: authn, mountPath: /etc/kubernetes/authn}]
+  # proxmox.*: the proxmox substrate with the settings its templates require
+  - substrate: proxmox
+    proxmox:
+      dnsServers: ["10.0.0.1"]
+      allowedNodes: ["pve1"]
+      ipv4Config: {addresses: ["10.0.0.10-10.0.0.20"], gateway: "10.0.0.1", prefix: 24}
+      ccm: {credentialsSecretName: pve}
+      csi: {credentialsSecretName: pve, storageClasses: [{name: fast, storage: local-lvm}]}
+  # oidc.customConfig.*, oidc.users[*]: a tenant-supplied issuer
+  - oidc: {mode: CustomConfig, customConfig: {secretRef: {name: authn}}}

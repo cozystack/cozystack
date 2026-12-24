@@ -1,7 +1,6 @@
 {{- $solver := (index .Values._cluster "solver") | default "http01" }}
 {{- $clusterIssuer := (index .Values._cluster "issuer-name") | default "letsencrypt-prod" }}
 {{- $ingress := .Values._namespace.ingress }}
-{{- $host := include "cozy-lib.ns-host-required" . }}
 {{- $wildcardSecret := (index .Values._cluster "wildcard-secret-name") | default "" }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -19,14 +18,14 @@ metadata:
     cert-manager.io/cluster-issuer: {{ $clusterIssuer }}
     {{- end }}
     {{- if .Values.whitelistHTTP }}
-    nginx.ingress.kubernetes.io/whitelist-source-range: "{{ join "," (.Values.whitelist | default "0.0.0.0/32") }}"
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ include "bootbox.whitelist" .Values.whitelist | default "0.0.0.0/32" | quote }}
     {{- end }}
   {{- end }}
 spec:
   ingressClassName: {{ $ingress }}
   tls:
     - hosts:
-        - "{{ printf "bootbox.%s" (.Values.host | default $host) }}"
+        - {{ include "bootbox.host" . | quote }}
       {{- /* Operator wildcard mode: no per-host secret — ingress-nginx falls
              back to the default SSL certificate while the tls section keeps
              the HTTP-to-HTTPS redirect enforced. */}}
@@ -34,7 +33,7 @@ spec:
       secretName: bootbox-tls
       {{- end }}
   rules:
-    - host: "{{ printf "bootbox.%s" (.Values.host | default $host) }}"
+    - host: {{ include "bootbox.host" . | quote }}
       http:
         paths:
           - path: /

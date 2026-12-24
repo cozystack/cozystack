@@ -1,0 +1,145 @@
+diff --git a/satellite/src/main/java/com/linbit/linstor/layer/drbd/DrbdLayer.java b/satellite/src/main/java/com/linbit/linstor/layer/drbd/DrbdLayer.java
+index f7c6a5747..a83f18093 100644
+--- a/satellite/src/main/java/com/linbit/linstor/layer/drbd/DrbdLayer.java
++++ b/satellite/src/main/java/com/linbit/linstor/layer/drbd/DrbdLayer.java
+@@ -960,7 +960,9 @@ public class DrbdLayer implements DeviceLayer
+         }
+         if (!initializedVlmNrList.isEmpty())
+         {
+-            sendNotifyCtrlVlmNrsWereInitialized(drbdRscDataRef, initializedVlmNrList);
++            // The controller is notified only after the file system exists. Once it sets DRBD_INITIALIZED this
++            // method is never entered again for these volumes, so a failure below must leave the flag unset to get
++            // the file system created on the next run.
+ 
+             // TODO we should move the mkfs outside of the devMgr, but that is a different issue/MR
+             Resource rsc = drbdRscDataRef.getAbsResource();
+@@ -991,6 +993,7 @@ public class DrbdLayer implements DeviceLayer
+                     }
+                 }
+             }
++            sendNotifyCtrlVlmNrsWereInitialized(drbdRscDataRef, initializedVlmNrList);
+         }
+     }
+ 
+@@ -1005,29 +1008,35 @@ public class DrbdLayer implements DeviceLayer
+                 @Nullable DrbdResource drbdResource = drbdState.getDrbdResource(rscNameStr);
+                 if (drbdResource != null)
+                 {
+-                    ReadyForPrimaryNotifier resourceObserver = new ReadyForPrimaryNotifier(rscNameStr, syncObj);
++                    ReadyForPrimaryNotifier resourceObserver = new ReadyForPrimaryNotifier(
++                        rscNameStr,
++                        syncObj,
++                        !drbdRscData.getAbsResource().isDrbdDiskless()
++                    );
+                     drbdState.addObserver(resourceObserver, DrbdStateTracker.OBS_DISK);
+-                    if (!resourceObserver.hasValidStateForPrimary(drbdResource))
++                    try
+                     {
++                        // evaluate once per iteration: the events thread may change the state between two checks
++                        boolean ready = resourceObserver.hasValidStateForPrimary(drbdResource);
+                         long now = System.currentTimeMillis();
+                         final long waitUntil = now + HAS_VALID_STATE_FOR_PRIMARY_TIMEOUT;
+-                        while (now < waitUntil)
++                        while (!ready && now < waitUntil)
+                         {
+                             syncObj.wait(waitUntil - now);
+-                            if (resourceObserver.hasValidStateForPrimary(drbdResource))
+-                            {
+-                                break;
+-                            }
++                            ready = resourceObserver.hasValidStateForPrimary(drbdResource);
+                             now = System.currentTimeMillis();
+                         }
++                        if (!ready)
++                        {
++                            throw new StorageException(
++                                "Device did not get ready within " + HAS_VALID_STATE_FOR_PRIMARY_TIMEOUT + "ms"
++                            );
++                        }
+                     }
+-                    if (!resourceObserver.hasValidStateForPrimary(drbdResource))
++                    finally
+                     {
+-                        throw new StorageException(
+-                            "Device did not get ready within " + HAS_VALID_STATE_FOR_PRIMARY_TIMEOUT + "ms"
+-                        );
++                        drbdState.removeObserver(resourceObserver);
+                     }
+-                    drbdState.removeObserver(resourceObserver);
+                 }
+             }
+         }
+diff --git a/satellite/src/main/java/com/linbit/linstor/layer/drbd/helper/ReadyForPrimaryNotifier.java b/satellite/src/main/java/com/linbit/linstor/layer/drbd/helper/ReadyForPrimaryNotifier.java
+index 031383f18..27419ea1c 100644
+--- a/satellite/src/main/java/com/linbit/linstor/layer/drbd/helper/ReadyForPrimaryNotifier.java
++++ b/satellite/src/main/java/com/linbit/linstor/layer/drbd/helper/ReadyForPrimaryNotifier.java
+@@ -10,11 +10,17 @@ public class ReadyForPrimaryNotifier implements ResourceObserver
+ {
+     private final String rscName;
+     private final Object syncObj;
++    private final boolean localDiskful;
+ 
+-    public ReadyForPrimaryNotifier(String rscNameRef, Object syncObjRef)
++    /**
++     * @param localDiskfulRef whether the local resource is diskful. A diskful volume reports DISKLESS before its
++     *     backing device is attached, so for a diskful resource DISKLESS does not count as ready.
++     */
++    public ReadyForPrimaryNotifier(String rscNameRef, Object syncObjRef, boolean localDiskfulRef)
+     {
+         rscName = rscNameRef;
+         syncObj = syncObjRef;
++        localDiskful = localDiskfulRef;
+     }
+ 
+     @Override
+@@ -43,12 +49,12 @@ public class ReadyForPrimaryNotifier implements ResourceObserver
+                 drbdVlm ->
+                     drbdVlm.getDiskState().oneOf(
+                         DiskState.CONSISTENT,
+-                        DiskState.DISKLESS,
+                         DiskState.FAILED,
+                         DiskState.INCONSISTENT,
+                         DiskState.OUTDATED,
+                         DiskState.UP_TO_DATE
+-                    )
++                    ) ||
++                    (!localDiskful && drbdVlm.getDiskState() == DiskState.DISKLESS)
+         );
+     }
+ 
+diff --git a/server/src/main/java/com/linbit/linstor/storage/utils/MkfsUtils.java b/server/src/main/java/com/linbit/linstor/storage/utils/MkfsUtils.java
+index 2a63f3b64..b03ce0bf1 100644
+--- a/server/src/main/java/com/linbit/linstor/storage/utils/MkfsUtils.java
++++ b/server/src/main/java/com/linbit/linstor/storage/utils/MkfsUtils.java
+@@ -139,13 +139,14 @@ public class MkfsUtils
+         {
+             if (vlmData.checkFileSystem())
+             {
+-                vlmData.disableCheckFileSystem();
++                // the flag is cleared only once the volume is dealt with, so a failure retries on the next run
+                 AbsVolume<Resource> vlm = vlmData.getVolume();
+ 
+                 // A volume being deleted may already have lost its backing device, so never create a
+                 // file system on it.
+                 if (((Volume) vlm).getFlags().isSomeSet(Volume.Flags.DELETE, Volume.Flags.DRBD_DELETE))
+                 {
++                    vlmData.disableCheckFileSystem();
+                     continue;
+                 }
+ 
+@@ -175,6 +176,7 @@ public class MkfsUtils
+                             vlmDfn.getVolumeNumber().value,
+                             rscDfn.getName().displayValue
+                         );
++                        vlmData.disableCheckFileSystem();
+                         continue;
+                     }
+                     Optional<String> optFsType = MkfsUtils.hasFileSystem(
+@@ -289,6 +291,7 @@ public class MkfsUtils
+                     }
+                     // else Check for mismatch?
+                 }
++                vlmData.disableCheckFileSystem();
+             }
+         }
+     }

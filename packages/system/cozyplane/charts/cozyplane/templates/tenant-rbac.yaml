@@ -23,9 +23,11 @@ rules:
       - vpcpeerings
       - securitygroups
       - floatingips
+      - portclaims
       - natgateways
       - routetables
       - routes
+      - vpcendpoints
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["sdn.cozystack.io"]
     resources:
@@ -34,9 +36,11 @@ rules:
       - vpcpeerings/status
       - securitygroups/status
       - floatingips/status
+      - portclaims/status
       - natgateways/status
       - routetables/status
       - routes/status
+      - vpcendpoints/status
     verbs: ["get"]
 
   {{- /* Granting the virtual verbs in an aggregated edit role is not an
@@ -67,7 +71,9 @@ rules:
       - vpcpeerings
       - securitygroups
       - floatingips
+      - portclaims
       - natgateways
       - routetables
       - routes
+      - vpcendpoints
     verbs: ["get", "list", "watch"]

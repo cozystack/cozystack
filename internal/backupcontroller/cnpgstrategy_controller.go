@@ -44,6 +44,7 @@ const (
 	cnpgClusterLabel        = "cnpg.io/cluster"
 	cnpgBackupPhaseComplete = "completed"
 	cnpgBackupPhaseFailed   = "failed"
+	cnpgBackupPhasePending  = "pending"
 	cnpgBackupPhaseStarted  = "started"
 	cnpgBackupPhaseRunning  = "running"
 
@@ -106,6 +107,10 @@ const (
 	// the grace window is exhausted. Without it the RestoreJob sits non-terminal
 	// for up to the whole window with nothing on .status explaining the wait.
 	restoreCondBootstrapDisablePending = "BootstrapDisablePending"
+
+	// Ready reason on a RestoreJob while Helm is still installing or upgrading
+	// the target app, so the restore has not touched it yet.
+	cnpgReasonWaitingForTargetInstall = "WaitingForTargetInstall"
 
 	// Default deadline on the time a RestoreJob can spend waiting for the
 	// target Cluster to reach a healthy state. Tenants override this via
@@ -186,10 +191,10 @@ const (
 	// recorded in DestinationWriteHeld when that is later. Retrying the WAL
 	// archive destination write is counted from the first failure since the
 	// last successful write or the last wait for another backup or a
-	// restore. A Backup that exists is not capped: CloudNativePG keeps a
-	// healthy one pending while another backup of the same Cluster runs, or
-	// while it restarts one on another instance, so no fixed deadline tells
-	// those apart from a stuck one.
+	// restore. It also caps how long a Backup that exists may stay stalled
+	// (see backupCondCNPGBackupStalled). A Backup queued behind a started or
+	// running backup of the same Cluster, or one that has started, is not
+	// capped.
 	cnpgDefaultBackupDeadline = 30 * time.Minute
 
 	cnpgClusterHealthyPhase = "Cluster in healthy state"
@@ -237,6 +242,10 @@ const (
 	// cannot be lost to a failed BackupJob status write after the attach.
 	cnpgPluginAttachedAtAnnotation = "backups.cozystack.io/barman-plugin-attached-at"
 
+	// CloudNativePG's utils.FencedInstanceAnnotation: a JSON list of fenced
+	// instance names, "*" for all of them.
+	cnpgFencedInstancesAnnotation = "cnpg.io/fencedInstances"
+
 	// Annotation on the ObjectStore carrying, as RFC 3339, when a backup job
 	// last changed its configuration. It is written by the apply that makes
 	// the change, so it cannot be lost apart from it.
@@ -262,6 +271,21 @@ const (
 	// attach or of a destination change, may be before it is taken as
 	// corrupt rather than as written by a leader whose clock ran ahead.
 	cnpgAttachClockSkewTolerance = 5 * time.Minute
+
+	// Condition Type recorded while the job's cnpg.io/Backup is pending and no
+	// backup of the Cluster is started or running. Its LastTransitionTime to
+	// True starts the cnpgDefaultBackupDeadline count; False, written in any
+	// other phase of the Backup, while it is queued behind a running backup,
+	// or once the Backup is deleted outside the driver, ends it.
+	backupCondCNPGBackupStalled = "CNPGBackupStalled"
+
+	// Reason of a True backupCondCNPGBackupStalled persisted before the
+	// driver deletes the Backup it gives up on. Only a Backup missing under
+	// this reason fails the job; one missing under any other was deleted by
+	// someone else.
+	cnpgStallAbandoningReason = "Abandoning"
+
+	cnpgEventInvolvedUIDField = "involvedObject.uid"
 
 	cnpgPodRoleLabel    = "cnpg.io/podRole"
 	cnpgPodRoleInstance = "instance"
@@ -385,6 +409,19 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 	existingBackup, err := r.findCNPGBackupForJob(ctx, j)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if stalled := apimeta.FindStatusCondition(j.Status.Conditions, backupCondCNPGBackupStalled); existingBackup == nil && stalled != nil && stalled.Status == metav1.ConditionTrue {
+		if stalled.Reason == cnpgStallAbandoningReason {
+			// The pass that gave up deleted the Backup and lost the status
+			// write; creating a new Backup would restart a job that failed.
+			return r.markBackupJobFailed(ctx, j, cnpgStallFailedMessage(stalled.Message))
+		}
+		// Someone else deleted the stalled Backup. The one created below is
+		// a fresh attempt, and its stall, if any, counts from its own start.
+		endCNPGStall(j, "BackupDeleted", "the stalled cnpg.io/Backup was deleted outside the driver")
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	rollout := apimeta.FindStatusCondition(j.Status.Conditions, backupCondPluginRolledOut)
 	awaitingRollout := existingBackup == nil && rollout != nil && rollout.Status == metav1.ConditionFalse
@@ -601,7 +638,17 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 			logger.Info("ignoring an unusable attach record another backup job left",
 				"cluster", clusterName, "annotation", cnpgPluginAttachedAtAnnotation, "error", err)
 		} else if time.Since(recorded) < cnpgDefaultBackupDeadline {
-			pending, err := r.cnpgPluginRolloutPending(ctx, j.Namespace, clusterName, attachment, metav1.NewTime(recorded))
+			var pending string
+			if attachment.fenced {
+				// A fenced Cluster is neither healthy nor ready until the
+				// fence is lifted, however far the rollout got, so only an
+				// instance pod older than the attach shows it unfinished.
+				// Past that the Backup is created, and the bound on a
+				// stalled Backup applies to it.
+				pending, err = r.cnpgInstancePodsPending(ctx, j.Namespace, clusterName, metav1.NewTime(recorded), false)
+			} else {
+				pending, err = r.cnpgPluginRolloutPending(ctx, j.Namespace, clusterName, attachment, metav1.NewTime(recorded))
+			}
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -647,6 +694,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		if j.Status.BackupRef != nil {
 			return ctrl.Result{}, nil
 		}
+		endCNPGStall(j, "BackupCompleted", "cnpg.io Backup completed")
 		destination, err := cnpgArtifactDestination(cnpgBackup, rendered)
 		if err != nil {
 			return r.markBackupJobFailed(ctx, j, fmt.Sprintf("refusing to create the Backup artifact: %v", err))
@@ -656,7 +704,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		if destination.ServerName != "" {
 			serverName = destination.ServerName
 		}
-		artifact, err := r.createCNPGBackupArtifact(ctx, j, resolved, cnpgBackup, clusterName, serverName, attachment.flavor, destination, rendered, app)
+		artifact, err := r.createCNPGBackupArtifact(ctx, j, resolved, cnpgBackup, clusterName, serverName, attachment.flavor, attachment.imageName, destination, rendered, app)
 		if err != nil {
 			return r.failBackupArtifact(ctx, j, err)
 		}
@@ -678,23 +726,235 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 	case cnpgBackupPhaseFailed:
 		// CloudNativePG does not reconcile a Backup out of a terminal phase,
 		// so waiting on a failed one cannot change the outcome.
-		return r.markBackupJobFailed(ctx, j, cnpgBackupFailedMessage(cnpgBackup, message))
+		failed := cnpgBackupFailedMessage(cnpgBackup, message)
+		endCNPGStall(j, "BackupFailed", failed)
+		return r.markBackupJobFailed(ctx, j, failed)
+
+	case cnpgBackupPhasePending:
+		return r.waitOnPendingCNPGBackup(ctx, j, cnpgBackup, clusterName)
 
 	default:
 		waiting := fmt.Sprintf("waiting for cnpg.io/Backup %s/%s, phase %q",
 			cnpgBackup.Namespace, cnpgBackup.Name, phase)
+		ended := endCNPGStall(j, "BackupProgressing", waiting)
 		if apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 			Type:    "Ready",
 			Status:  metav1.ConditionFalse,
 			Reason:  "WaitingForCNPGBackup",
 			Message: waiting,
-		}) {
+		}) || ended {
 			if err := r.Status().Update(ctx, j); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
 		return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
 	}
+}
+
+// waitOnPendingCNPGBackup bounds a pending Backup unless another backup of
+// the Cluster is started or running. CloudNativePG keeps a Backup pending
+// behind one that is (waitIfOtherBackupsRunning), which is healthy. With none,
+// a pending Backup waits on the instance to run on, which can be missing or
+// not ready for as long as the Cluster is fenced. Which pending Backup
+// CloudNativePG lets through first is left to it: the decision reads only
+// whether a backup of the Cluster executes.
+func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *backupsv1alpha1.BackupJob, b *cnpgtypes.Backup, clusterName string) (ctrl.Result, error) {
+	running, pending, err := r.cnpgClusterBackups(ctx, r.Client, b, clusterName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if running != nil {
+		waiting := fmt.Sprintf("cnpg.io/Backup %s/%s is queued behind cnpg.io/Backup %s/%s of the same Cluster, phase %q",
+			b.Namespace, b.Name, running.Namespace, running.Name, running.Status.Phase)
+		ended := endCNPGStall(j, "Queued", waiting)
+		if apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  "WaitingForCNPGBackup",
+			Message: waiting,
+		}) || ended {
+			if err := r.Status().Update(ctx, j); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+	}
+
+	stall := fmt.Sprintf("cnpg.io/Backup %s/%s is pending and CloudNativePG runs no backup of the Cluster: %s",
+		b.Namespace, b.Name, r.cnpgBackupPendingReason(ctx, b, pending))
+	stallStarted := !apimeta.IsStatusConditionTrue(j.Status.Conditions, backupCondCNPGBackupStalled)
+	apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+		Type:    backupCondCNPGBackupStalled,
+		Status:  metav1.ConditionTrue,
+		Reason:  "NotStarted",
+		Message: stall,
+	})
+	if cnpgStallExpired(apimeta.FindStatusCondition(j.Status.Conditions, backupCondCNPGBackupStalled)) {
+		// The cache can still show pending a backup that has started, and
+		// the conditional delete below sees only this Backup. A running one
+		// found now leaves the Backup queued, and the stall ends here so the
+		// next one counts afresh and an Abandoning reason left by a pass
+		// whose delete failed is cleared.
+		running, _, err := r.cnpgClusterBackups(ctx, r.apiReader(), b, clusterName)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if running != nil {
+			endCNPGStall(j, "Queued", fmt.Sprintf("cnpg.io/Backup %s/%s is queued behind cnpg.io/Backup %s/%s of the same Cluster, phase %q",
+				b.Namespace, b.Name, running.Namespace, running.Name, running.Status.Phase))
+			if err := r.Status().Update(ctx, j); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+		}
+		// Persisted only once the job is about to delete, so a pass that
+		// finds the Backup gone tells this give-up from a delete by someone
+		// else, and a recheck that failed claims nothing.
+		apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+			Type:    backupCondCNPGBackupStalled,
+			Status:  metav1.ConditionTrue,
+			Reason:  cnpgStallAbandoningReason,
+			Message: stall,
+		})
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, err
+		}
+		// Conditional on the Backup as read: one CloudNativePG started since
+		// fails the delete with Conflict and is waited on instead.
+		uid, rv := b.UID, b.ResourceVersion
+		if err := r.Delete(ctx, b, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		return r.markBackupJobFailed(ctx, j, cnpgStallFailedMessage(stall))
+	}
+	if apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+		Type:    "Ready",
+		Status:  metav1.ConditionFalse,
+		Reason:  "WaitingForCNPGBackup",
+		Message: fmt.Sprintf("%s; the BackupJob fails if this lasts %s", stall, cnpgDefaultBackupDeadline),
+	}) || stallStarted {
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+}
+
+// cnpgClusterBackups returns a started or running backup of the Cluster other
+// than b, if any, and otherwise the Cluster's other unfinished backups.
+func (r *BackupJobReconciler) cnpgClusterBackups(ctx context.Context, reader client.Reader, b *cnpgtypes.Backup, clusterName string) (running *cnpgtypes.Backup, pending []cnpgtypes.Backup, err error) {
+	list := &cnpgtypes.BackupList{}
+	if err := reader.List(ctx, list, client.InNamespace(b.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	for i := range list.Items {
+		item := &list.Items[i]
+		if item.Spec.Cluster.Name != clusterName || item.UID == b.UID {
+			continue
+		}
+		switch phase := item.Status.Phase; {
+		case cnpgBackupExecuting(phase):
+			return item, nil, nil
+		case phase != cnpgBackupPhaseComplete && phase != cnpgBackupPhaseFailed:
+			pending = append(pending, *item)
+		}
+	}
+	return nil, pending, nil
+}
+
+func cnpgBackupExecuting(phase string) bool {
+	return phase == cnpgBackupPhaseStarted || phase == cnpgBackupPhaseRunning
+}
+
+// cnpgBackupPendingReason returns the newest Warning event CloudNativePG
+// recorded on b, the only place it says why it keeps a Backup pending. When b
+// carries none, the newest one on another pending backup of the Cluster
+// stands in: CloudNativePG records the cause on whichever of them it tries,
+// and the others wait on the same instance. The events are read uncached and
+// by the Backup's UID, so the driver needs no cluster-wide watch on events.
+func (r *BackupJobReconciler) cnpgBackupPendingReason(ctx context.Context, b *cnpgtypes.Backup, others []cnpgtypes.Backup) string {
+	newest, err := r.newestCNPGWarning(ctx, b)
+	if err != nil {
+		getLogger(ctx).Info("cannot read the events of the cnpg.io/Backup", "backup", b.Name, "error", err.Error())
+		return fmt.Sprintf("the reason CloudNativePG recorded cannot be read: %v", err)
+	}
+	if newest != nil {
+		return fmt.Sprintf("%s: %s", newest.Reason, newest.Message)
+	}
+	var from *cnpgtypes.Backup
+	for i := range others {
+		e, err := r.newestCNPGWarning(ctx, &others[i])
+		if err != nil {
+			getLogger(ctx).Info("cannot read the events of the cnpg.io/Backup", "backup", others[i].Name, "error", err.Error())
+			continue
+		}
+		if e != nil && (newest == nil || cnpgEventTime(e).After(cnpgEventTime(newest))) {
+			newest, from = e, &others[i]
+		}
+	}
+	if newest == nil {
+		return "CloudNativePG recorded no warning event on it or on another pending backup of the Cluster"
+	}
+	return fmt.Sprintf("%s: %s (recorded on cnpg.io/Backup %s/%s, also pending)",
+		newest.Reason, newest.Message, from.Namespace, from.Name)
+}
+
+func (r *BackupJobReconciler) newestCNPGWarning(ctx context.Context, b *cnpgtypes.Backup) (*corev1.Event, error) {
+	events := &corev1.EventList{}
+	if err := r.apiReader().List(ctx, events,
+		client.InNamespace(b.Namespace),
+		client.MatchingFields{cnpgEventInvolvedUIDField: string(b.UID)},
+	); err != nil {
+		return nil, err
+	}
+	var newest *corev1.Event
+	for i := range events.Items {
+		e := &events.Items[i]
+		if e.Type != corev1.EventTypeWarning {
+			continue
+		}
+		if newest == nil || cnpgEventTime(e).After(cnpgEventTime(newest)) {
+			newest = e
+		}
+	}
+	return newest, nil
+}
+
+func cnpgEventTime(e *corev1.Event) time.Time {
+	switch {
+	case e.Series != nil && !e.Series.LastObservedTime.IsZero():
+		return e.Series.LastObservedTime.Time
+	case !e.LastTimestamp.IsZero():
+		return e.LastTimestamp.Time
+	case !e.EventTime.IsZero():
+		return e.EventTime.Time
+	}
+	return e.CreationTimestamp.Time
+}
+
+// endCNPGStall flips a True backupCondCNPGBackupStalled to False, so a later
+// stall counts from its own start, and reports whether it did; the caller
+// persists the change. A job that never stalled gets no condition.
+func endCNPGStall(j *backupsv1alpha1.BackupJob, reason, message string) bool {
+	if !apimeta.IsStatusConditionTrue(j.Status.Conditions, backupCondCNPGBackupStalled) {
+		return false
+	}
+	return apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+		Type:    backupCondCNPGBackupStalled,
+		Status:  metav1.ConditionFalse,
+		Reason:  reason,
+		Message: message,
+	})
+}
+
+func cnpgStallExpired(stalled *metav1.Condition) bool {
+	return stalled != nil && stalled.Status == metav1.ConditionTrue &&
+		time.Since(stalled.LastTransitionTime.Time) > cnpgDefaultBackupDeadline
+}
+
+func cnpgStallFailedMessage(stall string) string {
+	return fmt.Sprintf("%s, for longer than %s; deleted the cnpg.io/Backup so it does not run later with no Backup recording it",
+		stall, cnpgDefaultBackupDeadline)
 }
 
 // cnpgBackupFailedMessage carries the error CloudNativePG recorded. When the
@@ -843,9 +1103,11 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 	attachment := cnpgPluginAttachment{
 		serverName:    serverName,
 		flavor:        cnpgImageFlavor(existing.Spec.ImageName),
+		imageName:     existing.Spec.ImageName,
 		clusterStatus: existing.Status,
 	}
 	attachment.attachedAt = existing.Annotations[cnpgPluginAttachedAtAnnotation]
+	attachment.fenced = cnpgClusterFenced(existing.Annotations)
 	if live := currentBarmanServerName(existing); live != "" {
 		attachment.serverName = live
 	} else {
@@ -1001,6 +1263,9 @@ type cnpgPluginAttachment struct {
 	serverName string
 	// flavor is the image flavor the live Cluster runs.
 	flavor string
+	// imageName is the live Cluster's spec.imageName, see
+	// cnpgBackupSnapshot.ImageName.
+	imageName string
 	// missing reports a Cluster that carried no barman-cloud plugin.
 	missing bool
 	// attachedAt is the cnpgPluginAttachedAtAnnotation the Cluster carried,
@@ -1011,6 +1276,9 @@ type cnpgPluginAttachment struct {
 	// pass applied to the ObjectStore, zero when it wrote none.
 	destinationChangedAt time.Time
 	clusterStatus        cnpgtypes.ClusterStatus
+	// fenced is set while the Cluster carries a non-empty
+	// cnpgFencedInstancesAnnotation.
+	fenced bool
 }
 
 // cnpgPluginRolloutPending returns why the rollout that attaching the
@@ -1034,6 +1302,23 @@ func (r *BackupJobReconciler) cnpgPluginRolloutPending(ctx context.Context, name
 		}
 		return pending, nil
 	}
+	return r.cnpgInstancePodsPending(ctx, namespace, clusterName, attachedAt, true)
+}
+
+// cnpgClusterFenced reports whether the Cluster fences any instance. A value
+// that is not a JSON list counts as not fenced, which keeps the stricter
+// rollout wait.
+func cnpgClusterFenced(annotations map[string]string) bool {
+	var fenced []string
+	if err := json.Unmarshal([]byte(annotations[cnpgFencedInstancesAnnotation]), &fenced); err != nil {
+		return false
+	}
+	return len(fenced) > 0
+}
+
+// cnpgInstancePodsPending returns which instance pod of the Cluster predates
+// attachedAt, or, with requireReady, is not ready; "" when none does.
+func (r *BackupJobReconciler) cnpgInstancePodsPending(ctx context.Context, namespace, clusterName string, attachedAt metav1.Time, requireReady bool) (string, error) {
 	pods := &corev1.PodList{}
 	if err := r.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels{
 		cnpgClusterLabel: clusterName,
@@ -1049,7 +1334,7 @@ func (r *BackupJobReconciler) cnpgPluginRolloutPending(ctx context.Context, name
 		if !pod.CreationTimestamp.After(attachedAt.Time) {
 			return fmt.Sprintf("instance pod %s/%s predates the barman-cloud plugin", namespace, pod.Name), nil
 		}
-		if pod.DeletionTimestamp != nil || !podReady(pod) {
+		if requireReady && (pod.DeletionTimestamp != nil || !podReady(pod)) {
 			return fmt.Sprintf("instance pod %s/%s is not ready", namespace, pod.Name), nil
 		}
 	}
@@ -1490,7 +1775,7 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 	j *backupsv1alpha1.BackupJob,
 	resolved *ResolvedBackupConfig,
 	cnpgBackup *cnpgtypes.Backup,
-	clusterName, serverName, flavor string,
+	clusterName, serverName, flavor, imageName string,
 	destination cnpgDestination,
 	rendered *strategyv1alpha1.CNPGTemplate,
 	sourceApp *postgresapp.Postgres,
@@ -1527,7 +1812,7 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 		driverMD[cnpgMajorVersionKey] = strconv.Itoa(cnpgBackup.Status.MajorVersion)
 	}
 
-	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters, flavor)
+	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters, flavor, imageName)
 	if err != nil {
 		return nil, fmt.Errorf("encode source snapshot for Backup.status.underlyingResources: %w", err)
 	}
@@ -1748,6 +2033,12 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		if backupMajor == 0 {
+			// The chart restores a backup taken on a held bullseye image onto
+			// that image and refuses one of another major than spec.version,
+			// which would wedge the restore after the purge.
+			backupMajor = cnpgImageMajor(snapshot.ImageName)
+		}
 		targetMajor := postgresAppMajorVersion(targetApp.Spec.Version)
 		switch {
 		case backupMajor == 0 || targetMajor == 0:
@@ -1818,6 +2109,54 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				Message: walMessage,
 			})
 		}
+		// Suspending a HelmRelease stops helm-controller from starting
+		// a new action but does not abort one already running. A copy
+		// restore into an app created moments ago would otherwise purge
+		// the Cluster under its first install, which then waits out its
+		// whole timeout for a Cluster that never comes back before the
+		// recovery render can run - longer than the restore deadline
+		// when the install timeout is the bigger of the two.
+		//
+		// The app gets this restore's server name right after the
+		// HelmRelease is suspended and before the purge. Once it carries
+		// it, the target is already being replaced, and waiting on Helm
+		// would only hold the HelmRelease suspended over a half-purged
+		// target.
+		busy, busyMessage := false, ""
+		if targetApp.Spec.Bootstrap.NewServerName != restoredServerName(clusterName, restoreJob.UID) {
+			busy, busyMessage, err = r.cnpgTargetHelmActionInFlight(ctx, target.Namespace, postgresAppPrefix+target.AppName)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if busy {
+			if deadline := options.effectiveRestoreDeadline(); restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+				// A previous pass may have suspended the HelmRelease and
+				// stopped before patching the app. Resume it as the patch and
+				// purge failures below do; like them and the success path,
+				// this also lifts a suspend an operator set.
+				_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, postgresAppPrefix+target.AppName, false)
+				return r.markRestoreJobFailedReason(ctx, restoreJob, "TargetInstallTimeout", fmt.Sprintf(
+					"Postgres app %s/%s was still being installed or upgraded by Helm when the %s restore deadline passed (%s); the target was left untouched (override via spec.options.restoreTimeoutSeconds)",
+					target.Namespace, target.AppName, deadline, busyMessage))
+			}
+			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+				Type:    "Ready",
+				Status:  metav1.ConditionFalse,
+				Reason:  cnpgReasonWaitingForTargetInstall,
+				Message: fmt.Sprintf("waiting for Helm to finish its current action on Postgres app %s/%s before replacing its data: %s", target.Namespace, target.AppName, busyMessage),
+			})
+			if err := r.Status().Update(ctx, restoreJob); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+		}
+		if cond := apimeta.FindStatusCondition(restoreJob.Status.Conditions, "Ready"); cond != nil && cond.Reason == cnpgReasonWaitingForTargetInstall {
+			apimeta.RemoveStatusCondition(&restoreJob.Status.Conditions, "Ready")
+			if err := r.Status().Update(ctx, restoreJob); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		// Suspend the target's HelmRelease before mutating the Postgres
 		// app spec. helm-controller observes Postgres CR changes
 		// asynchronously; if it sees bootstrap.enabled=true while the
@@ -1880,7 +2219,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			logger.Info("restored WAL-archive serverName collided with the recovery source",
 				"cluster", clusterName, "serverName", newServerName)
 		}
-		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, sourceCredentials, sourceEndpointCA, sourceDatabases, sourceUsers); err != nil {
+		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, sourceCredentials, sourceEndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
 			// Resume HR before terminal failure so an operator deleting
 			// the failed RestoreJob does not leave the HR stuck.
 			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false)
@@ -2191,8 +2530,9 @@ func (r *RestoreJobReconciler) patchPostgresAppForRestore(
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
 	sourceUsers map[string]postgresapp.User,
+	sourceImageName string,
 ) error {
-	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID, credsRef, caRef, sourceDatabases, sourceUsers)
+	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID, credsRef, caRef, sourceDatabases, sourceUsers, sourceImageName)
 	return r.Patch(ctx, patched, client.MergeFrom(app), client.FieldOwner(cnpgFieldManager))
 }
 
@@ -2219,6 +2559,9 @@ func (r *RestoreJobReconciler) disablePostgresAppBootstrap(ctx context.Context, 
 	}
 	patched := app.DeepCopy()
 	patched.Spec.Bootstrap.Enabled = false
+	// The restored Cluster runs that image from here on; left in the spec, the
+	// value would outlive the Cluster's own image once it moves.
+	patched.Spec.Bootstrap.SourceImageName = ""
 	return r.Patch(ctx, patched, client.MergeFrom(app), client.FieldOwner(cnpgFieldManager))
 }
 
@@ -2253,6 +2596,7 @@ func buildPostgresAppRestorePatch(
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
 	sourceUsers map[string]postgresapp.User,
+	sourceImageName string,
 ) *postgresapp.Postgres {
 	patched := app.DeepCopy()
 	patched.Spec.Bootstrap.Enabled = true
@@ -2263,6 +2607,9 @@ func buildPostgresAppRestorePatch(
 	patched.Spec.Bootstrap.NewServerName = newServerName
 	patched.Spec.Bootstrap.RecoveryTime = recoveryTime
 	patched.Spec.Bootstrap.BackupID = backupID
+	// Set or cleared on every restore: a value left by an earlier restore of
+	// another backup would name an image this one was not taken on.
+	patched.Spec.Bootstrap.SourceImageName = sourceImageName
 
 	patched.Spec.Backup.DestinationPath = sourceDestinationPath
 	patched.Spec.Backup.EndpointURL = sourceEndpointURL
@@ -2330,6 +2677,10 @@ func buildPostgresAppRestorePatch(
 // safely onto the same family: the two ship different glibc versions, which
 // invalidates collatable indexes, and postgis objects need the postgis
 // libraries.
+//
+// ImageName is the source Cluster's spec.imageName, handed to the chart on
+// restore as bootstrap.sourceImageName: the chart decides whether recovered
+// data has to stay on the image that built it.
 type cnpgBackupSnapshot struct {
 	Kind       string                          `json:"kind"`
 	APIVersion string                          `json:"apiVersion"`
@@ -2337,6 +2688,31 @@ type cnpgBackupSnapshot struct {
 	Users      map[string]postgresapp.User     `json:"users,omitempty"`
 	Parameters map[string]string               `json:"parameters,omitempty"`
 	Flavor     string                          `json:"flavor,omitempty"`
+	ImageName  string                          `json:"imageName,omitempty"`
+}
+
+// cnpgImageMajor reads the PostgreSQL major from a CloudNativePG operand
+// image, whose tags all start with it (17.7, 17.12-standard-trixie,
+// 17-3.6.1-standard-trixie); 0 when the tag does not.
+func cnpgImageMajor(image string) int {
+	name := image[strings.LastIndex(image, "/")+1:]
+	if i := strings.Index(name, "@"); i >= 0 {
+		name = name[:i]
+	}
+	i := strings.Index(name, ":")
+	if i < 0 {
+		return 0
+	}
+	tag := name[i+1:]
+	end := strings.IndexFunc(tag, func(r rune) bool { return r < '0' || r > '9' })
+	if end < 0 {
+		end = len(tag)
+	}
+	major, err := strconv.Atoi(tag[:end])
+	if err != nil {
+		return 0
+	}
+	return major
 }
 
 const cnpgBackupSnapshotKind = "CNPGBackupSnapshot"
@@ -2351,7 +2727,7 @@ var cnpgBackupSnapshotAPIVersion = backupsv1alpha1.GroupVersion.String()
 // runtime.RawExtension suitable for Backup.Status.UnderlyingResources.
 // flavor is the live Cluster's, not app.Spec.Flavor: the chart refuses a
 // flavor change, but the app keeps the refused value.
-func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]string, flavor string) (*runtime.RawExtension, error) {
+func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]string, flavor, imageName string) (*runtime.RawExtension, error) {
 	if app == nil {
 		return nil, nil
 	}
@@ -2362,6 +2738,7 @@ func marshalCNPGBackupSnapshot(app *postgresapp.Postgres, parameters map[string]
 		Users:      app.Spec.Users,
 		Parameters: parameters,
 		Flavor:     flavor,
+		ImageName:  imageName,
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -2477,6 +2854,46 @@ func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, na
 		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)
 	}
 	return nil
+}
+
+// cnpgTargetHelmActionInFlight reports whether helm-controller is running,
+// or is about to run, a release action on the target app's HelmRelease. It
+// deliberately does not require Ready=True: an in-place restore is how a
+// broken database gets repaired, and its HelmRelease is often Ready=False
+// with no action running, which is safe to suspend. helm-controller sets
+// Ready=Unknown before each install or upgrade and keeps it there until the
+// action ends; a HelmRelease it has not reconciled yet has no Ready at all;
+// a pending-* release in history covers a status write that has not landed.
+// A missing HelmRelease is left to the existing flow, which tolerates it.
+func (r *RestoreJobReconciler) cnpgTargetHelmActionInFlight(ctx context.Context, namespace, name string) (bool, string, error) {
+	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, "", nil
+		}
+		return false, "", fmt.Errorf("get HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	history, _, _ := unstructured.NestedSlice(hr.Object, "status", "history")
+	if len(history) > 0 {
+		if latest, ok := history[0].(map[string]any); ok {
+			if status, _ := latest["status"].(string); strings.HasPrefix(status, "pending-") {
+				return true, fmt.Sprintf("HelmRelease %s/%s latest release is %s", namespace, name, status), nil
+			}
+		}
+	}
+	conditions, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
+	for _, c := range conditions {
+		cond, ok := c.(map[string]any)
+		if !ok || cond["type"] != "Ready" {
+			continue
+		}
+		if cond["status"] == string(metav1.ConditionUnknown) {
+			msg, _ := cond["message"].(string)
+			return true, fmt.Sprintf("HelmRelease %s/%s is progressing: %s", namespace, name, msg), nil
+		}
+		return false, "", nil
+	}
+	return true, fmt.Sprintf("HelmRelease %s/%s has not been reconciled yet", namespace, name), nil
 }
 
 // cnpgClusterFullyGone returns true when the named cnpg.io/Cluster and

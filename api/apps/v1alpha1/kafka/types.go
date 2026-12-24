@@ -48,6 +48,7 @@ type Kafka struct {
 	ControllerStorageSize resource.Quantity `json:"controllerStorageSize,omitempty"`
 	// Number of Kafka replicas.
 	// +kubebuilder:default:=3
+	// +kubebuilder:validation:Minimum=1
 	Replicas int `json:"replicas"`
 	// Explicit CPU and memory configuration. When omitted, the preset defined in `resourcesPreset` is applied.
 	// +kubebuilder:default:={}
@@ -60,6 +61,8 @@ type Kafka struct {
 	Size resource.Quantity `json:"size"`
 	// StorageClass used to store the Kafka data.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 }
@@ -80,10 +83,14 @@ type Topic struct {
 	// Topic configuration.
 	Config *k8sRuntime.RawExtension `json:"config,omitempty"`
 	// Topic name.
+	// +kubebuilder:validation:MaxLength=249
+	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9._-]+$"
 	Name string `json:"name"`
 	// Number of partitions.
+	// +kubebuilder:validation:Minimum=1
 	Partitions int `json:"partitions"`
-	// Number of replicas.
+	// Number of replicas. At most `kafka.replicas`, the number of brokers that can hold one.
+	// +kubebuilder:validation:Minimum=1
 	Replicas int `json:"replicas"`
 }
 
