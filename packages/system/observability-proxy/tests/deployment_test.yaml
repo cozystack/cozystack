@@ -358,6 +358,85 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --rate-limit-per-user=0.5
 
+  - it: takes the duration .5s, as Go does
+    set:
+      observabilityProxy.limits:
+        metrics-max-timeout: ".5s"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-timeout=.5s
+
+  - it: takes the duration 1.s, as Go does
+    set:
+      observabilityProxy.limits:
+        metrics-max-timeout: "1.s"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-timeout=1.s
+
+  - it: takes the duration +1s, as Go does
+    set:
+      observabilityProxy.limits:
+        metrics-max-timeout: "+1s"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-timeout=+1s
+
+  - it: takes the duration 1µs, as Go does
+    set:
+      observabilityProxy.limits:
+        metrics-max-timeout: "1µs"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-max-timeout=1µs
+
+  - it: takes the request rate 1E2, as Go does
+    set:
+      observabilityProxy.limits:
+        rate-limit-per-user: "1E2"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rate-limit-per-user=1E2
+
+  - it: takes the request rate .5, as Go does
+    set:
+      observabilityProxy.limits:
+        rate-limit-per-user: ".5"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rate-limit-per-user=.5
+
+  - it: takes the request rate 1., as Go does
+    set:
+      observabilityProxy.limits:
+        rate-limit-per-user: "1."
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rate-limit-per-user=1.
+
+  - it: refuses a duration of a lone dot
+    set:
+      observabilityProxy.limits:
+        request-timeout: ".s"
+    asserts:
+      - failedTemplate:
+          errorPattern: "request-timeout must be a duration with a unit"
+
+  - it: refuses an infinite request rate
+    set:
+      observabilityProxy.limits:
+        rate-limit-per-user: "Inf"
+    asserts:
+      - failedTemplate:
+          errorPattern: "rate-limit-per-user must be a number"
+
   - it: refuses a limit the proxy does not have
     set:
       observabilityProxy.limits:

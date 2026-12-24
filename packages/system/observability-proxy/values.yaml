@@ -50,8 +50,9 @@ observabilityProxy:
   # metrics-max-timeout is not below request-timeout (unless that is 0),
   # logs-default-limit is above logs-max-limit, or logs-default-range is
   # above logs-max-range, so change both of a pair together. The Ingress
-  # ends a request that sends no bytes for 6 minutes, so a request-timeout
-  # above that has no effect through it.
+  # ends a request that sends no bytes for 6 minutes, whatever
+  # request-timeout is; a response that keeps sending is bound by
+  # request-timeout only.
   limits: {}
   resources:
     requests:

@@ -77,12 +77,12 @@ spec:
         {{- else if has $flag $durations }}
         {{- /* The proxy exits at startup on a duration without a unit or a
                negative one, so both fail here. */}}
-        {{- if not (regexMatch "^(0|([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+)$" (toString $value)) }}
+        {{- if not (regexMatch "^\\+?(0|(([0-9]+\\.?[0-9]*|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$" (toString $value)) }}
         {{- fail (printf "observabilityProxy.limits: %s must be a duration with a unit, such as 60s, or 0, got %q" $flag (toString $value)) }}
         {{- end }}
         - {{ printf "--%s=%v" $flag $value | quote }}
         {{- else if eq $flag "rate-limit-per-user" }}
-        {{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(e[+-]?[0-9]+)?$" (toString $value)) }}
+        {{- if not (regexMatch "^\\+?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?$" (toString $value)) }}
         {{- fail (printf "observabilityProxy.limits: %s must be a number, 0 or more, got %v" $flag $value) }}
         {{- end }}
         - {{ printf "--%s=%v" $flag $value | quote }}
