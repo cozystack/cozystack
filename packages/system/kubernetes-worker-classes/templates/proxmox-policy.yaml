@@ -1,0 +1,37 @@
+{{- /* Checks the infrastructureConfig of every class that serves the
+       proxmox substrate, on create and on every edit: the tags of the
+       Proxmox VM template the workers are cloned from. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-workerclass-proxmox
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["cozystack.io"]
+      apiVersions: ["v1alpha1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["workerclasses"]
+  matchConditions:
+  - name: proxmox
+    expression: object.spec.infrastructureProvider == "proxmox"
+  variables:
+  - name: config
+    expression: "has(object.spec.infrastructureConfig) ? object.spec.infrastructureConfig : {}"
+  validations:
+  - expression: >-
+      variables.config.all(k, k == 'templateTags') && 'templateTags' in variables.config &&
+      type(variables.config.templateTags) == list && variables.config.templateTags.size() > 0 &&
+      variables.config.templateTags.all(t, type(t) == string && t != '')
+    messageExpression: >-
+      'WorkerClass ' + object.metadata.name + ': the proxmox infrastructureConfig takes only
+      templateTags, a nonempty list of the tags of the VM template the workers are cloned from'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-workerclass-proxmox
+spec:
+  policyName: cozystack-workerclass-proxmox
+  validationActions: [Deny]

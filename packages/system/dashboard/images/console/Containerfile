@@ -28,7 +28,7 @@ COPY tsconfig.base.json ./
 RUN pnpm --filter @cozystack/console build
 
 # Stage 2: Serve with nginx
-FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b9241c6e7b8e9a862f129d8d4199ab64b10390949a78bdd5603379b32c844083
+FROM nginx/nginx-unprivileged:1.31-alpine@sha256:7ed6972cf804e680256d3dabe6e60e74eb47ea5ca385e9bb82e49d534cc9d6c5
 
 COPY --from=builder /src/apps/console/dist /usr/share/nginx/html
 

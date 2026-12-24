@@ -4,7 +4,9 @@ name: Build arm64 (nightly)
 # in tags.yaml does, so an arm64 break surfaces here rather than on the next
 # rc, which fails with its arm64 build. The images are pushed under
 # nightly-arm64 only because buildx needs somewhere to put them; nothing
-# consumes them. This run also owns the arm64 build cache the rc leg reads.
+# consumes them. The Kairos worker disks and their base go under their own
+# <tag>-arm64 instead, which a later run finds and does not build again. This
+# run also owns the arm64 build cache the rc leg reads.
 #
 # It first prints which refs main pins that are not amd64+arm64 indexes. The
 # rc gate fails on every one of them that the stitch does not turn into an
@@ -28,7 +30,8 @@ jobs:
     name: Build main arm64 images
     runs-on: oracle-vm-24cpu-96gb-arm64
     # Starts from the rc leg's budget; re-measure after the first runs.
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     permissions:
       contents: read
 
@@ -97,6 +100,7 @@ jobs:
           for unit in $units; do
             make -C "$unit" image
           done
+          make -C packages/apps/kubernetes-nodes image
           make -C packages/core/installer image-operator
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker

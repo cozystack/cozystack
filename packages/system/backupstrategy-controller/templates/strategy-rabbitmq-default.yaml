@@ -42,10 +42,29 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      {{- if .Values.backupStorage.endpointCASecretName }}
+      volumes:
+        {{- /*
+        Optional, because nothing projects endpointCASecretName into the app
+        namespace: a required mount would wedge the Pod on FailedMount for the
+        whole run when the admin has not created it. A missing ca.crt does NOT
+        skip verification; the script falls through to the image CA store.
+        */}}
+        - name: s3-ca
+          secret:
+            secretName: {{ .Values.backupStorage.endpointCASecretName | quote }}
+            optional: true
+      {{- end }}
       containers:
         - name: rabbitmq-backup
           image: "{{ .Values.backupStrategyController.rabbitmqBackupClientImage }}"
           imagePullPolicy: IfNotPresent
+          {{- if .Values.backupStorage.endpointCASecretName }}
+          volumeMounts:
+            - name: s3-ca
+              mountPath: /etc/s3-ca
+              readOnly: true
+          {{- end }}
           env:
             - name: MODE
               value: {{ printf "{{ .Mode }}" | quote }}
@@ -79,10 +98,9 @@ spec:
               value: {{ printf "{{ .ArtifactURI }}" | quote }}
             # S3 coordinates. Credentials come from cozy-backups-creds, which the
             # controller projects into the application namespace before dispatch.
-            # The endpoint helper yields the ACME-valid external ingress with a
-            # scheme, so curl --aws-sigv4 (which needs a full URL) verifies TLS
-            # against the image's ca-certificates - no -k, which would disable
-            # verification permanently for every tenant.
+            # curl --aws-sigv4 verifies TLS against the image's ca-certificates by
+            # default; a private-CA endpoint is honoured via the optional s3-ca
+            # mount, and -k only on explicit insecureSkipTLSVerify opt-in.
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
@@ -99,6 +117,10 @@ spec:
               value: {{ .Values.backupStorage.region | quote }}
             - name: S3_FORCE_PATH_STYLE
               value: {{ include "backupstrategy-controller.forcePathStyle" . | quote }}
+            # Skip-verify is an explicit opt-in, never a silent fallback; off by
+            # default so the platform bucket's ACME cert verifies unaided.
+            - name: S3_INSECURE_SKIP_VERIFY
+              value: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -124,7 +146,19 @@ spec:
                 obj_url="${base}/${bucket}/${key}"
               fi
 
-              s3() { curl -fsS --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+              # Verify the S3 endpoint against a private CA when endpointCASecretName
+              # is mounted at /etc/s3-ca; -k only on explicit opt-in, never a fallback.
+              TLS=""
+              case "${base}" in
+                https://*)
+                  if [ -f /etc/s3-ca/ca.crt ]; then TLS="--cacert /etc/s3-ca/ca.crt";
+                  elif [ -f /etc/s3-ca/tls.crt ]; then TLS="--cacert /etc/s3-ca/tls.crt";
+                  elif [ "${S3_INSECURE_SKIP_VERIFY:-false}" = "true" ]; then TLS="-k";
+                  fi
+                  ;;
+              esac
+
+              s3() { curl -fsS ${TLS} --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
                 --user "${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}" "$@"; }
 
               # Cleanup runs when the owning Backup is deleted. It only touches
@@ -136,7 +170,7 @@ spec:
                 # A missing object is success (delete is idempotent); any other
                 # non-2xx is a real failure, so this exits non-zero and the
                 # controller retries rather than orphaning the object.
-                code=$(curl -sS -o /dev/null -w '%{http_code}' \
+                code=$(curl -sS -o /dev/null -w '%{http_code}' ${TLS} \
                   --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
                   --user "${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}" \
                   -X DELETE "${obj_url}" || true)

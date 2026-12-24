@@ -9,9 +9,9 @@ load test_helper
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/hack/proxmox-talos-template.sh"
-VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/values.yaml"
+VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/files/worker-defaults.json"
 
-chart() { sed -n "/^talos:/,/^[^ #]/s/^  $1: \"\(.*\)\"$/\1/p" "$VALUES"; }
+chart() { yq --unwrapScalar ".talos.$1" "$VALUES"; }
 
 # Stubs for the hypervisor side of the program. Each call to qm and curl is
 # logged, so a test can tell what ran and, as importantly, what did not.
@@ -198,7 +198,7 @@ EOF
   rm -rf "$stub"
 }
 
-@test "create runs the printed program on the hypervisor over ssh and prints the pool's selector" {
+@test "create runs the printed program on the hypervisor over ssh and prints a WorkerClass for the template" {
   stub="$(mktemp -d)"
   printf '#!/bin/sh\necho "$*" > "%s/args"\ncat > "%s/stdin"\n' "$stub" "$stub" > "$stub/ssh"
   chmod +x "$stub/ssh"
@@ -207,18 +207,20 @@ EOF
   sent="$(cat "$stub/stdin")"
   case "$args" in *"root@pve sh -s") ;; *) echo "$args" >&2; exit 1 ;; esac
   [ "$sent" = "$("$SCRIPT" print 9002 main-pool)" ]
-  printf '%s' "$out" | grep -qxF '      - "talos-'"$(chart version)"'"'
-  printf '%s' "$out" | grep -qxF '    schematicID: "'"$(chart schematicID)"'"'
+  class="$(printf '%s\n' "$out" | sed -n '/^apiVersion:/,$p')"
+  [ "$(printf '%s' "$class" | yq '.kind + " " + .spec.bootstrapProvider + " " + .spec.infrastructureProvider')" = "WorkerClass talos proxmox" ]
+  [ "$(printf '%s' "$class" | yq --output-format=json --indent=0 '.spec.bootstrapConfig')" = "$(yq --output-format=json --indent=0 '.talos | {"version": .version, "schematicID": .schematicID, "imageFactoryURL": .imageFactoryURL, "installerRepository": .installerRepository}' "$VALUES")" ]
+  printf '%s' "$class" | yq --exit-status '.spec.infrastructureConfig.templateTags | any_c(. == "talos-'"$(chart version)"'")' >/dev/null
   rm -rf "$stub"
 }
 
-@test "create fails when the hypervisor program fails, and prints no selector" {
+@test "create fails when the hypervisor program fails, and prints no WorkerClass" {
   stub="$(mktemp -d)"
   printf '#!/bin/sh\ncat >/dev/null\necho "ssh: connect to host pve: Connection refused" >&2\nexit 255\n' > "$stub/ssh"
   chmod +x "$stub/ssh"
   rc=0
   out="$(PATH="$stub:$PATH" COZY_PVE_SSH=root@pve "$SCRIPT" create 9002 main-pool 2>&1)" || rc=$?
   [ "$rc" -ne 0 ]
-  case "$out" in *templateTags*) echo "$out" >&2; exit 1 ;; esac
+  case "$out" in *WorkerClass*|*templateTags*) echo "$out" >&2; exit 1 ;; esac
   rm -rf "$stub"
 }

@@ -288,6 +288,23 @@ spec:
                 - letsencrypt-prod
                 - letsencrypt-stage
                 type: string
+              tlsOptions:
+                additionalProperties:
+                  type: string
+                description: |-
+                  TLSOptions is copied verbatim into spec.listeners[].tls.options of
+                  every TLS-terminate listener the Gateway renders. Passthrough
+                  listeners do not get it: the Gateway does not terminate TLS there, so
+                  termination options have nothing to apply to. The keys and values
+                  belong to the GatewayClass implementation and are documented by it;
+                  the operator takes them from there. Unset by default, so nothing
+                  changes for existing Gateways. Not rendered when CertMode=edge, where
+                  no TLS listener exists.
+                maxProperties: 16
+                type: object
+                x-kubernetes-validations:
+                - message: tlsOptions values are limited to 4096 characters
+                  rule: self.all(k, size(self[k]) <= 4096)
               tlsPassthroughListeners:
                 description: |-
                   TLSPassthroughListeners declares layer-4 TLS-passthrough

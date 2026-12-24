@@ -1,16 +1,114 @@
-{{- $networks := .Values.networks | default .Values.subnets }}
-{{- if and (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") (gt (len ($networks | default list)) 0) }}
+{{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
+{{- $networks := .Values.networks | default .Values.subnets | default list }}
+{{- $primary := .Values.primaryNetwork | default dict }}
+{{- $vmName := include "virtual-machine.fullname" . }}
+{{- $vpc := "" }}
+{{- if $primary.name }}
+{{- $vpc = printf "virtualprivatecloud-%s" $primary.name }}
+{{- end }}
+{{- include "virtual-machine.primaryNetworkGuard" . }}
+{{- $existing := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" .Release.Namespace $vmName }}
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
-       and MAC through the upgrade. The spec is immutable. */}}
+       and MAC through the upgrade. Without a VPC the claim pins the VM's
+       default-network address and MAC instead. The requested address is part of
+       the immutable spec too: vm.yaml refuses a change to it, and a VPC claim a
+       backup restore recreated is rendered back as it is. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
-  name: {{ include "virtual-machine.fullname" . }}
+  name: {{ $vmName }}
   labels:
-    {{- include "virtual-machine.labels" . | nindent 4 }}
+    {{- include "virtual-machine.claimLabels" . | nindent 4 }}
+{{- if $vpc }}
 spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
-    name: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
+    name: {{ $vpc | quote }}
+  {{- $restored := include "virtual-machine.restoredPortClaim" (list . $primary) | fromJson }}
+  {{- if ne (include "virtual-machine.pinsHeldAddress" (list $existing $primary.ip)) "true" }}
+  {{- with ($primary.ip | default $restored.ip) }}
+  ip: {{ toString . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with (include "virtual-machine.interfaceMAC" (list . $vmName $primary.name true) | fromJson).spec }}
+  mac: {{ . | quote }}
+  {{- end }}
+{{- else }}
+spec: {}
+{{- end }}
+{{- /* One claim per additional interface, in that interface's VPC, so it keeps
+       its address and MAC across restarts and migrations as the pod interface
+       does. vm.yaml lists them in sdn.cozystack.io/port-claims, and cozyplane
+       matches each to the interface in the VPC its vpcRef names; see
+       virtual-machine.secondaryClaims for how the chart finds them again. An
+       existing claim's spec is rendered back as it is, so the requested address
+       and the MAC it was given stay, and a claim the running VM still uses
+       after its network left the values stays until the VM restarts. */}}
+{{- $claims := include "virtual-machine.secondaryClaims" . | fromJson }}
+{{- range $vpcName := (keys $claims | sortAlpha) }}
+{{- $claim := get $claims $vpcName }}
+{{- $net := dict }}
+{{- range $n := $networks }}{{ if eq (printf "virtualprivatecloud-%s" $n.name) $vpcName }}{{ $net = $n }}{{ end }}{{ end }}
+---
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ $claim.name }}
+  labels:
+    {{- include "virtual-machine.claimLabels" $ | nindent 4 }}
+  {{- /* A claim the running instance still uses after its network left the
+         values goes with that instance: the next render no longer lists it,
+         but nothing renders the release again when the VM restarts. */}}
+  {{- with $claim.instanceUID }}
+  ownerReferences:
+    - apiVersion: kubevirt.io/v1
+      kind: VirtualMachineInstance
+      name: {{ $vmName }}
+      uid: {{ . }}
+  {{- end }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ $vpcName | quote }}
+  {{- if ne (include "virtual-machine.pinsHeldAddress" (list $claim $net.ip)) "true" }}
+  {{- with ($net.ip | default (dig "spec" "ip" "" $claim)) }}
+  ip: {{ toString . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with (include "virtual-machine.interfaceMAC" (list $ $claim.name (trimPrefix "virtualprivatecloud-" $vpcName) false) | fromJson).spec }}
+  mac: {{ . | quote }}
+  {{- end }}
+{{- end }}
+{{- /* One claim per further address, a child of the claim of the interface
+       it is added to, labelled with the address name. cozyplane finds them
+       by parentRef when the launcher pod starts, so the pod lists none of
+       them, and an address added reaches the VM at its next start. */}}
+{{- $parents := list }}
+{{- if $vpc }}{{ $parents = append $parents (dict "claim" $vmName "net" $primary) }}{{ end }}
+{{- range $net := $networks }}
+{{- $parents = append $parents (dict "claim" (get $claims (printf "virtualprivatecloud-%s" $net.name)).name "net" $net) }}
+{{- end }}
+{{- range $p := $parents }}
+{{- $children := include "virtual-machine.addressClaims" (list $ $p.claim $p.net) | fromJson }}
+{{- range $addr := ($p.net.extraAddresses | default list) }}
+---
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: PortClaim
+metadata:
+  name: {{ (get $children $addr.name).name }}
+  labels:
+    {{- include "virtual-machine.claimLabels" $ | nindent 4 }}
+    vm-instance.cozystack.io/address: {{ $addr.name | quote }}
+spec:
+  vpcRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ printf "virtualprivatecloud-%s" $p.net.name | quote }}
+  parentRef:
+    name: {{ $p.claim }}
+  {{- if ne (include "virtual-machine.pinsHeldAddress" (list (get $children $addr.name) $addr.ip)) "true" }}
+  ip: {{ toString $addr.ip | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

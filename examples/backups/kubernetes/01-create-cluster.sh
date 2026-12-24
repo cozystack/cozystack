@@ -24,6 +24,7 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   cluster: ${CLUSTER_NAME}
+  workerClassName: talos
   minReplicas: 1
   maxReplicas: 1
   instanceType: u1.medium

@@ -16,9 +16,13 @@ spec:
         - cozystack.metrics-server
         - cozystack.victoria-metrics-operator
         - cozystack.vertical-pod-autoscaler
+      libraries:
+        - name: victoria-metrics-operator
+          path: system/victoria-metrics-operator/charts/victoria-metrics-operator
       components:
         - name: monitoring-agents
           path: system/monitoring-agents
+          libraries: ["victoria-metrics-operator"]
           install:
             releaseName: monitoring-agents
             namespace: cozy-monitoring

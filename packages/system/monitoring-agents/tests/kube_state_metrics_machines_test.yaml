@@ -1,0 +1,27 @@
+suite: kube-state-metrics exports CAPI Machines
+templates:
+  - charts/kube-state-metrics/templates/crs-configmap.yaml
+  - charts/kube-state-metrics/templates/role.yaml
+tests:
+  - it: reports each Machine with its namespace, cluster and deployment
+    template: charts/kube-state-metrics/templates/crs-configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'group: cluster\.x-k8s\.io\n\s+kind: Machine\n\s+version: v1beta2\n\s+labelsFromPath:\n\s+cluster:\n\s+- metadata\n\s+- labels\n\s+- cluster\.x-k8s\.io/cluster-name\n\s+deployment:\n\s+- metadata\n\s+- labels\n\s+- cluster\.x-k8s\.io/deployment-name\n'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'name: status_condition\n'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'metricNamePrefix: capi_machine\n'
+
+  - it: may list and watch Machines
+    template: charts/kube-state-metrics/templates/role.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [cluster.x-k8s.io]
+            resources: [machines]
+            verbs: [list, watch]

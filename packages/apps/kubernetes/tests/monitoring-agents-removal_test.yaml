@@ -1,0 +1,127 @@
+suite: legacy monitoring migration runs only while its separate operator exists
+
+templates:
+  - templates/monitoring-agents-removal.yaml
+
+release:
+  name: kubernetes-test
+  namespace: tenant-test
+
+values:
+  - values/common.yaml
+
+tests:
+  - it: renders no migration on fresh installations with monitoring disabled
+    set:
+      addons.monitoringAgents.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no migration after the separate operator has been retired
+    set:
+      addons.monitoringAgents.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: migrates an enabled legacy installation before updating its parent
+    set:
+      addons.monitoringAgents.enabled: true
+    kubernetesProvider: &legacyOperator
+      scheme:
+        "helm.toolkit.fluxcd.io/v2/HelmRelease":
+          gvr:
+            group: helm.toolkit.fluxcd.io
+            version: v2
+            resource: helmreleases
+          namespaced: true
+      objects:
+        - apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: kubernetes-test-cozy-victoria-metrics-operator
+            namespace: tenant-test
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation,hook-succeeded
+
+  - it: also orders legacy removal when the same upgrade disables monitoring
+    set:
+      addons.monitoringAgents.enabled: false
+    kubernetesProvider: *legacyOperator
+    asserts:
+      - hasDocuments:
+          count: 4
+
+  - it: grants migration access only to the two legacy releases
+    kubernetesProvider: *legacyOperator
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [helm.toolkit.fluxcd.io]
+              resources: [helmreleases]
+              resourceNames:
+                - kubernetes-test-monitoring-agents
+                - kubernetes-test-cozy-victoria-metrics-operator
+              verbs: [get, patch, delete]
+
+  - it: mounts the existing tenant kubeconfig only in the migration job
+    kubernetesProvider: *legacyOperator
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TENANT_KUBECONFIG
+            value: /tenant/kubeconfig
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tenant-kubeconfig
+            mountPath: /tenant
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tenant-kubeconfig
+            secret:
+              secretName: kubernetes-test-admin-kubeconfig
+              items:
+                - key: super-admin.svc
+                  path: kubeconfig
+
+  - it: passes both release names to the single-attempt migration job
+    kubernetesProvider: *legacyOperator
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HELMRELEASE
+            value: kubernetes-test-monitoring-agents
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPERATOR_HELMRELEASE
+            value: kubernetes-test-cozy-victoria-metrics-operator
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: kubernetes-test-ma-removal

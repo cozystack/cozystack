@@ -8,6 +8,7 @@ include ../../../hack/package.mk
 # tests/. This package had suites and no target, so none of them had ever run.
 test:
 	helm unittest .
+	bash tests/operator_combined.sh
 
 update:
 	rm -rf charts
@@ -21,3 +22,4 @@ update:
 	helm repo add fluent https://fluent.github.io/helm-charts
 	helm repo update fluent
 	helm pull fluent/fluent-bit --untar --untardir charts
+	ln --symbolic ../../victoria-metrics-operator/charts/victoria-metrics-operator charts/victoria-metrics-operator

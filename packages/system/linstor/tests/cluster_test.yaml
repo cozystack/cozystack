@@ -8,10 +8,11 @@ suite: LinstorCluster controller resources and liveness hardening
 #     answer GET /health under node CPU contention (no limits: avoid throttling
 #     / OOM-killing the JVM);
 #   - the livenessProbe override carries ONLY the timing fields (timeoutSeconds,
-#     failureThreshold) relaxed from the operator defaults (1s / 3) so a JVM GC
-#     pause or CPU contention does not trip a liveness kill. The httpGet target
-#     (GET /health on the api port) is intentionally NOT overridden — it is
-#     supplied by the operator, and re-stating it risks a wrong path/scheme.
+#     failureThreshold). The probe body is supplied by the operator and is NOT
+#     overridden (re-stating it risks a wrong spec). Since v2.12.0 that body is an
+#     exec script whose TLS cert-rotation check runs keytool twice (a JVM cold
+#     start each), so timeoutSeconds must be large enough to fit it and not kill a
+#     healthy controller.
 
 templates:
   - templates/cluster.yaml
@@ -33,11 +34,11 @@ tests:
       - notExists:
           path: spec.controller.podTemplate.spec.containers[0].resources.limits
 
-  - it: "linstor-controller liveness probe relaxes timing but leaves httpGet to the operator"
+  - it: "linstor-controller liveness probe relaxes timing but leaves the probe body to the operator"
     asserts:
       - equal:
           path: spec.controller.podTemplate.spec.containers[0].livenessProbe.timeoutSeconds
-          value: 5
+          value: 15
       - equal:
           path: spec.controller.podTemplate.spec.containers[0].livenessProbe.failureThreshold
           value: 6

@@ -16,7 +16,7 @@ const FLUSH_MS = 100
 const MAX_RETRY_MS = 30_000
 // Load refusals retry: the proxy caps rate and concurrent tails with 429 (422 in
 // its first builds), and a reconnect can race the previous tail's freed slot.
-const FATAL: ReadonlySet<string> = new Set(["bad-request", "unauthorized", "forbidden", "not-available"])
+const FATAL: ReadonlySet<string> = new Set(["bad-request", "unauthorized", "forbidden", "not-available", "no-store"])
 
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
