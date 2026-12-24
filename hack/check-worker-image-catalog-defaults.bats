@@ -85,12 +85,8 @@ CLASS_DEFAULTS="$REPO_ROOT/packages/system/kubernetes-worker-classes/files/worke
 # `osImage.builtin.version` / `osImage.factory.version`, and the table in
 # files/worker-defaults.json has to be consulted for whichever one the pool boots.
 #
-# The matrix ships one row (`v1.13`) whose Kubernetes list is a superset of
-# `values.schema.json`'s `version` enum, so no schema-valid pairing makes either
-# call site fail today. hack/kubernetes-nodes-talos-matrix.bats renders the
-# refusals with the schema skipped; these two guards cover what it does not: that
-# both call sites stay wired, and that the table still means something for the
-# defaults the chart ships.
+# hack/kubernetes-nodes-talos-matrix.bats and the chart's
+# tests/talos_k8s_support_matrix_test.yaml render the refusals.
 
 NODES_TEMPLATE="$REPO_ROOT/packages/apps/kubernetes-nodes/templates/nodegroup.yaml"
 NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
@@ -110,7 +106,7 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
   fi
 }
 
-@test "the support matrix covers every Kubernetes version the schema offers, for the default Talos" {
+@test "the support matrix covers every Kubernetes version the schema offers, for the pool chart's default Talos" {
   ver=$(yq --unwrapScalar '.talos.version' "$APP_DEFAULTS")
   minor=$(printf '%s\n' "$ver" | grep -oE '^v[0-9]+\.[0-9]+')
   [ -n "$minor" ]
@@ -147,11 +143,20 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
   done
 }
 
-# The worker classes package renders the platform class from its own copy of
-# the defaults, so a class without platform settings renders what a pool on
-# the chart defaults renders. An edit to one copy alone breaks that silently.
-@test "the worker classes package carries the pool chart's worker defaults" {
-  cmp "$APP_DEFAULTS" "$REPO_ROOT/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
+# The platform class talos renders from the worker classes package's copy of
+# the Talos defaults, and pools without a class from the pool chart's. The
+# matrix is only in the pool chart's copy, so it needs a row for the class's
+# release as well.
+@test "the support matrix has a row for the Talos release of the platform class" {
+  ver=$(jq --raw-output '.talos.version' "$CLASS_DEFAULTS")
+  minor=$(printf '%s\n' "$ver" | grep -oE '^v[0-9]+\.[0-9]+')
+  [ -n "$minor" ]
+  row=$(MINOR="$minor" yq --output-format=json '.talosKubernetesSupport[strenv(MINOR)]' "$APP_DEFAULTS")
+  if [ -z "$row" ] || [ "$row" = null ]; then
+    echo "the platform class talos runs Talos $ver, and the support matrix in $APP_DEFAULTS has no row for ${minor}" >&2
+    echo "an unlisted Talos minor passes the guard unchecked, so no pool on the class is checked" >&2
+    return 1
+  fi
 }
 
 # The e2e install seeds an image-factory mirror for the worker image

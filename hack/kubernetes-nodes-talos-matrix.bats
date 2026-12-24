@@ -4,13 +4,12 @@
 # called from templates/nodegroup.yaml for talos.version and again for the
 # release osImage resolves to).
 #
-# On the shipped chart a refusal is unreachable: the values schema offers only
-# Kubernetes versions the v1.13 row lists, and files/versions.yaml, which another
-# template fails on first, holds the same set. The guard is there for the day a
-# Talos row stops listing a version the chart still offers. So this renders a
-# copy of the chart with --skip-schema-validation and one extra versions.yaml row
-# for a version the matrix does not list. The pairings the guard lets through
-# are in the chart's own tests/talos_k8s_support_matrix_test.yaml.
+# The cases after the first render pools on Kubernetes v1.30, which no matrix
+# row lists, the values schema does not offer and files/versions.yaml, read by
+# another template that fails first, does not hold. So this renders a copy of
+# the chart with --skip-schema-validation and one extra versions.yaml row for
+# it. The pairings the guard lets through, and the refusals a schema-valid pool
+# reaches, are in the chart's own tests/talos_k8s_support_matrix_test.yaml.
 
 load test_helper
 

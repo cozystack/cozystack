@@ -1,14 +1,10 @@
 suite: Talos to Kubernetes support-matrix guard (assertTalosSupportsKubernetes)
 
 # The guard is keyed by Talos minor and consulted twice in nodegroup.yaml: once
-# for talos.version and once for the release osImage resolves to. These cases
-# pin the pairings it has to let through: each one fails if the matrix row loses
-# the Kubernetes version under test.
+# for talos.version and once for the release osImage resolves to.
 #
-# The refusals are in hack/kubernetes-nodes-talos-matrix.bats. The values schema
-# offers only Kubernetes versions the v1.13 row lists, so no schema-valid input
-# reaches a refusal, and helm-unittest always validates the schema; the bats file
-# renders with --skip-schema-validation instead.
+# The refusals that need a Kubernetes version outside the values schema are in
+# hack/kubernetes-nodes-talos-matrix.bats.
 
 templates:
   - templates/nodegroup.yaml
@@ -45,6 +41,43 @@ tests:
       version: "v1.35"
     asserts:
       - notFailedTemplate: {}
+
+  - it: renders v1.33 on Talos v1.15
+    set:
+      version: "v1.33"
+      talos: {version: v1.15.0}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: renders v1.34 on Talos v1.15
+    set:
+      version: "v1.34"
+      talos: {version: v1.15.0}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: renders v1.35 on Talos v1.15
+    set:
+      version: "v1.35"
+      talos: {version: v1.15.0}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses v1.32 on Talos v1.15 and names the versions it supports
+    set:
+      version: "v1.32"
+      talos: {version: v1.15.0}
+    asserts:
+      - failedTemplate:
+          errorPattern: "Kubernetes v1\\.32 is not supported by Talos v1\\.15\\.0\\. Supported versions: \\[v1\\.33 v1\\.34 v1\\.35 v1\\.36 v1\\.37 v1\\.38\\]\\."
+
+  - it: refuses v1.31 on Talos v1.15
+    set:
+      version: "v1.31"
+      talos: {version: v1.15.0}
+    asserts:
+      - failedTemplate:
+          errorPattern: "Kubernetes v1\\.31 is not supported by Talos v1\\.15\\.0\\."
 
   - it: renders an in-window pairing reached through osImage.factory.version
     set:

@@ -387,7 +387,7 @@ settings and only the keys of a module or image source the chart uses, so the
 provider policies see no key the chart ignores. A setting they refuse, such
 as a mirror with a key they do not know, is recorded as stored. Optional keys
 are left out when empty, the form the worker classes package renders its
-talos class in, so a pool on the chart defaults records that class's spec.
+talos class in.
 Empty for a pool with a class. Call after kubernetes-nodes.workerContext.
 */}}
 {{- define "kubernetes-nodes.classSpec" -}}
@@ -755,6 +755,7 @@ window. Each Talos minor supports a bounded window of Kubernetes minors; running
 a kubelet outside it produces a silently broken Talos+kubelet combination that no
 HelmRelease condition can detect, so the render is where it has to be caught.
 Source: https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix
+and https://docs.siderolabs.com/talos/v1.15/getting-started/support-matrix
 
 A named template rather than an inline block because the pool resolves TWO Talos
 versions and both reach a worker. `talos.version` is the pool default, and
