@@ -3,10 +3,6 @@
 ---
 {{ include "cozy-lib.gateway.listenerset" (merge (dict "root" $) .listenerset) }}
 {{- end }}
-{{- if .certificate }}
----
-{{ include "cozy-lib.gateway.certificate" (merge (dict "root" $) .certificate) }}
-{{- end }}
 {{- if .parentRefs }}
 ---
 apiVersion: gateway.networking.k8s.io/v1

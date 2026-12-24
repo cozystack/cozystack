@@ -56,6 +56,11 @@ Parameters:
                    and render no Certificate for the same Secret when it is set:
                    the controller waits until that one is gone.
 
+An application that can also publish through an Ingress passes the Secret of
+that Ingress, so a tenant moving to the Gateway serves the certificate it already
+holds. The controller takes the Secret over once the Certificate of the Ingress is
+gone, and orders nothing if the same ACME server issued it.
+
 The label issueCertificates sets is a contract with the controller
 (issueCertificatesLabel in internal/controller/tenantgateway), not a user API.
 
@@ -118,61 +123,6 @@ spec:
       namespaces:
         from: Same
 {{-   end }}
-{{- end -}}
-
-{{/*
-cozy-lib.gateway.certificate renders the cert-manager Certificate a Terminate
-listener serves, issued by the ClusterIssuer cozystack-controller publishes for
-the tenant Gateway.
-
-Prefer issueCertificates of cozy-lib.gateway.listenerset. A Helm release that
-holds a Certificate waits for its ACME order, and one that fails takes the
-ListenerSet down with the rollback.
-
-That ClusterIssuer exists only while the Gateway runs certMode http01, so a
-caller renders this in that mode alone. HTTP-01 issues no wildcard certificate,
-hence the refusal of a wildcard hostname.
-
-Invoked with a single dict argument:
-
-  {{ include "cozy-lib.gateway.certificate" (dict
-       "root"       $
-       "name"       (printf "%s-tls" .Release.Name)
-       "hostname"   $host
-  ) }}
-
-Parameters:
-  - root       (required) the chart's root context.
-  - name       (required) Certificate name.
-  - hostname   (required) the one name the certificate covers.
-  - secretName (optional) TLS Secret it is stored in; defaults to name.
-  - labels     (optional) metadata.labels.
-*/}}
-{{- define "cozy-lib.gateway.certificate" -}}
-{{-   if not (kindIs "map" .) -}}
-{{-     fail "cozy-lib.gateway.certificate: expected a single dict argument" -}}
-{{-   end -}}
-{{-   $name := required "cozy-lib.gateway.certificate: name is required" .name -}}
-{{-   $hostname := required "cozy-lib.gateway.certificate: hostname is required" .hostname -}}
-{{-   $gateway := include "cozy-lib.gateway.requireNamespace" (list "cozy-lib.gateway.certificate" .root) -}}
-{{-   if hasPrefix "*" $hostname -}}
-{{-     fail (printf "cozy-lib.gateway.certificate: %q is a wildcard, which the HTTP-01 challenge issues no certificate for" $hostname) -}}
-{{-   end -}}
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: {{ $name | quote }}
-{{-   with .labels }}
-  labels: {{- toYaml . | nindent 4 }}
-{{-   end }}
-spec:
-  secretName: {{ .secretName | default $name | quote }}
-  dnsNames:
-  - {{ $hostname | quote }}
-  issuerRef:
-    group: cert-manager.io
-    kind: ClusterIssuer
-    name: {{ printf "tenant-gateway-%s" $gateway | quote }}
 {{- end -}}
 
 {{/*

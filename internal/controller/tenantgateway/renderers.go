@@ -818,10 +818,9 @@ func acmeIssuerConfig(tgw *gatewayv1alpha1.TenantGateway, accountSecret string, 
 }
 
 // clusterIssuerName returns the name of the ClusterIssuer published for
-// the tenant Gateway in namespace. It is derived from the namespace
-// alone because that is all an application chart knows about the
-// Gateway it publishes on; cozy-lib.gateway.certificate builds the same
-// name, so the two have to agree.
+// the tenant Gateway in namespace. The namespace alone is enough to tell
+// them apart: there is one tenant Gateway to a namespace, and all of them
+// have the same name.
 func clusterIssuerName(namespace string) string {
 	return "tenant-gateway-" + namespace
 }
