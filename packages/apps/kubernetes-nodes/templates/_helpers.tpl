@@ -281,7 +281,7 @@ templates roll the pool. Values are compared, not their spelling.
 {{- $gpus := include "cozy-lib.gpu.entries" (list $values.gpus $values._cluster) | fromJson -}}
 {{- $want = dict "cpu" 0.0 "memory" 0.0 "instanceType" "" "gpus" $gpus.names "classes" $gpus.classes -}}
 {{- with $resources.cpu -}}{{- $_ := set $want "cpu" (float64 (printf "v: %v" . | fromYaml).v) -}}{{- end -}}
-{{- with $resources.memory -}}{{- $_ := set $want "memory" (include "cozy-lib.resources.toFloat" . | float64) -}}{{- end -}}
+{{- with $resources.memory -}}{{- $_ := set $want "memory" (include "cozy-lib.resources.toFloat" (toString (printf "v: %v" . | fromYaml).v) | float64) -}}{{- end -}}
 {{- if not (and $resources.cpu $resources.memory) -}}{{- $_ := set $want "instanceType" ($values.instanceType | default "" | toString) -}}{{- end -}}
 {{- $names := list -}}
 {{- range dig "devices" "gpus" list $domain -}}{{- $names = append $names (toString .deviceName) -}}{{- end -}}

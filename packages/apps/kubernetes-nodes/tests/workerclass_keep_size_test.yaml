@@ -256,3 +256,13 @@ tests:
                           cpu: {threads: 1.0, cores: 2.0, sockets: 1.0}
                           memory: {guest: 4Gi}
     asserts: *kept
+
+  # YAML 1.1 reads this as octal, so the VM has 4Gi.
+  - it: keeps the templates when the memory is bytes spelled as an octal number
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: "040000000000"}
+    kubernetesProvider:
+      objects:
+        - *sized
+    asserts: *kept
