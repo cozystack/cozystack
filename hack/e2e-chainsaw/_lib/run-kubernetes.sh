@@ -440,7 +440,7 @@ cozy_tenant_drained() {
 # The worker pools a test cluster can get: a rerun after an interrupted cleanup
 # deletes them before the parent, and the drain barrier waits for their disks.
 cozy_cluster_pools() {
-  printf '%s\n' md0 custom rollback
+  printf '%s\n' md0 custom rollback kairos
 }
 
 cozy_delete_stale_pools() {
@@ -1516,16 +1516,22 @@ _cozy_guest_kubelet_image_timing() {
 # capture file says which of them happened.
 #
 # The Pod list is namespace-wide rather than scoped to one release. The two
-# virt-launcher captures immediately above the call site already select that
-# way, and suites run one at a time. Below the cap a Pod that does not belong
+# virt-launcher captures just before the node-join call site already select
+# that way, and suites run one at a time. Below the cap a Pod that does not belong
 # to this test costs one extra file named after itself and nothing else; at
 # the cap it can displace one of this suite's own, since kubectl returns the
-# list name-sorted. COLLECTION-TRUNCATED.txt is what keeps that visible.
+# list name-sorted. COLLECTION-TRUNCATED.txt is what keeps that visible. A
+# caller that wants only its own VMs passes a substring of their Pod names as
+# the third argument: only matching Pods have their console read, and none
+# matching is a failed capture with a note, not another VM's console under this
+# caller's context. The start-time and Pod-state reads stay namespace-wide.
 #
-# Takes the context it was called in, because it is called from both paths and
-# both write here. On the failure path the console is the evidence; on the
-# passing path it is the baseline that evidence is read against, and the two are
-# the same files in the same directory. Which one a tarball holds is otherwise
+# Takes the context it was called in, because a suite calls it from both paths
+# and both write here; another failure path that calls it runs under a
+# COZY_SNAPSHOT_NAME of its own so that it does not land on top of them. On the
+# failure path the console is the evidence; on the passing path it is the
+# baseline that evidence is read against, and the two are the same files in
+# the same directory. Which one a tarball holds is otherwise
 # recoverable only from the run's verdict somewhere else entirely, so the
 # capture states it.
 cozy_capture_tenant_serial_console() {
@@ -1541,6 +1547,7 @@ cozy_capture_tenant_serial_console() {
   # is the same measurement as ten -- and the cap that fires records what it
   # dropped either way.
   local max_pods="$2"
+  local only="${3:-}"
   local report_dir="${COZY_REPORT_DIR:-/workspace/_out/cozyreport}/snapshots/${COZY_SNAPSHOT_NAME:-kubernetes}/tenant-serial-console"
   local pods pod rc
   local list_rc=0
@@ -1589,6 +1596,15 @@ cozy_capture_tenant_serial_console() {
     return 1
   fi
 
+  if [ -n "${only}" ]; then
+    pods=$(printf '%s\n' ${pods} | grep -F -- "${only}" || true)
+    if [ -z "${pods}" ]; then
+      echo "no virt-launcher Pod matching ${only} found for serial console capture" >&2
+      printf '%s\n' "no virt-launcher Pod matching ${only} in namespace tenant-test" \
+        >"${err_log}"
+      return 1
+    fi
+  fi
   # Cap the walk, at the number the caller asked for. Every read here is bounded,
   # but the pool can reach maxReplicas, so
   # an uncapped loop is a term whose size the cluster sets rather than this file --

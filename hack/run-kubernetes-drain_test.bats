@@ -97,22 +97,26 @@ load test_helper
     }
 }
 
-# The custom and rollback pools of the worker upgrade run on the same cluster
-# as md0; their disks must hold the barrier like md0's, a pool of another name
-# must not, including one whose name only starts with md0 or custom.
-@test "PVC filtering keeps the upgrade pool disks and drops other pools of the cluster" {
+# The custom and rollback pools of the worker upgrade and the Kairos pool of the
+# kubernetes-latest suite run on the same cluster as md0; their disks must hold
+# the barrier like md0's, a pool of another name must not, including one whose
+# name only starts with a pool's.
+@test "PVC filtering keeps the disks of every suite pool and drops other pools of the cluster" {
     . hack/e2e-chainsaw/_lib/run-kubernetes.sh
     pvcs=$(printf '%s\n' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-custom-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-other-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-custom2-abcde-xyz12' \
+        'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-kairos2-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-md01-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-rollback-abcde-xyz12' \
+        'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-kairos-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-md0-abcde-xyz12')
     got=$(cozy_filter_cluster_pvcs test-latest-version "$pvcs")
     expected=$(printf '%s\n' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-custom-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-rollback-abcde-xyz12' \
+        'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-kairos-abcde-xyz12' \
         'persistentvolumeclaim/disk-system-kubernetes-test-latest-version-md0-abcde-xyz12')
     [ "$got" = "$expected" ] || {
         echo "PVC filter did not keep exactly the pools of the cluster: [$got]" >&2
@@ -122,6 +126,11 @@ load test_helper
         echo "a remaining upgrade pool disk read as drained" >&2
         exit 1
     fi
+    kairos_suffix=$(. hack/e2e-chainsaw/_lib/run-kubernetes-kairos.sh && printf '%s' "$KAIROS_POOL_SUFFIX")
+    cozy_cluster_pools | grep -qxF "$kairos_suffix" || {
+        echo "cozy_cluster_pools does not list the pool run-kubernetes-kairos.sh adds ($kairos_suffix)" >&2
+        exit 1
+    }
 }
 
 @test "scoped drain queries the CAPI label and ignores unrelated PVCs" {
@@ -184,7 +193,7 @@ load test_helper
     log=$(mktemp)
     kubectl() { printf '%s\n' "$*" >> "$log"; }
     cozy_delete_stale_pools test-latest-version
-    for pool in md0 custom rollback; do
+    for pool in md0 custom rollback kairos; do
         if ! grep -q "delete kubernetesnodeses.apps.cozystack.io test-latest-version-${pool} " "$log"; then
             echo "pool ${pool} was not deleted" >&2
             cat "$log" >&2
