@@ -11,6 +11,7 @@ import (
 	"github.com/cozystack/cozystack/pkg/lineage"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -112,6 +113,7 @@ func (h *LineageControllerWebhook) SetupWithManagerAsWebhook(mgr ctrl.Manager) e
 		return err
 	}
 
+	h.apiReader = mgr.GetAPIReader()
 	h.ownerCache = lineage.NewObjectCache(ownerCacheTTL)
 
 	h.initConfig()
@@ -302,9 +304,9 @@ func (h *LineageControllerWebhook) applySchedulingClass(ctx context.Context, obj
 		}
 	}
 	if schedulingClass == "" {
-		ns := &corev1.Namespace{}
-		if err := h.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
-			return fmt.Errorf("getting namespace %s: %w", namespace, err)
+		ns, err := h.getNamespace(ctx, namespace)
+		if err != nil {
+			return err
 		}
 		schedulingClass = ns.Labels[schedulerapi.SchedulingClassLabel]
 	}
@@ -343,6 +345,22 @@ func (h *LineageControllerWebhook) applySchedulingClass(ctx context.Context, obj
 	obj.SetLabels(podLabels)
 
 	return nil
+}
+
+// getNamespace asks the apiserver when the informer cache has no such
+// namespace: a Pod created right after its namespace can be admitted before the
+// watch has delivered the namespace here.
+func (h *LineageControllerWebhook) getNamespace(ctx context.Context, name string) (*corev1.Namespace, error) {
+	ns := &corev1.Namespace{}
+	key := client.ObjectKey{Name: name}
+	err := h.Get(ctx, key, ns)
+	if apierrors.IsNotFound(err) {
+		err = h.apiReader.Get(ctx, key, ns)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting namespace %s: %w", name, err)
+	}
+	return ns, nil
 }
 
 var schedulingClassGVR = schema.GroupVersionResource{
