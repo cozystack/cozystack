@@ -194,6 +194,13 @@ tracingCollector:
 ## @field {SlackAlerts} [slack] - Configuration for Slack alerts.
 ## @field {EmailAlerts} [email] - Configuration for email alerts. Alerts carrying the label notify_email with the string value true are emailed when their severity is in the severities list (default critical and major). A bare YAML boolean does not match. Alerts listed in alertnames are emailed unless matched by an earlier platform route.
 
+## @enum {string} AlertaOIDCMode - Sign-in mode for the Alerta web UI.
+## @value None
+## @value System
+
+## @typedef {struct} AlertaOIDC - Sign-in for the Alerta web UI.
+## @field {AlertaOIDCMode} mode - `None`: only the built-in admin login from the `alerta-admin-password` Secret. `System`: sign in through the platform `cozy` realm with a per-instance Keycloak client; requires the platform-level OIDC feature (authentication.oidc.enabled). Members of the tenant's `view`, `use`, `admin` and `super-admin` groups and of `cozystack-cluster-admin` get in; the `admin` and `super-admin` groups and `cozystack-cluster-admin` get Alerta's admin role, everyone else can read alerts but not acknowledge, close or delete them. With `System` the web UI shows only the Keycloak sign-in: the built-in admin login keeps working through the API (`/api/auth/login`), not the web UI. The API key Alertmanager uses keeps working in both modes.
+
 ## @typedef {struct} Alerta - Configuration for the Alerta service.
 ## @field {bool} enabled=true - Deploy Alerta with its PostgreSQL database. VMAlert and Alertmanager run either way. Off, Alertmanager still sends email, alerts that no other receiver takes are discarded, and the telegram and slack settings under alerts are refused, since only Alerta sends to them. Turning it off deletes the database, with the alert history in it; turning it on again starts empty.
 ## @field {string} [storage] - Persistent volume size for the database.
@@ -203,6 +210,7 @@ tracingCollector:
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @field {Resources} [resources] - Resource configuration.
 ## @field {Alerts} [alerts] - Alert routing configuration.
+## @field {AlertaOIDC} [oidc] - Sign-in for the Alerta web UI.
 
 ## @param {Alerta} alerta - Configuration for the Alerta service.
 alerta:
@@ -216,6 +224,8 @@ alerta:
     requests:
       cpu: 100m
       memory: 256Mi
+  oidc:
+    mode: "None"
   alerts:
     telegram:
       token: ""

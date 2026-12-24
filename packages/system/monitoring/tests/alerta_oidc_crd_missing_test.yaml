@@ -1,0 +1,39 @@
+suite: Alerta OIDC refuses to render without the Keycloak operator CRDs
+# A suite of its own: per-test capabilities merge with the suite-level list
+# instead of replacing it, so the list must be empty at the top. Helm
+# renders every template at once, so the failure always comes from
+# oidc-keycloak.yaml and the same guard in alerta.yaml cannot be asserted
+# on its own.
+templates:
+  - templates/alerta/alerta.yaml
+  - templates/alerta/oidc-keycloak.yaml
+
+release:
+  name: monitoring-system
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+    oidc-enabled: "true"
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+
+capabilities:
+  apiVersions: []
+
+tests:
+  - it: refuses System mode in the Keycloak client template
+    template: templates/alerta/oidc-keycloak.yaml
+    set:
+      alerta.oidc.mode: System
+    asserts:
+      - failedTemplate:
+          errorPattern: "alerta.oidc.mode: System requires the Keycloak operator CRDs"
+
+  - it: renders without the CRDs when OIDC is off
+    template: templates/alerta/oidc-keycloak.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

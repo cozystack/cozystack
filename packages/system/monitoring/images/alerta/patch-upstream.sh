@@ -1,5 +1,5 @@
 #!/bin/sh
-# Adapts the upstream Alerta entrypoint and nginx template.
+# Adapts the upstream Alerta entrypoint, nginx template and auth blueprint.
 #
 # Credentials out of the container log, which tenant users who may only view
 # their namespace can still read: the upstream entrypoint prints the whole
@@ -11,14 +11,21 @@
 # missing admin users, so an existing one would keep the password it was
 # created with. The entrypoint runs sync-admin-password.py right after it.
 #
-# Every edit is checked, so an upstream change to either file fails the image
-# build instead of silently bringing the old behaviour back.
+# Alerta starts while the OpenID provider is down: the auth blueprint fetches
+# the discovery document when the app is created and raises on any failure, so
+# the entrypoint's `alertad key --all` exits and the pod stops delivering
+# alerts until Keycloak answers. The failure is logged instead; the chart sets
+# OIDC_AUTH_URL itself, and /auth/openid fetches the document again per login.
 #
-# Usage: patch-upstream.sh <docker-entrypoint.sh> <nginx.conf.j2>
+# Every edit is checked, so an upstream change to any of the files fails the
+# image build instead of silently bringing the old behaviour back.
+#
+# Usage: patch-upstream.sh <docker-entrypoint.sh> <nginx.conf.j2> <alerta/auth/__init__.py>
 set -eu
 
 entrypoint=$1
 nginx_conf=$2
+auth_init=$3
 
 fail() {
   echo "patch-upstream: $*" >&2
@@ -70,3 +77,15 @@ edit "$nginx_conf" \
   -e 's/"\$request"/"$request_redacted"/'
 
 grep -q '"\$request_redacted"' "$nginx_conf" || fail "log_format still logs the raw request line in $nginx_conf"
+
+[ "$(grep -c '^                raise RuntimeError(e)$' "$auth_init")" -eq 1 ] \
+  || fail "OpenID discovery failure not found in $auth_init"
+grep -q "^                oidc_config, _ = oidc.get_oidc_configuration(app)$" "$auth_init" \
+  || fail "OpenID discovery call not found in $auth_init"
+
+edit "$auth_init" \
+  -e "s/^                raise RuntimeError(e)$/                app.logger.warning('OpenID Connect discovery failed, sign-in retries it: %s', e)/"
+
+if grep -q 'raise RuntimeError(e)' "$auth_init"; then
+  fail "OpenID discovery failure still stops the app in $auth_init"
+fi

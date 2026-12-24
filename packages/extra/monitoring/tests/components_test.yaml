@@ -31,6 +31,22 @@ tests:
           path: spec.values.alerta.enabled
           value: false
 
+  - it: keeps Alerta on the built-in login by default
+    template: templates/helmrelease.yaml
+    asserts:
+      - equal:
+          path: spec.values.alerta.oidc.mode
+          value: None
+
+  - it: passes the Alerta sign-in mode on to the system chart
+    template: templates/helmrelease.yaml
+    set:
+      alerta.oidc.mode: System
+    asserts:
+      - equal:
+          path: spec.values.alerta.oidc.mode
+          value: System
+
   - it: watches every component by default
     template: templates/workloadmonitors.yaml
     asserts:
