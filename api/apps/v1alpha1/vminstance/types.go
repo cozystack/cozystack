@@ -149,6 +149,8 @@ type Network struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
 	Name string `json:"name,omitempty"`
+	// Names of the cozyplane SecurityGroups, in the VirtualPrivateCloud this entry names, that the VM's interface is attached to; cozyplane takes at most 16. An interface attached to a group passes only what its groups admit, and a name no SecurityGroup of the VPC has closes it until one exists. Can change while the VM runs, without a restart. Requires the cozyplane networking variant.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 type Resources struct {
