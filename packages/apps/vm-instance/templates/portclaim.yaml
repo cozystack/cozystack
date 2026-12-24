@@ -71,8 +71,10 @@ spec:
   vpcRef:
     namespace: {{ $.Release.Namespace }}
     name: {{ $vpcName | quote }}
+  {{- if ne (include "virtual-machine.pinsHeldAddress" (list $claim $net.ip)) "true" }}
   {{- with ($net.ip | default (dig "spec" "ip" "" $claim)) }}
   ip: {{ toString . | quote }}
+  {{- end }}
   {{- end }}
   {{- with (dig "spec" "mac" "" $claim) }}
   mac: {{ . | quote }}

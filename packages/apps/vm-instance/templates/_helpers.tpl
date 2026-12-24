@@ -337,22 +337,6 @@ address is written as plain IPv4.
 {{- end }}
 
 {{/*
-"true" when the values name the address a PortClaim already holds without
-having requested it: the claim was created with no spec.ip, cozyplane gave
-its interface an address, and the values now ask for that same address. The
-claim keeps the address for as long as it exists, so the request is already
-met, and since its spec cannot change, spec.ip stays unset. Call as
-(list <live PortClaim or nil> <requested ip>).
-*/}}
-{{- define "virtual-machine.pinsHeldAddress" -}}
-{{- $claim := index . 0 | default dict -}}
-{{- $ip := toString (index . 1 | default "") -}}
-{{- if and $ip (eq (dig "spec" "ip" "" $claim) "") (eq (dig "status" "ip" "" $claim) $ip) -}}
-true
-{{- end -}}
-{{- end }}
-
-{{/*
 The PortClaims of the VM's secondary interfaces, as JSON keyed by VPC name:
 {"virtualprivatecloud-<network>": {"name": ..., "spec": ...}}. cozyplane binds
 a secondary claim by its spec.vpcRef, so the chart finds its claims by that
@@ -398,6 +382,22 @@ instance, so it is collected when the instance is gone.
 {{-   end -}}
 {{- end -}}
 {{- $out | toJson -}}
+{{- end }}
+
+{{/*
+"true" when the values name the address a PortClaim already holds without
+having requested it: the claim was created with no spec.ip, cozyplane gave
+its interface an address, and the values now ask for that same address. The
+claim keeps the address for as long as it exists, so the request is already
+met, and since its spec cannot change, spec.ip stays unset. Call as
+(list <live PortClaim or nil> <requested ip>).
+*/}}
+{{- define "virtual-machine.pinsHeldAddress" -}}
+{{- $claim := index . 0 | default dict -}}
+{{- $ip := toString (index . 1 | default "") -}}
+{{- if and $ip (eq (dig "spec" "ip" "" $claim) "") (eq (dig "status" "ip" "" $claim) $ip) -}}
+true
+{{- end -}}
 {{- end }}
 
 {{/*

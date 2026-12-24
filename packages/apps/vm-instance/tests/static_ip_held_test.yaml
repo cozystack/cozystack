@@ -47,9 +47,9 @@ kubernetesProvider:
 tests:
   - it: accepts the held address and leaves the claim's spec as it is
     set:
-      networks:
-        - name: four
-          ip: 10.20.0.15
+      primaryNetwork:
+        name: four
+        ip: 10.20.0.15
     asserts:
       - notFailedTemplate: {}
         template: templates/vm.yaml
@@ -60,10 +60,10 @@ tests:
 
   - it: still refuses another address
     set:
-      networks:
-        - name: four
-          ip: 10.20.0.16
+      primaryNetwork:
+        name: four
+        ip: 10.20.0.16
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.15'
+          errorPattern: 'primaryNetwork\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.15'
         template: templates/vm.yaml
