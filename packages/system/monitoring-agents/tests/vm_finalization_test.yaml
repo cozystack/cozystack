@@ -1,0 +1,102 @@
+suite: only the combined release waits for VMAgent finalization
+
+templates:
+  - templates/vm-cleanup-hook.yaml
+
+release:
+  name: cozy-monitoring-agents
+  namespace: cozy-monitoring
+
+tests:
+  - it: leaves management monitoring without an operator cleanup hook
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: waits before Helm deletes the combined operator
+    set:
+      victoria-metrics-operator.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-delete
+
+  - it: supports a tag-only kubectl image override
+    set:
+      victoria-metrics-operator.enabled: true
+      kubectlImage.repository: registry.example.com/tools/kubectl
+      kubectlImage.tag: test
+      kubectlImage.digest: ""
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/tools/kubectl:test
+
+  - it: preserves a configured kubectl image digest
+    set:
+      victoria-metrics-operator.enabled: true
+      kubectlImage.repository: registry.example.com/tools/kubectl
+      kubectlImage.tag: test
+      kubectlImage.digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/tools/kubectl:test@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+  - it: grants get and delete only for the chart-owned VMAgent
+    set:
+      victoria-metrics-operator.enabled: true
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: cozy-monitoring
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [operator.victoriametrics.com]
+              resources: [vmagents]
+              resourceNames: [vmagent]
+              verbs: [get, delete]
+
+  - it: limits the finalization Job and passes only its named target
+    set:
+      victoria-metrics-operator.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 540
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: cozy-monitoring-agents-vm-gc
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VMAGENT
+            value: vmagent
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE
+            value: cozy-monitoring
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DEADLINE_SECONDS
+            value: "480"

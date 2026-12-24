@@ -149,3 +149,24 @@ tests:
       - template: templates/gateway.yaml
         notExists:
           path: spec.values
+
+  - it: passes tlsOptions into the gateway release
+    set:
+      gateway: true
+      tlsOptions:
+        example.com/a: b
+    asserts:
+      - template: templates/gateway.yaml
+        equal:
+          path: spec.values.tlsOptions["example.com/a"]
+          value: b
+
+  - it: refuses a tlsOptions key that is not a Gateway API annotation key
+    set:
+      gateway: true
+      tlsOptions:
+        "$tplYaml": x
+    asserts:
+      - template: templates/gateway.yaml
+        failedTemplate:
+          errorPattern: "not a Gateway API annotation key"

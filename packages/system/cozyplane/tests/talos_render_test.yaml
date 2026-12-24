@@ -1,9 +1,8 @@
 suite: cozyplane CNI renders with the Talos overlay
-# The overlay is what the platform actually installs (valuesFiles values.yaml +
-# values-talos.yaml in sources/networking.yaml); the bare chart defaults are
-# the kind/dev path. Cozystack-side suite: the chart itself is vendored from
-# lllamnyp/cozyplane, so keep assertions to the contract the platform relies
-# on, not to chart internals.
+# The overlay is what the Talos variant installs (valuesFiles values.yaml +
+# values-talos.yaml in sources/networking.yaml). Cozystack-side suite: the
+# chart itself is vendored from lllamnyp/cozyplane, so keep assertions to the
+# contract the platform relies on, not to chart internals.
 templates:
   - charts/cozyplane/templates/agent.yaml
   - charts/cozyplane/templates/controller.yaml
@@ -35,8 +34,7 @@ tests:
             name: KUBERNETES_SERVICE_PORT
             value: "7445"
 
-  # 00- sorts before any co-installed CNI's conflist (Cilium ships 05-), so
-  # the kubelet keeps cozyplane as the primary CNI.
+  # values.yaml carries the conflist name; the overlay must leave it at 00-.
   - it: writes the primary conflist under the 00- prefix
     templates: [charts/cozyplane/templates/agent.yaml]
     documentSelector:

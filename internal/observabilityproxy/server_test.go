@@ -45,6 +45,7 @@ type harness struct {
 	mu       sync.Mutex
 	got      []upstreamRequest
 	stores   []string
+	tenants  []string
 	upstream *httptest.Server
 }
 
@@ -90,7 +91,12 @@ func newPolicyHarness(t *testing.T, cfg Config, handler http.HandlerFunc, allow 
 		h.mu.Unlock()
 		return h.upstream.URL
 	}
-	cfg.Metrics.UpstreamURL = cfg.UpstreamURL
+	cfg.Metrics.UpstreamURL = func(tenant, store string) string {
+		h.mu.Lock()
+		h.tenants = append(h.tenants, tenant)
+		h.mu.Unlock()
+		return cfg.UpstreamURL(store)
+	}
 	if cfg.Metrics.ShortTermStore == "" {
 		cfg.Metrics.ShortTermStore, cfg.Metrics.LongTermStore, cfg.Metrics.ShortTermRetention = "shortterm", "longterm", 72*time.Hour
 		cfg.Metrics.PlatformNamespacePrefix = "cozy-"

@@ -181,3 +181,27 @@ spec:
         releaseName: cozyplane-kpr
         dependsOn:
         - cozyplane
+  # The cozyplane variant for non-Talos clusters (kubeadm, k3s, RKE2, etc.):
+  # no values-talos.yaml; instead of KubePrism the platform hands both
+  # components the apiserver address it resolves for the CNI on the generic
+  # variants (networking.apiServerHost/apiServerPort).
+  - name: cozyplane-generic
+    dependsOn:
+    - cozystack.gateway-api-crds
+    - cozystack.cozyplane-cilium-crds
+    components:
+    - name: cozyplane
+      path: system/cozyplane
+      install:
+        privileged: true
+        namespace: cozy-cozyplane
+        releaseName: cozyplane
+        dependsOn: []
+    - name: cozyplane-kpr
+      path: system/cozyplane-kpr
+      install:
+        privileged: true
+        namespace: cozy-cozyplane
+        releaseName: cozyplane-kpr
+        dependsOn:
+        - cozyplane

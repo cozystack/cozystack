@@ -1,0 +1,85 @@
+{{- /* Worker pools carry no OS settings: talos, kernelModules, osImage and
+       proxmox.templateTags come from the pool's WorkerClass. The application
+       API stores keys its schema does not declare, so this policy refuses
+       them, and it sees a new pool after installation defaults are applied.
+       It cannot read a WorkerClass: whether the named class exists and fits
+       the pool is checked by the pool chart at render. A pool without a
+       class keeps the OS settings it stores until an update names a class
+       and removes every one of them in the same write. A null counts as
+       absent, as the chart reads it. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-kubernetesnodes-os-settings
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["apps.cozystack.io"]
+      apiVersions: ["v1alpha1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["kubernetesnodeses"]
+  variables:
+  - name: spec
+    expression: "has(object.spec) && object.spec != null ? object.spec : {}"
+  - name: oldSpec
+    expression: "oldObject != null && has(oldObject.spec) && oldObject.spec != null ? oldObject.spec : {}"
+  - name: osKeys
+    expression: >-
+      ['talos', 'kernelModules', 'osImage'].filter(k, k in variables.spec && variables.spec[k] != null) +
+      ('proxmox' in variables.spec && variables.spec.proxmox != null &&
+       'templateTags' in variables.spec.proxmox && variables.spec.proxmox.templateTags != null
+        ? ['proxmox.templateTags'] : [])
+  - name: class
+    expression: >-
+      'workerClassName' in variables.spec && variables.spec.workerClassName != null
+        ? string(variables.spec.workerClassName) : ''
+  - name: oldClass
+    expression: >-
+      'workerClassName' in variables.oldSpec && variables.oldSpec.workerClassName != null
+        ? string(variables.oldSpec.workerClassName) : ''
+  - name: unmigrated
+    expression: request.operation == 'UPDATE' && variables.oldClass == '' && variables.class == ''
+  - name: pool
+    expression: "'KubernetesNodes ' + object.metadata.name + ': '"
+  validations:
+  - expression: request.operation != 'CREATE' || variables.class != ''
+    messageExpression: >-
+      variables.pool + 'name a WorkerClass in workerClassName, or have the installation default
+      kubernetesnodeses.workerClassName of the platform Package name one. An installation defaults entry
+      that sets talos, kernelModules, osImage or proxmox.templateTags is skipped as a whole: Talos settings
+      belong in platform.talos of the cozystack.kubernetes-worker-classes Package, the others in a WorkerClass'
+    reason: Invalid
+  - expression: >-
+      !variables.class.startsWith('legacy-') ||
+      (request.operation == 'UPDATE' && variables.class == variables.oldClass)
+    messageExpression: >-
+      variables.pool + 'legacy- classes belong to the pools the migration moved onto them and cannot be named'
+    reason: Invalid
+  - expression: variables.osKeys.size() == 0 || variables.unmigrated
+    messageExpression: >-
+      variables.pool + variables.osKeys.join(', ') + ': a pool takes its OS settings from its WorkerClass
+      and carries none of its own' + (request.operation == 'UPDATE' && variables.oldClass == '' ?
+      '; an update that names a class removes every OS setting the pool stores' : '')
+    reason: Invalid
+  - expression: >-
+      !variables.unmigrated ||
+      (['talos', 'kernelModules', 'osImage'].all(k,
+         (k in variables.spec && variables.spec[k] != null) == (k in variables.oldSpec && variables.oldSpec[k] != null) &&
+         (!(k in variables.spec) || variables.spec[k] == null || variables.spec[k] == variables.oldSpec[k])) &&
+       ('proxmox' in variables.spec && variables.spec.proxmox != null && 'templateTags' in variables.spec.proxmox
+          ? variables.spec.proxmox.templateTags : null) ==
+       ('proxmox' in variables.oldSpec && variables.oldSpec.proxmox != null && 'templateTags' in variables.oldSpec.proxmox
+          ? variables.oldSpec.proxmox.templateTags : null))
+    messageExpression: >-
+      variables.pool + 'a pool without a WorkerClass keeps the OS settings it stores; to change them, name a
+      class and remove every one of them in the same update'
+    reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-kubernetesnodes-os-settings
+spec:
+  policyName: cozystack-kubernetesnodes-os-settings
+  validationActions: [Deny]

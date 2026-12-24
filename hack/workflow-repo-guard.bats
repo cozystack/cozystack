@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 # Every job of a workflow that a push or a schedule can start runs only in
-# cozystack/cozystack. A private copy of the repository (the embargo mirror
+# cozystack/cozystack. A private copy of the repository (the security mirror
 # docs/security/incident-response.md describes) receives these files with every
 # sync, and without the guard each sync and each cron tick there would build,
 # publish, prune and release with that copy's secrets. Pull request events stay

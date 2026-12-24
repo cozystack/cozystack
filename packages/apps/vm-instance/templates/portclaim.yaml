@@ -1,16 +1,44 @@
 {{- $networks := .Values.networks | default .Values.subnets }}
-{{- if and (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") (gt (len ($networks | default list)) 0) }}
+{{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
+{{- $vmName := include "virtual-machine.fullname" . }}
+{{- $vpc := "" }}
+{{- if $networks }}
+{{- $vpc = printf "virtualprivatecloud-%s" (index $networks 0).name }}
+{{- end }}
+{{- /* cozyplane refuses any change to a claim's spec, so a changed network
+       would otherwise fail the upgrade later, as an immutable-spec error. */}}
+{{- $existing := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" .Release.Namespace $vmName }}
+{{- if $existing }}
+{{- $pinned := dig "spec" "vpcRef" "name" "" $existing }}
+{{- if ne $pinned $vpc }}
+{{- $describe := dict "" "the default network" }}
+{{- if $pinned }}{{ $_ := set $describe $pinned (printf "network %s" (trimPrefix "virtualprivatecloud-" $pinned)) }}{{ end }}
+{{- if $vpc }}{{ $_ := set $describe $vpc (printf "network %s" (index $networks 0).name) }}{{ end }}
+{{- fail (printf "the VM's network cannot change on the cozyplane networking variant: its PortClaim %s pins it to %s, and networks now asks for %s. Delete the VM instance and create it again with the new network; its disks are separate vm-disk applications and are kept" $vmName (index $describe $pinned) (index $describe $vpc)) }}
+{{- end }}
+{{- end }}
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
-       and MAC through the upgrade. The spec is immutable. */}}
+       and MAC through the upgrade. Without a VPC the claim pins the VM's
+       default-network address and MAC instead. */}}
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
 metadata:
-  name: {{ include "virtual-machine.fullname" . }}
+  name: {{ $vmName }}
   labels:
     {{- include "virtual-machine.labels" . | nindent 4 }}
+    {{- /* The lineage webhook does not label this kind, and an
+           EndpointAttachment binds a claim only to the application these
+           labels name. */}}
+    apps.cozystack.io/application.group: apps.cozystack.io
+    apps.cozystack.io/application.kind: VMInstance
+    apps.cozystack.io/application.name: {{ trimPrefix "vm-instance-" .Release.Name | quote }}
+{{- if $vpc }}
 spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
-    name: {{ printf "virtualprivatecloud-%s" (index $networks 0).name | quote }}
+    name: {{ $vpc | quote }}
+{{- else }}
+spec: {}
+{{- end }}
 {{- end }}

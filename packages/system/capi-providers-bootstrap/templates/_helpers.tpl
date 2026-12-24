@@ -27,3 +27,11 @@ because it tracks the upstream Cluster API release.
 {{- define "capi-providers-bootstrap.talosVersion" -}}
 v0.6.13-bootstrap-talos
 {{- end -}}
+
+{{/*
+The Kairos pair's version, for the same reason: KAIROS_COMPONENT_VERSION in the
+Makefile with the -bootstrap-kairos suffix.
+*/}}
+{{- define "capi-providers-bootstrap.kairosVersion" -}}
+v0.2.3-cozystack.0-bootstrap-kairos
+{{- end -}}

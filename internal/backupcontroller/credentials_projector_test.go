@@ -1,6 +1,7 @@
 package backupcontroller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -853,5 +854,137 @@ func TestProject_StampsWhenContentChanges(t *testing.T) {
 	}
 	if got := stamp(); got == "2000-01-01T00:00:00Z" {
 		t.Fatalf("a rotation did not move the stamp")
+	}
+}
+
+func projectedClickHouseS3(t *testing.T, c client.Client) map[string]any {
+	t.Helper()
+	got := &corev1.Secret{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant-acme", Name: "cozy-backups-creds"}, got); err != nil {
+		t.Fatalf("projected Secret not found: %v", err)
+	}
+	var doc struct {
+		S3 map[string]any `json:"s3"`
+	}
+	if err := yaml.Unmarshal(got.Data[clickHouseBackupConfigKey], &doc); err != nil {
+		t.Fatalf("%s is not YAML: %v", clickHouseBackupConfigKey, err)
+	}
+	return doc.S3
+}
+
+// The sidecar cannot see backupStorage.insecureSkipTLSVerify, so it reaches
+// clickhouse-backup through the file. A CA bundle in the namespace keeps
+// verification on; where the namespace lacks it, the file skips
+// verification as the other strategies do where no CA is mounted.
+func TestProject_ClickHouseBackupConfigDisablesCertVerification(t *testing.T) {
+	cases := []struct {
+		name     string
+		insecure string
+		caSecret string
+		caInNS   bool
+		want     bool
+	}{
+		{name: "insecure", insecure: "true", want: true},
+		{name: "secure", insecure: "false"},
+		{name: "unset"},
+		{name: "insecure with the CA in the namespace", insecure: "true", caSecret: "s3-ca", caInNS: true},
+		{name: "insecure with a CA the namespace lacks", insecure: "true", caSecret: "s3-ca", want: true},
+		{name: "secure with a CA the namespace lacks", insecure: "false", caSecret: "s3-ca"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			objs := []client.Object{flatSourceSecret()}
+			if tc.caInNS {
+				objs = append(objs, &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme", Name: "s3-ca"},
+					Data:       map[string][]byte{"ca.crt": testCertPEM(t, true, time.Now().Add(time.Hour))},
+				})
+			}
+			c := newFakeClient(objs...)
+			cfg := defaultCfg()
+			cfg.InsecureSkipTLSVerify = tc.insecure
+			cfg.EndpointCASecretName = tc.caSecret
+			if err := ProjectBackupCredentials(context.Background(), c, cfg, "tenant-acme"); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			disabled, set := projectedClickHouseS3(t, c)["disable_cert_verification"]
+			if tc.want != set || (set && disabled != true) {
+				t.Errorf("s3.disable_cert_verification = %v (set %v), want set %v", disabled, set, tc.want)
+			}
+		})
+	}
+}
+
+func TestProject_MalformedInsecureSkipTLSVerifyKeepsVerification(t *testing.T) {
+	c := newFakeClient(flatSourceSecret())
+	var logged []string
+	ctx := log.IntoContext(context.Background(), funcr.New(func(prefix, args string) {
+		logged = append(logged, args)
+	}, funcr.Options{}))
+	cfg := defaultCfg()
+	cfg.InsecureSkipTLSVerify = "yes"
+	if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-acme"); err != nil {
+		t.Fatalf("projection failed for every driver over a ClickHouse-only setting: %v", err)
+	}
+	if disabled, set := projectedClickHouseS3(t, c)["disable_cert_verification"]; set {
+		t.Errorf("s3.disable_cert_verification = %v, want it left out", disabled)
+	}
+	found := false
+	for _, line := range logged {
+		if strings.Contains(line, `\"yes\"`) && strings.Contains(line, "disable_cert_verification") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no error naming the rejected value and the skipped setting was logged; got %q", logged)
+	}
+}
+
+// The ClickHouse chart cannot name the platform's CA Secret, so the bundle
+// travels in the credentials Secret it mounts, and leaves it with the CA.
+func TestProject_CarriesTheEndpointCAForClickHouse(t *testing.T) {
+	caPEM := testCertPEM(t, true, time.Now().Add(time.Hour))
+	tlsPEM := testCertPEM(t, true, time.Now().Add(time.Hour))
+	ca := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme", Name: "s3-ca"},
+		Data:       map[string][]byte{"ca.crt": caPEM},
+	}
+	c := newFakeClient(flatSourceSecret(), ca)
+	ctx := context.Background()
+	cfg := defaultCfg()
+	cfg.EndpointCASecretName = "s3-ca"
+	get := func() *corev1.Secret {
+		got := &corev1.Secret{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: "tenant-acme", Name: "cozy-backups-creds"}, got); err != nil {
+			t.Fatalf("projected Secret not found: %v", err)
+		}
+		return got
+	}
+	if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-acme"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if v := get().Data[clickHouseBackupCAKey]; !bytes.Equal(v, caPEM) {
+		t.Errorf("%s = %q, want the ca.crt of the CA Secret", clickHouseBackupCAKey, v)
+	}
+	for name, notACert := range map[string][]byte{"empty": {}, "without a certificate": []byte("not a PEM bundle")} {
+		ca.Data = map[string][]byte{"ca.crt": notACert, "tls.crt": tlsPEM}
+		if err := c.Update(ctx, ca); err != nil {
+			t.Fatalf("update CA Secret: %v", err)
+		}
+		if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-acme"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v := get().Data[clickHouseBackupCAKey]; !bytes.Equal(v, tlsPEM) {
+			t.Errorf("%s = %q, want the tls.crt of a Secret with a ca.crt %s", clickHouseBackupCAKey, v, name)
+		}
+	}
+	if err := c.Delete(ctx, ca); err != nil {
+		t.Fatalf("delete CA Secret: %v", err)
+	}
+	if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-acme"); err != nil {
+		t.Fatalf("a namespace without the CA Secret failed every driver's projection: %v", err)
+	}
+	if v, set := get().Data[clickHouseBackupCAKey]; set {
+		t.Errorf("%s = %q, want it removed with the CA Secret", clickHouseBackupCAKey, v)
 	}
 }

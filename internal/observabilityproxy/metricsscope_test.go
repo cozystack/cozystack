@@ -63,6 +63,7 @@ func TestBuildMetricsParamsScopeOnEveryEndpoint(t *testing.T) {
 		"api/v1/series":           {"match[]": {"up"}},
 		"api/v1/labels":           {},
 		"api/v1/label/pod/values": {},
+		"api/v1/export":           {"match[]": {"up"}, "start": {unix(testNow.Add(-time.Hour))}},
 	}
 	for _, prefix := range []string{"cozy-", ""} {
 		scope := MetricsConfig{PlatformNamespacePrefix: prefix}.namespaceScope("tenant-a")

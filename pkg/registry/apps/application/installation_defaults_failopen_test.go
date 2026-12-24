@@ -195,7 +195,7 @@ func TestInstallationDefaultsFallbackKeepsOrdinaryRejections(t *testing.T) {
 		parent := tenantHelmRelease(t, "parent", "tenant-root", map[string]string{"cpu": "2"})
 		r := newTenantREST(t, parent, defaultsConfig(`{`))
 		r.defaultsReader = r.c
-		_, err := r.Create(context.Background(), childApplication(t, "child", "tenant-root-parent", map[string]string{"cpu": "4"}), nil, &metav1.CreateOptions{})
+		_, err := r.Create(context.Background(), childApplication(t, "child", "tenant-parent", map[string]string{"cpu": "4"}), nil, &metav1.CreateOptions{})
 		if !apierrors.IsInvalid(err) {
 			t.Fatalf("quota rejection lost: %v", err)
 		}

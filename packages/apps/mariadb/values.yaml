@@ -112,7 +112,7 @@ version: v11.8
 ##
 
 ## @typedef {struct} User - User configuration.
-## @field {int} maxUserConnections - Maximum number of connections.
+## @field {int} [maxUserConnections] - Maximum number of simultaneous connections the user can open. Defaults to 10.
 
 ## @param {map[string]User} users - Users configuration map. Each user is a MariaDB account the operator manages from an account Secret the platform keeps. Passwords are issued through the Cozystack credentials API: a mint on the account's `Credential` (`core.cozystack.io`) returns a new password once and stores only its `mysql_native_password` hash, and a revoke retires the password without issuing one. A `password` key here is ignored and draws an admission warning. A password set inside MariaDB is reverted by the operator. `root` is the platform's own account: a `root` entry here is ignored, and its password is not readable by tenants.
 users: {}
