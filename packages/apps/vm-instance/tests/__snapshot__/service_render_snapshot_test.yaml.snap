@@ -1,0 +1,212 @@
+renders PortList:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        networking.cozystack.io/allowICMP: "true"
+        networking.cozystack.io/wholeIP: "false"
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+        service.kubernetes.io/service-proxy-name: cozy-proxy
+      name: test-vm
+    spec:
+      allocateLoadBalancerNodePorts: false
+      externalTrafficPolicy: Local
+      ports:
+        - name: port-22
+          port: 22
+          targetPort: 22
+        - name: port-443
+          port: 443
+          targetPort: 443
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: LoadBalancer
+renders PortList with ICMP refused:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        networking.cozystack.io/allowICMP: "false"
+        networking.cozystack.io/wholeIP: "false"
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+        service.kubernetes.io/service-proxy-name: cozy-proxy
+      name: test-vm
+    spec:
+      allocateLoadBalancerNodePorts: false
+      externalTrafficPolicy: Local
+      ports:
+        - name: port-22
+          port: 22
+          targetPort: 22
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: LoadBalancer
+renders PortList with no ports:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        networking.cozystack.io/allowICMP: "true"
+        networking.cozystack.io/wholeIP: "false"
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+        service.kubernetes.io/service-proxy-name: cozy-proxy
+      name: test-vm
+    spec:
+      allocateLoadBalancerNodePorts: false
+      externalTrafficPolicy: Local
+      ports:
+        - name: no-ports
+          port: 65535
+          protocol: SCTP
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: LoadBalancer
+renders PortList without the platform signal:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        networking.cozystack.io/allowICMP: "true"
+        networking.cozystack.io/wholeIP: "false"
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+        service.kubernetes.io/service-proxy-name: cozy-proxy
+      name: test-vm
+    spec:
+      allocateLoadBalancerNodePorts: false
+      externalTrafficPolicy: Local
+      ports:
+        - name: port-22
+          port: 22
+          targetPort: 22
+        - name: port-443
+          port: 443
+          targetPort: 443
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: LoadBalancer
+renders WholeIP with no ports:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        networking.cozystack.io/wholeIP: "true"
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+        service.kubernetes.io/service-proxy-name: cozy-proxy
+      name: test-vm
+    spec:
+      allocateLoadBalancerNodePorts: false
+      externalTrafficPolicy: Local
+      ports:
+        - port: 65535
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: LoadBalancer
+renders WholeIP with ports:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        networking.cozystack.io/wholeIP: "true"
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+        service.kubernetes.io/service-proxy-name: cozy-proxy
+      name: test-vm
+    spec:
+      allocateLoadBalancerNodePorts: false
+      externalTrafficPolicy: Local
+      ports:
+        - name: port-80
+          port: 80
+          targetPort: 80
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: LoadBalancer
+renders an internal VM:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+      name: test-vm
+    spec:
+      clusterIP: None
+      ports:
+        - port: 65535
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: ClusterIP
+renders an internal VM where the load balancer forwards to node ports:
+  1: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: vm-instance
+        app.kubernetes.io/version: 0.12.0
+        apps.cozystack.io/user-service: "true"
+        helm.sh/chart: vm-instance-0.0.0
+      name: test-vm
+    spec:
+      clusterIP: None
+      ports:
+        - port: 65535
+      selector:
+        app.kubernetes.io/instance: test-vm
+        app.kubernetes.io/name: vm-instance
+      type: ClusterIP

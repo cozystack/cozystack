@@ -1,0 +1,56 @@
+suite: vm-instance external access turned off where the load balancer forwards to node ports
+
+# A VM refused there leaves by external: false. Its live LoadBalancer Service
+# has a clusterIP, which the API server does not let change to None, so the
+# pre-upgrade hook has to delete the Service before the headless one is
+# applied. PortList keeps the type and needs no hook.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm-update-hook.yaml
+set:
+  fullnameOverride: test-vm
+  externalMethod: WholeIP
+  _cluster:
+    load-balancer-forwards-to-node-ports: "true"
+kubernetesProvider:
+  scheme:
+    "v1/Service":
+      gvr:
+        version: "v1"
+        resource: "services"
+      namespaced: true
+  objects:
+    - kind: Service
+      apiVersion: v1
+      metadata:
+        name: test-vm
+        namespace: tenant-test
+      spec:
+        type: LoadBalancer
+        clusterIP: 192.0.2.10
+
+tests:
+  - it: deletes the live LoadBalancer Service before the upgrade
+    set:
+      external: false
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'kubectl delete service --cascade=orphan -n "\$NAMESPACE" "\$VM_NAME"'
+
+  - it: keeps the Service when the VM switches to PortList
+    set:
+      external: true
+      externalMethod: PortList
+      externalPorts: [22]
+    asserts:
+      - hasDocuments:
+          count: 0

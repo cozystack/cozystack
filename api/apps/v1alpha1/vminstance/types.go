@@ -20,13 +20,13 @@ type ConfigSpec struct {
 	// Enable external access from outside the cluster.
 	// +kubebuilder:default:=false
 	External bool `json:"external"`
-	// Method to pass through traffic to the VM.
+	// Method to pass through traffic to the VM. WholeIP is refused on a cluster whose load balancer forwards to node ports.
 	// +kubebuilder:default:="PortList"
 	ExternalMethod ExternalMethod `json:"externalMethod"`
-	// Ports to forward from outside the cluster.
+	// Ports to forward from outside the cluster. On a cluster whose load balancer forwards to node ports they carry TCP only, at least one is required, and the balancer may limit how many it exposes.
 	// +kubebuilder:default:={22}
 	ExternalPorts []int `json:"externalPorts,omitempty"`
-	// Whether to accept ICMP traffic to the VM in PortList mode (preserves ping and PMTU discovery). No effect in WholeIP mode. Default true so ping behaves as users expect even when port filtering is in effect.
+	// Whether to accept ICMP traffic to the VM in PortList mode (preserves ping and PMTU discovery). No effect in WholeIP mode, nor on a cluster whose load balancer forwards to node ports. Default true so ping behaves as users expect even when port filtering is in effect.
 	// +kubebuilder:default:=true
 	ExternalAllowICMP bool `json:"externalAllowICMP"`
 	// Requested running state of the VirtualMachineInstance
