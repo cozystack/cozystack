@@ -26,7 +26,7 @@
     "tracingStorages" (list (dict "name" "*" "mode" "*" "retentionPeriod" "*" "storage" "*" "storageClassName" "*" "retentionDiskUsageBytes" "*"))
     "tracingCentralHost" "*"
     "tracingCollector" (dict "enabled" "*" "replicas" "*" "samplingPercentage" "*" "redactAttributes" "*" "resources" $resources)
-    "alerta" (dict "enabled" "*" "storage" "*" "storageClassName" "*" "resources" $resources "alerts" (dict
+    "alerta" (dict "enabled" "*" "storage" "*" "storageClassName" "*" "resources" $resources "oidc" (dict "mode" "*") "alerts" (dict
         "telegram" (dict "token" "*" "chatID" "*" "disabledSeverity" "*")
         "slack" (dict "url" "*" "disabledSeverity" "*" "dashboardUrl" "*" "summaryFmt" "*")
         "email" (dict "to" "*" "from" "*" "smarthost" "*" "authUsername" "*" "repeatInterval" "*" "alertnames" "*" "severities" "*" "template" "*")))

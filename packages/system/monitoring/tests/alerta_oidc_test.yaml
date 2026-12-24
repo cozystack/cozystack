@@ -1,0 +1,249 @@
+suite: Alerta signs users in through the platform Keycloak realm
+templates:
+  - templates/alerta/alerta.yaml
+  - templates/alerta/oidc-keycloak.yaml
+
+release:
+  name: monitoring-system
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+    oidc-enabled: "true"
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+
+capabilities:
+  apiVersions:
+    - v1.edp.epam.com/v1
+
+kubernetesProvider:
+  scheme:
+    "v1/Secret":
+      gvr:
+        version: v1
+        resource: secrets
+      namespaced: true
+  objects: []
+
+tests:
+  - it: renders no Keycloak client by default
+    template: templates/alerta/oidc-keycloak.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps the built-in login only by default
+    template: templates/alerta/alerta.yaml
+    # The alerta Secret is the first document of the template.
+    documentIndex: 0
+    asserts:
+      - notMatchRegex:
+          path: data["alertad.conf"]
+          pattern: AUTH_PROVIDER
+          decodeBase64: true
+
+  - it: adds no client secret or checksum to the pod by default
+    template: templates/alerta/alerta.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH2_CLIENT_SECRET
+          any: true
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: renders a confidential client with the groups scope in System mode
+    template: templates/alerta/oidc-keycloak.yaml
+    set:
+      alerta.oidc.mode: System
+    documentSelector:
+      path: kind
+      value: KeycloakClient
+    asserts:
+      - equal:
+          path: spec.clientId
+          value: tenant-root-monitoring-system-alerta
+      - equal:
+          path: spec.public
+          value: false
+      - equal:
+          path: spec.secret
+          value: $alerta-oidc-client:client-secret
+      - equal:
+          path: spec.redirectUris
+          value:
+            - https://alerta.example.org/*
+      - equal:
+          path: spec.defaultClientScopes
+          value:
+            - groups
+      - equal:
+          path: spec.realmRef.name
+          value: keycloakrealm-cozy
+
+  - it: draws a client secret on a fresh install
+    template: templates/alerta/oidc-keycloak.yaml
+    set:
+      alerta.oidc.mode: System
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - equal:
+          path: metadata.name
+          value: alerta-oidc-client
+      - isNotNullOrEmpty:
+          path: data.client-secret
+
+  - it: keeps the existing client secret on upgrade
+    template: templates/alerta/oidc-keycloak.yaml
+    set:
+      alerta.oidc.mode: System
+    kubernetesProvider:
+      objects:
+        - kind: Secret
+          apiVersion: v1
+          metadata:
+            name: alerta-oidc-client
+            namespace: tenant-root
+          data:
+            client-secret: a2VwdGNsaWVudHNlY3JldA==
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - equal:
+          path: data.client-secret
+          value: a2VwdGNsaWVudHNlY3JldA==
+
+  - it: writes the OIDC settings into alertad.conf in System mode
+    template: templates/alerta/alerta.yaml
+    set:
+      alerta.oidc.mode: System
+    # The alerta Secret is the first document of the template.
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^SECRET_KEY = "[A-Za-z0-9]{64}"$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^AUTH_PROVIDER = "openid"$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^OIDC_ISSUER_URL = "https://keycloak\.example\.org/realms/cozy"$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^OIDC_AUTH_URL = "https://keycloak\.example\.org/realms/cozy/protocol/openid-connect/auth"$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^OIDC_VERIFY_TOKEN = True$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^OAUTH2_CLIENT_ID = "tenant-root-monitoring-system-alerta"$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^OIDC_ROLE_CLAIM = "groups"$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^ALLOWED_OIDC_ROLES = \["cozystack-cluster-admin","tenant-root-view","tenant-root-use","tenant-root-admin","tenant-root-super-admin"\]$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^ADMIN_ROLES = \["cozystack-cluster-admin","tenant-root-admin","tenant-root-super-admin"\]$
+          decodeBase64: true
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^USER_DEFAULT_SCOPES = \["read"\]$
+          decodeBase64: true
+
+  - it: scopes the groups to the release namespace
+    template: templates/alerta/alerta.yaml
+    release:
+      namespace: tenant-foo
+    set:
+      alerta.oidc.mode: System
+      _namespace.host: foo.example.org
+    # The alerta Secret is the first document of the template.
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: data["alertad.conf"]
+          pattern: (?m)^ADMIN_ROLES = \["cozystack-cluster-admin","tenant-foo-admin","tenant-foo-super-admin"\]$
+          decodeBase64: true
+      - notMatchRegex:
+          path: data["alertad.conf"]
+          pattern: tenant-root
+          decodeBase64: true
+
+  - it: passes the client secret to the pod and restarts it on a config change
+    template: templates/alerta/alerta.yaml
+    set:
+      alerta.oidc.mode: System
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH2_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: alerta-oidc-client
+                key: client-secret
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/alerta-oidc"]
+          pattern: ^[0-9a-f]{64}$
+      # sha256 of the OIDC lines of alertad.conf rendered for these values,
+      # from AUTH_PROVIDER to the end of the file.
+      - equal:
+          path: spec.template.metadata.annotations["checksum/alerta-oidc"]
+          value: 9b88c10a08ce31f568281ef93ddd925167dc9c8a23fe521a1d1b680dedeb3561
+
+  - it: changes the checksum when the OIDC config changes
+    template: templates/alerta/alerta.yaml
+    set:
+      alerta.oidc.mode: System
+      _cluster.root-host: example.net
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      # The issuer moves to keycloak.example.net, so alertad.conf and the
+      # checksum differ from the test above.
+      - equal:
+          path: spec.template.metadata.annotations["checksum/alerta-oidc"]
+          value: 77e2b8c39ecbd6152d14efe3540d549ff7d5832b42c2937e02b3335ef32cf6fd
+
+  - it: refuses System mode without the platform OIDC feature
+    template: templates/alerta/oidc-keycloak.yaml
+    set:
+      alerta.oidc.mode: System
+      _cluster.oidc-enabled: "false"
+    asserts:
+      - failedTemplate:
+          errorPattern: "alerta.oidc.mode: System requires the platform-level OIDC feature"
+
+  - it: renders nothing for OIDC when Alerta is off
+    template: templates/alerta/oidc-keycloak.yaml
+    set:
+      alerta.enabled: false
+      alerta.oidc.mode: System
+    asserts:
+      - hasDocuments:
+          count: 0

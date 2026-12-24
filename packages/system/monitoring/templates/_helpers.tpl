@@ -356,3 +356,70 @@
 {{- end -}}
 {{- .Values._alertaApiKey -}}
 {{- end -}}
+
+{{- /*
+  Alerta sign-in through the platform `cozy` realm (alerta.oidc.mode:
+  System). Alerta trades the authorization code for tokens itself, with a
+  confidential client of its own, and reads the caller's realm groups from
+  the `groups` claim: members of the tenant's groups and of
+  cozystack-cluster-admin get in, the admin groups get Alerta's admin role
+  and everyone else reads only. The API keys Alertmanager and Telegram use
+  keep working; the built-in admin login works through the API only, since
+  the web UI offers the password form for basic and ldap providers alone.
+*/}}
+{{- define "monitoring.alerta.oidcSystem" -}}
+{{- if and .Values.alerta.enabled (eq (toString ((.Values.alerta.oidc | default dict).mode | default "None")) "System") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "monitoring.alerta.host" -}}
+{{- printf "alerta.%s" (.Values.host | default (include "cozy-lib.ns-host-required" .)) -}}
+{{- end -}}
+
+{{- define "monitoring.alerta.oidc.clientId" -}}
+{{- printf "%s-%s-alerta" .Release.Namespace .Release.Name -}}
+{{- end -}}
+
+{{- define "monitoring.alerta.oidc.clientSecretName" -}}
+alerta-oidc-client
+{{- end -}}
+
+{{- define "monitoring.alerta.oidc.adminGroups" -}}
+{{- $ns := .Release.Namespace -}}
+{{- list "cozystack-cluster-admin" (printf "%s-admin" $ns) (printf "%s-super-admin" $ns) | toJson -}}
+{{- end -}}
+
+{{- define "monitoring.alerta.oidc.allowedGroups" -}}
+{{- $ns := .Release.Namespace -}}
+{{- list "cozystack-cluster-admin" (printf "%s-view" $ns) (printf "%s-use" $ns) (printf "%s-admin" $ns) (printf "%s-super-admin" $ns) | toJson -}}
+{{- end -}}
+
+{{- /*
+  alertad.conf lines for System mode. The values are JSON literals, which
+  Python reads the same way. ADMIN_ROLES, OIDC_ROLE_CLAIM and OIDC_AUTH_URL
+  are only read from this file, not from the environment. The `openid`
+  provider is used rather than `keycloak`, whose web UI login URL still
+  carries the `/auth` prefix that Keycloak dropped in 17. USER_DEFAULT_SCOPES
+  applies to the `user` role every new account is given, so callers outside
+  ADMIN_ROLES can read alerts but not acknowledge, close or delete them.
+*/}}
+{{- define "monitoring.alerta.oidc.serverConfig" -}}
+{{- $issuer := include "monitoring.oidc.systemIssuerURL" . -}}
+AUTH_PROVIDER = "openid"
+OIDC_ISSUER_URL = {{ $issuer | toJson }}
+OIDC_AUTH_URL = {{ printf "%s/protocol/openid-connect/auth" $issuer | toJson }}
+OIDC_VERIFY_TOKEN = True
+OAUTH2_CLIENT_ID = {{ include "monitoring.alerta.oidc.clientId" . | toJson }}
+OIDC_ROLE_CLAIM = "groups"
+ALLOWED_OIDC_ROLES = {{ include "monitoring.alerta.oidc.allowedGroups" . }}
+ADMIN_ROLES = {{ include "monitoring.alerta.oidc.adminGroups" . }}
+USER_DEFAULT_SCOPES = ["read"]
+{{ end -}}
+
+{{- define "monitoring.alerta.oidc.assertSystem" -}}
+{{- if ne (dig "oidc-enabled" "" (.Values._cluster | default dict) | toString) "true" -}}
+{{-   fail "alerta.oidc.mode: System requires the platform-level OIDC feature (authentication.oidc.enabled); enable it in cozystack-values or set alerta.oidc.mode: None." -}}
+{{- end -}}
+{{- if not (.Capabilities.APIVersions.Has "v1.edp.epam.com/v1") -}}
+{{-   fail "alerta.oidc.mode: System requires the Keycloak operator CRDs (v1.edp.epam.com/v1). If cozystack.keycloak-operator is still bootstrapping this resolves on the next reconcile; otherwise check that the keycloak-operator package is deployed." -}}
+{{- end -}}
+{{- end -}}

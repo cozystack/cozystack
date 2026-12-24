@@ -41,6 +41,11 @@
 {{- $secretKey = index $existingSecret.data "secret-key" | b64dec }}
 {{- end }}
 {{- end }}
+{{- $oidcConfig := "" }}
+{{- if include "monitoring.alerta.oidcSystem" . }}
+{{-   include "monitoring.alerta.oidc.assertSystem" . }}
+{{-   $oidcConfig = include "monitoring.alerta.oidc.serverConfig" . }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Secret
@@ -52,7 +57,7 @@ type: Opaque
 data:
   alerta-api-key: {{ $apiKey | b64enc }}
   secret-key: {{ $secretKey | b64enc }}
-  alertad.conf: {{ printf "DEBUG = False\nSECRET_KEY = %s\n" ($secretKey | quote) | b64enc }}
+  alertad.conf: {{ printf "DEBUG = False\nSECRET_KEY = %s\n%s" ($secretKey | quote) $oidcConfig | b64enc }}
 ---
 apiVersion: v1
 kind: Secret
@@ -116,6 +121,11 @@ spec:
       labels:
         app: alerta
         release: alerta
+      {{- /* alertad.conf is mounted by subPath, which never picks up a change in place. */}}
+      {{- with $oidcConfig }}
+      annotations:
+        checksum/alerta-oidc: {{ sha256sum . }}
+      {{- end }}
     spec:
       containers:
         - name: alerta
@@ -152,6 +162,13 @@ spec:
               value: "False"
             - name: AUTH_REQUIRED
               value: "True"
+            {{- if $oidcConfig }}
+            - name: OAUTH2_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "monitoring.alerta.oidc.clientSecretName" . }}
+                  key: client-secret
+            {{- end }}
 
             {{- $plugins := list }}
             {{- if and .Values.alerta.alerts.telegram.chatID .Values.alerta.alerts.telegram.token }}

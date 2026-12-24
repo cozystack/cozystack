@@ -661,6 +661,25 @@
           "type": "boolean",
           "default": true
         },
+        "oidc": {
+          "description": "Sign-in for the Alerta web UI.",
+          "type": "object",
+          "default": {},
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "description": "`None`: only the built-in admin login from the `alerta-admin-password` Secret. `System`: sign in through the platform `cozy` realm with a per-instance Keycloak client; requires the platform-level OIDC feature (authentication.oidc.enabled). Members of the tenant's `view`, `use`, `admin` and `super-admin` groups and of `cozystack-cluster-admin` get in; the `admin` and `super-admin` groups and `cozystack-cluster-admin` get Alerta's admin role, everyone else can read alerts but not acknowledge, close or delete them. With `System` the web UI shows only the Keycloak sign-in: the built-in admin login keeps working through the API (`/api/auth/login`), not the web UI. The API key Alertmanager uses keeps working in both modes.",
+              "type": "string",
+              "default": "None",
+              "enum": [
+                "None",
+                "System"
+              ]
+            }
+          }
+        },
         "resources": {
           "description": "Resource configuration.",
           "type": "object",

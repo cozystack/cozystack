@@ -1,0 +1,63 @@
+{{- if include "monitoring.alerta.oidcSystem" . }}
+{{- include "monitoring.alerta.oidc.assertSystem" . }}
+{{- /*
+  Confidential client for Alerta in the platform `cozy` realm and the Secret
+  holding its client secret, read by the Keycloak operator through
+  `$<secret>:client-secret` and by the Alerta pod as OAUTH2_CLIENT_SECRET.
+  The secret is random on first install and kept on upgrades; delete the
+  Secret to rotate it.
+
+  `groups` puts the caller's realm groups into the token, which Alerta reads
+  for ALLOWED_OIDC_ROLES and ADMIN_ROLES. No audience scope: tokens from
+  Keycloak never reach Alerta's API, which trades the code for them itself
+  and then issues its own session token.
+
+  The web UI sends window.location.origin plus its base path as the redirect
+  URI, so the whole Alerta host is allowed.
+*/}}
+{{- $clientId := include "monitoring.alerta.oidc.clientId" . }}
+{{- $secretName := include "monitoring.alerta.oidc.clientSecretName" . }}
+{{- $host := include "monitoring.alerta.host" . }}
+{{- $clientSecret := "" }}
+{{- with lookup "v1" "Secret" .Release.Namespace $secretName }}
+{{-   with dig "data" "client-secret" "" . }}
+{{-     $clientSecret = b64dec . }}
+{{-   end }}
+{{- end }}
+{{- if not $clientSecret }}
+{{-   $clientSecret = randAlphaNum 32 }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  labels:
+    app: alerta
+type: Opaque
+data:
+  client-secret: {{ $clientSecret | b64enc }}
+---
+apiVersion: v1.edp.epam.com/v1
+kind: KeycloakClient
+metadata:
+  name: {{ $clientId }}
+  labels:
+    app: alerta
+spec:
+  clientId: {{ $clientId }}
+  name: {{ $clientId }}
+  realmRef:
+    name: keycloakrealm-cozy
+    kind: ClusterKeycloakRealm
+  public: false
+  directAccess: false
+  secret: "${{ $secretName }}:client-secret"
+  webUrl: "https://{{ $host }}"
+  redirectUris:
+    - "https://{{ $host }}/*"
+  defaultClientScopes:
+    - groups
+  attributes:
+    "post.logout.redirect.uris": "+"
+{{- end }}
