@@ -1,0 +1,259 @@
+suite: tenant policies follow what enforces policy on the cluster
+# Upstream NetworkPolicy carries the tenant's egress confinement wherever
+# something enforces it. Two peers it cannot name portably depend on the
+# enforcer: the world outside the cluster and a node address. Cilium names
+# both with entities; cozyplane reads no Cilium policy, takes the world as an
+# ipBlock that excepts the pod network, and does not gate node addresses here.
+templates:
+  - templates/networkpolicy.yaml
+  - templates/networkpolicy-cilium.yaml
+  - templates/networkpolicy-traces-central.yaml
+  - templates/networkpolicy-traces-central-read.yaml
+release:
+  name: tenant-ktj
+  namespace: tenant-root
+set:
+  tracingCentral: true
+  monitoring: true
+tests:
+  - it: renders nothing on isp-hosted without the cilium.io API
+    set:
+      _cluster:
+        bundle-name: isp-hosted
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing on isp-hosted-slim without the cilium.io API
+    set:
+      _cluster:
+        bundle-name: isp-hosted-slim
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing on isp-hosted when only one Cilium kind is served
+    set:
+      _cluster:
+        bundle-name: isp-hosted
+    capabilities:
+      apiVersions:
+        - cilium.io/v2/CiliumNetworkPolicy
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders both kinds on isp-hosted when the host runs Cilium
+    set:
+      _cluster:
+        bundle-name: isp-hosted
+    capabilities:
+      apiVersions:
+        - cilium.io/v2/CiliumNetworkPolicy
+        - cilium.io/v2/CiliumClusterwideNetworkPolicy
+    asserts: &cilium
+      - template: templates/networkpolicy.yaml
+        hasDocuments:
+          count: 4
+      - template: templates/networkpolicy.yaml
+        isKind:
+          of: NetworkPolicy
+      - template: templates/networkpolicy-traces-central.yaml
+        isKind:
+          of: NetworkPolicy
+      - template: templates/networkpolicy-traces-central-read.yaml
+        isKind:
+          of: NetworkPolicy
+      - template: templates/networkpolicy-cilium.yaml
+        hasDocuments:
+          count: 2
+      - template: templates/networkpolicy-cilium.yaml
+        isKind:
+          of: CiliumNetworkPolicy
+
+  - it: renders both kinds on a Cilium variant even when the API is not discoverable
+    set:
+      _cluster:
+        bundle-name: isp-full
+        networking-variant: kubeovn-cilium
+    asserts: *cilium
+
+  - it: renders both kinds when the platform injected no _cluster
+    asserts: *cilium
+
+  - it: renders no Cilium object on cozyplane, even with the inert CRDs served
+    set:
+      _cluster: &cozyplane
+        bundle-name: isp-full
+        networking-variant: cozyplane
+        ipv4-cluster-cidr: 10.244.0.0/16
+    capabilities:
+      apiVersions:
+        - cilium.io/v2/CiliumNetworkPolicy
+        - cilium.io/v2/CiliumClusterwideNetworkPolicy
+    asserts:
+      - template: templates/networkpolicy-cilium.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/networkpolicy.yaml
+        hasDocuments:
+          count: 4
+
+  - it: names the world and the kube-apiserver by entity on Cilium
+    template: templates/networkpolicy-cilium.yaml
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: allow-external-communication
+        equal:
+          path: spec
+          value:
+            endpointSelector: {}
+            ingress:
+              - fromEntities: [world, cluster]
+            egress:
+              - toEntities: [world]
+      - documentSelector:
+          path: metadata.name
+          value: allow-to-apiserver
+        equal:
+          path: spec
+          value:
+            endpointSelector:
+              matchLabels:
+                policy.cozystack.io/allow-to-apiserver: "true"
+            egress:
+              - toEntities: [kube-apiserver]
+
+  # An ipBlock matches addresses, pods included, wherever Cilium is not the
+  # enforcer. On Cilium the world is the entity above and no ipBlock renders.
+  - it: writes no ipBlock on Cilium
+    template: templates/networkpolicy.yaml
+    documentSelector:
+      path: metadata.name
+      value: tenant-egress
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 9
+      - notExists:
+          path: spec.egress[1].to[0].ipBlock
+
+  - it: takes the world as everything but the pod network on cozyplane
+    set:
+      _cluster: *cozyplane
+    template: templates/networkpolicy.yaml
+    documentSelector:
+      path: metadata.name
+      value: tenant-egress
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 10
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+                  except:
+                    - 10.244.0.0/16
+
+  # Without the except, the world rule would admit every other tenant's pods.
+  - it: refuses to render the world rule on cozyplane without the pod network
+    set:
+      _cluster:
+        bundle-name: isp-full
+        networking-variant: cozyplane
+    template: templates/networkpolicy.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs _cluster.ipv4-cluster-cidr"
+
+  - it: closes the egress of every pod of the tenant
+    template: templates/networkpolicy.yaml
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: tenant-egress
+        equal:
+          path: spec.podSelector
+          value: {}
+      - documentSelector:
+          path: metadata.name
+          value: tenant-egress
+        equal:
+          path: spec.policyTypes
+          value: [Egress]
+      - documentSelector:
+          path: metadata.name
+          value: tenant-egress
+        contains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector: {}
+      - documentSelector:
+          path: metadata.name
+          value: tenant-egress
+        contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+
+  - it: opens port 6443 only to pods labelled for the API server
+    template: templates/networkpolicy.yaml
+    documentSelector:
+      path: metadata.name
+      value: tenant-egress-apiserver
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                policy.cozystack.io/allow-to-apiserver: "true"
+            policyTypes: [Egress]
+            egress:
+              - ports:
+                  - port: 6443
+                    protocol: TCP
+
+  - it: lets only vmagent scrape virt-handler, and only with monitoring
+    template: templates/networkpolicy.yaml
+    documentSelector:
+      path: metadata.name
+      value: tenant-egress-virt-handler
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: vmagent
+            policyTypes: [Egress]
+            egress:
+              - to:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: cozy-kubevirt
+                    podSelector:
+                      matchLabels:
+                        kubevirt.io: virt-handler
+                ports:
+                  - port: 8443
+                    protocol: TCP
+
+  - it: renders no virt-handler policy without monitoring
+    set:
+      monitoring: false
+    template: templates/networkpolicy.yaml
+    asserts:
+      - hasDocuments:
+          count: 3

@@ -11,33 +11,34 @@ set:
   monitoring: true
 tests:
   - it: scopes the cross-boundary egress to only the collector pods
-    documentSelector:
-      path: metadata.name
-      value: tenant-ktj-egress-traces-central
     asserts:
       - isKind:
-          of: CiliumClusterwideNetworkPolicy
+          of: NetworkPolicy
       - equal:
-          path: spec.endpointSelector.matchLabels["k8s:app.kubernetes.io/name"]
-          value: otel-traces
-      - equal:
-          path: spec.endpointSelector.matchLabels["k8s:io.kubernetes.pod.namespace"]
+          path: metadata.namespace
           value: tenant-ktj
+      - equal:
+          path: spec.podSelector
+          value:
+            matchLabels:
+              app.kubernetes.io/name: otel-traces
+      - equal:
+          path: spec.policyTypes
+          value: [Egress]
 
   - it: allows egress only to the tenant-root vmauth port
-    documentSelector:
-      path: metadata.name
-      value: tenant-ktj-egress-traces-central
     asserts:
       - equal:
           path: spec.egress
           value:
-            - toEndpoints:
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vmauth
-                    "k8s:app.kubernetes.io/instance": traces-central
-                    "k8s:io.kubernetes.pod.namespace": tenant-root
-              toPorts:
-                - ports:
-                    - port: "8427"
-                      protocol: TCP
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: tenant-root
+                  podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: vmauth
+                      app.kubernetes.io/instance: traces-central
+              ports:
+                - port: 8427
+                  protocol: TCP

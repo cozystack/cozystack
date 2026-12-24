@@ -1,46 +1,92 @@
-{{- if include "tenant.ciliumPolicies" . }}
+{{- $engine := include "tenant.policyEngine" . }}
+{{- if $engine }}
+{{- /*
+  Egress only: a tenant pod accepts connections from anywhere, and what
+  separates two tenants is that neither may send to the other. Every pod of
+  the tenant is selected by tenant-egress, so its egress is closed except to
+  the peers named in this chart.
+
+  Two peers have no portable form and come from networkpolicy-cilium.yaml on
+  Cilium: the world outside the cluster and the kube-apiserver. On cozyplane
+  the world is the ipBlock below, and a node address cannot be a peer at all:
+  cozyplane exempts node-destined egress from NetworkPolicy and leaves it to
+  HostFirewall, so the kube-apiserver and every other host-network listener
+  stay reachable from any tenant pod, with or without
+  policy.cozystack.io/allow-to-apiserver. Traffic of a pod attached to a VPC
+  is not gated here either; SecurityGroups own it.
+*/}}
+{{- $name := include "tenant.name" . }}
 ---
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: allow-internal-communication
-  namespace: {{ include "tenant.name" . }}
+  name: tenant-egress
+  namespace: {{ $name }}
 spec:
-  endpointSelector: {}
-  ingress:
-  - fromEndpoints:
-    - {}
+  podSelector: {}
+  policyTypes:
+  - Egress
   egress:
-  - toEndpoints:
-    - {}
+  - to:
+    - podSelector: {}
+  {{- if eq $engine "cozyplane" }}
+  {{- $podCIDR := include "cozy-lib.ipv4-cluster-cidr" . }}
+  {{- if not $podCIDR }}
+  {{- fail "the cozyplane networking variant needs _cluster.ipv4-cluster-cidr: the tenant's out-of-cluster egress is an ipBlock that excepts the pod network" }}
+  {{- end }}
+  {{- /* Only the pod network is excepted: a VM guest dials a ClusterIP as
+         such, cozyplane checks that address here before it picks a backend,
+         and the backend's own delivery is checked again against the peers
+         below. Excepting the service network would cut every guest off
+         cluster DNS. */}}
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - {{ $podCIDR }}
+  {{- end }}
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  {{- /* Whole namespaces: the tenant's ingress controller reaches the
+         component there and also the ACME HTTP-01 solver pods cert-manager
+         starts beside it. cozy-grafana-operator serves Grafana its plugins,
+         so that the download needs no internet egress. */}}
+  {{- range list "cozy-dashboard" "cozy-linstor" "cozy-keycloak" "cozy-grafana-operator" "cozy-kubevirt-cdi" "cozy-observability-proxy" }}
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ . }}
+  {{- end }}
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: cozy-kubevirt
+      podSelector:
+        matchLabels:
+          kubevirt.io: virt-exportproxy
+    ports:
+    - port: 8443
+      protocol: TCP
 ---
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: allow-external-communication
-  namespace: {{ include "tenant.name" . }}
+  name: tenant-egress-tree
+  namespace: {{ $name }}
 spec:
-  endpointSelector: {}
-  ingress:
-  - fromEntities:
-      - world
-      - cluster
+  podSelector: {}
+  policyTypes:
+  - Egress
   egress:
-  - toEntities:
-      - world
----
-apiVersion: cilium.io/v2
-kind: CiliumClusterwideNetworkPolicy
-metadata:
-  name: {{ include "tenant.name" . }}-egress
-spec:
-  endpointSelector:
-    matchLabels:
-      "k8s:io.kubernetes.pod.namespace": "{{ include "tenant.name" . }}"
-  egress:
-  - toEndpoints:
-    - matchLabels:
-        "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/{{ include "tenant.name" . }}": ""
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          tenant.cozystack.io/{{ $name }}: ""
   {{- /*
     Monitoring agents in this tenant (and the guest clusters inside it) that
     resolve monitoring to an ancestor ship metrics (vminsert) and logs
@@ -53,258 +99,80 @@ spec:
   */}}
   {{- $monitoringOwner := (.Values._namespace | default dict).monitoring | default "" }}
   {{- if .Values.monitoring }}
-  {{- $monitoringOwner = include "tenant.name" . }}
+  {{- $monitoringOwner = $name }}
   {{- end }}
-  {{- if and $monitoringOwner (ne $monitoringOwner (include "tenant.name" .)) }}
-  - toEndpoints:
-    - matchLabels:
-        "k8s:io.kubernetes.pod.namespace": {{ $monitoringOwner }}
-      matchExpressions:
-      - key: "k8s:app.kubernetes.io/name"
-        operator: In
-        values:
-        - vminsert
-        - vlinsert
+  {{- if and $monitoringOwner (ne $monitoringOwner $name) }}
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ $monitoringOwner }}
+      podSelector:
+        matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values:
+          - vminsert
+          - vlinsert
   {{- end }}
-  {{- $ancestors := include "tenant.ancestorNamespaces" (include "tenant.name" .) | fromJsonArray }}
-  {{- with $ancestors }}
-  - toEndpoints:
+  {{- with include "tenant.ancestorNamespaces" $name | fromJsonArray }}
+  - to:
     {{- range . }}
-    - matchLabels:
-        "k8s:app.kubernetes.io/instance": "etcd"
-        "k8s:io.kubernetes.pod.namespace": {{ . }}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ . }}
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: etcd
     {{- end }}
-  - toEndpoints:
+  - to:
     {{- range . }}
-    - matchLabels:
-        cozystack.io/service: ingress
-        "k8s:io.kubernetes.pod.namespace": {{ . }}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ . }}
+      podSelector:
+        matchLabels:
+          cozystack.io/service: ingress
     {{- end }}
   {{- end }}
 ---
-apiVersion: cilium.io/v2
-kind: CiliumClusterwideNetworkPolicy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: {{ include "tenant.name" . }}-ingress
+  name: tenant-egress-apiserver
+  namespace: {{ $name }}
 spec:
-  endpointSelector:
-    matchLabels:
-      "k8s:io.kubernetes.pod.namespace": "{{ include "tenant.name" . }}"
-  ingress:
-  - fromEntities:
-    - kube-apiserver
-  - fromEndpoints:
-      - matchLabels:
-          "k8s:io.cilium.k8s.namespace.labels.cozystack.io/system": "true"
-  - fromEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": kube-system
-  {{- if ne (include "tenant.name" .) "tenant-root" }}
-  - fromEndpoints:
-    {{- if hasPrefix "tenant-" .Release.Namespace }}
-    {{- $parts := splitList "-" .Release.Namespace }}
-    {{- range $i, $v := $parts }}
-    {{- if ne $i 0 }}
-    - matchLabels:
-        "k8s:io.kubernetes.pod.namespace": {{ join "-" (slice $parts 0 (add $i 1)) }}
-    {{- end }}
-    {{- end }}
-    {{- end }}
-  {{- end }}
----
-{{- if .Values.ingress }}
-apiVersion: cilium.io/v2
-kind: CiliumClusterwideNetworkPolicy
-metadata:
-  name: {{ include "tenant.name" . }}-ingress-ingress
-spec:
-  endpointSelector:
-    matchLabels:
-      "k8s:io.kubernetes.pod.namespace": "{{ include "tenant.name" . }}"
-      cozystack.io/service: ingress
-  ingress:
-  - fromEndpoints:
-    - {}
-{{- end }}
----
-{{- if .Values.etcd }}
-apiVersion: cilium.io/v2
-kind: CiliumClusterwideNetworkPolicy
-metadata:
-  name: {{ include "tenant.name" . }}-ingress-etcd
-spec:
-  endpointSelector:
-    matchLabels:
-      "k8s:io.kubernetes.pod.namespace": "{{ include "tenant.name" . }}"
-      cozystack.io/service: etcd
-  ingress:
-  - fromEndpoints:
-    - matchLabels:
-        "k8s:io.cilium.k8s.namespace.labels.namespace.cozystack.io/etcd": "{{ include "tenant.name" . }}"
-        policy.cozystack.io/allow-to-etcd: "true"
-{{- end }}
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-to-apiserver
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector:
+  podSelector:
     matchLabels:
       policy.cozystack.io/allow-to-apiserver: "true"
+  policyTypes:
+  - Egress
   egress:
-  - toEntities:
-    - kube-apiserver
-  - toPorts:
-    - ports:
-      - port: "6443"
-        protocol: TCP
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-to-dns
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-    - matchLabels:
-        "k8s:io.kubernetes.pod.namespace": kube-system
-        k8s-app: kube-dns
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-to-dashboard
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": cozy-dashboard
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  # Allow the tenant's ingress-nginx to reach both the linstor-gui
-  # gatekeeper pods (for /oauth2/* and app traffic) AND the transient
-  # ACME http-01 solver pods that cert-manager spins up in the same
-  # namespace during certificate issuance/renewal. Matching the whole
-  # namespace mirrors allow-to-dashboard / allow-to-keycloak.
-  name: allow-to-linstor-gui
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": cozy-linstor
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-to-keycloak
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": cozy-keycloak
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  # Grafana pods install their plugins at startup from the in-cluster
-  # grafana-dashboards static file server instead of the public Grafana
-  # catalog (see packages/system/monitoring/templates/grafana/grafana.yaml),
-  # so the download keeps working without internet egress. Matching the
-  # whole namespace mirrors allow-to-dashboard / allow-to-keycloak.
-  name: allow-to-grafana-dashboards
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": cozy-grafana-operator
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-to-cdi-upload-proxy
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": cozy-kubevirt-cdi
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-to-vm-exportproxy
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": cozy-kubevirt
-          kubevirt.io: virt-exportproxy
-    toPorts:
-    - ports:
-      - port: "8443"
-        protocol: TCP
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  # The whole namespace, as for linstor-gui: the ingress controller also
-  # has to reach the ACME HTTP-01 solver pods cert-manager starts there.
-  name: allow-to-observability-proxy
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-      - matchLabels:
-          "k8s:io.kubernetes.pod.namespace": cozy-observability-proxy
+  - ports:
+    - port: 6443
+      protocol: TCP
 {{- if .Values.monitoring }}
 ---
-apiVersion: cilium.io/v2
-kind: CiliumClusterwideNetworkPolicy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: {{ include "tenant.name" . }}-egress-virt-handler
+  name: tenant-egress-virt-handler
+  namespace: {{ $name }}
 spec:
-  endpointSelector:
+  podSelector:
     matchLabels:
-      "k8s:io.kubernetes.pod.namespace": "{{ include "tenant.name" . }}"
-      "k8s:app.kubernetes.io/name": "vmagent"
+      app.kubernetes.io/name: vmagent
+  policyTypes:
+  - Egress
   egress:
-  - toEndpoints:
-    - matchLabels:
-        "k8s:kubevirt.io": "virt-handler"
-        "k8s:io.kubernetes.pod.namespace": "cozy-kubevirt"
-    toPorts:
-    - ports:
-      - port: "8443"
-        protocol: TCP
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: cozy-kubevirt
+      podSelector:
+        matchLabels:
+          kubevirt.io: virt-handler
+    ports:
+    - port: 8443
+      protocol: TCP
 {{- end }}
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-to-ingress
-  namespace: {{ include "tenant.name" . }}
-spec:
-  endpointSelector: {}
-  egress:
-  - toEndpoints:
-    - matchLabels:
-        cozystack.io/service: ingress
 {{- end }}

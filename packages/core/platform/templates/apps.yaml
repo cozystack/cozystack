@@ -287,6 +287,17 @@ stringData:
              cilium class has none on the cozyplane networking variant, and a
              tenant Gateway on it would never program. */}}
       gateway-unserved-classes: {{ ternary "cilium" "" (eq (.Values.bundles.system.networkingVariant | default "kubeovn-cilium") "cozyplane") | quote }}
+      {{- /* What enforces policy on the default pod network decides which
+             kind a chart has to write: on cozyplane nothing reads a Cilium
+             policy, and upstream NetworkPolicy is what isolates a tenant.
+             The pod CIDR travels with it because NetworkPolicy has no
+             out-of-cluster peer, only an ipBlock that excepts the pods. */}}
+      {{- $podCIDR := .Values.networking.podCIDR }}
+      {{- if and $cozystackCm $cozystackCm.data }}
+      {{- $podCIDR = default $podCIDR (index $cozystackCm.data "ipv4-pod-cidr") }}
+      {{- end }}
+      networking-variant: {{ .Values.bundles.system.networkingVariant | default "kubeovn-cilium" | quote }}
+      ipv4-cluster-cidr: {{ $podCIDR | quote }}
       {{- /* Whether the root tenant hosts the platform monitoring stack
              (Tenant/root spec.monitoring). cozystack-basics gates the
              cozy-monitoring -> tenant-root vlinsert/vminsert ExternalName

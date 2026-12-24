@@ -1,0 +1,35 @@
+{{- if eq (include "tenant.policyEngine" .) "cilium" }}
+{{- /* The peers of networkpolicy.yaml that only Cilium can name. */}}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-external-communication
+  namespace: {{ include "tenant.name" . }}
+spec:
+  endpointSelector: {}
+  {{- /* Ingress stays open without this rule until some other Cilium policy
+         with an ingress section selects a tenant pod, a SecurityGroup for
+         one; from then on that pod would accept only what that policy
+         names. */}}
+  ingress:
+  - fromEntities:
+      - world
+      - cluster
+  egress:
+  - toEntities:
+      - world
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-to-apiserver
+  namespace: {{ include "tenant.name" . }}
+spec:
+  endpointSelector:
+    matchLabels:
+      policy.cozystack.io/allow-to-apiserver: "true"
+  egress:
+  - toEntities:
+    - kube-apiserver
+{{- end }}

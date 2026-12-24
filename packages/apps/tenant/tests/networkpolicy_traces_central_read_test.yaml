@@ -13,35 +13,34 @@ set:
   monitoring: true
 tests:
   - it: scopes the read egress to only the Grafana pods
-    documentSelector:
-      path: metadata.name
-      value: tenant-ktj-deep-egress-traces-central-read
     asserts:
       - isKind:
-          of: CiliumClusterwideNetworkPolicy
+          of: NetworkPolicy
       - equal:
-          path: spec.endpointSelector.matchLabels
+          path: metadata.namespace
+          value: tenant-ktj-deep
+      - equal:
+          path: spec.podSelector
           value:
-            "k8s:io.kubernetes.pod.namespace": tenant-ktj-deep
-            "k8s:app": grafana
+            matchLabels:
+              app: grafana
 
   - it: allows only the tenant-root vmauth port, at any tenant depth
-    documentSelector:
-      path: metadata.name
-      value: tenant-ktj-deep-egress-traces-central-read
     asserts:
       - equal:
           path: spec.egress
           value:
-            - toEndpoints:
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vmauth
-                    "k8s:app.kubernetes.io/instance": traces-central
-                    "k8s:io.kubernetes.pod.namespace": tenant-root
-              toPorts:
-                - ports:
-                    - port: "8427"
-                      protocol: TCP
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: tenant-root
+                  podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: vmauth
+                      app.kubernetes.io/instance: traces-central
+              ports:
+                - port: 8427
+                  protocol: TCP
 
   - it: does not render by default (tracingCentral unset)
     set:
