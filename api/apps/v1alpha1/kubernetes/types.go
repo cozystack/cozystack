@@ -103,7 +103,7 @@ type Addons struct {
 	// Ingress-NGINX controller.
 	// +kubebuilder:default:={}
 	IngressNginx IngressNginxAddon `json:"ingressNginx"`
-	// Monitoring agents.
+	// Monitoring agents. They ship to the Monitoring of the cluster's own tenant or of its nearest ancestor below tenant-root. Without one they ship only to destinations added through `valuesOverride`, and with none of those they ship nothing.
 	// +kubebuilder:default:={}
 	MonitoringAgents MonitoringAgentsAddon `json:"monitoringAgents"`
 	// Hairpin-NAT fix for ingress-nginx with PROXY-protocol.
