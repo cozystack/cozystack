@@ -63,6 +63,68 @@ tests:
           path: kind
           value: KamajiControlPlane
 
+  # cozyplane attaches a pod to the SecurityGroups its annotation names.
+  - it: attaches the apiserver pods to the security groups of the network
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        name: myvpc
+        securityGroups:
+          - cluster-a
+          - web
+    asserts:
+      - equal:
+          path: spec.deployment.podAdditionalMetadata.annotations["sdn.cozystack.io/security-groups"]
+          value: cluster-a,web
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+      # The Service is no Port: the groups go on the pods alone.
+      - notExists:
+          path: spec.network.serviceAnnotations["sdn.cozystack.io/security-groups"]
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+
+  - it: refuses security groups without a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        securityGroups:
+          - web
+    asserts:
+      - failedTemplate:
+          errorPattern: 'name the VirtualPrivateCloud in network.name'
+
+  # A running etcd member keeps the annotations it was created with, so the
+  # groups of a live cluster cannot change either.
+  - it: refuses to change the security groups of a running cluster
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        name: myvpc
+        securityGroups:
+          - web
+    kubernetesProvider:
+      objects:
+        - apiVersion: controlplane.cluster.x-k8s.io/v1alpha1
+          kind: KamajiControlPlane
+          metadata: {name: test, namespace: tenant-test}
+          spec:
+            deployment:
+              podAdditionalMetadata:
+                annotations:
+                  sdn.cozystack.io/vpc: virtualprivatecloud-myvpc
+    asserts:
+      - failedTemplate:
+          errorPattern: 'network.securityGroups can only be set when the cluster is created: the running control plane is attached to "" and this render would attach it to "web"'
+
   - it: refuses a VPC where sdn.cozystack.io is not served
     set:
       network:

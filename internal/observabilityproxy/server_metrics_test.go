@@ -17,6 +17,7 @@ limitations under the License.
 package observabilityproxy
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -415,21 +416,27 @@ func TestServerMetricsExportCountsExactWindow(t *testing.T) {
 		code int
 		body string
 		want int
+		// message is what the answer has to say.
+		message string
 	}{
-		{"no series in the window", http.StatusOK, `{"status":"success","data":{"result":[]}}`, http.StatusOK},
-		{"over a store limit", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot select more than -search.maxSamplesPerQuery=1 samples"}`, http.StatusUnprocessableEntity},
-		{"store timeout", http.StatusUnprocessableEntity, `{"status":"error","error":"timeout exceeded during the query: 30s; -search.maxQueryDuration"}`, http.StatusGatewayTimeout},
-		{"vmstorage timeout", http.StatusServiceUnavailable, `{"status":"error","error":"cannot execute funcName=\"search_v7\" on vmstorage \"10.0.0.1:8401\" with timeout 3.000 seconds (elapsed 5.010 seconds); the timeout can be adjusted with ` + "`-search.maxQueryDuration`" + ` command-line flag"}`, http.StatusGatewayTimeout},
-		{"store failure", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot fetch data from vmstorage-0"}`, http.StatusBadGateway},
-		{"partial", http.StatusOK, `{"status":"success","isPartial":true,"data":{"result":[{"value":[1,"1"]}]}}`, http.StatusBadGateway},
-		{"status error", http.StatusOK, `{"status":"error"}`, http.StatusBadGateway},
-		{"truncated", http.StatusOK, `{"status":"success"`, http.StatusBadGateway},
-		{"no value", http.StatusOK, `{"status":"success","data":{"result":[{}]}}`, http.StatusBadGateway},
+		{"no series in the window", http.StatusOK, `{"status":"success","data":{"result":[]}}`, http.StatusOK, ""},
+		{"over a store limit", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot select more than -search.maxSamplesPerQuery=1 samples"}`, http.StatusUnprocessableEntity, "narrow match[]"},
+		{"match[] over the store's query length", http.StatusUnprocessableEntity, "{\"status\":\"error\",\"error\":\"too long query; got 19843 bytes; mustn't exceed `-search.maxQueryLen=16384` bytes\"}", http.StatusUnprocessableEntity, "match[] is too long"},
+		{"store timeout", http.StatusUnprocessableEntity, `{"status":"error","error":"timeout exceeded during the query: 30s; -search.maxQueryDuration"}`, http.StatusGatewayTimeout, ""},
+		{"vmstorage timeout", http.StatusServiceUnavailable, `{"status":"error","error":"cannot execute funcName=\"search_v7\" on vmstorage \"10.0.0.1:8401\" with timeout 3.000 seconds (elapsed 5.010 seconds); the timeout can be adjusted with ` + "`-search.maxQueryDuration`" + ` command-line flag"}`, http.StatusGatewayTimeout, ""},
+		{"store failure", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot fetch data from vmstorage-0"}`, http.StatusBadGateway, ""},
+		{"partial", http.StatusOK, `{"status":"success","isPartial":true,"data":{"result":[{"value":[1,"1"]}]}}`, http.StatusBadGateway, ""},
+		{"status error", http.StatusOK, `{"status":"error"}`, http.StatusBadGateway, ""},
+		{"truncated", http.StatusOK, `{"status":"success"`, http.StatusBadGateway, ""},
+		{"no value", http.StatusOK, `{"status":"success","data":{"result":[{}]}}`, http.StatusBadGateway, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, Config{}, exact(tc.code, tc.body))
-			if got := h.status(http.MethodGet, path, "good"); got != tc.want {
-				t.Fatalf("answered %d, want %d", got, tc.want)
+			resp := h.do(http.MethodGet, path, "good", nil, nil)
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want || !strings.Contains(string(body), tc.message) {
+				t.Fatalf("answered %d %q, want %d with %q", resp.StatusCode, body, tc.want, tc.message)
 			}
 		})
 	}
@@ -457,14 +464,69 @@ func TestServerMetricsExportCutPastCap(t *testing.T) {
 			t.Fatalf("%d lines sent before the cut, want the cap of 3", n)
 		}
 	}
-	// ServeHTTP counts the request just before it aborts the connection,
-	// which the client may see first.
-	cut := h.server.requests.WithLabelValues(NamespaceMetrics.String(), "cut")
-	for deadline := time.Now().Add(time.Second); testutil.ToFloat64(cut) == 0 && time.Now().Before(deadline); {
+	waitCounted(t, h, "cut")
+}
+
+// waitCounted waits for the one request of h to be counted under code.
+// ServeHTTP counts it just before it aborts the connection, which the
+// client may see first.
+func waitCounted(t *testing.T, h *harness, code string) {
+	t.Helper()
+	counter := h.server.requests.WithLabelValues(NamespaceMetrics.String(), code)
+	for deadline := time.Now().Add(5 * time.Second); testutil.ToFloat64(counter) == 0 && time.Now().Before(deadline); {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := testutil.ToFloat64(cut); got != 1 {
-		t.Fatalf("requests counted as cut = %v, want 1 (client error: %v)", got, err)
+	if got := testutil.ToFloat64(counter); got != 1 {
+		t.Fatalf("requests counted as %s = %v, want 1", code, got)
+	}
+}
+
+// An export broken off after its first line must not count as the 200 it
+// started as, unless it was the client that left.
+func TestServerMetricsExportAborted(t *testing.T) {
+	path := metricsRoot + "api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		// after runs in the store once its first line is out.
+		after       func(r *http.Request)
+		clientLeave bool
+		code        string
+	}{
+		{"by the store", 0, func(*http.Request) { panic(http.ErrAbortHandler) }, false, "aborted"},
+		{"at the request deadline", 300 * time.Millisecond, func(r *http.Request) { <-r.Context().Done() }, false, "aborted"},
+		{"by the client", 0, func(r *http.Request) { <-r.Context().Done() }, true, "200"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Config{RequestTimeout: tc.timeout}, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/export" {
+					exportUpstream(1, 1)(w, r)
+					return
+				}
+				// Past the server's write buffer, so the client sees it.
+				_, _ = io.WriteString(w, `{"metric":{"x":"`+strings.Repeat("x", 64<<10)+`"}}`+"\n")
+				w.(http.Flusher).Flush()
+				tc.after(r)
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, h.proxy.URL+path, nil)
+			req.Header.Set("Authorization", "Bearer good")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if tc.clientLeave {
+				if _, err := io.ReadFull(resp.Body, make([]byte, 1024)); err != nil {
+					t.Fatal(err)
+				}
+				cancel()
+			} else if _, err := io.ReadAll(resp.Body); err == nil {
+				t.Error("the client read a broken-off export as a complete one")
+			}
+			waitCounted(t, h, tc.code)
+		})
 	}
 }
 

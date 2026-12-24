@@ -10,6 +10,10 @@
 {{- end }}
 {{- $isProxmox := eq $substrate "proxmox" }}
 {{- $vpc := include "kubernetes.vpc" . }}
+{{- $securityGroups := include "kubernetes.securityGroups" . }}
+{{- if and $securityGroups (not $vpc) }}
+{{- fail "network.securityGroups names cozyplane SecurityGroups of a VPC: name the VirtualPrivateCloud in network.name" }}
+{{- end }}
 {{- if $vpc }}
 {{- if not (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") }}
 {{- fail "network.name names a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: the cozyplane networking variant is required" }}
@@ -29,6 +33,13 @@
 {{- $liveVPC := dig "spec" "deployment" "podAdditionalMetadata" "annotations" "sdn.cozystack.io/vpc" "" . }}
 {{- if ne $liveVPC $vpc }}
 {{- fail (printf "network.name can only be set when the cluster is created: the running control plane is in VPC %q and this render would move it to %q" $liveVPC $vpc) }}
+{{- end }}
+{{- /* The same holds for the groups: a running etcd member keeps the
+       annotations it was created with, so a change would reach the control
+       plane and leave its etcd attached as before. */}}
+{{- $liveGroups := dig "spec" "deployment" "podAdditionalMetadata" "annotations" "sdn.cozystack.io/security-groups" "" . }}
+{{- if ne $liveGroups $securityGroups }}
+{{- fail (printf "network.securityGroups can only be set when the cluster is created: the running control plane is attached to %q and this render would attach it to %q" $liveGroups $securityGroups) }}
 {{- end }}
 {{- end }}
 {{- if $isProxmox }}
@@ -819,6 +830,9 @@ spec:
       {{- with $vpc }}
       annotations:
         sdn.cozystack.io/vpc: {{ . | quote }}
+        {{- with $securityGroups }}
+        sdn.cozystack.io/security-groups: {{ . | quote }}
+        {{- end }}
       {{- end }}
       labels:
         {{- if $sharedDataStore }}

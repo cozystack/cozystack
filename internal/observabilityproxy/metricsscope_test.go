@@ -224,7 +224,8 @@ func vmselectSelects(t *testing.T, params url.Values, labels map[string]string) 
 		for _, e := range extra {
 			all := true
 			for _, f := range append(slices.Clone(m), e...) {
-				if f.label == "__name__" {
+				// Most series of these tests leave their name out.
+				if _, named := labels["__name__"]; f.label == "__name__" && !named {
 					continue
 				}
 				all = all && f.matches(labels)
