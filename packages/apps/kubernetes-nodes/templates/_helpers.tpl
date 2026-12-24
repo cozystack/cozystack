@@ -259,9 +259,10 @@ alone, so changing one is no reason for new templates.
 For a pool whose MachineDeployment an earlier chart rendered: "true" when the
 workers of its live templates are not what the values of .root ask for. That is
 another CPU, memory, instance type or GPUs than in the machine template .ref,
-or taints and kubelet-registered labels, which no such chart knew. A template
-that is gone or is of another kind or shape counts as the same size, since new
-templates roll the pool. Values are compared, not their spelling.
+other kubelet reservations or eviction thresholds than in the bootstrap template
+.bootstrapRef, or taints and kubelet-registered labels, which no such chart
+knew. A template that is gone or is of another kind or shape counts as the same,
+since new templates roll the pool. Values are compared, not their spelling.
 */}}
 {{- define "kubernetes-nodes.capacityDiffers" -}}
 {{- $values := .root.Values -}}
@@ -281,6 +282,7 @@ templates roll the pool. Values are compared, not their spelling.
 {{- $gpus := include "cozy-lib.gpu.entries" (list $values.gpus $values._cluster) | fromJson -}}
 {{- $want = dict "cpu" 0.0 "memory" 0.0 "instanceType" "" "gpus" $gpus.names "classes" $gpus.classes -}}
 {{- with $resources.cpu -}}{{- $_ := set $want "cpu" (float64 (printf "v: %v" . | fromYaml).v) -}}{{- end -}}
+{{- /* The template emits the value unquoted, so digits alone are read as YAML. */ -}}
 {{- with $resources.memory -}}{{- $_ := set $want "memory" (include "cozy-lib.resources.toFloat" (toString (printf "v: %v" . | fromYaml).v) | float64) -}}{{- end -}}
 {{- if not (and $resources.cpu $resources.memory) -}}{{- $_ := set $want "instanceType" ($values.instanceType | default "" | toString) -}}{{- end -}}
 {{- $names := list -}}
@@ -294,7 +296,41 @@ templates roll the pool. Values are compared, not their spelling.
 {{- range $key, $_ := $values.labels | default dict -}}
 {{- if not (include "kubernetes-nodes.syncedLabel" $key) -}}{{- $added = true -}}{{- end -}}
 {{- end -}}
-{{- if or $added (ne (toJson $want) (toJson $have)) -}}true{{- end -}}
+{{- if or $added (ne (toJson $want) (toJson $have)) (include "kubernetes-nodes.reservationsDiffer" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The kubelet part of kubernetes-nodes.capacityDiffers: "true" when a reservation
+or a memory eviction threshold differs from the one in the live
+TalosConfigTemplate .bootstrapRef. One the pool does not set and the chart
+derives from the instance type is left out: the instance type is a cluster
+object that can be resized, which is no change of the pool.
+*/}}
+{{- define "kubernetes-nodes.reservationsDiffer" -}}
+{{- $live := lookup "bootstrap.cluster.x-k8s.io/v1alpha3" "TalosConfigTemplate" .root.Release.Namespace (get .bootstrapRef "name") | default dict -}}
+{{- $config := dig "machine" "kubelet" "extraConfig" dict (dig "spec" "template" "spec" "data" "" $live | fromYaml) -}}
+{{- $want := include "kubernetes-nodes.kubeletReservations" (dict "root" .root "group" .root.Values) | fromYaml -}}
+{{- $set := .root.Values.kubelet | default dict -}}
+{{- $resources := .root.Values.resources | default dict -}}
+{{- range $entry := list
+      (list "systemReservedCpu" "systemReserved" "cpu")
+      (list "kubeReservedCpu" "kubeReserved" "cpu")
+      (list "systemReservedMemory" "systemReserved" "memory")
+      (list "kubeReservedMemory" "kubeReserved" "memory")
+      (list "evictionHardMemory" "evictionHard" "memory.available")
+      (list "evictionSoftMemory" "evictionSoft" "memory.available") -}}
+{{- $field := index $entry 0 -}}
+{{- $asked := get $want $field | toString -}}
+{{- $has := dig (index $entry 1) (index $entry 2) "" $config | toString -}}
+{{- $derived := and (not (get $set $field)) (hasSuffix "Reserved" (index $entry 1)) (not (get $resources (index $entry 2))) -}}
+{{- if and $has (not $derived) -}}
+{{- $same := eq $asked $has -}}
+{{- if not (or $same (hasSuffix "%" $asked) (hasSuffix "%" $has)) -}}
+{{- $same = eq (include "cozy-lib.resources.toFloat" $asked | float64) (include "cozy-lib.resources.toFloat" $has | float64) -}}
+{{- end -}}
+{{- if not $same -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -326,7 +362,7 @@ Kubernetes release.
 {{- $asks := or (ne $recordedRevision $revision) (ne $recordedDigest $state.digest) (and $recordedClass $class (ne $recordedClass $class)) -}}
 {{- $keep := not $asks -}}
 {{- if $recordsNothing -}}
-{{- $keep = not (include "kubernetes-nodes.capacityDiffers" (dict "root" . "ref" (dig "infrastructureRef" dict $refs))) -}}
+{{- $keep = not (include "kubernetes-nodes.capacityDiffers" (dict "root" . "ref" (dig "infrastructureRef" dict $refs) "bootstrapRef" (dig "bootstrap" "configRef" dict $refs))) -}}
 {{- end -}}
 {{- if $keep -}}
 {{- $_ := set $state "keep" true -}}

@@ -26,6 +26,9 @@ kubernetesProvider:
     "cluster.x-k8s.io/v1beta1/MachineSet":
       gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
       namespaced: true
+    "bootstrap.cluster.x-k8s.io/v1alpha3/TalosConfigTemplate":
+      gvr: {group: bootstrap.cluster.x-k8s.io, version: v1alpha3, resource: talosconfigtemplates}
+      namespaced: true
     "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
       gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
       namespaced: true
@@ -256,6 +259,210 @@ tests:
                           cpu: {threads: 1.0, cores: 2.0, sockets: 1.0}
                           memory: {guest: 4Gi}
     asserts: *kept
+
+  - it: keeps the templates when the live reservations are the ones the chart computes
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - &reserved
+          kind: TalosConfigTemplate
+          apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
+          metadata: {name: kubernetes-myk8s-md0-aaaaaa, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                generateType: none
+                data: |
+                  version: v1alpha1
+                  machine:
+                    type: worker
+                    kubelet:
+                      extraConfig:
+                        systemReserved: {cpu: "100m", memory: "256Mi"}
+                        kubeReserved: {cpu: "100m", memory: "256Mi"}
+                        evictionHard: {memory.available: "7%"}
+                        evictionSoft: {memory.available: "10%"}
+    asserts: *kept
+
+  - it: renders new templates when systemReservedCpu changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      kubelet: {systemReservedCpu: "200m"}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - *reserved
+    asserts: *renewed
+
+  - it: renders new templates when kubeReservedCpu changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      kubelet: {kubeReservedCpu: "200m"}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - *reserved
+    asserts: *renewed
+
+  - it: renders new templates when systemReservedMemory changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      kubelet: {systemReservedMemory: "512Mi"}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - *reserved
+    asserts: *renewed
+
+  - it: renders new templates when kubeReservedMemory changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      kubelet: {kubeReservedMemory: "512Mi"}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - *reserved
+    asserts: *renewed
+
+  - it: renders new templates when evictionHardMemory changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      kubelet: {evictionHardMemory: "5%"}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - *reserved
+    asserts: *renewed
+
+  - it: renders new templates when evictionSoftMemory changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      kubelet: {evictionSoftMemory: "15%"}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - *reserved
+    asserts: *renewed
+
+  - it: keeps the templates of a pool that sets its reservations, spelled differently
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+      kubelet: {systemReservedCpu: "0.2", kubeReservedMemory: 1Gi}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - &overridden
+          kind: TalosConfigTemplate
+          apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
+          metadata: {name: kubernetes-myk8s-md0-aaaaaa, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                generateType: none
+                data: |
+                  version: v1alpha1
+                  machine:
+                    type: worker
+                    kubelet:
+                      extraConfig:
+                        systemReserved: {cpu: "200m", memory: "256Mi"}
+                        kubeReserved: {cpu: "100m", memory: "1024Mi"}
+                        evictionHard: {memory.available: "7%"}
+                        evictionSoft: {memory.available: "10%"}
+    asserts: *kept
+
+  - it: renders new templates when a pool sized by its resources dropped its reservations
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "2", memory: 4Gi}
+    kubernetesProvider:
+      objects:
+        - *sized
+        - *overridden
+    asserts: *renewed
+
+  # u1.large gives 100m and 409Mi now; the live 50m and 256Mi are of its former size.
+  - it: keeps the templates when the instance type was resized after the pool got them
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      instanceType: u1.large
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    kubernetesProvider:
+      objects:
+        - &large
+          kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata: {name: kubernetes-myk8s-md0-bbbbbb, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    instancetype: {kind: VirtualMachineClusterInstancetype, name: u1.large}
+                    template:
+                      spec:
+                        domain:
+                          devices:
+                            gpus: [{name: gpu1, deviceName: nvidia.com/AD102GL_L40S}]
+        - &smaller
+          kind: TalosConfigTemplate
+          apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
+          metadata: {name: kubernetes-myk8s-md0-aaaaaa, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                generateType: none
+                data: |
+                  version: v1alpha1
+                  machine:
+                    type: worker
+                    kubelet:
+                      extraConfig:
+                        systemReserved: {cpu: "50m", memory: "256Mi"}
+                        kubeReserved: {cpu: "50m", memory: "256Mi"}
+                        evictionHard: {memory.available: "7%"}
+                        evictionSoft: {memory.available: "10%"}
+    asserts: *kept
+
+  - it: renders new templates when a pool on an instance type dropped its eviction threshold
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      instanceType: u1.large
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    kubernetesProvider:
+      objects:
+        - *large
+        - kind: TalosConfigTemplate
+          apiVersion: bootstrap.cluster.x-k8s.io/v1alpha3
+          metadata: {name: kubernetes-myk8s-md0-aaaaaa, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                data: |
+                  machine: {kubelet: {extraConfig: {evictionHard: {memory.available: "5%"}}}}
+    asserts: *renewed
+
+  - it: renders new templates when a pool on an instance type changed a reservation
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      instanceType: u1.large
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+      kubelet: {kubeReservedCpu: 200m}
+    kubernetesProvider:
+      objects:
+        - *large
+        - *smaller
+    asserts: *renewed
 
   # YAML 1.1 reads this as octal, so the VM has 4Gi.
   - it: keeps the templates when the memory is bytes spelled as an octal number
