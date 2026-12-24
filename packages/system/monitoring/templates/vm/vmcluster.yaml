@@ -50,6 +50,11 @@ spec:
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vmstorage" .name "DoNotSchedule") | nindent 4 }}
     resources: {}
+    {{- /* On vmselect alone the interval only thins query results: every
+           scraped sample is still kept on disk. vmstorage drops the extra
+           samples in background merges. */}}
+    extraArgs:
+      dedup.minScrapeInterval: {{ .deduplicationInterval | quote }}
     storage:
       volumeClaimTemplate:
         metadata:

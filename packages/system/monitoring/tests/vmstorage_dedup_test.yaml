@@ -1,0 +1,35 @@
+suite: vmstorage deduplicates samples on disk
+templates:
+  - templates/vm/vmcluster.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+  _namespace:
+    host: tenant-root.example.org
+    ingress: tenant-root
+
+# Set on vmselect alone, -dedup.minScrapeInterval only thins query results and
+# the store keeps every scraped sample on disk. vmstorage needs it too.
+tests:
+  - it: deduplicates the shortterm store on disk with its interval
+    documentSelector:
+      path: metadata.name
+      value: shortterm
+    asserts:
+      - equal:
+          path: spec.vmstorage.extraArgs["dedup.minScrapeInterval"]
+          value: 15s
+
+  - it: deduplicates the longterm store on disk with its interval
+    documentSelector:
+      path: metadata.name
+      value: longterm
+    asserts:
+      - equal:
+          path: spec.vmstorage.extraArgs["dedup.minScrapeInterval"]
+          value: 5m
