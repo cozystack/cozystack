@@ -1,4 +1,4 @@
-{{- range .Values.metricsStorages }}
+{{- range $i, $_ := .Values.metricsStorages }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMCluster
@@ -26,7 +26,11 @@ spec:
     resources: {}
     extraArgs:
       search.maxUniqueTimeseries: "600000"
+      {{- /* VMAlert runs for the first store only (vm/vmalert.yaml), so
+             the other stores have no VMAlert to proxy to. */}}
+      {{- if eq $i 0 }}
       vmalert.proxyURL: http://vmalert-{{ .name }}.{{ $.Release.Namespace }}.svc:8080
+      {{- end }}
       dedup.minScrapeInterval: {{ .deduplicationInterval | quote}}
     cacheMountPath: /select-cache
     storage:
