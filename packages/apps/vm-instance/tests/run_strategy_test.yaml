@@ -1,0 +1,95 @@
+suite: vm-instance run strategy
+
+# runStrategy is the only field that decides whether the VM runs. `running` is
+# not in the schema, yet the apps API stores it, so it must never reach the
+# VirtualMachine: KubeVirt refuses a spec carrying both.
+
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+
+set:
+  fullnameOverride: test-vm
+  _cluster: {}
+
+kubernetesProvider:
+  scheme:
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterInstancetype":
+      gvr:
+        group: instancetype.kubevirt.io
+        version: v1beta1
+        resource: virtualmachineclusterinstancetypes
+      namespaced: false
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterPreference":
+      gvr:
+        group: instancetype.kubevirt.io
+        version: v1beta1
+        resource: virtualmachineclusterpreferences
+      namespaced: false
+    "kubevirt.io/v1/VirtualMachine":
+      gvr:
+        group: kubevirt.io
+        version: v1
+        resource: virtualmachines
+      namespaced: true
+    "kubeovn.io/v1/IP":
+      gvr:
+        group: kubeovn.io
+        version: v1
+        resource: ips
+      namespaced: false
+  objects:
+    - kind: VirtualMachineClusterInstancetype
+      apiVersion: instancetype.kubevirt.io/v1beta1
+      metadata:
+        name: u1.medium
+    - kind: VirtualMachineClusterPreference
+      apiVersion: instancetype.kubevirt.io/v1beta1
+      metadata:
+        name: ubuntu
+
+tests:
+  - it: keeps the run strategy when running is false
+    set:
+      runStrategy: Always
+      running: false
+    asserts:
+      - equal:
+          path: spec.runStrategy
+          value: Always
+      - notExists:
+          path: spec.running
+
+  - it: keeps the run strategy when running is true
+    set:
+      runStrategy: Halted
+      running: true
+    asserts:
+      - equal:
+          path: spec.runStrategy
+          value: Halted
+      - notExists:
+          path: spec.running
+
+  - it: passes a run strategy other than Always and Halted through
+    set:
+      runStrategy: Manual
+    asserts:
+      - equal:
+          path: spec.runStrategy
+          value: Manual
+
+  # An explicit null on this optional field is stored in the HelmRelease values,
+  # and Helm drops a null key together with the chart default under it.
+  - it: runs the VM when the run strategy is null and running is false
+    set:
+      runStrategy: null
+      running: false
+    asserts:
+      - equal:
+          path: spec.runStrategy
+          value: Always
+      - notExists:
+          path: spec.running

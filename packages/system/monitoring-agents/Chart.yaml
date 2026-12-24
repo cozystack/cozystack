@@ -1,3 +1,14 @@
 apiVersion: v2
 name: cozy-monitoring-agents
 version: 0.0.0 # Placeholder, the actual version will be automatically set during the build process
+dependencies:
+  - name: fluent-bit
+    version: "*"
+  - name: kube-state-metrics
+    version: "*"
+  - name: prometheus-node-exporter
+    version: "*"
+  - name: victoria-metrics-operator
+    version: "*"
+    repository: file://../victoria-metrics-operator/charts/victoria-metrics-operator
+    condition: victoria-metrics-operator.enabled

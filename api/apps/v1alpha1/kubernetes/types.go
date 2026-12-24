@@ -171,9 +171,7 @@ type CoreDNSAddon struct {
 type Etcd struct {
 	// Number of etcd members: `3` keeps quorum through the loss of one member, `1` runs a single member with no failover. Only `1` and `3` are accepted. The StorageClass is picked by the platform for each of the two shapes and fixed when the etcd is first created, so changing the count later keeps the class it started with. For that reason going from 3 members to 1 is refused when the etcd is on the class the platform names for 3 members, or off the class it names for 1: a single member would then hold the only copy of the control-plane state on storage that does not replicate it.
 	// +kubebuilder:default:=3
-	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=3
-	Replicas int `json:"replicas"`
+	Replicas EtcdReplicas `json:"replicas"`
 }
 
 type GPUOperatorAddon struct {
@@ -398,6 +396,9 @@ type VerticalPodAutoscalerAddon struct {
 
 // +kubebuilder:validation:Enum="AlwaysAdmit";"AlwaysDeny";"AlwaysPullImages";"CertificateApproval";"CertificateSigning";"CertificateSubjectRestriction";"DefaultIngressClass";"DefaultStorageClass";"DefaultTolerationSeconds";"DenyEscalatingExec";"DenyExecOnPrivileged";"DenyServiceExternalIPs";"EventRateLimit";"ExtendedResourceToleration";"ImagePolicyWebhook";"LimitPodHardAntiAffinityTopology";"LimitRanger";"MutatingAdmissionWebhook";"NamespaceAutoProvision";"NamespaceExists";"NamespaceLifecycle";"NodeRestriction";"OwnerReferencesPermissionEnforcement";"PersistentVolumeClaimResize";"PersistentVolumeLabel";"PodNodeSelector";"PodSecurity";"PodSecurityPolicy";"PodTolerationRestriction";"Priority";"ResourceQuota";"RuntimeClass";"SecurityContextDeny";"ServiceAccount";"StorageObjectInUseProtection";"TaintNodesByCondition";"ValidatingAdmissionWebhook"
 type AdmissionController string
+
+// +kubebuilder:validation:Enum=1;3
+type EtcdReplicas int
 
 // +kubebuilder:validation:Enum="Proxied";"LoadBalancer"
 type IngressNginxExposeMethod string

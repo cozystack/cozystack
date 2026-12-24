@@ -25,6 +25,7 @@ import (
 	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -260,5 +261,74 @@ func TestRenderWildcardCertificate_SkipsChildApexCoveredByWildcard(t *testing.T)
 				t.Errorf("dnsNames = %v, want %v", cert.Spec.DNSNames, tc.want)
 			}
 		})
+	}
+}
+
+func TestRenderGateway_TLSOptionsReachTerminateListenersOnly(t *testing.T) {
+	opts := map[string]string{"example.com/tls-groups": "group-a,group-b"}
+	for _, mode := range []gatewayv1alpha1.CertMode{
+		gatewayv1alpha1.CertModeHTTP01,
+		gatewayv1alpha1.CertModeDNS01,
+		gatewayv1alpha1.CertModeExistingSecret,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			tgw := &gatewayv1alpha1.TenantGateway{
+				ObjectMeta: metav1.ObjectMeta{Name: "cozystack", Namespace: "tenant-foo"},
+				Spec: gatewayv1alpha1.TenantGatewaySpec{
+					Apex:                   "foo.example.com",
+					CertMode:               mode,
+					GatewayClassName:       "cilium",
+					TLSOptions:             opts,
+					TLSPassthroughServices: []string{"api"},
+				},
+			}
+			if mode == gatewayv1alpha1.CertModeExistingSecret {
+				tgw.Spec.WildcardSecretRef = &corev1.LocalObjectReference{Name: "wild"}
+			}
+			r := &Reconciler{Scheme: newScheme(t)}
+			gw, err := r.renderGateway(tgw, []string{"harbor.foo.example.com"}, nil)
+			if err != nil {
+				t.Fatalf("renderGateway: %v", err)
+			}
+			terminate, passthrough := 0, 0
+			for _, l := range gw.Spec.Listeners {
+				if l.TLS == nil {
+					continue
+				}
+				switch *l.TLS.Mode {
+				case gatewayv1.TLSModeTerminate:
+					terminate++
+					if got := l.TLS.Options["example.com/tls-groups"]; got != "group-a,group-b" {
+						t.Errorf("terminate listener %s: tls option = %q", l.Name, got)
+					}
+				case gatewayv1.TLSModePassthrough:
+					passthrough++
+					if len(l.TLS.Options) != 0 {
+						t.Errorf("passthrough listener %s must not carry options, got %v", l.Name, l.TLS.Options)
+					}
+				}
+			}
+			if terminate == 0 || passthrough == 0 {
+				t.Fatalf("fixture must hold both kinds of listener, got terminate=%d passthrough=%d", terminate, passthrough)
+			}
+		})
+	}
+}
+
+func TestRenderGateway_NoTLSOptionsLeavesListenersUntouched(t *testing.T) {
+	tgw := &gatewayv1alpha1.TenantGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "cozystack", Namespace: "tenant-foo"},
+		Spec: gatewayv1alpha1.TenantGatewaySpec{
+			Apex: "foo.example.com", CertMode: gatewayv1alpha1.CertModeHTTP01, GatewayClassName: "cilium",
+		},
+	}
+	gw, err := (&Reconciler{Scheme: newScheme(t)}).renderGateway(tgw, []string{"harbor.foo.example.com"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range gw.Spec.Listeners {
+		if l.TLS != nil && l.TLS.Options != nil {
+			t.Errorf("listener %s: options must stay nil, got %v", l.Name, l.TLS.Options)
+		}
 	}
 }

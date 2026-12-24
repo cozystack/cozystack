@@ -1,0 +1,63 @@
+suite: postgres alert rules for the tenant VMAlert
+
+release:
+  name: pg-test
+  namespace: tenant-test
+
+set:
+  _cluster:
+    scheduling: {}
+    cluster-domain: cozy.local
+
+templates:
+  - templates/prometheus-rules.yaml
+
+tests:
+  - it: marks the rules for the tenant VMAlert only
+    asserts:
+      - isKind:
+          of: PrometheusRule
+      - equal:
+          path: metadata.labels["monitoring.cozystack.io/scope"]
+          value: tenant
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 10
+
+  - it: scopes every rule to this cluster
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[*].expr
+          pattern: 'job="tenant-test/pg-test"'
+      - equal:
+          path: spec.groups[0].rules[*].labels.namespace
+          value: tenant-test
+      - equal:
+          path: spec.groups[0].rules[*].labels.job
+          value: tenant-test/pg-test
+
+  - it: alerts once per cluster when every instance is down
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[8].alert
+          value: CNPGClusterOffline
+      - equal:
+          path: spec.groups[0].rules[8].expr
+          value: sum by (cluster, namespace, job, cnpg_cluster) (label_replace(cnpg_collector_up{job="tenant-test/pg-test"}, "cnpg_cluster", "$1", "pod", "(.+)-[0-9]+")) == 0
+      - equal:
+          path: spec.groups[0].rules[8].labels.severity
+          value: critical
+      - notExists:
+          path: spec.groups[0].rules[8].labels.pod
+
+  - it: warns per instance that is down
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[9].alert
+          value: CNPGInstanceDown
+      - equal:
+          path: spec.groups[0].rules[9].expr
+          value: label_replace(cnpg_collector_up{job="tenant-test/pg-test"}, "cnpg_cluster", "$1", "pod", "(.+)-[0-9]+") == 0
+      - equal:
+          path: spec.groups[0].rules[9].labels.severity
+          value: warning

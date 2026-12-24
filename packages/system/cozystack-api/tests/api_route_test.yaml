@@ -50,7 +50,7 @@ tests:
       - template: templates/api-tlsroute.yaml
         equal:
           path: apiVersion
-          value: gateway.networking.k8s.io/v1alpha2
+          value: gateway.networking.k8s.io/v1
       - template: templates/api-tlsroute.yaml
         equal:
           path: metadata.namespace

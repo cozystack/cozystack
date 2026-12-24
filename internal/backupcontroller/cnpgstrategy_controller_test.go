@@ -6907,3 +6907,322 @@ func TestReconcileCNPG_ScheduledBackupHoldsTheDestination(t *testing.T) {
 		t.Errorf("Ready = %+v, want WaitingForUntrackedBackup naming nightly-20261112", ready)
 	}
 }
+
+// markHelmReleaseInstalled gives a test HelmRelease the status helm-controller
+// leaves after a finished install, so restore tests that are not about the
+// target's Helm state get past the in-flight guard.
+func markHelmReleaseInstalled(hr *unstructured.Unstructured) {
+	setHelmReleaseState(hr, metav1.ConditionTrue, "InstallSucceeded", "Helm install succeeded", "deployed")
+}
+
+func setHelmReleaseState(hr *unstructured.Unstructured, ready metav1.ConditionStatus, reason, message, releaseStatus string) {
+	_ = unstructured.SetNestedSlice(hr.Object, []any{map[string]any{
+		"type": "Ready", "status": string(ready), "reason": reason, "message": message,
+		"lastTransitionTime": "2026-01-01T00:00:00Z",
+	}}, "status", "conditions")
+	_ = unstructured.SetNestedSlice(hr.Object, []any{map[string]any{
+		"name": hr.GetName(), "version": int64(1), "status": releaseStatus,
+	}}, "status", "history")
+}
+
+func newTestHelmRelease(ns, name string) *unstructured.Unstructured {
+	hr := &unstructured.Unstructured{}
+	hr.SetGroupVersionKind(schema.GroupVersionKind{Group: "helm.toolkit.fluxcd.io", Version: "v2", Kind: "HelmRelease"})
+	hr.SetNamespace(ns)
+	hr.SetName(name)
+	_ = unstructured.SetNestedMap(hr.Object, map[string]any{}, "spec")
+	return hr
+}
+
+func TestCNPGTargetHelmActionInFlight(t *testing.T) {
+	const ns, name = "tenant", "postgres-copy"
+	for _, tc := range []struct {
+		name     string
+		hr       func() *unstructured.Unstructured
+		inFlight bool
+	}{
+		{"installed and idle", func() *unstructured.Unstructured {
+			hr := newTestHelmRelease(ns, name)
+			markHelmReleaseInstalled(hr)
+			return hr
+		}, false},
+		// An in-place restore is how a broken database is repaired; a failed
+		// release with nothing running must not hold it back.
+		{"failed with no action running", func() *unstructured.Unstructured {
+			hr := newTestHelmRelease(ns, name)
+			setHelmReleaseState(hr, metav1.ConditionFalse, "UpgradeFailed", "Helm upgrade failed", "failed")
+			return hr
+		}, false},
+		{"first install running", func() *unstructured.Unstructured {
+			hr := newTestHelmRelease(ns, name)
+			setHelmReleaseState(hr, metav1.ConditionUnknown, "Progressing", "Running 'install' action with timeout of 10m0s", "pending-install")
+			return hr
+		}, true},
+		// helm-controller marks Ready=Unknown before it starts an action, so
+		// this alone must hold the restore back.
+		{"action starting, history not written yet", func() *unstructured.Unstructured {
+			hr := newTestHelmRelease(ns, name)
+			setHelmReleaseState(hr, metav1.ConditionUnknown, "Progressing", "Fulfilling prerequisites", "deployed")
+			return hr
+		}, true},
+		{"upgrade running, status write not landed yet", func() *unstructured.Unstructured {
+			hr := newTestHelmRelease(ns, name)
+			setHelmReleaseState(hr, metav1.ConditionTrue, "UpgradeSucceeded", "Helm upgrade succeeded", "pending-upgrade")
+			return hr
+		}, true},
+		{"not reconciled yet", func() *unstructured.Unstructured { return newTestHelmRelease(ns, name) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &RestoreJobReconciler{Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t), tc.hr())}
+			got, msg, err := r.cnpgTargetHelmActionInFlight(context.Background(), ns, name)
+			if err != nil {
+				t.Fatalf("cnpgTargetHelmActionInFlight: %v", err)
+			}
+			if got != tc.inFlight {
+				t.Fatalf("in flight = %v (%q), want %v", got, msg, tc.inFlight)
+			}
+		})
+	}
+
+	t.Run("missing HelmRelease", func(t *testing.T) {
+		r := &RestoreJobReconciler{Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t))}
+		got, _, err := r.cnpgTargetHelmActionInFlight(context.Background(), ns, name)
+		if err != nil || got {
+			t.Fatalf("missing HelmRelease: in flight = %v, err = %v; want false, nil", got, err)
+		}
+	})
+}
+
+// TestReconcileCNPGRestore_WaitsForTheTargetsFirstInstall reproduces a copy
+// restore into a Postgres app created moments earlier. Suspending the
+// HelmRelease does not stop the install already running, so purging the
+// Cluster under it left that install waiting out its full timeout for a
+// Cluster that never came back before the recovery render could run.
+func TestReconcileCNPGRestore_WaitsForTheTargetsFirstInstall(t *testing.T) {
+	const (
+		ns         = "tenant"
+		sourceApp  = "src"
+		targetApp  = "copy"
+		cnpgBkName = "cnpgbk"
+	)
+	apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
+	strategyGroup := strategyv1alpha1.GroupVersion.Group
+	ctx := context.Background()
+	clusterName := cnpgClusterNameForApp(targetApp)
+	hrName := postgresAppPrefix + targetApp
+
+	setup := func(t *testing.T, startedAt time.Time) (*RestoreJobReconciler, client.Client, dynamic.Interface, *backupsv1alpha1.Backup) {
+		t.Helper()
+		snap, err := marshalCNPGBackupSnapshot(newPostgresApp(sourceApp, ns), nil, "", "")
+		if err != nil {
+			t.Fatalf("marshal snapshot: %v", err)
+		}
+		backup := &backupsv1alpha1.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bk"},
+			Spec: backupsv1alpha1.BackupSpec{
+				ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: sourceApp},
+				StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: "cnpg-strategy"},
+				DriverMetadata: map[string]string{
+					cnpgServerNameKey:      sourceApp,
+					cnpgDestinationPathKey: "s3://bucket/" + sourceApp + "/",
+					cnpgBackupNameKey:      cnpgBkName,
+				},
+			},
+			Status: backupsv1alpha1.BackupStatus{UnderlyingResources: snap},
+		}
+		strategy := &strategyv1alpha1.CNPG{
+			ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
+			Spec: strategyv1alpha1.CNPGSpec{Template: strategyv1alpha1.CNPGTemplate{
+				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+			}},
+		}
+		cnpgBackup := &cnpgtypes.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cnpgBkName},
+			Spec:       cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: cnpgClusterNameForApp(sourceApp)}},
+			Status:     cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete, EndWal: "000000010000000000000003"},
+		}
+		sa := metav1.NewTime(startedAt)
+		rj := &backupsv1alpha1.RestoreJob{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rj"},
+			Spec: backupsv1alpha1.RestoreJobSpec{
+				BackupRef:            corev1.LocalObjectReference{Name: "bk"},
+				TargetApplicationRef: &corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: targetApp},
+			},
+			Status: backupsv1alpha1.RestoreJobStatus{StartedAt: &sa, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
+		}
+		// The initdb Cluster and PVC the running first install has rendered.
+		cluster := &cnpgtypes.Cluster{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: clusterName, CreationTimestamp: metav1.NewTime(startedAt.Add(-time.Minute))},
+		}
+		pvc := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: clusterName + "-1", Labels: map[string]string{cnpgClusterLabel: clusterName}},
+		}
+		c := newCNPGStrategyTestClient(t, backup, rj, strategy, cnpgBackup, newPostgresApp(targetApp, ns), cluster, pvc)
+		hr := newTestHelmRelease(ns, hrName)
+		setHelmReleaseState(hr, metav1.ConditionUnknown, "Progressing", "Running 'install' action with timeout of 10m0s", "pending-install")
+		dyn := dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t), hr)
+		return &RestoreJobReconciler{Client: c, Interface: dyn, Recorder: record.NewFakeRecorder(20)}, c, dyn, backup
+	}
+	pass := func(t *testing.T, r *RestoreJobReconciler, c client.Client, backup *backupsv1alpha1.Backup) (ctrl.Result, *backupsv1alpha1.RestoreJob) {
+		t.Helper()
+		rj := &backupsv1alpha1.RestoreJob{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
+			t.Fatalf("get RestoreJob: %v", err)
+		}
+		res, err := r.reconcileCNPGRestore(ctx, rj, backup)
+		if err != nil {
+			t.Fatalf("reconcileCNPGRestore: %v", err)
+		}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
+			t.Fatalf("reload RestoreJob: %v", err)
+		}
+		return res, rj
+	}
+	targetUntouched := func(t *testing.T, c client.Client, dyn dynamic.Interface) {
+		t.Helper()
+		cluster := &cnpgtypes.Cluster{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: clusterName}, cluster); err != nil {
+			t.Fatalf("target Cluster: %v, want it kept while the install runs", err)
+		}
+		if !cluster.DeletionTimestamp.IsZero() {
+			t.Fatalf("target Cluster marked for deletion while the install runs")
+		}
+		hr, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, hrName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get HelmRelease: %v", err)
+		}
+		if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended {
+			t.Fatalf("target HelmRelease suspended while its install runs")
+		}
+		app := &postgresapp.Postgres{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: targetApp}, app); err != nil {
+			t.Fatalf("get target app: %v", err)
+		}
+		if app.Spec.Bootstrap.Enabled {
+			t.Fatalf("target app patched for recovery while its install runs")
+		}
+	}
+
+	t.Run("waits while the install runs, then restores", func(t *testing.T) {
+		r, c, dyn, backup := setup(t, time.Now())
+
+		res, rj := pass(t, r, c, backup)
+		targetUntouched(t, c, dyn)
+		if res.RequeueAfter == 0 {
+			t.Fatalf("expected a requeue while waiting, got %+v", res)
+		}
+		if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+			t.Fatalf("phase = %q, want Running", rj.Status.Phase)
+		}
+		cond := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready")
+		if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != cnpgReasonWaitingForTargetInstall {
+			t.Fatalf("Ready = %+v, want False/%s", cond, cnpgReasonWaitingForTargetInstall)
+		}
+
+		hr, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, hrName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get HelmRelease: %v", err)
+		}
+		markHelmReleaseInstalled(hr)
+		if _, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("finish install: %v", err)
+		}
+
+		_, rj = pass(t, r, c, backup)
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: clusterName}, &cnpgtypes.Cluster{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected the target Cluster purged once the install finished, got err=%v", err)
+		}
+		app := &postgresapp.Postgres{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: targetApp}, app); err != nil {
+			t.Fatalf("get target app: %v", err)
+		}
+		if !app.Spec.Bootstrap.Enabled {
+			t.Fatalf("target app not patched for recovery once the install finished")
+		}
+		if cond := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready"); cond != nil && cond.Reason == cnpgReasonWaitingForTargetInstall {
+			t.Fatalf("stale Ready=%s left after the wait ended", cond.Reason)
+		}
+	})
+
+	t.Run("an install that outlives the restore deadline fails the restore without touching the target", func(t *testing.T) {
+		r, c, dyn, backup := setup(t, time.Now().Add(-cnpgDefaultRestoreDeadline-time.Minute))
+
+		_, rj := pass(t, r, c, backup)
+		targetUntouched(t, c, dyn)
+		if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+			t.Fatalf("phase = %q, want Failed", rj.Status.Phase)
+		}
+		if cond := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready"); cond == nil || cond.Reason != "TargetInstallTimeout" {
+			t.Fatalf("Ready = %+v, want reason TargetInstallTimeout", cond)
+		}
+	})
+
+	suspendHelmRelease := func(t *testing.T, dyn dynamic.Interface) {
+		t.Helper()
+		hr, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, hrName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get HelmRelease: %v", err)
+		}
+		_ = unstructured.SetNestedField(hr.Object, true, "spec", "suspend")
+		if _, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("suspend HelmRelease: %v", err)
+		}
+	}
+
+	// An install that started between the guard's read and the suspend keeps
+	// Ready=Unknown after this restore has patched and purged the target.
+	// Waiting on it past the deadline used to fail the restore with the
+	// HelmRelease still suspended over a purged target.
+	t.Run("a pass after this restore patched the target does not wait on Helm", func(t *testing.T) {
+		r, c, dyn, backup := setup(t, time.Now().Add(-cnpgDefaultRestoreDeadline-time.Minute))
+		rj := &backupsv1alpha1.RestoreJob{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
+			t.Fatalf("get RestoreJob: %v", err)
+		}
+		app := &postgresapp.Postgres{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: targetApp}, app); err != nil {
+			t.Fatalf("get target app: %v", err)
+		}
+		app.Spec.Bootstrap.Enabled = true
+		app.Spec.Bootstrap.NewServerName = restoredServerName(clusterName, rj.UID)
+		if err := c.Update(ctx, app); err != nil {
+			t.Fatalf("patch target app: %v", err)
+		}
+		for _, obj := range []client.Object{
+			&cnpgtypes.Cluster{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: clusterName}},
+			&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: clusterName + "-1"}},
+		} {
+			if err := c.Delete(ctx, obj); err != nil {
+				t.Fatalf("purge %T: %v", obj, err)
+			}
+		}
+		suspendHelmRelease(t, dyn)
+
+		_, rj = pass(t, r, c, backup)
+		if cond := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready"); cond != nil &&
+			(cond.Reason == "TargetInstallTimeout" || cond.Reason == cnpgReasonWaitingForTargetInstall) {
+			t.Fatalf("Ready = %+v, want the restore to carry on without waiting on Helm", cond)
+		}
+		hr, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, hrName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get HelmRelease: %v", err)
+		}
+		if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended {
+			t.Fatalf("HelmRelease left suspended once the target was purged")
+		}
+		if !apimeta.IsStatusConditionTrue(rj.Status.Conditions, restoreCondTargetPurged) {
+			t.Fatalf("conditions = %+v, want %s=True", rj.Status.Conditions, restoreCondTargetPurged)
+		}
+	})
+
+	t.Run("a deadline failure resumes a HelmRelease a stopped pass left suspended", func(t *testing.T) {
+		r, c, dyn, backup := setup(t, time.Now().Add(-cnpgDefaultRestoreDeadline-time.Minute))
+		suspendHelmRelease(t, dyn)
+
+		_, rj := pass(t, r, c, backup)
+		targetUntouched(t, c, dyn)
+		if cond := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready"); cond == nil || cond.Reason != "TargetInstallTimeout" {
+			t.Fatalf("Ready = %+v, want reason TargetInstallTimeout", cond)
+		}
+	})
+}

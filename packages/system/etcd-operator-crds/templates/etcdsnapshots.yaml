@@ -97,6 +97,34 @@ spec:
                         description: Bucket is the destination bucket.
                         minLength: 1
                         type: string
+                      caSecretRef:
+                        description: |-
+                          CASecretRef selects a PEM CA bundle, in a Secret in the cluster's
+                          namespace, that is trusted in addition to the system roots when verifying
+                          the endpoint's certificate. Use it for an endpoint behind a private CA.
+                          The Secret must exist: optional is refused.
+                        properties:
+                          key:
+                            description: The key of the secret to select from.  Must
+                              be a valid secret key.
+                            type: string
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                          optional:
+                            description: Specify whether the Secret or its key must
+                              be defined
+                            type: boolean
+                        required:
+                        - key
+                        type: object
+                        x-kubernetes-map-type: atomic
                       credentialsSecretRef:
                         description: |-
                           CredentialsSecretRef references a Secret in the cluster's namespace
@@ -124,6 +152,11 @@ spec:
                           ForcePathStyle selects path-style addressing (bucket in the path
                           rather than the host). MinIO/Ceph typically require true.
                         type: boolean
+                      insecureSkipTLSVerify:
+                        description: |-
+                          InsecureSkipTLSVerify turns off verification of the endpoint's
+                          certificate. Prefer CASecretRef; the two cannot be combined.
+                        type: boolean
                       key:
                         description: |-
                           Key is an optional object-key prefix within the bucket. The operator
@@ -138,6 +171,19 @@ spec:
                     - credentialsSecretRef
                     - endpoint
                     type: object
+                    x-kubernetes-validations:
+                    - message: s3.caSecretRef and s3.insecureSkipTLSVerify are mutually
+                        exclusive
+                      rule: '!(has(self.caSecretRef) && has(self.insecureSkipTLSVerify)
+                        && self.insecureSkipTLSVerify)'
+                    - message: s3.caSecretRef needs both name and key
+                      rule: '!has(self.caSecretRef) || (has(self.caSecretRef.name)
+                        && size(self.caSecretRef.name) > 0 && size(self.caSecretRef.key)
+                        > 0)'
+                    - message: 's3.caSecretRef cannot be optional: without the bundle
+                        the agent cannot verify the endpoint'
+                      rule: '!has(self.caSecretRef) || !has(self.caSecretRef.optional)
+                        || !self.caSecretRef.optional'
                 type: object
                 x-kubernetes-validations:
                 - message: exactly one of destination.s3 or destination.pvc must be
@@ -147,6 +193,9 @@ spec:
             - clusterRef
             - destination
             type: object
+            x-kubernetes-validations:
+            - message: spec is immutable; create a new EtcdSnapshot instead
+              rule: self == oldSelf
           status:
             description: EtcdSnapshotStatus is the observed state of an EtcdSnapshot.
             properties:

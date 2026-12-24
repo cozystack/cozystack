@@ -20,6 +20,7 @@ bundles:
     - cozystack.foundationdb-application
     - cozystack.foundationdb-operator
     - cozystack.goldpinger
+    - cozystack.gpu-host-layer
     - cozystack.gpu-operator
     - cozystack.hami
     - cozystack.harbor-application
@@ -32,6 +33,7 @@ bundles:
     - cozystack.kubeovn-webhook
     - cozystack.kubernetes-application
     - cozystack.kubernetes-nodes-application
+    - cozystack.kubernetes-worker-classes
     - cozystack.kubernetes-worker-image
     - cozystack.kuberture
     - cozystack.linstor-gui
@@ -47,6 +49,7 @@ bundles:
     - cozystack.nfs-driver
     - cozystack.observability-proxy
     - cozystack.openbao-application
+    - cozystack.opencost
     - cozystack.opensearch-application
     - cozystack.opensearch-operator
     - cozystack.qdrant-application

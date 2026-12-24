@@ -1,35 +1,42 @@
-ARG VERSION=v1.20.2@sha256:2939231d0d3e3ebddcd80fffa168b7ddcc78fdf0dc864d1c8c126ff523c54f01
+ARG VERSION=v1.20.2
+ARG SOURCE_SHA256=2d9dd9697bf59dc592053734ac0dffe63892fc3e1a4d1fd28e1f44a0c5a49916
+ARG UPSTREAM_DIGEST=sha256:2939231d0d3e3ebddcd80fffa168b7ddcc78fdf0dc864d1c8c126ff523c54f01
+ARG CILIUM_BUILDER_IMAGE=quay.io/cilium/cilium-builder:e631dcf9a2cbbeb01852013a0262d045e9b23d72@sha256:03c3cd535844e38e9fe61f6715d5991446bb93c8ef5ce60169e8fa4f5c5afbfe
 
-FROM quay.io/cilium/cilium:${VERSION} AS upstream
+# The proxy patch changes the Go agent as well as BPF source, so patching files
+# in the upstream runtime is not enough. Build the complete patched source with
+# the exact builder upstream pins for this tag, then install it over the pinned
+# upstream runtime, which retains its matching Envoy and auxiliary binaries.
+FROM --platform=$BUILDPLATFORM ${CILIUM_BUILDER_IMAGE} AS builder
+ARG VERSION
+ARG SOURCE_SHA256
 
-# The upstream runtime image ships no `patch`; apply the BPF patches in a
-# throwaway alpine stage and copy the results back over the upstream image.
-# The agent compiles BPF at startup from /var/lib/cilium/bpf, so replacing
-# the source files is sufficient.
-FROM docker.io/library/alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS patcher
-RUN apk add --no-cache patch
-WORKDIR /work
-COPY --from=upstream /var/lib/cilium/bpf/bpf_host.c ./bpf_host.c
-COPY patches/pass-ipv6-to-stack-when-ipv6-datapath-disabled.diff /patches/
-# --fuzz=0: any upstream drift in the patched context must fail the build, loudly.
-RUN patch --batch --forward --fuzz=0 -p1 < /patches/pass-ipv6-to-stack-when-ipv6-datapath-disabled.diff || { \
-      echo 'ERROR: the IPv6 passthrough patch no longer applies to bpf/bpf_host.c.' >&2; \
-      echo 'Upstream cilium changed the host-firewall protocol switches (version bump?).' >&2; \
-      echo 'Regenerate packages/system/cilium/images/cilium/patches/*.diff against the new tag.' >&2; \
-      exit 1; }
-RUN test "$(grep -c 'cozystack-ipv6-passthrough' bpf_host.c)" = 3 || { \
-      echo 'ERROR: expected exactly 3 cozystack-ipv6-passthrough markers in bpf_host.c' >&2; \
-      exit 1; }
-COPY --from=upstream /var/lib/cilium/bpf/lib/nodeport_egress.h ./lib/nodeport_egress.h
-COPY patches/skip-snat-conflict-for-local-destinations.diff /patches/
-RUN patch --batch --forward --fuzz=0 -p1 < /patches/skip-snat-conflict-for-local-destinations.diff || { \
-      echo 'ERROR: the cilium/cilium#49232 backport no longer applies to bpf/lib/nodeport_egress.h.' >&2; \
-      echo 'If the new tag already carries cilium/cilium#49232, drop the patch; otherwise regenerate it.' >&2; \
-      exit 1; }
-RUN test "$(grep -c -e 'See comment in nodeport_has_nat_conflict_ipv4' -e 'Host traffic to a local endpoint never leaves the node' lib/nodeport_egress.h)" = 2 || { \
-      echo 'ERROR: expected both cilium/cilium#49232 hunks in nodeport_egress.h' >&2; \
-      exit 1; }
+WORKDIR /go/src/github.com/cilium/cilium
+RUN curl --fail --silent --show-error --location -o /tmp/source.tar.gz https://github.com/cilium/cilium/archive/refs/tags/${VERSION}.tar.gz && \
+    echo "${SOURCE_SHA256}  /tmp/source.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/source.tar.gz --strip-components=1 && rm /tmp/source.tar.gz
 
-FROM upstream
-COPY --from=patcher /work/bpf_host.c /var/lib/cilium/bpf/bpf_host.c
-COPY --from=patcher /work/lib/nodeport_egress.h /var/lib/cilium/bpf/lib/nodeport_egress.h
+COPY patches /patches
+RUN git apply /patches/*.diff
+
+ENV GOFLAGS=-mod=vendor
+
+# go build never compiles _test.go files. Test every changed Go package once on
+# the build platform before the cross-compiled image build; an empty list runs
+# nothing, and reading it before the loop preserves git apply's exit status.
+RUN files=$(git apply --numstat /patches/*.diff) || exit 1; \
+    for dir in $(printf '%s\n' "$files" | cut -f3 | grep '\.go$' | xargs -r -n1 dirname | sort -u); do \
+      (cd "$dir" && go test .) || exit 1; \
+    done
+
+ARG TARGETOS
+ARG TARGETARCH
+RUN make GOARCH=${TARGETARCH} \
+    DESTDIR=/tmp/install/${TARGETOS}/${TARGETARCH} \
+    PKG_BUILD=1 NOSTRIP=1 \
+    build-container install-container-binary
+
+FROM quay.io/cilium/cilium:${VERSION}@${UPSTREAM_DIGEST}
+ARG TARGETOS
+ARG TARGETARCH
+COPY --from=builder /tmp/install/${TARGETOS}/${TARGETARCH}/ /

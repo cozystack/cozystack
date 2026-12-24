@@ -197,12 +197,14 @@ func main() {
 	}
 
 	credentialsConfig := backupcontroller.BackupCredentialsConfig{
-		SourceNamespace:  os.Getenv("BACKUP_STORAGE_SECRET_NAMESPACE"),
-		SourceSecretName: os.Getenv("BACKUP_STORAGE_SECRET_NAME"),
-		TargetSecretName: os.Getenv("BACKUP_STORAGE_CREDS_SECRET_NAME"),
-		Endpoint:         os.Getenv("BACKUP_STORAGE_ENDPOINT"),
-		Region:           os.Getenv("BACKUP_STORAGE_REGION"),
-		ForcePathStyle:   os.Getenv("BACKUP_STORAGE_FORCE_PATH_STYLE"),
+		SourceNamespace:       os.Getenv("BACKUP_STORAGE_SECRET_NAMESPACE"),
+		SourceSecretName:      os.Getenv("BACKUP_STORAGE_SECRET_NAME"),
+		TargetSecretName:      os.Getenv("BACKUP_STORAGE_CREDS_SECRET_NAME"),
+		Endpoint:              os.Getenv("BACKUP_STORAGE_ENDPOINT"),
+		Region:                os.Getenv("BACKUP_STORAGE_REGION"),
+		ForcePathStyle:        os.Getenv("BACKUP_STORAGE_FORCE_PATH_STYLE"),
+		EndpointCASecretName:  os.Getenv("BACKUP_STORAGE_ENDPOINT_CA_SECRET_NAME"),
+		InsecureSkipTLSVerify: os.Getenv("BACKUP_STORAGE_INSECURE_SKIP_TLS_VERIFY"),
 	}
 
 	if systemNamespaces := os.Getenv("BACKUP_STORAGE_SYSTEM_NAMESPACES"); systemNamespaces != "" {

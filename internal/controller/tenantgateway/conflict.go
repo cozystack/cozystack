@@ -29,7 +29,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	gatewayv1alpha1 "github.com/cozystack/cozystack/api/gateway/v1alpha1"
 )
@@ -822,7 +821,7 @@ func (r *Reconciler) reconcileWholeApexRouteStatuses(ctx context.Context, tgw *g
 	if err != nil {
 		return err
 	}
-	routes := &gatewayv1alpha2.TLSRouteList{}
+	routes := &gatewayv1.TLSRouteList{}
 	if err := r.List(ctx, routes); err != nil {
 		return fmt.Errorf("list TLSRoutes: %w", err)
 	}
@@ -902,7 +901,7 @@ func (r *Reconciler) dropRouteParentStatus(ctx context.Context, ref routeRef) er
 		}
 		return r.Status().Update(ctx, route)
 	case routeKindTLS:
-		route := &gatewayv1alpha2.TLSRoute{}
+		route := &gatewayv1.TLSRoute{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: ref.namespace, Name: ref.name}, route); err != nil {
 			return fmt.Errorf("get TLSRoute: %w", err)
 		}
@@ -954,7 +953,7 @@ func (r *Reconciler) updateRouteParentStatus(ctx context.Context, ref routeRef, 
 		}
 		return r.Status().Update(ctx, route)
 	case routeKindTLS:
-		route := &gatewayv1alpha2.TLSRoute{}
+		route := &gatewayv1.TLSRoute{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: ref.namespace, Name: ref.name}, route); err != nil {
 			return fmt.Errorf("get TLSRoute: %w", err)
 		}
