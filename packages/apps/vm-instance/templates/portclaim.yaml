@@ -5,8 +5,9 @@
 {{- if $networks }}
 {{- $vpc = printf "virtualprivatecloud-%s" (index $networks 0).name }}
 {{- end }}
-{{- /* cozyplane refuses any change to a claim's spec, so a changed network
-       would otherwise fail the upgrade later, as an immutable-spec error. */}}
+{{- /* cozyplane lets a claim change nothing but its security groups, so a
+       changed network would otherwise fail the upgrade later, as an
+       immutable-spec error. */}}
 {{- $existing := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" .Release.Namespace $vmName }}
 {{- if $existing }}
 {{- $pinned := dig "spec" "vpcRef" "name" "" $existing }}
@@ -38,6 +39,10 @@ spec:
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ $vpc | quote }}
+  {{- with (index $networks 0).securityGroups }}
+  securityGroups:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- else }}
 spec: {}
 {{- end }}

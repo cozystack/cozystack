@@ -27,6 +27,11 @@
 {{- if and $cozyplaneSDN (gt (len ($networks | default list)) 1) }}
 {{- fail (printf "the cozyplane networking variant joins a VM to exactly one VPC, got %d networks" (len $networks)) }}
 {{- end }}
+{{- range $networks }}
+{{-   if and .securityGroups (not $cozyplaneSDN) }}
+{{-     fail (printf "securityGroups of network %q name cozyplane SecurityGroups, but the cluster does not serve sdn.cozystack.io: security groups need the cozyplane networking variant" .name) }}
+{{-   end }}
+{{- end }}
 {{- $routeTable := .Values.routeTable | default "" }}
 {{- if $routeTable }}
 {{-   if not $cozyplaneSDN }}
