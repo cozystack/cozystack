@@ -887,7 +887,10 @@ monitoring:
   # Services in cozy-monitoring that redirect there. When the root tenant has
   # monitoring disabled those redirects dead-end and fluent-bit silently drops
   # logs (issue #3181), so the ExternalNames are only created when this is
-  # true. This is the single render-time source of truth for that gate:
+  # true. Off, the node Fluent Bit also discards the logs it would write to
+  # tenant-root instead of retrying a store that is not there, which would
+  # stop its deliveries to tenant stores as well. This is the single
+  # render-time source of truth for that gate:
   # changing it re-renders cozystack-basics (helm-controller watches the
   # cozystack-values Secret it flows into). Nothing in the charts sets
   # Tenant/root spec.monitoring — it is a runtime choice on the Tenant CR
@@ -912,6 +915,28 @@ monitoring:
   # tenant once, since it travels in the cozystack-values Secret they all
   # read.
   tracingCentralTenantBytesPerSecond: 0
+  # Deliver to each tenant's own monitoring stack the series the platform
+  # collects about its namespaces (container, kubelet and kube-state-metrics
+  # series, and those of platform exporters), which its own vmagent cannot
+  # scrape. On:
+  # - the platform vmagent writes those series of every namespace whose
+  #   namespace.cozystack.io/monitoring label names a tenant with its own stack
+  #   into that tenant's shortterm and longterm stores; the scrapes in the
+  #   namespace itself stay with the tenant's own vmagent, which keeps running;
+  #   tenant-root keeps only the series it reads itself (monitoring-agents
+  #   platformSeries);
+  # - Fluent Bit keeps a copy of platform component logs (platformLogs) in
+  #   tenant-root;
+  # - the observability proxy is not covered: it reads metrics from
+  #   tenant-root, so it finds only platformSeries of these namespaces.
+  # Off, the series of tenants with their own stack reach only tenant-root,
+  # which keeps every series of them.
+  # Either way, tenant-root no longer keeps the logs and metrics of a tenant
+  # without Monitoring of its own whose nearest Monitoring is tenant-root's:
+  # only their platformLogs and platformSeries stay there. A tenant that
+  # relied on tenant-root for its logs or metrics needs a Monitoring of its
+  # own.
+  tenantRouting: false
 # Backup storage overrides for the platform-managed cozy-default BackupClass.
 # Everything set here is forwarded verbatim into the emitted
 # cozystack.backupstrategy-controller Package CR as

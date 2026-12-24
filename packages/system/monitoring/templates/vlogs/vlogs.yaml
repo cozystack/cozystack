@@ -20,8 +20,11 @@
 {{- $diskPercent := 0 }}
 {{- with .retentionDiskUsagePercent }}
 {{-   $diskPercent = int . }}
-{{-   if or (lt $diskPercent 1) (gt $diskPercent 100) }}
-{{-     fail (printf "monitoring: logsStorages[%s].retentionDiskUsagePercent %v is not a percentage from 1 to 100" $store .) }}
+{{- /* VictoriaLogs drops a day once the stored logs exceed this share of the
+       whole filesystem, and goes read-only with 10 MB left, so at 100 it would
+       fill up without ever dropping one. */}}
+{{-   if or (lt $diskPercent 1) (gt $diskPercent 95) }}
+{{-     fail (printf "monitoring: logsStorages[%s].retentionDiskUsagePercent %v is not a percentage from 1 to 95" $store .) }}
 {{-   end }}
 {{-   if $diskCap }}
 {{-     fail (printf "monitoring: logsStorages[%s] sets both retentionDiskUsage and retentionDiskUsagePercent; VictoriaLogs does not start with both limits, so keep one" $store) }}
