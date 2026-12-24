@@ -34,6 +34,10 @@ spec:
   {{- with (include "virtual-machine.interfaceMAC" (list . $vmName $primary.name true) | fromJson).spec }}
   mac: {{ . | quote }}
   {{- end }}
+  {{- with $primary.securityGroups }}
+  securityGroups:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- else }}
 spec: {}
 {{- end }}
@@ -79,11 +83,18 @@ spec:
   {{- with (include "virtual-machine.interfaceMAC" (list $ $claim.name (trimPrefix "virtualprivatecloud-" $vpcName) false) | fromJson).spec }}
   mac: {{ . | quote }}
   {{- end }}
+  {{- /* A claim kept only until the VM restarts keeps its groups too: a claim
+         that names none is not filtered. */}}
+  {{- with (ternary (dig "spec" "securityGroups" list $claim) $net.securityGroups (hasKey $claim "keep")) }}
+  securityGroups:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end }}
 {{- /* One claim per further address, a child of the claim of the interface
        it is added to, labelled with the address name. cozyplane finds them
        by parentRef when the launcher pod starts, so the pod lists none of
-       them, and an address added reaches the VM at its next start. */}}
+       them, and an address added reaches the VM at its next start. It takes
+       the security groups of its parent, and cozyplane refuses its own. */}}
 {{- $parents := list }}
 {{- if $vpc }}{{ $parents = append $parents (dict "claim" $vmName "net" $primary) }}{{ end }}
 {{- range $net := $networks }}

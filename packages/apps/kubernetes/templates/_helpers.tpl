@@ -346,6 +346,14 @@ empty when the cluster runs on the default network.
 {{- end -}}
 {{- end }}
 
+{{/*
+The value of the sdn.cozystack.io/security-groups annotation: the cozyplane
+SecurityGroups the cluster's pods are attached to, or empty.
+*/}}
+{{- define "kubernetes.securityGroups" -}}
+{{- join "," (dig "securityGroups" list (.Values.network | default dict)) -}}
+{{- end }}
+
 {{- define "kubernetes.tenantServiceCIDR" -}}
 10.95.0.0/16
 {{- end }}

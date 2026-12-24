@@ -53,6 +53,7 @@ kubernetesProvider:
         vpcRef: {namespace: tenant-test, name: virtualprivatecloud-back}
         ip: 10.20.0.15
         mac: 02:00:00:00:00:15
+        securityGroups: [db]
       status:
         ip: 10.20.0.15
     # Another VM's claim whose name this VM's network db would collide with:
@@ -169,6 +170,8 @@ tests:
             vpcRef: {namespace: tenant-test, name: virtualprivatecloud-back}
             ip: 10.20.0.15
             mac: 02:00:00:00:00:15
+            # Without them the interface would not be filtered until the restart.
+            securityGroups: [db]
         documentSelector:
           path: metadata.name
           value: test-vm-back
@@ -184,6 +187,34 @@ tests:
         documentSelector:
           path: metadata.name
           value: test-vm-back
+
+  - it: takes the security groups of a claim still in the values from the values
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-back
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.15
+          securityGroups: [web]
+    asserts:
+      - equal:
+          path: spec.securityGroups
+          value: [web]
+
+  - it: takes the security groups off a claim when the values name none
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm-back
+    set:
+      networks:
+        - name: back
+          ip: 10.20.0.15
+    asserts:
+      - notExists:
+          path: spec.securityGroups
 
   - it: does not tie a claim still in the values to the instance
     template: templates/portclaim.yaml
