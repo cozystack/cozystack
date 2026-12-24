@@ -897,6 +897,9 @@ monitoring:
   # (default false; the standard install enables it out-of-band). The default
   # here is true only to preserve the historical always-create behaviour;
   # operators MUST set it to match their actual Tenant/root spec.monitoring.
+  # It also picks the store the platform reads SeaweedFS bucket sizes and the
+  # Postgres autoscaling metrics from: tenant-root's when true. Left true
+  # without monitoring in the root tenant, bucket sizes stop updating.
   rootEnabled: true
   # The rate, in bytes per second counted uncompressed and before the
   # collector samples, at which each tenant using shared-central tracing may
