@@ -1,0 +1,13 @@
+{{- if include "cozy-lib.gateway.ownListener" . }}
+{{- $hostname := printf "alerta.%s" (.Values.host | default (include "cozy-lib.ns-host-required" .)) }}
+{{- /* The Secret of the Ingress; see cozy-lib.gateway.listenerset. */}}
+{{- $tlsSecret := "alerta-tls" }}
+---
+{{ include "cozy-lib.gateway.listenerset" (dict
+     "root"              $
+     "name"              "alerta"
+     "labels"            (dict "app" "alerta")
+     "listeners"         (list (dict "name" "https" "hostname" $hostname "secretName" $tlsSecret))
+     "issueCertificates" true
+) }}
+{{- end }}

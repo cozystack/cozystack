@@ -45,13 +45,6 @@
     {{- fail (printf "packages/extra/gateway: GatewayClass %q has no controller on this cluster, so this Gateway would never be programmed. %s" $className $remedy) }}
   {{- end }}
 {{- end }}
-{{- $edgeClasses := list }}
-{{- range splitList "," ((index .Values._cluster "gateway-edge-classes") | default "") }}
-  {{- $c := . | trim }}
-  {{- if $c }}
-    {{- $edgeClasses = append $edgeClasses $c }}
-  {{- end }}
-{{- end }}
 {{- /*
   A tenant may only select a class the operator allowed. Tenant is a
   tenant-writable object and a GatewayClass is cluster-scoped, so without
@@ -89,8 +82,8 @@
     is looking, rather than in the certificate that silently never renews.
   */}}
   {{- if eq .Release.Namespace $publishingNS }}
-    {{- $defaultAtEdge := has $defaultClass $edgeClasses }}
-    {{- $selectedAtEdge := has $className $edgeClasses }}
+    {{- $defaultAtEdge := include "cozy-lib.gateway.atEdge" (dict "cluster" .Values._cluster "className" $defaultClass) }}
+    {{- $selectedAtEdge := include "cozy-lib.gateway.atEdge" (dict "cluster" .Values._cluster "className" $className) }}
     {{- if ne $defaultAtEdge $selectedAtEdge }}
       {{- fail (printf "packages/extra/gateway: the publishing tenant (%s) cannot select gatewayClass=%q: it terminates TLS differently from the platform default %q, and the cluster-wide ACME issuers are configured from that default. Change gateway.className instead." $publishingNS $className $defaultClass) }}
     {{- end }}
@@ -101,9 +94,7 @@
   and read here for whichever class this tenant ended up on — so a tenant
   that selects an edge-terminated class gets edge behaviour without having
   to state it again, and cannot get the two out of step.
-*/}}
-{{- $tlsTermination := ternary "edge" "gateway" (has $className $edgeClasses) }}
-{{- /*
+
   Edge termination wins over everything else: the class provider ends
   TLS upstream of the Gateway (Cloudflare Tunnel terminates at the
   Cloudflare edge), so the controller mints no certificates at all
@@ -114,8 +105,12 @@
   pre-existing Secret directly (certMode=existingSecret) and the
   controller mints no Issuer/Certificate — so the solver, provider,
   and issuer-name validations below (all ACME concerns) are skipped.
+
+  The order lives in cozy-lib, because the tenant chart tells applications the
+  same mode.
 */}}
-{{- if and (ne $tlsTermination "edge") (not $wildcardSecret) }}
+{{- $certMode := include "cozy-lib.gateway.certMode" (dict "cluster" .Values._cluster "className" $className) }}
+{{- if not (has $certMode (list "edge" "existingSecret")) }}
 {{- /*
   Validate solver early — same check the old issuer.yaml ran. The
   controller will refuse to render an Issuer with an unsupported
@@ -149,14 +144,11 @@ metadata:
 spec:
   apex: {{ $host | quote }}
   gatewayClassName: {{ $className | quote }}
-  {{- if eq $tlsTermination "edge" }}
-  certMode: edge
-  {{- else if $wildcardSecret }}
-  certMode: existingSecret
+  certMode: {{ $certMode | quote }}
+  {{- if eq $certMode "existingSecret" }}
   wildcardSecretRef:
     name: {{ $wildcardSecret | quote }}
-  {{- else }}
-  certMode: {{ $solver | quote }}
+  {{- else if ne $certMode "edge" }}
   issuerName: {{ $issuerName | quote }}
   {{- if eq $solver "dns01" }}
   dns01:
@@ -209,7 +201,7 @@ spec:
          None in edge mode: the controller renders no TLS listener there. */}}
   {{- $exposed := splitList "," ((index .Values._cluster "expose-services") | default "") }}
   {{- $passthrough := list }}
-  {{- if and (ne $tlsTermination "edge") (eq .Release.Namespace $publishingNS) (eq (toString ((index .Values._cluster "gateway-enabled") | default "false")) "true") }}
+  {{- if and (ne $certMode "edge") (eq .Release.Namespace $publishingNS) (eq (toString ((index .Values._cluster "gateway-enabled") | default "false")) "true") }}
     {{- range .Values.tlsPassthroughServices }}
       {{- if has . $exposed }}
         {{- $passthrough = append $passthrough . }}
@@ -225,7 +217,7 @@ spec:
       {{- $tlsOptions = fromJson . }}
     {{- end }}
   {{- end }}
-  {{- if and (ne $tlsTermination "edge") $tlsOptions }}
+  {{- if and (ne $certMode "edge") $tlsOptions }}
   tlsOptions:
     {{- range $k, $v := $tlsOptions }}
     {{- /* Gateway API AnnotationKey form. A key is written as a YAML key, so

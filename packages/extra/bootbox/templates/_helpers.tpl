@@ -16,3 +16,11 @@
 {{- end }}
 {{- join "," . }}
 {{- end }}
+
+{{/*
+The client networks whitelistHTTP admits. An empty whitelist admits nobody
+rather than everybody.
+*/}}
+{{- define "bootbox.sourceRange" -}}
+{{- include "bootbox.whitelist" .Values.whitelist | default "0.0.0.0/32" }}
+{{- end }}

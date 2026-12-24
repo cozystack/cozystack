@@ -1,0 +1,28 @@
+{{- if include "cozy-lib.gateway.ownListener" . }}
+{{- $name := printf "%s-apiserver" .Release.Name }}
+{{- $hostname := include "kubernetes.apiServerHost" . }}
+---
+{{ include "cozy-lib.gateway.listenerset" (dict
+     "root"      $
+     "name"      $name
+     "labels"    (include "kubernetes.exposureLabels" . | fromYaml)
+     "listeners" (list (dict "name" "apiserver" "hostname" $hostname "mode" "Passthrough"))
+) }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kubernetes.exposureLabels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - {{- include "cozy-lib.gateway.parentRef" (dict "name" $name) | nindent 4 }}
+  hostnames:
+  - {{ $hostname | quote }}
+  rules:
+  - backendRefs:
+    {{- /* The Service Kamaji creates, named after the control plane. */}}
+    - name: {{ .Release.Name }}
+      port: 6443
+{{- end }}

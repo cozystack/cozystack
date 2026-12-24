@@ -356,3 +356,20 @@ empty when the cluster runs on the default network.
 {{- $octets := splitList "." (include "kubernetes.tenantServiceCIDR" . | splitList "/" | first) -}}
 {{- printf "%s.%s.%s.%d" (index $octets 0) (index $octets 1) (index $octets 2) (add (index $octets 3 | atoi) 10) -}}
 {{- end }}
+
+{{/*
+External hostname of the tenant apiserver.
+*/}}
+{{- define "kubernetes.apiServerHost" -}}
+{{- .Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .)) -}}
+{{- end -}}
+
+{{/*
+Labels that show an exposure object among the resources of the application.
+*/}}
+{{- define "kubernetes.exposureLabels" -}}
+apps.cozystack.io/application.group: apps.cozystack.io
+apps.cozystack.io/application.kind: Kubernetes
+apps.cozystack.io/application.name: {{ .Release.Name | trimPrefix "kubernetes-" }}
+internal.cozystack.io/tenantresource: "true"
+{{- end -}}

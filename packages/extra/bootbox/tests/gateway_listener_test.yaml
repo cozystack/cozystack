@@ -1,0 +1,149 @@
+suite: bootbox publishes through an Ingress or a listener of its own
+templates:
+  - templates/matchbox/ingress.yaml
+  - templates/matchbox/gateway.yaml
+
+release:
+  name: bootbox
+  namespace: tenant-root
+
+set:
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+  _cluster:
+    issuer-name: letsencrypt-prod
+    solver: http01
+
+tests:
+  - it: renders the Ingress alone when the tenant publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+        gateway-cert-mode: ""
+    asserts:
+      - template: templates/matchbox/ingress.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/matchbox/gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: renders a ListenerSet that asks for its certificate and the route under http01
+    set:
+      whitelistHTTP: false
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/matchbox/ingress.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/matchbox/gateway.yaml
+        hasDocuments:
+          count: 2
+      - template: templates/matchbox/gateway.yaml
+        documentSelector:
+          path: kind
+          value: ListenerSet
+        equal:
+          path: spec
+          value:
+            parentRef:
+              group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+            listeners:
+              - name: https
+                hostname: bootbox.example.org
+                port: 443
+                protocol: HTTPS
+                tls:
+                  mode: Terminate
+                  certificateRefs:
+                    - group: ""
+                      kind: Secret
+                      name: bootbox-tls
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+      - template: templates/matchbox/gateway.yaml
+        documentSelector:
+          path: kind
+          value: ListenerSet
+        equal:
+          path: metadata.labels
+          value:
+            app: bootbox
+            gateway.cozystack.io/issue-certificates: "true"
+      - template: templates/matchbox/gateway.yaml
+        documentSelector:
+          path: kind
+          value: HTTPRoute
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: ListenerSet
+                name: bootbox
+            hostnames:
+              - bootbox.example.org
+            rules:
+              - backendRefs:
+                  - name: bootbox
+                    port: 80
+
+  - it: publishes nothing under http01 while the whitelist admits nobody
+    set:
+      whitelist: []
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/matchbox/ingress.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/matchbox/gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: refuses a whitelist that names networks under http01
+    set:
+      whitelist:
+        - 192.0.2.0/24
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/matchbox/gateway.yaml
+        failedTemplate:
+          errorPattern: 'whitelist names networks \(192.0.2.0/24\), but this tenant publishes through a Gateway, which cannot filter by source address'
+
+  - it: keeps the Ingress under dns01
+    set:
+      whitelist:
+        - 192.0.2.0/24
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - template: templates/matchbox/ingress.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/matchbox/gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: refuses a host outside the domain of the tenant
+    set:
+      whitelistHTTP: false
+      host: example.com
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/matchbox/gateway.yaml
+        failedTemplate:
+          errorPattern: 'hostname "bootbox.example.com" is outside the domain of this tenant'

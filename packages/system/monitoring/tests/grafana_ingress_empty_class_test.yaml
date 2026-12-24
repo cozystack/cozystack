@@ -15,7 +15,6 @@ tests:
     set:
       _cluster:
         issuer-name: letsencrypt-prod
-        gateway-enabled: "false"
       _namespace:
         host: example.org
         ingress: ""
@@ -30,7 +29,6 @@ tests:
     set:
       _cluster:
         issuer-name: letsencrypt-prod
-        gateway-enabled: "false"
       _namespace:
         host: example.org
         ingress: tenant-root

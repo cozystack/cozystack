@@ -140,3 +140,17 @@ tests:
           content:
             name: LANCE_NAMESPACE_URL
             value: http://seaweedfs-s3.cozy-seaweedfs:9101
+
+  # packages/extra/seaweedfs sends the endpoint when a Gateway publishes S3,
+  # with the Ingress the public address is otherwise derived from off.
+  - it: COSI hands out the endpoint it is given while the ingress is off
+    template: charts/seaweedfs/templates/cosi/cosi-deployment.yaml
+    set:
+      seaweedfs.s3.ingress.enabled: false
+      seaweedfs.cosi.endpoint: https://s3.example.org
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENDPOINT
+            value: https://s3.example.org

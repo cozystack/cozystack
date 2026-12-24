@@ -90,6 +90,45 @@ tests:
               - seaweedfs-worker-cert
               - seaweedfs-db-secret
 
+  - it: leaves the TLS secret of the ListenerSet to cozystack-controller
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Role
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["get", "delete"]
+            resourceNames:
+              - seaweedfs-system-admin-cert
+              - seaweedfs-system-ca-cert
+              - seaweedfs-system-client-cert
+              - seaweedfs-system-filer-cert
+              - seaweedfs-system-master-cert
+              - seaweedfs-system-volume-cert
+              - seaweedfs-system-worker-cert
+              - seaweedfs-system-db-secret
+              - seaweedfs-admin-cert
+              - seaweedfs-ca-cert
+              - seaweedfs-client-cert
+              - seaweedfs-filer-cert
+              - seaweedfs-master-cert
+              - seaweedfs-volume-cert
+              - seaweedfs-worker-cert
+              - seaweedfs-db-secret
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'kubectl delete secret -n tenant-root seaweedfs-system-admin-cert '
+
   - it: binds the cleanup Role to the cleanup ServiceAccount
     documentSelector:
       path: kind

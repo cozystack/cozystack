@@ -1,0 +1,130 @@
+suite: bucket UI publishes through an Ingress, a listener of its own or the Gateway's
+templates:
+  - templates/ingress.yaml
+  - templates/httproute.yaml
+  - templates/listenerset.yaml
+
+release:
+  name: bucket
+  namespace: tenant-alice
+
+set:
+  _namespace:
+    host: alice.example.org
+    ingress: tenant-root
+  _cluster:
+    issuer-name: letsencrypt-prod
+    solver: http01
+
+tests:
+  - it: renders the Ingress alone when the tenant publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+        gateway-cert-mode: ""
+    asserts:
+      - template: templates/ingress.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/httproute.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/listenerset.yaml
+        hasDocuments:
+          count: 0
+
+  - it: parents the route to its own ListenerSet under http01
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/ingress.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/httproute.yaml
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: ListenerSet
+                name: cozystack-ui
+            hostnames:
+              - cozystack.alice.example.org
+            rules:
+              - backendRefs:
+                  - name: cozystack-ui
+                    port: 8080
+                timeouts:
+                  request: 0s
+      - template: templates/listenerset.yaml
+        hasDocuments:
+          count: 1
+
+  - it: terminates TLS on the listener with the certificate it asks the controller for
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/listenerset.yaml
+        equal:
+          path: spec
+          value:
+            parentRef:
+              group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+            listeners:
+              - name: https
+                hostname: cozystack.alice.example.org
+                port: 443
+                protocol: HTTPS
+                tls:
+                  mode: Terminate
+                  certificateRefs:
+                    - group: ""
+                      kind: Secret
+                      name: cozystack-ui-tls
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+      - template: templates/listenerset.yaml
+        equal:
+          path: metadata.labels
+          value:
+            gateway.cozystack.io/issue-certificates: "true"
+
+  - it: parents the route to the Gateway under dns01
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - template: templates/ingress.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/httproute.yaml
+        equal:
+          path: spec.parentRefs
+          value:
+            - group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+      - template: templates/listenerset.yaml
+        hasDocuments:
+          count: 0
+
+  - it: renders no listener when the UI is switched off
+    set:
+      ui: false
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/listenerset.yaml
+        hasDocuments:
+          count: 0

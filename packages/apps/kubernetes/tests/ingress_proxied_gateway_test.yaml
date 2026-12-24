@@ -1,0 +1,149 @@
+suite: proxied ingress-nginx hosts pass TLS through an Ingress or a listener of their own
+templates:
+  - templates/ingress.yaml
+
+release:
+  name: kubernetes-alice
+  namespace: tenant-alice
+
+# The proxy Service renders in every state, last.
+set:
+  addons:
+    ingressNginx:
+      enabled: true
+      exposeMethod: Proxied
+      hosts:
+        - app.alice.example.org
+        - "*.apps.alice.example.org"
+        - app.alice.example.org
+  _namespace:
+    host: alice.example.org
+    ingress: tenant-root
+    etcd: tenant-root
+
+tests:
+  - it: renders the Ingress when the tenant publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+        gateway-cert-mode: ""
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        isKind:
+          of: Ingress
+
+  - it: renders a passthrough listener per distinct host and one TLSRoute under http01
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - hasDocuments:
+          count: 3
+      - documentIndex: 0
+        isKind:
+          of: ListenerSet
+      - documentIndex: 0
+        equal:
+          path: metadata.labels
+          value:
+            apps.cozystack.io/application.group: apps.cozystack.io
+            apps.cozystack.io/application.kind: Kubernetes
+            apps.cozystack.io/application.name: alice
+            internal.cozystack.io/tenantresource: "true"
+      - documentIndex: 0
+        equal:
+          path: spec
+          value:
+            parentRef:
+              group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+            listeners:
+              - name: host-9597d684
+                hostname: "app.alice.example.org"
+                port: 443
+                protocol: TLS
+                tls:
+                  mode: Passthrough
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+              - name: host-6e2bb257
+                hostname: "*.apps.alice.example.org"
+                port: 443
+                protocol: TLS
+                tls:
+                  mode: Passthrough
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+      - documentIndex: 1
+        equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - documentIndex: 1
+        isKind:
+          of: TLSRoute
+      - documentIndex: 1
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: ListenerSet
+                name: kubernetes-alice-ingress-nginx
+            hostnames:
+              - app.alice.example.org
+              - "*.apps.alice.example.org"
+            rules:
+              - backendRefs:
+                  - name: kubernetes-alice-ingress-nginx
+                    port: 443
+      - documentIndex: 2
+        isKind:
+          of: Service
+
+  - it: renders the Service alone under http01 when no host is listed
+    set:
+      addons:
+        ingressNginx:
+          hosts: []
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Service
+
+  - it: keeps the Ingress under dns01
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        isKind:
+          of: Ingress
+
+  - it: refuses a host outside the domain of the tenant
+    set:
+      addons:
+        ingressNginx:
+          hosts:
+            - app.alice.example.org
+            - shop.example.com
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/ingress.yaml
+        failedTemplate:
+          errorPattern: 'hostname "shop.example.com" is outside the domain of this tenant'

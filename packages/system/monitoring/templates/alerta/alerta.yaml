@@ -2,8 +2,7 @@
 {{- $clusterIssuer := (index .Values._cluster "issuer-name") | default "letsencrypt-prod" }}
 {{- $ingress := .Values._namespace.ingress }}
 {{- $host := include "cozy-lib.ns-host-required" . }}
-{{- $exposeIngress := (index .Values._cluster "expose-ingress") | default "tenant-root" }}
-{{- $gatewayEnabled := (index .Values._cluster "gateway-enabled") | default "false" }}
+{{- $gateway := include "cozy-lib.ns-gateway" . }}
 {{- $wildcardSecret := (index .Values._cluster "wildcard-secret-name") | default "" }}
 
 {{- $email := ((.Values.alerta.alerts).email) | default dict }}
@@ -334,7 +333,7 @@ spec:
             items:
               - key: alertad.conf
                 path: alertad.conf
-{{- if ne $gatewayEnabled "true" }}
+{{- if not $gateway }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -382,10 +381,7 @@ metadata:
     app: alerta
 spec:
   parentRefs:
-  - group: gateway.networking.k8s.io
-    kind: Gateway
-    name: cozystack
-    namespace: {{ $exposeIngress }}
+  - {{- include "cozy-lib.gateway.routeParentRef" (dict "root" $ "name" "alerta") | nindent 4 }}
   hostnames:
   - {{ printf "alerta.%s" (.Values.host | default $host) | quote }}
   rules:

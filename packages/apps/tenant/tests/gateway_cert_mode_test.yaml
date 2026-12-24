@@ -1,0 +1,98 @@
+suite: tenant namespace tells applications the certMode of the Gateway serving them
+templates:
+  - templates/namespace.yaml
+
+release:
+  name: tenant-alice
+  namespace: tenant-root
+
+# A tenant-selected class reaches no child tenant and no application, yet it
+# decides whether the Gateway terminates TLS and admits ListenerSets, so the
+# mode is resolved where the class is known and inherited with the Gateway.
+tests:
+  - it: writes the platform solver for a tenant that owns its Gateway
+    documentSelector:
+      path: kind
+      value: Secret
+    set:
+      gateway: true
+      _cluster:
+        solver: http01
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^  gateway-cert-mode: "http01"$'
+
+  - it: writes edge for an owner that selected an edge-terminated class
+    documentSelector:
+      path: kind
+      value: Secret
+    set:
+      gateway: true
+      gatewayClass: tunnel
+      _cluster:
+        solver: http01
+        gateway-edge-classes: tunnel
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^  gateway-cert-mode: "edge"$'
+
+  - it: writes existingSecret when the operator supplies a wildcard certificate
+    documentSelector:
+      path: kind
+      value: Secret
+    set:
+      gateway: true
+      _cluster:
+        solver: http01
+        wildcard-secret-name: wildcard-tls
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^  gateway-cert-mode: "existingSecret"$'
+
+  - it: inherits the mode of the ancestor's Gateway, not the platform default
+    documentSelector:
+      path: kind
+      value: Secret
+    set:
+      _cluster:
+        solver: http01
+        gateway-edge-classes: tunnel
+      _namespace:
+        gateway: tenant-bob
+        gateway-cert-mode: edge
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^  gateway-cert-mode: "edge"$'
+
+  - it: leaves the mode empty while the parent's Secret carries no key
+    documentSelector:
+      path: kind
+      value: Secret
+    set:
+      _cluster:
+        solver: dns01
+      _namespace:
+        gateway: tenant-root
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^  gateway-cert-mode: ""$'
+
+  - it: leaves the mode empty when no ancestor owns a Gateway
+    documentSelector:
+      path: kind
+      value: Secret
+    set:
+      _cluster:
+        solver: http01
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^  gateway-cert-mode: ""$'

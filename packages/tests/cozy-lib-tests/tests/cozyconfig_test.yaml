@@ -27,6 +27,7 @@ tests:
       - equal: {path: 'data["ns-etcd"]', value: ""}
       - equal: {path: 'data["ns-ingress"]', value: ""}
       - equal: {path: 'data["ns-gateway"]', value: ""}
+      - equal: {path: 'data["ns-gateway-cert-mode"]', value: ""}
       - equal: {path: 'data["ns-monitoring"]', value: ""}
       - equal: {path: 'data["ns-seaweedfs"]', value: ""}
 
@@ -52,6 +53,7 @@ tests:
         etcd: etcd-ns
         ingress: ingress-ns
         gateway: gateway-ns
+        gateway-cert-mode: dns01
         monitoring: monitoring-ns
         seaweedfs: seaweedfs-ns
     asserts:
@@ -65,6 +67,7 @@ tests:
       - equal: {path: 'data["ns-etcd"]', value: "etcd-ns"}
       - equal: {path: 'data["ns-ingress"]', value: "ingress-ns"}
       - equal: {path: 'data["ns-gateway"]', value: "gateway-ns"}
+      - equal: {path: 'data["ns-gateway-cert-mode"]', value: "dns01"}
       - equal: {path: 'data["ns-monitoring"]', value: "monitoring-ns"}
       - equal: {path: 'data["ns-seaweedfs"]', value: "seaweedfs-ns"}
       # scheduling and branding are the two helpers whose body was rewritten

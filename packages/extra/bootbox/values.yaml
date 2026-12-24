@@ -2,7 +2,7 @@
 ## @section Common parameters
 ##
 
-## @param {bool} whitelistHTTP - Secure HTTP by enabling client networks whitelisting.
+## @param {bool} whitelistHTTP - Secure HTTP by enabling client networks whitelisting. Enforced by the ingress controller only, see `whitelist`.
 whitelistHTTP: true
 ## Example:
 ## whitelistHTTP: true
@@ -10,7 +10,7 @@ whitelistHTTP: true
 ## - "1.2.3.4"
 ## - "10.8.0.0/16"
 
-## @param {[]string} whitelist - List of client networks.
+## @param {[]string} whitelist - List of client networks. Empty admits nobody while `whitelistHTTP` is on. A Gateway with HTTP-01 certificates cannot filter by source address: when the tenant publishes through one and `whitelistHTTP` is on, an empty list leaves the service unpublished, and a list that names networks is rejected.
 whitelist: []
 
 ## @typedef {struct} MachineConfig - IP address configuration.

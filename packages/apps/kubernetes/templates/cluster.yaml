@@ -753,11 +753,17 @@ spec:
     serviceAnnotations:
       sdn.cozystack.io/vpc: {{ . | quote }}
     {{- end }}
+    {{- /* Kept behind a Gateway too. The hostname here is what puts the external
+           name into the apiserver certificate and into the kubeconfig the tenant
+           downloads. The alternative, network.gateway, does the same but renders
+           a TLSRoute of its own that can only name a Gateway, not the
+           ListenerSet of apiserver-gateway.yaml. Without a class no ingress
+           controller serves the Ingress Kamaji creates. */}}
     ingress:
       extraAnnotations:
         nginx.ingress.kubernetes.io/ssl-passthrough: "true"
-      hostname: {{ printf "%s:443" (.Values.host | default (printf "%s.%s" .Release.Name (include "cozy-lib.ns-host-required" .))) | quote }}
-      className: "{{ $ingress }}"
+      hostname: {{ printf "%s:443" (include "kubernetes.apiServerHost" .) | quote }}
+      className: "{{ if not (include "cozy-lib.gateway.ownListener" .) }}{{ $ingress }}{{ end }}"
     additionalServicePorts:
       - name: talos-trustd
         port: 50001

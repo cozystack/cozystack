@@ -56,8 +56,14 @@ spec:
             - |
               kubectl delete pvc -n {{ .Release.Namespace }} -l apps.cozystack.io/application.name={{ .Release.Name }}-system --ignore-not-found --wait=false \
                 || echo "WARNING: VM storage PVC cleanup failed for {{ .Release.Name }}; orphaned PVCs may remain" >&2
+              {{- if not (include "cozy-lib.gateway.ownListener" .) }}
               kubectl delete secret -n {{ .Release.Namespace }} alerta-tls grafana-ingress-tls --ignore-not-found --wait=false \
                 || echo "WARNING: TLS secret cleanup failed for {{ .Release.Name }}; orphaned secrets may remain" >&2
+              {{- else }}
+              # cozystack-controller deletes the TLS Secrets after their
+              # Certificates. Without the Secret, a Certificate that is still
+              # there would be ordered again.
+              {{- end }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -90,10 +96,12 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "delete"]
+  {{- if not (include "cozy-lib.gateway.ownListener" .) }}
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["alerta-tls", "grafana-ingress-tls"]
     verbs: ["get", "delete"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

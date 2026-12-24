@@ -205,7 +205,7 @@ type IngressNginxAddon struct {
 	// Method to expose the controller. Allowed values: `Proxied`, `LoadBalancer`.
 	// +kubebuilder:default:="Proxied"
 	ExposeMethod IngressNginxExposeMethod `json:"exposeMethod"`
-	// Domains routed to this tenant cluster when `exposeMethod` is `Proxied`.
+	// Domains routed to this tenant cluster when `exposeMethod` is `Proxied`. When the tenant publishes through a Gateway with HTTP-01 certificates, only HTTPS reaches the cluster (plain HTTP is redirected to it), and every domain must be the tenant's own host or a name under it: any other domain is refused, and the release fails.
 	// +kubebuilder:default:={}
 	Hosts []string `json:"hosts,omitempty"`
 	// Custom Helm values overrides.

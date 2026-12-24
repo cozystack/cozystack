@@ -121,9 +121,11 @@ spec:
               # We delete only the Certificate by name: Orders/Challenges have
               # hash-suffixed names, so a by-name delete of those kinds would
               # be a no-op (the host-scoped sweep below covers them instead).
-              # In Gateway mode no per-app Ingress or "-ingress-tls"
-              # Certificate is rendered, so this delete is simply a no-op there
-              # and the dnsName-scoped sweep below still handles http01.
+              # Behind a Gateway in certMode http01 cozystack-controller owns a
+              # Certificate of the same name through this release's ListenerSet.
+              # The ListenerSet is deleted by now, so the Certificate is on its
+              # way out and the controller does not create it again. In the
+              # other modes there is none, and this delete is a no-op.
               echo "Deleting ACME Certificate for {{ .Release.Name }}-ingress..."
               kubectl delete certificate -n {{ .Release.Namespace }} \
                 {{ .Release.Name }}-ingress-tls --ignore-not-found \

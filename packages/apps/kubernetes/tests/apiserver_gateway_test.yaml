@@ -1,0 +1,173 @@
+suite: the tenant apiserver passes TLS through an Ingress or a listener of its own
+templates:
+  - templates/cluster.yaml
+  - templates/apiserver-gateway.yaml
+
+release:
+  name: kubernetes-alice
+  namespace: tenant-alice
+
+# The hostname in spec.network.ingress is what adds the external name to the
+# apiserver certificate and to the kubeconfig, so it has to survive the move to
+# a listener; only the class goes.
+set:
+  version: "v1.35"
+  _namespace:
+    host: alice.example.org
+    ingress: tenant-root
+    etcd: tenant-root
+  _cluster:
+    cluster-domain: cozy.local
+
+tests:
+  - it: leaves the Ingress to Kamaji when the tenant publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+        gateway-cert-mode: ""
+    asserts:
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        equal:
+          path: spec.network.ingress.className
+          value: "tenant-root"
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        equal:
+          path: spec.network.ingress.hostname
+          value: kubernetes-alice.alice.example.org:443
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        notExists:
+          path: spec.network.gateway
+      - template: templates/apiserver-gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: publishes through its own ListenerSet under http01 and keeps the external name
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        equal:
+          path: spec.network.ingress.className
+          value: ""
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        equal:
+          path: spec.network.ingress.hostname
+          value: kubernetes-alice.alice.example.org:443
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        notExists:
+          path: spec.network.gateway
+      - template: templates/apiserver-gateway.yaml
+        hasDocuments:
+          count: 2
+      - template: templates/apiserver-gateway.yaml
+        documentIndex: 0
+        equal:
+          path: metadata
+          value:
+            name: kubernetes-alice-apiserver
+            labels:
+              apps.cozystack.io/application.group: apps.cozystack.io
+              apps.cozystack.io/application.kind: Kubernetes
+              apps.cozystack.io/application.name: alice
+              internal.cozystack.io/tenantresource: "true"
+      - template: templates/apiserver-gateway.yaml
+        documentIndex: 0
+        equal:
+          path: spec
+          value:
+            parentRef:
+              group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+            listeners:
+              - name: apiserver
+                hostname: "kubernetes-alice.alice.example.org"
+                port: 443
+                protocol: TLS
+                tls:
+                  mode: Passthrough
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+      - template: templates/apiserver-gateway.yaml
+        documentIndex: 1
+        equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - template: templates/apiserver-gateway.yaml
+        documentIndex: 1
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: ListenerSet
+                name: kubernetes-alice-apiserver
+            hostnames:
+              - kubernetes-alice.alice.example.org
+            rules:
+              - backendRefs:
+                  - name: kubernetes-alice
+                    port: 6443
+
+  - it: leaves the Ingress to Kamaji under dns01
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        equal:
+          path: spec.network.ingress.className
+          value: "tenant-root"
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        equal:
+          path: spec.network.ingress.hostname
+          value: kubernetes-alice.alice.example.org:443
+      - template: templates/cluster.yaml
+        documentSelector:
+          path: kind
+          value: KamajiControlPlane
+        notExists:
+          path: spec.network.gateway
+      - template: templates/apiserver-gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: refuses a host outside the domain of the tenant
+    set:
+      host: k8s.example.com
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/apiserver-gateway.yaml
+        failedTemplate:
+          errorPattern: 'hostname "k8s.example.com" is outside the domain of this tenant'

@@ -1,3 +1,4 @@
+{{- if not (include "cozy-lib.gateway.ownListener" .) }}
 {{- $solver := (index .Values._cluster "solver") | default "http01" }}
 {{- $clusterIssuer := (index .Values._cluster "issuer-name") | default "letsencrypt-prod" }}
 {{- $ingress := .Values._namespace.ingress }}
@@ -18,7 +19,7 @@ metadata:
     cert-manager.io/cluster-issuer: {{ $clusterIssuer }}
     {{- end }}
     {{- if .Values.whitelistHTTP }}
-    nginx.ingress.kubernetes.io/whitelist-source-range: {{ include "bootbox.whitelist" .Values.whitelist | default "0.0.0.0/32" | quote }}
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ include "bootbox.sourceRange" . | quote }}
     {{- end }}
   {{- end }}
 spec:
@@ -43,3 +44,4 @@ spec:
                 name: bootbox
                 port:
                   name: http
+{{- end }}

@@ -1,6 +1,41 @@
 {{- $ingress := .Values._namespace.ingress }}
 {{- if and .Values.addons.ingressNginx.enabled (eq .Values.addons.ingressNginx.exposeMethod "Proxied") }}
-{{- if and .Values.addons.ingressNginx.hosts $ingress }}
+{{- if and .Values.addons.ingressNginx.hosts (include "cozy-lib.gateway.ownListener" .) }}
+{{- /* HTTPS only. Port 80 of the shared address answers ACME challenges and
+       redirects the rest to HTTPS, so the plain HTTP the Ingress also carries to
+       the tenant's ingress-nginx has no listener here. */}}
+{{- $listeners := list }}
+{{- range .Values.addons.ingressNginx.hosts | uniq }}
+{{- /* Named by hash: a host may be a wildcard, which is no listener name, and an
+       index would rename the listeners after a removed host. */}}
+{{- $listeners = append $listeners (dict "name" (printf "host-%s" (sha256sum . | trunc 8)) "hostname" . "mode" "Passthrough") }}
+{{- end }}
+---
+{{ include "cozy-lib.gateway.listenerset" (dict
+     "root"      $
+     "name"      (printf "%s-ingress-nginx" .Release.Name)
+     "labels"    (include "kubernetes.exposureLabels" . | fromYaml)
+     "listeners" $listeners
+) }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ .Release.Name }}-ingress-nginx
+  labels:
+    {{- include "kubernetes.exposureLabels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - {{- include "cozy-lib.gateway.parentRef" (dict "name" (printf "%s-ingress-nginx" .Release.Name)) | nindent 4 }}
+  hostnames:
+  {{- range .Values.addons.ingressNginx.hosts | uniq }}
+  - {{ . | quote }}
+  {{- end }}
+  rules:
+  - backendRefs:
+    - name: {{ .Release.Name }}-ingress-nginx
+      port: 443
+{{- else if and .Values.addons.ingressNginx.hosts $ingress }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

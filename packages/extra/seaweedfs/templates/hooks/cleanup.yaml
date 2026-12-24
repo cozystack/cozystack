@@ -9,6 +9,13 @@
 {{-   $renamedFull = printf "%s-seaweedfs" $childRelease }}
 {{- end }}
 {{- $renamedFull = $renamedFull | trunc 63 | trimSuffix "-" }}
+{{- /* On a listener of its own, cozystack-controller deletes the TLS Secret after
+     the Certificate. Without the Secret, a Certificate that is still there would
+     be ordered again. */ -}}
+{{- $s3TLSSecret := "" }}
+{{- if not (include "cozy-lib.gateway.ownListener" .) }}
+{{-   $s3TLSSecret = printf "%s-s3-ingress-tls" .Release.Name }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -62,7 +69,9 @@ rules:
     resources: ["secrets"]
     verbs: ["get", "delete"]
     resourceNames:
-      - {{ .Release.Name }}-s3-ingress-tls
+      {{- with $s3TLSSecret }}
+      - {{ . }}
+      {{- end }}
       # Renamed 4.31 naming (a tenant installed fresh on 1.5.x kept these).
       - {{ $renamedFull }}-admin-cert
       - {{ $renamedFull }}-ca-cert
@@ -214,6 +223,6 @@ spec:
               fi
               {{- end }}
               echo "Deleting orphaned SeaweedFS cert/db secrets for {{ .Release.Name }}..."
-              kubectl delete secret -n {{ .Release.Namespace }} {{ .Release.Name }}-s3-ingress-tls {{ $renamedFull }}-admin-cert {{ $renamedFull }}-ca-cert {{ $renamedFull }}-client-cert {{ $renamedFull }}-filer-cert {{ $renamedFull }}-master-cert {{ $renamedFull }}-volume-cert {{ $renamedFull }}-worker-cert {{ $renamedFull }}-db-secret seaweedfs-admin-cert seaweedfs-ca-cert seaweedfs-client-cert seaweedfs-filer-cert seaweedfs-master-cert seaweedfs-volume-cert seaweedfs-worker-cert seaweedfs-db-secret --ignore-not-found --wait=false \
+              kubectl delete secret -n {{ .Release.Namespace }} {{ with $s3TLSSecret }}{{ . }} {{ end }}{{ $renamedFull }}-admin-cert {{ $renamedFull }}-ca-cert {{ $renamedFull }}-client-cert {{ $renamedFull }}-filer-cert {{ $renamedFull }}-master-cert {{ $renamedFull }}-volume-cert {{ $renamedFull }}-worker-cert {{ $renamedFull }}-db-secret seaweedfs-admin-cert seaweedfs-ca-cert seaweedfs-client-cert seaweedfs-filer-cert seaweedfs-master-cert seaweedfs-volume-cert seaweedfs-worker-cert seaweedfs-db-secret --ignore-not-found --wait=false \
                 || echo "WARNING: SeaweedFS secret cleanup failed for {{ .Release.Name }}; orphaned secrets may remain" >&2
               echo "SeaweedFS cleanup complete."

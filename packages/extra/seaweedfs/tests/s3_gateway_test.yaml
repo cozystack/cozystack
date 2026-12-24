@@ -1,0 +1,229 @@
+suite: seaweedfs publishes S3 through an Ingress or a listener of its own
+templates:
+  - templates/seaweedfs.yaml
+  - templates/s3-gateway.yaml
+
+release:
+  name: seaweedfs
+  namespace: tenant-root
+
+set:
+  topology: Simple
+  replicationFactor: 2
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+  _cluster:
+    issuer-name: letsencrypt-prod
+    solver: http01
+
+tests:
+  - it: keeps the Ingress when the tenant publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+        gateway-cert-mode: ""
+    asserts:
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.values.seaweedfs.s3.ingress.enabled
+          value: true
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        notExists:
+          path: spec.values.s3Gateway
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.valuesFrom
+          value:
+            - kind: Secret
+              name: cozystack-values
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        notExists:
+          path: spec.values.seaweedfs.cosi.endpoint
+      - template: templates/s3-gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: keeps the Ingress under dns01
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.values.seaweedfs.s3.ingress.enabled
+          value: true
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        notExists:
+          path: spec.values.s3Gateway
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.valuesFrom
+          value:
+            - kind: Secret
+              name: cozystack-values
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        notExists:
+          path: spec.values.seaweedfs.cosi.endpoint
+      - template: templates/s3-gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: sends the system release the ListenerSet, the host and the CA under http01 and waits for no ingress controller
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.values.seaweedfs.s3.ingress.enabled
+          value: false
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.values.s3Gateway
+          value:
+            listenerSet: seaweedfs-s3
+            hostname: s3.example.org
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.valuesFrom
+          value:
+            - kind: Secret
+              name: cozystack-values
+            - kind: Secret
+              name: seaweedfs-ca-cert
+              valuesKey: ca.crt
+              targetPath: s3Gateway.ca
+              optional: true
+      - template: templates/seaweedfs.yaml
+        documentSelector:
+          path: metadata.name
+          value: seaweedfs-system
+        equal:
+          path: spec.dependsOn
+          value:
+            - name: seaweedfs-db
+
+  - it: hands new buckets the public address under http01, though the Ingress is off
+    template: templates/seaweedfs.yaml
+    documentSelector:
+      path: metadata.name
+      value: seaweedfs-system
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - equal:
+          path: spec.values.seaweedfs.cosi.endpoint
+          value: https://s3.example.org
+
+  - it: hands new buckets the host the application sets
+    template: templates/seaweedfs.yaml
+    documentSelector:
+      path: metadata.name
+      value: seaweedfs-system
+    set:
+      host: objects.example.org
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - equal:
+          path: spec.values.seaweedfs.cosi.endpoint
+          value: https://objects.example.org
+
+  - it: renders the listener that asks for its certificate under http01
+    template: templates/s3-gateway.yaml
+    set:
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - hasDocuments:
+          count: 1
+      - documentIndex: 0
+        equal:
+          path: metadata.name
+          value: seaweedfs-s3
+      - documentIndex: 0
+        equal:
+          path: spec.listeners
+          value:
+            - name: https
+              hostname: s3.example.org
+              port: 443
+              protocol: HTTPS
+              tls:
+                mode: Terminate
+                certificateRefs:
+                  - group: ""
+                    kind: Secret
+                    name: seaweedfs-s3-ingress-tls
+              allowedRoutes:
+                namespaces:
+                  from: Same
+      - documentIndex: 0
+        equal:
+          path: metadata.labels
+          value:
+            gateway.cozystack.io/issue-certificates: "true"
+
+  - it: renders nothing for a Client topology, which runs no S3
+    set:
+      topology: Client
+      filer:
+        grpcHost: filer.example.org
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - template: templates/s3-gateway.yaml
+        hasDocuments:
+          count: 0
+
+  - it: refuses a host outside the domain of the tenant
+    template: templates/s3-gateway.yaml
+    set:
+      host: s3.example.com
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: http01
+    asserts:
+      - failedTemplate:
+          errorPattern: 'hostname "s3.example.com" is outside the domain of this tenant'

@@ -150,6 +150,7 @@
 
 {{- if not (eq .Values.topology "Client") }}
 {{- $ingress := .Values._namespace.ingress }}
+{{- $ownListener := include "cozy-lib.gateway.ownListener" . }}
 {{- $host := include "cozy-lib.ns-host-required" . }}
 {{- $solver := (index .Values._cluster "solver") | default "http01" }}
 {{- $clusterIssuer := (index .Values._cluster "issuer-name") | default "letsencrypt-prod" }}
@@ -256,7 +257,7 @@ metadata:
 spec:
   dependsOn:
   - name: {{ .Release.Name }}-db
-  {{- if eq $ingress .Release.Namespace }}
+  {{- if and (eq $ingress .Release.Namespace) (not $ownListener) }}
   # Ensure the ingress-nginx admission webhook is ready before creating Ingress resources.
   # Only when this tenant owns its ingress; sub-tenants inherit ingress from a parent
   # namespace where ingress-nginx-system already runs, and the dependency would deadlock
@@ -290,9 +291,25 @@ spec:
   valuesFrom:
   - kind: Secret
     name: cozystack-values
+  {{- if $ownListener }}
+  {{- /* The release orders this CA itself, so on a first install the Secret is not
+         there yet. Flux reads it again every interval and upgrades the release
+         when the value changes, which publishes S3 after an install and follows a
+         renewed CA later. */}}
+  - kind: Secret
+    name: seaweedfs-ca-cert
+    valuesKey: ca.crt
+    targetPath: s3Gateway.ca
+    optional: true
+  {{- end }}
   values:
     global:
       serviceAccountName: "{{ .Release.Namespace }}-seaweedfs"
+    {{- if $ownListener }}
+    s3Gateway:
+      listenerSet: {{ .Release.Name }}-s3
+      hostname: {{ .Values.host | default (printf "s3.%s" $host) | quote }}
+    {{- end }}
     seaweedfs:
       master:
         {{ if eq .Values.topology "Simple" }}
@@ -421,7 +438,7 @@ spec:
       s3:
         replicas: {{ .Values.s3.replicas }}
         ingress:
-          enabled: {{ not (empty $ingress) }}
+          enabled: {{ and (not (empty $ingress)) (not $ownListener) }}
           className: {{ $ingress }}
           host: {{ .Values.host | default (printf "s3.%s" $host) | quote }}
           annotations:
@@ -470,6 +487,12 @@ spec:
       cosi:
         driverName: "{{ .Release.Namespace }}.seaweedfs.objectstorage.k8s.io"
         bucketClassName: "{{ .Release.Namespace }}"
+        {{- if $ownListener }}
+        {{- /* The address written into the credentials of new buckets. The subchart
+               derives the public one from its Ingress alone, and without that hands
+               out the Service, which other tenants cannot reach. */}}
+        endpoint: {{ .Values.host | default (printf "s3.%s" $host) | printf "https://%s" | quote }}
+        {{- end }}
         orphanIdentities:
           {{- $orphans := dig "orphanIdentities" "auto" (.Values.cosi | default dict) }}
           {{- if eq $orphans "auto" }}

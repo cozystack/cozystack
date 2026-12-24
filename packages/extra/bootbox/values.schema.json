@@ -3,12 +3,12 @@
   "type": "object",
   "properties": {
     "whitelistHTTP": {
-      "description": "Secure HTTP by enabling client networks whitelisting.",
+      "description": "Secure HTTP by enabling client networks whitelisting. Enforced by the ingress controller only, see `whitelist`.",
       "type": "boolean",
       "default": true
     },
     "whitelist": {
-      "description": "List of client networks.",
+      "description": "List of client networks. Empty admits nobody while `whitelistHTTP` is on. A Gateway with HTTP-01 certificates cannot filter by source address: when the tenant publishes through one and `whitelistHTTP` is on, an empty list leaves the service unpublished, and a list that names networks is rejected.",
       "type": "array",
       "default": [],
       "items": {

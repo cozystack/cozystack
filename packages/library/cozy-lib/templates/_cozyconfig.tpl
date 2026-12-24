@@ -160,6 +160,20 @@ Usage: {{ include "cozy-lib.ns-gateway" . }}
 {{- end }}
 
 {{/*
+Get the certMode of the Gateway cozy-lib.ns-gateway names: http01, dns01,
+existingSecret or edge. Empty when the namespace publishes on no Gateway, and
+when its cozystack-values Secret does not carry the key yet: the Gateway's owner
+may have selected a class of its own, so the platform values cannot stand in for
+it, and an application that does not know the mode keeps its route on the Gateway.
+Usage: {{ include "cozy-lib.ns-gateway-cert-mode" . }}
+*/}}
+{{- define "cozy-lib.ns-gateway-cert-mode" -}}
+{{- if include "cozy-lib.ns-gateway" . }}
+{{-   index .Values._namespace "gateway-cert-mode" | default "" }}
+{{- end }}
+{{- end }}
+
+{{/*
 Get the monitoring namespace reference.
 Usage: {{ include "cozy-lib.ns-monitoring" . }}
 */}}

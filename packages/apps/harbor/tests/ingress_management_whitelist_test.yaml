@@ -232,16 +232,29 @@ tests:
             - hosts:
                 - harbor.example.org
 
-  - it: refuses a whitelist in Gateway API mode instead of dropping it
+  - it: refuses the list behind a Gateway in http01, which cannot enforce it
     template: templates/httproute.yaml
     set:
       managementWhitelist:
         - 192.0.2.0/24
       _namespace:
         gateway: tenant-root
+        gateway-cert-mode: http01
     asserts:
       - failedTemplate:
-          errorPattern: managementWhitelist
+          errorPattern: 'managementWhitelist is set \(192.0.2.0/24\), but this tenant publishes through a Gateway, which cannot filter by source address'
+
+  - it: refuses the list behind a Gateway in dns01, which cannot enforce it
+    template: templates/httproute.yaml
+    set:
+      managementWhitelist:
+        - 192.0.2.0/24
+      _namespace:
+        gateway: tenant-root
+        gateway-cert-mode: dns01
+    asserts:
+      - failedTemplate:
+          errorPattern: 'managementWhitelist is set \(192.0.2.0/24\), but this tenant publishes through a Gateway, which cannot filter by source address'
 
   - it: renders the HTTPRoute in Gateway API mode without a whitelist
     template: templates/httproute.yaml
