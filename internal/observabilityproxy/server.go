@@ -467,6 +467,11 @@ func (s *Server) checkExportSeriesExact(ctx context.Context, r *http.Request, st
 		// worded apart; the second names only the flag.
 		case strings.Contains(msg, "timeout exceeded"), strings.Contains(msg, "-search.maxQueryDuration"):
 			return errorf(http.StatusGatewayTimeout, "counting the export's series did not finish in time; narrow match[] or the window")
+		// Every match[] goes into one query, while the export sends each
+		// apart: the length limit falls on the count alone, and a narrower
+		// selector is often a longer one.
+		case resp.StatusCode == http.StatusUnprocessableEntity && strings.Contains(msg, "-search.maxQueryLen"):
+			return errorf(http.StatusUnprocessableEntity, "match[] is too long to count the export's series; shorten it, split it over several exports, or narrow the window")
 		case resp.StatusCode == http.StatusUnprocessableEntity && strings.Contains(msg, "-search.max"):
 			return errorf(http.StatusUnprocessableEntity, "the export reads too much to count its series; narrow match[] or the window")
 		default:

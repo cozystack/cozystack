@@ -415,21 +415,27 @@ func TestServerMetricsExportCountsExactWindow(t *testing.T) {
 		code int
 		body string
 		want int
+		// message is what the answer has to say.
+		message string
 	}{
-		{"no series in the window", http.StatusOK, `{"status":"success","data":{"result":[]}}`, http.StatusOK},
-		{"over a store limit", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot select more than -search.maxSamplesPerQuery=1 samples"}`, http.StatusUnprocessableEntity},
-		{"store timeout", http.StatusUnprocessableEntity, `{"status":"error","error":"timeout exceeded during the query: 30s; -search.maxQueryDuration"}`, http.StatusGatewayTimeout},
-		{"vmstorage timeout", http.StatusServiceUnavailable, `{"status":"error","error":"cannot execute funcName=\"search_v7\" on vmstorage \"10.0.0.1:8401\" with timeout 3.000 seconds (elapsed 5.010 seconds); the timeout can be adjusted with ` + "`-search.maxQueryDuration`" + ` command-line flag"}`, http.StatusGatewayTimeout},
-		{"store failure", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot fetch data from vmstorage-0"}`, http.StatusBadGateway},
-		{"partial", http.StatusOK, `{"status":"success","isPartial":true,"data":{"result":[{"value":[1,"1"]}]}}`, http.StatusBadGateway},
-		{"status error", http.StatusOK, `{"status":"error"}`, http.StatusBadGateway},
-		{"truncated", http.StatusOK, `{"status":"success"`, http.StatusBadGateway},
-		{"no value", http.StatusOK, `{"status":"success","data":{"result":[{}]}}`, http.StatusBadGateway},
+		{"no series in the window", http.StatusOK, `{"status":"success","data":{"result":[]}}`, http.StatusOK, ""},
+		{"over a store limit", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot select more than -search.maxSamplesPerQuery=1 samples"}`, http.StatusUnprocessableEntity, "narrow match[]"},
+		{"match[] over the store's query length", http.StatusUnprocessableEntity, "{\"status\":\"error\",\"error\":\"too long query; got 19843 bytes; mustn't exceed `-search.maxQueryLen=16384` bytes\"}", http.StatusUnprocessableEntity, "match[] is too long"},
+		{"store timeout", http.StatusUnprocessableEntity, `{"status":"error","error":"timeout exceeded during the query: 30s; -search.maxQueryDuration"}`, http.StatusGatewayTimeout, ""},
+		{"vmstorage timeout", http.StatusServiceUnavailable, `{"status":"error","error":"cannot execute funcName=\"search_v7\" on vmstorage \"10.0.0.1:8401\" with timeout 3.000 seconds (elapsed 5.010 seconds); the timeout can be adjusted with ` + "`-search.maxQueryDuration`" + ` command-line flag"}`, http.StatusGatewayTimeout, ""},
+		{"store failure", http.StatusUnprocessableEntity, `{"status":"error","error":"cannot fetch data from vmstorage-0"}`, http.StatusBadGateway, ""},
+		{"partial", http.StatusOK, `{"status":"success","isPartial":true,"data":{"result":[{"value":[1,"1"]}]}}`, http.StatusBadGateway, ""},
+		{"status error", http.StatusOK, `{"status":"error"}`, http.StatusBadGateway, ""},
+		{"truncated", http.StatusOK, `{"status":"success"`, http.StatusBadGateway, ""},
+		{"no value", http.StatusOK, `{"status":"success","data":{"result":[{}]}}`, http.StatusBadGateway, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, Config{}, exact(tc.code, tc.body))
-			if got := h.status(http.MethodGet, path, "good"); got != tc.want {
-				t.Fatalf("answered %d, want %d", got, tc.want)
+			resp := h.do(http.MethodGet, path, "good", nil, nil)
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want || !strings.Contains(string(body), tc.message) {
+				t.Fatalf("answered %d %q, want %d with %q", resp.StatusCode, body, tc.want, tc.message)
 			}
 		})
 	}
