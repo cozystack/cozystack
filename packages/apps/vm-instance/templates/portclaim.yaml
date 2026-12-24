@@ -39,6 +39,12 @@ metadata:
   name: {{ $vmName }}
   labels:
     {{- include "virtual-machine.labels" . | nindent 4 }}
+    {{- /* The lineage webhook does not label this kind, and an
+           EndpointAttachment binds a claim only to the application these
+           labels name. */}}
+    apps.cozystack.io/application.group: apps.cozystack.io
+    apps.cozystack.io/application.kind: VMInstance
+    apps.cozystack.io/application.name: {{ trimPrefix "vm-instance-" .Release.Name | quote }}
 {{- if or $vpc $claimMAC }}
 spec:
   {{- if $vpc }}

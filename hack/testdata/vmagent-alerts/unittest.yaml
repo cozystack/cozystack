@@ -1,0 +1,40 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a remote write that keeps retrying, then drops queued data
+    interval: 1m
+    input_series:
+      - series: 'vmagent_remotewrite_retries_count_total{cluster="cozystack", namespace="cozy-monitoring", pod="vmagent-0", url="3:secret-url"}'
+        values: '0+5x40'
+      - series: 'vmagent_remotewrite_retries_count_total{cluster="cozystack", namespace="cozy-monitoring", pod="vmagent-0", url="1:secret-url"}'
+        values: '0x40'
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="cozystack", namespace="cozy-monitoring", pod="vmagent-0", path="/vmagent-remotewrite-data/persistent-queue/3_ABC"}'
+        values: '0x20 0+1024x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: vmagent
+        alertname: VMAgentRemoteWriteFailing
+        exp_alerts: []
+      - eval_time: 25m
+        groupname: vmagent
+        alertname: VMAgentRemoteWriteFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, cluster: cozystack, namespace: cozy-monitoring, pod: vmagent-0, url: "3:secret-url", exported_instance: cozy-monitoring/vmagent-0, service: vmagent}
+            exp_annotations:
+              summary: vmagent keeps retrying a remote write and queues its data on disk.
+              description: "vmagent cozy-monitoring/vmagent-0 in cluster cozystack has been retrying writes to remote write 3:secret-url (its position in the list, not the address) for 15 minutes. The data waits on disk; once the queue reaches its limit, the oldest is dropped. Check that the destination store exists and accepts writes."
+      - eval_time: 20m
+        groupname: vmagent
+        alertname: VMAgentRemoteWriteQueueDropping
+        exp_alerts: []
+      - eval_time: 35m
+        groupname: vmagent
+        alertname: VMAgentRemoteWriteQueueDropping
+        exp_alerts:
+          - exp_labels: {severity: critical, cluster: cozystack, namespace: cozy-monitoring, pod: vmagent-0, exported_instance: cozy-monitoring/vmagent-0, service: vmagent}
+            exp_annotations:
+              summary: vmagent drops queued data.
+              description: "vmagent cozy-monitoring/vmagent-0 in cluster cozystack dropped 5ki of queued remote write data in 5 minutes: a destination has been unreachable for so long that its queue reached its limit."
