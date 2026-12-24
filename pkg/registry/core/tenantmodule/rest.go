@@ -36,6 +36,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/duration"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/klog/v2"
@@ -69,6 +71,7 @@ const (
 type REST struct {
 	c            client.Client
 	w            client.WithWatch
+	authz        authorizer.Authorizer
 	gvr          schema.GroupVersionResource
 	gvk          schema.GroupVersionKind
 	kindName     string
@@ -76,10 +79,11 @@ type REST struct {
 }
 
 // NewREST creates a new REST storage for TenantModule
-func NewREST(c client.Client, w client.WithWatch) *REST {
+func NewREST(c client.Client, w client.WithWatch, authz authorizer.Authorizer) *REST {
 	return &REST{
-		c: c,
-		w: w,
+		c:     c,
+		w:     w,
+		authz: authz,
 		gvr: schema.GroupVersionResource{
 			Group:    corev1alpha1.GroupName,
 			Version:  "v1alpha1",
@@ -158,6 +162,12 @@ func (r *REST) List(ctx context.Context, options *metainternalversion.ListOption
 
 	klog.V(6).Infof("Attempting to list TenantModules in namespace %s with options: %v", namespace, options)
 
+	canRead, err := r.namespaceAccess(ctx, namespace, "list")
+	if err != nil {
+		return nil, err
+	}
+	readable := map[string]bool{}
+
 	// Get resource name from the request (if any)
 	var resourceName string
 	if requestInfo, ok := request.RequestInfoFrom(ctx); ok {
@@ -235,6 +245,19 @@ func (r *REST) List(ctx context.Context, options *metainternalversion.ListOption
 			continue
 		}
 		if !fieldFilter.MatchesNamespace(hrList.Items[i].Namespace) {
+			continue
+		}
+		ns := hrList.Items[i].Namespace
+		allowed, seen := readable[ns]
+		if !seen {
+			var authzErr error
+			allowed, authzErr = canRead(ctx, ns)
+			if authzErr != nil {
+				return nil, errAuthorizationUnavailable()
+			}
+			readable[ns] = allowed
+		}
+		if !allowed {
 			continue
 		}
 
@@ -316,6 +339,11 @@ func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptio
 	}
 
 	klog.V(6).Infof("Setting up watch for TenantModules in namespace %s with options: %v", namespace, options)
+
+	canRead, err := r.namespaceAccess(ctx, namespace, "watch")
+	if err != nil {
+		return nil, err
+	}
 
 	// Get request information, including resource name if specified
 	var resourceName string
@@ -463,6 +491,17 @@ func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptio
 				if !fieldFilter.MatchesNamespace(hr.Namespace) {
 					continue
 				}
+				allowed, authzErr := canRead(ctx, hr.Namespace)
+				if authzErr != nil {
+					// Dropping the event could lose a DELETED; ending the watch
+					// with an error makes the client relist instead.
+					status := errAuthorizationUnavailable().ErrStatus
+					send(watch.Event{Type: watch.Error, Object: &status})
+					return
+				}
+				if !allowed {
+					continue
+				}
 
 				if !r.hasTenantModuleLabel(hr) {
 					continue
@@ -548,6 +587,66 @@ func (cw *customWatcher) Stop() {
 // ResultChan returns the event channel
 func (cw *customWatcher) ResultChan() <-chan watch.Event {
 	return cw.resultChan
+}
+
+// namespaceAccess returns the per-namespace read check for a list or watch.
+//
+// list and watch on tenantmodules are granted cluster-wide to every
+// authenticated user, because a tenant whose roles are bound namespace by
+// namespace could not otherwise read its subtree in one request, and RBAC
+// cannot express "all namespaces where I hold a role". That grant lets every
+// list and watch through the authorizer, including one scoped to somebody
+// else's namespace, so access is decided here, per namespace, on the get verb,
+// which the cluster-wide grant does not carry and the tenant roles do.
+//
+// A request scoped to one namespace keeps failing with Forbidden when the
+// caller cannot read it, as it did before the grant. An authorizer error is
+// not a denial: the request fails, or an open watch ends, with an internal
+// error that names no namespace, so a partial result is never reported as
+// complete and the caller learns nothing about namespaces it cannot read.
+func (r *REST) namespaceAccess(ctx context.Context, namespace, verb string) (func(context.Context, string) (bool, error), error) {
+	u, ok := request.UserFrom(ctx)
+	if !ok {
+		return nil, apierrors.NewUnauthorized("user missing in context")
+	}
+	canRead := func(ctx context.Context, ns string) (bool, error) {
+		allowed, err := r.canReadNamespace(ctx, u, ns)
+		if err != nil {
+			klog.ErrorS(err, "Failed to authorize TenantModule read", "user", u.GetName(), "namespace", ns)
+			return false, err
+		}
+		return allowed, nil
+	}
+	if namespace == "" {
+		return canRead, nil
+	}
+	allowed, err := canRead(ctx, namespace)
+	if err != nil {
+		return nil, errAuthorizationUnavailable()
+	}
+	if !allowed {
+		return nil, apierrors.NewForbidden(r.gvr.GroupResource(), "",
+			fmt.Errorf("user %q cannot %s resource %q in API group %q in the namespace %q",
+				u.GetName(), verb, r.gvr.Resource, r.gvr.Group, namespace))
+	}
+	return canRead, nil
+}
+
+func errAuthorizationUnavailable() *apierrors.StatusError {
+	return apierrors.NewInternalError(fmt.Errorf("failed to authorize TenantModule read"))
+}
+
+func (r *REST) canReadNamespace(ctx context.Context, u user.Info, namespace string) (bool, error) {
+	decision, _, err := r.authz.Authorize(ctx, authorizer.AttributesRecord{
+		User:            u,
+		Verb:            "get",
+		Namespace:       namespace,
+		APIGroup:        r.gvr.Group,
+		APIVersion:      r.gvr.Version,
+		Resource:        r.gvr.Resource,
+		ResourceRequest: true,
+	})
+	return decision == authorizer.DecisionAllow, err
 }
 
 // hasTenantModuleLabel checks if a HelmRelease has the required tenant module label
