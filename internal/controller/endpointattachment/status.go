@@ -51,7 +51,10 @@ func setProvisioned(ea *cozyv1alpha1.EndpointAttachment, message string) {
 	setCondition(ea, cozyv1alpha1.ConditionProvisioned, metav1.ConditionTrue, cozyv1alpha1.ReasonProvisioned, message+provisionedMessageSuffix)
 }
 
+// setUnprovisioned also clears the URL: on a port or hostname another listener
+// holds, it would send clients to somebody else's endpoint.
 func setUnprovisioned(ea *cozyv1alpha1.EndpointAttachment, reason, message string) {
+	ea.Status.URL = ""
 	setCondition(ea, cozyv1alpha1.ConditionProvisioned, metav1.ConditionFalse, reason, message)
 }
 
