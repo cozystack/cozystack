@@ -51,7 +51,7 @@
   local seeds
   . hack/e2e-chainsaw/_lib/talos-image-cache.sh
   seeds=$(talos_image_cache_seeds) || {
-    echo "WARNING: could not read talos.schematicID/version from packages/apps/kubernetes-nodes/files/worker-defaults.json — skipping mirror (fallback to public factory)"
+    echo "WARNING: could not read talos.schematicID/version from packages/system/kubernetes-worker-classes/files/worker-defaults.json — skipping mirror (fallback to public factory)"
     return 0
   }
   # The CiliumClusterwideNetworkPolicy in the manifest is intentionally NOT applied

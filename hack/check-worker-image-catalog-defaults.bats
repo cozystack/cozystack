@@ -33,6 +33,7 @@ REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 APP_VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/values.yaml"
 APP_DEFAULTS="$REPO_ROOT/packages/apps/kubernetes-nodes/files/worker-defaults.json"
 CATALOG_VALUES="$REPO_ROOT/packages/system/kubernetes-worker-image/values.yaml"
+CLASS_DEFAULTS="$REPO_ROOT/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
 
 @test "worker image catalog holds a golden for the pool chart's default Talos (schematicID, version)" {
   sid=$(yq --unwrapScalar '.talos.schematicID' "$APP_DEFAULTS")
@@ -153,13 +154,13 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
   cmp "$APP_DEFAULTS" "$REPO_ROOT/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
 }
 
-# The e2e install seeds an image-factory mirror for the default worker image
+# The e2e install seeds an image-factory mirror for the worker image
 # and falls back to the public factory, with only a warning, when the keys it
 # reads come back null.
 @test "the worker defaults name the Talos image the e2e image-factory mirror seeds" {
   for key in schematicID version; do
-    value=$(yq --input-format=json --output-format=yaml --unwrapScalar ".talos.${key}" "$APP_DEFAULTS")
+    value=$(yq --input-format=json --output-format=yaml --unwrapScalar ".talos.${key}" "$CLASS_DEFAULTS")
     [ -n "$value" ] && [ "$value" != null ] \
-      || { echo "talos.${key} is missing from $APP_DEFAULTS" >&2; return 1; }
+      || { echo "talos.${key} is missing from $CLASS_DEFAULTS" >&2; return 1; }
   done
 }
