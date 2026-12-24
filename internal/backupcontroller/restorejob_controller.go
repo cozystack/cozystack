@@ -82,12 +82,21 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Handle deletion: dispatch cleanup by strategy. The Velero strategy
 	// owns side-state (Velero Restore + ConfigMap in cozy-velero); the CNPG
 	// and Job strategies own no namespaced artifacts that survive RestoreJob
-	// deletion, so their cleanup is a no-op. Reading the referenced Backup
-	// to identify the strategy is best-effort - a missing/unreadable Backup
+	// deletion, so their cleanup is a no-op. A MariaDB import still running
+	// is stopped, and holds the RestoreJob until it has. A missing Backup
 	// must not block finalizer removal, otherwise the RestoreJob would be
-	// stuck in Terminating forever.
+	// stuck in Terminating forever; any other failed read of it is retried.
 	if !restoreJob.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(restoreJob, restoreJobFinalizer) {
+			kind, err := strategyKindForRestoreJob(ctx, r.Client, restoreJob)
+			if client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, fmt.Errorf("read the Backup of RestoreJob %s/%s: %w", restoreJob.Namespace, restoreJob.Name, err)
+			}
+			if kind == strategyv1alpha1.MariaDBStrategyKind {
+				if stopped, err := r.stopDeletedMariaDBImport(ctx, restoreJob); err != nil || !stopped {
+					return ctrl.Result{RequeueAfter: mariadbPollInterval}, err
+				}
+			}
 			r.cleanupOnDelete(ctx, restoreJob)
 			controllerutil.RemoveFinalizer(restoreJob, restoreJobFinalizer)
 			if err := r.Update(ctx, restoreJob); err != nil {

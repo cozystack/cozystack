@@ -69,7 +69,7 @@ func newMariaDBRestoreFixture(t *testing.T, driverMD map[string]string, lister *
 	}
 	started := metav1.Now()
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj", UID: "rj-uid"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef:            corev1.LocalObjectReference{Name: backup.Name},
 			TargetApplicationRef: &corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "target", APIGroup: &apps},
@@ -706,5 +706,94 @@ func withShortDumpCheckTimeout(t *testing.T, fn func()) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the dump check did not give up at its timeout")
+	}
+}
+
+// A RestoreJob created under the name of a deleted one must not take the
+// operator Restore of that one for its own, nor start beside it.
+func TestReconcileMariaDBRestore_ReusedRestoreJobName(t *testing.T) {
+	created := metav1.NewTime(mdbRestoreT0.Add(time.Hour))
+	before := metav1.NewTime(created.Add(-time.Minute))
+	completed := []metav1.Condition{mariadbBackupSucceeded(created)}
+	failed := []metav1.Condition{{Type: mariadbtypes.ConditionTypeComplete, Status: metav1.ConditionTrue, Reason: mariadbtypes.ConditionReasonJobFailed}}
+	failedNotComplete := []metav1.Condition{{Type: mariadbtypes.ConditionTypeComplete, Status: metav1.ConditionFalse, Reason: mariadbtypes.ConditionReasonJobFailed}}
+	running := []metav1.Condition{{Type: mariadbtypes.ConditionTypeComplete, Status: metav1.ConditionFalse, Reason: mariadbtypes.ConditionReasonJobRunning}}
+
+	cases := []struct {
+		name    string
+		uid     string
+		created metav1.Time
+		conds   []metav1.Condition
+		want    string
+	}{
+		{"completed restore of another job", "old", before, completed, "new"},
+		{"completed in the second the new job was created", "old", created, completed, "new"},
+		{"failed restore of another job", "old", before, failed, "new"},
+		{"failed restore of another job at Complete=False", "old", before, failedNotComplete, "new"},
+		{"running restore of another job", "old", before, running, "refused"},
+		{"restore of another job not reported on yet", "old", before, nil, "refused"},
+		{"own completed restore", "rj-uid", created, completed, "adopted"},
+		{"no UID recorded, older than the job", "", before, completed, "new"},
+		{"no UID recorded, older than the job, running", "", before, running, "refused"},
+		{"no UID recorded, created by the job", "", created, completed, "adopted"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			restore := &mariadbtypes.Restore{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "tenant", Name: "rj-00000", CreationTimestamp: tc.created,
+					Labels: map[string]string{
+						backupsv1alpha1.OwningJobNameLabel:      "rj",
+						backupsv1alpha1.OwningJobNamespaceLabel: "tenant",
+					},
+				},
+				Status: mariadbtypes.RestoreStatus{Conditions: tc.conds},
+			}
+			if tc.uid != "" {
+				restore.Labels[mariadbRestoreJobUIDLabel] = tc.uid
+			}
+			f := newMariaDBRestoreFixture(t, recordedDump(mdbRestoreDump), &fakeS3Lister{objects: []s3ObjectInfo{
+				{Key: mdbRestorePrefix + mdbRestoreDump, LastModified: mdbRestoreT0.Add(20 * time.Second)},
+			}}, s3CredsSecret("tenant", "creds"), restore)
+			poll := func() {
+				// A status write takes both back from the seeded object.
+				f.rj.UID, f.rj.CreationTimestamp = "rj-uid", created
+				f.reconcile(t)
+			}
+			poll()
+			// Later polls find the job's own Restore beside the old one,
+			// which is listed first.
+			if tc.want == "new" {
+				poll()
+				poll()
+			}
+
+			names := map[string]bool{}
+			for _, r := range f.restores(t) {
+				names[r.Name] = true
+				if r.Name != "rj-00000" && r.Labels[mariadbRestoreJobUIDLabel] != "rj-uid" {
+					t.Errorf("Restore %s records RestoreJob UID %q, want rj-uid", r.Name, r.Labels[mariadbRestoreJobUIDLabel])
+				}
+			}
+			phase := f.rj.Status.Phase
+			switch tc.want {
+			case "new":
+				if len(names) != 2 || phase != backupsv1alpha1.RestoreJobPhaseRunning {
+					t.Fatalf("phase = %q with Restores %v; want Running with a Restore of its own", phase, names)
+				}
+			case "adopted":
+				if len(names) != 1 || phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+					t.Fatalf("phase = %q with Restores %v; want Succeeded on the existing Restore", phase, names)
+				}
+			case "refused":
+				cond := apimeta.FindStatusCondition(f.rj.Status.Conditions, "Ready")
+				if len(names) != 1 || phase != backupsv1alpha1.RestoreJobPhaseFailed || cond == nil || cond.Reason != ConditionReasonConcurrentRestore {
+					t.Fatalf("phase = %q, Ready = %+v with Restores %v; want Failed/ConcurrentRestore and no new Restore", phase, cond, names)
+				}
+				if !strings.Contains(cond.Message, "rj-00000") {
+					t.Errorf("message %q does not name the running Restore", cond.Message)
+				}
+			}
+		})
 	}
 }

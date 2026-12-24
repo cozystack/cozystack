@@ -326,14 +326,14 @@ func TestFindMariaDBRestoreForJob_FindsTheCreatedRestore(t *testing.T) {
 		t.Fatalf("seed RestoreJob: %v", err)
 	}
 
-	if none, err := r.findMariaDBRestoreForJob(context.Background(), rj); err != nil || none != nil {
+	if none, _, err := r.findMariaDBRestoreForJob(context.Background(), rj); err != nil || none != nil {
 		t.Fatalf("findMariaDBRestoreForJob before create = %v, %v; want none", none, err)
 	}
 	created, err := r.createMariaDBRestore(context.Background(), rj, "src-backup", "mariadb-target", "2026-10-21T10:00:05Z")
 	if err != nil {
 		t.Fatalf("createMariaDBRestore: %v", err)
 	}
-	found, err := r.findMariaDBRestoreForJob(context.Background(), rj)
+	found, _, err := r.findMariaDBRestoreForJob(context.Background(), rj)
 	if err != nil || found == nil || found.Name != created.Name {
 		t.Fatalf("findMariaDBRestoreForJob = %v, %v; want the Restore just created", found, err)
 	}
@@ -1190,6 +1190,12 @@ func TestReconcileMariaDBRestore_CompleteConditionOutcome(t *testing.T) {
 			res, err := r.reconcileMariaDBRestore(context.Background(), rj, cozyBackup)
 			if err != nil {
 				t.Fatalf("reconcileMariaDBRestore: %v", err)
+			}
+			// A run given up on is stopped first, and failed on the next pass.
+			if tc.expired && rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseRunning {
+				if res, err = r.reconcileMariaDBRestore(context.Background(), rj, cozyBackup); err != nil {
+					t.Fatalf("reconcileMariaDBRestore after the stop: %v", err)
+				}
 			}
 
 			stored := &backupsv1alpha1.RestoreJob{}

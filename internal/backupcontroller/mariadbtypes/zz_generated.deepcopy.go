@@ -7,6 +7,8 @@
 package mariadbtypes
 
 import (
+	"maps"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -325,6 +327,24 @@ func (in *RestoreSpec) DeepCopyInto(out *RestoreSpec) {
 	if in.Databases != nil {
 		out.Databases = append([]string(nil), in.Databases...)
 	}
+	if in.InheritMetadata != nil {
+		out.InheritMetadata = in.InheritMetadata.DeepCopy()
+	}
+}
+
+func (in *Metadata) DeepCopyInto(out *Metadata) {
+	*out = *in
+	out.Labels = maps.Clone(in.Labels)
+	out.Annotations = maps.Clone(in.Annotations)
+}
+
+func (in *Metadata) DeepCopy() *Metadata {
+	if in == nil {
+		return nil
+	}
+	out := new(Metadata)
+	in.DeepCopyInto(out)
+	return out
 }
 
 func (in *RestoreSpec) DeepCopy() *RestoreSpec {
