@@ -26,6 +26,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -87,14 +88,16 @@ type StoreLookup interface {
 
 // Server serves the tenant observability roots.
 type Server struct {
-	cfg      Config
-	auth     *Authorizer
-	stores   StoreLookup
-	kinds    KindLookup
-	client   *http.Client
-	limits   *limiter
-	now      func() time.Time
-	requests *prometheus.CounterVec
+	cfg    Config
+	auth   *Authorizer
+	stores StoreLookup
+	kinds  KindLookup
+	client *http.Client
+	limits *limiter
+	now    func() time.Time
+	// hostAbsent reports whether DNS says that a host does not exist.
+	hostAbsent func(ctx context.Context, host string) bool
+	requests   *prometheus.CounterVec
 }
 
 func NewServer(cfg Config, auth *Authorizer, stores StoreLookup, kinds KindLookup, reg prometheus.Registerer) *Server {
@@ -120,6 +123,9 @@ func NewServer(cfg Config, auth *Authorizer, stores StoreLookup, kinds KindLooku
 		client: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()},
 		limits: newLimiter(cfg.Limiter),
 		now:    time.Now,
+		hostAbsent: func(ctx context.Context, host string) bool {
+			return hostAbsent(ctx, &net.Resolver{PreferGo: true, StrictErrors: true}, host)
+		},
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "observability_proxy_requests_total",
 			Help: "Requests served, by route kind and status code; an export broken off after its 200 counts as cut (at its series cap) or aborted (by the store or a deadline).",
@@ -333,8 +339,18 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		defer cancel()
 	}
 	// Resolved with tenant stores off as well: a namespace without a store
-	// is refused rather than read from the root tenant's.
+	// is refused rather than read from the root tenant's, save for its VMs.
 	tenant, err := s.stores.Resolve(route.Namespace)
+	vmsFromRoot := false
+	if errors.Is(err, ErrNoStore) && kind == "" {
+		if vmsFromRoot, herr = req.asksOnlyForVMs(); herr != nil {
+			return herr
+		}
+	}
+	if vmsFromRoot {
+		tenant, err = s.cfg.Metrics.RootTenant, nil
+		req.setScope(vmScope(route.Namespace))
+	}
 	if err != nil {
 		return storeError(route.Namespace, "metrics", err)
 	}
@@ -353,12 +369,12 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 	if req.path == exportEndpoint {
 		maxSeries = s.cfg.Metrics.Limits.MaxExportSeries
 		if herr := s.checkExportSeries(ctx, r, store, req, maxSeries); herr != nil {
-			return herr
+			return s.noRootStore(ctx, herr, store, vmsFromRoot)
 		}
 	}
 	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/"+req.path, req.params, "metrics store", nil)
 	if herr != nil {
-		return herr
+		return s.noRootStore(ctx, herr, store, vmsFromRoot)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -391,6 +407,30 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		return errAborted
 	}
 	return nil
+}
+
+// noRootStore answers a VM request sent to the root tenant's stores as one
+// without a store where the root tenant runs no Monitoring: its namespaces
+// carry the same label as where it does, and only the missing Services tell
+// them apart. The vmselect Service is headless, so its name is also gone
+// while no vmselect pod runs; vminsert's has an address of its own and is
+// asked instead, or an outage would read as a project without a store.
+func (s *Server) noRootStore(ctx context.Context, herr *HTTPError, store metricsStore, vmsFromRoot bool) *HTTPError {
+	if vmsFromRoot && herr.noSuchHost && s.hostAbsent(ctx, fmt.Sprintf("vminsert-%s.%s.svc.%s", store.name, store.tenant, s.cfg.ClusterDomain)) {
+		return errorf(http.StatusConflict, "%s", ErrNoStore)
+	}
+	return herr
+}
+
+// hostAbsent asks DNS whether host does not exist. The dialer's own
+// "no such host" is not proof: it also comes out when the A lookup timed
+// out and AAAA, which an IPv4 Service does not have, was answered empty.
+// StrictErrors keeps such a failure apart, and the final dot keeps the
+// search domains out.
+func hostAbsent(ctx context.Context, r *net.Resolver, host string) bool {
+	_, err := r.LookupHost(ctx, strings.TrimSuffix(host, ".")+".")
+	var dns *net.DNSError
+	return errors.As(err, &dns) && dns.IsNotFound && !dns.IsTemporary && !dns.IsTimeout
 }
 
 // checkExportSeries refuses an export that matches more than limit series
@@ -710,7 +750,10 @@ func (s *Server) post(ctx context.Context, r *http.Request, target string, param
 		return nil, errorf(http.StatusGatewayTimeout, "%s did not answer in time", what)
 	default:
 		slog.Warn(what+" unreachable", "url", target, "error", err)
-		return nil, errorf(http.StatusBadGateway, "%s unreachable", what)
+		herr := errorf(http.StatusBadGateway, "%s unreachable", what)
+		var dns *net.DNSError
+		herr.noSuchHost = errors.As(err, &dns) && dns.IsNotFound
+		return nil, herr
 	}
 }
 
