@@ -21,7 +21,7 @@ tests:
         - kind: PersistentVolumeClaim
           apiVersion: v1
           metadata: {name: test-vm-disk, namespace: tenant-test}
-          spec: {resources: {requests: {storage: 25Gi}}}
+          spec: {volumeMode: Block, resources: {requests: {storage: 25Gi}}}
     asserts:
       - failedTemplate:
           errorPattern: 'VMDisk storage cannot be reduced: the disk is 25Gi, the requested size is 20Gi'
@@ -38,7 +38,7 @@ tests:
         - kind: PersistentVolumeClaim
           apiVersion: v1
           metadata: {name: test-vm-disk, namespace: tenant-test}
-          spec: {resources: {requests: {storage: "5368709120"}}}
+          spec: {volumeMode: Block, resources: {requests: {storage: "5368709120"}}}
     asserts:
       - failedTemplate:
           errorPattern: 'the disk is 5Gi, the requested size is 4Gi. Set storage back to 5Gi or larger'
@@ -55,7 +55,7 @@ tests:
         - kind: PersistentVolumeClaim
           apiVersion: v1
           metadata: {name: test-vm-disk, namespace: tenant-test}
-          spec: {resources: {requests: {storage: 25Gi}}}
+          spec: {volumeMode: Block, resources: {requests: {storage: 25Gi}}}
     asserts:
       - hasDocuments: {count: 0}
 
@@ -71,7 +71,7 @@ tests:
         - kind: PersistentVolumeClaim
           apiVersion: v1
           metadata: {name: test-vm-disk, namespace: tenant-test}
-          spec: {resources: {requests: {storage: 25Gi}}}
+          spec: {volumeMode: Block, resources: {requests: {storage: 25Gi}}}
     asserts:
       - containsDocument: {kind: Job, apiVersion: batch/v1}
         documentSelector: {path: kind, value: Job}
@@ -81,3 +81,20 @@ tests:
       storage: 5Gi
     asserts:
       - hasDocuments: {count: 0}
+
+  - it: leaves a Filesystem claim alone, which CDI made larger than storage
+    set:
+      storage: 5Gi
+    kubernetesProvider:
+      scheme:
+        "v1/PersistentVolumeClaim":
+          gvr: {version: v1, resource: persistentvolumeclaims}
+          namespaced: true
+      objects:
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata: {name: test-vm-disk, namespace: tenant-test}
+          spec: {volumeMode: Filesystem, resources: {requests: {storage: "5691424604"}}}
+    asserts:
+      - hasDocuments:
+          count: 0
