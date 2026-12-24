@@ -3,19 +3,13 @@ release:
   name: bucket
   namespace: cozy-bucket
 
-# The platform injects _cluster and _namespace through the cozystack-values
-# Secret, so every case that sets them itself renders fine whether or not
-# values.yaml declares the keys. This case supplies neither. Drop the
-# _cluster declaration and the render dies on "index of untyped nil"; drop
-# the _namespace one and it dies on "nil pointer evaluating interface
-# {}.host". Both are what keep the chart renderable outside a cluster. No
-# suite-level `templates:` list here on purpose: it would narrow the render
-# to the listed files and let a later template reintroduce the same
-# breakage unseen.
+# The platform injects the cozystack-values Secret into every release, and
+# this chart reads none of it. No suite-level `templates:` list here on
+# purpose: it would narrow the render to the listed files and let a later
+# template start depending on an injected value unseen.
 
 tests:
-  - it: still renders the ingress when _cluster and _namespace are absent
+  - it: renders nothing for a bucket without users, and does not fail
     asserts:
-      - template: templates/ingress.yaml
-        hasDocuments:
-          count: 1
+      - hasDocuments:
+          count: 0

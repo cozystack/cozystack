@@ -11,10 +11,19 @@ spec:
     namespace: cozy-system
   interval: 5m
   timeout: 10m
+  {{- /*
+  The bucket-system release carries only Secrets, and none at all until COSI
+  has written the keys they are derived from, or when the bucket has no
+  users. Helm waits out the whole timeout on a release without resources,
+  which kept this HelmRelease in progress for ten minutes and failed the
+  Bucket that waits for it. There is nothing to wait for here.
+  */}}
   install:
+    disableWait: true
     remediation:
       retries: -1
   upgrade:
+    disableWait: true
     remediation:
       retries: -1
   valuesFrom:
@@ -23,4 +32,3 @@ spec:
   values:
     bucketName: {{ .Release.Name }}
     users: {{- include "cozy-lib.yaml.toYaml" (list .Values.users "users") | nindent 6 }}
-    ui: {{ .Values.ui }}

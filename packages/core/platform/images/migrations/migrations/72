@@ -1,0 +1,57 @@
+#!/bin/sh
+# Migration 72 --> 73
+# Drop the ui value from every Bucket that has it switched on.
+#
+# The bucket chart no longer deploys a web UI per bucket, and its `ui` value
+# is gone with it. cozystack-api still accepts and stores the key, and warns
+# whoever sets it. A Bucket created before this release carries ui=true as a
+# stored default, so every later edit of it would draw that warning for a
+# value nobody chose. This removes the key from those releases.
+#
+# Only ui=true is removed. This hook runs before any chart changes version,
+# and the previous chart defaults ui to true: taking ui=false away here would
+# make that chart deploy, and publish, the UI a tenant switched off, until the
+# new chart arrives. Such a release keeps its value, which the new chart
+# ignores, and is named in the Job log.
+#
+# The workload, Service and Ingress or HTTPRoute of the UI are not touched
+# here: Helm removes them when the bucket's system release moves to the new
+# chart.
+#
+# Fail-closed: migrations never re-run, so a failed list or patch stops the
+# upgrade rather than stamping the version past it.
+
+set -euo pipefail
+
+# shellcheck source=lib/cozystack-version.sh
+. "$(dirname "$0")/lib/cozystack-version.sh"
+
+# The selector cozystack-api finds Bucket applications with.
+selector='apps.cozystack.io/application.kind=Bucket,apps.cozystack.io/application.group=apps.cozystack.io'
+
+plan=$(kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces -l "$selector" -o json \
+  | jq -r '.items[]
+      | "\(.metadata.namespace) \(.metadata.name)" as $id
+      | .spec.values as $s
+      | if ($s | type) != "object" or ($s | has("ui") | not) then empty
+        elif $s.ui == true then "drop \($id)"
+        else "keep \($id) \($s.ui | tojson)" end')
+
+if [ -n "$plan" ]; then
+  while read -r action ns name detail; do
+    case "$action" in
+      drop)
+        echo "Removing ui from Bucket ${ns}/${name}"
+        kubectl -n "$ns" patch helmreleases.helm.toolkit.fluxcd.io "$name" \
+          --type=merge -p '{"spec":{"values":{"ui":null}}}'
+        ;;
+      keep)
+        echo "Keeping ui=${detail} on Bucket ${ns}/${name}: the chart no longer reads it, and removing it before the chart changes would deploy the UI it switched off"
+        ;;
+    esac
+  done <<EOF
+$plan
+EOF
+fi
+
+stamp_cozystack_version 73

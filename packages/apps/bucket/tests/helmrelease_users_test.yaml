@@ -26,3 +26,12 @@ tests:
       - equal:
           path: spec.values.users
           value: {}
+
+  - it: does not wait on a release that may hold no resources
+    asserts:
+      - equal:
+          path: spec.install.disableWait
+          value: true
+      - equal:
+          path: spec.upgrade.disableWait
+          value: true

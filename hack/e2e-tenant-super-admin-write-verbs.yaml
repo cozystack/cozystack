@@ -14,6 +14,8 @@ writeVerbs:
 - "backupjobs.backups.cozystack.io - patch"
 - "backupjobs.backups.cozystack.io - update"
 - "credentials.core.cozystack.io/mint - create"
+- "credentials.core.cozystack.io/objects - create"
+- "credentials.core.cozystack.io/objects - delete"
 - "credentials.core.cozystack.io/revoke - create"
 - "endpointattachments.local.sdn.cozystack.io - create"
 - "endpointattachments.local.sdn.cozystack.io - delete"
