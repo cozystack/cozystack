@@ -39,10 +39,16 @@ type MetricsLimits struct {
 	MaxTimeout time.Duration
 }
 
-// MetricsConfig names the vmselect stores of the root tenant and the
-// retention that decides between them.
+// MetricsConfig names the vmselect stores and the retention that decides
+// between them.
 type MetricsConfig struct {
-	RootTenant         string
+	RootTenant string
+	// TenantStores reads a namespace's metrics from the stores of the tenant
+	// its monitoring label names, as for logs; unset, every namespace is
+	// read from the root tenant's stores. It must match where the cluster
+	// vmagent writes: a tenant's series are in its own stores only when
+	// they are routed there.
+	TenantStores       bool
 	ShortTermStore     string
 	LongTermStore      string
 	ShortTermRetention time.Duration
@@ -51,13 +57,24 @@ type MetricsConfig struct {
 	// PlatformNamespacePrefix names the namespaces whose exporters may
 	// attribute a series to another namespace; empty trusts none.
 	PlatformNamespacePrefix string
-	// UpstreamURL maps a store name to its Prometheus API base URL, without
-	// a trailing slash; nil means the in-cluster vmselect Service.
-	UpstreamURL func(store string) string
+	// UpstreamURL maps the namespace of a tenant and the name of one of its
+	// stores to the Prometheus API base URL, without a trailing slash; nil
+	// means the in-cluster vmselect Service.
+	UpstreamURL func(tenant, store string) string
 }
+
+// metricsStore is one vmselect: the tenant namespace it runs in and its
+// VMCluster name.
+type metricsStore struct {
+	tenant, name string
+}
+
+func (c MetricsConfig) url(s metricsStore) string { return c.UpstreamURL(s.tenant, s.name) }
 
 // store picks the short-term store when everything from start on is still
 // within its retention, so a live graph never waits on the downsampled one.
+// Every tenant's stores are taken to share the root tenant's names and
+// short-term retention.
 func (c MetricsConfig) store(start, now time.Time) string {
 	if now.Sub(start) <= c.ShortTermRetention {
 		return c.ShortTermStore
