@@ -17,6 +17,18 @@
 {{- fail (printf "the VM's network cannot change on the cozyplane networking variant: its PortClaim %s pins it to %s, and networks now asks for %s. Delete the VM instance and create it again with the new network; its disks are separate vm-disk applications and are kept" $vmName (index $describe $pinned) (index $describe $vpc)) }}
 {{- end }}
 {{- end }}
+{{- /* cozyplane delivers VPC traffic to the MAC its port has, so the claim
+       has to carry the requested one. The claim keeps the MAC it was created
+       with, also when macAddress is cleared later. */}}
+{{- $mac := .Values.macAddress | default "" | lower }}
+{{- $claimMAC := $mac }}
+{{- if $existing }}
+{{- $claimMAC = dig "spec" "mac" "" $existing }}
+{{- $heldMAC := dig "status" "mac" "" $existing | default $claimMAC }}
+{{- if and $mac (ne $mac $heldMAC) }}
+{{- fail (printf "the VM's MAC address cannot change on the cozyplane networking variant: its PortClaim %s holds %s, and macAddress now asks for %s. Delete the VM instance and create it again with the new address; its disks are separate vm-disk applications and are kept" $vmName ($heldMAC | default "a generated address") $mac) }}
+{{- end }}
+{{- end }}
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
        and MAC through the upgrade. Without a VPC the claim pins the VM's
@@ -27,11 +39,16 @@ metadata:
   name: {{ $vmName }}
   labels:
     {{- include "virtual-machine.labels" . | nindent 4 }}
-{{- if $vpc }}
+{{- if or $vpc $claimMAC }}
 spec:
+  {{- if $vpc }}
   vpcRef:
     namespace: {{ .Release.Namespace }}
     name: {{ $vpc | quote }}
+  {{- end }}
+  {{- with $claimMAC }}
+  mac: {{ . | quote }}
+  {{- end }}
 {{- else }}
 spec: {}
 {{- end }}

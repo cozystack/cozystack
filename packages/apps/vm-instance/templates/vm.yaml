@@ -63,8 +63,12 @@ spec:
         {{- if .Capabilities.APIVersions.Has "kubeovn.io/v1/IP" }}
         {{- $ovnIPName := printf "%s.%s" (include "virtual-machine.fullname" .) .Release.Namespace }}
         {{- $ovnIP := lookup "kubeovn.io/v1" "IP" "" $ovnIPName }}
+        {{- /* Kube-OVN delivers only to the address it knows, so the port has
+               to carry the MAC the guest uses. */}}
+        {{- with .Values.macAddress | default (dig "spec" "macAddress" "" ($ovnIP | default dict)) }}
+        ovn.kubernetes.io/mac_address: {{ . | quote }}
+        {{- end }}
         {{- if $ovnIP }}
-        ovn.kubernetes.io/mac_address: {{ $ovnIP.spec.macAddress | quote }}
         ovn.kubernetes.io/ip_address: {{ $ovnIP.spec.ipAddress | quote }}
         {{- end }}
         {{- end }}
@@ -155,6 +159,11 @@ spec:
           interfaces:
           - name: default
             bridge: {}
+            {{- /* On cozyplane the PortClaim carries the address instead, and
+                   the interface takes over the one its port has. */}}
+            {{- if and .Values.macAddress (not $cozyplaneSDN) }}
+            macAddress: {{ .Values.macAddress | lower | quote }}
+            {{- end }}
           {{- if not $cozyplaneSDN }}
           {{- range $i, $net := $networks }}
           - name: {{ $net.name | quote }}

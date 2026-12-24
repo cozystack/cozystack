@@ -1,0 +1,167 @@
+suite: vm-instance MAC address
+
+# A guest moved from another platform may have its network settings tied to the
+# MAC it had there, so the primary interface can be given that address.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+  - templates/portclaim.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "kubeovn.io/v1/IP":
+      gvr:
+        group: kubeovn.io
+        version: v1
+        resource: ips
+      namespaced: false
+  objects:
+    - apiVersion: kubeovn.io/v1
+      kind: IP
+      metadata:
+        name: test-vm.tenant-test
+      spec:
+        macAddress: "00:00:5E:00:53:01"
+        ipAddress: "192.0.2.10"
+tests:
+  - it: leaves the address to the platform by default
+    template: templates/vm.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces[0].name
+          value: default
+      - notExists:
+          path: spec.template.spec.domain.devices.interfaces[0].macAddress
+
+  - it: sets the address on the primary interface only
+    template: templates/vm.yaml
+    set:
+      macAddress: "00:50:56:00:00:0A"
+      networks:
+        - name: second
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces[0].macAddress
+          value: "00:50:56:00:00:0a"
+      - notExists:
+          path: spec.template.spec.domain.devices.interfaces[1].macAddress
+
+  - it: gives the Kube-OVN port the same address and keeps its IP
+    template: templates/vm.yaml
+    capabilities:
+      apiVersions:
+        - kubeovn.io/v1/IP
+    set:
+      macAddress: "00:50:56:00:00:0a"
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["ovn.kubernetes.io/mac_address"]
+          value: "00:50:56:00:00:0a"
+      - equal:
+          path: spec.template.metadata.annotations["ovn.kubernetes.io/ip_address"]
+          value: "192.0.2.10"
+
+  - it: refuses a group address
+    template: templates/vm.yaml
+    set:
+      macAddress: "01:50:56:00:00:0a"
+    asserts:
+      - failedTemplate:
+          errorPattern: macAddress
+
+  # cozyplane delivers VPC traffic to the MAC of the port, not of the guest.
+  - it: has the PortClaim carry the address on cozyplane
+    capabilities: &cozyplane
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      macAddress: "00:50:56:00:00:0A"
+      networks:
+        - name: mynet
+    asserts:
+      - equal:
+          path: spec
+          value:
+            vpcRef:
+              namespace: tenant-test
+              name: virtualprivatecloud-mynet
+            mac: "00:50:56:00:00:0a"
+        template: templates/portclaim.yaml
+      - notExists:
+          path: spec.template.spec.domain.devices.interfaces[0].macAddress
+        template: templates/vm.yaml
+
+  - it: has a default-network claim carry the address too
+    template: templates/portclaim.yaml
+    capabilities: *cozyplane
+    set:
+      macAddress: "00:50:56:00:00:0a"
+    asserts:
+      - equal:
+          path: spec
+          value:
+            mac: "00:50:56:00:00:0a"
+
+  - it: keeps the claim's address when macAddress is cleared
+    template: templates/portclaim.yaml
+    capabilities: *cozyplane
+    kubernetesProvider: &requested
+      scheme:
+        "sdn.cozystack.io/v1alpha1/PortClaim":
+          gvr: {group: sdn.cozystack.io, version: v1alpha1, resource: portclaims}
+          namespaced: true
+      objects:
+        - apiVersion: sdn.cozystack.io/v1alpha1
+          kind: PortClaim
+          metadata: {name: test-vm, namespace: tenant-test}
+          spec: {mac: "00:50:56:00:00:0a"}
+          status: {mac: "00:50:56:00:00:0a"}
+    asserts:
+      - equal:
+          path: spec
+          value:
+            mac: "00:50:56:00:00:0a"
+
+  - it: refuses another address for a VM that has one
+    template: templates/portclaim.yaml
+    capabilities: *cozyplane
+    set:
+      macAddress: "00:50:56:00:00:0b"
+    kubernetesProvider: *requested
+    asserts:
+      - failedTemplate:
+          errorPattern: 'PortClaim test-vm holds 00:50:56:00:00:0a, and macAddress now asks for 00:50:56:00:00:0b\. Delete the VM instance'
+
+  # The claim's spec stays empty then: cozyplane refuses any change to it.
+  - it: accepts the generated address a VM already has
+    template: templates/portclaim.yaml
+    capabilities: *cozyplane
+    set:
+      macAddress: "00:50:56:00:00:0c"
+    kubernetesProvider:
+      scheme:
+        "sdn.cozystack.io/v1alpha1/PortClaim":
+          gvr: {group: sdn.cozystack.io, version: v1alpha1, resource: portclaims}
+          namespaced: true
+      objects:
+        - apiVersion: sdn.cozystack.io/v1alpha1
+          kind: PortClaim
+          metadata: {name: test-vm, namespace: tenant-test}
+          spec: {}
+          status: {mac: "00:50:56:00:00:0c"}
+    asserts:
+      - equal:
+          path: spec
+          value: {}
