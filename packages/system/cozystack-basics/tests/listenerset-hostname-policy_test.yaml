@@ -46,7 +46,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.validations[0].expression
-          pattern: 'all\(l,\s+\(has\(l\.hostname\) && l\.hostname != ""\) \|\|\s+\(l\.protocol == "TCP" && !\(l\.port in \[80, 443\]\)\)\s+\)'
+          pattern: 'all\(l,\s+\(has\(l\.hostname\) && l\.hostname != ""\) \|\|\s+l\.protocol == "TCP"\s+\)'
       - notMatchRegex:
           path: spec.validations[0].expression
           pattern: 'tenantHost'
@@ -65,6 +65,27 @@ tests:
       - matchRegex:
           path: spec.validations[1].expression
           pattern: 'l\.hostname\.lowerAscii\(\)\.endsWith\("\." \+ variables\.tenantHost\.lowerAscii\(\)\)'
+
+  - it: judges ports whether or not the host label is set
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - lengthEqual:
+          path: spec.validations
+          count: 3
+      - matchRegex:
+          path: spec.validations[2].expression
+          pattern: '!\(l\.port in variables\.hostPorts\)'
+      - notMatchRegex:
+          path: spec.validations[2].expression
+          pattern: 'tenantHost'
+      - equal:
+          path: spec.variables[1].name
+          value: hostPorts
+      - equal:
+          path: spec.variables[2].name
+          value: hostPortRanges
 
   - it: binds the policy with Deny
     documentSelector:

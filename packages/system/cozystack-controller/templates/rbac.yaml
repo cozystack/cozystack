@@ -22,9 +22,17 @@ rules:
 # EndpointAttachmentReconciler renders one additive LoadBalancer Service per
 # attachment and withdraws it; it identifies its own Services by controller
 # owner reference and never writes an application's Services.
+# TenantGatewayReconciler deletes one Service under the same rule, the one
+# generated for the publishing Gateway, whose loadBalancerClass only a new
+# Service can get. Its name follows the Gateway's and its namespace is a
+# platform value, so no resourceNames here could say so.
 - apiGroups: [""]
   resources: ["services"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# It then writes publishing.externalIPs into that Service's status.
+- apiGroups: [""]
+  resources: ["services/status"]
+  verbs: ["update", "patch"]
 # EndpointAttachment is the one local.sdn.cozystack.io kind this controller
 # serves. The other kinds in the group belong to the address substrate: the
 # reconciler mints an IPAddressClaim per className attachment (owned by the

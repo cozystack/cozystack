@@ -35,7 +35,10 @@ import (
 // state of the rendered Gateway (Gateway.Status.Listeners +
 // Gateway.Status.Conditions). Operators reading `kubectl get tgw`
 // see real readiness, not a fictional always-True flag.
-func (r *Reconciler) reconcileStatus(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway) error {
+//
+// nodeAddresses is the condition about publishing.externalIPs, nil when the
+// TenantGateway carries none; keepNodeAddresses leaves the one it has.
+func (r *Reconciler) reconcileStatus(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway, nodeAddresses *metav1.Condition, keepNodeAddresses bool) error {
 	gw := &gatewayv1.Gateway{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: tgw.Namespace, Name: tgw.Name}, gw); err != nil {
 		return fmt.Errorf("get Gateway for status: %w", err)
@@ -119,6 +122,12 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, tgw *gatewayv1alpha1.T
 	stale.Status.ObservedGeneration = tgw.Generation
 	stale.Status.Listeners = listeners
 	meta.SetStatusCondition(&stale.Status.Conditions, ready)
+	switch {
+	case nodeAddresses != nil:
+		meta.SetStatusCondition(&stale.Status.Conditions, *nodeAddresses)
+	case !keepNodeAddresses:
+		meta.RemoveStatusCondition(&stale.Status.Conditions, conditionNodeAddresses)
+	}
 
 	if statusEqual(tgw.Status, stale.Status) {
 		return nil

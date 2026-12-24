@@ -138,8 +138,10 @@ const (
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;listenersets;httproutes;tlsroutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways/status;httproutes/status;tlsroutes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups="",resources=services/status,verbs=update;patch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers;clusterissuers,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;patch;delete
 
 // Reconciler reconciles TenantGateway resources, owning the downstream
 // Gateway and Certificate state.
@@ -147,9 +149,10 @@ type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
-	// Reader reads past the cache. Secrets have to be read through it: the
-	// manager's Secret cache holds only the copies of the wildcard Secret, so
-	// through Client every other Secret looks absent. Falls back to Client.
+	// Reader reads past the cache. The Secrets of Certificates have to be read
+	// through it: the manager's Secret cache holds only the copies of the
+	// wildcard Secret and the platform values, so through Client every other
+	// Secret looks absent. Falls back to Client.
 	Reader client.Reader
 }
 
@@ -605,7 +608,8 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 		return err
 	}
 
-	if err := r.reconcileGateway(ctx, tgw, dynHostnames); err != nil {
+	nodeAddresses, err := r.reconcileGateway(ctx, tgw, dynHostnames)
+	if err != nil {
 		return err
 	}
 	if err := r.reconcileIssuer(ctx, tgw); err != nil {
@@ -645,7 +649,11 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 	if err := r.reconcileClusterIssuer(ctx, tgw); err != nil {
 		return err
 	}
-	if err := r.reconcileStatus(ctx, tgw); err != nil {
+	nodeAddressesCond, err := r.reconcileNodeAddresses(ctx, tgw, nodeAddresses)
+	if err != nil {
+		return err
+	}
+	if err := r.reconcileStatus(ctx, tgw, nodeAddressesCond, nodeAddresses.unknown); err != nil {
 		return err
 	}
 	if err := errors.Join(routeStatusErrs...); err != nil {
@@ -1249,27 +1257,42 @@ func ownedByTenantGateway(refs []metav1.OwnerReference, tgw *gatewayv1alpha1.Ten
 	return false
 }
 
-func (r *Reconciler) reconcileGateway(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway, dynHostnames []string) error {
+// reconcileGateway renders the Gateway and returns what the pass has left to
+// do about node addresses, which is decided here because it picks the
+// GatewayClass.
+func (r *Reconciler) reconcileGateway(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway, dynHostnames []string) (nodeAddressPlan, error) {
 	logger := log.FromContext(ctx)
 	childApexes, err := r.collectInheritingChildApexes(ctx, tgw)
 	if err != nil {
-		return fmt.Errorf("collect inheriting child apexes: %w", err)
+		return nodeAddressPlan{}, fmt.Errorf("collect inheriting child apexes: %w", err)
 	}
 	desired, err := r.renderGateway(tgw, dynHostnames, childApexes)
 	if err != nil {
-		return fmt.Errorf("render Gateway: %w", err)
+		return nodeAddressPlan{}, fmt.Errorf("render Gateway: %w", err)
 	}
 
 	existing := &gatewayv1.Gateway{}
 	getErr := r.Get(ctx, types.NamespacedName{Namespace: tgw.Namespace, Name: tgw.Name}, existing)
+	live := existing
+	if getErr != nil {
+		live = nil
+	}
+	plan, err := r.planNodeAddresses(ctx, tgw, live, desired)
+	if err != nil {
+		return nodeAddressPlan{}, fmt.Errorf("plan node addresses: %w", err)
+	}
+	if plan.onClass {
+		desired.Spec.GatewayClassName = nodeAddressesClass
+	}
+
 	switch {
 	case apierrors.IsNotFound(getErr):
 		if err := r.Create(ctx, desired); err != nil {
-			return fmt.Errorf("create Gateway: %w", err)
+			return nodeAddressPlan{}, fmt.Errorf("create Gateway: %w", err)
 		}
 		logger.V(1).Info("created Gateway", "namespace", tgw.Namespace, "name", tgw.Name)
 	case getErr != nil:
-		return fmt.Errorf("get Gateway: %w", getErr)
+		return nodeAddressPlan{}, fmt.Errorf("get Gateway: %w", getErr)
 	default:
 		// Refuse to silently take over a Gateway that shares our
 		// derived name but is not owned by this TenantGateway. An
@@ -1280,7 +1303,7 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, tgw *gatewayv1alpha1.
 		// orphan that doesn't cascade-delete with the
 		// TenantGateway.
 		if !ownedByTenantGateway(existing.OwnerReferences, tgw) {
-			return fmt.Errorf("gateway %s/%s exists but is not owned by TenantGateway %s; refusing to take over (delete it manually if you want the controller to manage this Gateway)", tgw.Namespace, tgw.Name, tgw.Name)
+			return nodeAddressPlan{}, fmt.Errorf("gateway %s/%s exists but is not owned by TenantGateway %s; refusing to take over (delete it manually if you want the controller to manage this Gateway)", tgw.Namespace, tgw.Name, tgw.Name)
 		}
 		// Merge labels: keep keys other actors (Cilium operator,
 		// kubectl label, future controllers) wrote, only add /
@@ -1294,16 +1317,16 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, tgw *gatewayv1alpha1.
 		// and the controller hot-loops indefinitely.
 		if equality.Semantic.DeepEqual(existing.Spec, desired.Spec) &&
 			labelsEqual(existing.Labels, mergedLabels) {
-			return nil
+			return plan, nil
 		}
 		existing.Spec = desired.Spec
 		existing.Labels = mergedLabels
 		if err := r.Update(ctx, existing); err != nil {
-			return fmt.Errorf("update Gateway: %w", err)
+			return nodeAddressPlan{}, fmt.Errorf("update Gateway: %w", err)
 		}
 		logger.V(1).Info("updated Gateway", "namespace", tgw.Namespace, "name", tgw.Name)
 	}
-	return nil
+	return plan, nil
 }
 
 // mergeLabels overlays controller-owned labels onto the existing set,
@@ -2073,7 +2096,9 @@ func (r *Reconciler) stripNamespaceGatewayLabel(ctx context.Context, name string
 // the TenantGateways on it, a Watch against ClusterIssuer in place
 // of the Owns its missing owner reference rules out, and Watches against
 // the ListenerSets of applications and the Certificates in their
-// namespaces. The status of a ListenerSet decides nothing here and is
+// namespaces, and against Service and the platform values Secret, which
+// between them decide whether the publishing Gateway may have the node
+// addresses. The status of a ListenerSet decides nothing here and is
 // rewritten often, hence the predicate.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -2108,6 +2133,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&cmv1.Certificate{},
 			handler.EnqueueRequestsFromMapFunc(r.mapCertificateToTenantGateways),
+		).
+		Watches(
+			&corev1.Service{},
+			handler.EnqueueRequestsFromMapFunc(r.mapServiceToTenantGateways),
+		).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.mapPlatformValuesToTenantGateways),
 		).
 		Complete(r)
 }

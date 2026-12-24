@@ -1,0 +1,53 @@
+suite: cilium-node-addresses GatewayClass
+templates:
+  - templates/node-addresses.yaml
+
+release:
+  name: cilium-gateway-classes
+  namespace: cozy-cilium
+
+tests:
+  - it: renders the class and the config it points at
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        equal:
+          path: metadata
+          value:
+            name: cilium-node-addresses
+            namespace: cozy-cilium
+      - documentIndex: 0
+        equal:
+          path: spec.service
+          value:
+            type: LoadBalancer
+            loadBalancerClass: gateway.cozystack.io/node-addresses
+            externalTrafficPolicy: Cluster
+      - documentIndex: 1
+        equal:
+          path: metadata.name
+          value: cilium-node-addresses
+      # The Cilium operator reconciles every class naming its controller, and
+      # only those.
+      - documentIndex: 1
+        equal:
+          path: spec.controllerName
+          value: io.cilium/gateway-controller
+      - documentIndex: 1
+        equal:
+          path: spec.parametersRef
+          value:
+            group: cilium.io
+            kind: CiliumGatewayClassConfig
+            namespace: cozy-cilium
+            name: cilium-node-addresses
+
+  # A release with no objects holds Flux for the whole install timeout.
+  - it: renders both while the platform does not publish through Gateway API
+    set:
+      _cluster:
+        gateway-enabled: "false"
+    asserts:
+      - hasDocuments:
+          count: 2

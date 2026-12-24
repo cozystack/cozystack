@@ -18,8 +18,11 @@ package tenantgateway
 
 import (
 	"context"
+	"net/netip"
+	"slices"
 
 	cmv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -87,17 +90,22 @@ func (r *Reconciler) mapRouteToTenantGateways(ctx context.Context, obj client.Ob
 // class, because GatewayClassUnsupported is judged from the class's
 // status.supportedFeatures, which a class writes after it is accepted
 // and may change on an upgrade of its controller, with nothing on the
-// TenantGateway changing.
+// TenantGateway changing. The node-addresses class is named by no
+// TenantGateway; it concerns the ones that may be moved to it.
 func (r *Reconciler) mapGatewayClassToTenantGateways(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &gatewayv1alpha1.TenantGatewayList{}
 	if err := r.List(ctx, list); err != nil {
 		log.FromContext(ctx).Error(err, "list TenantGateways for GatewayClass mapper")
 		return nil
 	}
+	className := obj.GetName()
+	if className == nodeAddressesClass {
+		className = bundledClass
+	}
 	var out []reconcile.Request
 	for i := range list.Items {
 		tgw := &list.Items[i]
-		if gatewayClassName(tgw) != obj.GetName() {
+		if gatewayClassName(tgw) != className {
 			continue
 		}
 		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: tgw.Namespace, Name: tgw.Name}})
@@ -165,6 +173,64 @@ func (r *Reconciler) mapCertificateToTenantGateways(ctx context.Context, obj cli
 	out := make([]reconcile.Request, 0, len(keys))
 	for key := range keys {
 		out = append(out, reconcile.Request{NamespacedName: key})
+	}
+	return out
+}
+
+// mapServiceToTenantGateways requeues the publishing TenantGateway for the
+// Services that bear on its node addresses: the one generated for a Gateway
+// there, and any that answers on one of the addresses, whose going away is
+// what lets the Gateway have them. An update is mapped for the old object
+// and the new one, so a Service that only drops the address counts too.
+func (r *Reconciler) mapServiceToTenantGateways(ctx context.Context, obj client.Object) []reconcile.Request {
+	svc, ok := obj.(*corev1.Service)
+	if !ok {
+		return nil
+	}
+	// Most Services in a cluster are neither, and need no lookups.
+	held := serviceAddresses(svc)
+	owner := owningGateway(svc)
+	if len(held) == 0 && owner == nil {
+		return nil
+	}
+	cfg, known, err := r.readNodeAddressConfig(ctx)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "read platform values for Service mapper")
+		return nil
+	}
+	if !known || len(cfg.addresses) == 0 {
+		return nil
+	}
+	generated := owner != nil && svc.Namespace == cfg.publishingNamespace
+	holds := slices.ContainsFunc(cfg.addresses, func(a string) bool {
+		ip, err := netip.ParseAddr(a)
+		return err == nil && slices.Contains(held, ip)
+	})
+	if !generated && !holds {
+		return nil
+	}
+	return r.tenantGatewayRequests(ctx, client.InNamespace(cfg.publishingNamespace))
+}
+
+// mapPlatformValuesToTenantGateways requeues every TenantGateway when the
+// platform values change: the one that stops being the publishing one has as
+// much to do as the one that becomes it.
+func (r *Reconciler) mapPlatformValuesToTenantGateways(ctx context.Context, obj client.Object) []reconcile.Request {
+	if client.ObjectKeyFromObject(obj) != platformValuesKey {
+		return nil
+	}
+	return r.tenantGatewayRequests(ctx)
+}
+
+func (r *Reconciler) tenantGatewayRequests(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
+	list := &gatewayv1alpha1.TenantGatewayList{}
+	if err := r.List(ctx, list, opts...); err != nil {
+		log.FromContext(ctx).Error(err, "list TenantGateways for node addresses")
+		return nil
+	}
+	out := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 	}
 	return out
 }

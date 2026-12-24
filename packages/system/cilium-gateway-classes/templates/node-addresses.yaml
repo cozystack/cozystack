@@ -1,0 +1,46 @@
+{{- /*
+  The GatewayClass the publishing tenant's Gateway runs on when the platform
+  publishes through node addresses (publishing.externalIPs). Its generated
+  Service carries a loadBalancerClass no load-balancer controller claims, so
+  neither Cilium LB-IPAM nor MetalLB writes an address into it, and the
+  TenantGateway controller does instead. The controller is also what puts a
+  Gateway on this class; nobody selects it by name, and the platform chart
+  refuses it in gateway.className and gateway.tenantSelectableClasses.
+
+  Both names below are repeated in
+  internal/controller/tenantgateway/nodeaddresses.go.
+
+  A chart apart from cilium, because the CiliumGatewayClassConfig CRD is
+  registered by the Cilium operator when it starts: in the cilium chart
+  itself the object would fail the first install.
+
+  Rendered whether or not the platform publishes through Gateway API: Flux
+  waits out the whole install timeout on a release with no objects, and most
+  packages depend on this one. The controller reads gateway-enabled itself.
+*/ -}}
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumGatewayClassConfig
+metadata:
+  name: cilium-node-addresses
+  namespace: {{ .Release.Namespace }}
+spec:
+  service:
+    type: LoadBalancer
+    loadBalancerClass: gateway.cozystack.io/node-addresses
+    # A connection to any of the addresses has to be served whichever node
+    # holds it.
+    externalTrafficPolicy: Cluster
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: cilium-node-addresses
+spec:
+  controllerName: io.cilium/gateway-controller
+  description: Cilium Gateways the platform publishes on node addresses
+  parametersRef:
+    group: cilium.io
+    kind: CiliumGatewayClassConfig
+    namespace: {{ .Release.Namespace }}
+    name: cilium-node-addresses

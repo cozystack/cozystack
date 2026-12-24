@@ -3,7 +3,7 @@
 # Counterpart of cozystack-gateway-hostname-policy for the listeners an
 # application brings in a ListenerSet of its own. A policy apart rather than
 # one more resource on the Gateway rule, because the two disagree about a
-# listener that names no hostname.
+# listener that names no hostname, and only this one judges ports.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -30,6 +30,45 @@ spec:
        "namespace.cozystack.io/host" in namespaceObject.metadata.labels)
          ? namespaceObject.metadata.labels["namespace.cozystack.io/host"]
          : ""
+  # Ports in the range the port rule below allows that a process on the node
+  # itself listens on. The publishing Gateway may answer on the node addresses
+  # (publishing.externalIPs), where a listener on one of these would take the
+  # connections meant for that process. Apart from 6443 this is the part of
+  # the list in
+  # packages/system/cilium-networkpolicy/templates/networkpolicy.yaml that
+  # falls into the range; a port added there belongs here too. The Talos API
+  # (50000, 50001) and the NodePorts sit above the range.
+  #   2379, 2380, 2383              etcd clients, peers and HTTP endpoints
+  #   3367                          LINSTOR
+  #   6443                          kube-apiserver
+  #   7946                          MetalLB speaker gossip
+  #   8123                          cozystack assets server
+  #   9120, 9121, 9140, 9141, 19443 MetalLB speaker and frr-k8s
+  #   9443                          etcd metrics proxy
+  #   10250, 10257, 10259           kubelet, controller-manager, scheduler
+  - name: hostPorts
+    expression: >-
+      [
+        2379, 2380, 2383,
+        3367,
+        6443,
+        7946,
+        8123,
+        9120, 9121, 9140, 9141, 19443,
+        9443,
+        10250, 10257, 10259
+      ]
+  # The ranges DRBD takes its replication ports from on every storage node,
+  # first and last port included.
+  #   7000-7999    LINSTOR: DEFAULT_TCP_PORT_MIN and _MAX in linstor-server
+  #                1.35.3 (the LINSTOR_VERSION of packages/system/linstor),
+  #                server/src/main/java/com/linbit/linstor/core/objects/Node.java:89-90
+  #   20000-20999  blockstor: drbdPortRange in
+  #                packages/system/linstor/definitions/blockstor.org_nodes.yaml:78-81
+  # An install that moves a range (TcpPortAutoRange, drbdPortRange) is not
+  # followed here.
+  - name: hostPortRanges
+    expression: "[[7000, 7999], [20000, 20999]]"
   validations:
   # A listener without a hostname matches every name on the address, which a
   # ListenerSet shares with the Gateway it attaches to and with every other
@@ -40,18 +79,18 @@ spec:
   #
   # TCP is exempt because the Gateway API CRDs refuse a hostname on it: the
   # stream carries no name to match. Such a listener owns its port on the
-  # shared Gateway instead, so what bounds it is the port, and it is kept off
-  # 80 and 443, where the listeners routed by hostname sit. Which set gets any
-  # other port is settled between listeners by the Gateway, not here: a policy
-  # sees one object at a time.
+  # shared Gateway instead, so what bounds it is the port rule below, which
+  # also keeps it off 80 and 443, where the listeners routed by hostname sit.
+  # Which set gets any other port is settled between listeners by the Gateway,
+  # not here: a policy sees one object at a time.
   - expression: >-
       !has(object.spec.listeners) ||
       object.spec.listeners.all(l,
         (has(l.hostname) && l.hostname != "") ||
-        (l.protocol == "TCP" && !(l.port in [80, 443]))
+        l.protocol == "TCP"
       )
     messageExpression: >-
-      "every ListenerSet listener must name a hostname, except a TCP one on a port other than 80 and 443: without it a listener would match every name on the shared Gateway address (namespace " + object.metadata.namespace + ")"
+      "every ListenerSet listener must name a hostname, except a TCP one: any other without it would match every name on the shared Gateway address (namespace " + object.metadata.namespace + ")"
     reason: Forbidden
   # The Gateway policy's rule as it stands, its fail-open exception for a
   # namespace without the host label included; see
@@ -68,6 +107,31 @@ spec:
       "ListenerSet listener hostname must equal " + variables.tenantHost +
       " or end with ." + variables.tenantHost +
       " (namespace " + object.metadata.namespace + " carries label namespace.cozystack.io/host=" + variables.tenantHost + ")"
+    reason: Forbidden
+  # Every port a ListenerSet opens is opened on the address of the Gateway it
+  # attaches to. Ports 443 and 80 are shared by hostname, so a protocol that
+  # would claim the whole port is refused there; on 80 that leaves plain HTTP,
+  # which the controller's own ACME set serves. The rest of the well-known
+  # range belongs to the node, as do the ports from 30000 up.
+  - expression: >-
+      !has(object.spec.listeners) ||
+      object.spec.listeners.all(l,
+        (l.port == 443 && l.protocol in ["HTTPS", "TLS"]) ||
+        (l.port == 80 && l.protocol == "HTTP") ||
+        (l.port >= 1024 && l.port <= 29999 &&
+         !(l.port in variables.hostPorts) &&
+         !variables.hostPortRanges.exists(r, l.port >= r[0] && l.port <= r[1]))
+      )
+    messageExpression: >-
+      "ListenerSet listeners may use port 443 with protocol HTTPS or TLS, port 80 with protocol HTTP, or a port from 1024 to 29999 no node service listens on; refused: " +
+      object.spec.listeners.filter(l,
+        !((l.port == 443 && l.protocol in ["HTTPS", "TLS"]) ||
+          (l.port == 80 && l.protocol == "HTTP") ||
+          (l.port >= 1024 && l.port <= 29999 &&
+           !(l.port in variables.hostPorts) &&
+           !variables.hostPortRanges.exists(r, l.port >= r[0] && l.port <= r[1])))
+      ).map(l, l.protocol + "/" + string(l.port)).join(", ") +
+      " (namespace " + object.metadata.namespace + ")"
     reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -1,0 +1,49 @@
+suite: cilium-gateway-classes package ordering
+templates:
+  - templates/sources.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  # The Cilium operator registers the CRD the chart needs, and the chart also
+  # carries a GatewayClass.
+  - it: orders it after cilium and the Gateway API CRDs
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - contains:
+          path: spec.variants[?(@.name=="cilium")].dependsOn
+          content: cozystack.gateway-api-crds
+      - equal:
+          path: spec.variants[?(@.name=="cilium")].components[?(@.name=="cilium-gateway-classes")].install.dependsOn
+          value:
+            - cilium
+      - contains:
+          path: spec.variants[?(@.name=="cilium-kilo")].dependsOn
+          content: cozystack.gateway-api-crds
+      - equal:
+          path: spec.variants[?(@.name=="cilium-kilo")].components[?(@.name=="cilium-gateway-classes")].install.dependsOn
+          value:
+            - cilium
+      - contains:
+          path: spec.variants[?(@.name=="cilium-generic")].dependsOn
+          content: cozystack.gateway-api-crds
+      - equal:
+          path: spec.variants[?(@.name=="cilium-generic")].components[?(@.name=="cilium-gateway-classes")].install.dependsOn
+          value:
+            - cilium
+      - contains:
+          path: spec.variants[?(@.name=="kubeovn-cilium")].dependsOn
+          content: cozystack.gateway-api-crds
+      - equal:
+          path: spec.variants[?(@.name=="kubeovn-cilium")].components[?(@.name=="cilium-gateway-classes")].install.dependsOn
+          value:
+            - cilium
+      - contains:
+          path: spec.variants[?(@.name=="kubeovn-cilium-generic")].dependsOn
+          content: cozystack.gateway-api-crds
+      - equal:
+          path: spec.variants[?(@.name=="kubeovn-cilium-generic")].components[?(@.name=="cilium-gateway-classes")].install.dependsOn
+          value:
+            - cilium

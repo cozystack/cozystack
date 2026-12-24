@@ -75,8 +75,8 @@ func TestListenerSetHostnamePolicy_Decisions(t *testing.T) {
 		{name: "TLS without a hostname", host: "foo.example.org", hostnames: []string{noHostname}, protocol: "TLS", port: 5432, denied: mustName},
 		{name: "TCP without a hostname", host: "foo.example.org", hostnames: []string{noHostname}, protocol: "TCP", port: 3306},
 		{name: "TCP without a hostname or the host label", hostnames: []string{noHostname}, protocol: "TCP", port: 3306},
-		{name: "TCP on the HTTPS port", host: "foo.example.org", hostnames: []string{noHostname}, protocol: "TCP", port: 443, denied: mustName},
-		{name: "TCP on the HTTP port", host: "foo.example.org", hostnames: []string{noHostname}, protocol: "TCP", port: 80, denied: mustName},
+		{name: "TCP on the HTTPS port", host: "foo.example.org", hostnames: []string{noHostname}, protocol: "TCP", port: 443, denied: "refused: TCP/443 "},
+		{name: "TCP on the HTTP port", host: "foo.example.org", hostnames: []string{noHostname}, protocol: "TCP", port: 80, denied: "refused: TCP/80 "},
 		{name: "any listener in a platform namespace", namespace: "cozy-harbor", host: "foo.example.org", hostnames: []string{"dashboard.example.org", noHostname}},
 	}
 
@@ -106,26 +106,7 @@ func TestListenerSetHostnamePolicy_Decisions(t *testing.T) {
 				}
 				listeners = append(listeners, l)
 			}
-			obj := &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": gvk.GroupVersion().String(),
-				"kind":       gvk.Kind,
-				"metadata":   map[string]any{"name": "app", "namespace": ns.Name},
-				"spec":       map[string]any{"listeners": listeners},
-			}}
-
-			attrs := admission.NewAttributesRecord(obj, nil, gvk, ns.Name, "app", gvr, "", admission.Create, nil, false, &user.DefaultInfo{Name: "helm-controller"})
-			versioned := &admission.VersionedAttributes{Attributes: attrs, VersionedObject: admission.NewLazyObject(obj), VersionedOldObject: admission.NewLazyObject(nil), VersionedKind: gvk}
-			result := validator.Validate(context.Background(), gvr, versioned, nil, ns, celconfig.RuntimeCELCostBudget, nil)
-
-			var denials []string
-			for _, d := range result.Decisions {
-				if d.Evaluation == validating.EvalError {
-					t.Fatalf("evaluation error: %s", d.Message)
-				}
-				if d.Action == validating.ActionDeny {
-					denials = append(denials, d.Message)
-				}
-			}
+			denials := listenerSetDenials(t, validator, gvk, gvr, ns, listeners)
 			switch {
 			case tc.denied == "" && len(denials) > 0:
 				t.Errorf("denied with %q, want admitted", denials)
@@ -134,4 +115,112 @@ func TestListenerSetHostnamePolicy_Decisions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A listener's port is opened on the shared Gateway address, which on an
+// install publishing through node addresses is the node's own.
+func TestListenerSetPortPolicy_Decisions(t *testing.T) {
+	policy, _ := loadPolicy(t, listenerSetHostnamePolicyPath)
+	validator := compilePolicy(t, policy)
+
+	type listener struct {
+		port     int64
+		protocol string
+	}
+	cases := []struct {
+		name      string
+		namespace string // defaults to tenant-foo
+		listeners []listener
+		denied    string // a fragment of the denial, empty when admitted
+	}{
+		{name: "443 terminated", listeners: []listener{{443, "HTTPS"}}},
+		{name: "443 passthrough", listeners: []listener{{443, "TLS"}}},
+		{name: "80 as the ACME set uses it", listeners: []listener{{80, "HTTP"}}},
+		{name: "80 with TLS", listeners: []listener{{80, "TLS"}}, denied: "refused: TLS/80 "},
+		{name: "80 raw", listeners: []listener{{80, "TCP"}}, denied: "refused: TCP/80 "},
+		{name: "443 raw", listeners: []listener{{443, "TCP"}}, denied: "refused: TCP/443 "},
+		{name: "443 in plain HTTP", listeners: []listener{{443, "HTTP"}}, denied: "refused: HTTP/443 "},
+		{name: "a database port", listeners: []listener{{5432, "TLS"}}},
+		{name: "a database port raw", listeners: []listener{{3306, "TCP"}}},
+		{name: "node ports raw", listeners: []listener{{2379, "TCP"}, {6443, "TCP"}, {7000, "TCP"}, {10250, "TCP"}, {20000, "TCP"}},
+			denied: "refused: TCP/2379, TCP/6443, TCP/7000, TCP/10250, TCP/20000 "},
+		{name: "the lowest open port", listeners: []listener{{1024, "TLS"}}},
+		{name: "one below it", listeners: []listener{{1023, "TLS"}}, denied: "refused: TLS/1023 "},
+		{name: "ssh", listeners: []listener{{22, "TCP"}}, denied: "refused: TCP/22 "},
+		{name: "the highest open port", listeners: []listener{{29999, "TLS"}}},
+		{name: "the first NodePort", listeners: []listener{{30000, "TLS"}}, denied: "refused: TLS/30000 "},
+		{name: "etcd clients", listeners: []listener{{2379, "TLS"}}, denied: "refused: TLS/2379 "},
+		{name: "etcd peers", listeners: []listener{{2380, "TLS"}}, denied: "refused: TLS/2380 "},
+		{name: "etcd HTTP endpoints", listeners: []listener{{2383, "TLS"}}, denied: "refused: TLS/2383 "},
+		{name: "LINSTOR", listeners: []listener{{3367, "TLS"}}, denied: "refused: TLS/3367 "},
+		{name: "kube-apiserver", listeners: []listener{{6443, "TLS"}}, denied: "refused: TLS/6443 "},
+		{name: "MetalLB gossip over UDP", listeners: []listener{{7946, "UDP"}}, denied: "refused: UDP/7946 "},
+		{name: "assets server", listeners: []listener{{8123, "HTTP"}}, denied: "refused: HTTP/8123 "},
+		{name: "MetalLB and frr-k8s", listeners: []listener{{9120, "TLS"}, {9121, "TLS"}, {9140, "TLS"}, {9141, "TLS"}, {19443, "TLS"}},
+			denied: "refused: TLS/9120, TLS/9121, TLS/9140, TLS/9141, TLS/19443 "},
+		{name: "etcd metrics proxy", listeners: []listener{{9443, "TLS"}}, denied: "refused: TLS/9443 "},
+		{name: "kubelet, controller-manager, scheduler", listeners: []listener{{10250, "TLS"}, {10257, "TLS"}, {10259, "TLS"}},
+			denied: "refused: TLS/10250, TLS/10257, TLS/10259 "},
+		{name: "LINSTOR DRBD range", listeners: []listener{{7000, "TLS"}, {7500, "TLS"}, {7999, "TLS"}}, denied: "refused: TLS/7000, TLS/7500, TLS/7999 "},
+		{name: "either side of the LINSTOR DRBD range", listeners: []listener{{6999, "TLS"}, {8000, "TLS"}}},
+		{name: "blockstor DRBD range", listeners: []listener{{20000, "TLS"}, {20500, "TLS"}, {20999, "TLS"}}, denied: "refused: TLS/20000, TLS/20500, TLS/20999 "},
+		{name: "either side of the blockstor DRBD range", listeners: []listener{{19999, "TLS"}, {21000, "TLS"}}},
+		{name: "Talos API", listeners: []listener{{50000, "TLS"}, {50001, "TLS"}}, denied: "refused: TLS/50000, TLS/50001 "},
+		{name: "one bad port among good ones", listeners: []listener{{443, "HTTPS"}, {6443, "TLS"}, {5432, "TLS"}}, denied: "refused: TLS/6443 "},
+		{name: "any port in a platform namespace", namespace: "cozy-harbor", listeners: []listener{{6443, "TLS"}}},
+	}
+
+	gvk := schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "ListenerSet"}
+	gvr := schema.GroupVersionResource{Group: gvk.Group, Version: gvk.Version, Resource: "listenersets"}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-foo", Labels: map[string]string{"namespace.cozystack.io/host": "foo.example.org"}}}
+			if tc.namespace != "" {
+				ns.Name = tc.namespace
+			}
+			var listeners []any
+			for _, l := range tc.listeners {
+				entry := map[string]any{"name": "l", "port": l.port, "protocol": l.protocol}
+				// Gateway API allows no hostname on TCP and UDP.
+				if l.protocol != "TCP" && l.protocol != "UDP" {
+					entry["hostname"] = "db.foo.example.org"
+				}
+				listeners = append(listeners, entry)
+			}
+			denials := listenerSetDenials(t, validator, gvk, gvr, ns, listeners)
+			switch {
+			case tc.denied == "" && len(denials) > 0:
+				t.Errorf("denied with %q, want admitted", denials)
+			case tc.denied != "" && !strings.Contains(strings.Join(denials, "\n"), tc.denied):
+				t.Errorf("denials = %q, want %q", denials, tc.denied)
+			}
+		})
+	}
+}
+
+// listenerSetDenials runs a ListenerSet create in ns through the policy and
+// returns the denial messages.
+func listenerSetDenials(t *testing.T, validator validating.Validator, gvk schema.GroupVersionKind, gvr schema.GroupVersionResource, ns *corev1.Namespace, listeners []any) []string {
+	t.Helper()
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": gvk.GroupVersion().String(),
+		"kind":       gvk.Kind,
+		"metadata":   map[string]any{"name": "app", "namespace": ns.Name},
+		"spec":       map[string]any{"listeners": listeners},
+	}}
+
+	attrs := admission.NewAttributesRecord(obj, nil, gvk, ns.Name, "app", gvr, "", admission.Create, nil, false, &user.DefaultInfo{Name: "helm-controller"})
+	versioned := &admission.VersionedAttributes{Attributes: attrs, VersionedObject: admission.NewLazyObject(obj), VersionedOldObject: admission.NewLazyObject(nil), VersionedKind: gvk}
+	result := validator.Validate(context.Background(), gvr, versioned, nil, ns, celconfig.RuntimeCELCostBudget, nil)
+
+	var denials []string
+	for _, d := range result.Decisions {
+		if d.Evaluation == validating.EvalError {
+			t.Fatalf("evaluation error: %s", d.Message)
+		}
+		if d.Action == validating.ActionDeny {
+			denials = append(denials, d.Message)
+		}
+	}
+	return denials
 }

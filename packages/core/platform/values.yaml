@@ -352,6 +352,11 @@ publishing:
     - vm-exportproxy
     - cdi-uploadproxy
   apiServerEndpoint: "" # example: "https://api.example.org"
+  # Addresses of the nodes to publish on. The host ingress takes them through
+  # its Service's externalIPs. With gateway.enabled the publishing tenant's
+  # Gateway takes them once no other Service has them on its ports, so
+  # removing the ingress is what hands them over; see "Node addresses" in
+  # packages/extra/gateway/README.md.
   externalIPs: []
   # Native loadBalancerClass for the host ingress. When externalIPs is empty the
   # host ingress publishes its Service as type: LoadBalancer; set this to the

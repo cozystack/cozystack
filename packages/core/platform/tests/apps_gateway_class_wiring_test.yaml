@@ -186,3 +186,21 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "must be a string"
+
+  - it: refuses the node-addresses class as the platform default
+    set:
+      gateway:
+        className: " cilium-node-addresses "
+    asserts:
+      - failedTemplate:
+          errorPattern: 'gateway.className must not be "cilium-node-addresses"'
+
+  - it: refuses the node-addresses class in the tenant-selectable list
+    set:
+      gateway:
+        tenantSelectableClasses:
+          - cloudflare-tunnel
+          - " cilium-node-addresses"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'gateway.tenantSelectableClasses must not list "cilium-node-addresses"'
