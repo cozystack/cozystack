@@ -13,7 +13,6 @@ spec:
     - name: default
       dependsOn:
         - cozystack.networking
-        - cozystack.ingress-application
         - cozystack.gateway-application
         - cozystack.seaweedfs-application
         - cozystack.info-application
@@ -40,7 +39,6 @@ spec:
     - name: slim
       dependsOn:
         - cozystack.networking
-        - cozystack.ingress-application
         - cozystack.gateway-application
         - cozystack.info-application
         - cozystack.cozystack-engine

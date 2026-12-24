@@ -175,3 +175,63 @@ tests:
         documentSelector:
           path: metadata.name
           value: cozystack.ingress-application
+
+  # The header is configured on the root ingress-nginx alone, and ouroboros
+  # forwards to its Service.
+  - it: refuses proxyProtocol on a cluster that publishes through the Gateway without ingress
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      publishing:
+        proxyProtocol: true
+      gateway:
+        enabled: true
+      ingress:
+        rootEnabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "publishing.proxyProtocol is true, but the cluster publishes through Gateway API without ingress-nginx"
+
+  - it: keeps ouroboros while the root ingress runs next to the Gateway
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      publishing:
+        proxyProtocol: true
+      gateway:
+        enabled: true
+      ingress:
+        rootEnabled: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.ouroboros
+    asserts:
+      - equal:
+          path: spec.components.ouroboros.values.ouroboros.proxy.target.serviceName
+          value: root-ingress-controller
+
+  # ingress.rootEnabled says nothing about the ingress of another tenant.
+  - it: accepts proxyProtocol without a root ingress when another tenant publishes
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      publishing:
+        proxyProtocol: true
+        ingressName: tenant-foo
+      gateway:
+        enabled: true
+      ingress:
+        rootEnabled: false
+    documentSelector:
+      path: metadata.name
+      value: cozystack.ouroboros
+    asserts:
+      - equal:
+          path: spec.components.ouroboros.values.ouroboros.proxy.target.serviceName
+          value: foo-ingress-controller

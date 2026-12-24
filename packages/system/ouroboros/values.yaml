@@ -18,16 +18,11 @@ ouroboros:
     # tenants do run cozystack-coredns, which DOES include the import
     # directive, so the import-CM mode works there.
     mode: coredns
-    # gatewayApi watching is left at the upstream default (false). The
-    # host bundle template emits cozystack.ouroboros without injecting
-    # any controller.gatewayApi override because cozystack does NOT
-    # install Gateway-API CRDs cluster-wide on the host (system/
-    # gateway-api-crds is only registered in the kubernetes-application
-    # PackageSource — tenant scope). Forcing --gateway-api on a host
-    # without the CRDs would CrashLoopBackOff the controller on
-    # WaitForCacheSync against missing GVRs. The apps/kubernetes
-    # wrapper mirrors the per-tenant addons.gatewayAPI.enabled into
-    # this field for tenants that DO install Gateway-API.
+    # gatewayApi watching is left at the upstream default (false). On the
+    # host the proxy forwards to ingress-nginx, which does not serve the
+    # hostnames of a Gateway, so rewriting those to it would break them
+    # in-cluster. The apps/kubernetes wrapper mirrors the per-tenant
+    # addons.gatewayAPI.enabled into this field for tenant clusters.
   proxy:
     target:
       # Tenant-cluster fallback default. A managed Kubernetes tenant

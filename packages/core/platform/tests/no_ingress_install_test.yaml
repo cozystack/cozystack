@@ -1,0 +1,88 @@
+suite: a platform that publishes through the Gateway alone
+# The platform half of an install without ingress-nginx: gateway.enabled: true,
+# ingress.rootEnabled: false and an address in publishing.externalIPs. The other
+# half, gateway: true and ingress: false, is set on Tenant/root, which no chart
+# renders. Each value has a test of its own elsewhere; these cases hold the
+# combination, which no other test renders.
+templates:
+  - templates/apps.yaml
+  - templates/bundles/system.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+set:
+  bundles:
+    system:
+      enabled: true
+      variant: isp-full
+  publishing:
+    externalIPs:
+      - 192.0.2.10
+      - 192.0.2.11
+  gateway:
+    enabled: true
+  ingress:
+    rootEnabled: false
+tests:
+  - it: tells every release that there is a Gateway and no root ingress
+    template: templates/apps.yaml
+    documentSelector:
+      path: metadata.name
+      value: cozystack-values
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*gateway-enabled:\s*"true"'
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*ingress-enabled:\s*"false"'
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*expose-external-ips:\s*"192\.0\.2\.10,192\.0\.2\.11"'
+
+  # The ingress application stays, because a tenant may still ask for an
+  # ingress of its own. ouroboros forwards to the root ingress-nginx, so it has
+  # nothing to do here.
+  - it: emits what tenants and the Gateway need, and nothing in front of the root ingress
+    template: templates/bundles/system.yaml
+    asserts:
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.tenant-application
+          any: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.gateway-application
+          any: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.ingress-application
+          any: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.ouroboros
+          any: true
+        not: true
+
+  - it: lets the operator drop the ingress application as well
+    template: templates/bundles/system.yaml
+    set:
+      bundles:
+        disabledPackages:
+          - cozystack.ingress-application
+    asserts:
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.tenant-application
+          any: true
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.ingress-application
+          any: true
+        not: true
