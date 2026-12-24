@@ -56,6 +56,14 @@
 {{-   end }}
 {{-   $_ := set $seen $net.name (printf "networks[%d]" $i) }}
 {{- end }}
+{{- range (prepend $networks $primary) }}
+{{-   if and .securityGroups (not $cozyplaneSDN) }}
+{{-     fail (printf "securityGroups of network %q name cozyplane SecurityGroups, but the cluster does not serve sdn.cozystack.io: security groups need the cozyplane networking variant" (.name | default "")) }}
+{{-   end }}
+{{- end }}
+{{- if and $primary.securityGroups (not $primaryVPC) }}
+{{-   fail "primaryNetwork.securityGroups names SecurityGroups of a VPC, but primaryNetwork names no VirtualPrivateCloud: name it in primaryNetwork.name" }}
+{{- end }}
 {{- $routeTable := .Values.routeTable | default "" }}
 {{- if $routeTable }}
 {{-   if not $cozyplaneSDN }}

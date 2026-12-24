@@ -34,6 +34,38 @@ set:
         - name: db
           ip: 10.20.0.8
 tests:
+  # cozyplane refuses groups on a secondary address: it takes its parent's.
+  - it: attaches each interface to its own security groups and no further address to any
+    template: templates/portclaim.yaml
+    set:
+      primaryNetwork:
+        name: front
+        securityGroups: [web, internal]
+        extraAddresses:
+          - {name: web, ip: 10.10.0.8}
+      networks:
+        - name: back
+          securityGroups: [db]
+          extraAddresses:
+            - {name: db, ip: 10.20.0.8}
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: spec.securityGroups
+          value: [web, internal]
+        documentSelector: {path: metadata.name, value: test-vm}
+      - equal:
+          path: spec.securityGroups
+          value: [db]
+        documentSelector: {path: metadata.name, value: test-vm.back}
+      - notExists:
+          path: spec.securityGroups
+        documentSelector: {path: metadata.name, value: test-vm.front.web}
+      - notExists:
+          path: spec.securityGroups
+        documentSelector: {path: metadata.name, value: test-vm.back.db}
+
   - it: renders a child claim of the primary interface for each of its addresses
     template: templates/portclaim.yaml
     documentSelector:

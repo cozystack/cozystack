@@ -5,7 +5,7 @@ annotations:
     - name: Chart Source
       url: https://github.com/aenix-io/go-robotlb/tree/main/charts/robotlb
 apiVersion: v2
-appVersion: 0.1.0
+appVersion: 0.2.0
 description: Hetzner Cloud Load Balancers for LoadBalancer Services on bare-metal
   Hetzner nodes
 home: https://github.com/aenix-io/go-robotlb
@@ -24,4 +24,4 @@ name: robotlb
 sources:
 - https://github.com/aenix-io/go-robotlb
 type: application
-version: 0.1.0
+version: 0.2.0

@@ -1,0 +1,39 @@
+# Lets a tenant list TenantModules across its whole subtree in one request.
+# cozystack-api returns only the namespaces where the caller may get
+# tenantmodules, so this role must never grant get: get is what the filter
+# asks the authorizer about, and granting it here would open every tenant.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tenantmodules-list
+rules:
+- apiGroups:
+  - core.cozystack.io
+  resources:
+  - tenantmodules
+  verbs:
+  - list
+  - watch
+---
+# Replicas older than the namespace filter return every tenant's modules to
+# anyone the binding admits, so the binding is a post-install/post-upgrade hook:
+# Helm creates it only after the release is ready, which includes the
+# Deployment rollout having replaced the old replicas, and weight 2 places it
+# after the hook that deletes the legacy cozystack-api DaemonSet, which waits
+# for the DaemonSet's pods to be gone (foreground cascading deletion).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tenantmodules-list-authenticated
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "2"
+    helm.sh/hook-delete-policy: before-hook-creation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tenantmodules-list
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: system:authenticated

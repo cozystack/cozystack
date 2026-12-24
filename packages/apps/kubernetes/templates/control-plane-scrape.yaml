@@ -43,6 +43,12 @@ metadata:
     {{- include "kubernetes.labels" . | nindent 4 }}
 spec:
   secretName: {{ $client }}
+  {{- /* cert-manager does not re-issue when the CA behind the Issuer
+         changes, so after a rotation of the cluster's CA the three
+         components refuse this certificate until its next renewal. A short
+         lifetime bounds that to a day. */}}
+  duration: 48h
+  renewBefore: 24h
   commonName: cozystack-monitoring
   subject:
     organizations:

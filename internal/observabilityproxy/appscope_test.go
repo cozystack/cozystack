@@ -83,7 +83,7 @@ func TestApplicationSelectorsExporterBranch(t *testing.T) {
 // another application or another namespace.
 func TestApplicationScopeSelects(t *testing.T) {
 	req := buildMetrics(t, "api/v1/query", url.Values{"query": {"up"}})
-	req.setScope(MetricsConfig{PlatformNamespacePrefix: "cozy-"}.applicationSelectors("tenant-a", "Postgres", "db.main", []string{"db-1"}, []string{"data-db-1"}))
+	req.setScope(MetricsConfig{PlatformNamespacePrefix: "cozy-"}.applicationSelectors("tenant-a", "Postgres", "db.main", []string{"db-1", "chi-clickhouse-db-clickhouse-0-0-0"}, []string{"data-db-1"}))
 	for _, s := range []struct {
 		labels  map[string]string
 		visible bool
@@ -93,6 +93,9 @@ func TestApplicationScopeSelects(t *testing.T) {
 		{map[string]string{"namespace": "tenant-a", "persistentvolumeclaim": "data-db-1"}, true},
 		{map[string]string{"namespace": "cozy-x", "pod": "exporter-0", "exported_namespace": "tenant-a", "exported_pod": "db-1"}, true},
 		{map[string]string{"namespace": "cozy-x", "exported_namespace": "tenant-a", "persistentvolumeclaim": "data-db-1"}, true},
+		// The ClickHouse operator's exporter, whose ServiceMonitor derives
+		// exported_pod from hostname.
+		{map[string]string{"namespace": "cozy-clickhouse-operator", "exported_namespace": "tenant-a", "chi": "clickhouse-db", "hostname": "chi-clickhouse-db-clickhouse-0-0.tenant-a.svc.cozy.local", "exported_pod": "chi-clickhouse-db-clickhouse-0-0-0"}, true},
 		// The exporter's other series of the namespace belong to the
 		// namespace root only.
 		{map[string]string{"namespace": "cozy-x", "exported_namespace": "tenant-a", "exported_pod": "other-1"}, false},

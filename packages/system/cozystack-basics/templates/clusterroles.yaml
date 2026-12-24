@@ -159,6 +159,11 @@ rules:
   - options
   - taps
   verbs: ["get", "list", "watch"]
+- apiGroups:
+  - core.cozystack.io
+  resources:
+  - tenantmodules
+  verbs: ["get", "list", "watch"]
 {{/* A Credential is the record of one account: who set its password and when,
      never the value. Mint and revoke are separate subresources granted at admin. */}}
 - apiGroups:
