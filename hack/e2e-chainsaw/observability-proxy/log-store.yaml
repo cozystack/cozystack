@@ -1,14 +1,16 @@
 # A single-node VictoriaLogs under the name the proxy dials for a namespace
-# whose logs belong to the root tenant: vlselect-generic.tenant-root, port
-# 9471. The e2e install leaves root monitoring off, so the real one does not
-# exist; the suite seeds this one itself instead of waiting for Fluent Bit,
-# which keeps the test about the proxy's scope rather than log collection.
+# whose logs belong to tenant A: vlselect-generic.tenant-test-logsa, port
+# 9471. The tenants have no Monitoring of their own, so no real store sits
+# there; the suite labels both namespaces to A's store and seeds this one
+# itself instead of waiting for Fluent Bit, which keeps the test about the
+# proxy's scope rather than log collection. The root tenant's store does
+# not stand in: the proxy refuses to read a tenant's logs from it.
 # The version is the one victoria-metrics-operator v0.68.4 deploys.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: e2e-observability-log-store
-  namespace: tenant-root
+  namespace: tenant-test-logsa
 spec:
   replicas: 1
   selector:
@@ -61,7 +63,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: vlselect-generic
-  namespace: tenant-root
+  namespace: tenant-test-logsa
 spec:
   selector:
     app.kubernetes.io/name: e2e-observability-log-store

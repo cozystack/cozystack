@@ -45,6 +45,23 @@ tests:
       - notExists:
           path: spec.mac
 
+  # An EndpointAttachment binds a claim only to the application these labels
+  # name, and the lineage webhook does not label PortClaims.
+  - it: labels the claim with the application it belongs to
+    template: templates/portclaim.yaml
+    release:
+      name: vm-instance-box
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            apps.cozystack.io/application.group: apps.cozystack.io
+            apps.cozystack.io/application.kind: VMInstance
+            apps.cozystack.io/application.name: box
+
   - it: binds the VM's launcher pods to the claim
     template: templates/vm.yaml
     capabilities:

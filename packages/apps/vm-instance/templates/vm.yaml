@@ -124,14 +124,24 @@ spec:
           disks:{{ if not (or .Values.disks .Values.cloudInit .Values.sshKeys .Values.netplanDhcp) }} []{{ end }}
           {{- /* KubeVirt rejects two devices sharing a bootOrder, so a clash is
                  reported here with the disk names rather than surfacing as a
-                 webhook denial on the VirtualMachine. */}}
+                 webhook denial on the VirtualMachine.
+                 A hotpluggable disk takes no positional order. A disk attached to
+                 a running VM keeps the order it came with, so an order derived
+                 from a list that has since changed can be taken already, and
+                 libvirt then refuses to attach the disk. */}}
           {{- $bootOrderOwners := dict }}
-          {{- range $i, $disk := .Values.disks }}
-          {{- $bootOrder := int ($disk.bootOrder | default (add $i 1)) }}
+          {{- $position := 0 }}
+          {{- range $disk := .Values.disks }}
+          {{- if not $disk.hotpluggable }}
+          {{- $position = add $position 1 }}
+          {{- end }}
+          {{- $bootOrder := int ($disk.bootOrder | default (ternary 0 $position (default false $disk.hotpluggable))) }}
+          {{- if $bootOrder }}
           {{- with get $bootOrderOwners (toString $bootOrder) }}
           {{-   fail (printf "disks %q and %q both have bootOrder %d; boot orders must be unique" . $disk.name $bootOrder) }}
           {{- end }}
           {{- $_ := set $bootOrderOwners (toString $bootOrder) $disk.name }}
+          {{- end }}
           - name: {{ printf "disk-%s" $disk.name | quote }}
             {{- $dv := lookup "cdi.kubevirt.io/v1beta1" "DataVolume" $.Release.Namespace (printf "vm-disk-%s" $disk.name) }}
             {{- if $dv }}
@@ -143,7 +153,9 @@ spec:
             {{- else }}
             {{ $deviceKey }}: {}
             {{- end }}
+            {{- if $bootOrder }}
             bootOrder: {{ $bootOrder }}
+            {{- end }}
             {{- else }}
             {{-   fail (printf "Specified disk not exists in cluster: %s" .name) }}
             {{- end }}
@@ -173,15 +185,26 @@ spec:
             # keys will be injected into metadata part of cloud-init disk
             noCloud: {}
       {{- end }}
-      terminationGracePeriodSeconds: 30
+      {{- $grace := .Values.terminationGracePeriodSeconds }}
+      {{- if kindIs "invalid" $grace }}{{ $grace = 30 }}{{ end }}
+      {{- if or (not (or (kindIs "float64" $grace) (kindIs "int64" $grace) (kindIs "int" $grace))) (lt (float64 $grace) 0.0) (ne (float64 $grace) (floor (float64 $grace))) (ge (float64 $grace) 9.223372036854775808e18) }}
+      {{-   fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, from 0 to 9223372036854775807, got %v" $grace) }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ int64 $grace }}
 
       {{- include "virtual-machine.nodeAffinity" . | nindent 6 }}
 
       volumes:{{ if not (or .Values.disks .Values.cloudInit .Values.sshKeys .Values.netplanDhcp) }} []{{ end }}
       {{- range .Values.disks }}
+      {{- if and .hotpluggable (not (has (default "" .bus) (list "scsi" "virtio"))) }}
+      {{-   fail (printf "Disk %s: hotpluggable requires bus to be 'scsi' or 'virtio', got %q" .name (default "" .bus)) }}
+      {{- end }}
       - name: {{ printf "disk-%s" .name | quote }}
         dataVolume:
           name: {{ printf "vm-disk-%s" .name | quote }}
+          {{- if .hotpluggable }}
+          hotpluggable: true
+          {{- end }}
       {{- end }}
       {{- if or .Values.cloudInit .Values.sshKeys .Values.netplanDhcp }}
       - name: cloudinitdisk

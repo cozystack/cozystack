@@ -1,0 +1,156 @@
+Copy the tenant Service's loadBalancerSourceRanges to the infra LoadBalancer
+Service, when it is created and on every later change, a removal included.
+
+The field restricts which client addresses may reach a LoadBalancer. The
+provider dropped it, and the tenant cluster cannot apply it on its own: the
+traffic reaches a tenant node on the Service's NodePort, which the source
+ranges do not cover. The infra load balancer is the only place that sees the
+client's address together with the Service's address, so a Service that set
+the field was open to every address.
+
+Upstream: https://github.com/kubevirt/cloud-provider-kubevirt/pull/422, merged
+after the pinned commit, forwards the source ranges as part of a larger change
+that also stops copying the tenant's annotations, externalIPs and
+loadBalancerIP by default. This patch is the forwarding alone.
+Drop when: the pinned commit includes that pull request.
+
+diff --git a/pkg/provider/loadbalancer.go b/pkg/provider/loadbalancer.go
+index 4ae521a4a..f1febf3f1 100644
+--- a/pkg/provider/loadbalancer.go
++++ b/pkg/provider/loadbalancer.go
+@@ -74,9 +74,9 @@ func (lb *loadbalancer) EnsureLoadBalancer(ctx context.Context, clusterName stri
+ 	}
+ 
+ 	ports := lb.createLoadBalancerServicePorts(service)
+-	// LoadBalancer already exist, update the ports if changed
++	// LoadBalancer already exist, update the ports and the source ranges if changed
+ 	if lbService != nil {
+-		return &lbService.Status.LoadBalancer, lb.updateLoadBalancerServicePorts(ctx, lbService, ports)
++		return &lbService.Status.LoadBalancer, lb.updateLoadBalancerService(ctx, lbService, service, ports)
+ 	}
+ 
+ 	vmiLabels := map[string]string{
+@@ -124,7 +124,7 @@ func (lb *loadbalancer) EnsureLoadBalancer(ctx context.Context, clusterName stri
+ 	return &lbService.Status.LoadBalancer, nil
+ }
+ 
+-// UpdateLoadBalancer updates the ports in the LoadBalancer Service, if needed
++// UpdateLoadBalancer updates the ports and the source ranges in the LoadBalancer Service, if needed
+ // Implementations must treat the *v1.Service and *v1.Node
+ // parameters as read-only and not modify them.
+ // Parameter 'clusterName' is the name of the cluster as presented to kube-controller-manager
+@@ -141,13 +141,19 @@ func (lb *loadbalancer) UpdateLoadBalancer(ctx context.Context, clusterName stri
+ 	}
+ 
+ 	ports := lb.createLoadBalancerServicePorts(service)
+-	// LoadBalancer already exist, update the ports if changed
+-	return lb.updateLoadBalancerServicePorts(ctx, &lbService, ports)
++	// LoadBalancer already exist, update the ports and the source ranges if changed
++	return lb.updateLoadBalancerService(ctx, &lbService, service, ports)
+ }
+ 
+-func (lb *loadbalancer) updateLoadBalancerServicePorts(ctx context.Context, lbService *corev1.Service, ports []corev1.ServicePort) error {
+-	if !equality.Semantic.DeepEqual(ports, lbService.Spec.Ports) {
++// updateLoadBalancerService brings the ports and the source ranges of lbService in line with the
++// tenant's service. The source ranges follow every change, a removal included: they are an
++// access restriction, and one that stayed as it was when the Service was created would keep
++// admitting a range the tenant has since withdrawn.
++func (lb *loadbalancer) updateLoadBalancerService(ctx context.Context, lbService *corev1.Service, service *corev1.Service, ports []corev1.ServicePort) error {
++	if !equality.Semantic.DeepEqual(ports, lbService.Spec.Ports) ||
++		!equality.Semantic.DeepEqual(service.Spec.LoadBalancerSourceRanges, lbService.Spec.LoadBalancerSourceRanges) {
+ 		lbService.Spec.Ports = ports
++		lbService.Spec.LoadBalancerSourceRanges = service.Spec.LoadBalancerSourceRanges
+ 		if err := lb.client.Update(ctx, lbService); err != nil {
+ 			klog.Errorf("Failed to update LoadBalancer service: %v", err)
+ 			return err
+@@ -224,6 +230,10 @@ func (lb *loadbalancer) createLoadBalancerService(ctx context.Context, lbName st
+ 	if service.Spec.HealthCheckNodePort > 0 {
+ 		lbService.Spec.HealthCheckNodePort = service.Spec.HealthCheckNodePort
+ 	}
++	// The tenant's own proxy cannot apply the source ranges: the traffic reaches the tenant on
++	// a NodePort, which they do not cover. The infra load balancer is where the client's
++	// address meets the Service's address.
++	lbService.Spec.LoadBalancerSourceRanges = service.Spec.LoadBalancerSourceRanges
+ 
+ 	if err := lb.client.Create(ctx, lbService); err != nil {
+ 		klog.Errorf("Failed to create LB %s: %v", lbName, err)
+diff --git a/pkg/provider/loadbalancer_test.go b/pkg/provider/loadbalancer_test.go
+index c51df803e..dab0c8431 100644
+--- a/pkg/provider/loadbalancer_test.go
++++ b/pkg/provider/loadbalancer_test.go
+@@ -596,6 +596,75 @@ var _ = Describe("LoadBalancer", func() {
+ 			Expect(lbStatus.Ingress[0].IP).Should(Equal(loadBalancerIP))
+ 		})
+ 
++		It("Should create new Service with the source ranges of the tenant Service", func() {
++			restricted := tenantService.DeepCopy()
++			restricted.Spec.LoadBalancerSourceRanges = []string{"192.0.2.0/24", "198.51.100.7/32"}
++
++			c.EXPECT().
++				Get(ctx, client.ObjectKey{Name: "af6ebf1722bb111e9b210d663bd873d9", Namespace: "test"}, gomock.AssignableToTypeOf(&corev1.Service{})).
++				Return(notFoundErr)
++
++			infraService1 := generateInfraService(
++				tenantService,
++				[]corev1.ServicePort{
++					{Name: "port1", Protocol: corev1.ProtocolTCP, Port: 80, TargetPort: intstr.IntOrString{Type: intstr.Int, IntVal: 30001}},
++				},
++			)
++			infraService1.Spec.LoadBalancerSourceRanges = []string{"192.0.2.0/24", "198.51.100.7/32"}
++
++			c.EXPECT().Create(ctx, infraService1)
++
++			infraService2 := infraService1.DeepCopy()
++			infraService2.Status = corev1.ServiceStatus{
++				LoadBalancer: corev1.LoadBalancerStatus{
++					Ingress: []corev1.LoadBalancerIngress{{IP: loadBalancerIP}},
++				},
++			}
++			c.EXPECT().Get(
++				ctx,
++				client.ObjectKey{Name: "af6ebf1722bb111e9b210d663bd873d9", Namespace: "test"},
++				gomock.AssignableToTypeOf(&corev1.Service{}),
++			).Do(func(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) {
++				infraService2.DeepCopyInto(obj.(*corev1.Service))
++			})
++
++			lbStatus, err := lb.EnsureLoadBalancer(ctx, clusterName, restricted, nodes)
++			Expect(err).To(BeNil())
++			Expect(len(lbStatus.Ingress)).Should(Equal(1))
++		})
++
++		DescribeTable("Should update existing service with source ranges changed",
++			func(existing, wanted []string) {
++				ports := []corev1.ServicePort{
++					{Name: "port1", Protocol: corev1.ProtocolTCP, Port: 80, TargetPort: intstr.IntOrString{Type: intstr.Int, IntVal: 30001}},
++				}
++				restricted := tenantService.DeepCopy()
++				restricted.Spec.LoadBalancerSourceRanges = wanted
++
++				infraServiceExist := generateInfraService(tenantService, ports)
++				infraServiceExist.Spec.LoadBalancerSourceRanges = existing
++
++				c.EXPECT().Get(
++					ctx,
++					client.ObjectKey{Name: "af6ebf1722bb111e9b210d663bd873d9", Namespace: "test"},
++					gomock.AssignableToTypeOf(&corev1.Service{}),
++				).Do(func(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) {
++					infraServiceExist.DeepCopyInto(obj.(*corev1.Service))
++				})
++
++				infraService1 := generateInfraService(tenantService, ports)
++				infraService1.Spec.LoadBalancerSourceRanges = wanted
++
++				c.EXPECT().Update(ctx, infraService1)
++
++				_, err := lb.EnsureLoadBalancer(ctx, clusterName, restricted, nodes)
++				Expect(err).To(BeNil())
++			},
++			Entry("added", nil, []string{"192.0.2.0/24"}),
++			Entry("replaced", []string{"192.0.2.0/24"}, []string{"198.51.100.0/24"}),
++			Entry("removed", []string{"192.0.2.0/24"}, nil),
++		)
++
+ 		It("Should update existing service with no ports changed", func() {
+ 			port := 30001
+ 			infraServiceExist := generateInfraService(

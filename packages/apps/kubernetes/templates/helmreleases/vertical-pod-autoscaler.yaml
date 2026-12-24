@@ -1,10 +1,17 @@
 {{- define "cozystack.defaultVPAValues" -}}
 {{- $clusterDomain := (index .Values._cluster "cluster-domain") | default "cozy.local" }}
-{{- $targetTenant := .Values._namespace.monitoring }}
+{{- $targetTenant := include "kubernetes.monitoringStore" . }}
 vpaForVPA: false
 vertical-pod-autoscaler:
   recommender:
     extraArgs:
+      {{- if not $targetTenant }}
+      {{- /* No store holds this cluster's usage history, so the recommender
+             keeps it in VerticalPodAutoscalerCheckpoints in the cluster
+             itself, which a restart reads back. The chart's Prometheus
+             flags stay on the command line and go unused. */}}
+      storage: checkpoint
+      {{- else }}
       container-name-label: container
       container-namespace-label: namespace
       container-pod-name-label: pod
@@ -16,6 +23,7 @@ vertical-pod-autoscaler:
       pod-namespace-label: namespace
       prometheus-address: http://vmselect-shortterm.{{ $targetTenant }}.svc.{{ $clusterDomain }}:8481/select/0/prometheus/
       prometheus-cadvisor-job-name: cadvisor
+      {{- end }}
     resources:
       limits:
         memory: 1600Mi

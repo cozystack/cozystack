@@ -68,6 +68,10 @@ tracingCollector:
       cpu: 100m
       memory: 256Mi
 alerta:
+  # Off, Alerta and its database are not rendered (Helm deletes the
+  # database, with the alert history in it), and Alertmanager routes what no
+  # other receiver takes to the blackhole.
+  enabled: true
   # Alerta respun on a patched base (images/alerta); `make image` replaces this
   # upstream default with the cozystack build.
   image: docker.io/alerta/alerta-web:9.1.0@sha256:693845fb8a95a483c8c9d560786f661f5b6198e5ea0baa6ddf368a7e53c94f39
@@ -100,6 +104,9 @@ alerta:
       severities: []
       template: ""
 grafana:
+  # Off, Grafana, its database, datasources and dashboards are not rendered
+  # (Helm deletes the database, with the users and dashboards in it).
+  enabled: true
   # Upstream Grafana image, pinned by digest and routed through
   # cozy-lib.image (so mirrored-registry installs work). Plugins (VictoriaLogs
   # datasource + panels) are installed at startup via GF_INSTALL_PLUGINS from

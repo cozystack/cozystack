@@ -1,6 +1,6 @@
 suite: Alertmanager email receiver
 templates:
-  - templates/alerta/alerta.yaml
+  - templates/alertmanager/alertmanager.yaml
 
 release:
   name: monitoring

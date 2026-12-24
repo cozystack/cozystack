@@ -206,7 +206,7 @@ proxmox:
 ## @field {IngressNginxAddon} ingressNginx - Ingress-NGINX controller.
 ## @field {GPUOperatorAddon} gpuOperator - NVIDIA GPU Operator.
 ## @field {HAMiAddon} hami - HAMi GPU virtualization middleware.
-## @field {MonitoringAgentsAddon} monitoringAgents - Monitoring agents.
+## @field {MonitoringAgentsAddon} monitoringAgents - Monitoring agents. They ship to the Monitoring of the cluster's own tenant or of its nearest ancestor below tenant-root. Without one they ship only to destinations added through `valuesOverride`, and with none of those they ship nothing.
 ## @field {VerticalPodAutoscalerAddon} verticalPodAutoscaler - Vertical Pod Autoscaler. Installed and removed together with addons.monitoringAgents.enabled; this section only overrides its Helm values.
 ## @x-cozystack-no-enable-switch true
 ## @field {VeleroAddon} velero - Velero backup/restore addon.

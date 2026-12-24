@@ -1,0 +1,35 @@
+suite: vmagent queue volume warning
+# The render fails once the queue volume has less than a chunk file
+# (536871040 bytes) per remote write URL. The alert fires while it still
+# passes, once fewer than two more tenants (four URLs) fit: 20Gi holds 39
+# URLs, 50Gi 99.
+templates:
+  - templates/vmagent-queue-alert.yaml
+release:
+  name: monitoring-agents
+  namespace: cozy-monitoring
+set:
+  global:
+    target: tenant-root
+    tenantRouting: true
+tests:
+  - it: warns once fewer than two more tenants fit the volume
+    set:
+      vmagent.tenantRouting.storage: 20Gi
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[0].expr
+          value: count by (cluster, namespace, pod) (vmagent_remotewrite_pending_data_bytes{namespace="cozy-monitoring"}) > 35
+
+  - it: scales the warning with the volume
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[0].expr
+          pattern: '\) > 95$'
+
+  - it: renders no queue warning while routing is off
+    set:
+      global.tenantRouting: false
+    asserts:
+      - hasDocuments:
+          count: 0
