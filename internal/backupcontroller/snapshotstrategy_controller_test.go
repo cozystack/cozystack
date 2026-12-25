@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/scheme"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,7 +47,7 @@ func snapshotTestScheme() *runtime.Scheme {
 }
 
 func snapshotDynamic(s *runtime.Scheme, objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(s, map[schema.GroupVersionResource]string{
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(s, map[schema.GroupVersionResource]string{
 		volumeSnapshotClassGVR: "VolumeSnapshotClassList",
 		volumeSnapshotGVR:      "VolumeSnapshotList",
 		vmSnapshotGVR:          "VirtualMachineSnapshotList",
@@ -54,6 +55,15 @@ func snapshotDynamic(s *runtime.Scheme, objs ...runtime.Object) *dynamicfake.Fak
 		helmReleaseGVR:         "HelmReleaseList",
 		dataVolumeGVR:          "DataVolumeList",
 	}, objs...)
+	// The API server stamps both on create; the tracker stamps neither.
+	dyn.PrependReactor("create", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if obj, ok := action.(k8stesting.CreateAction).GetObject().(metav1.Object); ok && obj.GetUID() == "" {
+			obj.SetUID(types.UID(action.GetResource().Resource + "-" + obj.GetName() + "-uid"))
+			obj.SetCreationTimestamp(metav1.Now())
+		}
+		return false, nil, nil
+	})
+	return dyn
 }
 
 func volumeSnapshotClass(name, driver string, isDefault bool) *unstructured.Unstructured {
@@ -433,6 +443,69 @@ func TestVolumeSnapshotState_ErrorGrace(t *testing.T) {
 	vs.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-2 * volumeSnapshotErrorGrace)))
 	if _, failure := volumeSnapshotState(vs); failure != "conflict" {
 		t.Fatalf("a lasting error = %q, want it reported", failure)
+	}
+
+	errorTime := func(ago time.Duration) {
+		_ = unstructured.SetNestedField(vs.Object, time.Now().Add(-ago).UTC().Format(time.RFC3339), "status", "error", "time")
+	}
+	errorTime(time.Minute)
+	if _, failure := volumeSnapshotState(vs); failure != "" {
+		t.Fatalf("an error of a minute ago failed an older snapshot: %q", failure)
+	}
+	errorTime(volumeSnapshotErrorGrace + time.Minute)
+	if _, failure := volumeSnapshotState(vs); failure != "conflict" {
+		t.Fatalf("an error older than the grace = %q, want it reported", failure)
+	}
+}
+
+// ageSnapshot moves a snapshot object's creation into the past; the fake
+// client stamps none.
+func ageSnapshot(t *testing.T, r *BackupJobReconciler, gvr schema.GroupVersionResource, age time.Duration) {
+	t.Helper()
+	ri := r.Resource(gvr).Namespace(snapNS)
+	obj, err := ri.Get(context.Background(), "bj", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get snapshot: %v", err)
+	}
+	obj.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-age)))
+	if _, err := ri.Update(context.Background(), obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("age snapshot: %v", err)
+	}
+}
+
+func TestReconcileSnapshot_NeverReadyFailsJobAtTheDeadline(t *testing.T) {
+	disk := func() *BackupJobReconciler {
+		return newSnapshotBackupJobReconciler(append(diskClaim("data"), snapshotBackupJob(vmDiskAppKind, "data"), snapshotStrategy()),
+			volumeSnapshotClass("linstor-snapshots", csiDriver, true))
+	}
+	vm := func() *BackupJobReconciler {
+		return newSnapshotBackupJobReconciler(append(diskClaim("root"), snapshotBackupJob(vmInstanceKind, "web"), snapshotStrategy()),
+			vmInstanceApp("web", "root"), virtualMachine("vm-instance-web", "Always"), volumeSnapshotClass("linstor-snapshots", csiDriver, true))
+	}
+	for _, tc := range []struct {
+		name   string
+		r      *BackupJobReconciler
+		gvr    schema.GroupVersionResource
+		within time.Duration
+		past   time.Duration
+		status map[string]any
+	}{
+		{name: "a disk's snapshot", r: disk(), gvr: volumeSnapshotGVR, within: 4 * time.Minute, past: 6 * time.Minute, status: map[string]any{"readyToUse": false}},
+		{name: "a VM's snapshot KubeVirt calls Succeeded", r: vm(), gvr: vmSnapshotGVR, within: 9 * time.Minute, past: 11 * time.Minute,
+			status: map[string]any{"phase": "Succeeded", "readyToUse": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileSnapshotJob(t, tc.r)
+			setStatus(t, tc.r, tc.gvr, "bj", tc.status)
+			ageSnapshot(t, tc.r, tc.gvr, tc.within)
+			if j := reconcileSnapshotJob(t, tc.r); j.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning {
+				t.Fatalf("job %q %q before the deadline, want Running", j.Status.Phase, j.Status.Message)
+			}
+			ageSnapshot(t, tc.r, tc.gvr, tc.past)
+			if j := reconcileSnapshotJob(t, tc.r); j.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(j.Status.Message, "not ready to use within") {
+				t.Fatalf("job %q %q past the deadline, want Failed", j.Status.Phase, j.Status.Message)
+			}
+		})
 	}
 }
 

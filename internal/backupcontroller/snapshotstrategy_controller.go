@@ -55,6 +55,10 @@ const (
 	// its own status update clears by itself.
 	volumeSnapshotErrorGrace = 5 * time.Minute
 
+	// How long a snapshot may take to become ready when the strategy sets no
+	// failureDeadline. The same as KubeVirt's own default.
+	defaultSnapshotDeadline = 5 * time.Minute
+
 	// Consistency a Backup records for the snapshot it stands for.
 	snapshotConsistencyOffline    = "Offline"
 	snapshotConsistencyFilesystem = "FilesystemFrozen"
@@ -161,10 +165,23 @@ func (r *BackupJobReconciler) reconcileSnapshot(ctx context.Context, j *backupsv
 
 	var ready bool
 	var failure string
+	deadline := defaultSnapshotDeadline
+	if d := strategy.Spec.FailureDeadline; d != nil && d.Duration > 0 {
+		deadline = d.Duration
+	}
 	if appKind == vmDiskAppKind {
 		ready, failure = volumeSnapshotState(obj)
 	} else {
 		ready, failure = vmSnapshotState(obj)
+		// KubeVirt enforces the deadline itself up to the moment the volumes
+		// are snapshotted, and has none for them to become ready after that.
+		deadline += volumeSnapshotErrorGrace
+	}
+	if !ready && failure == "" && time.Since(obj.GetCreationTimestamp().Time) > deadline {
+		failure = fmt.Sprintf("not ready to use within %s", deadline)
+		if msg, _, _ := unstructured.NestedString(obj.Object, "status", "error", "message"); msg != "" {
+			failure += ": " + msg
+		}
 	}
 	if failure != "" {
 		// The snapshot is deleted by deleteFailedJobSnapshot once the Failed
@@ -445,7 +462,15 @@ func volumeSnapshotState(vs *unstructured.Unstructured) (bool, string) {
 	if !found {
 		return false, ""
 	}
-	if created := vs.GetCreationTimestamp(); time.Since(created.Time) < volumeSnapshotErrorGrace {
+	// The grace is for the error to clear, so it runs from the error: a
+	// snapshot that was slow to begin with gets it in full.
+	since := vs.GetCreationTimestamp().Time
+	if s, _, _ := unstructured.NestedString(vs.Object, "status", "error", "time"); s != "" {
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			since = t
+		}
+	}
+	if time.Since(since) < volumeSnapshotErrorGrace {
 		return false, ""
 	}
 	if msg == "" {
