@@ -59,7 +59,7 @@ type ConfigSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	RouteTable string `json:"routeTable"`
-	// DNS servers the VM gets over DHCP, up to three IP addresses. Empty gives it the cluster DNS. With servers set, the VM no longer resolves cluster service names, unless one of them does. A change takes effect at the next start of the VM.
+	// DNS servers the VM gets over DHCP, up to three IPv4 addresses. Empty gives it the cluster DNS. With servers set, the VM no longer resolves cluster service names, unless one of them does and the name is a full one. A change takes effect at the next start of the VM, and until then KubeVirt applies no change of CPU or memory to the running VM.
 	// +kubebuilder:default:={}
 	// +kubebuilder:validation:MaxItems=3
 	DnsServers []string `json:"dnsServers,omitempty"`

@@ -264,7 +264,7 @@
       "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "dnsServers": {
-      "description": "DNS servers the VM gets over DHCP, up to three IP addresses. Empty gives it the cluster DNS. With servers set, the VM no longer resolves cluster service names, unless one of them does. A change takes effect at the next start of the VM.",
+      "description": "DNS servers the VM gets over DHCP, up to three IPv4 addresses. Empty gives it the cluster DNS. With servers set, the VM no longer resolves cluster service names, unless one of them does and the name is a full one. A change takes effect at the next start of the VM, and until then KubeVirt applies no change of CPU or memory to the running VM.",
       "type": "array",
       "default": [],
       "maxItems": 3,

@@ -341,7 +341,13 @@ spec:
       terminationGracePeriodSeconds: {{ int64 $grace }}
       {{- with .Values.dnsServers }}
       {{- /* KubeVirt's DHCP server offers the guest the nameservers of the
-             launcher pod, on every bridge-bound interface. */}}
+             launcher pod, on every bridge-bound interface. It speaks DHCPv4
+             only there, so a VM given an IPv6 server would get none. */}}
+      {{- range . }}
+      {{-   if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$" (toString .)) }}
+      {{-     fail (printf "dnsServers: %q is not an IPv4 address; a VM can be given only IPv4 DNS servers" (toString .)) }}
+      {{-   end }}
+      {{- end }}
       dnsPolicy: None
       dnsConfig:
         nameservers: {{- toYaml . | nindent 8 }}
