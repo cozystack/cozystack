@@ -134,7 +134,7 @@ func (r *BackupJobReconciler) reconcileSnapshot(ctx context.Context, j *backupsv
 	case apierrors.IsNotFound(err):
 		var msg string
 		if appKind == vmDiskAppKind {
-			msg, err = r.createVolumeSnapshot(ctx, j, strategy)
+			msg, err = r.createVolumeSnapshot(ctx, j)
 		} else {
 			msg, err = r.createVMSnapshot(ctx, j, strategy)
 		}
@@ -255,14 +255,14 @@ func snapshotObjectMeta(j *backupsv1alpha1.BackupJob, res snapshotResources) (ma
 
 // createVolumeSnapshot snapshots the PVC of a VMDisk. A non-empty message is
 // a reason the snapshot cannot be taken, which fails the job.
-func (r *BackupJobReconciler) createVolumeSnapshot(ctx context.Context, j *backupsv1alpha1.BackupJob, strategy *strategyv1alpha1.Snapshot) (string, error) {
+func (r *BackupJobReconciler) createVolumeSnapshot(ctx context.Context, j *backupsv1alpha1.BackupJob) (string, error) {
 	appName := j.Spec.ApplicationRef.Name
 	pvcName := vmDiskNamePrefix + appName
 	vol, driver, msg, err := r.diskVolume(ctx, j.Namespace, pvcName)
 	if err != nil || msg != "" {
 		return msg, err
 	}
-	className, msg, err := r.volumeSnapshotClassFor(ctx, driver, pvcName, strategy.Spec.VolumeSnapshotClassName)
+	className, msg, err := r.volumeSnapshotClassFor(ctx, driver, pvcName)
 	if err != nil || msg != "" {
 		return msg, err
 	}
@@ -335,7 +335,7 @@ func (r *BackupJobReconciler) createVMSnapshot(ctx context.Context, j *backupsv1
 		if err != nil || msg != "" {
 			return msg, err
 		}
-		if _, msg, err := r.volumeSnapshotClassFor(ctx, driver, dv.DataVolumeName, ""); err != nil || msg != "" {
+		if _, msg, err := r.volumeSnapshotClassFor(ctx, driver, dv.DataVolumeName); err != nil || msg != "" {
 			return msg, err
 		}
 		res.Volumes = append(res.Volumes, vol)
@@ -411,9 +411,11 @@ func (r *BackupJobReconciler) diskVolume(ctx context.Context, ns, pvcName string
 }
 
 // volumeSnapshotClassFor returns the VolumeSnapshotClass a snapshot of a
-// volume of the given CSI driver uses: the requested one, else the driver's
-// default, else its only class. A non-empty message says why there is none.
-func (r *BackupJobReconciler) volumeSnapshotClassFor(ctx context.Context, driver, pvcName, requested string) (string, string, error) {
+// volume of the given CSI driver uses: the driver's default, else its only
+// class. KubeVirt picks the class of a VM's volumes itself and takes no hint,
+// so there is no way to name one here either. A non-empty message says why
+// there is none.
+func (r *BackupJobReconciler) volumeSnapshotClassFor(ctx context.Context, driver, pvcName string) (string, string, error) {
 	list, err := r.Resource(volumeSnapshotClassGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
@@ -424,12 +426,6 @@ func (r *BackupJobReconciler) volumeSnapshotClassFor(ctx context.Context, driver
 	var candidates, defaults []string
 	for _, c := range list.Items {
 		d, _, _ := unstructured.NestedString(c.Object, "driver")
-		if requested != "" && c.GetName() == requested {
-			if d != driver {
-				return "", fmt.Sprintf("VolumeSnapshotClass %q is for CSI driver %q, but PVC %s is provisioned by %q", requested, d, pvcName, driver), nil
-			}
-			return requested, "", nil
-		}
 		if d != driver {
 			continue
 		}
@@ -441,8 +437,6 @@ func (r *BackupJobReconciler) volumeSnapshotClassFor(ctx context.Context, driver
 	sort.Strings(candidates)
 	sort.Strings(defaults)
 	switch {
-	case requested != "":
-		return "", fmt.Sprintf("VolumeSnapshotClass %q named by the Snapshot strategy does not exist", requested), nil
 	case len(candidates) == 0:
 		return "", fmt.Sprintf("no VolumeSnapshotClass exists for CSI driver %q, which provisions PVC %s, so its storage cannot be snapshotted; nothing was created", driver, pvcName), nil
 	case len(defaults) == 1:
@@ -450,8 +444,8 @@ func (r *BackupJobReconciler) volumeSnapshotClassFor(ctx context.Context, driver
 	case len(candidates) == 1:
 		return candidates[0], "", nil
 	default:
-		return "", fmt.Sprintf("CSI driver %q has several VolumeSnapshotClasses (%s) and not exactly one marked default; set volumeSnapshotClassName on the Snapshot strategy",
-			driver, strings.Join(candidates, ", ")), nil
+		return "", fmt.Sprintf("CSI driver %q has several VolumeSnapshotClasses (%s) and not exactly one marked default; mark exactly one with %s=true",
+			driver, strings.Join(candidates, ", "), defaultVolumeSnapshotClassAnnotation), nil
 	}
 }
 

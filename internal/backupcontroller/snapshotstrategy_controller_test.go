@@ -387,11 +387,10 @@ func TestReconcileSnapshot_MissingVMFailsJob(t *testing.T) {
 
 func TestVolumeSnapshotClassFor(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		classes   []runtime.Object
-		requested string
-		want      string
-		wantMsg   string
+		name    string
+		classes []runtime.Object
+		want    string
+		wantMsg string
 	}{
 		{name: "the driver's default", classes: []runtime.Object{
 			volumeSnapshotClass("a", csiDriver, false), volumeSnapshotClass("b", csiDriver, true)}, want: "b"},
@@ -399,16 +398,11 @@ func TestVolumeSnapshotClassFor(t *testing.T) {
 		{name: "a default of another driver does not count", classes: []runtime.Object{
 			volumeSnapshotClass("a", "other", true)}, wantMsg: "no VolumeSnapshotClass exists for CSI driver"},
 		{name: "several and no default", classes: []runtime.Object{
-			volumeSnapshotClass("a", csiDriver, false), volumeSnapshotClass("b", csiDriver, false)}, wantMsg: "set volumeSnapshotClassName"},
-		{name: "the requested class", classes: []runtime.Object{
-			volumeSnapshotClass("a", csiDriver, true), volumeSnapshotClass("b", csiDriver, false)}, requested: "b", want: "b"},
-		{name: "a requested class of another driver", classes: []runtime.Object{
-			volumeSnapshotClass("b", "other", false)}, requested: "b", wantMsg: `is for CSI driver "other"`},
-		{name: "a requested class that does not exist", requested: "b", wantMsg: "does not exist"},
+			volumeSnapshotClass("a", csiDriver, false), volumeSnapshotClass("b", csiDriver, false)}, wantMsg: "mark exactly one with"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapshotBackupJobReconciler(nil, tc.classes...)
-			got, msg, err := r.volumeSnapshotClassFor(context.Background(), csiDriver, "vm-disk-data", tc.requested)
+			got, msg, err := r.volumeSnapshotClassFor(context.Background(), csiDriver, "vm-disk-data")
 			if err != nil {
 				t.Fatalf("volumeSnapshotClassFor: %v", err)
 			}

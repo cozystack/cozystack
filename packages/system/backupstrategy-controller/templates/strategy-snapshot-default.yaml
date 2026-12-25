@@ -12,9 +12,6 @@ kind: Snapshot
 metadata:
   name: cozy-default-snapshot
 spec:
-  {{- with .Values.snapshot.volumeSnapshotClassName }}
-  volumeSnapshotClassName: {{ . | quote }}
-  {{- end }}
   {{- with .Values.snapshot.failureDeadline }}
   failureDeadline: {{ . | quote }}
   {{- end }}

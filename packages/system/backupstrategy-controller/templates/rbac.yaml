@@ -258,8 +258,8 @@ rules:
 - apiGroups: ["storage.k8s.io"]
   resources: ["storageclasses"]
   verbs: ["get"]
-# A VMDisk snapshot is a CSI VolumeSnapshot, of the class the strategy names
-# or the default one of the disk's driver.
+# A VMDisk snapshot is a CSI VolumeSnapshot, of the default class of the
+# disk's driver.
 - apiGroups: ["snapshot.storage.k8s.io"]
   resources: ["volumesnapshots"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

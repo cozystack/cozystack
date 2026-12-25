@@ -54,7 +54,6 @@ tests:
   - it: "the default Strategy renders the values and no bucket endpoint"
     set:
       backupStorage.bucketNameOverride: offline
-      snapshot.volumeSnapshotClassName: linstor-snapshots
       snapshot.failureDeadline: 2m
     template: templates/strategy-snapshot-default.yaml
     asserts:
@@ -64,23 +63,12 @@ tests:
           path: metadata.name
           value: cozy-default-snapshot
       - equal:
-          path: spec.volumeSnapshotClassName
-          value: linstor-snapshots
-      - equal:
           path: spec.failureDeadline
           value: 2m
       # Nothing ties a snapshot to the platform bucket; the default-objects
       # gate does not compare an endpoint on it.
       - notExists:
           path: metadata.annotations["backups.cozystack.io/endpoint"]
-
-  - it: "an empty class name is left out, so the driver picks the disk driver's default"
-    set:
-      backupStorage.bucketNameOverride: offline
-    template: templates/strategy-snapshot-default.yaml
-    asserts:
-      - notExists:
-          path: spec.volumeSnapshotClassName
 
   - it: "the gate is told to repair the default Snapshot, which no gated class routes to"
     template: templates/deployment.yaml
