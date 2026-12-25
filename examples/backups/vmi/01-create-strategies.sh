@@ -35,6 +35,8 @@ spec:
         - helmreleases.helm.toolkit.fluxcd.io
         - virtualmachines.kubevirt.io
         - virtualmachineinstances.kubevirt.io
+        # cozyplane PortClaims keep the VM's address and MAC
+        - portclaims.sdn.cozystack.io
         - pods
         - persistentvolumeclaims
         - configmaps
@@ -60,6 +62,8 @@ spec:
         - helmreleases.helm.toolkit.fluxcd.io
         - virtualmachines.kubevirt.io
         - virtualmachineinstances.kubevirt.io
+        # cozyplane PortClaims keep the VM's address and MAC
+        - portclaims.sdn.cozystack.io
         # Required by kubevirt-velero-plugin for running VMs ("launcher pod must be in backup").
         - pods
         # Required by kubevirt-velero-plugin requires DV to be in backup of VM, but it excludes in restores
