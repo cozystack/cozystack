@@ -23,7 +23,10 @@ import (
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
-const snapRestoreUID = "rj-uid"
+const (
+	snapRestoreUID = "rj-uid"
+	snapObjectUID  = "snap-uid"
+)
 
 func snapshotBackup(kind, app, objKind string, res snapshotResources) *backupsv1alpha1.Backup {
 	raw, _ := json.Marshal(res)
@@ -33,7 +36,7 @@ func snapshotBackup(kind, app, objKind string, res snapshotResources) *backupsv1
 			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: new("apps.cozystack.io"), Kind: kind, Name: app},
 			StrategyRef: corev1.TypedLocalObjectReference{APIGroup: new(strategyv1alpha1.GroupVersion.Group),
 				Kind: strategyv1alpha1.SnapshotStrategyKind, Name: "cozy-default-snapshot"},
-			DriverMetadata: map[string]string{snapshotKindMetadataKey: objKind, snapshotNameMetadataKey: "bj"},
+			DriverMetadata: map[string]string{snapshotKindMetadataKey: objKind, snapshotNameMetadataKey: "bj", snapshotUIDMetadataKey: snapObjectUID},
 		},
 		Status: backupsv1alpha1.BackupStatus{Phase: backupsv1alpha1.BackupPhaseReady, UnderlyingResources: &runtime.RawExtension{Raw: raw}},
 	}
@@ -66,7 +69,7 @@ func snapshotRestoreJob(opts string, target *corev1.TypedLocalObjectReference) *
 func readyVolumeSnapshot(ready bool) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "snapshot.storage.k8s.io/v1", "kind": volumeSnapshotKind,
-		"metadata": map[string]any{"name": "bj", "namespace": snapNS},
+		"metadata": map[string]any{"name": "bj", "namespace": snapNS, "uid": snapObjectUID},
 		"status":   map[string]any{"readyToUse": ready, "restoreSize": "12Gi"},
 	}}
 }
@@ -74,7 +77,7 @@ func readyVolumeSnapshot(ready bool) *unstructured.Unstructured {
 func readyVMSnapshot() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "snapshot.kubevirt.io/v1beta1", "kind": vmSnapshotKind,
-		"metadata": map[string]any{"name": "bj", "namespace": snapNS},
+		"metadata": map[string]any{"name": "bj", "namespace": snapNS, "uid": snapObjectUID},
 		"status":   map[string]any{"phase": "Succeeded", "readyToUse": true},
 	}}
 }
@@ -461,5 +464,38 @@ func TestReconcileRestoreJob_SnapshotNeedsNoBucketCredentials(t *testing.T) {
 	}
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
 		t.Fatalf("restore held without bucket credentials: %+v", rj.Status)
+	}
+}
+
+// A snapshot deleted and taken again under the same name holds other data
+// than the Backup says.
+func TestSnapshotRestore_RefusesASnapshotReplacedUnderItsName(t *testing.T) {
+	replaced := func(u *unstructured.Unstructured) *unstructured.Unstructured {
+		u.SetUID("another-snap-uid")
+		return u
+	}
+	disk := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	vm := snapshotBackup(vmInstanceKind, "web", vmSnapshotKind, diskResources("root"))
+	for _, tc := range []struct {
+		name   string
+		backup *backupsv1alpha1.Backup
+		target *corev1.TypedLocalObjectReference
+		snap   *unstructured.Unstructured
+	}{
+		{name: "disk", backup: disk, snap: replaced(readyVolumeSnapshot(true))},
+		{name: "new disk", backup: disk, target: newDiskTarget, snap: replaced(readyVolumeSnapshot(true))},
+		{name: "VM", backup: vm, snap: replaced(readyVMSnapshot())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objs := append(diskClaim("data"), diskClaim("root")...)
+			r := newSnapshotRestoreReconciler(append(objs, tc.backup, snapshotRestoreJob("", tc.target)), tc.snap,
+				virtualMachine("vm-instance-web", "Always"), makeUnstructuredHelmRelease("vm-instance-web", snapNS, nil),
+				makeUnstructuredHelmRelease("vm-disk-root", snapNS, nil), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+			rj := runSnapshotRestore(t, r, tc.backup, 5)
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "replaced under the same name") ||
+				!strings.Contains(rj.Status.Message, "nothing was changed") {
+				t.Fatalf("job %q %q, want Failed with nothing changed", rj.Status.Phase, rj.Status.Message)
+			}
+		})
 	}
 }

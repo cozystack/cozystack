@@ -128,7 +128,7 @@ func (e newDiskRefusal) Error() string { return string(e) }
 // createNewDiskClaim creates the new disk's claim from the snapshot, shaped
 // as the claim the snapshot was taken of and sized to what it restores to.
 func (r *RestoreJobReconciler) createNewDiskClaim(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, vsName, claimName string) error {
-	unrestorable, restoreSize, err := r.volumeSnapshotForRestore(ctx, backup.Namespace, vsName)
+	unrestorable, restoreSize, err := r.volumeSnapshotForRestore(ctx, backup, vsName)
 	if err != nil {
 		return err
 	}

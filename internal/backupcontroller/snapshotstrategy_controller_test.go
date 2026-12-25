@@ -231,6 +231,9 @@ func TestReconcileSnapshot_VMDisk(t *testing.T) {
 	if backup.Status.Artifact != nil {
 		t.Errorf("Backup has artifact %+v; nothing left the storage", backup.Status.Artifact)
 	}
+	if !isSnapshotOf(vs, backup) {
+		t.Errorf("driverMetadata %v does not record the snapshot's UID %q", backup.Spec.DriverMetadata, vs.GetUID())
+	}
 	if backup.Spec.DriverMetadata[snapshotKindMetadataKey] != volumeSnapshotKind || backup.Spec.DriverMetadata[snapshotNameMetadataKey] != "bj" {
 		t.Errorf("driverMetadata %v, want the VolumeSnapshot bj", backup.Spec.DriverMetadata)
 	}
@@ -513,38 +516,24 @@ func TestCleanupSnapshotBackup(t *testing.T) {
 	s := snapshotTestScheme()
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(volumeSnapshotGVR.GroupVersion().WithKind(volumeSnapshotKind), meta.RESTScopeNamespace)
-	vs := func(owner string) *unstructured.Unstructured {
-		u := &unstructured.Unstructured{}
-		u.SetGroupVersionKind(volumeSnapshotGVR.GroupVersion().WithKind(volumeSnapshotKind))
-		u.SetNamespace(snapNS)
-		u.SetName("bj")
-		if owner != "" {
-			u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "backups.cozystack.io/v1alpha1", Kind: "Backup", Name: "bj", UID: types.UID("uid-" + owner)}})
-		}
-		return u
-	}
-	backup := &backupsv1alpha1.Backup{
-		ObjectMeta: metav1.ObjectMeta{Name: "bj", Namespace: snapNS, UID: "uid-mine"},
-		Spec: backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{
-			snapshotKindMetadataKey: volumeSnapshotKind, snapshotNameMetadataKey: "bj",
-		}},
-	}
 	for _, tc := range []struct {
-		name  string
-		owner string
-		gone  bool
+		name     string
+		recorded string
+		gone     bool
 	}{
-		{name: "its own snapshot is deleted", owner: "mine", gone: true},
-		{name: "a snapshot without owner is deleted", gone: true},
-		{name: "another Backup's snapshot is kept", owner: "other"},
+		{name: "the snapshot it recorded is deleted", recorded: snapObjectUID, gone: true},
+		{name: "another snapshot under its name is kept", recorded: "an-earlier-uid"},
+		{name: "a snapshot it cannot tell is its own is kept"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := clientfake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(vs(tc.owner)).Build()
+			backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+			backup.Spec.DriverMetadata[snapshotUIDMetadataKey] = tc.recorded
+			c := clientfake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(readyVolumeSnapshot(true)).Build()
 			r := &BackupReconciler{Client: c, Scheme: s}
 			if err := r.cleanupSnapshotBackup(context.Background(), backup); err != nil {
 				t.Fatalf("cleanupSnapshotBackup: %v", err)
 			}
-			err := c.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "bj"}, vs(""))
+			err := c.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "bj"}, readyVolumeSnapshot(true))
 			if gone := err != nil; gone != tc.gone {
 				t.Fatalf("snapshot gone = %v (err %v), want %v", gone, err, tc.gone)
 			}

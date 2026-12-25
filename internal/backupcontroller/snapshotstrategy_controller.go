@@ -42,6 +42,9 @@ const (
 	// the Backup's namespace.
 	snapshotKindMetadataKey = "strategy.backups.cozystack.io/snapshot-kind"
 	snapshotNameMetadataKey = "strategy.backups.cozystack.io/snapshot-name"
+	// The object's UID: a name can be taken again once its object is gone,
+	// and the object found under it is then not what the Backup recorded.
+	snapshotUIDMetadataKey = "strategy.backups.cozystack.io/snapshot-uid"
 
 	// The snapshot object is named after the BackupJob, and a job name can
 	// be reused once the job is deleted. The UID tells this job's snapshot
@@ -544,6 +547,7 @@ func (r *BackupJobReconciler) ensureSnapshotBackup(ctx context.Context, j *backu
 			DriverMetadata: map[string]string{
 				snapshotKindMetadataKey: objKind,
 				snapshotNameMetadataKey: obj.GetName(),
+				snapshotUIDMetadataKey:  string(obj.GetUID()),
 			},
 		},
 		Status: backupsv1alpha1.BackupStatus{
@@ -564,6 +568,7 @@ func (r *BackupJobReconciler) ensureSnapshotBackup(ctx context.Context, j *backu
 		return nil, "", err
 	}
 	if existing.Spec.DriverMetadata[snapshotKindMetadataKey] != objKind || existing.Spec.DriverMetadata[snapshotNameMetadataKey] != obj.GetName() ||
+		existing.Spec.DriverMetadata[snapshotUIDMetadataKey] != string(obj.GetUID()) ||
 		existing.Spec.StrategyRef.Kind != strategyv1alpha1.SnapshotStrategyKind {
 		return nil, fmt.Sprintf("Backup %s/%s already exists and does not stand for %s %s", j.Namespace, j.Name, objKind, obj.GetName()), nil
 	}
@@ -631,6 +636,13 @@ func snapshotRefOf(backup *backupsv1alpha1.Backup) (schema.GroupVersionResource,
 	return schema.GroupVersionResource{}, "", false
 }
 
+// isSnapshotOf reports whether obj is the snapshot backup recorded, rather
+// than a later one that took the same name.
+func isSnapshotOf(obj metav1.Object, backup *backupsv1alpha1.Backup) bool {
+	uid := backup.Spec.DriverMetadata[snapshotUIDMetadataKey]
+	return uid != "" && string(obj.GetUID()) == uid
+}
+
 // cleanupSnapshotBackup deletes the snapshot of a Backup being deleted. The
 // owner reference would have the garbage collector do the same; deleting it
 // here also covers a Backup whose owner reference was never written.
@@ -644,9 +656,6 @@ func (r *BackupReconciler) cleanupSnapshotBackup(ctx context.Context, backup *ba
 	obj.SetGroupVersionKind(gvr.GroupVersion().WithKind(backup.Spec.DriverMetadata[snapshotKindMetadataKey]))
 	obj.SetNamespace(backup.Namespace)
 	obj.SetName(name)
-	// Only a snapshot this Backup owns, or one that names no owner: a
-	// snapshot of that name owned by another Backup is not this one's.
-	precondition := client.Preconditions{}
 	current := obj.DeepCopy()
 	if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: name}, current); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
@@ -654,14 +663,11 @@ func (r *BackupReconciler) cleanupSnapshotBackup(ctx context.Context, backup *ba
 		}
 		return fmt.Errorf("get %s %s/%s: %w", obj.GetKind(), backup.Namespace, name, err)
 	}
-	for _, ref := range current.GetOwnerReferences() {
-		if ref.Kind == "Backup" && ref.UID != backup.UID {
-			return nil
-		}
+	if !isSnapshotOf(current, backup) {
+		return nil
 	}
 	uid := current.GetUID()
-	precondition.UID = &uid
-	if err := r.Delete(ctx, current, precondition); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.Delete(ctx, current, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete %s %s/%s: %w", obj.GetKind(), backup.Namespace, name, err)
 	}
 	return nil

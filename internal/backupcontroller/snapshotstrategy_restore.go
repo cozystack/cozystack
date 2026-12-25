@@ -135,7 +135,7 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 	restored := err == nil && pvc.Annotations[restoredByRestoreJobUIDAnnotation] == string(restoreJob.UID)
 
 	if !restored {
-		unrestorable, restoreSize, err := r.volumeSnapshotForRestore(ctx, ns, vsName)
+		unrestorable, restoreSize, err := r.volumeSnapshotForRestore(ctx, backup, vsName)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -195,7 +195,7 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, err
 	default:
-		unrestorable, err := r.vmSnapshotForRestore(ctx, ns, snapName)
+		unrestorable, err := r.vmSnapshotForRestore(ctx, backup, snapName)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -398,13 +398,17 @@ func snapshotVolumeOf(backup *backupsv1alpha1.Backup, pvcName string) (snapshotV
 // volumeSnapshotForRestore says why a VolumeSnapshot cannot be restored, or
 // "" with the size it restores to. Checked before preparation takes the disk
 // apart.
-func (r *RestoreJobReconciler) volumeSnapshotForRestore(ctx context.Context, ns, name string) (string, string, error) {
+func (r *RestoreJobReconciler) volumeSnapshotForRestore(ctx context.Context, backup *backupsv1alpha1.Backup, name string) (string, string, error) {
+	ns := backup.Namespace
 	vs, err := r.Resource(volumeSnapshotGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Sprintf("VolumeSnapshot %s/%s not found", ns, name), "", nil
 		}
 		return "", "", err
+	}
+	if !isSnapshotOf(vs, backup) {
+		return fmt.Sprintf("VolumeSnapshot %s/%s is not the one Backup %s recorded: it was replaced under the same name", ns, name, backup.Name), "", nil
 	}
 	if ready, _ := volumeSnapshotState(vs); !ready {
 		return fmt.Sprintf("VolumeSnapshot %s/%s is not ready to use", ns, name), "", nil
@@ -415,13 +419,17 @@ func (r *RestoreJobReconciler) volumeSnapshotForRestore(ctx context.Context, ns,
 
 // vmSnapshotForRestore says why a VirtualMachineSnapshot cannot be restored,
 // or "".
-func (r *RestoreJobReconciler) vmSnapshotForRestore(ctx context.Context, ns, name string) (string, error) {
+func (r *RestoreJobReconciler) vmSnapshotForRestore(ctx context.Context, backup *backupsv1alpha1.Backup, name string) (string, error) {
+	ns := backup.Namespace
 	s, err := r.Resource(vmSnapshotGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Sprintf("VirtualMachineSnapshot %s/%s not found", ns, name), nil
 		}
 		return "", err
+	}
+	if !isSnapshotOf(s, backup) {
+		return fmt.Sprintf("VirtualMachineSnapshot %s/%s is not the one Backup %s recorded: it was replaced under the same name", ns, name, backup.Name), nil
 	}
 	if ready, _ := vmSnapshotState(s); !ready {
 		return fmt.Sprintf("VirtualMachineSnapshot %s/%s is not ready to use", ns, name), nil
