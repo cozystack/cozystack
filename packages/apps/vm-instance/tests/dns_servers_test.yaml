@@ -1,0 +1,61 @@
+suite: vm-instance DNS servers
+
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+tests:
+  - it: keeps the cluster DNS by default
+    asserts:
+      - notExists: {path: spec.template.spec.dnsPolicy}
+      - notExists: {path: spec.template.spec.dnsConfig}
+  - it: gives the VM its own DNS servers
+    set:
+      dnsServers: [192.0.2.53, 198.51.100.53]
+    asserts:
+      - equal: {path: spec.template.spec.dnsPolicy, value: None}
+      - equal:
+          path: spec.template.spec.dnsConfig
+          value: {nameservers: [192.0.2.53, 198.51.100.53]}
+  - it: rejects more servers than a pod takes
+    set:
+      dnsServers: [192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4]
+    asserts:
+      - failedTemplate: {errorPattern: "maxItems"}
+  - it: refuses an IPv6 server
+    set:
+      dnsServers: [192.0.2.53, "2001:db8::53"]
+    asserts:
+      - failedTemplate: {errorPattern: 'dnsServers: "2001:db8::53" is not an IPv4 address'}
+  - it: refuses a host name
+    set:
+      dnsServers: [192.0.2.53, "dns.example.org"]
+    asserts:
+      - failedTemplate: {errorPattern: 'dnsServers: "dns.example.org" is not an IPv4 address'}
+  - it: refuses an empty entry
+    set:
+      dnsServers: [192.0.2.53, ""]
+    asserts:
+      - failedTemplate: {errorPattern: 'dnsServers: "" is not an IPv4 address'}
+  - it: refuses a malformed address
+    set:
+      dnsServers: [192.0.2.53, "192.0.2.256"]
+    asserts:
+      - failedTemplate: {errorPattern: 'dnsServers: "192.0.2.256" is not an IPv4 address'}
+  - it: refuses a trailing dot
+    set:
+      dnsServers: [192.0.2.53, "192.0.2.5."]
+    asserts:
+      - failedTemplate: {errorPattern: 'dnsServers: "192.0.2.5." is not an IPv4 address'}
