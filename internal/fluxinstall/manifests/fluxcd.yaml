@@ -8275,10 +8275,20 @@ spec:
       serviceAccountName: flux
       terminationGracePeriodSeconds: 120
       tolerations:
-        - key: node.kubernetes.io/not-ready
+        - effect: NoSchedule
+          key: node.kubernetes.io/not-ready
           operator: Exists
-        - key: node.kubernetes.io/unreachable
+        - effect: NoExecute
+          key: node.kubernetes.io/not-ready
           operator: Exists
+          tolerationSeconds: 300
+        - effect: NoSchedule
+          key: node.kubernetes.io/unreachable
+          operator: Exists
+        - effect: NoExecute
+          key: node.kubernetes.io/unreachable
+          operator: Exists
+          tolerationSeconds: 300
         - key: node.cilium.io/agent-not-ready
           operator: Exists
         - key: node.cloudprovider.kubernetes.io/uninitialized

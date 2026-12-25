@@ -1,0 +1,21 @@
+suite: cozystack-operator node-failure tolerations
+templates:
+  - templates/cozystack-operator.yaml
+tests:
+  - it: bounds the NoExecute side of not-ready and unreachable
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.tolerations
+          content: {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 300}
+      - contains:
+          path: spec.template.spec.tolerations
+          content: {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 300}
+      - notContains:
+          path: spec.template.spec.tolerations
+          content: {key: node.kubernetes.io/not-ready, operator: Exists}
+      - notContains:
+          path: spec.template.spec.tolerations
+          content: {key: node.kubernetes.io/unreachable, operator: Exists}
