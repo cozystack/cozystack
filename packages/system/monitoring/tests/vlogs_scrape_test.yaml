@@ -50,3 +50,30 @@ tests:
       - equal:
           path: spec.endpoints[0].path
           value: /metrics
+
+  # vlstorage reports either limit as vl_max_disk_space_usage_bytes. The cap
+  # alert keys on the label to leave out a store held at a share of its
+  # volume, which sits at that limit by design.
+  - it: labels the cap gauge of a store held at a share of its volume
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsagePercent: 80
+        - name: audit
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsage: 8Gi
+    asserts:
+      - equal:
+          path: spec.endpoints[0].metricRelabelConfigs
+          value:
+            - sourceLabels: [__name__]
+              regex: vl_max_disk_space_usage_bytes
+              targetLabel: retention_cap
+              replacement: percent
+        documentIndex: 0
+      - notExists:
+          path: spec.endpoints[0].metricRelabelConfigs
+        documentIndex: 1

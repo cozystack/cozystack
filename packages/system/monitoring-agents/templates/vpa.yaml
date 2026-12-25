@@ -10,7 +10,7 @@
   Rendered only when the CRD is served: a release manifest that records a VPA
   the cluster cannot map is one Helm can no longer uninstall.
 */ -}}
-{{- if .Capabilities.APIVersions.Has "autoscaling.k8s.io/v1/VerticalPodAutoscaler" }}
+{{- if and (.Capabilities.APIVersions.Has "autoscaling.k8s.io/v1/VerticalPodAutoscaler") (include "monitoring-agents.vmagent.writes" .) }}
 apiVersion: autoscaling.k8s.io/v1
 kind: VerticalPodAutoscaler
 metadata:

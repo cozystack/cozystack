@@ -53,6 +53,51 @@ tests:
           path: spec.template.spec.virtualMachineTemplate.spec.template.metadata.annotations["sdn.cozystack.io/vpc"]
           value: virtualprivatecloud-myvpc
 
+  # cozyplane attaches a pod to the SecurityGroups its annotation names.
+  - it: attaches the worker VMs to the security groups of the network
+    template: templates/nodegroup.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        name: myvpc
+        securityGroups:
+          - cluster-a
+          - web
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.metadata.annotations["sdn.cozystack.io/security-groups"]
+          value: cluster-a,web
+
+  - it: names no security groups on workers whose network asks for none
+    template: templates/nodegroup.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        name: myvpc
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - notExists:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.metadata.annotations["sdn.cozystack.io/security-groups"]
+
+  - it: refuses security groups without a VPC
+    template: templates/nodegroup.yaml
+    set:
+      network:
+        securityGroups:
+          - web
+    asserts:
+      - failedTemplate:
+          errorPattern: 'name the VirtualPrivateCloud in network.name'
+
   - it: renders no VPC annotation on the default network
     template: templates/nodegroup.yaml
     documentSelector:

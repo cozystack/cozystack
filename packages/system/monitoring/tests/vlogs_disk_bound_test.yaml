@@ -86,3 +86,66 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'logsStorages\[generic\]\.retentionDiskUsage "8GB" is not a positive size'
+
+  # A share of the volume is opt-in as well: a store that is already fuller
+  # than the share would lose its oldest days on the next rollout.
+  - it: caps only the logs store that sets retentionDiskUsagePercent, as a share of its volume
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsagePercent: 80
+        - name: audit
+          retentionPeriod: "1"
+          storage: 10Gi
+    asserts:
+      - equal:
+          path: spec.vlstorage.extraArgs
+          value:
+            retention.maxDiskUsagePercent: "80"
+        documentIndex: 0
+      - notExists:
+          path: spec.vlstorage.retentionMaxDiskSpaceUsageBytes
+        documentIndex: 0
+      - notExists:
+          path: spec.vlstorage.extraArgs
+        documentIndex: 1
+
+  - it: refuses a store with both a byte cap and a share of its volume
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsage: 8Gi
+          retentionDiskUsagePercent: 80
+    asserts:
+      - failedTemplate:
+          errorPattern: "sets both retentionDiskUsage and retentionDiskUsagePercent"
+
+  # The store goes read-only before it holds 100% of its volume, so a share
+  # that high would never drop a day.
+  - it: refuses a share the store cannot reach before it is full
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsagePercent: 100
+    asserts:
+      - failedTemplate:
+          errorPattern: "retentionDiskUsagePercent 100 is not a percentage from 1 to 95"
+
+  - it: accepts the highest share
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsagePercent: 95
+    asserts:
+      - equal:
+          path: spec.vlstorage.extraArgs
+          value:
+            retention.maxDiskUsagePercent: "95"

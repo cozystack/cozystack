@@ -68,6 +68,8 @@ type Route struct {
 type HTTPError struct {
 	Code    int
 	Message string
+	// noSuchHost is set when the lookup of the store's host found nothing.
+	noSuchHost bool
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("%d: %s", e.Code, e.Message) }
