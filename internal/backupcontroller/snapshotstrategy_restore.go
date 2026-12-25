@@ -138,8 +138,12 @@ func (r *RestoreJobReconciler) revertRefusal(ctx context.Context, restoreJob *ba
 		}
 		return msg, nil
 	}
+	started := meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondPreparationStarted)
 	if ref.Kind != vmInstanceKind {
-		return "", nil
+		if started {
+			return "", nil
+		}
+		return r.releaseHeldByOthers(ctx, ns, vmDiskNamePrefix+ref.Name)
 	}
 	vmName := vmNamePrefix + ref.Name
 	if _, err := r.Resource(virtualMachineGVR).Namespace(ns).Get(ctx, vmName, metav1.GetOptions{}); err != nil {
@@ -148,7 +152,7 @@ func (r *RestoreJobReconciler) revertRefusal(ctx context.Context, restoreJob *ba
 		}
 		return "", err
 	}
-	if meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondPreparationStarted) {
+	if started {
 		return "", nil
 	}
 
@@ -175,12 +179,34 @@ func (r *RestoreJobReconciler) revertRefusal(ctx context.Context, restoreJob *ba
 		return fmt.Sprintf("VMInstance %s does not have the disks it had when the snapshot was taken; %s and create a new RestoreJob",
 			ref.Name, strings.Join(parts, " and ")), nil
 	}
+	if held, err := r.releaseHeldByOthers(ctx, ns, append([]string{vmName}, recorded...)...); err != nil || held != "" {
+		return held, err
+	}
 	others, err := r.podsOfOthersMountingDisks(ctx, ns, vmName, disks)
 	if err != nil {
 		return "", err
 	}
 	if len(others) > 0 {
 		return fmt.Sprintf("a disk of VMInstance %s is also in use by %s; stop what uses it and create a new RestoreJob", ref.Name, strings.Join(others, ", ")), nil
+	}
+	return "", nil
+}
+
+// releaseHeldByOthers names the first release that is suspended and not by a
+// restore. A revert resumes and upgrades every release it touches, which would
+// end a suspension an administrator put there for a reason of their own.
+func (r *RestoreJobReconciler) releaseHeldByOthers(ctx context.Context, ns string, names ...string) (string, error) {
+	for _, name := range names {
+		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended && hr.GetAnnotations()[suspendedByRestoreAnnotation] == "" {
+			return fmt.Sprintf("HelmRelease %s/%s is suspended, and the revert would have to resume it; resume it and create a new RestoreJob", ns, name), nil
+		}
 	}
 	return "", nil
 }
@@ -882,7 +908,8 @@ func (r *RestoreJobReconciler) stashVMSpec(ctx context.Context, restoreJob *back
 	ann := vm.GetAnnotations()
 	if _, ok := ann[preRevertVMSpecAnnotation]; ok {
 		// Left by a revert that failed. It is still the VM's own spec while
-		// the release that failure left suspended has not been resumed.
+		// the release that failure left suspended has not been resumed;
+		// revertRefusal turned away one suspended by anybody else.
 		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, vmName, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return err

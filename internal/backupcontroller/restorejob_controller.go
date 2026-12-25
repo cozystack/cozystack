@@ -31,6 +31,11 @@ import (
 
 const restoreJobFinalizer = "backups.cozystack.io/cleanup"
 
+// suspendedByRestoreAnnotation marks a HelmRelease the preparation of an
+// in-place restore suspended, so it can be told from one an administrator
+// suspended.
+const suspendedByRestoreAnnotation = "backups.cozystack.io/suspended-by-restore"
+
 // RestoreJobReconciler reconciles RestoreJob objects.
 // It routes RestoreJobs to strategy-specific handlers based on the strategy
 // referenced in the Backup that the RestoreJob is restoring from.
@@ -516,6 +521,10 @@ func (r *RestoreJobReconciler) setHelmReleaseSuspended(ctx context.Context, name
 	}
 	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
 		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	if ann := hr.GetAnnotations(); !suspend && ann[suspendedByRestoreAnnotation] != "" {
+		delete(ann, suspendedByRestoreAnnotation)
+		hr.SetAnnotations(ann)
 	}
 	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)

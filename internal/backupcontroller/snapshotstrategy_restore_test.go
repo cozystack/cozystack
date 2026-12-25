@@ -821,3 +821,55 @@ func TestStashVMSpec(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotRestore_SuspendedReleases(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		release   string
+		byRestore bool
+	}{
+		{name: "an administrator suspended the VM's release", release: "vm-instance-web"},
+		{name: "an administrator suspended a disk's release", release: "vm-disk-root"},
+		{name: "an earlier restore failed and left it suspended", release: "vm-instance-web", byRestore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, backup := vmRevertFixture(t)
+			ctx := context.Background()
+			if tc.byRestore {
+				if err := r.suspendHelmRelease(ctx, snapNS, tc.release); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := r.setHelmReleaseSuspended(ctx, snapNS, tc.release, true); err != nil {
+				t.Fatal(err)
+			}
+			rj := runSnapshotRestore(t, r, backup, 5)
+			if tc.byRestore {
+				if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+					t.Fatalf("job %q %q, want Running", rj.Status.Phase, rj.Status.Message)
+				}
+				return
+			}
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "HelmRelease tenant-root/"+tc.release+" is suspended") {
+				t.Fatalf("job %q %q, want Failed naming the suspended release", rj.Status.Phase, rj.Status.Message)
+			}
+			if !snapHRSuspended(t, r, tc.release) {
+				t.Errorf("HelmRelease %s was resumed", tc.release)
+			}
+		})
+	}
+
+	// The mark goes with the suspension, or a later one would read as ours.
+	r := newSnapshotRestoreReconciler(nil, makeUnstructuredHelmRelease("vm-disk-root", snapNS, nil))
+	for _, step := range []func() error{
+		func() error { return r.suspendHelmRelease(context.Background(), snapNS, "vm-disk-root") },
+		func() error { return r.setHelmReleaseSuspended(context.Background(), snapNS, "vm-disk-root", false) },
+		func() error { return r.setHelmReleaseSuspended(context.Background(), snapNS, "vm-disk-root", true) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if held, err := r.releaseHeldByOthers(context.Background(), snapNS, "vm-disk-root"); err != nil || held == "" {
+		t.Errorf("held = %q, %v, want a suspension made after the resume to count as someone else's", held, err)
+	}
+}
