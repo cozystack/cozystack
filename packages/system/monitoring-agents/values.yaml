@@ -33,6 +33,8 @@ platformSeries:
   - kafka_.*
   - strimzi_.*
   - SeaweedFS_.*
+  # Also what the observability proxy serves of the VMs of a tenant without
+  # a store of its own (kubevirt_vmi_*).
   - kubevirt_.*
   - DCGM_.*
   - gotk_resource_info

@@ -34,6 +34,7 @@ spec:
             - -exc
             - |-
               kubectl --namespace={{ .Release.Namespace }} delete --ignore-not-found \
+                --cascade=foreground --wait --timeout=5m \
                 daemonsets.apps cozystack-api
       restartPolicy: Never
 ---
@@ -52,6 +53,8 @@ rules:
   - "daemonsets"
   verbs:
   - get
+  - list
+  - watch
   - delete
   resourceNames:
   - "cozystack-api"

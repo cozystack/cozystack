@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/authorization/authorizerfactory"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -63,7 +64,7 @@ func startStaticGroupsServer(t *testing.T, serveSDN bool) *httptest.Server {
 	}
 	cli := fake.NewClientBuilder().Build()
 	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
-	if err := apiserver.InstallStaticAPIGroups(srv, cli, cli, dyn, serveSDN, 0); err != nil {
+	if err := apiserver.InstallStaticAPIGroups(srv, cli, cli, dyn, authorizerfactory.NewAlwaysAllowAuthorizer(), serveSDN, 0); err != nil {
 		t.Fatal(err)
 	}
 	srv.PrepareRun()

@@ -1,0 +1,34 @@
+suite: vmselect proxies to the VMAlert that exists
+templates:
+  - templates/vm/vmcluster.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+  _namespace:
+    host: tenant-root.example.org
+    ingress: tenant-root
+
+# VMAlert is rendered for the first metrics store only (vm/vmalert.yaml), so
+# only that store's vmselect has a VMAlert to proxy alerting requests to.
+tests:
+  - it: points the first store's vmselect at its VMAlert
+    documentSelector:
+      path: metadata.name
+      value: shortterm
+    asserts:
+      - equal:
+          path: spec.vmselect.extraArgs["vmalert.proxyURL"]
+          value: http://vmalert-shortterm.tenant-root.svc:8080
+
+  - it: points no other store's vmselect at a VMAlert
+    documentSelector:
+      path: metadata.name
+      value: longterm
+    asserts:
+      - notExists:
+          path: spec.vmselect.extraArgs["vmalert.proxyURL"]

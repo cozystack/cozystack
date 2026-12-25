@@ -3,6 +3,52 @@
 ClickHouse is an open source high-performance and column-oriented SQL database management system (DBMS).
 It is used for online analytical processing (OLAP).
 
+## TLS and external access
+
+By default ClickHouse is reachable only inside the cluster, in plaintext, through the `chendpoint-clickhouse-<name>` Service on ports 8123 (HTTP) and 9000 (native protocol).
+
+`tls.enabled: true` adds two TLS ports to that Service: 8443 (HTTPS) and 9440 (native protocol). The plaintext ports stay open inside the cluster, so existing clients keep working. Traffic between replicas, to ClickHouse Keeper, and Distributed queries stay in plaintext too.
+
+Switching TLS on or off restarts the ClickHouse pods, one replica of a shard at a time; with several shards, more than one shard can restart at once. A shard with a single replica is unavailable while its pod restarts.
+
+### Publishing outside the cluster
+
+Turn TLS on first, then attach an address with an `EndpointAttachment`. For a ClickHouse named `events`:
+
+```yaml
+apiVersion: local.sdn.cozystack.io/v1alpha1
+kind: EndpointAttachment
+metadata:
+  name: events
+spec:
+  applicationRef:
+    kind: ClickHouse
+    name: events
+  endpoint:
+    serviceName: chendpoint-clickhouse-events
+  loadBalancer:
+    ports: [8443, 9440]
+```
+
+Always list the ports. Without `ports` the attachment publishes every port of the Service, and passwords can then cross the public network in plaintext on 8123 and 9000. The attachment draws its address from an `IPAddressClass`, which the platform administrator provides.
+
+### TLS and the legacy backup CronJob
+
+With `tls.enabled: true` and `backup.schedule` set, the `backup` account accepts logins only from private address ranges, because the CronJob connects from another pod. On a cluster whose pod network is outside those ranges the login is refused, and the CronJob can finish without taking a snapshot. Use the BackupClass flow there: its sidecar connects from inside the pod.
+
+### Verifying the server certificate
+
+Each release has its own CA. A ClickHouse named `events` publishes the CA certificate as `clickhouse-events.tenant-ca`, which holds `ca.crt` and no private key. Tenants read it through `tenantsecrets`:
+
+```bash
+kubectl get tenantsecret clickhouse-events.tenant-ca --namespace <namespace> --output jsonpath='{.data.ca\.crt}' | base64 --decode > ca.crt
+curl --cacert ca.crt --user <user> 'https://clickhouse-events.<tenant host>:8443/?query=SELECT%201'
+```
+
+The server certificate covers the in-cluster Service names and `clickhouse-<name>.<tenant host>`. It does not cover the attached address, so connect by name: point a DNS record at the address of the attachment, or map the name on the client. The platform does not create this record.
+
+cert-manager renews the server certificate 30 days before it expires. ClickHouse loads the new one without a restart. The CA certificate is valid for five years and is renewed on the same key, so read `ca.crt` again within that time.
+
 ## Backup orchestration
 
 Two backup paths coexist on the chart; pick one per release.
@@ -119,6 +165,14 @@ chart-emitted CronJob renders only when `backup.schedule` is non-empty.
 | `size`             | Persistent Volume Claim size available for application data.                                                                                                                                                                                                                                 | `quantity` | `10Gi`     |
 | `storageClass`     | StorageClass used to store the data.                                                                                                                                                                                                                                                         | `string`   | `""`       |
 | `version`          | ClickHouse major.minor version to deploy. Applies to both the ClickHouse server and ClickHouse Keeper images. Downgrading to an older major is unsafe (ClickHouse cannot read data written by a newer server and Keeper snapshots are not backward compatible) — only increase this value. | `string`   | `v24.9`    |
+
+
+### TLS parameters
+
+| Name          | Description                                                                                                                                                                                                                    | Type     | Value   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ------- |
+| `tls`         | TLS configuration.                                                                                                                                                                                                             | `object` | `{}`    |
+| `tls.enabled` | Serve HTTPS on 8443 and the native protocol over TLS on 9440, next to the plaintext ports. Limits the logins of the platform's own `backup` account to the pod or to private networks. Turning it on or off restarts the pods. | `bool`   | `false` |
 
 
 ### Application-specific parameters
