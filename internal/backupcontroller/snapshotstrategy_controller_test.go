@@ -71,7 +71,7 @@ func volumeSnapshotClass(name, driver string, isDefault bool) *unstructured.Unst
 		"apiVersion": "snapshot.storage.k8s.io/v1",
 		"kind":       "VolumeSnapshotClass",
 		"metadata":   map[string]any{"name": name},
-		"driver":     driver,
+		"driver":     driver, "deletionPolicy": "Delete",
 	}}
 	if isDefault {
 		u.SetAnnotations(map[string]string{defaultVolumeSnapshotClassAnnotation: "true"})
@@ -386,6 +386,10 @@ func TestReconcileSnapshot_MissingVMFailsJob(t *testing.T) {
 }
 
 func TestVolumeSnapshotClassFor(t *testing.T) {
+	retaining := func(c *unstructured.Unstructured) runtime.Object {
+		c.Object["deletionPolicy"] = "Retain"
+		return c
+	}
 	for _, tc := range []struct {
 		name    string
 		classes []runtime.Object
@@ -399,6 +403,7 @@ func TestVolumeSnapshotClassFor(t *testing.T) {
 			volumeSnapshotClass("a", "other", true)}, wantMsg: "no VolumeSnapshotClass exists for CSI driver"},
 		{name: "several and no default", classes: []runtime.Object{
 			volumeSnapshotClass("a", csiDriver, false), volumeSnapshotClass("b", csiDriver, false)}, wantMsg: "mark exactly one with"},
+		{name: "a class that keeps the data", classes: []runtime.Object{retaining(volumeSnapshotClass("a", csiDriver, true))}, wantMsg: `deletionPolicy "Retain"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapshotBackupJobReconciler(nil, tc.classes...)

@@ -424,29 +424,39 @@ func (r *BackupJobReconciler) volumeSnapshotClassFor(ctx context.Context, driver
 		return "", "", fmt.Errorf("list VolumeSnapshotClasses: %w", err)
 	}
 	var candidates, defaults []string
+	policies := map[string]string{}
 	for _, c := range list.Items {
 		d, _, _ := unstructured.NestedString(c.Object, "driver")
 		if d != driver {
 			continue
 		}
 		candidates = append(candidates, c.GetName())
+		policies[c.GetName()], _, _ = unstructured.NestedString(c.Object, "deletionPolicy")
 		if c.GetAnnotations()[defaultVolumeSnapshotClassAnnotation] == "true" {
 			defaults = append(defaults, c.GetName())
 		}
 	}
 	sort.Strings(candidates)
 	sort.Strings(defaults)
+	var chosen string
 	switch {
 	case len(candidates) == 0:
 		return "", fmt.Sprintf("no VolumeSnapshotClass exists for CSI driver %q, which provisions PVC %s, so its storage cannot be snapshotted; nothing was created", driver, pvcName), nil
 	case len(defaults) == 1:
-		return defaults[0], "", nil
+		chosen = defaults[0]
 	case len(candidates) == 1:
-		return candidates[0], "", nil
+		chosen = candidates[0]
 	default:
 		return "", fmt.Sprintf("CSI driver %q has several VolumeSnapshotClasses (%s) and not exactly one marked default; mark exactly one with %s=true",
 			driver, strings.Join(candidates, ", "), defaultVolumeSnapshotClassAnnotation), nil
 	}
+	// With Retain, deleting the snapshot leaves its data in the pool, with no
+	// object in the tenant's namespace that still accounts for it.
+	if policy := policies[chosen]; policy != "Delete" {
+		return "", fmt.Sprintf("VolumeSnapshotClass %q of CSI driver %q has deletionPolicy %q; snapshots need Delete, so that deleting a Backup frees the space",
+			chosen, driver, policy), nil
+	}
+	return chosen, "", nil
 }
 
 // volumeSnapshotState reports whether a VolumeSnapshot is ready to use, or
