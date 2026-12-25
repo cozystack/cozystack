@@ -271,3 +271,15 @@ velero:
   bslEnabled: true
   namespace: cozy-velero
   backupTTL: 720h0m0s
+# cnpg configures the default Postgres strategy.
+#
+# retentionPolicy is the recovery window Barman keeps for each application
+# (<number>d, w or m). Barman deletes the base backups and WAL that fall out of
+# it, while the backups.cozystack.io Backup stays Ready and can no longer be
+# restored, so keep it above the longest time Backups are kept. Unlike with
+# Velero, deleting a Backup does not delete its data, only this does: a longer
+# window takes more storage for every Postgres, and an empty value keeps the
+# archives forever. A change reaches an application, its earlier backups
+# included, with its next BackupJob.
+cnpg:
+  retentionPolicy: 30d
