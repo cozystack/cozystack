@@ -4,6 +4,8 @@ package backupcontroller
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -432,7 +436,9 @@ func TestCleanupSnapshotRestore(t *testing.T) {
 	runSnapshotRestore(t, r, backup, 10)
 	rj := &backupsv1alpha1.RestoreJob{}
 	_ = r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj)
-	r.cleanupSnapshotRestore(context.Background(), rj)
+	if err := r.cleanupSnapshotRestore(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupSnapshotRestore: %v", err)
+	}
 	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); err == nil {
 		t.Fatalf("the VirtualMachineRestore of a deleted RestoreJob was kept")
 	}
@@ -871,5 +877,120 @@ func TestSnapshotRestore_SuspendedReleases(t *testing.T) {
 	}
 	if held, err := r.releaseHeldByOthers(context.Background(), snapNS, "vm-disk-root"); err != nil || held == "" {
 		t.Errorf("held = %q, %v, want a suspension made after the resume to count as someone else's", held, err)
+	}
+}
+
+// deleteRestoreJob deletes the job as its author would and runs the
+// controller once on it. It returns the job if its finalizer kept it.
+func deleteRestoreJob(t *testing.T, r *RestoreJobReconciler) (*backupsv1alpha1.RestoreJob, error) {
+	t.Helper()
+	ctx, key := context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := r.Get(ctx, key, rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	if rj.DeletionTimestamp.IsZero() {
+		rj.Finalizers = []string{restoreJobFinalizer}
+		if err := r.Update(ctx, rj); err != nil {
+			t.Fatalf("add finalizer: %v", err)
+		}
+		if err := r.Delete(ctx, rj); err != nil {
+			t.Fatalf("delete RestoreJob: %v", err)
+		}
+	}
+	_, reconcileErr := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if err := r.Get(ctx, key, rj); apierrors.IsNotFound(err) {
+		return nil, reconcileErr
+	} else if err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	return rj, reconcileErr
+}
+
+// lastEvent returns the newest event that names a reason.
+func lastEvent(r *RestoreJobReconciler, reason string) string {
+	last := ""
+	for {
+		select {
+		case e := <-r.Recorder.(*record.FakeRecorder).Events:
+			if strings.Contains(e, reason) {
+				last = e
+			}
+		default:
+			return last
+		}
+	}
+}
+
+func TestSnapshotRestore_DeletedWhileTheVMShutsDown(t *testing.T) {
+	r, backup := vmRevertFixture(t)
+	ctx := context.Background()
+	before, _ := r.Resource(virtualMachineGVR).Namespace(snapNS).Get(ctx, "vm-instance-web", metav1.GetOptions{})
+	putDataVolume(t, r, "vm-disk-root", "Succeeded")
+	if _, err := r.Resource(vmiGVR).Namespace(snapNS).Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachineInstance", "metadata": map[string]any{"name": "vm-instance-web", "namespace": snapNS},
+	}}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create VMI: %v", err)
+	}
+	runSnapshotRestore(t, r, backup, 5)
+	if !snapHRSuspended(t, r, "vm-instance-web") || !snapHRSuspended(t, r, "vm-disk-root") {
+		t.Fatalf("preparation did not start")
+	}
+
+	if rj, err := deleteRestoreJob(t, r); err != nil || rj != nil {
+		t.Fatalf("job kept: %v, %v", rj != nil, err)
+	}
+	vm, _ := r.Resource(virtualMachineGVR).Namespace(snapNS).Get(ctx, "vm-instance-web", metav1.GetOptions{})
+	if !equality.Semantic.DeepEqual(vm.Object["spec"], before.Object["spec"]) || vm.GetAnnotations()[preRevertVMSpecAnnotation] != "" {
+		t.Errorf("VM left as %v %v, want it back as it was", vm.GetAnnotations(), vm.Object["spec"])
+	}
+	if snapHRSuspended(t, r, "vm-instance-web") || snapHRSuspended(t, r, "vm-disk-root") {
+		t.Errorf("releases left suspended")
+	}
+	if e := lastEvent(r, "RestoreInterrupted"); !strings.Contains(e, "back as it was") {
+		t.Errorf("event %q", e)
+	}
+}
+
+func TestSnapshotRestore_DeletedWhileKubeVirtRestores(t *testing.T) {
+	for _, backupGone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("backup gone %v", backupGone), func(t *testing.T) {
+			r, backup := vmRevertFixture(t)
+			ctx := context.Background()
+			runSnapshotRestore(t, r, backup, 10)
+			getVMRestore(t, r)
+			want := []string{"Warning", origClaimName("root"), "suspended HelmRelease", "vm-instance-web is halted", preRevertVMSpecAnnotation}
+			if backupGone {
+				if err := r.Delete(ctx, backup); err != nil {
+					t.Fatalf("delete Backup: %v", err)
+				}
+				want = []string{"Warning", "*-orig-" + shortHash("rj")}
+			}
+
+			refuse := true
+			r.Interface.(*dynamicfake.FakeDynamicClient).PrependReactor("delete", "virtualmachinerestores", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return refuse, nil, errors.New("apiserver is away")
+			})
+			if rj, err := deleteRestoreJob(t, r); err == nil || rj == nil {
+				t.Fatalf("job kept = %v, %v; want it kept until the VirtualMachineRestore is deleted", rj != nil, err)
+			}
+			refuse = false
+			if rj, err := deleteRestoreJob(t, r); err != nil || rj != nil {
+				t.Fatalf("job kept = %v, %v", rj != nil, err)
+			}
+			if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(ctx, "rj", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Errorf("VirtualMachineRestore outlived the job: %v", err)
+			}
+			// A release resumed now would provision an empty disk.
+			if !snapHRSuspended(t, r, "vm-disk-root") {
+				t.Errorf("HelmRelease resumed after its disk was moved aside")
+			}
+			e := lastEvent(r, "RestoreInterrupted")
+			for _, w := range want {
+				if !strings.Contains(e, w) {
+					t.Errorf("event %q does not mention %q", e, w)
+				}
+			}
+		})
 	}
 }

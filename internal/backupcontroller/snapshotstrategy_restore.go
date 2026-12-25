@@ -301,7 +301,7 @@ func (r *RestoreJobReconciler) prepareSnapshotRevert(ctx context.Context, restor
 	ur := backup.Status.UnderlyingResources
 	failBefore := func(msg string) (bool, ctrl.Result, error) {
 		if meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondPreparationStarted) {
-			res, err := r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.preparationLeftovers(ctx, restoreJob, backup, ur, target, opts))
+			res, err := r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.revertLeftovers(ctx, restoreJob, backup, target, opts))
 			return false, res, err
 		}
 		res, err := r.markRestoreJobFailed(ctx, restoreJob, msg+"; nothing was changed")
@@ -368,7 +368,7 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 				return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 			}
 			return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf("failed to create PVC %s from VolumeSnapshot %s: %v", dv.DataVolumeName, vsName, err)+
-				r.preparationLeftovers(ctx, restoreJob, backup, backup.Status.UnderlyingResources, target, opts))
+				r.revertLeftovers(ctx, restoreJob, backup, target, opts))
 		}
 		r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "SnapshotRestored",
 			fmt.Sprintf("Created PVC %s from VolumeSnapshot %s", dv.DataVolumeName, vsName))
@@ -379,7 +379,7 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 		return ctrl.Result{}, err
 	}
 	fail := func(msg string) (ctrl.Result, error) {
-		return r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.preparationLeftovers(ctx, restoreJob, backup, backup.Status.UnderlyingResources, target, opts))
+		return r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.revertLeftovers(ctx, restoreJob, backup, target, opts))
 	}
 	release := []string{dv.DataVolumeName}
 	if done, result, err := r.upgradeRevertedReleases(ctx, restoreJob, ns, release, since, fail); !done {
@@ -564,7 +564,7 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 		}}
 		if _, err := r.Resource(vmRestoreGVR).Namespace(ns).Create(ctx, vmr, metav1.CreateOptions{}); err != nil {
 			return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf("failed to create VirtualMachineRestore: %v", err)+
-				r.preparationLeftovers(ctx, restoreJob, backup, ur, target, opts))
+				r.revertLeftovers(ctx, restoreJob, backup, target, opts))
 		}
 		r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "SnapshotRestoreStarted",
 			fmt.Sprintf("Created VirtualMachineRestore %s/%s from %s", ns, restoreJob.Name, snapName))
@@ -572,7 +572,7 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 	}
 
 	fail := func(msg string) (ctrl.Result, error) {
-		return r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.preparationLeftovers(ctx, restoreJob, backup, ur, target, opts))
+		return r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.revertLeftovers(ctx, restoreJob, backup, target, opts))
 	}
 	complete, failure := vmRestoreState(vmr)
 	if !complete && failure == "" && time.Since(vmr.GetCreationTimestamp().Time) > vmRestoreDeadline {
@@ -962,19 +962,115 @@ func (r *RestoreJobReconciler) restoreVMSpec(ctx context.Context, ns, vmName str
 	return runStrategy, nil
 }
 
-// cleanupSnapshotRestore deletes the VirtualMachineRestore of a deleted
-// RestoreJob. A completed one only records history, and one still running
-// would rewrite a VM nobody is following any more.
-func (r *RestoreJobReconciler) cleanupSnapshotRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) {
-	r.cleanupUnfinishedNewDisk(ctx, restoreJob)
+// cleanupSnapshotRestore ends what a deleted RestoreJob had under way. It also
+// runs for a job whose Backup is gone, which may be any strategy's.
+//
+// An error keeps the finalizer, so the cleanup is retried: a
+// VirtualMachineRestore left behind would go on rewriting a VM nobody follows
+// any more and block every later restore of it.
+func (r *RestoreJobReconciler) cleanupSnapshotRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) error {
+	if err := r.cleanupUnfinishedNewDisk(ctx, restoreJob); err != nil {
+		return err
+	}
 	vmr, err := r.Resource(vmRestoreGVR).Namespace(restoreJob.Namespace).Get(ctx, restoreJob.Name, metav1.GetOptions{})
-	if err != nil || vmr.GetAnnotations()[restoredByRestoreJobUIDAnnotation] != string(restoreJob.UID) {
-		return
+	if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("get VirtualMachineRestore %s/%s: %w", restoreJob.Namespace, restoreJob.Name, err)
 	}
-	if err := r.Resource(vmRestoreGVR).Namespace(restoreJob.Namespace).Delete(ctx, restoreJob.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "CleanupFailed",
-			fmt.Sprintf("Failed to delete VirtualMachineRestore %s: %v", restoreJob.Name, err))
+	restoreCreated := err == nil && vmr.GetAnnotations()[restoredByRestoreJobUIDAnnotation] == string(restoreJob.UID)
+	if err := r.deleteVMRestore(ctx, restoreJob); err != nil {
+		return err
 	}
+
+	if !meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondPreparationStarted) ||
+		restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded || restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
+		return nil
+	}
+	backup := &backupsv1alpha1.Backup{}
+	err = r.Get(ctx, client.ObjectKey{Namespace: restoreJob.Namespace, Name: restoreJob.Spec.BackupRef.Name}, backup)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if err != nil {
+		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "RestoreInterrupted", fmt.Sprintf(
+			"deleted before it finished, and Backup %s is gone; look for suspended HelmReleases and for PVCs named *-orig-%s in this namespace",
+			restoreJob.Spec.BackupRef.Name, shortHash(restoreJob.Name)))
+		return nil
+	}
+	undone := false
+	if !restoreCreated {
+		if undone, err = r.undoRevertPreparation(ctx, restoreJob, backup); err != nil {
+			return fmt.Errorf("undo the preparation of RestoreJob %s/%s: %w", restoreJob.Namespace, restoreJob.Name, err)
+		}
+	}
+	if undone {
+		r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "RestoreInterrupted", "deleted before any disk was touched; the application is back as it was")
+		return nil
+	}
+	opts, _ := parseSnapshotRestoreOptions(restoreJob.Spec.Options)
+	r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "RestoreInterrupted", "deleted before it finished, after it had started replacing disks"+
+		r.revertLeftovers(ctx, restoreJob, backup, resolveRestoreTarget(restoreJob, backup, opts), opts))
+	return nil
+}
+
+// undoRevertPreparation gives the VM its spec back and resumes the releases,
+// and reports false, changing nothing, once a disk was replaced or moved
+// aside: a release resumed then has CDI provision an empty disk under the
+// name of the one that is kept.
+func (r *RestoreJobReconciler) undoRevertPreparation(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup) (bool, error) {
+	ns, ref := backup.Namespace, backup.Spec.ApplicationRef
+	var releases []string
+	if disks := restoreDisks(backup, backup.Status.UnderlyingResources); disks != nil {
+		for _, dv := range disks.DataVolumes {
+			releases = append(releases, dv.DataVolumeName)
+		}
+	}
+	for _, name := range releases {
+		orig, err := r.getOrigPVC(ctx, ns, name+"-orig-"+shortHash(restoreJob.Name))
+		if err != nil {
+			return false, err
+		}
+		if orig != nil && foreignOrigPVC(orig, restoreJob) == nil {
+			return false, nil
+		}
+		pvc := &corev1.PersistentVolumeClaim{}
+		if err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, pvc); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		dv, err := r.Resource(dataVolumeGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if pvc.DeletionTimestamp != nil || dv.GetDeletionTimestamp() != nil || pvc.Annotations[restoredByRestoreJobUIDAnnotation] == string(restoreJob.UID) {
+			return false, nil
+		}
+	}
+	if ref.Kind == vmInstanceKind {
+		vmName := vmNamePrefix + ref.Name
+		if _, err := r.restoreVMSpec(ctx, ns, vmName); client.IgnoreNotFound(err) != nil {
+			return false, err
+		}
+		releases = append(releases, vmName)
+	}
+	for _, name := range releases {
+		if err := r.setHelmReleaseSuspended(ctx, ns, name, false); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// revertLeftovers is preparationLeftovers with the state of the VM added.
+func (r *RestoreJobReconciler) revertLeftovers(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, target restoreTarget, opts RestoreOptions) string {
+	left := r.preparationLeftovers(ctx, restoreJob, backup, backup.Status.UnderlyingResources, target, opts)
+	if backup.Spec.ApplicationRef.Kind != vmInstanceKind {
+		return left
+	}
+	vmName := vmNamePrefix + backup.Spec.ApplicationRef.Name
+	vm, err := r.Resource(virtualMachineGVR).Namespace(backup.Namespace).Get(ctx, vmName, metav1.GetOptions{})
+	if err == nil && vm.GetAnnotations()[preRevertVMSpecAnnotation] != "" {
+		left += fmt.Sprintf("; VirtualMachine %s is halted, its spec from before the revert is in its annotation %s", vmName, preRevertVMSpecAnnotation)
+	}
+	return left
 }
 
 // forceHelmReleaseUpgrade has helm-controller run a one-off upgrade of a

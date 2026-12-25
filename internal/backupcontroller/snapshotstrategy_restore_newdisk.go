@@ -289,15 +289,16 @@ func (r *RestoreJobReconciler) removeNewDisk(ctx context.Context, restoreJob *ba
 
 // cleanupUnfinishedNewDisk removes a new disk a deleted RestoreJob left
 // unfinished. A disk the job finished restoring is the tenant's and stays.
-func (r *RestoreJobReconciler) cleanupUnfinishedNewDisk(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) {
+func (r *RestoreJobReconciler) cleanupUnfinishedNewDisk(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) error {
 	ref := restoreJob.Spec.TargetApplicationRef
 	// An empty kind takes the Backup's, as resolveRestoreTarget reads it.
 	if ref == nil || (ref.Kind != "" && ref.Kind != vmDiskAppKind) || ref.Name == "" || restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded {
-		return
+		return nil
 	}
 	if left := r.removeNewDisk(ctx, restoreJob, restoreJob.Namespace, ref.Name); left != "" {
-		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "CleanupFailed", "Failed to remove "+left)
+		return fmt.Errorf("could not remove %s", left)
 	}
+	return nil
 }
 
 // createdByRestoreJob reports whether an object carries this RestoreJob's UID,
