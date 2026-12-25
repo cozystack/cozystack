@@ -182,8 +182,10 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// projection is not configured. Transient errors requeue; terminal
 	// misconfig (target owned by someone else, source malformed) is
 	// surfaced as Failed.
-	if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, restoreJob.Namespace); err != nil {
-		return r.handleProjectionError(ctx, restoreJob, err)
+	if strategyUsesBucket(backup.Spec.StrategyRef.Kind) {
+		if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, restoreJob.Namespace); err != nil {
+			return r.handleProjectionError(ctx, restoreJob, err)
+		}
 	}
 
 	logger.Info("processing RestoreJob", "restorejob", restoreJob.Name, "backup", backup.Name, "strategyKind", backup.Spec.StrategyRef.Kind)

@@ -19,6 +19,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -466,5 +467,34 @@ func TestCleanupSnapshotBackup(t *testing.T) {
 				t.Fatalf("snapshot gone = %v (err %v), want %v", gone, err, tc.gone)
 			}
 		})
+	}
+}
+
+// missingCredentials has projection configured and its source Secret absent.
+var missingCredentials = BackupCredentialsConfig{SourceNamespace: "cozy-system", SourceSecretName: "platform-creds", TargetSecretName: "cozy-backups-creds"}
+
+func snapshotClass() *backupsv1alpha1.BackupClass {
+	route := func(kind string) backupsv1alpha1.BackupClassStrategy {
+		return backupsv1alpha1.BackupClassStrategy{
+			Application: backupsv1alpha1.ApplicationSelector{APIGroup: new("apps.cozystack.io"), Kind: kind},
+			StrategyRef: snapshotResolved().StrategyRef,
+		}
+	}
+	return &backupsv1alpha1.BackupClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "snapshot"},
+		Spec:       backupsv1alpha1.BackupClassSpec{Strategies: []backupsv1alpha1.BackupClassStrategy{route(vmDiskAppKind), route(vmInstanceKind)}},
+	}
+}
+
+func TestReconcileBackupJob_SnapshotNeedsNoBucketCredentials(t *testing.T) {
+	objs := append(diskClaim("data"), snapshotBackupJob(vmDiskAppKind, "data"), snapshotStrategy(), snapshotClass())
+	r := newSnapshotBackupJobReconciler(objs, volumeSnapshotClass("linstor-snapshots", csiDriver, true))
+	r.CredentialsConfig = missingCredentials
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: snapNS, Name: "bj"}}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if _, err := r.Resource(volumeSnapshotGVR).Namespace(snapNS).Get(context.Background(), "bj", metav1.GetOptions{}); err != nil {
+		t.Fatalf("no VolumeSnapshot without bucket credentials: %v (job %+v)", err, getJob(t, r).Status)
 	}
 }

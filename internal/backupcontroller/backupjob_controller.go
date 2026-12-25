@@ -194,8 +194,10 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// SourceSecretMalformed are operator-visible misconfigurations that
 	// will not self-heal — fail terminally so the tenant gets a clear
 	// message.
-	if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
-		return r.handleProjectionError(ctx, j, err)
+	if strategyUsesBucket(strategyRef.Kind) {
+		if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
+			return r.handleProjectionError(ctx, j, err)
+		}
 	}
 
 	logger.Info("processing BackupJob", "backupjob", j.Name, "strategyKind", strategyRef.Kind, "backupClassName", j.Spec.BackupClassName)
@@ -255,6 +257,13 @@ func supportedBackupStrategyKinds() []string {
 		strategyv1alpha1.KubernetesStrategyKind,
 		strategyv1alpha1.SnapshotStrategyKind,
 	}
+}
+
+// strategyUsesBucket reports whether a strategy reads or writes S3 at all. A
+// Snapshot stays in the storage it was taken from, so a missing or malformed
+// bucket Secret must not stop it, and its namespace gets no credentials.
+func strategyUsesBucket(kind string) bool {
+	return kind != strategyv1alpha1.SnapshotStrategyKind
 }
 
 // sweepFailedJob removes what the run of a Failed job left behind. The class

@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -442,5 +443,23 @@ func TestDropPreRevertCopies_LeavesAPVBoundElsewhere(t *testing.T) {
 	}
 	if pv := getPV(t, r, "data"); pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
 		t.Errorf("a PV bound to another claim was switched to %s", pv.Spec.PersistentVolumeReclaimPolicy)
+	}
+}
+
+func TestReconcileRestoreJob_SnapshotNeedsNoBucketCredentials(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	r := newSnapshotRestoreReconciler(append(diskClaim("data"), backup, snapshotRestoreJob("", nil)), readyVolumeSnapshot(true),
+		makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+	r.CredentialsConfig = missingCredentials
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: snapNS, Name: "rj"}}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("restore held without bucket credentials: %+v", rj.Status)
 	}
 }
