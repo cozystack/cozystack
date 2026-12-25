@@ -13,6 +13,44 @@ tests:
           path: spec.template.spec.containers[0].image
           pattern: 'projecthami/hami:v2\.9\.0'
 
+  # /usr/local, the upstream default, is read-only on Talos workers.
+  - it: keeps the device plugin's host paths under /var/lib/hami
+    template: charts/hami/templates/device-plugin/daemonsetnvidia.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == "lib")].hostPath.path
+          value: /var/lib/hami/vgpu
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == "ctrs")].hostPath.path
+          value: /var/lib/hami/vgpu/containers
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "device-plugin")].env[?(@.name == "HOOK_PATH")].value
+          value: /var/lib/hami
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "device-plugin")].volumeMounts[?(@.name == "lib")].mountPath
+          value: /var/lib/hami/vgpu
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "device-plugin")].lifecycle.postStart.exec.command[2]
+          value: /k8s-vgpu/bin/vgpu-init.sh /var/lib/hami/vgpu/
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "vgpu-monitor")].env[?(@.name == "HOOK_PATH")].value
+          value: /var/lib/hami/vgpu
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "vgpu-monitor")].volumeMounts[?(@.name == "ctrs")].mountPath
+          value: /var/lib/hami/vgpu/containers
+
+  # The plugin mounts libvgpu.so into GPU containers at <HOOK_PATH>/vgpu/libvgpu.so,
+  # so the preload entry has to name that file or the containers start without it.
+  - it: preloads libvgpu.so from where the device plugin mounts it
+    template: charts/hami/templates/device-plugin/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["ld.so.preload"]
+          pattern: '^/var/lib/hami/vgpu/libvgpu\.so\s*$'
+
   # Guards the cozystack indent->nindent patch on the monitor Service labels
   # block: with custom labels set, they must render as proper map entries.
   - it: renders device-plugin monitor Service custom labels (nindent patch)
