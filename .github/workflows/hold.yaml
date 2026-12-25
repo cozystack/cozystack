@@ -1,0 +1,150 @@
+name: Hold
+
+# Blocks the merge of a pull request that carries a `do-not-merge/*` label, and
+# runs the Prow comment commands that set and release `do-not-merge/hold`:
+# `/hold [reason]`, `/hold cancel`, `/unhold`.
+#
+# The merge gate is the COMMIT STATUS named "hold", for the reasons given at the
+# top of api-review-gate.yaml: a status is deduplicated per context, and a
+# required status that nobody posted stays "Expected" and blocks. For it to
+# block a merge, a ruleset on the default branch must require the "hold" status
+# from GitHub Actions; without that it is advisory. Never require a job name of
+# this workflow.
+#
+# Both triggers take this file from the default branch and hand it a token that
+# can write on a fork's pull request too, so a pull request cannot edit its own
+# gate. Nothing from the pull request is checked out or run: the jobs read the
+# event JSON and the REST API, and no `${{ }}` expression reaches a script.
+#
+# A label written with GITHUB_TOKEN fires no `labeled` event, so the status is
+# evaluated in the same run as the command, and a label applied by hand or by
+# Renovate reaches it through `pull_request_target`. `workflow_dispatch`
+# evaluates every open pull request: run it once before requiring the status,
+# or pull requests opened before this workflow existed wait for their next push.
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # cncf/prow-github-actions decides who may run the command and writes the
+  # label. `.github/prow.yaml` restricts it to organization members and
+  # repository collaborators; a refused command fails this job and writes
+  # nothing. Its token cannot write statuses, so only `status` below speaks for
+  # the gate.
+  command:
+    name: Run the /hold command
+    if: >-
+      github.event_name == 'issue_comment'
+      && github.event.issue.pull_request != null
+      && (contains(github.event.comment.body, '/hold')
+      || contains(github.event.comment.body, '/unhold')
+      || contains(github.event.comment.body, '/remove-hold'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read        # .github/prow.yaml
+      pull-requests: write  # the do-not-merge/hold label
+    steps:
+      - uses: cncf/prow-github-actions@a192ee15687d4ede4d553ff0929b2b296666afd7 # v3.5.0
+        with:
+          prow-commands: /hold
+          github-token: ${{ github.token }}
+
+  status:
+    name: Report the hold status
+    needs: [command]
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'issue_comment' || needs.command.result != 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Queued, not cancelled: each run reads the labels as they are when it
+    # starts, so the last run to post is the last one that read.
+    concurrency:
+      group: hold-status-${{ github.event.pull_request.number || github.event.issue.number || 'all' }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Report "hold" commit status
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const BLOCKING = 'do-not-merge/';
+            const HOLD = 'do-not-merge/hold';
+            const { owner, repo } = context.repo;
+            const eventPr = (context.payload.pull_request ?? context.payload.issue)?.number;
+            const blocking = pr => pr.labels.map(l => l.name).filter(n => n.startsWith(BLOCKING));
+
+            // Who set each blocking label, and for a hold set by /hold, the
+            // comment that asked for it. The timeline lists comments and label
+            // events in order, so the command is the last one before the label.
+            const explain = async (pr) => {
+              const events = await github.paginate(github.rest.issues.listEventsForTimeline,
+                { owner, repo, issue_number: pr.number, per_page: 100 });
+              const set = new Map();
+              let command;
+              for (const e of events) {
+                if (e.event === 'commented') {
+                  for (const line of (e.body || '').split(/\r?\n/)) {
+                    const m = /^\s*\/hold(?:\s+(.*))?\s*$/i.exec(line);
+                    if (!m || /^cancel$/i.test((m[1] || '').trim())) continue;
+                    command = { by: e.user?.login, reason: (m[1] || '').trim(), url: e.html_url };
+                  }
+                } else if (e.event === 'labeled') {
+                  const byCommand = e.label.name === HOLD && e.actor?.login === 'github-actions[bot]' && command;
+                  set.set(e.label.name, byCommand || { by: e.actor?.login });
+                }
+              }
+              return blocking(pr).map(label => ({ pr, label, ...set.get(label) }));
+            };
+
+            const open = await github.paginate(github.rest.pulls.list,
+              { owner, repo, state: 'open', per_page: 100 });
+            const shas = new Set(open
+              .filter(pr => eventPr === undefined || pr.number === eventPr)
+              .map(pr => pr.head.sha));
+
+            let errors = 0;
+            for (const sha of shas) {
+              // A status belongs to the commit, not to a pull request, so the
+              // commit is held while any open pull request at that head is.
+              // Otherwise a second pull request opened from the same commit
+              // would release the first.
+              const carriers = open.filter(pr => pr.head.sha === sha);
+              try {
+                const holds = (await Promise.all(carriers.filter(pr => blocking(pr).length).map(explain))).flat();
+                const text = h => (carriers.length > 1 ? `#${h.pr.number} ` : '') + h.label
+                  + (h.by ? ` by @${h.by}` : '') + (h.reason ? `: ${h.reason}` : '');
+                let description = holds.map(text).join('; ') || `no ${BLOCKING}* label`;
+                if (description.length > 140) description = `${description.slice(0, 139)}…`;
+                await github.rest.repos.createCommitStatus({
+                  owner, repo, sha, context: 'hold', description,
+                  state: holds.length ? 'failure' : 'success',
+                  target_url: holds.find(h => h.url)?.url ?? (holds[0]?.pr ?? carriers[0]).html_url,
+                });
+                for (const h of holds) {
+                  core.notice(`#${h.pr.number} is held: ${text(h)}`);
+                  core.summary.addRaw(`- #${h.pr.number} is held by \`${h.label}\``
+                    + (h.by ? `, set by @${h.by}` : '')
+                    + (h.url ? ` ([comment](${h.url}))` : '')
+                    + (h.reason ? `\n\n  > ${h.reason}` : '') + '\n', true);
+                }
+                if (!holds.length && eventPr !== undefined) {
+                  core.summary.addRaw(`#${eventPr} carries no \`${BLOCKING}*\` label.`, true);
+                }
+              } catch (err) {
+                errors++;
+                core.warning(`${sha}: ${err}`);
+              }
+            }
+            await core.summary.write();
+            if (errors) core.setFailed(`${errors} commit(s) could not be evaluated`);
