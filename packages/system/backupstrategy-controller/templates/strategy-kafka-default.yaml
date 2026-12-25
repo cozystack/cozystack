@@ -61,10 +61,18 @@ spec:
             - name: MODE
               value: {{ printf "{{ .Mode }}" | quote }}
             # The chart names the Strimzi cluster kafka-<app>; its plaintext
-            # bootstrap Service is kafka-<app>-kafka-bootstrap:9092 (no TLS/auth
-            # on the internal plain listener). On restore .Release is the TARGET.
+            # bootstrap Service is kafka-<app>-kafka-bootstrap:9092 (no TLS on
+            # the internal plain listener). On restore .Release is the TARGET.
             - name: BOOTSTRAP
               value: {{ printf "kafka-{{ .Release.Name }}-kafka-bootstrap.{{ .Release.Namespace }}.svc:9092" | quote }}
+            # Present only for a cluster with requireAuthentication, whose chart
+            # creates this user; any other cluster takes the Job anonymously.
+            - name: KAFKA_JAAS_CONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: {{ printf "kafka-{{ .Release.Name }}.cozy-backup" | quote }}
+                  key: sasl.jaas.config
+                  optional: true
             # ARTIFACT_URI is the single source of truth for the object
             # location: rendered from spec.artifactURITemplate, recorded on the
             # Backup's status.artifact.uri, and read back on restore/cleanup so
