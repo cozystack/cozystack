@@ -27,6 +27,11 @@ on:
     branches: [main]
     # No paths-ignore: CodeQL is a required check on main, and a path-filtered
     # required workflow never reports, so the PR would wait on "Expected".
+  # The same holds in the merge queue, which waits for every required check on
+  # the merge group: code scanning reports on one only when the analysis ran
+  # for it.
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Weekly on Monday 03:27 UTC — off-peak and offset from the other
     # scheduled jobs (scorecard 06:00 Mon, labels 04:17 Mon, stale 04:37
