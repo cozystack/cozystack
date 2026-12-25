@@ -246,6 +246,77 @@ tests:
           path: kind
           value: PerconaServerMongoDB
 
+  # The operator puts the old size back into spec when it cannot grow a PVC, so
+  # the WorkloadMonitor compares spec with the sizes recorded here.
+  - it: records the requested storage in replica set mode
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: false
+      size: 20Gi
+    asserts:
+      - equal:
+          path: metadata.annotations["workloads.cozystack.io/requested-storage"]
+          value: '{"rs0":"20Gi"}'
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
+  - it: records the requested storage of every shard and of the config servers
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: true
+      size: 20Gi
+      shardingConfig:
+        configServers: 3
+        configServerSize: 3Gi
+        mongos: 2
+        shards:
+          - name: rs0
+            replicas: 3
+            size: 10Gi
+          - name: rs1
+            replicas: 3
+            size: 15Gi
+    asserts:
+      - equal:
+          path: metadata.annotations["workloads.cozystack.io/requested-storage"]
+          value: '{"cfg":"3Gi","rs0":"10Gi","rs1":"15Gi"}'
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
+  # A size given in bytes reaches the template as a float.
+  - it: records a numeric size as the same string the spec carries
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: false
+      size: 1073741824
+    asserts:
+      - equal:
+          path: metadata.annotations["workloads.cozystack.io/requested-storage"]
+          value: '{"rs0":"1.073741824e+09"}'
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+      - equal:
+          path: spec.replsets[0].volumeSpec.persistentVolumeClaim.resources.requests.storage
+          value: "1.073741824e+09"
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
   #####################
   # Cluster DNS       #
   #####################
