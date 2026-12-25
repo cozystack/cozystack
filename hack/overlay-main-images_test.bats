@@ -665,7 +665,7 @@ provider_overlay_fixture() {
 }
 
 @test "an *Image key holding operator config, not a path, is still a config change" {
-  # `vddkImage: ""` (core/platform, migration-controller) is named after an
+  # `vddkImage: ""` (core/platform) is named after an
   # image but is an operator-supplied knob the build never stamps. The prefixed
   # -key branch must not absorb it: taking it from the artifact in silence is
   # the failure this script exists to make loud.

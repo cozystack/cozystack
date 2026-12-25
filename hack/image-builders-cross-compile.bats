@@ -2,8 +2,8 @@
 # A builder stage that compiles something for the image must run on the build
 # platform. `FROM --platform=$BUILDPLATFORM` keeps the toolchain native under a
 # multi-platform build; without it the compiler itself runs under QEMU, which
-# is slow and, for Go, unreliable (the migration-controller Dockerfile records
-# a "found bad pointer in Go heap" crash from exactly that). A native builder
+# is slow and, for Go, unreliable: the garbage collector has died there with
+# "found bad pointer in Go heap". A native builder
 # must then be told which architecture to produce: a `go build` with no GOARCH
 # silently emits a binary for the build host, and nothing fails until a node
 # of the other architecture pulls it.

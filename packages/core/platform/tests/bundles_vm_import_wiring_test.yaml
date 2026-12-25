@@ -65,9 +65,9 @@ tests:
           name: cozystack.migration-controller
           any: true
 
-  # Empty is the normal state: the vSphere path then reports itself unavailable
-  # on each VMImportSource. No components block should be emitted at all, so the
-  # package keeps its own chart default rather than being handed an empty string.
+  # Empty is the normal state. No components block should be emitted at all, so
+  # the package keeps the LibreVDDK image its chart names rather than being
+  # handed an empty string.
   - it: emits no components block when no VDDK image is configured
     set:
       bundles:

@@ -1209,19 +1209,19 @@ gpu:
   hostNVMLLibrary: ""
 
 # VM import from external virtualization platforms (opt-in; see the iaas bundle).
+# Named vmImport, not migration, to keep it apart from the top-level
+# `migrations` key above, which is the platform's own schema migrations.
 vmImport:
-  # Container image carrying the VMware Virtual Disk Development Kit, used by
-  # the raw-copy transfer path. Cozystack neither ships nor mirrors it: it is
-  # built from a proprietary VMware SDK, so an operator who holds a licence
-  # builds the image, pushes it somewhere the cluster can pull from, and names
-  # it here. Only the reference travels to the controller, never a credential.
-  #
-  # Empty is the normal state and means the vSphere import path is unavailable
-  # rather than broken: a vSphere VMImportSource reports VDDKNotConfigured on
-  # its own status, so a tenant learns at registration time instead of watching
-  # a transfer die halfway. Non-VMware providers never need it.
-  #
-  # Named vmImport, not migration, to keep it clearly distinct from the
-  # top-level `migrations` key above, which is the platform's own schema
-  # migrations and has nothing to do with moving virtual machines.
+  # The artifact the cozystack.forklift-operator, cozystack.forklift and
+  # cozystack.migration-controller packages are installed from. It is published
+  # by github.com/cozystack/vm-import. ref is an OCIRepository reference (tag,
+  # semver or digest); secretRef names a pull Secret in cozy-system for a mirror
+  # that needs one.
+  source:
+    url: oci://ghcr.io/cozystack/vm-import/packages
+    ref:
+      tag: main
+  # A VDDK image to read vSphere disks with instead of the LibreVDDK image the
+  # migration-controller chart names. Only the reference travels to the
+  # controller, never a credential. Empty keeps the chart's default.
   vddkImage: ""

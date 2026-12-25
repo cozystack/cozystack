@@ -54,6 +54,11 @@ type ConfigSpec struct {
 	// Deprecated: use networks instead.
 	// +kubebuilder:default:={}
 	Subnets []Network `json:"subnets,omitempty"`
+	// MAC address of the VM's primary interface, for a guest whose network settings or licences are tied to one, such as a VM moved from another platform. Empty lets the platform choose. The address must be unique in the network. On the cozyplane networking variant it cannot change after the VM is created; elsewhere a change applies when the VM is next started.
+	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=17
+	// +kubebuilder:validation:Pattern="^([0-9a-fA-F][02468aceACE](:[0-9a-fA-F]{2}){5})?$"
+	MacAddress string `json:"macAddress"`
 	// Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `primaryNetwork`.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=253

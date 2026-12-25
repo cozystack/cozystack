@@ -17,6 +17,8 @@ bundles:
     - cozystack.external-dns
     - cozystack.external-dns-application
     - cozystack.external-secrets-operator
+    - cozystack.forklift
+    - cozystack.forklift-operator
     - cozystack.foundationdb-application
     - cozystack.foundationdb-operator
     - cozystack.goldpinger
@@ -42,6 +44,7 @@ bundles:
     - cozystack.mariadb-application
     - cozystack.mariadb-operator
     - cozystack.metallb-iad
+    - cozystack.migration-controller
     - cozystack.mongodb-application
     - cozystack.mongodb-operator
     - cozystack.monitoring

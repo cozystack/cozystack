@@ -1,0 +1,24 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.forklift-operator
+  annotations:
+    # The Package outlives being turned off and still needs its source.
+    helm.sh/resource-policy: keep
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-vm-import
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    dependsOn:
+    - cozystack.networking
+    components:
+    - name: forklift-operator
+      path: system/forklift-operator
+      install:
+        namespace: cozy-forklift
+        releaseName: forklift-operator

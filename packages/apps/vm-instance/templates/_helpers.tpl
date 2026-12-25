@@ -542,6 +542,9 @@ spec it has, which cannot change, and its MAC is read from its status.
 The pod interface of a VM that exists without a claim is the one case left to
 cozyplane: the VM predates PortClaims, cozyplane binds its Port to the new
 claim, and a MAC requested there would replace the one the running guest has.
+
+macAddress asks for the pod interface's MAC by name, so a new claim takes it
+instead of a computed one.
 */}}
 {{- define "virtual-machine.interfaceMAC" -}}
 {{- $root := index . 0 -}}
@@ -554,6 +557,9 @@ claim, and a MAC requested there would replace the one the running guest has.
 {{- if $claim -}}
 {{-   $_ := set $out "spec" (dig "spec" "mac" "" $claim) -}}
 {{-   $_ := set $out "known" (dig "status" "mac" "" $claim | default (dig "spec" "mac" "" $claim)) -}}
+{{- else if and $podInterface $root.Values.macAddress -}}
+{{-   $_ := set $out "spec" (lower $root.Values.macAddress) -}}
+{{-   $_ := set $out "known" (lower $root.Values.macAddress) -}}
 {{- else if not (and $podInterface (lookup "kubevirt.io/v1" "VirtualMachine" $root.Release.Namespace $vm)) -}}
 {{-   $h := sha256sum (printf "%s/%s/%s" $root.Release.Namespace $vm $network) -}}
 {{-   $mac := printf "02:%s:%s:%s:%s:%s" (substr 0 2 $h) (substr 2 4 $h) (substr 4 6 $h) (substr 6 8 $h) (substr 8 10 $h) -}}

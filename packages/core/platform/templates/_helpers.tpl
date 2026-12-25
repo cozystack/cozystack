@@ -714,3 +714,20 @@ comma-separated flag, so a name carrying a comma would arrive as two names.
 {{- end -}}
 {{- toYaml $names -}}
 {{- end }}
+
+{{/*
+Emits "true" when any VM import package is turned on. Their charts come from an
+artifact outside the platform. Its OCIRepository and PackageSources are rendered
+only then, because Helm waits for them: an artifact that cannot be pulled would
+otherwise fail the platform release of a cluster that does not import VMs.
+*/}}
+{{- define "cozystack.platform.vmImport.enabled" -}}
+{{- $root := . -}}
+{{- $on := false -}}
+{{- range list "cozystack.forklift-operator" "cozystack.forklift" "cozystack.migration-controller" -}}
+{{- if and (has . (default (list) $root.Values.bundles.enabledPackages)) (not (has . (default (list) $root.Values.bundles.disabledPackages))) -}}
+{{- $on = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $on }}true{{ end -}}
+{{- end }}
