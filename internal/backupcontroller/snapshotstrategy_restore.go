@@ -36,9 +36,14 @@ const (
 	// preparing the disk again, which would delete that claim.
 	restoredByRestoreJobUIDAnnotation = "strategy.backups.cozystack.io/restored-by"
 
-	// The run strategy the VM had before the revert halted it, kept on the
-	// RestoreJob so the VM is started again the way it ran.
-	vmRunStrategyAnnotation = "strategy.backups.cozystack.io/vm-run-strategy"
+	// The spec a VM had before a revert halted it, as JSON, kept on the
+	// VirtualMachine; see stashVMSpec.
+	preRevertVMSpecAnnotation = "strategy.backups.cozystack.io/pre-revert-spec"
+
+	// How long KubeVirt may take to complete a VirtualMachineRestore. It
+	// retries most errors for good and reports Failure only for a target that
+	// does not become ready.
+	vmRestoreDeadline = 30 * time.Minute
 
 	// restoreCondDataRestored records when the snapshot's data was back in
 	// the application's claims; see dataRestoredAt.
@@ -473,8 +478,8 @@ func (r *RestoreJobReconciler) finishRevert(ctx context.Context, restoreJob *bac
 }
 
 // revertVMSnapshot halts the VM and has KubeVirt restore every volume of its
-// VirtualMachineSnapshot in place, then resumes the releases and starts the
-// VM again the way it ran.
+// VirtualMachineSnapshot in place, then gives the VM its spec back, brings
+// the releases up again and waits for the disks.
 func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup,
 	snapName string, target restoreTarget, opts RestoreOptions) (ctrl.Result, error) {
 	ns := backup.Namespace
@@ -501,8 +506,8 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 			}
 		}
 		if unrestorable == "" {
-			if res, err := r.recordVMRunStrategy(ctx, restoreJob, ns, vmName); err != nil || !res.IsZero() {
-				return res, err
+			if err := r.stashVMSpec(ctx, restoreJob, ns, vmName); err != nil {
+				return ctrl.Result{}, fmt.Errorf("keep the spec of VirtualMachine %s: %w", vmName, err)
 			}
 		}
 		done, result, err := r.prepareSnapshotRevert(ctx, restoreJob, backup, unrestorable, target, opts)
@@ -540,49 +545,78 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
 
+	fail := func(msg string) (ctrl.Result, error) {
+		return r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.preparationLeftovers(ctx, restoreJob, backup, ur, target, opts))
+	}
 	complete, failure := vmRestoreState(vmr)
+	if !complete && failure == "" && time.Since(vmr.GetCreationTimestamp().Time) > vmRestoreDeadline {
+		failure = fmt.Sprintf("not complete within %s", vmRestoreDeadline)
+		if waiting := vmRestoreWaiting(vmr); waiting != "" {
+			failure += ": " + waiting
+		}
+	}
 	if failure != "" {
-		return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf("VirtualMachineRestore %s/%s failed: %s", ns, vmr.GetName(), failure)+
-			r.preparationLeftovers(ctx, restoreJob, backup, ur, target, opts))
+		// Left behind, it keeps rewriting the claims under whoever recovers
+		// the VM, and KubeVirt refuses another restore of the VM meanwhile.
+		if err := r.deleteVMRestore(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
+		return fail(fmt.Sprintf("VirtualMachineRestore %s/%s failed: %s", ns, vmr.GetName(), failure))
 	}
 	if !complete {
 		return ctrl.Result{RequeueAfter: defaultActiveRestorePollingInterval}, nil
 	}
 
+	since, err := r.dataRestoredAt(ctx, restoreJob)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	// KubeVirt writes the claims; the DataVolumes the resumed releases
 	// recreate adopt them only when each says it already holds their data.
-	var hrs, diskHRs []string
+	var diskReleases []string
 	if disks := restoreDisks(backup, ur); disks != nil {
 		for _, dv := range disks.DataVolumes {
 			if err := r.markClaimPopulated(ctx, ns, dv.DataVolumeName); err != nil {
-				r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "SnapshotRestore", fmt.Sprintf("PVC %s: %v", dv.DataVolumeName, err))
-				return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+				_, result, err := revertPending([]string{fmt.Sprintf("PVC %s: %v", dv.DataVolumeName, err)}, since, fail)
+				return result, err
 			}
-			hrs = append(hrs, dv.DataVolumeName)
-			diskHRs = append(diskHRs, dv.DataVolumeName)
+			diskReleases = append(diskReleases, dv.DataVolumeName)
 		}
 	}
-	hrs = append(hrs, vmName)
-	for _, hr := range hrs {
-		if err := r.setHelmReleaseSuspended(ctx, ns, hr, false); err != nil {
-			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to resume HelmRelease %s: %v", hr, err))
-			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
-		}
+	// The disks first: the VM's chart fails to render while a disk of it has
+	// no DataVolume.
+	if done, result, err := r.upgradeRevertedReleases(ctx, restoreJob, ns, diskReleases, since, fail); !done {
+		return result, err
 	}
-	for _, hr := range diskHRs {
-		if err := r.forceHelmReleaseUpgrade(ctx, ns, hr, string(restoreJob.UID)); err != nil {
-			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to request an upgrade of HelmRelease %s: %v", hr, err))
-			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
-		}
+	runStrategy, err := r.restoreVMSpec(ctx, ns, vmName)
+	if err != nil {
+		_, result, err := revertPending([]string{fmt.Sprintf("VirtualMachine %s: %v", vmName, err)}, since, fail)
+		return result, err
 	}
-	if err := r.restoreVMRunStrategy(ctx, restoreJob, ns, vmName); err != nil {
-		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "StartVM", fmt.Sprintf("Failed to start VM %s: %v", vmName, err))
-		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+	if done, result, err := r.upgradeRevertedReleases(ctx, restoreJob, ns, []string{vmName}, since, fail); !done {
+		return result, err
 	}
-	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, opts); err != nil || !res.IsZero() {
-		return res, err
+	// A VM that starts by itself binds its claims; one that stays off does not.
+	starts := runStrategy == "Always" || runStrategy == "RerunOnFailure"
+	deferred, done, result, err := r.awaitRevertedDisks(ctx, ns, diskReleases, !starts, since, fail)
+	if !done {
+		return result, err
 	}
-	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
+	return r.finishRevert(ctx, restoreJob, backup, opts, deferred)
+}
+
+// deleteVMRestore deletes the VirtualMachineRestore this job created.
+func (r *RestoreJobReconciler) deleteVMRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) error {
+	ri := r.Resource(vmRestoreGVR).Namespace(restoreJob.Namespace)
+	vmr, err := ri.Get(ctx, restoreJob.Name, metav1.GetOptions{})
+	if err == nil && vmr.GetAnnotations()[restoredByRestoreJobUIDAnnotation] == string(restoreJob.UID) {
+		uid := vmr.GetUID()
+		err = ri.Delete(ctx, restoreJob.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	}
+	if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("delete VirtualMachineRestore %s/%s: %w", restoreJob.Namespace, restoreJob.Name, err)
+	}
+	return nil
 }
 
 // dropPreRevertCopies deletes the <disk>-orig-<hash> claims the preparation
@@ -812,57 +846,93 @@ func vmRestoreState(vmr *unstructured.Unstructured) (bool, string) {
 	return false, ""
 }
 
-// recordVMRunStrategy keeps the VM's run strategy on the RestoreJob before
-// preparation halts it. A non-zero result asks the caller to requeue.
-func (r *RestoreJobReconciler) recordVMRunStrategy(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, ns, vmName string) (ctrl.Result, error) {
-	if _, ok := restoreJob.Annotations[vmRunStrategyAnnotation]; ok {
-		return ctrl.Result{}, nil
-	}
-	// Preparation halts the VM; a value read after it started is Halted, not
-	// the one the VM ran with.
-	runStrategy := "Always"
-	if !meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondPreparationStarted) {
-		vm, err := r.Resource(virtualMachineGVR).Namespace(ns).Get(ctx, vmName, metav1.GetOptions{})
-		switch {
-		case err == nil:
-			if s, ok, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); ok && s != "" {
-				runStrategy = s
-			} else if running, ok, _ := unstructured.NestedBool(vm.Object, "spec", "running"); ok && !running {
-				runStrategy = "Halted"
+// vmRestoreWaiting returns what KubeVirt last said about an unfinished
+// restore.
+func vmRestoreWaiting(vmr *unstructured.Unstructured) string {
+	conds, _, _ := unstructured.NestedSlice(vmr.Object, "status", "conditions")
+	for _, condType := range []string{"Progressing", "Ready"} {
+		for _, c := range conds {
+			cond, ok := c.(map[string]any)
+			if !ok || cond["type"] != condType {
+				continue
 			}
-		case !apierrors.IsNotFound(err):
-			return ctrl.Result{}, err
+			for _, key := range []string{"message", "reason"} {
+				if s, _ := cond[key].(string); s != "" {
+					return s
+				}
+			}
 		}
 	}
-	before := restoreJob.DeepCopy()
-	metav1.SetMetaDataAnnotation(&restoreJob.ObjectMeta, vmRunStrategyAnnotation, runStrategy)
-	if err := r.Patch(ctx, restoreJob, client.MergeFrom(before)); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
+	return ""
 }
 
-// restoreVMRunStrategy sets the VM's run strategy back to the one recorded
-// before the revert. KubeVirt's restore rewrites the VM spec from the
-// snapshot, and the resumed release does not re-apply an unchanged chart.
-func (r *RestoreJobReconciler) restoreVMRunStrategy(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, ns, vmName string) error {
-	want := restoreJob.Annotations[vmRunStrategyAnnotation]
-	if want == "" {
-		want = "Always"
+// stashVMSpec keeps the VM's whole spec in an annotation on the VM before
+// preparation halts it. The VM rather than the RestoreJob carries it because
+// tenants can edit a RestoreJob and not a VirtualMachine, and because it has
+// to outlive the job: a revert that failed leaves the VM halted, and the next
+// one must not take that for how the VM runs.
+func (r *RestoreJobReconciler) stashVMSpec(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, ns, vmName string) error {
+	if meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondPreparationStarted) {
+		return nil
 	}
 	vm, err := r.Resource(virtualMachineGVR).Namespace(ns).Get(ctx, vmName, metav1.GetOptions{})
 	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if s, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); s == want {
-		return nil
-	}
-	unstructured.RemoveNestedField(vm.Object, "spec", "running")
-	if err := unstructured.SetNestedField(vm.Object, want, "spec", "runStrategy"); err != nil {
 		return err
 	}
+	ann := vm.GetAnnotations()
+	if _, ok := ann[preRevertVMSpecAnnotation]; ok {
+		// Left by a revert that failed. It is still the VM's own spec while
+		// the release that failure left suspended has not been resumed.
+		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, vmName, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		if err == nil {
+			if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended {
+				return nil
+			}
+		}
+	}
+	raw, err := json.Marshal(vm.Object["spec"])
+	if err != nil {
+		return err
+	}
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[preRevertVMSpecAnnotation] = string(raw)
+	vm.SetAnnotations(ann)
 	_, err = r.Resource(virtualMachineGVR).Namespace(ns).Update(ctx, vm, metav1.UpdateOptions{})
 	return err
+}
+
+// restoreVMSpec writes the stashed spec back, which starts the VM again if it
+// ran before, and drops the stash in the same update. KubeVirt's restore
+// replaces the spec with the snapshot's, so without this the VM would come
+// back with the CPU, memory, networks and annotations of that time. The forced
+// upgrade that follows does not undo it on every release: under client-side
+// apply helm-controller patches what changed between two manifests, and
+// nothing did.
+func (r *RestoreJobReconciler) restoreVMSpec(ctx context.Context, ns, vmName string) (runStrategy string, err error) {
+	vm, err := r.Resource(virtualMachineGVR).Namespace(ns).Get(ctx, vmName, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	if raw, ok := vm.GetAnnotations()[preRevertVMSpecAnnotation]; ok {
+		spec := map[string]any{}
+		if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+			return "", fmt.Errorf("read the spec kept in %s: %w", preRevertVMSpecAnnotation, err)
+		}
+		vm.Object["spec"] = spec
+		ann := vm.GetAnnotations()
+		delete(ann, preRevertVMSpecAnnotation)
+		vm.SetAnnotations(ann)
+		if vm, err = r.Resource(virtualMachineGVR).Namespace(ns).Update(ctx, vm, metav1.UpdateOptions{}); err != nil {
+			return "", err
+		}
+	}
+	runStrategy, _, _ = unstructured.NestedString(vm.Object, "spec", "runStrategy")
+	return runStrategy, nil
 }
 
 // cleanupSnapshotRestore deletes the VirtualMachineRestore of a deleted

@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -293,7 +294,7 @@ func vmRevertFixture(t *testing.T) (*RestoreJobReconciler, *backupsv1alpha1.Back
 	backup := snapshotBackup(vmInstanceKind, "web", vmSnapshotKind, diskResources("root"))
 	objs := append(diskClaim("root"), backup, snapshotRestoreJob("", nil))
 	r := newSnapshotRestoreReconciler(objs, readyVMSnapshot(), vmInstanceApp("web", "root"),
-		virtualMachine("vm-instance-web", "RerunOnFailure"),
+		virtualMachine("vm-instance-web", "RerunOnFailure", "root"),
 		makeUnstructuredHelmRelease("vm-instance-web", snapNS, nil),
 		makeUnstructuredHelmRelease("vm-disk-root", snapNS, nil))
 	return r, backup
@@ -310,6 +311,7 @@ func getVMRestore(t *testing.T, r *RestoreJobReconciler) *unstructured.Unstructu
 
 func TestSnapshotRestore_VMInstanceRevertsInPlace(t *testing.T) {
 	r, backup := vmRevertFixture(t)
+	before, _ := r.Resource(virtualMachineGVR).Namespace(snapNS).Get(context.Background(), "vm-instance-web", metav1.GetOptions{})
 
 	rj := runSnapshotRestore(t, r, backup, 10)
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
@@ -326,9 +328,6 @@ func TestSnapshotRestore_VMInstanceRevertsInPlace(t *testing.T) {
 			t.Errorf("%s = %q, want %q", path, got, want)
 		}
 	}
-	if rj.Annotations[vmRunStrategyAnnotation] != "RerunOnFailure" {
-		t.Errorf("recorded run strategy %q, want the one the VM ran with", rj.Annotations[vmRunStrategyAnnotation])
-	}
 	vm, _ := r.Resource(virtualMachineGVR).Namespace(snapNS).Get(context.Background(), "vm-instance-web", metav1.GetOptions{})
 	if s, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); s != "Halted" {
 		t.Errorf("VM runStrategy %q during the revert, want Halted", s)
@@ -337,37 +336,64 @@ func TestSnapshotRestore_VMInstanceRevertsInPlace(t *testing.T) {
 		t.Errorf("releases not suspended during the revert")
 	}
 
-	// KubeVirt restores the claim under its name and completes.
-	if err := r.Create(context.Background(), &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "vm-disk-root", Namespace: snapNS},
-	}); err != nil {
-		t.Fatalf("create restored claim: %v", err)
-	}
-	vmr.Object["status"] = map[string]any{"complete": true}
-	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Update(context.Background(), vmr, metav1.UpdateOptions{}); err != nil {
-		t.Fatalf("complete VirtualMachineRestore: %v", err)
-	}
-
+	completeVMRestore(t, r)
 	rj = runSnapshotRestore(t, r, backup, 3)
-	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
-		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
-	}
 	pvc := &corev1.PersistentVolumeClaim{}
 	_ = r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "vm-disk-root"}, pvc)
 	if pvc.Annotations[cdiPopulatedForAnnotation] != "vm-disk-root" {
 		t.Errorf("restored claim annotations %v, want it marked populated for its DataVolume", pvc.Annotations)
 	}
-	if snapHRSuspended(t, r, "vm-instance-web") || snapHRSuspended(t, r, "vm-disk-root") {
-		t.Errorf("releases still suspended after the revert")
+	// The VM's chart cannot render before the disk's DataVolume exists.
+	if !snapHRForcedUpgrade(t, r, "vm-disk-root") || snapHRForcedUpgrade(t, r, "vm-instance-web") || !snapHRSuspended(t, r, "vm-instance-web") {
+		t.Errorf("want the disk's release upgraded before the VM's is resumed")
 	}
-	if !snapHRForcedUpgrade(t, r, "vm-disk-root") {
-		t.Errorf("the disk's HelmRelease was not asked to upgrade, so its DataVolume stays deleted")
+	settleRelease(t, r, "vm-disk-root", true)
+	putDataVolume(t, r, "vm-disk-root", "Succeeded")
+	rj = runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase %q (%s), want Running until the VM's release has upgraded", rj.Status.Phase, rj.Status.Message)
+	}
+	if snapHRSuspended(t, r, "vm-instance-web") || !snapHRForcedUpgrade(t, r, "vm-instance-web") {
+		t.Errorf("the VM's release was not resumed and upgraded")
+	}
+	assertPreRevertCopyKept(t, r, "root")
+	settleRelease(t, r, "vm-instance-web", true)
+
+	rj = runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
 	}
 	vm, _ = r.Resource(virtualMachineGVR).Namespace(snapNS).Get(context.Background(), "vm-instance-web", metav1.GetOptions{})
-	if s, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); s != "RerunOnFailure" {
-		t.Errorf("VM runStrategy %q after the revert, want the recorded RerunOnFailure", s)
+	if !equality.Semantic.DeepEqual(vm.Object["spec"], before.Object["spec"]) {
+		t.Errorf("VM spec after the revert %v, want the one from before it %v", vm.Object["spec"], before.Object["spec"])
+	}
+	if _, ok := vm.GetAnnotations()[preRevertVMSpecAnnotation]; ok {
+		t.Errorf("the kept spec outlived the revert")
 	}
 	assertPreRevertCopyDropped(t, r, "root")
+}
+
+// completeVMRestore plays KubeVirt: the claims come back under their names,
+// and the VM's spec becomes the snapshot's, halted.
+func completeVMRestore(t *testing.T, r *RestoreJobReconciler) {
+	t.Helper()
+	ctx := context.Background()
+	if err := r.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "vm-disk-root", Namespace: snapNS}}); err != nil {
+		t.Fatalf("create restored claim: %v", err)
+	}
+	vm, err := r.Resource(virtualMachineGVR).Namespace(snapNS).Get(ctx, "vm-instance-web", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get VM: %v", err)
+	}
+	vm.Object["spec"] = map[string]any{"runStrategy": "Halted", "template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{"from": "the snapshot"}}}}
+	if _, err := r.Resource(virtualMachineGVR).Namespace(snapNS).Update(ctx, vm, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("restore VM spec: %v", err)
+	}
+	vmr := getVMRestore(t, r)
+	vmr.Object["status"] = map[string]any{"complete": true}
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Update(ctx, vmr, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("complete VirtualMachineRestore: %v", err)
+	}
 }
 
 func TestSnapshotRestore_VMRestoreFailureNamesLeftovers(t *testing.T) {
@@ -395,6 +421,10 @@ func TestSnapshotRestore_VMRestoreFailureNamesLeftovers(t *testing.T) {
 	}
 	// The copy the message names is the way back, so a failed revert keeps it.
 	assertPreRevertCopyKept(t, r, "root")
+	// KubeVirt lets no other restore of the VM start while this one exists.
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the failed VirtualMachineRestore was kept: %v", err)
+	}
 }
 
 func TestCleanupSnapshotRestore(t *testing.T) {
@@ -736,4 +766,58 @@ func TestSnapshotRestore_DiskOnFirstConsumerClassKeepsTheCopy(t *testing.T) {
 		t.Errorf("Ready condition %+v, want it to name the kept copy", c)
 	}
 	assertPreRevertCopyKept(t, r, "data")
+}
+
+// KubeVirt reports Failure only for a target that does not become ready and
+// retries everything else, so its restore can stay unfinished for good.
+func TestSnapshotRestore_VMRestoreDeadline(t *testing.T) {
+	r, backup := vmRevertFixture(t)
+	runSnapshotRestore(t, r, backup, 10)
+	vmr := getVMRestore(t, r)
+	vmr.Object["status"] = map[string]any{"conditions": []any{
+		map[string]any{"type": "Progressing", "status": "False", "reason": "PVC tenant-root/vm-disk-root in status Lost"},
+	}}
+	vmr.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-vmRestoreDeadline - time.Minute)))
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Update(context.Background(), vmr, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("age VirtualMachineRestore: %v", err)
+	}
+	rj := runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("phase %q, want Failed past the deadline", rj.Status.Phase)
+	}
+	for _, want := range []string{"not complete within", "in status Lost", "suspended HelmRelease", origClaimName("root")} {
+		if !strings.Contains(rj.Status.Message, want) {
+			t.Errorf("message %q does not mention %q", rj.Status.Message, want)
+		}
+	}
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the unfinished VirtualMachineRestore was kept: %v", err)
+	}
+}
+
+func TestStashVMSpec(t *testing.T) {
+	const earlier = `{"runStrategy":"Always"}`
+	for _, tc := range []struct {
+		name      string
+		suspended bool
+		want      string
+	}{
+		{name: "an earlier revert failed and left the VM halted", suspended: true, want: "Always"},
+		{name: "the VM was recovered since", want: "Halted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := virtualMachine("vm-instance-web", "Halted")
+			vm.SetAnnotations(map[string]string{preRevertVMSpecAnnotation: earlier})
+			hr := makeUnstructuredHelmRelease("vm-instance-web", snapNS, nil)
+			_ = unstructured.SetNestedField(hr.Object, tc.suspended, "spec", "suspend")
+			r := newSnapshotRestoreReconciler(nil, vm, hr)
+			if err := r.stashVMSpec(context.Background(), snapshotRestoreJob("", nil), snapNS, "vm-instance-web"); err != nil {
+				t.Fatalf("stashVMSpec: %v", err)
+			}
+			got, err := r.restoreVMSpec(context.Background(), snapNS, "vm-instance-web")
+			if err != nil || got != tc.want {
+				t.Fatalf("run strategy restored %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
 }
