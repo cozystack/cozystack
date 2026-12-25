@@ -132,6 +132,14 @@ subnets: []
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 routeTable: ""
 
+## @param {[]string} dnsServers - DNS servers the VM gets over DHCP, up to three IP addresses. Empty gives it the cluster DNS. With servers set, the VM no longer resolves cluster service names, unless one of them does. A change takes effect at the next start of the VM.
+## @maxItems 3
+dnsServers: []
+## Example:
+## dnsServers:
+##   - 1.1.1.1
+##   - 8.8.8.8
+
 ## @param {[]GPU} gpus - List of GPUs to attach (NVIDIA driver requires at least 4 GiB RAM).
 gpus: []
 ## Example:

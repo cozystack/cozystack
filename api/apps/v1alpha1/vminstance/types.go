@@ -59,6 +59,10 @@ type ConfigSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	RouteTable string `json:"routeTable"`
+	// DNS servers the VM gets over DHCP, up to three IP addresses. Empty gives it the cluster DNS. With servers set, the VM no longer resolves cluster service names, unless one of them does. A change takes effect at the next start of the VM.
+	// +kubebuilder:default:={}
+	// +kubebuilder:validation:MaxItems=3
+	DnsServers []string `json:"dnsServers,omitempty"`
 	// List of GPUs to attach (NVIDIA driver requires at least 4 GiB RAM).
 	// +kubebuilder:default:={}
 	Gpus []GPU `json:"gpus,omitempty"`

@@ -339,6 +339,13 @@ spec:
       {{-   fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, from 0 to 9223372036854775807, got %v" $grace) }}
       {{- end }}
       terminationGracePeriodSeconds: {{ int64 $grace }}
+      {{- with .Values.dnsServers }}
+      {{- /* KubeVirt's DHCP server offers the guest the nameservers of the
+             launcher pod, on every bridge-bound interface. */}}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: {{- toYaml . | nindent 8 }}
+      {{- end }}
 
       {{- include "virtual-machine.nodeAffinity" . | nindent 6 }}
 
