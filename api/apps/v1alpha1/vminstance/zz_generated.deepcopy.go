@@ -95,6 +95,11 @@ func (in *ConfigSpec) DeepCopyInto(out *ConfigSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.DnsServers != nil {
+		in, out := &in.DnsServers, &out.DnsServers
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Gpus != nil {
 		in, out := &in.Gpus, &out.Gpus
 		*out = make([]GPU, len(*in))
