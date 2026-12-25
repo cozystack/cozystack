@@ -45,6 +45,10 @@ const (
 	// does not become ready.
 	vmRestoreDeadline = 30 * time.Minute
 
+	// restoreCondAccepted records the generation of the spec the restore
+	// started with.
+	restoreCondAccepted = "Accepted"
+
 	// restoreCondDataRestored records when the snapshot's data was back in
 	// the application's claims; see dataRestoredAt.
 	restoreCondDataRestored = "DataRestored"
@@ -57,6 +61,18 @@ const (
 // reconcileSnapshotRestore reverts a VMDisk or a VMInstance in place to a
 // Snapshot Backup, or restores a VMDisk snapshot into a new VMDisk.
 func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup) (ctrl.Result, error) {
+	// The spec of a RestoreJob can be edited, and everything below is found
+	// through it: with another Backup named halfway, the job would finish the
+	// restore of one application on another and report it Succeeded.
+	if accepted := meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondAccepted); accepted != nil && accepted.ObservedGeneration != restoreJob.Generation {
+		if err := r.deleteVMRestore(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
+			"the spec was edited after the restore had started. %s; anything already changed is left: look for suspended HelmReleases, a halted VirtualMachine and PVCs named *-orig-%s",
+			accepted.Message, shortHash(restoreJob.Name)))
+	}
+
 	opts, err := parseSnapshotRestoreOptions(restoreJob.Spec.Options)
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("invalid restore options: %v", err))
@@ -95,6 +111,10 @@ func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, res
 		now := metav1.Now()
 		restoreJob.Status.StartedAt = &now
 		restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseRunning
+		meta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+			Type: restoreCondAccepted, Status: metav1.ConditionTrue, Reason: "Started", ObservedGeneration: restoreJob.Generation,
+			Message: fmt.Sprintf("Restoring Backup %s into %s %s", backup.Name, target.AppKind, target.AppName),
+		})
 		if err := r.Status().Update(ctx, restoreJob); err != nil {
 			return ctrl.Result{}, err
 		}

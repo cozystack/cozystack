@@ -994,3 +994,25 @@ func TestSnapshotRestore_DeletedWhileKubeVirtRestores(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotRestore_SpecEditedAfterTheStart(t *testing.T) {
+	r, backup := vmRevertFixture(t)
+	runSnapshotRestore(t, r, backup, 10)
+	getVMRestore(t, r)
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	rj.Generation++
+	if err := r.Update(context.Background(), rj); err != nil {
+		t.Fatalf("edit RestoreJob: %v", err)
+	}
+	rj = runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "edited after the restore had started") ||
+		!strings.Contains(rj.Status.Message, "Backup bk into VMInstance web") {
+		t.Fatalf("job %q %q, want Failed naming what it was restoring", rj.Status.Phase, rj.Status.Message)
+	}
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the VirtualMachineRestore was kept: %v", err)
+	}
+}
