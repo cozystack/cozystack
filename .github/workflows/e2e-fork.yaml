@@ -86,6 +86,10 @@ jobs:
       # the `e2e` job; see that job's header for what actually holds.
       changed_b64:  ${{ steps.r.outputs.changed_b64 }}
       full_e2e:     ${{ steps.r.outputs.full_e2e }}
+      # 'false' when the suite was asked for by a label on a pull request the
+      # merge queue tests anyway: `report` then writes its result under a
+      # context nothing requires. Anything else means it decides "E2E Tests".
+      gating:       ${{ steps.r.outputs.gating }}
     steps:
       # The docs-only classifier for the verdict below. Under workflow_run this
       # checks out the base repository's default branch, never the fork.
@@ -340,6 +344,54 @@ jobs:
             core.setOutput('changed_b64', Buffer.from(changed, 'utf8').toString('base64'));
             const fullE2e = (pr.labels || []).some(l => l.name === 'full-e2e');
             core.setOutput('full_e2e', fullE2e ? 'true' : 'false');
+
+            // Where the suite runs. A base branch with a merge queue tests the
+            // pull request in the queue, on a merge group that is a branch of
+            // this repository and builds like one, so the privileged half of
+            // this lane has nothing to publish or run and the status reports
+            // the fork's own build. The same classifier, queue lookup and
+            // labels as `plan` in pull-requests.yaml, read here from the base
+            // repository: the fork's run cannot be asked.
+            //
+            // A lookup that fails counts as no queue, so the suite runs here.
+            let queue = 'unknown';
+            try {
+              const q = await github.graphql(
+                `query($owner: String!, $name: String!, $branch: String!) {
+                   repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } }
+                 }`,
+                { owner, name: repo, branch: pr.base.ref },
+              );
+              queue = q.repository.mergeQueue !== null ? 'true' : 'false';
+            } catch (err) {
+              core.warning(`could not look up a merge queue on ${pr.base.ref} (${err}) — running e2e for this pull request`);
+            }
+            const labelsFile = `${process.env.RUNNER_TEMP}/pr-labels.txt`;
+            require('fs').writeFileSync(labelsFile, (pr.labels || []).map(l => `${l.name}\n`).join(''));
+            let mode = '';
+            await exec.exec('hack/pr-e2e-mode.sh', ['pull_request', queue, labelsFile],
+              { listeners: { stdout: d => { mode += d.toString(); } } });
+            mode = mode.trim();
+            core.info(`Merge queue on ${pr.base.ref}: ${queue}; e2e: ${mode}`);
+            if (mode === 'deferred') {
+              await decide('success', 'fork build passed — e2e runs in the merge queue');
+              return;
+            }
+            if (mode === 'optional') {
+              // A label asked for the suite here. It runs, and its result goes
+              // to a context of its own: a run somebody asked for must not be
+              // able to keep the pull request out of the queue that tests it
+              // anyway, and with no `unlabeled` trigger a red could only be
+              // cleared by a push.
+              await setStatus('success', 'fork build passed — e2e gates in the merge queue (the run here is informational)');
+              await github.rest.repos.createCommitStatus({
+                owner, repo, sha: HEAD_SHA, state: 'pending', context: 'E2E (on request)',
+                description: 'Running e2e in the privileged fork workflow…', target_url,
+              });
+              core.setOutput('gating', 'false');
+            } else {
+              core.setOutput('gating', 'true');
+            }
 
             // Real run: the pending status was posted above, as soon as this
             // run was known to own the SHA. `report` flips it to the terminal
@@ -816,11 +868,15 @@ jobs:
           PUBLISH_RESULT: ${{ needs.publish.result }}
           E2E_RESULT:     ${{ needs.e2e.result }}
           HEAD_SHA:       ${{ needs.resolve.outputs.head_sha }}
+          GATING:         ${{ needs.resolve.outputs.gating }}
           RUN_URL:        ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            const { PUBLISH_RESULT, E2E_RESULT, HEAD_SHA, RUN_URL } = process.env;
+            const { PUBLISH_RESULT, E2E_RESULT, HEAD_SHA, GATING, RUN_URL } = process.env;
             const { owner, repo } = context.repo;
+            // Only an explicit 'false' moves the result off the required
+            // context; `resolve` set it after concluding "E2E Tests" itself.
+            const statusContext = GATING === 'false' ? 'E2E (on request)' : 'E2E Tests';
             let state, description;
             if (E2E_RESULT === 'success') {
               state = 'success';
@@ -833,7 +889,7 @@ jobs:
               description = `fork e2e did not pass (result: ${E2E_RESULT})`;
             }
             await github.rest.repos.createCommitStatus({
-              owner, repo, sha: HEAD_SHA, state, context: 'E2E Tests',
+              owner, repo, sha: HEAD_SHA, state, context: statusContext,
               description, target_url: RUN_URL,
             });
-            core.info(`E2E Tests → ${state}: ${description}`);
+            core.info(`${statusContext} → ${state}: ${description}`);

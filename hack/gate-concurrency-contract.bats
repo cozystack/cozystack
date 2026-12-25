@@ -226,9 +226,15 @@ resolve_silent_conclusions() {
   count="$(printf '%s\n' "$block" | grep -c "setStatus('pending'" || true)"
   [ "${count:-0}" -eq 1 ]
 
+  # `report` writes one status, under the required context unless `resolve`
+  # said, with an explicit 'false', that it already concluded that context
+  # itself (the suite was asked for on a pull request its merge queue gates).
   block="$(job_block report "$FORK" | code_lines)"
   [ -n "$block" ]
-  count="$(printf '%s\n' "$block" | grep -c "context: 'E2E Tests'" || true)"
+  count="$(printf '%s\n' "$block" | grep -c 'context: statusContext' || true)"
+  [ "${count:-0}" -eq 1 ]
+  count="$(printf '%s\n' "$block" \
+    | grep -cF "const statusContext = GATING === 'false' ? 'E2E (on request)' : 'E2E Tests';" || true)"
   [ "${count:-0}" -eq 1 ]
 }
 
@@ -318,7 +324,7 @@ resolve_silent_conclusions() {
   # instead leaves it SKIPPED under an `e2e-report` that still runs, which reads
   # the non-success candidate result and posts a red on a release PR nobody
   # touched. Require the guard per job, not just consistency across the file.
-  for job in plan verify-release-candidate e2e-report; do
+  for job in plan verify-release-candidate e2e-report e2e-prequeue; do
     block="$(job_block "$job" "$PULL_REQUESTS" | code_lines)"
     [ -n "$block" ]
     names="$(printf '%s\n' "$block" | label_names '==')"
@@ -341,4 +347,88 @@ resolve_silent_conclusions() {
   # Nothing outside a job block may introduce a name none of them know.
   all="$(code_lines < "$PULL_REQUESTS" | label_names '==')"
   [ "$all" = "$expected" ]
+}
+
+@test "same-repo gate: exactly one job concludes the status for a run" {
+  # `e2e-report` concludes "E2E Tests" where the suite gates, `e2e-prequeue`
+  # where the merge queue will run it instead. Both write the same context on
+  # the same commit, and commit statuses are newest-wins, so a run in which
+  # both ran would publish whichever finished last, and a run in which neither
+  # did would leave the opener's `pending` standing for good. The split is one
+  # expression and its negation, pinned as text because that is the only form
+  # in which "exact complement" is checkable.
+  term="needs.plan.result != 'success' || needs.plan.outputs.e2e == 'gate'"
+
+  report_if="$(job_block e2e-report "$PULL_REQUESTS" | code_lines | grep '^    if:')"
+  [ -n "$report_if" ]
+  count="$(printf '%s\n' "$report_if" | grep -cF "&& (${term}) }}" || true)"
+  [ "${count:-0}" -eq 1 ]
+
+  prequeue_if="$(job_block e2e-prequeue "$PULL_REQUESTS" | code_lines | grep '^    if:')"
+  [ -n "$prequeue_if" ]
+  count="$(printf '%s\n' "$prequeue_if" | grep -cF "&& !(${term}) }}" || true)"
+  [ "${count:-0}" -eq 1 ]
+
+  # Apart from that term the two guards are the same guard.
+  [ "$(printf '%s\n' "$report_if" | sed "s/ && (${term}) }}\$//")" \
+    = "$(printf '%s\n' "$prequeue_if" | sed "s/ && !(${term}) }}\$//")" ]
+
+  # The pre-queue reporter is held to what the gating one is: one writer of
+  # the context, and nothing from a cancelled run.
+  block="$(job_block e2e-prequeue "$PULL_REQUESTS" | code_lines)"
+  count="$(printf '%s\n' "$block" | grep -c "context: 'E2E Tests'" || true)"
+  [ "${count:-0}" -eq 1 ]
+  count="$(printf '%s\n' "$block" | grep -c '!cancelled()' || true)"
+  [ "${count:-0}" -eq 1 ]
+  count="$(printf '%s\n' "$block" | grep -c 'if: .*always()' || true)"
+  [ "${count:-0}" -eq 0 ]
+}
+
+@test "same-repo gate: the suite is skipped only for the mode that defers it" {
+  # `plan` prints gate, optional or deferred (hack/pr-e2e-mode.sh). The jobs
+  # that run the suite compare with `deferred`, the one value that skips, and
+  # not with the values that run: an output left empty by a `plan` that did
+  # not finish then keeps the suite, where `== 'gate'` would drop it.
+  for job in e2e e2e-worker-upgrade; do
+    block="$(job_block "$job" "$PULL_REQUESTS" | code_lines)"
+    [ -n "$block" ]
+    count="$(printf '%s\n' "$block" | grep -cF "needs.plan.outputs.e2e != 'deferred'" || true)"
+    [ "${count:-0}" -eq 1 ]
+    count="$(printf '%s\n' "$block" | grep -cF "needs.plan.outputs.e2e ==" || true)"
+    [ "${count:-0}" -eq 0 ]
+  done
+
+  # Both lanes ask the one classifier, so a pull request reads the same on
+  # either side of the fork split.
+  count="$(job_block plan "$PULL_REQUESTS" | code_lines | grep -cF 'hack/pr-e2e-mode.sh "$EVENT_NAME" "$queue" "$labels"' || true)"
+  [ "${count:-0}" -eq 1 ]
+  count="$(job_block resolve "$FORK" | code_lines | grep -cF "exec.exec('hack/pr-e2e-mode.sh', ['pull_request', queue, labelsFile]" || true)"
+  [ "${count:-0}" -eq 1 ]
+}
+
+@test "every required check reports on a merge group" {
+  # The merge queue waits for each required check on the merge group's head
+  # and drops the pull request when one has not concluded by the queue's
+  # timeout. A workflow that publishes a required context and does not run on
+  # `merge_group` therefore stalls every queued pull request for the length of
+  # that timeout and then removes it, with no failing job to point at. The four
+  # below publish the contexts main requires from GitHub Actions: `E2E Tests`,
+  # `pre-commit`, `CodeQL` and `API Review Gate`.
+  for wf in pull-requests.yaml pre-commit.yml codeql.yml api-review-gate.yaml; do
+    file="$REPO_ROOT/.github/workflows/$wf"
+    [ -f "$file" ]
+    [ "$(yq '.on | has("merge_group")' "$file")" = true ]
+  done
+
+  # A merge group has no pull request in its payload. The status has to land on
+  # the group's head, which is what the queue reads, and the image tag must not
+  # collapse to the same name for every group.
+  [ "$(yq '.env.STATUS_SHA' "$PULL_REQUESTS")" \
+    = '${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}' ]
+  count="$(yq '.env.RUN_IMAGE_TAG' "$PULL_REQUESTS" | grep -cF "format('mq-{0}', github.event.merge_group.head_sha)" || true)"
+  [ "${count:-0}" -eq 1 ]
+  count="$(code_lines < "$PULL_REQUESTS" | grep -c 'github\.event\.pull_request\.head\.sha' || true)"
+  [ "${count:-0}" -eq 2 ]
+  count="$(code_lines < "$PULL_REQUESTS" | grep -c 'github\.event\.pull_request\.number' || true)"
+  [ "${count:-0}" -eq 2 ]
 }
