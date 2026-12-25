@@ -200,6 +200,12 @@ func (r *RestoreJobReconciler) newDiskPending(ctx context.Context, ns, release s
 	case !unstructuredConditionTrue(hr, "Ready"):
 		return fmt.Sprintf("HelmRelease %s is not Ready", release), false, nil
 	}
+	return r.dataVolumePending(ctx, ns, release)
+}
+
+// dataVolumePending says what the DataVolume over a restored claim is still
+// waiting for, or "" once CDI reports it populated. deferred is newDiskPending's.
+func (r *RestoreJobReconciler) dataVolumePending(ctx context.Context, ns, release string) (waiting string, deferred bool, err error) {
 	dv, err := r.Resource(dataVolumeGVR).Namespace(ns).Get(ctx, release, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):

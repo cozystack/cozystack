@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -136,12 +138,79 @@ func snapHRSuspended(t *testing.T, r *RestoreJobReconciler, name string) bool {
 	return s
 }
 
+// settleRelease plays helm-controller finishing the upgrade a restore forced.
+func settleRelease(t *testing.T, r *RestoreJobReconciler, name string, ok bool) {
+	t.Helper()
+	ri := r.Resource(helmReleaseGVR).Namespace(snapNS)
+	hr, err := ri.Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get HelmRelease %s: %v", name, err)
+	}
+	ready, status := "True", "deployed"
+	if !ok {
+		ready, status = "False", "failed"
+	}
+	revision, _ := helmReleaseRevision(hr)
+	hr.Object["status"] = map[string]any{
+		"lastHandledForceAt": hr.GetAnnotations()["reconcile.fluxcd.io/forceAt"],
+		"history":            []any{map[string]any{"version": revision + 1, "status": status}},
+		"conditions":         []any{map[string]any{"type": "Ready", "status": ready, "message": "upgrade " + status}},
+	}
+	if _, err := ri.Update(context.Background(), hr, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("settle HelmRelease %s: %v", name, err)
+	}
+}
+
+// putDataVolume plays the release recreating a disk's DataVolume and CDI
+// taking it to a phase.
+func putDataVolume(t *testing.T, r *RestoreJobReconciler, name, phase string) {
+	t.Helper()
+	ri := r.Resource(dataVolumeGVR).Namespace(snapNS)
+	_ = ri.Delete(context.Background(), name, metav1.DeleteOptions{})
+	if _, err := ri.Create(context.Background(), &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+		"metadata": map[string]any{"name": name, "namespace": snapNS},
+		"status":   map[string]any{"phase": phase},
+	}}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create DataVolume %s: %v", name, err)
+	}
+}
+
+// ageCondition moves a RestoreJob condition's transition into the past.
+func ageCondition(t *testing.T, r *RestoreJobReconciler, condType string, age time.Duration) {
+	t.Helper()
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj); err != nil {
+		t.Fatalf("get RestoreJob: %v", err)
+	}
+	cond := meta.FindStatusCondition(rj.Status.Conditions, condType)
+	if cond == nil {
+		t.Fatalf("no %s condition in %+v", condType, rj.Status.Conditions)
+	}
+	cond.LastTransitionTime = metav1.NewTime(time.Now().Add(-age))
+	if err := r.Status().Update(context.Background(), rj); err != nil {
+		t.Fatalf("age %s: %v", condType, err)
+	}
+}
+
 func TestSnapshotRestore_VMDiskRevertsInPlace(t *testing.T) {
 	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
 	objs := append(diskClaim("data"), backup, snapshotRestoreJob("", nil))
 	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), vmDisk("data", nil), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
 
+	// The claim exists, and nothing says yet that the storage can fill it.
 	rj := runSnapshotRestore(t, r, backup, 10)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase %q (%s), want Running until the disk is up", rj.Status.Phase, rj.Status.Message)
+	}
+	assertPreRevertCopyKept(t, r, "data")
+	putDataVolume(t, r, "vm-disk-data", "Succeeded")
+	if rj = runSnapshotRestore(t, r, backup, 3); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase %q (%s), want Running until the release has upgraded", rj.Status.Phase, rj.Status.Message)
+	}
+	settleRelease(t, r, "vm-disk-data", true)
+
+	rj = runSnapshotRestore(t, r, backup, 3)
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
 		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
 	}
@@ -383,7 +452,10 @@ func TestSnapshotRestore_ExplicitKeepOriginalPVCKeepsTheCopy(t *testing.T) {
 	objs := append(diskClaim("data"), backup, snapshotRestoreJob(`{"keepOriginalPVC":true}`, nil))
 	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), vmDisk("data", nil), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
 
-	rj := runSnapshotRestore(t, r, backup, 10)
+	runSnapshotRestore(t, r, backup, 10)
+	settleRelease(t, r, "vm-disk-data", true)
+	putDataVolume(t, r, "vm-disk-data", "Succeeded")
+	rj := runSnapshotRestore(t, r, backup, 3)
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
 		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
 	}
@@ -601,4 +673,67 @@ func TestSnapshotRestore_VMInstanceDeletedDuringPreparation(t *testing.T) {
 	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Errorf("a VirtualMachineRestore was created for a VM that is gone: %v", err)
 	}
+}
+
+// diskRevertFixture is a revert of VMDisk data that has created the claim and
+// asked the release to upgrade.
+func diskRevertFixture(t *testing.T, mode storagev1.VolumeBindingMode) (*RestoreJobReconciler, *backupsv1alpha1.Backup) {
+	t.Helper()
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "replicated"}, Provisioner: csiDriver, VolumeBindingMode: &mode}
+	r := newSnapshotRestoreReconciler(append(diskClaim("data"), sc, backup, snapshotRestoreJob("", nil)), readyVolumeSnapshot(true), vmDisk("data", nil),
+		makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+	runSnapshotRestore(t, r, backup, 10)
+	return r, backup
+}
+
+func TestSnapshotRestore_DiskThatDoesNotComeUpKeepsTheCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		act   func(t *testing.T, r *RestoreJobReconciler)
+		phase backupsv1alpha1.RestoreJobPhase
+		want  string
+	}{
+		{name: "the release fails", act: func(t *testing.T, r *RestoreJobReconciler) {
+			settleRelease(t, r, "vm-disk-data", false)
+		}, phase: backupsv1alpha1.RestoreJobPhaseFailed, want: "HelmRelease vm-disk-data failed to upgrade"},
+		{name: "the claim is still being provisioned", act: func(t *testing.T, r *RestoreJobReconciler) {
+			settleRelease(t, r, "vm-disk-data", true)
+			putDataVolume(t, r, "vm-disk-data", "PendingPopulation")
+		}, phase: backupsv1alpha1.RestoreJobPhaseRunning},
+		{name: "the claim is never provisioned", act: func(t *testing.T, r *RestoreJobReconciler) {
+			settleRelease(t, r, "vm-disk-data", true)
+			putDataVolume(t, r, "vm-disk-data", "PendingPopulation")
+			ageCondition(t, r, restoreCondDataRestored, revertCompletionDeadline+time.Minute)
+		}, phase: backupsv1alpha1.RestoreJobPhaseFailed, want: `DataVolume vm-disk-data is in phase "PendingPopulation"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, backup := diskRevertFixture(t, storagev1.VolumeBindingImmediate)
+			tc.act(t, r)
+			rj := runSnapshotRestore(t, r, backup, 3)
+			if rj.Status.Phase != tc.phase || !strings.Contains(rj.Status.Message, tc.want) {
+				t.Fatalf("job %q %q, want %s containing %q", rj.Status.Phase, rj.Status.Message, tc.phase, tc.want)
+			}
+			if tc.phase == backupsv1alpha1.RestoreJobPhaseFailed && !strings.Contains(rj.Status.Message, origClaimName("data")) {
+				t.Errorf("message %q does not name the kept copy", rj.Status.Message)
+			}
+			assertPreRevertCopyKept(t, r, "data")
+		})
+	}
+}
+
+// Nothing uses a VMDisk while it is reverted, so a claim of a first-consumer
+// class is not provisioned before the job ends: the old data is all there is.
+func TestSnapshotRestore_DiskOnFirstConsumerClassKeepsTheCopy(t *testing.T) {
+	r, backup := diskRevertFixture(t, storagev1.VolumeBindingWaitForFirstConsumer)
+	settleRelease(t, r, "vm-disk-data", true)
+	putDataVolume(t, r, "vm-disk-data", "WaitForFirstConsumer")
+	rj := runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	if c := meta.FindStatusCondition(rj.Status.Conditions, "Ready"); c == nil || !strings.Contains(c.Message, "-orig-"+shortHash("rj")) {
+		t.Errorf("Ready condition %+v, want it to name the kept copy", c)
+	}
+	assertPreRevertCopyKept(t, r, "data")
 }

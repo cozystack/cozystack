@@ -39,6 +39,14 @@ const (
 	// The run strategy the VM had before the revert halted it, kept on the
 	// RestoreJob so the VM is started again the way it ran.
 	vmRunStrategyAnnotation = "strategy.backups.cozystack.io/vm-run-strategy"
+
+	// restoreCondDataRestored records when the snapshot's data was back in
+	// the application's claims; see dataRestoredAt.
+	restoreCondDataRestored = "DataRestored"
+
+	// How long the releases and disks of a reverted application may take to
+	// come up on the restored claims before the RestoreJob fails.
+	revertCompletionDeadline = 30 * time.Minute
 )
 
 // reconcileSnapshotRestore reverts a VMDisk or a VMInstance in place to a
@@ -335,18 +343,133 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 			fmt.Sprintf("Created PVC %s from VolumeSnapshot %s", dv.DataVolumeName, vsName))
 	}
 
-	if err := r.setHelmReleaseSuspended(ctx, ns, dv.DataVolumeName, false); err != nil {
-		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to resume HelmRelease %s: %v", dv.DataVolumeName, err))
-		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+	since, err := r.dataRestoredAt(ctx, restoreJob)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	if err := r.forceHelmReleaseUpgrade(ctx, ns, dv.DataVolumeName, string(restoreJob.UID)); err != nil {
-		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to request an upgrade of HelmRelease %s: %v", dv.DataVolumeName, err))
-		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+	fail := func(msg string) (ctrl.Result, error) {
+		return r.markPreparedRestoreFailed(ctx, restoreJob, msg+r.preparationLeftovers(ctx, restoreJob, backup, backup.Status.UnderlyingResources, target, opts))
 	}
-	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, opts); err != nil || !res.IsZero() {
-		return res, err
+	release := []string{dv.DataVolumeName}
+	if done, result, err := r.upgradeRevertedReleases(ctx, restoreJob, ns, release, since, fail); !done {
+		return result, err
 	}
-	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
+	deferred, done, result, err := r.awaitRevertedDisks(ctx, ns, release, true, since, fail)
+	if !done {
+		return result, err
+	}
+	return r.finishRevert(ctx, restoreJob, backup, opts, deferred)
+}
+
+// dataRestoredAt returns when this job first found the snapshot's data back
+// in the application's claims, which is when the wait for the releases and
+// the disks to come up starts. A claim created from a snapshot holds nothing
+// until the storage has provisioned it, so the copies kept during the revert
+// stay until that wait is over.
+func (r *RestoreJobReconciler) dataRestoredAt(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) (time.Time, error) {
+	if cond := meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondDataRestored); cond != nil {
+		return cond.LastTransitionTime.Time, nil
+	}
+	before := restoreJob.DeepCopy()
+	meta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+		Type: restoreCondDataRestored, Status: metav1.ConditionTrue, Reason: "WaitingForDisks",
+		Message: "the claims are created from the snapshot; waiting for the releases and the disks to come up",
+	})
+	if err := r.Status().Patch(ctx, restoreJob, client.MergeFrom(before)); err != nil {
+		restoreJob.Status.Conditions = before.Status.Conditions
+		return time.Time{}, err
+	}
+	return meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondDataRestored).LastTransitionTime.Time, nil
+}
+
+// upgradeRevertedReleases resumes the releases a revert suspended, forces an
+// upgrade of each and waits for its outcome. done is false while the caller
+// must return the result; fail ends the job with a message.
+func (r *RestoreJobReconciler) upgradeRevertedReleases(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, ns string, names []string,
+	since time.Time, fail func(string) (ctrl.Result, error)) (done bool, result ctrl.Result, err error) {
+	token := string(restoreJob.UID)
+	var pending []string
+	for _, name := range names {
+		if err := r.setHelmReleaseSuspended(ctx, ns, name, false); err != nil {
+			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to resume HelmRelease %s: %v", name, err))
+			return false, ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+		}
+		if err := r.forceHelmReleaseUpgrade(ctx, ns, name, token); err != nil {
+			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to request an upgrade of HelmRelease %s: %v", name, err))
+			return false, ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+		}
+		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			pending = append(pending, fmt.Sprintf("HelmRelease %s does not exist", name))
+			continue
+		}
+		if err != nil {
+			return false, ctrl.Result{}, fmt.Errorf("get HelmRelease %s: %w", name, err)
+		}
+		ready, failed, message := helmReleaseOutcome(hr, token)
+		if failed {
+			result, err := fail(fmt.Sprintf("the snapshot's data is back, but HelmRelease %s failed to upgrade: %s", name, message))
+			return false, result, err
+		}
+		if !ready {
+			pending = append(pending, fmt.Sprintf("HelmRelease %s: %s", name, message))
+		}
+	}
+	return revertPending(pending, since, fail)
+}
+
+// awaitRevertedDisks waits for CDI to report the DataVolume of every reverted
+// disk populated from the claim restored for it. With deferrable, a disk
+// whose claim binds only when a VM uses it counts as done and is returned in
+// deferred: its data is not on the storage yet.
+func (r *RestoreJobReconciler) awaitRevertedDisks(ctx context.Context, ns string, names []string, deferrable bool, since time.Time,
+	fail func(string) (ctrl.Result, error)) (deferred []string, done bool, result ctrl.Result, err error) {
+	var pending []string
+	for _, name := range names {
+		waiting, onFirstUse, err := r.dataVolumePending(ctx, ns, name)
+		switch {
+		case err != nil:
+			return nil, false, ctrl.Result{}, err
+		case onFirstUse && deferrable:
+			deferred = append(deferred, name)
+		case onFirstUse:
+			pending = append(pending, fmt.Sprintf("PVC %s waits for the VM to use it", name))
+		case waiting != "":
+			pending = append(pending, waiting)
+		}
+	}
+	done, result, err = revertPending(pending, since, fail)
+	return deferred, done, result, err
+}
+
+// revertPending turns what a revert still waits for into the caller's next
+// step, and into a failure once revertCompletionDeadline has passed.
+func revertPending(pending []string, since time.Time, fail func(string) (ctrl.Result, error)) (done bool, result ctrl.Result, err error) {
+	if len(pending) == 0 {
+		return true, ctrl.Result{}, nil
+	}
+	if time.Since(since) > revertCompletionDeadline {
+		result, err := fail(fmt.Sprintf("the application did not come up on the snapshot's data within %s: %s", revertCompletionDeadline, strings.Join(pending, "; ")))
+		return false, result, err
+	}
+	return false, ctrl.Result{RequeueAfter: defaultActiveRestorePollingInterval}, nil
+}
+
+// finishRevert drops the copies the preparation kept and ends the job. While
+// a disk is deferred its data has not been read from the snapshot once, so
+// the copies stay, and the message says so.
+func (r *RestoreJobReconciler) finishRevert(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, opts RestoreOptions, deferred []string) (ctrl.Result, error) {
+	if len(deferred) == 0 {
+		if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, opts); err != nil || !res.IsZero() {
+			return res, err
+		}
+		return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
+	}
+	msg := fmt.Sprintf("reverted to the snapshot; the data of %s lands on the disk when a VM first uses it", strings.Join(deferred, ", "))
+	if opts.GetKeepOriginalPVC() {
+		msg += fmt.Sprintf(", so the disks from before the revert are kept as <disk>-orig-%s until someone deletes them", shortHash(restoreJob.Name))
+	}
+	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, msg)
 }
 
 // revertVMSnapshot halts the VM and has KubeVirt restore every volume of its
@@ -762,7 +885,9 @@ func (r *RestoreJobReconciler) cleanupSnapshotRestore(ctx context.Context, resto
 // release whose chart and values did not change is not upgraded again, so
 // without it the DataVolume stays deleted: the claim is left with no owner
 // and outlives the VMDisk. The token is the RestoreJob's UID, so later passes
-// of the same job do not ask again.
+// of the same job do not ask again. The release's state at the request is
+// recorded next to it, see upgradeBaselineAnnotation; the update is refused on
+// a conflict, so that state is exactly the one the request follows.
 func (r *RestoreJobReconciler) forceHelmReleaseUpgrade(ctx context.Context, ns, name, token string) error {
 	// helm-controller writes the release right after it is resumed, so a single read-update loses the race often enough to warn for nothing.
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -779,6 +904,7 @@ func (r *RestoreJobReconciler) forceHelmReleaseUpgrade(ctx context.Context, ns, 
 		}
 		ann["reconcile.fluxcd.io/requestedAt"] = token
 		ann["reconcile.fluxcd.io/forceAt"] = token
+		ann[upgradeBaselineAnnotation] = upgradeBaselineOf(hr, token)
 		hr.SetAnnotations(ann)
 		_, err = r.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{})
 		return err
