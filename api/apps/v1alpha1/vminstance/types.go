@@ -76,7 +76,7 @@ type ConfigSpec struct {
 	// List of SSH public keys for authentication.
 	// +kubebuilder:default:={}
 	SshKeys []string `json:"sshKeys,omitempty"`
-	// Cloud-init user data.
+	// Cloud-init user data. A short `hostname` in a plain `#cloud-config` names the guest on every OS when it is a lowercase DNS label; a VM created without one takes it when it is updated while stopped.
 	// +kubebuilder:default:=""
 	CloudInit string `json:"cloudInit"`
 	// Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot. cloud-init applies network-data on a first boot only; the user-data this chart renders for `sshKeys` asks it to do so on every boot, so that further addresses (extraAddresses) bound after the first boot reach the guest. A VM with its own `cloudInit` needs `updates: {network: {when: [boot]}}` in it for that.

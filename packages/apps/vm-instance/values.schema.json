@@ -374,7 +374,7 @@
       }
     },
     "cloudInit": {
-      "description": "Cloud-init user data.",
+      "description": "Cloud-init user data. A short `hostname` in a plain `#cloud-config` names the guest on every OS when it is a lowercase DNS label; a VM created without one takes it when it is updated while stopped.",
       "type": "string",
       "default": ""
     },

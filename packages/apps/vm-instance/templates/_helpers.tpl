@@ -71,6 +71,34 @@ Generate a stable UUID for cloud-init re-initialization upon upgrade.
 {{- end }}
 
 {{/*
+The hostname of the VMI: the one the user data sets, empty for none.
+
+The cloud-init metadata names the guest after the VMI, and the RHEL family takes
+that name over a short hostname set in the user data. Naming the VMI the same way
+makes both agree. A hostname with a dot and an fqdn win over the metadata by
+themselves.
+
+KubeVirt cannot change the hostname of a running VM: it sets RestartRequired, and
+until the restart applies no change of CPU or memory. So a VM that runs without
+one stays without one until it is rendered while stopped.
+*/}}
+{{- define "virtual-machine.guestHostname" -}}
+{{- $cloudInit := .Values.cloudInit | default "" -}}
+{{- if hasPrefix "#cloud-config" $cloudInit -}}
+{{-   $userData := fromYaml $cloudInit -}}
+{{-   $hostname := $userData.hostname | default "" | toString -}}
+{{-   if and (not $userData.fqdn) (le (len $hostname) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $hostname) -}}
+{{-     $vm := include "virtual-machine.fullname" . -}}
+{{-     $live := lookup "kubevirt.io/v1" "VirtualMachine" .Release.Namespace $vm | default dict -}}
+{{-     $vmi := lookup "kubevirt.io/v1" "VirtualMachineInstance" .Release.Namespace $vm -}}
+{{-     if or (not $vmi) (dig "spec" "template" "spec" "hostname" "" $live) -}}
+{{-       $hostname -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Domain resources (cpu, memory) as a JSON object.
 Used in vm.yaml for rendering and in the update hook for merge patches.
 
