@@ -140,11 +140,12 @@
 
 ### Vmagent configuration
 
-| Name                     | Description                              | Type     | Value |
-| ------------------------ | ---------------------------------------- | -------- | ----- |
-| `vmagent`                | Configuration for VictoriaMetrics Agent. | `object` | `{}`  |
-| `vmagent.externalLabels` | External labels applied to all metrics.  | `object` | `{}`  |
-| `vmagent.remoteWrite`    | Remote write configuration.              | `object` | `{}`  |
+| Name                       | Description                              | Type                | Value                                                                                                     |
+| -------------------------- | ---------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------- |
+| `vmagent`                  | Configuration for VictoriaMetrics Agent. | `object`            | `{}`                                                                                                      |
+| `vmagent.externalLabels`   | External labels applied to all metrics.  | `map[string]string` | `{}`                                                                                                      |
+| `vmagent.remoteWrite`      | Remote write configuration.              | `object`            | `{}`                                                                                                      |
+| `vmagent.remoteWrite.urls` | List of remoteWrite endpoint URLs.       | `[]string`          | `[http://vminsert-shortterm:8480/insert/0/prometheus, http://vminsert-longterm:8480/insert/0/prometheus]` |
 
 
 ### OIDC authentication
