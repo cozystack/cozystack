@@ -267,19 +267,16 @@ func strategyUsesBucket(kind string) bool {
 }
 
 // sweepFailedJob removes what the run of a Failed job left behind. The class
-// may have changed or gone since the job failed; then the job is offered to
-// the Velero cleanup, whose leftovers are found by the job's labels alone.
+// may have changed or gone since the job failed, so it does not say which
+// driver ran; both cleanups are offered the job, and each removes only what
+// carries this job's identity.
 func (r *BackupJobReconciler) sweepFailedJob(ctx context.Context, j *backupsv1alpha1.BackupJob) (ctrl.Result, error) {
-	resolved, err := ResolveBackupClass(ctx, r.Client, j.Spec.BackupClassName, j.Spec.ApplicationRef)
-	switch {
-	case err == nil:
-		if resolved.StrategyRef.Kind == strategyv1alpha1.SnapshotStrategyKind {
-			return r.deleteFailedJobSnapshot(ctx, j)
-		}
-	case !apierrors.IsNotFound(err) && !errors.Is(err, ErrNoMatchingStrategy):
+	snapshotErr := r.deleteFailedJobSnapshot(ctx, j)
+	result, err := r.deleteFailedJobVeleroBackups(ctx, j)
+	if err := errors.Join(snapshotErr, err); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.deleteFailedJobVeleroBackups(ctx, j)
+	return result, nil
 }
 
 // SetupWithManager registers our controller with the Manager and sets up watches.

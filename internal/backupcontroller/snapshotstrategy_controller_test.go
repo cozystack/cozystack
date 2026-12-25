@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +23,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 
 	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
@@ -38,6 +41,7 @@ func snapshotTestScheme() *runtime.Scheme {
 	_ = scheme.AddToScheme(s)
 	_ = backupsv1alpha1.AddToScheme(s)
 	_ = strategyv1alpha1.AddToScheme(s)
+	_ = velerov1.AddToScheme(s)
 	return s
 }
 
@@ -348,7 +352,7 @@ func TestReconcileSnapshot_FailedVMSnapshotFailsJobAndIsSwept(t *testing.T) {
 	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(j.Status.Message, "guest agent did not freeze") {
 		t.Fatalf("job %q %q, want Failed with KubeVirt's message", j.Status.Phase, j.Status.Message)
 	}
-	if _, err := r.deleteFailedJobSnapshot(context.Background(), j); err != nil {
+	if err := r.deleteFailedJobSnapshot(context.Background(), j); err != nil {
 		t.Fatalf("deleteFailedJobSnapshot: %v", err)
 	}
 	if _, err := r.Resource(vmSnapshotGVR).Namespace(snapNS).Get(context.Background(), "bj", metav1.GetOptions{}); err == nil {
@@ -496,5 +500,34 @@ func TestReconcileBackupJob_SnapshotNeedsNoBucketCredentials(t *testing.T) {
 	}
 	if _, err := r.Resource(volumeSnapshotGVR).Namespace(snapNS).Get(context.Background(), "bj", metav1.GetOptions{}); err != nil {
 		t.Fatalf("no VolumeSnapshot without bucket credentials: %v (job %+v)", err, getJob(t, r).Status)
+	}
+}
+
+// The class a Failed job names says nothing about the driver that ran: it can
+// be edited, deleted or unreadable by the time the job is swept.
+func TestReconcileBackupJob_FailedSnapshotJobIsSweptWhateverItsClass(t *testing.T) {
+	velero := snapshotClass()
+	for i := range velero.Spec.Strategies {
+		velero.Spec.Strategies[i].StrategyRef.Kind = strategyv1alpha1.VeleroStrategyKind
+	}
+	for name, class := range map[string][]client.Object{
+		"class deleted":           nil,
+		"class now routes Velero": {velero},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := snapshotBackupJob(vmDiskAppKind, "data")
+			job.Status.Phase = backupsv1alpha1.BackupJobPhaseFailed
+			left := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "snapshot.storage.k8s.io/v1", "kind": volumeSnapshotKind,
+				"metadata": map[string]any{"name": "bj", "namespace": snapNS, "annotations": map[string]any{snapshotJobUIDAnnotation: snapJobUID}},
+			}}
+			r := newSnapshotBackupJobReconciler(append(class, job), left)
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: snapNS, Name: "bj"}}); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if _, err := r.Resource(volumeSnapshotGVR).Namespace(snapNS).Get(context.Background(), "bj", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Errorf("the failed job's VolumeSnapshot was kept: %v", err)
+			}
+		})
 	}
 }

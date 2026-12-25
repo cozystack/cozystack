@@ -560,23 +560,23 @@ func (r *BackupJobReconciler) ownSnapshotByBackup(ctx context.Context, gvr schem
 
 // deleteFailedJobSnapshot deletes the snapshot a failed job created, so a
 // failed run does not keep consuming pool space.
-func (r *BackupJobReconciler) deleteFailedJobSnapshot(ctx context.Context, j *backupsv1alpha1.BackupJob) (ctrl.Result, error) {
+func (r *BackupJobReconciler) deleteFailedJobSnapshot(ctx context.Context, j *backupsv1alpha1.BackupJob) error {
 	for _, gvr := range []schema.GroupVersionResource{volumeSnapshotGVR, vmSnapshotGVR} {
 		obj, err := r.Resource(gvr).Namespace(j.Namespace).Get(ctx, j.Name, metav1.GetOptions{})
 		if err != nil {
 			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 				continue
 			}
-			return ctrl.Result{}, err
+			return err
 		}
 		if obj.GetAnnotations()[snapshotJobUIDAnnotation] != string(j.UID) || len(obj.GetOwnerReferences()) > 0 {
 			continue
 		}
 		if err := r.Resource(gvr).Namespace(j.Namespace).Delete(ctx, j.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
-	return ctrl.Result{}, nil
+	return nil
 }
 
 // snapshotRefOf returns the snapshot object a Snapshot Backup stands for.
