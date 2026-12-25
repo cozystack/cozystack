@@ -1,0 +1,26 @@
+{{- /* The four keys every Talos class carries are written even when empty,
+       the others only when set, so a class spec compares equal to the
+       class-spec a pool records for the same render. */ -}}
+{{- $config := dict }}
+{{- $defaults := (.Files.Get "files/worker-defaults.json" | fromJson).talos }}
+{{- range $key := list "version" "schematicID" "imageFactoryURL" "installerRepository" }}
+{{-   $_ := set $config $key (index $defaults $key) }}
+{{- end }}
+{{- range $key, $value := (.Values.platform.talos | default dict) }}
+{{-   if or (has $key (list "version" "schematicID" "imageFactoryURL" "installerRepository")) (eq $key "kernelModules") }}
+{{-     if not (kindIs "invalid" $value) }}{{ $_ := set $config $key $value }}{{ end }}
+{{-   else if not (empty $value) }}
+{{-     $_ := set $config $key $value }}
+{{-   end }}
+{{- end }}
+apiVersion: cozystack.io/v1alpha1
+kind: WorkerClass
+metadata:
+  name: talos
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  bootstrapProvider: talos
+  bootstrapConfig:
+    {{- include "cozy-lib.yaml.toYaml" (list $config "platform.talos") | nindent 4 }}
+  infrastructureProvider: kubevirt

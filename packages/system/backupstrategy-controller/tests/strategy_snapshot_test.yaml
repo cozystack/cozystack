@@ -11,9 +11,30 @@ release:
   namespace: cozy-backup-controller
 
 tests:
+  - it: "snapshots are off until an administrator turns them on"
+    set:
+      backupStorage.bucketNameOverride: offline
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/backupclass-snapshot.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-snapshot-default.yaml
+      # The gate would force an upgrade every few minutes for a strategy the
+      # chart does not render.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
+          any: true
+        template: templates/deployment.yaml
+
   - it: "the class is snapshot, not a route in cozy-default"
     # A snapshot lives in the storage it was taken from. Routing the platform
     # default class to it would let a tenant believe they have a backup.
+    set:
+      snapshot.enabled: true
     template: templates/backupclass-snapshot.yaml
     asserts:
       - equal:
@@ -46,6 +67,8 @@ tests:
   - it: "the default Strategy waits for its CRD"
     # No apiserver in helm-unittest: the CRD lookup answers absent, the state
     # of the install that first ships this kind.
+    set:
+      snapshot.enabled: true
     template: templates/strategy-snapshot-default.yaml
     asserts:
       - hasDocuments:
@@ -54,7 +77,7 @@ tests:
   - it: "the default Strategy renders the values and no bucket endpoint"
     set:
       backupStorage.bucketNameOverride: offline
-      snapshot.volumeSnapshotClassName: linstor-snapshots
+      snapshot.enabled: true
       snapshot.failureDeadline: 2m
     template: templates/strategy-snapshot-default.yaml
     asserts:
@@ -64,9 +87,6 @@ tests:
           path: metadata.name
           value: cozy-default-snapshot
       - equal:
-          path: spec.volumeSnapshotClassName
-          value: linstor-snapshots
-      - equal:
           path: spec.failureDeadline
           value: 2m
       # Nothing ties a snapshot to the platform bucket; the default-objects
@@ -74,15 +94,9 @@ tests:
       - notExists:
           path: metadata.annotations["backups.cozystack.io/endpoint"]
 
-  - it: "an empty class name is left out, so the driver picks the disk driver's default"
-    set:
-      backupStorage.bucketNameOverride: offline
-    template: templates/strategy-snapshot-default.yaml
-    asserts:
-      - notExists:
-          path: spec.volumeSnapshotClassName
-
   - it: "the gate is told to repair the default Snapshot, which no gated class routes to"
+    set:
+      snapshot.enabled: true
     template: templates/deployment.yaml
     asserts:
       - contains:
@@ -90,6 +104,15 @@ tests:
           content:
             name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
             value: Snapshot/cozy-default-snapshot
+
+  - it: "the number of snapshots per application is bounded by default"
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_SNAPSHOTS_PER_APPLICATION
+            value: "10"
 
   - it: "takes and reverts snapshots: VolumeSnapshots, VM snapshots and restores, claims, new disks"
     # The driver goes through the dynamic client, which the Go unit tests run
@@ -101,7 +124,7 @@ tests:
           content:
             apiGroups: ["snapshot.storage.k8s.io"]
             resources: ["volumesnapshots"]
-            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            verbs: ["get", "list", "create", "update", "delete"]
       - contains:
           path: rules
           content:
@@ -112,8 +135,14 @@ tests:
           path: rules
           content:
             apiGroups: ["snapshot.kubevirt.io"]
-            resources: ["virtualmachinesnapshots", "virtualmachinerestores"]
-            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            resources: ["virtualmachinesnapshots"]
+            verbs: ["get", "list", "create", "update", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.kubevirt.io"]
+            resources: ["virtualmachinerestores"]
+            verbs: ["get", "create", "delete"]
       - contains:
           path: rules
           content:

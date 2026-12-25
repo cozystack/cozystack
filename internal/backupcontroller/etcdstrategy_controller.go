@@ -59,6 +59,9 @@ const (
 	etcdBackupRegionKey         = "etcd.aenix.io/region"
 	etcdBackupForcePathStyleKey = "etcd.aenix.io/force-path-style"
 	etcdBackupCredsSecretKey    = "etcd.aenix.io/credentials-secret-name"
+	etcdBackupCASecretNameKey   = "etcd.aenix.io/ca-secret-name"
+	etcdBackupCASecretKeyKey    = "etcd.aenix.io/ca-secret-key"
+	etcdBackupInsecureTLSKey    = "etcd.aenix.io/insecure-skip-tls-verify"
 	etcdBackupNameKey           = "etcd.aenix.io/backup-name"
 
 	// Polling cadence for both the EtcdSnapshot status loop and the restore
@@ -244,25 +247,14 @@ func (r *BackupJobReconciler) reconcileEtcd(ctx context.Context, j *backupsv1alp
 			fmt.Sprintf("waiting for etcd-operator.cozystack.io/EtcdCluster %s/%s to become Available", j.Namespace, etcdClusterName))
 	}
 
-	// Intentionally skip a pre-flight Secret existence check for the
-	// rendered S3 credentialsSecretRef. The shared backupstrategy-
-	// controller RBAC (packages/system/backupstrategy-controller/templates/
-	// rbac.yaml) does NOT grant cluster-scoped Secret list/watch -
-	// reading the Secret through r.Get would force controller-runtime
-	// to start a Secret informer cluster-wide, the watch is denied, and
-	// the typed Get blocks indefinitely (the single BackupJob worker
-	// stalls and no further reconciles happen). The FoundationDB
-	// driver's analogous check gates on a non-empty backupDeployment-
-	// PodTemplateSpec, which is unset for tenants that don't customise
-	// the backup_agent pod - so the FDB path never exercises the broken
-	// informer in practice. The etcd path would always hit it.
-	//
-	// Missing-Secret diagnostics still surface, just one step later:
-	// the operator-side EtcdSnapshot Job mounts the Secret by name and
-	// fails fast at pod start with a CreateContainerConfigError. The
-	// BackupJob deadline (etcdDefaultBackupDeadline = 20m) catches the
-	// pathological stuck case and flips the job Failed with a clear
-	// message.
+	// No pre-flight check of the credentials Secret here, unlike the
+	// restore, which deletes the live cluster: a snapshot destroys
+	// nothing, and the operator checks instead. While the credentials
+	// Secret or one of its keys is missing it creates no snapshot Job and
+	// holds the EtcdSnapshot Pending with reason S3SecretMissing, failing
+	// it after its own wait, shorter than etcdDefaultBackupDeadline. The
+	// BackupJob shows that condition message while it waits and when it
+	// fails.
 
 	eb, err := r.ensureEtcdSnapshot(ctx, j, rendered)
 	if err != nil {
@@ -281,7 +273,7 @@ func (r *BackupJobReconciler) reconcileEtcd(ctx context.Context, j *backupsv1alp
 		if j.Status.BackupRef != nil {
 			return ctrl.Result{}, nil
 		}
-		artifact, err := r.createEtcdBackupArtifact(ctx, j, resolved, eb, rendered)
+		artifact, err := r.createEtcdBackupArtifact(ctx, j, resolved, eb)
 		if err != nil {
 			return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to create Backup artifact: %v", err))
 		}
@@ -440,7 +432,13 @@ func (r *BackupJobReconciler) ensureEtcdSnapshot(
 		return existing, nil
 	}
 
-	dest, err := strategyToEtcdBackupDestination(rendered.Destination)
+	configured, err := strategyToEtcdBackupDestination(rendered.Destination)
+	if err != nil {
+		return nil, err
+	}
+	// A CA Secret still missing with no skip-verify fallback goes to the
+	// operator as is: it holds the snapshot until the Secret appears.
+	dest, _, err := resolveEtcdEndpointTrust(ctx, r.Client, j.Namespace, configured)
 	if err != nil {
 		return nil, err
 	}
@@ -459,10 +457,61 @@ func (r *BackupJobReconciler) ensureEtcdSnapshot(
 			Destination: dest,
 		},
 	}
+	if s := configured.S3; s.CASecretRef != nil && s.InsecureSkipTLSVerify {
+		trust, err := json.Marshal(etcdEndpointTrust{CASecretRef: s.CASecretRef, InsecureSkipTLSVerify: true})
+		if err != nil {
+			return nil, err
+		}
+		obj.Annotations = map[string]string{etcdSnapshotEndpointTrustAnnotation: string(trust)}
+	}
 	if err := r.Create(ctx, obj); err != nil {
 		return nil, err
 	}
 	return obj, nil
+}
+
+// etcdSnapshotEndpointTrustAnnotation keeps, on an EtcdSnapshot, the CA
+// and skip-verify pair the strategy configured when the operator was
+// handed only one of them, so the Backup can record both and a restore
+// can choose again for the namespace as it is then.
+const etcdSnapshotEndpointTrustAnnotation = "backups.cozystack.io/etcd-endpoint-trust"
+
+type etcdEndpointTrust struct {
+	CASecretRef           *corev1.SecretKeySelector `json:"caSecretRef,omitempty"`
+	InsecureSkipTLSVerify bool                      `json:"insecureSkipTLSVerify,omitempty"`
+}
+
+// resolveEtcdEndpointTrust narrows dest to what etcd-operator accepts,
+// which is never both caSecretRef and insecureSkipTLSVerify, for the
+// namespace as it is now: the CA where its Secret holds the key,
+// otherwise skip-verify if that was configured too. It returns why the
+// CA cannot be used when there is no such fallback, leaving dest as is.
+// Secrets are not cached by this controller, so c reads the API.
+func resolveEtcdEndpointTrust(ctx context.Context, c client.Reader, namespace string, dest etcdtypes.EtcdBackupDestination) (etcdtypes.EtcdBackupDestination, string, error) {
+	if dest.S3 == nil || dest.S3.CASecretRef == nil {
+		return dest, "", nil
+	}
+	ref := dest.S3.CASecretRef
+	missing := ""
+	secret := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, secret); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return dest, "", err
+		}
+		missing = fmt.Sprintf("caSecretRef Secret %q does not exist in namespace %s; create it with the endpoint CA under key %q", ref.Name, namespace, ref.Key)
+	} else if len(secret.Data[ref.Key]) == 0 {
+		missing = fmt.Sprintf("caSecretRef Secret %s/%s has no data under key %q; add the endpoint CA there", namespace, ref.Name, ref.Key)
+	}
+	out := dest.DeepCopy()
+	switch {
+	case missing == "":
+		out.S3.InsecureSkipTLSVerify = false
+	case dest.S3.InsecureSkipTLSVerify:
+		out.S3.CASecretRef = nil
+	default:
+		return dest, missing, nil
+	}
+	return *out, "", nil
 }
 
 // findEtcdSnapshotForJob returns the EtcdSnapshot labelled with the
@@ -493,22 +542,37 @@ func (r *BackupJobReconciler) findEtcdSnapshotForJob(ctx context.Context, j *bac
 }
 
 // createEtcdBackupArtifact materialises a Cozystack Backup resource
-// carrying the metadata callers need to drive a future restore. The
-// rendered S3/PVC coordinates are persisted in
-// Backup.status.underlyingResources so restore-time templating produces
-// the same values the backup ran with even after the operator-side
-// EtcdSnapshot CR has been pruned.
+// carrying the metadata callers need to drive a future restore. The S3
+// coordinates are persisted in Backup.status.underlyingResources so a
+// restore uses the values the backup ran with even after the
+// operator-side EtcdSnapshot CR has been pruned. They are read from the
+// EtcdSnapshot rather than from the strategy: the strategy is re-rendered
+// on every reconcile, so an edit made while the snapshot ran would
+// otherwise be recorded as the location and trust of a snapshot that
+// never used it.
 func (r *BackupJobReconciler) createEtcdBackupArtifact(
 	ctx context.Context,
 	j *backupsv1alpha1.BackupJob,
 	resolved *ResolvedBackupConfig,
 	eb *etcdtypes.EtcdSnapshot,
-	rendered *strategyv1alpha1.EtcdTemplate,
 ) (*backupsv1alpha1.Backup, error) {
 	takenAt := metav1.Now()
 
+	if eb.Spec.Destination.S3 == nil {
+		return nil, fmt.Errorf("etcd-operator.cozystack.io/EtcdSnapshot %s/%s has no S3 destination to record", eb.Namespace, eb.Name)
+	}
+	ran := etcdBackupDestinationToStrategy(eb.Spec.Destination)
+	if raw := eb.Annotations[etcdSnapshotEndpointTrustAnnotation]; raw != "" {
+		var trust etcdEndpointTrust
+		if err := json.Unmarshal([]byte(raw), &trust); err != nil {
+			return nil, fmt.Errorf("decode %s on etcd-operator.cozystack.io/EtcdSnapshot %s/%s: %w", etcdSnapshotEndpointTrustAnnotation, eb.Namespace, eb.Name, err)
+		}
+		ran.S3.CASecretRef = trust.CASecretRef
+		ran.S3.InsecureSkipTLSVerify = trust.InsecureSkipTLSVerify
+	}
+
 	driverMD := map[string]string{etcdBackupNameKey: eb.Name}
-	if s := rendered.Destination.S3; s != nil {
+	if s := ran.S3; s != nil {
 		driverMD[etcdBackupBucketKey] = s.Bucket
 		driverMD[etcdBackupEndpointKey] = s.Endpoint
 		if s.Key != "" {
@@ -521,9 +585,16 @@ func (r *BackupJobReconciler) createEtcdBackupArtifact(
 			driverMD[etcdBackupForcePathStyleKey] = fmt.Sprintf("%t", *s.ForcePathStyle)
 		}
 		driverMD[etcdBackupCredsSecretKey] = s.CredentialsSecretRef.Name
+		if s.CASecretRef != nil {
+			driverMD[etcdBackupCASecretNameKey] = s.CASecretRef.Name
+			driverMD[etcdBackupCASecretKeyKey] = s.CASecretRef.Key
+		}
+		if s.InsecureSkipTLSVerify {
+			driverMD[etcdBackupInsecureTLSKey] = "true"
+		}
 	}
 
-	underlyingResources, err := marshalEtcdBackupSnapshot(rendered, resolved.Parameters)
+	underlyingResources, err := marshalEtcdBackupSnapshot(&strategyv1alpha1.EtcdTemplate{Destination: ran}, resolved.Parameters)
 	if err != nil {
 		return nil, fmt.Errorf("encode source snapshot for Backup.status.underlyingResources: %w", err)
 	}
@@ -735,6 +806,35 @@ func (r *RestoreJobReconciler) reconcileEtcdRestore(ctx context.Context, restore
 				target.Namespace, etcdClusterName))
 		}
 
+		// The operator creates no seed Pod while the CA Secret is missing,
+		// so a cluster recreated without it stays down. Hold the restore
+		// while the live cluster can still be kept; once it is being
+		// deleted, recreating it is the only way forward.
+		if live.GetDeletionTimestamp() == nil {
+			_, missing, err := resolveEtcdEndpointTrust(ctx, r.Client, target.Namespace, dest)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if missing != "" {
+				// A pass that crashed between suspending the HR and
+				// deleting the cluster left the HR suspended; the
+				// cluster is intact, so Flux keeps managing it while
+				// the restore waits. The purge suspends it again.
+				if specCaptured {
+					if err := r.setEtcdRestoreHRSuspended(ctx, target.Namespace, hrName, false); err != nil {
+						return ctrl.Result{}, err
+					}
+				}
+				missing += " for this restore to proceed; the live EtcdCluster is kept until then. The restore source comes from the Backup, so insecureSkipTLSVerify set on the strategy now applies only to backups taken afterwards"
+				deadline := options.effectiveRestoreDeadline()
+				if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+					return r.markRestoreJobFailedReason(ctx, restoreJob, etcdRestoreReasonCAMissing,
+						fmt.Sprintf("%s; not resolved within %s", missing, deadline))
+				}
+				return r.requeueEtcdRestoreWaiting(ctx, restoreJob, etcdRestoreReasonCAMissing, missing)
+			}
+		}
+
 		// Persist the live spec on a status condition so a controller
 		// crash between "snapshot taken" and "cluster recreated" can
 		// recover without losing the chart-rendered spec to the empty
@@ -820,10 +920,14 @@ func (r *RestoreJobReconciler) reconcileEtcdRestore(ctx context.Context, restore
 			return r.markEtcdRestoreFailedAndResumeHR(ctx, restoreJob, target.Namespace, hrName, fmt.Sprintf(
 				"recover captured EtcdCluster spec: %v", specErr))
 		}
+		source, _, err := resolveEtcdEndpointTrust(ctx, r.Client, target.Namespace, dest)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		// Inject bootstrap.restore.source on top of the captured spec.
 		bootstrap := map[string]any{
 			"restore": map[string]any{
-				"source": etcdBackupDestinationToUnstructured(dest),
+				"source": etcdBackupDestinationToUnstructured(source),
 			},
 		}
 		specMap["bootstrap"] = bootstrap
@@ -855,7 +959,7 @@ func (r *RestoreJobReconciler) reconcileEtcdRestore(ctx context.Context, restore
 	}
 	if !etcdClusterReady(live) {
 		deadline := options.effectiveRestoreDeadline()
-		if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+		if since := etcdRestorePurgedAt(restoreJob); since != nil && time.Since(since.Time) > deadline {
 			// This is the most likely production failure point - the
 			// recreated EtcdCluster never becomes Available within deadline
 			// (e.g. snapshot download stuck, S3 creds wrong, PVC
@@ -1028,6 +1132,15 @@ func etcdBackupDestinationToUnstructured(d etcdtypes.EtcdBackupDestination) map[
 		if s.ForcePathStyle != nil {
 			s3["forcePathStyle"] = *s.ForcePathStyle
 		}
+		if s.CASecretRef != nil {
+			s3["caSecretRef"] = map[string]any{
+				"name": s.CASecretRef.Name,
+				"key":  s.CASecretRef.Key,
+			}
+		}
+		if s.InsecureSkipTLSVerify {
+			s3["insecureSkipTLSVerify"] = true
+		}
 		out["s3"] = s3
 	}
 	// PVC is intentionally not handled here: the strategy CR rejects
@@ -1080,12 +1193,14 @@ func resolveEtcdRestoreDestination(backup *backupsv1alpha1.Backup, snap *etcdBac
 		}
 		dest := etcdtypes.EtcdBackupDestination{
 			S3: &etcdtypes.EtcdBackupS3{
-				Bucket:               s.Bucket,
-				Endpoint:             s.Endpoint,
-				Key:                  key,
-				Region:               s.Region,
-				ForcePathStyle:       fps,
-				CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: s.CredentialsSecretRef.Name},
+				Bucket:                s.Bucket,
+				Endpoint:              s.Endpoint,
+				Key:                   key,
+				Region:                s.Region,
+				ForcePathStyle:        fps,
+				CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: s.CredentialsSecretRef.Name},
+				CASecretRef:           s.CASecretRef.DeepCopy(),
+				InsecureSkipTLSVerify: s.InsecureSkipTLSVerify,
 			},
 		}
 		return dest, true
@@ -1118,15 +1233,49 @@ func resolveEtcdRestoreDestination(backup *backupsv1alpha1.Backup, snap *etcdBac
 	}
 	dest := etcdtypes.EtcdBackupDestination{
 		S3: &etcdtypes.EtcdBackupS3{
-			Bucket:               bucket,
-			Endpoint:             endpoint,
-			Key:                  key,
-			Region:               md[etcdBackupRegionKey],
-			ForcePathStyle:       fps,
-			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: credsName},
+			Bucket:                bucket,
+			Endpoint:              endpoint,
+			Key:                   key,
+			Region:                md[etcdBackupRegionKey],
+			ForcePathStyle:        fps,
+			CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: credsName},
+			InsecureSkipTLSVerify: md[etcdBackupInsecureTLSKey] == "true",
 		},
 	}
+	if name, key := md[etcdBackupCASecretNameKey], md[etcdBackupCASecretKeyKey]; name != "" && key != "" {
+		dest.S3.CASecretRef = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}
+	}
 	return dest, true
+}
+
+// etcdRestoreReasonCAMissing is the RestoreJob Ready reason while the CA
+// Secret the backup recorded is absent from the restore namespace.
+const etcdRestoreReasonCAMissing = "RestoreCASecretMissing"
+
+// etcdRestorePurgedAt is when the live cluster was found gone, which
+// starts the recreated cluster's window: a restore that waited for its
+// CA Secret before the purge must not spend that window. StartedAt
+// stands in for a RestoreJob purged without the condition's timestamp.
+func etcdRestorePurgedAt(restoreJob *backupsv1alpha1.RestoreJob) *metav1.Time {
+	if c := apimeta.FindStatusCondition(restoreJob.Status.Conditions, etcdRestoreCondTargetPurged); c != nil && !c.LastTransitionTime.IsZero() {
+		return &c.LastTransitionTime
+	}
+	return restoreJob.Status.StartedAt
+}
+
+// requeueEtcdRestoreWaiting records a transient Ready=False condition on
+// the RestoreJob and requeues.
+func (r *RestoreJobReconciler) requeueEtcdRestoreWaiting(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, reason, message string) (ctrl.Result, error) {
+	apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+		Type:    "Ready",
+		Status:  metav1.ConditionFalse,
+		Reason:  reason,
+		Message: message,
+	})
+	if err := r.Status().Update(ctx, restoreJob); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: etcdPollInterval}, nil
 }
 
 // markEtcdRestoreFailedAndResumeHR is the terminal-failure exit used by
@@ -1354,6 +1503,9 @@ func validateRenderedEtcdDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 	if d.S3.CredentialsSecretRef.Name == "" {
 		return errors.New("destination.s3.credentialsSecretRef.name is empty after templating")
 	}
+	if d.S3.CASecretRef != nil && d.S3.CASecretRef.Name == "" {
+		return errors.New("destination.s3.caSecretRef.name is empty after templating")
+	}
 	return nil
 }
 
@@ -1373,14 +1525,41 @@ func strategyToEtcdBackupDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 	}
 	return etcdtypes.EtcdBackupDestination{
 		S3: &etcdtypes.EtcdBackupS3{
-			Bucket:               d.S3.Bucket,
-			Endpoint:             d.S3.Endpoint,
-			Key:                  d.S3.Key,
-			Region:               d.S3.Region,
-			ForcePathStyle:       fps,
-			CredentialsSecretRef: etcdtypes.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
+			Bucket:                d.S3.Bucket,
+			Endpoint:              d.S3.Endpoint,
+			Key:                   d.S3.Key,
+			Region:                d.S3.Region,
+			ForcePathStyle:        fps,
+			CredentialsSecretRef:  etcdtypes.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
+			CASecretRef:           d.S3.CASecretRef.DeepCopy(),
+			InsecureSkipTLSVerify: d.S3.InsecureSkipTLSVerify,
 		},
 	}, nil
+}
+
+// etcdBackupDestinationToStrategy is the inverse of
+// strategyToEtcdBackupDestination.
+func etcdBackupDestinationToStrategy(d etcdtypes.EtcdBackupDestination) strategyv1alpha1.EtcdDestinationTemplate {
+	if d.S3 == nil {
+		return strategyv1alpha1.EtcdDestinationTemplate{}
+	}
+	var fps *bool
+	if d.S3.ForcePathStyle != nil {
+		v := *d.S3.ForcePathStyle
+		fps = &v
+	}
+	return strategyv1alpha1.EtcdDestinationTemplate{
+		S3: &strategyv1alpha1.EtcdS3Template{
+			Bucket:                d.S3.Bucket,
+			Endpoint:              d.S3.Endpoint,
+			Key:                   d.S3.Key,
+			Region:                d.S3.Region,
+			ForcePathStyle:        fps,
+			CredentialsSecretRef:  strategyv1alpha1.EtcdLocalObjectReference{Name: d.S3.CredentialsSecretRef.Name},
+			CASecretRef:           d.S3.CASecretRef.DeepCopy(),
+			InsecureSkipTLSVerify: d.S3.InsecureSkipTLSVerify,
+		},
+	}
 }
 
 // EtcdRestoreOptions is the typed shape of RestoreJob.Spec.Options for
@@ -1388,8 +1567,10 @@ func strategyToEtcdBackupDestination(d strategyv1alpha1.EtcdDestinationTemplate)
 // the boundary parses lazily and keeps behaviour permissive.
 type EtcdRestoreOptions struct {
 	// RestoreTimeoutSeconds caps the time the driver waits for the
-	// re-created EtcdCluster to become Available before it marks the
-	// RestoreJob Failed. Zero or unset falls back to
+	// re-created EtcdCluster to become Available, counted from the purge
+	// of the live one, before it marks the RestoreJob Failed, and,
+	// counted from the start, the time it holds the live cluster for a
+	// missing CA Secret. Zero or unset falls back to
 	// etcdDefaultRestoreDeadline.
 	// +optional
 	RestoreTimeoutSeconds int64 `json:"restoreTimeoutSeconds,omitempty"`

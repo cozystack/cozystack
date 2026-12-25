@@ -31,6 +31,11 @@ import (
 
 const restoreJobFinalizer = "backups.cozystack.io/cleanup"
 
+// suspendedByRestoreAnnotation marks a HelmRelease the preparation of an
+// in-place restore suspended, so it can be told from one an administrator
+// suspended.
+const suspendedByRestoreAnnotation = "backups.cozystack.io/suspended-by-restore"
+
 // RestoreJobReconciler reconciles RestoreJob objects.
 // It routes RestoreJobs to strategy-specific handlers based on the strategy
 // referenced in the Backup that the RestoreJob is restoring from.
@@ -83,13 +88,18 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Handle deletion: dispatch cleanup by strategy. The Velero strategy
 	// owns side-state (Velero Restore + ConfigMap in cozy-velero); the CNPG
 	// and Job strategies own no namespaced artifacts that survive RestoreJob
-	// deletion, so their cleanup is a no-op. Reading the referenced Backup
+	// deletion, so their cleanup is a no-op. Only the Snapshot cleanup returns
+	// an error, which keeps the finalizer: it talks to the cluster's own API
+	// and ends a restore that would go on without the job. Reading the Backup
 	// to identify the strategy is best-effort - a missing/unreadable Backup
 	// must not block finalizer removal, otherwise the RestoreJob would be
 	// stuck in Terminating forever.
 	if !restoreJob.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(restoreJob, restoreJobFinalizer) {
-			r.cleanupOnDelete(ctx, restoreJob)
+			if err := r.cleanupOnDelete(ctx, restoreJob); err != nil {
+				r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "CleanupFailed", err.Error())
+				return ctrl.Result{}, err
+			}
 			controllerutil.RemoveFinalizer(restoreJob, restoreJobFinalizer)
 			if err := r.Update(ctx, restoreJob); err != nil {
 				return ctrl.Result{}, err
@@ -172,7 +182,7 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		if ahead != "" {
 			return r.markRestoreJobFailedReason(ctx, restoreJob, ConditionReasonConcurrentRestore, fmt.Sprintf(
-				"RestoreJob %s is already restoring the same application; wait for it to finish, then create a new RestoreJob", ahead))
+				"RestoreJob %s is already restoring the same application or a disk of it; wait for it to finish, then create a new RestoreJob", ahead))
 		}
 	}
 
@@ -182,8 +192,10 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// projection is not configured. Transient errors requeue; terminal
 	// misconfig (target owned by someone else, source malformed) is
 	// surfaced as Failed.
-	if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, restoreJob.Namespace); err != nil {
-		return r.handleProjectionError(ctx, restoreJob, err)
+	if strategyUsesBucket(backup.Spec.StrategyRef.Kind) {
+		if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, restoreJob.Namespace); err != nil {
+			return r.handleProjectionError(ctx, restoreJob, err)
+		}
 	}
 
 	logger.Info("processing RestoreJob", "restorejob", restoreJob.Name, "backup", backup.Name, "strategyKind", backup.Spec.StrategyRef.Kind)
@@ -373,7 +385,7 @@ func (r *RestoreJobReconciler) cleanupResourceModifierConfigMaps(ctx context.Con
 // Job RestoreJobs do not. Dispatching avoids issuing pointless DeleteAllOf
 // calls against cozy-velero for non-Velero RestoreJobs and prevents the
 // "finalizer name says velero but the job is CNPG" UX papercut.
-func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) {
+func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) error {
 	logger := log.FromContext(ctx)
 	kind, err := strategyKindForRestoreJob(ctx, r.Client, restoreJob)
 	if err != nil {
@@ -385,7 +397,9 @@ func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *
 		logger.V(1).Info("RestoreJob Backup unreadable; attempting best-effort Velero cleanup",
 			"restoreJob", restoreJob.Name, "error", err.Error())
 		r.cleanupStrayVeleroRestore(ctx, restoreJob)
-		return
+		// A VirtualMachineRestore and a new disk carry the job's UID, so
+		// they are found without the Backup.
+		return r.cleanupSnapshotRestore(ctx, restoreJob)
 	}
 	logger.V(1).Info("dispatching RestoreJob cleanup", "restoreJob", restoreJob.Name, "strategy", kind)
 	switch kind {
@@ -399,7 +413,7 @@ func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *
 		r.cleanupKubernetesRestore(ctx, restoreJob)
 
 	case strategyv1alpha1.SnapshotStrategyKind:
-		r.cleanupSnapshotRestore(ctx, restoreJob)
+		return r.cleanupSnapshotRestore(ctx, restoreJob)
 
 	case strategyv1alpha1.CNPGStrategyKind, strategyv1alpha1.JobStrategyKind, strategyv1alpha1.AltinityStrategyKind, strategyv1alpha1.MariaDBStrategyKind, strategyv1alpha1.MongoDBStrategyKind, strategyv1alpha1.FoundationDBStrategyKind, strategyv1alpha1.EtcdStrategyKind, strategyv1alpha1.RabbitmqStrategyKind, strategyv1alpha1.RedisStrategyKind, strategyv1alpha1.KafkaStrategyKind:
 		// Nothing to clean up: these drivers don't materialise namespaced
@@ -418,6 +432,7 @@ func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *
 			"restoreJob", restoreJob.Name, "kind", kind)
 		r.cleanupStrayVeleroRestore(ctx, restoreJob)
 	}
+	return nil
 }
 
 // strategyKindForRestoreJob looks up the strategy kind via the referenced
@@ -514,6 +529,10 @@ func (r *RestoreJobReconciler) setHelmReleaseSuspended(ctx context.Context, name
 	}
 	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
 		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	if ann := hr.GetAnnotations(); !suspend && ann[suspendedByRestoreAnnotation] != "" {
+		delete(ann, suspendedByRestoreAnnotation)
+		hr.SetAnnotations(ann)
 	}
 	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)

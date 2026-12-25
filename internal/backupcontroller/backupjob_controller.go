@@ -40,6 +40,11 @@ type BackupJobReconciler struct {
 	// SetupWithManager.
 	APIReader client.Reader
 
+	// SnapshotsPerApplication is the most in-storage snapshots kept of one
+	// application; a BackupJob that would take another one fails. Zero sets no
+	// limit.
+	SnapshotsPerApplication int
+
 	// newS3ObjectLister overrides the S3 client used to measure artifact
 	// sizes; nil means a real minio client. Set by unit tests.
 	newS3ObjectLister func(conn s3Connection) (s3ObjectLister, error)
@@ -194,8 +199,10 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// SourceSecretMalformed are operator-visible misconfigurations that
 	// will not self-heal — fail terminally so the tenant gets a clear
 	// message.
-	if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
-		return r.handleProjectionError(ctx, j, err)
+	if strategyUsesBucket(strategyRef.Kind) {
+		if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
+			return r.handleProjectionError(ctx, j, err)
+		}
 	}
 
 	logger.Info("processing BackupJob", "backupjob", j.Name, "strategyKind", strategyRef.Kind, "backupClassName", j.Spec.BackupClassName)
@@ -257,20 +264,24 @@ func supportedBackupStrategyKinds() []string {
 	}
 }
 
+// strategyUsesBucket reports whether a strategy reads or writes S3 at all. A
+// Snapshot stays in the storage it was taken from, so a missing or malformed
+// bucket Secret must not stop it, and its namespace gets no credentials.
+func strategyUsesBucket(kind string) bool {
+	return kind != strategyv1alpha1.SnapshotStrategyKind
+}
+
 // sweepFailedJob removes what the run of a Failed job left behind. The class
-// may have changed or gone since the job failed; then the job is offered to
-// the Velero cleanup, whose leftovers are found by the job's labels alone.
+// may have changed or gone since the job failed, so it does not say which
+// driver ran; both cleanups are offered the job, and each removes only what
+// carries this job's identity.
 func (r *BackupJobReconciler) sweepFailedJob(ctx context.Context, j *backupsv1alpha1.BackupJob) (ctrl.Result, error) {
-	resolved, err := ResolveBackupClass(ctx, r.Client, j.Spec.BackupClassName, j.Spec.ApplicationRef)
-	switch {
-	case err == nil:
-		if resolved.StrategyRef.Kind == strategyv1alpha1.SnapshotStrategyKind {
-			return r.deleteFailedJobSnapshot(ctx, j)
-		}
-	case !apierrors.IsNotFound(err) && !errors.Is(err, ErrNoMatchingStrategy):
+	snapshotErr := r.deleteFailedJobSnapshot(ctx, j)
+	result, err := r.deleteFailedJobVeleroBackups(ctx, j)
+	if err := errors.Join(snapshotErr, err); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.deleteFailedJobVeleroBackups(ctx, j)
+	return result, nil
 }
 
 // SetupWithManager registers our controller with the Manager and sets up watches.

@@ -6,6 +6,26 @@
 # tenant needs no etcd module for its control plane to come up.
 # Tenant names are validated as lowercase letters and digits only — no dashes —
 # so this is e2eproxmox rather than the e2e-proxmox the namespace would suggest.
+#
+# The pool takes its Talos release and Proxmox template from this WorkerClass,
+# which stays on the stand between runs, since every run applies the same one.
+apiVersion: cozystack.io/v1alpha1
+kind: WorkerClass
+metadata:
+  name: e2e-proxmox-worker
+spec:
+  bootstrapProvider: talos
+  bootstrapConfig:
+    version: v1.13.12
+    schematicID: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
+    imageFactoryURL: https://factory.talos.dev
+    installerRepository: factory.talos.dev/installer
+  infrastructureProvider: proxmox
+  infrastructureConfig:
+    # capmox matches tags as a SET, not by containment: a template carrying four
+    # tags is not selected by naming one of them.
+    templateTags: [capmox-template, cozystack, talos, talos-v1.13.12]
+---
 apiVersion: apps.cozystack.io/v1alpha1
 kind: Tenant
 metadata:
@@ -70,6 +90,7 @@ metadata:
   namespace: tenant-e2eproxmox
 spec:
   cluster: k8s-e2e
+  workerClassName: e2e-proxmox-worker
   minReplicas: 1
   maxReplicas: 1
   instanceType: ""
@@ -78,9 +99,6 @@ spec:
     memory: 4Gi
   substrate: proxmox
   proxmox:
-    # capmox matches tags as a SET, not by containment: a template carrying four
-    # tags is not selected by naming one of them.
-    templateTags: [capmox-template, cozystack, talos, talos-v1.13.12]
     # false is the default and the reason the suite asserts it on the hypervisor:
     # a full clone costs the whole template disk per worker and breaks nothing.
     # No `storage` with it: a linked clone lives on the template's storage, and

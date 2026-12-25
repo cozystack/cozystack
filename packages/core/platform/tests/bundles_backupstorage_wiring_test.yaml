@@ -89,3 +89,23 @@ tests:
       - equal:
           path: spec.components.backupstrategy-controller.values.backupStorage.endpoint
           value: https://s3.example.com
+
+  # Snapshots are off in the child chart, so without this forwarding an
+  # administrator has no supported way to turn them on.
+  - it: forwards backupSnapshot into the backupstrategy-controller snapshot values
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+      backupSnapshot:
+        enabled: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.backupstrategy-controller
+    asserts:
+      - equal:
+          path: spec.components.backupstrategy-controller.values
+          value:
+            snapshot:
+              enabled: true

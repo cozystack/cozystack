@@ -44,6 +44,7 @@ strategy_crs() {
   # answers "absent": the state of an upgrade that ships a new kind, and of the
   # first external-S3 install.
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.provisionBucket=false \
     --set backupStorage.bucketName=ext-bucket \
     --output-dir "$tmp/gated" >/dev/null
@@ -53,6 +54,7 @@ strategy_crs() {
   # offline bucketNameOverride short-circuits it) must produce Strategy CRs,
   # or the assertion above it would hold for an empty render.
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.provisionBucket=false \
     --set backupStorage.bucketName=ext-bucket \
     --set backupStorage.bucketNameOverride=ext-bucket \
@@ -100,6 +102,7 @@ strategy_crs() {
   fi
 
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.bucketNameOverride=ext-bucket \
     --output-dir "$tmp/open" >/dev/null
   strategy_crs "$tmp/open" > "$tmp/open.txt"
@@ -146,6 +149,7 @@ $tpl: $obj does not gate on crdEstablished for $crd"
   tmp=$(mktemp -d)
 
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.bucketNameOverride=ext-bucket \
     --set backupStorage.endpoint=https://s3.example.org \
     --output-dir "$tmp/open" >/dev/null

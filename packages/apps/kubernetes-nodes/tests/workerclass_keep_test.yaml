@@ -1,0 +1,459 @@
+suite: an existing pool keeps its templates until it asks for new ones
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+capabilities:
+  apiVersions:
+    - cozystack.io/v1alpha1/WorkerClass
+
+# Stored Talos settings, so the template names below depend on the chart's
+# rendering and not on its Talos defaults. kubernetes-myk8s-md0-82f711 and
+# kubernetes-myk8s-md0-93493b are the names this pool renders for Kubernetes
+# v1.35.0, and 71fa5094... its input digest.
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  storageClass: replicated
+  talos:
+    version: v1.13.12
+    schematicID: abc123
+    imageFactoryURL: https://factory.example.com
+    installerRepository: registry.example.com/installer
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata:
+        name: kubernetes-myk8s-md0-bbbbbb
+        namespace: tenant-test
+        annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+      spec: {template: {spec: {live: "true"}}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: mirror}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: abc123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: kubevirt
+
+tests:
+  - it: renders the templates of a pool that has no MachineDeployment
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "1"}
+      - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
+
+  - it: keeps the templates of a MachineDeployment an earlier chart rendered, and records what the pool has now
+    set:
+      templateRevision: "7"
+      talos: {version: v1.13.6}
+    kubernetesProvider:
+      objects:
+        - &unrecorded
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.2
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.version, value: v1.35.2}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "7"}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - matchRegex:
+          path: 'metadata.annotations["workerclasses.cozystack.io/held"]'
+          pattern: '^bootstrap template kubernetes-myk8s-md0-aaaaaa, would render kubernetes-myk8s-md0-[0-9a-f]{6}; machine template kubernetes-myk8s-md0-bbbbbb, would render kubernetes-myk8s-md0-eb3b79$'
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.live, value: "true"}
+        documentSelector: {path: metadata.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - hasDocuments: {count: 4}
+
+  - it: renders new templates when the pool asks with another revision
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "2"
+    kubernetesProvider:
+      objects:
+        - &recorded
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "2"}
+      - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
+
+  - it: keeps the templates and the recorded state while the pool asks for nothing
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      maxReplicas: 5
+      maxUnhealthy: "10%"
+    kubernetesProvider:
+      objects: [*recorded]
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.version, value: v1.35.0}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "1"}
+      - equal: {path: 'metadata.annotations["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"]', value: "5"}
+
+  - it: keeps the templates of a pool that already had its taints and labels the kubelet registers
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      labels: {team: a}
+      taints: [{key: dedicated, value: gpu, effect: NoSchedule}]
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 17f4f0a7b1124dadee99e80f3875d5884224caa8499f944a26d5a3229f0fb59a
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 17f4f0a7b1124dadee99e80f3875d5884224caa8499f944a26d5a3229f0fb59a}
+
+  - it: keeps the templates, the Kubernetes release and the live machine template when the chart renders the templates differently
+    set:
+      templateRevision: "1"
+    kubernetesProvider:
+      objects: [*recorded]
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.version, value: v1.35.0}
+        documentSelector: {path: kind, value: MachineDeployment}
+      - matchRegex:
+          path: 'metadata.annotations["workerclasses.cozystack.io/held"]'
+          pattern: '^bootstrap template kubernetes-myk8s-md0-aaaaaa, would render kubernetes-myk8s-md0-82f711; machine template kubernetes-myk8s-md0-bbbbbb, would render kubernetes-myk8s-md0-93493b$'
+        documentSelector: {path: kind, value: MachineDeployment}
+      - equal: {path: spec.template.spec.live, value: "true"}
+        documentSelector: {path: metadata.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - hasDocuments: {count: 4}
+
+  - it: keeps the templates of a GPU pool whose bootstrap template the chart would now render with another NVIDIA module list
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: b923cb77f45e6111193b9cd94a72cc337b121822ab661d0d0c16048655e0edce
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: spec.template.spec.version, value: v1.35.0}
+      - matchRegex:
+          path: 'metadata.annotations["workerclasses.cozystack.io/held"]'
+          pattern: '^bootstrap template kubernetes-myk8s-md0-aaaaaa, would render kubernetes-myk8s-md0-[0-9a-f]{6}; '
+
+  - it: renders new templates when a value they are rendered from changes
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      diskSize: 30Gi
+    kubernetesProvider:
+      objects: [*recorded]
+    asserts:
+      - notEqual: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - notEqual: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - notEqual: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc}
+
+  - it: keeps the templates of a pool that stores no Talos setting when the chart's Talos default changes
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      talos: null
+    kubernetesProvider:
+      objects: [*recorded]
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: spec.template.spec.version, value: v1.35.0}
+      - matchRegex: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]', pattern: '^bootstrap template kubernetes-myk8s-md0-aaaaaa, would render kubernetes-myk8s-md0-[0-9a-f]{6}; machine template kubernetes-myk8s-md0-bbbbbb, would render kubernetes-myk8s-md0-[0-9a-f]{6}$'}
+
+  - it: keeps the templates when only a Talos setting changes, and says they are held
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      talos: {version: v1.13.6}
+    kubernetesProvider:
+      objects: [*recorded]
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - matchRegex: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]', pattern: 'machine template kubernetes-myk8s-md0-bbbbbb, would render kubernetes-myk8s-md0-eb3b79$'}
+
+  - it: is not held when the templates it would get differ only by the Kubernetes patch release
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-82f711}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-93493b}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-82f711}
+      - equal: {path: spec.template.spec.version, value: v1.35.0}
+      - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
+
+  - it: says the pool is held when it runs another Kubernetes minor than its values ask for
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-93493b}
+                version: v1.34.3
+    asserts:
+      - equal: {path: spec.template.spec.version, value: v1.34.3}
+      - matchRegex: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]', pattern: 'Kubernetes v1\.34\.3, values ask for v1\.35$'}
+
+  - it: keeps the templates when a pool whose MachineDeployment records no class names one
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      talos: null
+      workerClassName: mirror
+    kubernetesProvider:
+      objects: [*recorded]
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/class"]', value: mirror}
+
+  - it: renders new templates when the pool moves from one class to another
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      talos: null
+      workerClassName: mirror
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: talos
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+
+  - it: keeps the templates when the class is removed from a pool
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: mirror
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+
+  - it: keeps the templates of a pool whose class was edited, and says they are held
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      talos: null
+      workerClassName: edited
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: edited
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-82f711}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-93493b}
+                version: v1.35.0
+        - kind: WorkerClass
+          apiVersion: cozystack.io/v1alpha1
+          metadata: {name: edited}
+          spec:
+            bootstrapProvider: talos
+            bootstrapConfig:
+              version: v1.13.6
+              schematicID: abc123
+              imageFactoryURL: https://factory.example.com
+              installerRepository: registry.example.com/installer
+            infrastructureProvider: kubevirt
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-82f711}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+      - matchRegex: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]', pattern: '^bootstrap template kubernetes-myk8s-md0-82f711, would render kubernetes-myk8s-md0-[0-9a-f]{6}; machine template kubernetes-myk8s-md0-93493b, would render kubernetes-myk8s-md0-[0-9a-f]{6}$'}
+
+  - it: keeps the templates of a pool on an edited class when an update adds only the kubelet defaults the API writes
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      talos: null
+      workerClassName: edited
+      maxReplicas: 5
+      kubelet: {evictionHardMemory: "7%", evictionSoftMemory: "10%"}
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/class: edited
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-82f711}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-93493b}
+                version: v1.35.0
+        - kind: WorkerClass
+          apiVersion: cozystack.io/v1alpha1
+          metadata: {name: edited}
+          spec:
+            bootstrapProvider: talos
+            bootstrapConfig:
+              version: v1.13.6
+              schematicID: abc123
+              imageFactoryURL: https://factory.example.com
+              installerRepository: registry.example.com/installer
+            infrastructureProvider: kubevirt
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-82f711}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}

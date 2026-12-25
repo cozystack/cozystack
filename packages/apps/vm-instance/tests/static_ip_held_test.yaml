@@ -1,0 +1,69 @@
+suite: a VM pins the address its interface already holds
+
+# "Make my VM's current address static": the claim was created without a
+# requested address, cozyplane gave the interface one, and the values now
+# name it. The claim keeps that address as long as it exists, so the request
+# is met as it stands, and the claim's immutable spec is rendered unchanged.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+  - templates/portclaim.yaml
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: portclaims
+      namespaced: true
+  objects:
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm
+        namespace: tenant-test
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-four
+      status:
+        ip: 10.20.0.15
+tests:
+  - it: accepts the held address and leaves the claim's spec as it is
+    set:
+      primaryNetwork:
+        name: four
+        ip: 10.20.0.15
+    asserts:
+      - notFailedTemplate: {}
+        template: templates/vm.yaml
+      - notExists: {path: spec.ip}
+        template: templates/portclaim.yaml
+      - equal: {path: spec.vpcRef.name, value: virtualprivatecloud-four}
+        template: templates/portclaim.yaml
+
+  - it: still refuses another address
+    set:
+      primaryNetwork:
+        name: four
+        ip: 10.20.0.16
+    asserts:
+      - failedTemplate:
+          errorPattern: 'primaryNetwork\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.15'
+        template: templates/vm.yaml

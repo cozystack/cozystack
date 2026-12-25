@@ -1,0 +1,8 @@
+# Only CDI: the legacy mode needs libnvidia-container, which the image does
+# not carry. The driver unit writes the spec at boot.
+[nvidia-container-runtime]
+mode = "cdi"
+
+[nvidia-container-runtime.modes.cdi]
+default-kind = "nvidia.com/gpu"
+spec-dirs = ["/etc/cdi", "/var/run/cdi"]

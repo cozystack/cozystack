@@ -1,4 +1,13 @@
-The RobotLB Operator was successfully installed.
-Please follow the readme to create loadbalanced services.
+{{ include "robotlb.fullname" . }} runs in namespace {{ .Release.Namespace }}.
+{{- if hasKey (.Values.envs | default dict) "ROBOTLB_HCLOUD_TOKEN" }}
 
-README: https://github.com/treetscom/robotlb
+WARNING: envs.ROBOTLB_HCLOUD_TOKEN keeps the Hetzner Cloud token in plain text
+in the Deployment. Put it in a Secret and list the Secret in existingSecrets.
+{{- else if not .Values.existingSecrets }}
+
+The controller does not start without ROBOTLB_HCLOUD_TOKEN. Create a Secret
+that holds it and list the Secret in existingSecrets:
+
+  kubectl create secret generic hcloud-token --namespace {{ .Release.Namespace }} \
+    --from-literal=ROBOTLB_HCLOUD_TOKEN=<token>
+{{- end }}

@@ -1756,6 +1756,12 @@ func (r *RestoreJobReconciler) suspendHelmRelease(ctx context.Context, ns, name 
 	if err := unstructured.SetNestedField(hr.Object, true, "spec", "suspend"); err != nil {
 		return err
 	}
+	ann := hr.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[suspendedByRestoreAnnotation] = "true"
+	hr.SetAnnotations(ann)
 	if _, err := r.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
 		return err
 	}

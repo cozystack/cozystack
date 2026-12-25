@@ -18,22 +18,35 @@ cozy_e2e_storage_class() {
   esac
 }
 
-# talos_spec_block: emit the tenant KubernetesNodes CR `spec.talos` block with the Talos
-# OS image cache (imageFactoryURL) when the in-sandbox cache is up. Prints nothing
-# when it falls back to the public default, so the chart default applies.
-# Indented for insertion directly under `spec:` in the heredoc below.
+# talos_image_cache_class: print a WorkerClass that is the platform class
+# talos except that its workers import their disk from the in-sandbox Talos OS
+# image cache at $1.
+talos_image_cache_class() {
+  local defaults=packages/apps/kubernetes-nodes/files/worker-defaults.json
+  printf 'apiVersion: cozystack.io/v1alpha1\nkind: WorkerClass\nmetadata:\n  name: e2e-talos-image-cache\nspec:\n  bootstrapProvider: talos\n  bootstrapConfig:\n'
+  printf '    version: %s\n' "$(jq --raw-output '.talos.version' "$defaults")"
+  printf '    schematicID: %s\n' "$(jq --raw-output '.talos.schematicID' "$defaults")"
+  printf '    imageFactoryURL: %s\n' "$1"
+  printf '    installerRepository: %s\n' "$(jq --raw-output '.talos.installerRepository' "$defaults")"
+  printf '  infrastructureProvider: kubevirt\n'
+}
+
+# worker_class_block: emit the tenant KubernetesNodes CR line naming the pool's
+# WorkerClass: one that imports from the Talos OS image cache when the cache is
+# up, published here first, and the platform class talos otherwise.
 #
-# No trailing newline, unlike the single-key helper this replaced: the caller reads
-# it through `$(...)`, which strips one anyway, and `${talos_block}` sits on a line
-# of its own in the heredoc, which supplies the break before the next `spec` key.
-# An empty result therefore leaves a blank line, which is valid YAML.
-talos_spec_block() {
+# Indented for insertion directly under `spec:`, with no trailing newline: the
+# caller reads it through `$(...)` and splices it on a line of its own in the
+# heredoc.
+worker_class_block() {
   local url
   url=$(resolve_talos_image_factory_url)
-  [ -n "$url" ] || return 0
-  printf '  talos:\n'
-  printf '    imageFactoryURL: %s\n' "$url"
-  return 0
+  if [ -z "$url" ]; then
+    printf '  workerClassName: talos'
+    return 0
+  fi
+  talos_image_cache_class "$url" | kubectl apply --filename - >&2 || return 1
+  printf '  workerClassName: e2e-talos-image-cache'
 }
 
 # kubectl_wait_retry: wraps `kubectl wait` with retries against transient
@@ -355,9 +368,11 @@ cozy_assert_monitoring_agents_removal() {
 
   previous_generation=$(kubectl --kubeconfig "${management_kc}" --context "${management_context}" \
     --namespace tenant-test get helmrelease "${release}" --output jsonpath='{.metadata.generation}') || return 1
+  # tenant-test runs no monitoring store, so the agents get a destination of
+  # their own: without one the release renders no VMAgent to tear down.
   kubectl --kubeconfig "${management_kc}" --context "${management_context}" --namespace tenant-test \
     patch kuberneteses.apps.cozystack.io "${test_name}" \
-    --type=merge --patch '{"spec":{"addons":{"monitoringAgents":{"enabled":true}}}}' || return 1
+    --type=merge --patch '{"spec":{"addons":{"monitoringAgents":{"enabled":true,"valuesOverride":{"vmagent":{"extraRemoteWrite":[{"url":"http://example.invalid/api/v1/write"}]}}}}}}' || return 1
   cozy_wait_helmrelease_upgrade tenant-test "${release}" "${previous_generation}" 600 \
     --kubeconfig "${management_kc}" --context "${management_context}" || return 1
   # The combined release carries a 10m install timeout.
@@ -422,14 +437,33 @@ cozy_tenant_drained() {
   return 0
 }
 
-# Keep only PVC resource names that belong to one Kubernetes worker pool. The
-# worker-disk PVCs carry no cluster label, but CDI preserves the owning
-# MachineDeployment name inside every one of their generated names.
+# The worker pools a test cluster can get: a rerun after an interrupted cleanup
+# deletes them before the parent, and the drain barrier waits for their disks.
+cozy_cluster_pools() {
+  printf '%s\n' md0 custom rollback
+}
+
+cozy_delete_stale_pools() {
+  local _pool
+  for _pool in $(cozy_cluster_pools); do
+    if ! kubectl -n tenant-test delete kubernetesnodeses.apps.cozystack.io "$1-${_pool}" --ignore-not-found --wait=true --timeout=2m; then
+      echo "failed to delete stale KubernetesNodes $1-${_pool}" >&2
+      return 1
+    fi
+  done
+}
+
+# Keep only PVC resource names that belong to the worker pools of one test
+# cluster (cozy_cluster_pools). The worker-disk PVCs carry no cluster label,
+# but CDI preserves the owning MachineDeployment name (<cluster>-<pool>,
+# nodegroup.yaml) inside every one of their generated names.
 cozy_filter_cluster_pvcs() {
   local test_name="$1"
   local capture="$2"
   printf '%s\n' "${capture}" |
-    awk -v cluster="kubernetes-${test_name}-md0" 'index($0, cluster) != 0'
+    awk -v prefix="kubernetes-${test_name}-" -v pools="$(cozy_cluster_pools | tr '\n' ' ')" '
+      BEGIN { n = split(pools, p, " ") }
+      { for (i = 1; i <= n; i++) if (index($0, prefix p[i] "-") != 0) { print; next } }'
 }
 
 # Block until one tenant cluster's KubeVirt compute and storage are actually
@@ -5819,6 +5853,14 @@ run_kubernetes_test() {
     # coverage, not a compatibility matrix that justifies another upgrade.
     local enable_oidc="${5:-}"
     local toggle_monitoring_agents="${6:-}"
+    local worker_replicas=2 worker_max_replicas=10
+    if [ "${COZY_WORKER_UPGRADE_MODE:-off}" = required ] && [ "$test_name" = test-latest-version ]; then
+      worker_replicas=1
+      worker_max_replicas=1
+      # The cluster runs on the upgrade baseline, which predates the combined
+      # monitoring release the toggle checks.
+      toggle_monitoring_agents=
+    fi
     # The previous suite's baseline must not survive into this suite's cleanup
     # when this run fails before recording its own.
     rm -f -- "$(_cozy_linstor_pool_baseline_file)" || return 1
@@ -5847,8 +5889,7 @@ run_kubernetes_test() {
   # MachineDeployment instead of no-op'ing on a surviving child HelmRelease.
   # These are blocking deletes because recording a baseline while old workers
   # still own their disks would bless the leftover capacity as the new normal.
-  if ! kubectl -n tenant-test delete kubernetesnodeses.apps.cozystack.io "${test_name}-md0" --ignore-not-found --wait=true --timeout=2m; then
-    echo "failed to delete stale KubernetesNodes ${test_name}-md0" >&2
+  if ! cozy_delete_stale_pools "${test_name}"; then
     return 1
   fi
   if ! kubectl -n tenant-test delete kuberneteses.apps.cozystack.io "${test_name}" --ignore-not-found --wait=true --timeout=2m; then
@@ -5906,13 +5947,16 @@ YAML
 )
   fi
 
-  # Point worker DataVolume imports at the in-sandbox Talos OS image cache when it
-  # is up, falling back to the public factory otherwise. Worker image pulls use
-  # the chart's public-registry default. Emitted right under spec: of the
-  # KubernetesNodes pool below as `talos: { imageFactoryURL: ... }`, or nothing
-  # when the default applies. The Kubernetes CR takes no worker image field.
-  local talos_block
-  talos_block=$(talos_spec_block)
+  # The pool below names its WorkerClass: one that imports worker disks from the
+  # in-sandbox Talos OS image cache when it is up, the platform class otherwise.
+  # The Kubernetes CR takes no worker image field.
+  local worker_class=""
+  # The baseline of a required worker upgrade serves no WorkerClass, and its
+  # md0 must store no OS setting for the migration to move it onto the
+  # platform class, so it imports from the chart's default factory.
+  if [ "${COZY_WORKER_UPGRADE_MODE:-off}" != required ] || [ "$test_name" != test-latest-version ]; then
+    worker_class=$(worker_class_block) || return 1
+  fi
 
   kubectl apply -f - <<EOF
 apiVersion: apps.cozystack.io/v1alpha1
@@ -6007,7 +6051,7 @@ metadata:
   namespace: tenant-test
 spec:
   cluster: "${test_name}"
-${talos_block}
+${worker_class}
   diskSize: 20Gi
   gpus: []
   # Sizing comes from resources below; this is here because the values
@@ -6020,8 +6064,8 @@ ${talos_block}
   # KubeVirt's guest-console-log container, the only artifact that covers that
   # window.
   logSerialConsole: true
-  maxReplicas: 10
-  minReplicas: 2
+  maxReplicas: ${worker_max_replicas}
+  minReplicas: ${worker_replicas}
   # Headroom above the vCPU count, where KubeVirt would otherwise put the
   # ceiling. Workers failing to join (cozystack/cozystack#3513) have been
   # measured burning their vCPU threads flat out at a ceiling equal to their
@@ -6050,6 +6094,9 @@ ${talos_block}
   storageClass: "${storage_class}"
   version: "${k8s_version}"
 EOF
+  if [ "${COZY_WORKER_UPGRADE_MODE:-off}" = required ] && [ "$test_name" = test-latest-version ]; then
+    cozy_worker_upgrade_create_custom "$test_name" || return 1
+  fi
   # Wait for the tenant-test namespace to be active
   kubectl wait namespace tenant-test --timeout=20s --for=jsonpath='{.status.phase}'=Active
 
@@ -6096,7 +6143,7 @@ EOF
   # Secrets (talos-secrets, talos-ca, k8s ca, apiserver Service ClusterIP)
   # all exist; cold-start in a fresh CI sandbox pushes the time to first
   # MachineSet scale-up past the old 1m budget.
-  kubectl_wait_retry machinedeployment kubernetes-${test_name}-md0 -n tenant-test --timeout=5m --for=jsonpath='{.status.replicas}'=2
+  kubectl_wait_retry machinedeployment kubernetes-${test_name}-md0 -n tenant-test --timeout=5m --for=jsonpath='{.status.replicas}'="$worker_replicas"
   # Get the admin kubeconfig and save it to a file
   kubectl get secret kubernetes-${test_name}-admin-kubeconfig -ojsonpath='{.data.super-admin\.conf}' -n tenant-test | base64 -d > "tenantkubeconfig-${test_name}"
 
@@ -6616,7 +6663,7 @@ EOF
   # Named at v1beta1: status.v1beta2.readyReplicas exists only there, and a bare
   # resource name follows whichever version the cluster prefers, which is
   # v1beta2 from Cluster API v1.11. v1beta1 is served until v1.16.
-  kubectl wait machinedeployments.v1beta1.cluster.x-k8s.io kubernetes-${test_name}-md0 -n tenant-test --timeout=10m --for=jsonpath='{.status.v1beta2.readyReplicas}'=2
+  kubectl wait machinedeployments.v1beta1.cluster.x-k8s.io kubernetes-${test_name}-md0 -n tenant-test --timeout=10m --for=jsonpath='{.status.v1beta2.readyReplicas}'="$worker_replicas"
 
   for component in cilium coredns csi vsnap-crd; do
       kubectl wait hr "kubernetes-${test_name}-${component}" -n tenant-test --timeout=5m --for=condition=ready

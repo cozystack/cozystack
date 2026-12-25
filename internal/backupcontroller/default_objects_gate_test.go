@@ -1373,3 +1373,51 @@ func TestCheckIgnoresEndpointOnSnapshot(t *testing.T) {
 		t.Errorf("HelmRelease annotated in the steady state: %v", ann)
 	}
 }
+
+// The default Snapshot strategy needs no bucket. On external S3 no release
+// renders the credentials Secret, so a gate that stops at its absence never
+// repairs the strategy.
+func TestCheckRepairsListedStrategyWithoutCredentials(t *testing.T) {
+	for name, tc := range map[string]struct {
+		secrets  []client.Object
+		external bool
+	}{
+		"external S3, no Secret":        {external: true},
+		"provisioned bucket, no Secret": {},
+		"Secret without a bucket name":  {secrets: []client.Object{sourceSecret("")}, external: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, dyn := newGate(t, append(tc.secrets, cozyDefaultBackupClass()), helmReleaseObject())
+			g.Strategies = snapshotDefault()
+			if tc.external {
+				g.CredentialsHelmRelease = types.NamespacedName{}
+			}
+
+			missing, _, err := g.Check(context.Background())
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			if !slices.Contains(missing, "Snapshot/cozy-default-snapshot") {
+				t.Errorf("missing = %v, want the Snapshot strategy in it", missing)
+			}
+			if ann := forceAnnotations(t, dyn); ann["reconcile.fluxcd.io/forceAt"] == "" {
+				t.Errorf("release not forced: %v", ann)
+			}
+		})
+	}
+}
+
+// Objects that do need the bucket stay out of the check until it resolves:
+// their templates render nothing, so forcing the release cannot create them.
+func TestCheckWithoutCredentialsForcesNothingOnceListedStrategyExists(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{cozyDefaultBackupClass()}, helmReleaseObject(), strategyObject("Snapshot", "cozy-default-snapshot"))
+	g.Strategies = snapshotDefault()
+	g.CredentialsHelmRelease = types.NamespacedName{}
+
+	if missing, forced, err := g.Check(context.Background()); err != nil || forced || len(missing) != 1 {
+		t.Fatalf("missing = %v, forced = %v, err = %v, want only the Secret reported", missing, forced, err)
+	}
+	if ann := forceAnnotations(t, dyn); len(ann) != 0 {
+		t.Errorf("HelmRelease annotated: %v", ann)
+	}
+}

@@ -1,0 +1,15 @@
+# Talos settings of the platform class `talos`: version, schematicID,
+# imageFactoryURL, imageFactoryCA, installerRepository, registryMirrors,
+# sysctls and kernelModules. Version, schematicID, imageFactoryURL and
+# installerRepository left unset take the defaults this version ships in
+# files/worker-defaults.json; the others are left out of the class, and
+# kernelModules left out loads the automatic NVIDIA modules on a GPU pool.
+# Changing a value edits the class in place; the pools on it take the
+# change when they are rendered anew.
+platform:
+  talos: {}
+  # Repository of the Kairos worker disks the platform class `kairos` names.
+  # The pool chart adds the tag it carries for a pool's Kubernetes minor, so
+  # another repository, such as a mirror, has to carry the same tags.
+  kairos:
+    imageRepository: ghcr.io/cozystack/cozystack/kairos-worker

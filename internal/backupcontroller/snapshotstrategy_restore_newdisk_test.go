@@ -3,6 +3,7 @@ package backupcontroller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
@@ -27,7 +31,7 @@ var newDiskTarget = &corev1.TypedLocalObjectReference{Kind: vmDiskAppKind, Name:
 // release, and a RestoreJob into the new VMDisk copy.
 func newDiskFixture(extra []client.Object, dyn ...runtime.Object) (*RestoreJobReconciler, *backupsv1alpha1.Backup) {
 	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
-	objs := append(diskClaim("data"), backup, snapshotRestoreJob("", newDiskTarget))
+	objs := append(diskClaim("data"), backup, snapshotRestoreJob("", newDiskTarget.DeepCopy()))
 	objs = append(objs, extra...)
 	dyn = append(dyn, readyVolumeSnapshot(true), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
 	return newSnapshotRestoreReconciler(objs, dyn...), backup
@@ -269,5 +273,44 @@ func TestSnapshotRestore_NewVMDiskWaitsForReadyRelease(t *testing.T) {
 	rj := runSnapshotRestore(t, r, backup, 3)
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
 		t.Fatalf("phase %q (%s), want Running until the release is Ready", rj.Status.Phase, rj.Status.Message)
+	}
+}
+
+func TestCleanupUnfinishedNewDisk_TargetWithoutKind(t *testing.T) {
+	r, backup := newDiskFixture(nil)
+	rj := &backupsv1alpha1.RestoreJob{}
+	_ = r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj)
+	rj.Spec.TargetApplicationRef.Kind = ""
+	if err := r.Update(context.Background(), rj); err != nil {
+		t.Fatalf("update RestoreJob: %v", err)
+	}
+	rj = runSnapshotRestore(t, r, backup, 10)
+	if _, err := getVMDisk(r, "copy"); err != nil {
+		t.Fatalf("VMDisk copy not created: %v", err)
+	}
+	if err := r.cleanupUnfinishedNewDisk(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupUnfinishedNewDisk: %v", err)
+	}
+	if _, err := getVMDisk(r, "copy"); !apierrors.IsNotFound(err) {
+		t.Errorf("the unfinished VMDisk was kept: %v", err)
+	}
+	if _, err := getClaim(r, "vm-disk-copy"); !apierrors.IsNotFound(err) {
+		t.Errorf("the unfinished claim was kept: %v", err)
+	}
+}
+
+func TestRemoveNewDisk_ReportsWhatItCannotRead(t *testing.T) {
+	r, _ := newDiskFixture(nil)
+	refused := errors.New("apiserver unavailable")
+	r.Interface.(*dynamicfake.FakeDynamicClient).PrependReactor("get", "vmdisks", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, refused
+	})
+	r.APIReader = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return refused
+		},
+	})
+	if left := r.removeNewDisk(context.Background(), snapshotRestoreJob("", newDiskTarget), snapNS, "copy"); left != "VMDisk copy and PVC vm-disk-copy" {
+		t.Fatalf("left %q, want both objects named", left)
 	}
 }

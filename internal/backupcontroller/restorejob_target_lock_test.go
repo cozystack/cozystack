@@ -240,3 +240,45 @@ func TestReconcileRestore_ConcurrentRestoreReadsPastTheCache(t *testing.T) {
 		t.Fatalf("alpha: phase %q, Ready %+v; want Failed with reason %s, since zeta has started", got.Status.Phase, ready, ConditionReasonConcurrentRestore)
 	}
 }
+
+// A VMInstance restore and a VMDisk restore name different applications and
+// can still replace the same claim.
+func TestRestoreAhead_SharedDisk(t *testing.T) {
+	disk := snapshotBackup(vmDiskAppKind, "root", volumeSnapshotKind, diskResources("root"))
+	disk.Name = "disk"
+	otherDisk := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	otherDisk.Name = "other-disk"
+	vm := snapshotBackup(vmInstanceKind, "web", vmSnapshotKind, diskResources("root"))
+	vm.Name = "vm"
+	veleroVM, veleroDisk := vm.DeepCopy(), disk.DeepCopy()
+	veleroVM.Name, veleroDisk.Name = "velero-vm", "velero-disk"
+	veleroVM.Spec.StrategyRef.Kind, veleroDisk.Spec.StrategyRef.Kind = strategyv1alpha1.VeleroStrategyKind, strategyv1alpha1.VeleroStrategyKind
+
+	job := func(name, backup, target string, phase backupsv1alpha1.RestoreJobPhase) *backupsv1alpha1.RestoreJob {
+		rj := &backupsv1alpha1.RestoreJob{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: snapNS},
+			Spec: backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup}}, Status: backupsv1alpha1.RestoreJobStatus{Phase: phase}}
+		if target != "" {
+			rj.Spec.TargetApplicationRef = &corev1.TypedLocalObjectReference{Kind: vmDiskAppKind, Name: target}
+		}
+		return rj
+	}
+	for _, tc := range []struct {
+		name, self, target, running, want string
+	}{
+		{name: "a disk of the VM being reverted", self: "disk", running: "vm", want: "running"},
+		{name: "the VM of the disk being reverted", self: "vm", running: "disk", want: "running"},
+		{name: "a disk of the VM Velero restores", self: "disk", running: "velero-vm", want: "running"},
+		{name: "a disk of another application", self: "other-disk", running: "vm"},
+		{name: "a new disk leaves the source alone", self: "disk", target: "copy", running: "vm"},
+		{name: "two Velero restores", self: "velero-disk", running: "velero-vm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			self := job("self", tc.self, tc.target, "")
+			r := newSnapshotRestoreReconciler([]client.Object{disk, otherDisk, vm, veleroVM, veleroDisk, self, job("running", tc.running, "", backupsv1alpha1.RestoreJobPhaseRunning)})
+			got, err := restoreAhead(context.Background(), r.Client, r.Client, self)
+			if err != nil || got != tc.want {
+				t.Fatalf("restoreAhead = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}

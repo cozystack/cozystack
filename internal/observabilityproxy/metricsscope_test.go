@@ -63,6 +63,7 @@ func TestBuildMetricsParamsScopeOnEveryEndpoint(t *testing.T) {
 		"api/v1/series":           {"match[]": {"up"}},
 		"api/v1/labels":           {},
 		"api/v1/label/pod/values": {},
+		"api/v1/export":           {"match[]": {"up"}, "start": {unix(testNow.Add(-time.Hour))}},
 	}
 	for _, prefix := range []string{"cozy-", ""} {
 		scope := MetricsConfig{PlatformNamespacePrefix: prefix}.namespaceScope("tenant-a")
@@ -223,7 +224,8 @@ func vmselectSelects(t *testing.T, params url.Values, labels map[string]string) 
 		for _, e := range extra {
 			all := true
 			for _, f := range append(slices.Clone(m), e...) {
-				if f.label == "__name__" {
+				// Most series of these tests leave their name out.
+				if _, named := labels["__name__"]; f.label == "__name__" && !named {
 					continue
 				}
 				all = all && f.matches(labels)

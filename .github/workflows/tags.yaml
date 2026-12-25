@@ -31,7 +31,8 @@ jobs:
     if: ${{ github.repository == 'cozystack/cozystack' && (contains(github.ref_name, '-')) }}
     runs-on: oracle-vm-24cpu-96gb-arm64
     # Starts from build-amd64's budget; re-measure after the first runs.
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     permissions:
       contents: read
       packages: write
@@ -118,6 +119,7 @@ jobs:
           export CACHE_TAG="buildcache-arm64-$line"
           export CACHE_FROM_TAGS="buildcache-arm64-$line buildcache-arm64"
           MATRIX_ARCH=arm64 hack/build-units.sh
+          make -C packages/apps/kubernetes-nodes image
           make -C packages/core/installer image-operator
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
@@ -147,7 +149,8 @@ jobs:
     runs-on: oracle-vm-24cpu-96gb-x86-64
     # The budget prepare-release had while it also built; the stitch and the
     # uploads it no longer runs moved to prepare-release with their own.
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     env:
       # The pipe falls back to direct on any proxy error (hack/common-envs.mk).
       GOPROXY: "https://proxy.golang.org|direct"
@@ -389,6 +392,7 @@ jobs:
           retention-days: 7
 
   prepare-release:
+    environment: release
     name: Prepare Release
     needs: [build-amd64, build-arm64]
     # build-arm64 is skipped only for a stable tag, which never builds. On a
@@ -415,9 +419,11 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
 
       - name: Checkout code
         if: needs.build-amd64.outputs.release_exists == 'false'
@@ -495,8 +501,8 @@ jobs:
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}
           git add .
           git commit -m "Prepare release ${GITHUB_REF#refs/tags/}" -s || echo "No changes to commit"
@@ -636,8 +642,8 @@ jobs:
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}
           BRANCH="release-${GITHUB_REF#refs/tags/v}"
           LOCAL="$(git rev-parse HEAD)"
@@ -714,6 +720,7 @@ jobs:
   # self-skip on `exists` survives, but it now means the file reached main some
   # other way — a hand-commit, or an earlier run of this job.
   generate-changelog:
+    environment: release
     name: Generate Changelog (backstop)
     # git + node + copilot CLI only — no docker, no repo toolchain: GitHub-hosted.
     runs-on: ubuntu-latest
@@ -736,9 +743,12 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
 
       # Read-only token for the AI step. Minting a separate scoped token
       # means the Generate changelog using AI step cannot push branches,
@@ -748,9 +758,10 @@ jobs:
         id: app-token-read
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: ${{ github.event.repository.name }}
           permission-contents: read
           permission-pull-requests: read
           permission-metadata: read
@@ -888,8 +899,8 @@ jobs:
           trap 'rm -f "$TEMP_FILE"' EXIT
           cp "$CHANGELOG_FILE" "$TEMP_FILE"
 
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-release[bot]"
+          git config user.email "369850364+cozystack-release[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}"
 
           git fetch origin main
@@ -973,6 +984,7 @@ jobs:
   # promote already did the work. Behaviour is deliberately unchanged — at tag time
   # the stable tag exists, so its BRANCH=RELEASE_TAG fetch resolves.
   update-website-docs:
+    environment: release
     name: Update Website Docs
     # bash + git + yq + gh against the website repo — no docker: GitHub-hosted.
     runs-on: ubuntu-latest
@@ -994,9 +1006,12 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.COZYSTACK_CI_APP_ID }}
-          private-key: ${{ secrets.COZYSTACK_CI_PRIVATE_KEY }}
+          client-id: ${{ vars.WEBSITE_CLIENT_ID }}
+          private-key: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
           owner: cozystack
+          repositories: website
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Parse tag
         id: tag
@@ -1069,8 +1084,8 @@ jobs:
       - name: Commit and push
         id: commit
         run: |
-          git config user.name  "cozystack-ci[bot]"
-          git config user.email "274107086+cozystack-ci[bot]@users.noreply.github.com"
+          git config user.name  "cozystack-website[bot]"
+          git config user.email "369852808+cozystack-website[bot]@users.noreply.github.com"
           git add content hugo.yaml data/versions
           if git diff --cached --quiet; then
             echo "No changes to commit"

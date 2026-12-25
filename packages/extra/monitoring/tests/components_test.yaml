@@ -1,0 +1,56 @@
+suite: Monitoring components
+templates:
+  - templates/helmrelease.yaml
+  - templates/workloadmonitors.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-foo
+
+tests:
+  - it: runs Grafana and Alerta by default
+    template: templates/helmrelease.yaml
+    asserts:
+      - equal:
+          path: spec.values.grafana.enabled
+          value: true
+      - equal:
+          path: spec.values.alerta.enabled
+          value: true
+
+  - it: passes the switches on to the system chart
+    template: templates/helmrelease.yaml
+    set:
+      grafana.enabled: false
+      alerta.enabled: false
+    asserts:
+      - equal:
+          path: spec.values.grafana.enabled
+          value: false
+      - equal:
+          path: spec.values.alerta.enabled
+          value: false
+
+  - it: watches every component by default
+    template: templates/workloadmonitors.yaml
+    asserts:
+      - hasDocuments:
+          count: 15
+
+  - it: watches only the components that run
+    template: templates/workloadmonitors.yaml
+    set:
+      grafana.enabled: false
+      alerta.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 11
+      - notEqual:
+          path: spec.type
+          value: grafana
+      - notEqual:
+          path: spec.type
+          value: alerta
+      - notEqual:
+          path: spec.type
+          value: postgres
