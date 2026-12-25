@@ -5,6 +5,9 @@ external-dns:
   # and no longer reads the old one, which is what existing Ingresses, Services
   # and Gateways carry. With policy sync, unread annotations mean deleted records.
   annotationPrefix: external-dns.alpha.kubernetes.io/
+  # Only read by the Gateway API sources. Without it they skip, without a warning,
+  # every route whose parent is a ListenerSet.
+  enableGatewayListenerSets: true
   # -- Specify the registry for storing ownership and labels.
   # Valid values are `txt`, `aws-sd`, `dynamodb` & `noop`.
   registry: txt

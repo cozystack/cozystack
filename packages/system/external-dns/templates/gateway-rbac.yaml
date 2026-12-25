@@ -4,7 +4,8 @@
 {{- /* The upstream chart grants a namespaced instance with a gatewayNamespace
        nothing cluster-wide, but its Gateway API sources still list namespaces
        across the cluster, and external-dns exits when that is denied
-       (kubernetes-sigs/external-dns#6815). */}}
+       (kubernetes-sigs/external-dns#6815). ListenerSets are listed across the
+       cluster as well, whatever --gateway-namespace says. */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -15,6 +16,11 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["list", "watch"]
+  {{- if $values.enableGatewayListenerSets }}
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["listenersets"]
+    verbs: ["list", "watch"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -91,6 +91,9 @@ spec:
         - gateway-httproute
         - gateway-tlsroute
         {{- end }}
+      {{- /* Applications in http01 mode attach their routes to a ListenerSet in
+             their own namespace rather than to the Gateway. */}}
+      enableGatewayListenerSets: {{ not (empty $gatewaySources) }}
       {{- if and $gatewaySources (not $ownGatewayNamespace) }}
       {{- /* A namespaced instance may not list Gateways cluster-wide, which is
              what the sources do unless they are given a namespace. */}}
