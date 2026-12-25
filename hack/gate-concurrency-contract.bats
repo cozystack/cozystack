@@ -432,3 +432,24 @@ resolve_silent_conclusions() {
   count="$(code_lines < "$PULL_REQUESTS" | grep -c 'github\.event\.pull_request\.number' || true)"
   [ "${count:-0}" -eq 2 ]
 }
+
+@test "merge queue: a failed group is retried once, and only when its run asked" {
+  MQ="$REPO_ROOT/.github/workflows/merge-queue.yaml"
+  # One re-run: the retry fires for first attempts only.
+  retry_if="$(yq '.jobs.retry.if' "$MQ")"
+  count="$(printf '%s\n' "$retry_if" | grep -cF 'github.event.workflow_run.run_attempt == 1' || true)"
+  [ "${count:-0}" -eq 1 ]
+  count="$(printf '%s\n' "$retry_if" | grep -cF "github.event.workflow_run.event == 'merge_group'" || true)"
+  [ "${count:-0}" -eq 1 ]
+
+  # The run asks by leaving the status pending on its first attempt, and
+  # publishes a failure it will not retry. Both halves read the attempt number.
+  block="$(job_block e2e-report "$PULL_REQUESTS" | code_lines)"
+  count="$(printf '%s\n' "$block" \
+    | grep -cF "context.eventName === 'merge_group' && state === 'failure' && process.env.GITHUB_RUN_ATTEMPT === '1'" || true)"
+  [ "${count:-0}" -eq 1 ]
+  block="$(job_block retry "$MQ" | code_lines)"
+  count="$(printf '%s\n' "$block" | grep -cF "gate.state !== 'pending'" || true)"
+  [ "${count:-0}" -eq 1 ]
+}
+
