@@ -22,6 +22,9 @@ tests:
       - equal:
           path: spec.values.external-dns.sources
           value: [ingress]
+      - equal:
+          path: spec.values.external-dns.enableGatewayListenerSets
+          value: false
       - notExists:
           path: spec.values.external-dns.gatewayNamespace
       - notExists:
@@ -39,6 +42,9 @@ tests:
       - equal:
           path: spec.values.external-dns.sources
           value: [ingress, gateway-httproute, gateway-tlsroute]
+      - equal:
+          path: spec.values.external-dns.enableGatewayListenerSets
+          value: true
       - equal:
           path: spec.values.external-dns.gatewayNamespace
           value: tenant-root
@@ -84,6 +90,9 @@ tests:
       - equal:
           path: spec.values.external-dns.sources
           value: [ingress]
+      - equal:
+          path: spec.values.external-dns.enableGatewayListenerSets
+          value: false
       - notExists:
           path: spec.values.external-dns.gatewayNamespace
 
@@ -97,6 +106,9 @@ tests:
       - equal:
           path: spec.values.external-dns.sources
           value: [ingress, gateway-httproute, gateway-tlsroute]
+      - equal:
+          path: spec.values.external-dns.enableGatewayListenerSets
+          value: true
       - notExists:
           path: spec.values.external-dns.gatewayNamespace
       - notExists:

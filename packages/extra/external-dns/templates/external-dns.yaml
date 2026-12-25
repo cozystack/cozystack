@@ -1,5 +1,11 @@
+{{- $providers := "cloudflare, aws, azure, google, linode, ovh, exoscale, godaddy, inmemory" }}
 {{- if not .Values.provider }}
-{{- fail "provider is required: set it to one of cloudflare, aws, azure, google, digitalocean, linode, ovh, exoscale, godaddy, inmemory" }}
+{{- fail (printf "provider is required: set it to one of %s" $providers) }}
+{{- end }}
+{{- /* The schema still lists digitalocean: without it Helm refuses the value
+       before this template runs, and only says that it is not in the list. */}}
+{{- if eq .Values.provider "digitalocean" }}
+{{- fail (printf "provider \"digitalocean\" was removed in external-dns 0.21.0: move the zone to another DNS provider and set provider to one of %s" $providers) }}
 {{- end }}
 {{- /* The upstream chart writes domain filters and the annotation prefix into
        its container args unquoted, so both are held to the names they stand
@@ -18,11 +24,14 @@
 {{- $gateway := (.Values._namespace | default dict).gateway | default "" }}
 {{- $gatewaySources := and .Values.gatewayAPI $gateway }}
 {{- /* external-dns exits on a repeated flag, so an instance that already sets
-       --gateway-namespace through extraArgs keeps its own. */}}
+       one of these through extraArgs keeps its own. */}}
 {{- $ownGatewayNamespace := false }}
+{{- $ownAnnotationPrefix := false }}
 {{- range .Values.extraArgs }}
 {{-   if regexMatch "^--gateway-namespace(=|$)" (toString .) }}
 {{-     $ownGatewayNamespace = true }}
+{{-   else if regexMatch "^--annotation-prefix(=|$)" (toString .) }}
+{{-     $ownAnnotationPrefix = true }}
 {{-   end }}
 {{- end }}
 {{- $godaddy := and (eq .Values.provider "godaddy") (or .Values.godaddy.apiKey .Values.godaddy.apiSecret) }}
@@ -71,6 +80,8 @@ spec:
       policy: {{ .Values.policy | quote }}
       {{- if .Values.annotationPrefix }}
       annotationPrefix: {{ .Values.annotationPrefix | quote }}
+      {{- else if $ownAnnotationPrefix }}
+      annotationPrefix: ""
       {{- end }}
       provider:
         name: {{ .Values.provider | quote }}
@@ -80,6 +91,9 @@ spec:
         - gateway-httproute
         - gateway-tlsroute
         {{- end }}
+      {{- /* Applications in http01 mode attach their routes to a ListenerSet in
+             their own namespace rather than to the Gateway. */}}
+      enableGatewayListenerSets: {{ not (empty $gatewaySources) }}
       {{- if and $gatewaySources (not $ownGatewayNamespace) }}
       {{- /* A namespaced instance may not list Gateways cluster-wide, which is
              what the sources do unless they are given a namespace. */}}
@@ -150,14 +164,6 @@ spec:
       {{- end }}
       {{- end }}
 
-      {{- if eq .Values.provider "digitalocean" }}
-      {{- if .Values.digitalocean.token }}
-      env:
-        - name: DO_TOKEN
-          value: {{ .Values.digitalocean.token | quote }}
-      {{- end }}
-      {{- end }}
-
       {{- if eq .Values.provider "google" }}
       {{- if or .Values.google.project .Values.google.serviceAccountKey }}
       google:
@@ -221,15 +227,13 @@ spec:
       {{- end }}
       {{- end }}
 
-      {{- /* The upstream chart renders each extra arg as `- {{ tpl . $ }}`: an
-             unquoted YAML scalar that also goes through tpl. Each arg is
-             therefore handed on already quoted, and every "{{" in it as a
-             template action that prints "{{", so tpl gives back exactly the
-             quoted arg and the YAML parser exactly the arg. */}}
+      {{- /* The upstream chart passes each extra arg through tpl and then quotes
+             it. Every "{{" is therefore handed on as a template action that
+             prints "{{", so tpl gives back exactly the arg. */}}
       {{- with .Values.extraArgs }}
       extraArgs:
         {{- range . }}
-        - {{ . | toString | quote | replace "{{" "{{\"{{\"}}" | quote }}
+        - {{ . | toString | replace "{{" "{{\"{{\"}}" | quote }}
         {{- end }}
       {{- end }}
 

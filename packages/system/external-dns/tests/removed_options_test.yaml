@@ -1,0 +1,65 @@
+suite: options external-dns no longer accepts
+templates:
+  - templates/removed-options.yaml
+
+set:
+  external-dns.provider.name: inmemory
+
+tests:
+  - it: renders nothing for options that still exist
+    set:
+      external-dns.extraArgs: ["--txt-cache-interval=1h", "--create-ptr"]
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses the DigitalOcean provider
+    set:
+      external-dns.provider.name: digitalocean
+    asserts:
+      - failedTemplate:
+          errorMessage: 'DNS provider "digitalocean" was removed from external-dns in version 0.21.0: set another provider'
+
+  - it: refuses a removed provider given as a plain string
+    set:
+      external-dns.provider: gandi
+    asserts:
+      - failedTemplate:
+          errorMessage: 'DNS provider "gandi" was removed from external-dns in version 0.23.0: set another provider'
+
+  - it: refuses the removed cloudfoundry source
+    set:
+      external-dns.sources: [service, cloudfoundry]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'source "cloudfoundry" was removed'
+
+  - it: refuses a removed flag in a list of extra args
+    set:
+      external-dns.extraArgs: ["--digitalocean-api-page-size=100"]
+    asserts:
+      - failedTemplate:
+          errorMessage: 'extraArgs: flag --digitalocean-api-page-size was removed from external-dns: drop it'
+
+  - it: refuses a removed flag in a map of extra args
+    set:
+      external-dns.extraArgs:
+        rfc2136-create-ptr: true
+    asserts:
+      - failedTemplate:
+          errorMessage: 'extraArgs: flag --rfc2136-create-ptr was removed from external-dns: drop it'
+
+  - it: refuses an annotation prefix that would repeat the default one
+    set:
+      external-dns.extraArgs: ["--annotation-prefix=dns.example.com/"]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'set annotationPrefix instead'
+
+  - it: accepts an annotation prefix flag when the default one is cleared
+    set:
+      external-dns.annotationPrefix: ""
+      external-dns.extraArgs: ["--annotation-prefix=dns.example.com/"]
+    asserts:
+      - hasDocuments:
+          count: 0
