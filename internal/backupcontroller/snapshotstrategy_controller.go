@@ -329,7 +329,8 @@ func (r *BackupJobReconciler) createVolumeSnapshot(ctx context.Context, j *backu
 func (r *BackupJobReconciler) createVMSnapshot(ctx context.Context, j *backupsv1alpha1.BackupJob, strategy *strategyv1alpha1.Snapshot) (string, error) {
 	appName := j.Spec.ApplicationRef.Name
 	vmName := vmNamePrefix + appName
-	if _, err := r.Resource(virtualMachineGVR).Namespace(j.Namespace).Get(ctx, vmName, metav1.GetOptions{}); err != nil {
+	vm, err := r.Resource(virtualMachineGVR).Namespace(j.Namespace).Get(ctx, vmName, metav1.GetOptions{})
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Sprintf("VirtualMachine %s/%s of VMInstance %s not found", j.Namespace, vmName, appName), nil
 		}
@@ -354,6 +355,20 @@ func (r *BackupJobReconciler) createVMSnapshot(ctx context.Context, j *backupsv1
 	res := snapshotResources{}
 	if vmRes := getVMInstanceResources(ur); vmRes != nil {
 		res.vmInstanceResources = *vmRes
+	}
+
+	// KubeVirt snapshots the disks the VirtualMachine has, and the Backup
+	// records the ones the VMInstance asks for. While the release has not
+	// caught up with an edit they differ, and the restore would work from a
+	// list the snapshot does not hold.
+	var recorded []string
+	for _, dv := range res.DataVolumes {
+		recorded = append(recorded, dv.DataVolumeName)
+	}
+	live := vmDiskClaims(vm)
+	if diff := append(diffNames(recorded, live), diffNames(live, recorded)...); len(diff) > 0 {
+		return fmt.Sprintf("VirtualMachine %s does not have the disks of VMInstance %s yet (%s); check its HelmRelease and create a new BackupJob",
+			vmName, appName, strings.Join(diff, ", ")), nil
 	}
 
 	// KubeVirt chooses the class of each volume itself, and a volume whose
@@ -390,6 +405,25 @@ func (r *BackupJobReconciler) createVMSnapshot(ctx context.Context, j *backupsv1
 		return "", fmt.Errorf("create VirtualMachineSnapshot %s/%s: %w", j.Namespace, j.Name, err)
 	}
 	return "", nil
+}
+
+// vmDiskClaims returns the claim of every disk volume of a VirtualMachine. A
+// volume names a DataVolume or, once KubeVirt has restored the VM, the claim.
+func vmDiskClaims(vm *unstructured.Unstructured) []string {
+	volumes, _, _ := unstructured.NestedSlice(vm.Object, "spec", "template", "spec", "volumes")
+	var claims []string
+	for _, v := range volumes {
+		volume, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _, _ := unstructured.NestedString(volume, "dataVolume", "name"); name != "" {
+			claims = append(claims, name)
+		} else if name, _, _ := unstructured.NestedString(volume, "persistentVolumeClaim", "claimName"); name != "" {
+			claims = append(claims, name)
+		}
+	}
+	return claims
 }
 
 // diskVolume reads the PVC of a disk and the CSI driver that provisioned it.

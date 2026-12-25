@@ -302,11 +302,20 @@ func vmInstanceApp(name string, disks ...string) *unstructured.Unstructured {
 	}}
 }
 
-func virtualMachine(name, runStrategy string) *unstructured.Unstructured {
+// virtualMachine is a VM the vm-instance chart renders, with the given disks
+// and its cloud-init volume.
+func virtualMachine(name, runStrategy string, disks ...string) *unstructured.Unstructured {
+	volumes := []any{map[string]any{"name": "cloudinitdisk", "cloudInitNoCloud": map[string]any{}}}
+	for _, d := range disks {
+		volumes = append(volumes, map[string]any{"name": "disk-" + d, "dataVolume": map[string]any{"name": vmDiskNamePrefix + d}})
+	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
 		"metadata": map[string]any{"name": name, "namespace": snapNS},
-		"spec":     map[string]any{"runStrategy": runStrategy},
+		"spec": map[string]any{
+			"runStrategy": runStrategy,
+			"template":    map[string]any{"spec": map[string]any{"volumes": volumes}},
+		},
 	}}
 }
 
@@ -316,7 +325,7 @@ func TestReconcileSnapshot_VMInstance(t *testing.T) {
 	claim.Spec.VolumeName = ""
 	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "replicated"}, Provisioner: csiDriver}
 	r := newSnapshotBackupJobReconciler([]client.Object{claim, sc, snapshotBackupJob(vmInstanceKind, "web"), snapshotStrategy()},
-		vmInstanceApp("web", "root"), virtualMachine("vm-instance-web", "Always"),
+		vmInstanceApp("web", "root"), virtualMachine("vm-instance-web", "Always", "root"),
 		volumeSnapshotClass("linstor-snapshots", csiDriver, false))
 
 	if j := reconcileSnapshotJob(t, r); j.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning {
@@ -359,7 +368,7 @@ func TestReconcileSnapshot_VMInstance(t *testing.T) {
 func TestReconcileSnapshot_FailedVMSnapshotFailsJobAndIsSwept(t *testing.T) {
 	claim := diskClaim("root")
 	r := newSnapshotBackupJobReconciler(append(claim, snapshotBackupJob(vmInstanceKind, "web"), snapshotStrategy()),
-		vmInstanceApp("web", "root"), virtualMachine("vm-instance-web", "Always"),
+		vmInstanceApp("web", "root"), virtualMachine("vm-instance-web", "Always", "root"),
 		volumeSnapshotClass("linstor-snapshots", csiDriver, true))
 
 	reconcileSnapshotJob(t, r)
@@ -482,7 +491,7 @@ func TestReconcileSnapshot_NeverReadyFailsJobAtTheDeadline(t *testing.T) {
 	}
 	vm := func() *BackupJobReconciler {
 		return newSnapshotBackupJobReconciler(append(diskClaim("root"), snapshotBackupJob(vmInstanceKind, "web"), snapshotStrategy()),
-			vmInstanceApp("web", "root"), virtualMachine("vm-instance-web", "Always"), volumeSnapshotClass("linstor-snapshots", csiDriver, true))
+			vmInstanceApp("web", "root"), virtualMachine("vm-instance-web", "Always", "root"), volumeSnapshotClass("linstor-snapshots", csiDriver, true))
 	}
 	for _, tc := range []struct {
 		name   string
@@ -626,6 +635,35 @@ func TestReconcileSnapshot_LimitPerApplication(t *testing.T) {
 			// Nothing is deleted to make room.
 			if _, err := r.Resource(volumeSnapshotGVR).Namespace(snapNS).Get(context.Background(), "one", metav1.GetOptions{}); err != nil {
 				t.Errorf("an existing snapshot is gone: %v", err)
+			}
+		})
+	}
+}
+
+func TestReconcileSnapshot_VMDisksHaveToMatchTheVMInstance(t *testing.T) {
+	restored := virtualMachine("vm-instance-web", "Always")
+	_ = unstructured.SetNestedSlice(restored.Object, []any{
+		map[string]any{"name": "disk-root", "persistentVolumeClaim": map[string]any{"claimName": "vm-disk-root"}},
+	}, "spec", "template", "spec", "volumes")
+	for _, tc := range []struct {
+		name string
+		vm   *unstructured.Unstructured
+		want string
+	}{
+		{name: "a disk not attached yet", vm: virtualMachine("vm-instance-web", "Always"), want: "vm-disk-root"},
+		{name: "a disk not detached yet", vm: virtualMachine("vm-instance-web", "Always", "root", "old"), want: "vm-disk-old"},
+		{name: "a volume KubeVirt restored", vm: restored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapshotBackupJobReconciler(append(diskClaim("root"), snapshotBackupJob(vmInstanceKind, "web"), snapshotStrategy()),
+				vmInstanceApp("web", "root"), tc.vm, volumeSnapshotClass("linstor-snapshots", csiDriver, true))
+			j := reconcileSnapshotJob(t, r)
+			if failed := j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed; failed != (tc.want != "") || !strings.Contains(j.Status.Message, tc.want) {
+				t.Fatalf("job %q %q, want a failure naming %q", j.Status.Phase, j.Status.Message, tc.want)
+			}
+			_, err := r.Resource(vmSnapshotGVR).Namespace(snapNS).Get(context.Background(), "bj", metav1.GetOptions{})
+			if created := err == nil; created != (tc.want == "") {
+				t.Errorf("snapshot created = %v (%v)", created, err)
 			}
 		})
 	}
