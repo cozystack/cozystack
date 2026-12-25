@@ -186,9 +186,27 @@ fi
   fi
 } > "$out/delta.txt"
 
-# Lines the delta adds or removes, counted on the text the model will read.
-added=$(grep --count --extended-regexp '^\+([^+]|$)' "$out/delta.txt" || true)
-removed=$(grep --count --extended-regexp '^-([^-]|$)' "$out/delta.txt" || true)
+# How much changed since the approval. With commits added on top it is the
+# diff's own added and removed lines. With history rewritten the delta shows
+# two versions of the pull request's patch, and what changed is the lines one
+# version of the patch has and the other does not.
+changed_lines() { # <from> <to> <path>: the +/- lines of a diff, without headers
+  git diff --no-renames --no-color "$1" "$2" -- "$3" | grep --extended-regexp '^[+-]' | grep --invert-match --extended-regexp '^(\+\+\+|---) ' || true
+}
+if [ "$linear" = true ]; then
+  added=$(grep --count --extended-regexp '^\+([^+]|$)' "$out/delta.txt" || true)
+  removed=$(grep --count --extended-regexp '^-([^-]|$)' "$out/delta.txt" || true)
+else
+  added=0
+  removed=0
+  while IFS= read -r path; do
+    changed_lines "$mb_old" "$approved" "$path" > "$tmp/patch-old"
+    changed_lines "$mb_new" "$head" "$path" > "$tmp/patch-new"
+    diff "$tmp/patch-old" "$tmp/patch-new" > "$tmp/patch-diff" || true
+    added=$((added + $(grep --count '^>' "$tmp/patch-diff" || true)))
+    removed=$((removed + $(grep --count '^<' "$tmp/patch-diff" || true)))
+  done < "$tmp/delta-files"
+fi
 if grep --quiet '^Binary files ' "$out/delta.txt"; then
   rm -f "$out/delta.txt"
   verdict dismiss size "a binary file changed since the approval"

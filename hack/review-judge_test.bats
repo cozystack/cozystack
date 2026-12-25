@@ -95,7 +95,9 @@ advance_main() {
   [ "$(classify "$repo" "$out")" = "ask model" ]
   # History was rewritten, so the model is shown the change before and after.
   grep -q "PULL REQUEST'S CHANGE TO THIS FILE AS APPROVED" "$out/delta.txt"
-  jq --exit-status '.files == ["pkg/code.go"]' "$out/verdict.json" >/dev/null
+  # One line of the patch was replaced by another: that is the size of the
+  # delta, not the size of the two patches it is shown as.
+  jq --exit-status '.files == ["pkg/code.go"] and .added == 1 and .removed == 1' "$out/verdict.json" >/dev/null
 }
 
 @test "a new commit that edits a test is a question for the model" {
