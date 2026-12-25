@@ -105,14 +105,11 @@
 
 {{- $apiKey := randAlphaNum 32 }}
 {{- /*
-  Alerta signs its session JWTs with SECRET_KEY. The upstream image never
-  wires a real value into it: the entrypoint renders the generated key into
-  alertad.conf under the name SECRET (which the application never reads) and
-  unsets SECRET_KEY before exec, so at runtime the built-in default from
-  alerta.settings ("changeme") is used to sign and verify every token. We
-  generate a strong key here, persist it in this Secret so it survives
-  upgrades and pod restarts, and feed it to the application as a mounted
-  alertad.conf under the name the application actually reads.
+  Alerta signs its session JWTs with SECRET_KEY. Without a mounted
+  alertad.conf the upstream entrypoint generates a key into the container's
+  own copy, so every new container would sign with a different key and void
+  the sessions issued before it. The key is generated here once, kept in this
+  Secret across upgrades and pod restarts, and mounted as alertad.conf.
 */}}
 {{- $secretKey := randAlphaNum 64 }}
 {{- /*
@@ -179,11 +176,11 @@ data:
       .constant('colors', {});
 ---
 {{- /*
-  The image's entrypoint prints the whole environment and the admin API keys
-  it creates, and its nginx logs the api-key query parameter, so Alerta's
-  credentials end up in the container log, which is readable at lower tenant
-  tiers than the credentials themselves. Both files are mounted over the
-  image's copies with that output removed. The entrypoint also runs
+  The image's entrypoint prints the admin API keys it creates, and its nginx
+  logs the api-key query parameter, so Alerta's credentials end up in the
+  container log, which is readable at lower tenant tiers than the credentials
+  themselves. Both files are mounted over the image's copies with that output
+  removed. The entrypoint also runs
   sync-admin-password.py after creating admin users, because it only creates
   missing ones and an existing admin user would keep the password it was
   created with, Grafana's on installations that predate Alerta's own. See the
@@ -242,7 +239,7 @@ spec:
         - name: alerta
           {{- /* Pinned by digest: the entrypoint and nginx template mounted
                  from alerta-entrypoint are copies of this exact image's. */}}
-          image: "docker.io/alerta/alerta-web:9.1.0@sha256:693845fb8a95a483c8c9d560786f661f5b6198e5ea0baa6ddf368a7e53c94f39"
+          image: "docker.io/alerta/alerta-web:9.1.4@sha256:b357c897539182f7b1700d34a8848ff0798c8b7953e24fb328162257de84bf8b"
           imagePullPolicy: IfNotPresent
           resources: {{- toYaml .Values.alerta.resources | nindent 12 }}
           env:

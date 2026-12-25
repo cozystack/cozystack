@@ -1,11 +1,11 @@
 #!/bin/bash
-# docker-entrypoint.sh of docker.io/alerta/alerta-web:9.1.0
-# (sha256:693845fb8a95a483c8c9d560786f661f5b6198e5ea0baa6ddf368a7e53c94f39),
+# docker-entrypoint.sh of docker.io/alerta/alerta-web:9.1.4
+# (sha256:b357c897539182f7b1700d34a8848ff0798c8b7953e24fb328162257de84bf8b),
 # Apache-2.0, mounted over the image's copy by templates/alerta/alerta.yaml.
 # Changed from upstream only so that Alerta's credentials stay out of the
-# container log (the environment dump is removed and the output of the two
-# `alertad key` calls is discarded), and so that existing admin users take
-# ADMIN_PASSWORD on every start through sync-admin-password.py.
+# container log (the output of the two `alertad key` calls is discarded),
+# and so that existing admin users take ADMIN_PASSWORD on every start
+# through sync-admin-password.py.
 set -e
 
 JINJA2="import os, sys, jinja2; sys.stdout.write(jinja2.Template(sys.stdin.read()).render(env=os.environ)+'\n')"
@@ -21,11 +21,12 @@ ADMIN_USER=${ADMIN_USERS%%,*}
 ADMIN_PASSWORD=${ADMIN_PASSWORD:-alerta}
 MAXAGE=${ADMIN_KEY_MAXAGE:-315360000}  # default=10 years
 
-
 # Generate minimal server config, if not supplied
 if [ ! -f "${ALERTA_SVR_CONF_FILE}" ]; then
   echo "# Create server configuration file."
-  export SECRET_KEY=${SECRET_KEY:-$(< /dev/urandom tr -dc A-Za-z0-9_\!\@\#\$\%\^\&\*\(\)-+= | head -c 32)}
+  if [ -z "${SECRET_KEY}" ] && ! grep -Eqs '^[[:space:]]*SECRET_KEY[[:space:]]*=' /etc/alertad.conf; then
+    export SECRET_KEY=$(< /dev/urandom tr -dc A-Za-z0-9_\!\@\#\$\%\^\&\*\(\)-+= | head -c 32)
+  fi
   python3 -c "${JINJA2}" < ${ALERTA_SVR_CONF_FILE}.j2 >${ALERTA_SVR_CONF_FILE}
   unset SECRET_KEY
 fi
