@@ -259,6 +259,15 @@ backupStorage:
 # a render that can never produce them). VM BackupJobs against cozy-default
 # still fail, because the BackupClass keeps routing VMInstance / VMDisk to
 # those absent strategies.
+#
+# backupTTL is the lifetime of the Velero backups of the default VMInstance,
+# VMDisk and Kubernetes strategies (a Go duration). Velero deletes the data
+# once it passes, while the backups.cozystack.io Backup stays Ready and can no
+# longer be restored, so keep it above the longest time Backups are kept.
+# Deleting a Backup deletes its data at any age. Keep a finite value: it is
+# what removes a completed Velero backup that no Backup refers to any more.
+# A change applies to backups taken after it.
 velero:
   bslEnabled: true
   namespace: cozy-velero
+  backupTTL: 720h0m0s
