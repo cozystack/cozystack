@@ -82,6 +82,20 @@ tests:
           path: spec.externalTrafficPolicy
           value: Local
 
+  # The Service used to set allocateLoadBalancerNodePorts: false on every cluster,
+  # so the Hetzner RobotLB had no node port to forward to (#4430). Allocation is
+  # left to Kubernetes.
+  - it: leaves node port allocation to Kubernetes
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      external: true
+      sharding: true
+    asserts:
+      - notExists:
+          path: spec.allocateLoadBalancerNodePorts
+
   - it: exposes MongoDB port 27017
     release:
       name: test-mongodb

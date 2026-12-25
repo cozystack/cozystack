@@ -95,3 +95,18 @@ tests:
             - containerPort: 50000
               name: talos
         template: templates/deployment.yaml
+
+  # The Service used to set allocateLoadBalancerNodePorts: false on every cluster,
+  # so the Hetzner RobotLB had no node port to forward to (#4430). Allocation is
+  # left to Kubernetes.
+  - it: leaves node port allocation of the external Service to Kubernetes
+    set:
+      external: true
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+        template: templates/service.yaml
+      - notExists:
+          path: spec.allocateLoadBalancerNodePorts
+        template: templates/service.yaml
