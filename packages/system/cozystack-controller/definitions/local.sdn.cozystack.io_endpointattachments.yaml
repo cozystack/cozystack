@@ -31,6 +31,9 @@ spec:
     - jsonPath: .status.addresses
       name: Addresses
       type: string
+    - jsonPath: .status.url
+      name: URL
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -40,7 +43,8 @@ spec:
         description: |-
           EndpointAttachment attaches an external address to one tenant-facing
           endpoint of one managed application, or to one address of one of its
-          network interfaces.
+          network interfaces. With the gateway member it publishes the endpoint
+          under a hostname on the Gateway that serves the namespace instead.
         properties:
           apiVersion:
             description: |-
@@ -63,8 +67,8 @@ spec:
             description: |-
               EndpointAttachmentSpec defines the desired state of EndpointAttachment.
 
-              The mechanism is a union with loadBalancer as its only member today. A
-              future member is added by extending the list in the exactly-one rule.
+              The mechanism is a union of loadBalancer and gateway. A future member is
+              added by extending the lists in both rules.
             properties:
               applicationRef:
                 description: ApplicationRef names the application in this namespace.
@@ -120,6 +124,44 @@ spec:
                 x-kubernetes-validations:
                 - message: exactly one of serviceName and portClaimRef must be set
                   rule: has(self.serviceName) != has(self.portClaimRef)
+              gateway:
+                description: |-
+                  Gateway publishes the endpoint under a hostname on the Gateway that
+                  serves this namespace.
+                properties:
+                  hostname:
+                    description: |-
+                      Hostname clients connect to. With protocol TLSPassthrough it is also the
+                      SNI name the Gateway routes on, and the certificate clients get is the
+                      application's own: it must carry this hostname for a client that verifies
+                      it. The controller neither adds the hostname to that certificate nor
+                      checks that it is there. Wildcards and IP addresses are not accepted.
+                      Immutable.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: hostname is immutable
+                      rule: self == oldSelf
+                    - message: hostname must not be an IP address
+                      rule: '!isIP(self)'
+                  protocol:
+                    description: |-
+                      Protocol the endpoint is published with. TLSPassthrough needs a server
+                      that accepts TLS from the first byte and a client that sends SNI; TCP
+                      forwards the port as is. Immutable.
+                    enum:
+                    - TLSPassthrough
+                    - TCP
+                    type: string
+                    x-kubernetes-validations:
+                    - message: protocol is immutable
+                      rule: self == oldSelf
+                required:
+                - hostname
+                - protocol
+                type: object
               loadBalancer:
                 description: |-
                   LoadBalancer attaches a dedicated address through an additive
@@ -193,9 +235,11 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: exactly one mechanism member must be set
-              rule: '[has(self.loadBalancer)].filter(m, m).size() == 1'
+              rule: '[has(self.loadBalancer), has(self.gateway)].filter(m, m).size()
+                == 1'
             - message: the mechanism member is immutable
-              rule: has(self.loadBalancer) == has(oldSelf.loadBalancer)
+              rule: has(self.loadBalancer) == has(oldSelf.loadBalancer) && has(self.gateway)
+                == has(oldSelf.gateway)
             - message: endpoint.portClaimRef requires loadBalancer.method WholeIP
               rule: '!has(self.endpoint.portClaimRef) || (has(self.loadBalancer) &&
                 has(self.loadBalancer.method) && self.loadBalancer.method == ''WholeIP'')'
@@ -284,8 +328,23 @@ spec:
                 - Attached
                 - Detached
                 type: string
+              routeName:
+                description: |-
+                  RouteName is the route rendered for a gateway attachment; with several
+                  ports, the route of the first one. It stays rendered and named while the
+                  Gateway refuses it or its listener, for example over a hostname or a port
+                  another listener holds: the reason is reported on the live objects only,
+                  and they can still be accepted once the other listener is gone.
+                type: string
               serviceName:
                 description: ServiceName is the rendered LoadBalancer Service.
+                type: string
+              url:
+                description: |-
+                  URL is what clients of a gateway attachment connect to; with several
+                  ports, on the first one. With protocol TLSPassthrough a client that
+                  verifies the hostname succeeds only if the application's own certificate
+                  carries it, which the controller does not check.
                 type: string
             type: object
         required:

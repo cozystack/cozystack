@@ -136,12 +136,54 @@ type LoadBalancerAttachment struct {
 	AllowICMP *bool `json:"allowICMP,omitempty"`
 }
 
+// GatewayProtocol selects the listener and the route kind an endpoint is
+// published through.
+// +kubebuilder:validation:Enum=TLSPassthrough;TCP
+type GatewayProtocol string
+
+const (
+	// GatewayProtocolTLSPassthrough routes a TLS stream to the endpoint by its
+	// SNI hostname, without terminating it.
+	GatewayProtocolTLSPassthrough GatewayProtocol = "TLSPassthrough"
+	// GatewayProtocolTCP forwards every connection on the port to the
+	// endpoint. The stream carries no name to route on, so the port is
+	// exclusive to one attachment.
+	GatewayProtocolTCP GatewayProtocol = "TCP"
+)
+
+// GatewayAttachment publishes the endpoint on the Gateway that serves the
+// attachment's namespace, on the port numbers of the endpoint Service. No
+// address is claimed: the Gateway already has one.
+//
+// Both fields are immutable: a client has the hostname and the protocol baked
+// into its connection string.
+type GatewayAttachment struct {
+	// Hostname clients connect to. With protocol TLSPassthrough it is also the
+	// SNI name the Gateway routes on, and the certificate clients get is the
+	// application's own: it must carry this hostname for a client that verifies
+	// it. The controller neither adds the hostname to that certificate nor
+	// checks that it is there. Wildcards and IP addresses are not accepted.
+	// Immutable.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="hostname is immutable"
+	// +kubebuilder:validation:XValidation:rule="!isIP(self)",message="hostname must not be an IP address"
+	Hostname string `json:"hostname"`
+
+	// Protocol the endpoint is published with. TLSPassthrough needs a server
+	// that accepts TLS from the first byte and a client that sends SNI; TCP
+	// forwards the port as is. Immutable.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="protocol is immutable"
+	Protocol GatewayProtocol `json:"protocol"`
+}
+
 // EndpointAttachmentSpec defines the desired state of EndpointAttachment.
 //
-// The mechanism is a union with loadBalancer as its only member today. A
-// future member is added by extending the list in the exactly-one rule.
-// +kubebuilder:validation:XValidation:rule="[has(self.loadBalancer)].filter(m, m).size() == 1",message="exactly one mechanism member must be set"
-// +kubebuilder:validation:XValidation:rule="has(self.loadBalancer) == has(oldSelf.loadBalancer)",message="the mechanism member is immutable"
+// The mechanism is a union of loadBalancer and gateway. A future member is
+// added by extending the lists in both rules.
+// +kubebuilder:validation:XValidation:rule="[has(self.loadBalancer), has(self.gateway)].filter(m, m).size() == 1",message="exactly one mechanism member must be set"
+// +kubebuilder:validation:XValidation:rule="has(self.loadBalancer) == has(oldSelf.loadBalancer) && has(self.gateway) == has(oldSelf.gateway)",message="the mechanism member is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.endpoint.portClaimRef) || (has(self.loadBalancer) && has(self.loadBalancer.method) && self.loadBalancer.method == 'WholeIP')",message="endpoint.portClaimRef requires loadBalancer.method WholeIP"
 type EndpointAttachmentSpec struct {
 	// ApplicationRef names the application in this namespace. Immutable.
@@ -155,6 +197,11 @@ type EndpointAttachmentSpec struct {
 	// LoadBalancer Service.
 	// +optional
 	LoadBalancer *LoadBalancerAttachment `json:"loadBalancer,omitempty"`
+
+	// Gateway publishes the endpoint under a hostname on the Gateway that
+	// serves this namespace.
+	// +optional
+	Gateway *GatewayAttachment `json:"gateway,omitempty"`
 }
 
 // EndpointAttachmentPhase is a printed summary of the conditions.
@@ -167,7 +214,8 @@ const (
 	// EndpointAttachmentAttached: Resolved and Provisioned are both true.
 	EndpointAttachmentAttached EndpointAttachmentPhase = "Attached"
 	// EndpointAttachmentDetached: the endpoint Service went away after the
-	// attachment had rendered; the address is kept, nothing is published.
+	// attachment had rendered; nothing is published. With loadBalancer the
+	// address is kept, with gateway there is nothing to keep.
 	EndpointAttachmentDetached EndpointAttachmentPhase = "Detached"
 )
 
@@ -178,9 +226,11 @@ const (
 	// PortClaim carries the application's lineage labels.
 	ConditionResolved = "Resolved"
 	// ConditionProvisioned is true when the claim is bound and the rendered
-	// Service carries its address. It asserts address and Service wiring
-	// only; end-to-end reachability additionally depends on the CNI's own
-	// policy objects.
+	// Service carries its address, or, for gateway, when the Gateway accepted
+	// the rendered listeners and routes. It asserts that wiring only;
+	// end-to-end reachability additionally depends on the CNI's own policy
+	// objects, and for gateway on DNS for the hostname. With TLSPassthrough it
+	// does not say that the application's certificate carries the hostname.
 	ConditionProvisioned = "Provisioned"
 
 	ReasonResolved                     = "Resolved"
@@ -217,6 +267,13 @@ const (
 	// ReasonPortClaimNotInVPC: endpoint.portClaimRef names a claim on the
 	// default network, which a FloatingIP cannot bind.
 	ReasonPortClaimNotInVPC = "PortClaimNotInVPC"
+
+	// Reasons on the gateway path.
+	ReasonGatewayNotFound     = "GatewayNotFound"
+	ReasonPortReserved        = "PortReserved"
+	ReasonProtocolUnsupported = "ProtocolUnsupported"
+	ReasonListenerNotAccepted = "ListenerNotAccepted"
+	ReasonRouteNotAccepted    = "RouteNotAccepted"
 )
 
 // EndpointAttachmentStatus defines the observed state of EndpointAttachment.
@@ -242,6 +299,21 @@ type EndpointAttachmentStatus struct {
 	// +optional
 	Addresses []string `json:"addresses,omitempty"`
 
+	// RouteName is the route rendered for a gateway attachment; with several
+	// ports, the route of the first one. It stays rendered and named while the
+	// Gateway refuses it or its listener, for example over a hostname or a port
+	// another listener holds: the reason is reported on the live objects only,
+	// and they can still be accepted once the other listener is gone.
+	// +optional
+	RouteName string `json:"routeName,omitempty"`
+
+	// URL is what clients of a gateway attachment connect to; with several
+	// ports, on the first one. With protocol TLSPassthrough a client that
+	// verifies the hostname succeeds only if the application's own certificate
+	// carries it, which the controller does not check.
+	// +optional
+	URL string `json:"url,omitempty"`
+
 	// Conditions follow metav1.Condition semantics.
 	// +optional
 	// +listType=map
@@ -256,11 +328,13 @@ type EndpointAttachmentStatus struct {
 // +kubebuilder:printcolumn:name="PortClaim",type="string",JSONPath=".spec.endpoint.portClaimRef.name",priority=1
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Addresses",type="string",JSONPath=".status.addresses"
+// +kubebuilder:printcolumn:name="URL",type="string",JSONPath=".status.url"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // EndpointAttachment attaches an external address to one tenant-facing
 // endpoint of one managed application, or to one address of one of its
-// network interfaces.
+// network interfaces. With the gateway member it publishes the endpoint
+// under a hostname on the Gateway that serves the namespace instead.
 type EndpointAttachment struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
