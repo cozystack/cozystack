@@ -11,9 +11,30 @@ release:
   namespace: cozy-backup-controller
 
 tests:
+  - it: "snapshots are off until an administrator turns them on"
+    set:
+      backupStorage.bucketNameOverride: offline
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/backupclass-snapshot.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-snapshot-default.yaml
+      # The gate would force an upgrade every few minutes for a strategy the
+      # chart does not render.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
+          any: true
+        template: templates/deployment.yaml
+
   - it: "the class is snapshot, not a route in cozy-default"
     # A snapshot lives in the storage it was taken from. Routing the platform
     # default class to it would let a tenant believe they have a backup.
+    set:
+      snapshot.enabled: true
     template: templates/backupclass-snapshot.yaml
     asserts:
       - equal:
@@ -46,6 +67,8 @@ tests:
   - it: "the default Strategy waits for its CRD"
     # No apiserver in helm-unittest: the CRD lookup answers absent, the state
     # of the install that first ships this kind.
+    set:
+      snapshot.enabled: true
     template: templates/strategy-snapshot-default.yaml
     asserts:
       - hasDocuments:
@@ -54,6 +77,7 @@ tests:
   - it: "the default Strategy renders the values and no bucket endpoint"
     set:
       backupStorage.bucketNameOverride: offline
+      snapshot.enabled: true
       snapshot.failureDeadline: 2m
     template: templates/strategy-snapshot-default.yaml
     asserts:
@@ -71,6 +95,8 @@ tests:
           path: metadata.annotations["backups.cozystack.io/endpoint"]
 
   - it: "the gate is told to repair the default Snapshot, which no gated class routes to"
+    set:
+      snapshot.enabled: true
     template: templates/deployment.yaml
     asserts:
       - contains:

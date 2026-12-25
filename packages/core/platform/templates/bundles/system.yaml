@@ -522,6 +522,9 @@
 {{- if .Values.backupStrategyController -}}
 {{- $_ := set $backupStrategyValues "backupStrategyController" .Values.backupStrategyController -}}
 {{- end -}}
+{{- if .Values.backupSnapshot -}}
+{{- $_ := set $backupStrategyValues "snapshot" .Values.backupSnapshot -}}
+{{- end -}}
 {{- $backupStrategyComponents := dict -}}
 {{- if $backupStrategyValues -}}
 {{- $_ := set $backupStrategyComponents "backupstrategy-controller" (dict "values" $backupStrategyValues) -}}
