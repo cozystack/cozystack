@@ -1,0 +1,33 @@
+{{- $values := index .Values "external-dns" }}
+{{- $subchart := index .Subcharts "external-dns" }}
+{{- if and $values.rbac.create $values.namespaced (include "external-dns.hasGatewaySources" $subchart) }}
+{{- /* The upstream chart grants a namespaced instance with a gatewayNamespace
+       nothing cluster-wide, but its Gateway API sources still list namespaces
+       across the cluster, and external-dns exits when that is denied
+       (kubernetes-sigs/external-dns#6815). */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "external-dns.fullname" $subchart }}-gateway-sources
+  labels:
+    {{- include "external-dns.labels" $subchart | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "external-dns.fullname" $subchart }}-gateway-sources
+  labels:
+    {{- include "external-dns.labels" $subchart | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "external-dns.fullname" $subchart }}-gateway-sources
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "external-dns.serviceAccountName" $subchart }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -1,0 +1,32 @@
+{{- /* Options that the shipped external-dns no longer accepts. It exits on each
+       of them, so refuse them here: a release that fails to render leaves the
+       running pod in place, one that renders replaces it with a crash loop. */}}
+{{- $values := index .Values "external-dns" }}
+{{- $removedProviders := dict "digitalocean" "0.21.0" "akamai" "0.22.0" "plural" "0.22.0" "transip" "0.22.0" "gandi" "0.23.0" }}
+{{- $provider := $values.provider }}
+{{- if kindIs "map" $provider }}
+{{-   $provider = $provider.name }}
+{{- end }}
+{{- with get $removedProviders (toString $provider) }}
+{{-   fail (printf "DNS provider %q was removed from external-dns in version %s: set another provider" $provider .) }}
+{{- end }}
+{{- if has "cloudfoundry" $values.sources }}
+{{-   fail "source \"cloudfoundry\" was removed from external-dns in version 0.21.0: drop it from sources" }}
+{{- end }}
+{{- $args := $values.extraArgs | default list }}
+{{- if kindIs "map" $args }}
+{{-   $flags := list }}
+{{-   range $flag := keys $args | sortAlpha }}
+{{-     $flags = append $flags (printf "--%s" $flag) }}
+{{-   end }}
+{{-   $args = $flags }}
+{{- end }}
+{{- range $args }}
+{{-   $flag := regexFind "^--[a-z0-9-]+" (toString .) }}
+{{-   if regexMatch "^--(no-)?(akamai-.+|cf-(api-endpoint|password|username)|digitalocean-api-page-size|pihole-api-version|plural-(cluster|provider)|rfc2136-create-ptr|transip-(account|keyfile))$" $flag }}
+{{-     fail (printf "extraArgs: flag %s was removed from external-dns: drop it" $flag) }}
+{{-   end }}
+{{-   if and (eq $flag "--annotation-prefix") $values.annotationPrefix }}
+{{-     fail "extraArgs: --annotation-prefix is already set from annotationPrefix and external-dns refuses a repeated flag: set annotationPrefix instead" }}
+{{-   end }}
+{{- end }}

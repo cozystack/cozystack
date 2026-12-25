@@ -3,19 +3,19 @@
   "type": "object",
   "properties": {
     "provider": {
-      "description": "DNS provider name.",
+      "description": "DNS provider name. `digitalocean` was removed in external-dns 0.21.0 and is refused: choose another provider.",
       "type": "string",
       "enum": [
         "cloudflare",
         "aws",
         "azure",
         "google",
-        "digitalocean",
         "linode",
         "ovh",
         "exoscale",
         "godaddy",
-        "inmemory"
+        "inmemory",
+        "digitalocean"
       ]
     },
     "domainFilters": {
@@ -94,14 +94,6 @@
       "default": {
         "project": "",
         "serviceAccountKey": ""
-      },
-      "x-kubernetes-preserve-unknown-fields": true
-    },
-    "digitalocean": {
-      "description": "DigitalOcean DNS provider credentials.",
-      "type": "object",
-      "default": {
-        "token": ""
       },
       "x-kubernetes-preserve-unknown-fields": true
     },

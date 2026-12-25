@@ -12,8 +12,6 @@ profiles:
   - {provider: azure}
   # google.*: project, serviceAccountKey
   - {provider: google}
-  # digitalocean.*: token
-  - {provider: digitalocean}
   # linode.*: token
   - {provider: linode}
   # ovh.*: endpoint, applicationKey, applicationSecret, consumerKey

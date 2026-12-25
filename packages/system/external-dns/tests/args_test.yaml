@@ -1,0 +1,28 @@
+suite: external-dns container args
+templates:
+  - charts/external-dns/templates/deployment.yaml
+
+set:
+  external-dns.provider.name: inmemory
+
+tests:
+  - it: keeps reading the annotations existing objects carry
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --annotation-prefix=external-dns.alpha.kubernetes.io/
+
+  # The tenant application escapes extraArgs this way, because the upstream
+  # chart passes them through tpl.
+  - it: gives back an escaped extra arg exactly as the tenant wrote it
+    set:
+      external-dns.extraArgs:
+        - '--fqdn-template={{"{{"}}.Name}}.example.com'
+        - "--txt-prefix=a: b\n- --source=service"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--fqdn-template={{.Name}}.example.com'
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--txt-prefix=a: b\n- --source=service"

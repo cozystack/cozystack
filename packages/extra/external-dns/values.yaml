@@ -7,14 +7,14 @@
 ## @value aws
 ## @value azure
 ## @value google
-## @value digitalocean
 ## @value linode
 ## @value ovh
 ## @value exoscale
 ## @value godaddy
 ## @value inmemory
+## @value digitalocean
 
-## @param {Provider} provider - DNS provider name.
+## @param {Provider} provider - DNS provider name. `digitalocean` was removed in external-dns 0.21.0 and is refused: choose another provider.
 # provider:
 
 ## @param {[]string} domainFilters - List of domains this external-dns instance can manage. Each must be a DNS name such as `example.com`, optionally with a leading or trailing dot.
@@ -79,14 +79,6 @@ azure:
 google:
   project: ""
   serviceAccountKey: ""
-
-##
-## @section DigitalOcean
-##
-
-## @param {object} digitalocean - DigitalOcean DNS provider credentials.
-digitalocean:
-  token: ""
 
 ##
 ## @section Linode

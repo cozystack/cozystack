@@ -1,7 +1,7 @@
 # external-dns probe SA/RBAC + two single-shot probe Jobs, each with a distinct
-# --annotation-prefix (the upstream Split Horizon DNS pattern). external-dns
-# 0.20 initialises its informer cache cluster-wide before applying --namespace,
-# so the probe needs a ClusterRole, not a namespaced Role.
+# --annotation-prefix (the upstream Split Horizon DNS pattern). The service
+# source also watches Nodes, which are cluster-scoped, so the probe needs a
+# ClusterRole, not a namespaced Role.
 #
 # The probes are Jobs, not bare Pods, on purpose. When the Cilium host-scope
 # IPAM + Gateway API restore-window race hands a probe the per-node
@@ -56,12 +56,13 @@ spec:
       restartPolicy: Never
       containers:
         - name: edns
-          image: registry.k8s.io/external-dns/external-dns:v0.20.0
+          image: registry.k8s.io/external-dns/external-dns:v0.23.0
           args:
             - --source=service
             - --namespace=cozy-kuberture
             - --provider=inmemory
             - --inmemory-zone=cozystack.test
+            - --policy=upsert-only
             - --registry=noop
             - --once
             - --interval=10s
@@ -86,12 +87,13 @@ spec:
       restartPolicy: Never
       containers:
         - name: edns
-          image: registry.k8s.io/external-dns/external-dns:v0.20.0
+          image: registry.k8s.io/external-dns/external-dns:v0.23.0
           args:
             - --source=service
             - --namespace=cozy-kuberture
             - --provider=inmemory
             - --inmemory-zone=cozystack.test
+            - --policy=upsert-only
             - --registry=noop
             - --once
             - --interval=10s

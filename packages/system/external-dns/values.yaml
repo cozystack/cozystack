@@ -1,6 +1,10 @@
 external-dns:
     # -- How DNS records are synchronized between sources and providers; available values are `sync` & `upsert-only`.
   policy: upsert-only
+  # external-dns 0.22.0 changed its default prefix to external-dns.kubernetes.io/
+  # and no longer reads the old one, which is what existing Ingresses, Services
+  # and Gateways carry. With policy sync, unread annotations mean deleted records.
+  annotationPrefix: external-dns.alpha.kubernetes.io/
   # -- Specify the registry for storing ownership and labels.
   # Valid values are `txt`, `aws-sd`, `dynamodb` & `noop`.
   registry: txt

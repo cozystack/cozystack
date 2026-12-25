@@ -6,7 +6,7 @@
 
 | Name               | Description                                                                                                                                          | Type       | Value         |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------- |
-| `provider`         | DNS provider name.                                                                                                                                   | `string`   | `{}`          |
+| `provider`         | DNS provider name. `digitalocean` was removed in external-dns 0.21.0 and is refused: choose another provider.                                        | `string`   | `{}`          |
 | `domainFilters`    | List of domains this external-dns instance can manage. Each must be a DNS name such as `example.com`, optionally with a leading or trailing dot.     | `[]string` | `[]`          |
 | `policy`           | How DNS records are synchronized.                                                                                                                    | `string`   | `upsert-only` |
 | `extraArgs`        | Extra arguments for external-dns, each passed to it as written.                                                                                      | `[]string` | `[]`          |
@@ -40,13 +40,6 @@
 | Name     | Description                            | Type     | Value                                   |
 | -------- | -------------------------------------- | -------- | --------------------------------------- |
 | `google` | Google Cloud DNS provider credentials. | `object` | `{"project":"","serviceAccountKey":""}` |
-
-
-### DigitalOcean
-
-| Name           | Description                            | Type     | Value          |
-| -------------- | -------------------------------------- | -------- | -------------- |
-| `digitalocean` | DigitalOcean DNS provider credentials. | `object` | `{"token":""}` |
 
 
 ### Linode
