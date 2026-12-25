@@ -195,11 +195,15 @@ tests:
       - equal:
           path: spec.mac
           value: "00:50:56:00:00:0a"
-        documentIndex: 0
+        documentSelector:
+          path: spec.vpcRef.name
+          value: virtualprivatecloud-mynet
       - matchRegex:
           path: spec.mac
           pattern: "^02:"
-        documentIndex: 1
+        documentSelector:
+          path: spec.vpcRef.name
+          value: virtualprivatecloud-second
 
   # cloud-init finds the interface by its MAC to add the further addresses.
   - it: matches the interface by the requested address in network-data
