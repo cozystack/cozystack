@@ -281,3 +281,51 @@ accepts() {
   other="$(sed -n 's/^BEGIN DATA \([0-9a-f]\{32\}\)$/\1/p' "$dir/two")"
   [ "$token" != "$other" ]
 }
+
+# --- the workflow ------------------------------------------------------------
+
+WORKFLOW="$ROOT/.github/workflows/review-judge.yaml"
+
+@test "the job that runs the model has a secret and nothing else" {
+  # It reads text written by the pull request's author. With no token it can
+  # write nowhere, whatever that text talks the model into.
+  [ "$(yq '.permissions | length' "$WORKFLOW")" -eq 0 ]
+  [ "$(yq '.jobs.model.permissions | length' "$WORKFLOW")" -eq 0 ]
+  [ "$(yq '[.jobs[] | select(.steps[].env // {} | has("COPILOT_GITHUB_TOKEN"))] | length' "$WORKFLOW")" -eq 1 ]
+  [ "$(yq '.jobs.model.steps[] | select(.env // {} | has("COPILOT_GITHUB_TOKEN")) | .env | length' "$WORKFLOW")" -eq 1 ]
+  count="$(grep -c 'secrets\.' "$WORKFLOW" || true)"
+  [ "$count" -eq 1 ]
+  # ...and the model has no tools: the runner refuses a session that used one.
+  ask="$ROOT/hack/review-judge/ask-model.sh"
+  grep -qF -- '--available-tools no-tools-for-this-session' "$ask"
+  grep -qF -- '--deny-tool shell --deny-tool write' "$ask"
+  grep -qF -- '--disable-builtin-mcps' "$ask"
+  grep -qF 'select(.type | test("^tool\\."))' "$ask"
+}
+
+@test "nothing from the pull request is checked out" {
+  # pull_request_target runs with a write token on pull requests from forks.
+  # Every checkout takes the default ref, which is the base branch there.
+  [ "$(yq '.on | has("pull_request_target")' "$WORKFLOW")" = true ]
+  [ "$(yq '[.jobs[].steps[] | select(.uses // "" | test("^actions/checkout@"))] | length' "$WORKFLOW")" -eq 3 ]
+  [ "$(yq '[.jobs[].steps[] | select(.uses // "" | test("^actions/checkout@")) | select(.with | has("ref") or has("repository"))] | length' "$WORKFLOW")" -eq 0 ]
+  [ "$(yq '[.jobs[].steps[] | select(.uses // "" | test("^actions/checkout@")) | select(.with."persist-credentials" != false)] | length' "$WORKFLOW")" -eq 0 ]
+  # No expression is expanded inside a script: the event's fields reach the
+  # shell and the JavaScript through the environment only.
+  count="$(yq '.jobs[].steps[] | (.run // ""), (.with.script // "")' "$WORKFLOW" | grep -c '\${{' || true)"
+  [ "$count" -eq 0 ]
+}
+
+@test "only the applying job can write to the pull request, and it never reads the model's prompt" {
+  [ "$(yq '[.jobs | to_entries | .[] | select(.value.permissions["pull-requests"] == "write") | .key] | join(",")' "$WORKFLOW")" = apply ]
+  [ "$(yq '.jobs.compare.permissions["pull-requests"]' "$WORKFLOW")" = read ]
+  # It runs whenever there were approvals, whatever became of the jobs before
+  # it, and starts from dismissal.
+  [ "$(yq '.jobs.apply.if' "$WORKFLOW")" \
+    = "\${{ !cancelled() && github.event_name == 'pull_request_target' && needs.compare.outputs.approvals != '0' }}" ]
+  script="$(yq '.jobs.apply.steps[] | select(.name == "Keep or dismiss") | .with.script' "$WORKFLOW")"
+  printf '%s\n' "$script" | grep -qF "const fallback = { keep: false,"
+  printf '%s\n' "$script" | grep -qF "const keep = a.decision === 'keep' && a.confidence === 'high';"
+  count="$(printf '%s\n' "$script" | grep -c 'prompt\.txt\|delta\.txt' || true)"
+  [ "$count" -eq 0 ]
+}
