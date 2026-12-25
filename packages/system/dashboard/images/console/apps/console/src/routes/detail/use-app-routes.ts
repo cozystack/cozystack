@@ -1,6 +1,7 @@
 import { K8sApiError, useK8sList, type K8sCondition, type K8sResource } from "@cozystack/k8s-client"
 import type { ApplicationDefinition, ApplicationInstance } from "@cozystack/types"
 import { appInstanceLabel } from "../../lib/labels.ts"
+import { ATTACHMENT_GROUP, ATTACHMENT_VERSION } from "./attachment-form.ts"
 import type { ListenerSetResource, RouteResource } from "./route-state.ts"
 
 export interface ApplicationRoute {
@@ -58,7 +59,7 @@ export function useApplicationRoutes(
   const tls = useK8sList<RouteResource>({ ...gateway, plural: "tlsroutes" }, opts)
   const tcp = useK8sList<RouteResource>({ ...gateway, plural: "tcproutes" }, opts)
   const attachments = useK8sList<EndpointAttachment>(
-    { apiGroup: "local.sdn.cozystack.io", apiVersion: "v1alpha1", plural: "endpointattachments", namespace },
+    { apiGroup: ATTACHMENT_GROUP, apiVersion: ATTACHMENT_VERSION, plural: "endpointattachments", namespace },
     opts,
   )
 

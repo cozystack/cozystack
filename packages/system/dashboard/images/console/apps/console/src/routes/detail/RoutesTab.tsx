@@ -1,6 +1,13 @@
-import type { K8sCondition } from "@cozystack/k8s-client"
-import { Section, Spinner, StatusBadge } from "@cozystack/ui"
+import { useState } from "react"
+import { Plus, Trash2 } from "lucide-react"
+import { useK8sDelete, type K8sCondition } from "@cozystack/k8s-client"
+import { Button, Section, Spinner, StatusBadge } from "@cozystack/ui"
 import type { ApplicationDefinition, ApplicationInstance } from "@cozystack/types"
+import { TENANT_HOST_LABEL } from "../../lib/constants.ts"
+import { useTenantContext } from "../../lib/tenant-context.tsx"
+import { AttachEndpointDialog } from "./AttachEndpointDialog.tsx"
+import { ATTACHMENT_GROUP, ATTACHMENT_VERSION } from "./attachment-form.ts"
+import { useAttachmentActions } from "./use-attachment-actions.ts"
 import {
   useApplicationRoutes,
   type ApplicationRoute,
@@ -108,7 +115,7 @@ function RouteRow({ kind, route, listenerSets }: ApplicationRoute & { listenerSe
   )
 }
 
-function AttachmentRow({ attachment }: { attachment: EndpointAttachment }) {
+function AttachmentRow({ attachment, onDelete }: { attachment: EndpointAttachment; onDelete?: () => void }) {
   const { url, addresses, conditions } = attachment.status ?? {}
   const provisioned = conditions?.find((c) => c.type === "Provisioned")
   const { serviceName, portClaimRef } = attachment.spec?.endpoint ?? {}
@@ -116,7 +123,14 @@ function AttachmentRow({ attachment }: { attachment: EndpointAttachment }) {
   const linked = provisioned?.status === "True" && !!url && /^https?:\/\//.test(url)
   return (
     <li className="px-5 py-3">
-      <p className="font-mono text-xs text-slate-800">{attachment.metadata.name}</p>
+      <div className="flex items-start justify-between gap-4">
+        <p className="font-mono text-xs text-slate-800">{attachment.metadata.name}</p>
+        {onDelete && (
+          <Button variant="destructive" size="sm" onClick={onDelete} aria-label={`Delete ${attachment.metadata.name}`}>
+            <Trash2 className="size-3.5" /> Delete
+          </Button>
+        )}
+      </div>
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
         {url && <Address url={linked ? url : undefined} text={url} />}
         {addresses?.map((address) => <Address key={address} text={address} />)}
@@ -136,6 +150,25 @@ export function RoutesTab({
   instance: ApplicationInstance
 }) {
   const { routes, routesState, listenerSets, attachments, attachmentsState } = useApplicationRoutes(ad, instance)
+  const { services, canAttach, canDelete } = useAttachmentActions(ad, instance)
+  const { tenants } = useTenantContext()
+  const [attaching, setAttaching] = useState(false)
+  const namespace = instance.metadata.namespace ?? ""
+  const del = useK8sDelete({
+    apiGroup: ATTACHMENT_GROUP,
+    apiVersion: ATTACHMENT_VERSION,
+    plural: "endpointattachments",
+    namespace,
+  })
+
+  const handleDelete = async (name: string) => {
+    if (!confirm(`Delete endpoint attachment "${name}"? What it publishes stops being reachable.`)) return
+    try {
+      await del.mutateAsync(name)
+    } catch (err) {
+      alert(`Failed to delete: ${(err as Error).message}`)
+    }
+  }
 
   return (
     <div className="space-y-6 p-6">
@@ -149,15 +182,39 @@ export function RoutesTab({
           </ul>
         )}
       </Section>
-      {(attachments.length > 0 || attachmentsState.isLoading || attachmentsState.errors.length > 0) && (
-        <Section title="Endpoint attachments" bodyClassName="p-0">
-          <ListNotice state={attachmentsState} />
+      {(attachments.length > 0 || attachmentsState.isLoading || attachmentsState.errors.length > 0 || canAttach) && (
+        <Section
+          title="Endpoint attachments"
+          bodyClassName="p-0"
+          actions={canAttach && (
+            <Button variant="outline" size="sm" onClick={() => setAttaching(true)}>
+              <Plus className="size-3.5" /> Attach endpoint
+            </Button>
+          )}
+        >
+          <ListNotice
+            state={attachmentsState}
+            empty={attachments.length === 0 ? "No endpoint attachments." : undefined}
+          />
           <ul className="divide-y divide-slate-100">
             {attachments.map((a) => (
-              <AttachmentRow key={a.metadata.name} attachment={a} />
+              <AttachmentRow
+                key={a.metadata.name}
+                attachment={a}
+                onDelete={canDelete ? () => { void handleDelete(a.metadata.name) } : undefined}
+              />
             ))}
           </ul>
         </Section>
+      )}
+      {attaching && (
+        <AttachEndpointDialog
+          namespace={namespace}
+          application={{ kind: ad.spec?.application.kind ?? instance.kind, name: instance.metadata.name }}
+          services={services}
+          tenantHost={tenants.find((t) => t.metadata.name === namespace)?.metadata.labels?.[TENANT_HOST_LABEL]}
+          onClose={() => setAttaching(false)}
+        />
       )}
     </div>
   )

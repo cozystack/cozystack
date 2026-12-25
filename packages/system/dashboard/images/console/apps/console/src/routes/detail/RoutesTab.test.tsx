@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { render, screen, cleanup, waitFor } from "@testing-library/react"
 import { focusManager, QueryClient } from "@tanstack/react-query"
-import { K8sApiError, K8sClient, K8sProvider } from "@cozystack/k8s-client"
+import userEvent from "@testing-library/user-event"
+import { K8sApiError, K8sClient, K8sProvider, type K8sResource } from "@cozystack/k8s-client"
+import { TenantContext } from "../../lib/tenant-context.tsx"
 import { renderWithK8sProvider } from "../../test-utils/render.tsx"
 import { RoutesTab } from "./RoutesTab.tsx"
 import type { ApplicationDefinition, ApplicationInstance } from "@cozystack/types"
@@ -28,7 +30,22 @@ const gatewayRef = {
   namespace: "tenant-root",
 }
 
-function renderTab(lists: Record<string, unknown[]>) {
+const tenants = {
+  tenants: [
+    {
+      apiVersion: "core.cozystack.io/v1alpha1",
+      kind: "TenantNamespace" as const,
+      metadata: { name: "tenant-demo", labels: { "namespace.cozystack.io/host": "demo.example.org" } },
+    },
+  ],
+  selectedTenant: "demo",
+  selectTenant: () => {},
+  tenantNamespace: "tenant-demo",
+  isLoading: false,
+  error: null,
+}
+
+function renderTab(lists: Record<string, unknown[]>, allowed: string[] = []) {
   const client = new K8sClient()
   const list = vi.spyOn(client, "list").mockImplementation(async (_group, _version, plural) => ({
     apiVersion: "v1",
@@ -37,8 +54,24 @@ function renderTab(lists: Record<string, unknown[]>) {
     items: (lists[plural] ?? []) as never[],
   }))
   vi.spyOn(client, "watch").mockReturnValue(() => {})
-  renderWithK8sProvider(<RoutesTab ad={ad} instance={instance} />, { client })
-  return list
+  const attach = vi.fn(async (body: K8sResource) => body)
+  vi.spyOn(client, "create").mockImplementation((async (_g: string, _v: string, plural: string, body: K8sResource) => {
+    if (plural !== "selfsubjectaccessreviews") return attach(body)
+    const { verb } = (body.spec as { resourceAttributes: { verb: string } }).resourceAttributes
+    return { ...body, status: { allowed: allowed.includes(verb) } }
+  }) as K8sClient["create"])
+  const remove = vi.spyOn(client, "delete").mockResolvedValue({})
+  renderWithK8sProvider(
+    <TenantContext.Provider value={tenants}>
+      <RoutesTab ad={ad} instance={instance} />
+    </TenantContext.Provider>,
+    { client },
+  )
+  return { list, attach, remove }
+}
+
+function service(name: string, labels: Record<string, string> = {}, extra: object = {}) {
+  return { metadata: { name, labels: { "internal.cozystack.io/tenantresource": "true", ...labels }, ...extra } }
 }
 
 function route(name: string, spec: object, status?: object) {
@@ -157,12 +190,13 @@ describe("RoutesTab routes", () => {
   })
 
   it("asks only for the objects of this application in its namespace", async () => {
-    const list = renderTab({})
+    const { list } = renderTab({})
 
     expect(await screen.findByText("No routes.")).toBeInTheDocument()
     expect(list.mock.calls.map((call) => call[2]).sort()).toEqual([
       "endpointattachments",
       "httproutes",
+      "services",
       "tcproutes",
       "tlsroutes",
     ])
@@ -306,7 +340,9 @@ describe("RoutesTab lists that do not load at once", () => {
     vi.spyOn(client, "create").mockResolvedValue({ status: { allowed: false } } as never)
     render(
       <K8sProvider client={client} queryClient={queryClient}>
-        <RoutesTab ad={ad} instance={instance} />
+        <TenantContext.Provider value={tenants}>
+          <RoutesTab ad={ad} instance={instance} />
+        </TenantContext.Provider>
       </K8sProvider>,
     )
   }
@@ -394,5 +430,128 @@ describe("RoutesTab endpoint attachments", () => {
     renderTab({})
     expect(await screen.findByText("No routes.")).toBeInTheDocument()
     expect(screen.queryByText("Endpoint attachments")).not.toBeInTheDocument()
+  })
+})
+
+describe("RoutesTab attaching an endpoint", () => {
+  async function openForm(services: unknown[] = [service("demo-rw")]) {
+    const user = userEvent.setup()
+    const calls = renderTab({ services }, ["create"])
+    await user.click(await screen.findByRole("button", { name: "Attach endpoint" }))
+    return { user, ...calls }
+  }
+
+  const submit = () => screen.getByRole("button", { name: "Attach" })
+
+  it("publishes a Service through the Gateway under the suggested hostname", async () => {
+    const { user, attach } = await openForm()
+    await user.type(screen.getByLabelText("Name"), "public")
+    expect(screen.getByLabelText("Hostname")).toHaveValue("public.demo.example.org")
+    await user.click(submit())
+
+    // Labels are left to the controller, which stamps them from applicationRef.
+    expect(attach).toHaveBeenCalledExactlyOnceWith({
+      apiVersion: "local.sdn.cozystack.io/v1alpha1",
+      kind: "EndpointAttachment",
+      metadata: { name: "public", namespace: "tenant-demo" },
+      spec: {
+        applicationRef: { group: "apps.cozystack.io", kind: "Bucket", name: "demo" },
+        endpoint: { serviceName: "demo-rw" },
+        gateway: { hostname: "public.demo.example.org", protocol: "TLSPassthrough" },
+      },
+    })
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+  })
+
+  it("keeps a hostname the user typed when the name changes, and explains TCP", async () => {
+    const { user, attach } = await openForm()
+    await user.type(screen.getByLabelText("Hostname"), "db.demo.example.org")
+    await user.type(screen.getByLabelText("Name"), "public")
+    await user.selectOptions(screen.getByLabelText("Protocol"), "TCP")
+    expect(screen.getByText(/for the whole Gateway/)).toBeInTheDocument()
+    await user.click(submit())
+
+    expect(attach.mock.calls[0][0].spec).toMatchObject({
+      gateway: { hostname: "db.demo.example.org", protocol: "TCP" },
+    })
+  })
+
+  it("requests a load balancer with only the fields that were filled in", async () => {
+    const { user, attach } = await openForm()
+    await user.type(screen.getByLabelText("Name"), "dedicated")
+    await user.selectOptions(screen.getByLabelText("Publish through"), "loadBalancer")
+    await user.click(submit())
+
+    expect(attach.mock.calls[0][0].spec).toEqual({
+      applicationRef: { group: "apps.cozystack.io", kind: "Bucket", name: "demo" },
+      endpoint: { serviceName: "demo-rw" },
+      loadBalancer: {},
+    })
+  })
+
+  it("asks for ports with method PortList before it calls the server", async () => {
+    const { user, attach } = await openForm()
+    await user.type(screen.getByLabelText("Name"), "dedicated")
+    await user.selectOptions(screen.getByLabelText("Publish through"), "loadBalancer")
+    await user.selectOptions(screen.getByLabelText("Method"), "PortList")
+    await user.click(submit())
+    expect(screen.getByRole("alert")).toHaveTextContent("Method PortList requires ports")
+    expect(attach).not.toHaveBeenCalled()
+
+    await user.type(screen.getByLabelText("Ports"), "22, 443")
+    await user.click(screen.getByLabelText("Allow ICMP"))
+    await user.selectOptions(screen.getByLabelText("Address"), "claim")
+    await user.type(screen.getByLabelText("IPAddressClaim"), "reserved")
+    await user.click(submit())
+    expect(attach.mock.calls[0][0].spec).toMatchObject({
+      loadBalancer: { claimName: "reserved", method: "PortList", ports: [22, 443], allowICMP: true },
+    })
+  })
+
+  it("shows the server's refusal word for word and keeps the form", async () => {
+    const { user, attach } = await openForm()
+    const message = 'admission webhook "x" denied the request: hostname is outside the domain'
+    attach.mockRejectedValueOnce(new K8sApiError(403, { message }))
+    await user.type(screen.getByLabelText("Name"), "public")
+    await user.click(submit())
+
+    expect((await screen.findByRole("alert")).textContent).toBe(message)
+    expect(screen.getByLabelText("Name")).toHaveValue("public")
+  })
+
+  it("offers only the Services the controller accepts", async () => {
+    await openForm([
+      service("demo-rw"),
+      service("internal", { "internal.cozystack.io/tenantresource": "false" }),
+      service("inside-the-tenant-cluster", { "cluster.x-k8s.io/tenant-service-name": "web" }),
+      service("rendered", {}, { ownerReferences: [{ kind: "EndpointAttachment", name: "other" }] }),
+    ])
+    const options = [...(screen.getByLabelText("Service") as HTMLSelectElement).options].map((o) => o.value)
+    expect(options).toEqual(["demo-rw"])
+  })
+})
+
+describe("RoutesTab deleting an attachment", () => {
+  const lists = { services: [service("demo-rw")], endpointattachments: [route("public", {})] }
+
+  it("deletes only after a confirmation", async () => {
+    const user = userEvent.setup()
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const { remove } = renderTab(lists, ["delete"])
+    const button = await screen.findByRole("button", { name: "Delete public" })
+    await user.click(button)
+    expect(remove).not.toHaveBeenCalled()
+
+    confirm.mockReturnValue(true)
+    await user.click(button)
+    expect(remove).toHaveBeenCalledExactlyOnceWith(
+      "local.sdn.cozystack.io", "v1alpha1", "endpointattachments", "public", "tenant-demo",
+    )
+  })
+
+  it("offers no action to someone who may only read", async () => {
+    renderTab(lists)
+    expect(await screen.findByText("public")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
   })
 })

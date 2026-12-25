@@ -13,12 +13,14 @@ const h = vi.hoisted(() => ({
   configMapsError: undefined as unknown,
   credentials: [] as unknown[],
   published: {} as Record<string, unknown[]>,
+  mayWrite: false,
 }))
 
 vi.mock("@cozystack/k8s-client", async (importOriginal) => ({
   K8sApiError: (await importOriginal<typeof import("@cozystack/k8s-client")>()).K8sApiError,
   useK8sGet: () => h.get,
   useK8sDelete: () => ({ mutateAsync: vi.fn() }),
+  useSelfSubjectAccessReview: () => ({ allowed: h.mayWrite, isLoading: false, error: null }),
   // Presence probes (use-resource-presence.ts) — report empty lists.
   useK8sList: (ref: { plural: string }) => ref.plural === "configmaps"
     ? { data: { items: h.configMaps }, error: h.configMapsError, isLoading: false }
@@ -250,6 +252,19 @@ describe("ApplicationDetailPage routes", () => {
   it("leaves Routes off an application nothing publishes", () => {
     showPublished("Bucket", "buckets", {})
     expect(h.tabLabels).not.toContain("Routes")
+  })
+
+  it.each([
+    ["someone who may attach its Service", true, "true", true],
+    ["someone who may not", false, "true", false],
+    ["an application whose only Service is internal", true, "false", false],
+  ])("with nothing published yet, for %s", (_case, mayWrite, tenantFacing, offered) => {
+    h.mayWrite = mayWrite
+    showPublished("Postgres", "postgreses", {
+      services: [{ metadata: { name: "demo", labels: { "internal.cozystack.io/tenantresource": tenantFacing } } }],
+    })
+    h.mayWrite = false
+    expect(h.tabLabels.includes("Routes")).toBe(offered)
   })
 
   it("offers Routes on a virtual machine that has an attachment", () => {
