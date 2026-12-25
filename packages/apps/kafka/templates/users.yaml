@@ -15,6 +15,13 @@
 {{- if gt (len (printf "%s.%s" $.Release.Name $user)) 253 }}
 {{- fail (printf "Kafka user name %q is too long: %s.%s, its KafkaUser and Secret name, must fit in 253 characters" $user $.Release.Name $user) }}
 {{- end }}
+{{- $acls := ($u | default dict).acls | default list }}
+{{- if and $acls (not $.Values.requireAuthentication) }}
+{{- fail (printf "Kafka user %q has acls, which take effect only with requireAuthentication: true" $user) }}
+{{- end }}
+{{- if and $.Values.requireAuthentication (eq $user "cozy-backup") }}
+{{- fail "the Kafka user name \"cozy-backup\" is reserved for backups when requireAuthentication is true" }}
+{{- end }}
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
@@ -27,4 +34,63 @@ metadata:
 spec:
   authentication:
     type: scram-sha-512
+  {{- if $.Values.requireAuthentication }}
+  authorization:
+    type: simple
+    {{- if $acls }}
+    acls:
+      {{- range $i, $acl := $acls }}
+      {{- if and (ne $acl.resource "cluster") (not $acl.name) }}
+      {{- fail (printf "users.%s.acls[%d]: name is required for the resource %q" $user $i $acl.resource) }}
+      {{- end }}
+      {{- if not $acl.operations }}
+      {{- fail (printf "users.%s.acls[%d]: operations must name at least one operation" $user $i) }}
+      {{- end }}
+      - resource:
+          type: {{ $acl.resource | quote }}
+          {{- if ne $acl.resource "cluster" }}
+          name: {{ $acl.name | quote }}
+          patternType: {{ $acl.patternType | default "literal" | quote }}
+          {{- end }}
+        operations:
+          {{- range $acl.operations }}
+          - {{ . | quote }}
+          {{- end }}
+      {{- end }}
+    {{- else }}
+    acls: []
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if .Values.requireAuthentication }}
+{{- /*
+  The metadata backup lists, creates and alters topics, and the brokers no
+  longer let it in anonymously. It reads no messages, so it may not. The backup
+  strategy finds the password in the Secret of this name.
+*/}}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: {{ .Release.Name }}.cozy-backup
+  labels:
+    strimzi.io/cluster: {{ .Release.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations:
+          - Describe
+          - DescribeConfigs
+          - Create
+          - Alter
+          - AlterConfigs
 {{- end }}

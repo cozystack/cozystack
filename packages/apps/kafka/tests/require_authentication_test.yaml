@@ -1,0 +1,193 @@
+suite: requireAuthentication closes every listener and applies the users' rules
+
+templates:
+  - templates/kafka.yaml
+  - templates/users.yaml
+
+release:
+  name: kafka-test
+  namespace: tenant-test
+
+tests:
+  - it: leaves a cluster as it was when unset
+    template: templates/kafka.yaml
+    set:
+      users:
+        app: {}
+    asserts:
+      - equal:
+          path: spec.kafka.listeners
+          value:
+            - name: plain
+              port: 9092
+              type: internal
+              tls: false
+            - name: tls
+              port: 9093
+              type: internal
+              tls: true
+      - notExists:
+          path: spec.kafka.authorization
+
+  - it: leaves the users as they were when unset
+    template: templates/users.yaml
+    set:
+      users:
+        app: {}
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec
+          value:
+            authentication:
+              type: scram-sha-512
+
+  - it: asks for credentials on every listener and turns authorization on
+    template: templates/kafka.yaml
+    set:
+      external: true
+      requireAuthentication: true
+    asserts:
+      - equal:
+          path: spec.kafka.listeners
+          value:
+            - name: plain
+              port: 9092
+              type: internal
+              tls: false
+              authentication:
+                type: scram-sha-512
+            - name: tls
+              port: 9093
+              type: internal
+              tls: true
+              authentication:
+                type: scram-sha-512
+            - name: external
+              port: 9094
+              type: loadbalancer
+              tls: true
+              authentication:
+                type: scram-sha-512
+      - equal:
+          path: spec.kafka.authorization
+          value:
+            type: simple
+
+  - it: renders the rules of a user
+    template: templates/users.yaml
+    documentIndex: 0
+    set:
+      requireAuthentication: true
+      users:
+        app:
+          acls:
+            - resource: topic
+              name: orders
+              operations: [Read, Describe]
+            - resource: group
+              name: app-
+              patternType: prefix
+              operations: [Read]
+            - resource: cluster
+              operations: [IdempotentWrite]
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kafka-test.app
+      - equal:
+          path: spec.authorization
+          value:
+            type: simple
+            acls:
+              - resource:
+                  type: topic
+                  name: orders
+                  patternType: literal
+                operations: [Read, Describe]
+              - resource:
+                  type: group
+                  name: app-
+                  patternType: prefix
+                operations: [Read]
+              - resource:
+                  type: cluster
+                operations: [IdempotentWrite]
+
+  - it: gives a user without rules an empty list, which denies everything
+    template: templates/users.yaml
+    documentIndex: 0
+    set:
+      requireAuthentication: true
+      users:
+        app: {}
+    asserts:
+      - equal:
+          path: spec.authorization
+          value:
+            type: simple
+            acls: []
+
+  - it: gives the backup its own user, without access to messages
+    template: templates/users.yaml
+    set:
+      requireAuthentication: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: kafka-test.cozy-backup
+      - equal:
+          path: spec.authorization.acls[0].operations
+          value: [Describe, DescribeConfigs, Create, Alter, AlterConfigs]
+
+  - it: refuses rules that would not take effect
+    template: templates/users.yaml
+    set:
+      users:
+        app:
+          acls:
+            - resource: topic
+              name: orders
+              operations: [Read]
+    asserts:
+      - failedTemplate:
+          errorPattern: take effect only with requireAuthentication
+
+  - it: refuses a rule that names no topic
+    template: templates/users.yaml
+    set:
+      requireAuthentication: true
+      users:
+        app:
+          acls:
+            - resource: topic
+              operations: [Read]
+    asserts:
+      - failedTemplate:
+          errorPattern: name is required
+
+  - it: refuses a rule that allows nothing
+    template: templates/users.yaml
+    set:
+      requireAuthentication: true
+      users:
+        app:
+          acls:
+            - resource: topic
+              name: orders
+    asserts:
+      - failedTemplate:
+          errorPattern: at least one operation
+
+  - it: keeps the backup user's name for the backup
+    template: templates/users.yaml
+    set:
+      requireAuthentication: true
+      users:
+        cozy-backup: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: reserved for backups
