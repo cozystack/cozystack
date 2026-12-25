@@ -262,12 +262,15 @@ rules:
 # disk's driver.
 - apiGroups: ["snapshot.storage.k8s.io"]
   resources: ["volumesnapshots"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  verbs: ["get", "create", "update", "delete"]
 - apiGroups: ["snapshot.storage.k8s.io"]
   resources: ["volumesnapshotclasses"]
   verbs: ["get", "list"]
 # A VMInstance snapshot is a KubeVirt VirtualMachineSnapshot, and its revert a
 # VirtualMachineRestore.
 - apiGroups: ["snapshot.kubevirt.io"]
-  resources: ["virtualmachinesnapshots", "virtualmachinerestores"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  resources: ["virtualmachinesnapshots"]
+  verbs: ["get", "create", "update", "delete"]
+- apiGroups: ["snapshot.kubevirt.io"]
+  resources: ["virtualmachinerestores"]
+  verbs: ["get", "create", "delete"]

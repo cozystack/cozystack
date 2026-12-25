@@ -115,7 +115,7 @@ tests:
           content:
             apiGroups: ["snapshot.storage.k8s.io"]
             resources: ["volumesnapshots"]
-            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            verbs: ["get", "create", "update", "delete"]
       - contains:
           path: rules
           content:
@@ -126,8 +126,14 @@ tests:
           path: rules
           content:
             apiGroups: ["snapshot.kubevirt.io"]
-            resources: ["virtualmachinesnapshots", "virtualmachinerestores"]
-            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            resources: ["virtualmachinesnapshots"]
+            verbs: ["get", "create", "update", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.kubevirt.io"]
+            resources: ["virtualmachinerestores"]
+            verbs: ["get", "create", "delete"]
       - contains:
           path: rules
           content:
