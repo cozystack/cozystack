@@ -80,6 +80,41 @@ tests:
           path: rules[0].verbs
           content: watch
 
+  # A tenant who started an import could see one progress number per VM and
+  # nothing about the volumes behind it, so a stalled transfer was opaque to
+  # them. The DataVolumes are read-only for every tenant role, and nothing
+  # else in CDI is granted.
+  - it: lets tenants read the DataVolumes an import fills, and only read them
+    templates:
+      - templates/tenant-clusterroles.yaml
+    documentSelector:
+      path: metadata.name
+      value: cozy:migration:view
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["cdi.kubevirt.io"]
+            resources: ["datavolumes"]
+            verbs: ["get", "list", "watch"]
+      - lengthEqual:
+          path: rules
+          count: 2
+
+  - it: grants no write access to DataVolumes at the admin tier
+    templates:
+      - templates/tenant-clusterroles.yaml
+    documentSelector:
+      path: metadata.name
+      value: cozy:migration:admin
+    asserts:
+      - notContains:
+          path: rules[0].apiGroups
+          content: cdi.kubevirt.io
+      - lengthEqual:
+          path: rules
+          count: 1
+
   - it: aggregates write access into the tenant admin role
     templates:
       - templates/tenant-clusterroles.yaml
