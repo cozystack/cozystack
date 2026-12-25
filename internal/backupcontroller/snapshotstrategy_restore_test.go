@@ -139,7 +139,7 @@ func snapHRSuspended(t *testing.T, r *RestoreJobReconciler, name string) bool {
 func TestSnapshotRestore_VMDiskRevertsInPlace(t *testing.T) {
 	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
 	objs := append(diskClaim("data"), backup, snapshotRestoreJob("", nil))
-	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), vmDisk("data", nil), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
 
 	rj := runSnapshotRestore(t, r, backup, 10)
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
@@ -223,7 +223,7 @@ func vmRevertFixture(t *testing.T) (*RestoreJobReconciler, *backupsv1alpha1.Back
 	t.Helper()
 	backup := snapshotBackup(vmInstanceKind, "web", vmSnapshotKind, diskResources("root"))
 	objs := append(diskClaim("root"), backup, snapshotRestoreJob("", nil))
-	r := newSnapshotRestoreReconciler(objs, readyVMSnapshot(),
+	r := newSnapshotRestoreReconciler(objs, readyVMSnapshot(), vmInstanceApp("web", "root"),
 		virtualMachine("vm-instance-web", "RerunOnFailure"),
 		makeUnstructuredHelmRelease("vm-instance-web", snapNS, nil),
 		makeUnstructuredHelmRelease("vm-disk-root", snapNS, nil))
@@ -381,7 +381,7 @@ func assertPreRevertCopyKept(t *testing.T, r *RestoreJobReconciler, disk string)
 func TestSnapshotRestore_ExplicitKeepOriginalPVCKeepsTheCopy(t *testing.T) {
 	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
 	objs := append(diskClaim("data"), backup, snapshotRestoreJob(`{"keepOriginalPVC":true}`, nil))
-	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), vmDisk("data", nil), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
 
 	rj := runSnapshotRestore(t, r, backup, 10)
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
@@ -454,7 +454,7 @@ func TestDropPreRevertCopies_LeavesAPVBoundElsewhere(t *testing.T) {
 
 func TestReconcileRestoreJob_SnapshotNeedsNoBucketCredentials(t *testing.T) {
 	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
-	r := newSnapshotRestoreReconciler(append(diskClaim("data"), backup, snapshotRestoreJob("", nil)), readyVolumeSnapshot(true),
+	r := newSnapshotRestoreReconciler(append(diskClaim("data"), backup, snapshotRestoreJob("", nil)), readyVolumeSnapshot(true), vmDisk("data", nil),
 		makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
 	r.CredentialsConfig = missingCredentials
 
@@ -500,5 +500,105 @@ func TestSnapshotRestore_RefusesASnapshotReplacedUnderItsName(t *testing.T) {
 				t.Fatalf("job %q %q, want Failed with nothing changed", rj.Status.Phase, rj.Status.Message)
 			}
 		})
+	}
+}
+
+// launcherPod is a running virt-launcher of a VM with the given disks.
+func launcherPod(name, vm string, disks ...string) *corev1.Pod {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: snapNS,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "kubevirt.io/v1", Kind: "VirtualMachineInstance", Name: vm, UID: "vmi"}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	for _, d := range disks {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: d, VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: vmDiskNamePrefix + d}}})
+	}
+	return pod
+}
+
+func TestSnapshotRestore_RefusesAnApplicationThatChanged(t *testing.T) {
+	hotplug := launcherPod("hp-volume-root", "", "root")
+	hotplug.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: "virt-launcher-web", UID: "launcher"}}
+	vm := virtualMachine("vm-instance-web", "Always")
+	for _, tc := range []struct {
+		name string
+		kind string
+		dyn  []runtime.Object
+		pods []client.Object
+		want string
+	}{
+		{name: "the VMDisk is gone", kind: vmDiskAppKind, want: "VMDisk tenant-root/data does not exist any more"},
+		{name: "the VMInstance is gone", kind: vmInstanceKind, dyn: []runtime.Object{vm}, want: "VMInstance tenant-root/web does not exist any more"},
+		{name: "the VirtualMachine is gone", kind: vmInstanceKind, dyn: []runtime.Object{vmInstanceApp("web", "root")}, want: "VirtualMachine tenant-root/vm-instance-web"},
+		{name: "a disk was detached and another attached", kind: vmInstanceKind, dyn: []runtime.Object{vm, vmInstanceApp("web", "extra")},
+			want: "attach vm-disk-root and detach vm-disk-extra"},
+		{name: "a disk is in use by another VM", kind: vmInstanceKind, dyn: []runtime.Object{vm, vmInstanceApp("web", "root")},
+			pods: []client.Object{launcherPod("virt-launcher-other", "vm-instance-other", "root")}, want: "pod/virt-launcher-other (PVC vm-disk-root)"},
+		{name: "its own pods do not count", kind: vmInstanceKind, dyn: []runtime.Object{vm, vmInstanceApp("web", "root")},
+			pods: []client.Object{launcherPod("virt-launcher-web", "vm-instance-web"), hotplug}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backup := snapshotBackup(tc.kind, "data", volumeSnapshotKind, diskResources("data"))
+			if tc.kind == vmInstanceKind {
+				backup = snapshotBackup(tc.kind, "web", vmSnapshotKind, diskResources("root"))
+			}
+			objs := append(diskClaim("data"), diskClaim("root")...)
+			objs = append(append(objs, tc.pods...), backup, snapshotRestoreJob("", nil))
+			dyn := append(tc.dyn, makeUnstructuredHelmRelease("vm-instance-web", snapNS, nil),
+				makeUnstructuredHelmRelease("vm-disk-root", snapNS, nil), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+			snap := readyVolumeSnapshot(true)
+			if tc.kind == vmInstanceKind {
+				snap = readyVMSnapshot()
+			}
+			r := newSnapshotRestoreReconciler(objs, append(dyn, snap)...)
+
+			rj := runSnapshotRestore(t, r, backup, 5)
+			if tc.want == "" {
+				if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+					t.Fatalf("job %q %q, want Running", rj.Status.Phase, rj.Status.Message)
+				}
+				return
+			}
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, tc.want) ||
+				!strings.Contains(rj.Status.Message, "nothing was changed") {
+				t.Fatalf("job %q %q, want Failed containing %q with nothing changed", rj.Status.Phase, rj.Status.Message, tc.want)
+			}
+			for _, hr := range []string{"vm-instance-web", "vm-disk-root", "vm-disk-data"} {
+				if snapHRSuspended(t, r, hr) {
+					t.Errorf("HelmRelease %s was suspended for a restore that was refused", hr)
+				}
+			}
+		})
+	}
+}
+
+// KubeVirt creates the target of a restore when it is missing, so a VMInstance
+// deleted while its revert prepares must not reach the VirtualMachineRestore.
+func TestSnapshotRestore_VMInstanceDeletedDuringPreparation(t *testing.T) {
+	r, backup := vmRevertFixture(t)
+	vmi := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachineInstance", "metadata": map[string]any{"name": "vm-instance-web", "namespace": snapNS},
+	}}
+	if _, err := r.Resource(vmiGVR).Namespace(snapNS).Create(context.Background(), vmi, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create VMI: %v", err)
+	}
+	runSnapshotRestore(t, r, backup, 5)
+	if !snapHRSuspended(t, r, "vm-instance-web") {
+		t.Fatalf("preparation did not start")
+	}
+	if err := r.Resource(vmInstanceAppGVR).Namespace(snapNS).Delete(context.Background(), "web", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete VMInstance: %v", err)
+	}
+	if err := r.Resource(vmiGVR).Namespace(snapNS).Delete(context.Background(), "vm-instance-web", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete VMI: %v", err)
+	}
+	rj := runSnapshotRestore(t, r, backup, 5)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "does not exist any more") ||
+		!strings.Contains(rj.Status.Message, "suspended HelmRelease") {
+		t.Fatalf("job %q %q, want Failed naming what preparation left", rj.Status.Phase, rj.Status.Message)
+	}
+	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("a VirtualMachineRestore was created for a VM that is gone: %v", err)
 	}
 }

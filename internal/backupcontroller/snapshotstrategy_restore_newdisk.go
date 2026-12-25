@@ -20,7 +20,10 @@ import (
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
-var vmDiskGVR = schema.GroupVersionResource{Group: "apps.cozystack.io", Version: "v1alpha1", Resource: "vmdisks"}
+var (
+	vmDiskGVR        = schema.GroupVersionResource{Group: "apps.cozystack.io", Version: "v1alpha1", Resource: "vmdisks"}
+	vmInstanceAppGVR = schema.GroupVersionResource{Group: "apps.cozystack.io", Version: "v1alpha1", Resource: "vminstances"}
+)
 
 // newDiskRestoreDeadline bounds how long a restore into a new VMDisk waits for
 // the disk to come up. Nothing is copied, so a disk that is not ready by then

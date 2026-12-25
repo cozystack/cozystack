@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -94,6 +97,149 @@ func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, res
 	return r.revertVMSnapshot(ctx, restoreJob, backup, snapName, target, opts)
 }
 
+// revertRefusal says why the application cannot be reverted in place, or "".
+//
+// It has to exist on every pass up to the restore itself: a Backup outlives
+// its application, and without one the revert would create a claim or, since
+// KubeVirt creates the target of a VirtualMachineRestore when it is missing, a
+// running VM that no release and no application accounts for.
+//
+// The disks are compared only before anything is changed. KubeVirt restores
+// the disks and the disk list the VM had at the snapshot, so a disk detached
+// since would be rolled back or brought back from nothing, and one attached
+// since would be dropped from the VM.
+func (r *RestoreJobReconciler) revertRefusal(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup) (string, error) {
+	ns, ref := backup.Namespace, backup.Spec.ApplicationRef
+	gvr := vmDiskGVR
+	if ref.Kind == vmInstanceKind {
+		gvr = vmInstanceAppGVR
+	}
+	app, err := r.Resource(gvr).Namespace(ns).Get(ctx, ref.Name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	if err != nil || app.GetDeletionTimestamp() != nil {
+		msg := fmt.Sprintf("%s %s/%s does not exist any more", ref.Kind, ns, ref.Name)
+		if ref.Kind == vmDiskAppKind {
+			msg += "; restore the snapshot into a new VMDisk by naming one that does not exist in targetApplicationRef"
+		}
+		return msg, nil
+	}
+	if ref.Kind != vmInstanceKind {
+		return "", nil
+	}
+	vmName := vmNamePrefix + ref.Name
+	if _, err := r.Resource(virtualMachineGVR).Namespace(ns).Get(ctx, vmName, metav1.GetOptions{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("VirtualMachine %s/%s of VMInstance %s does not exist", ns, vmName, ref.Name), nil
+		}
+		return "", err
+	}
+	if meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondPreparationStarted) {
+		return "", nil
+	}
+
+	var recorded []string
+	var disks []backupsv1alpha1.DataVolumeResource
+	if res := restoreDisks(backup, backup.Status.UnderlyingResources); res != nil {
+		disks = res.DataVolumes
+	}
+	for _, dv := range disks {
+		recorded = append(recorded, dv.DataVolumeName)
+	}
+	current, err := vmInstanceDiskClaims(app)
+	if err != nil {
+		return "", err
+	}
+	if missing, added := diffNames(recorded, current), diffNames(current, recorded); len(missing)+len(added) > 0 {
+		var parts []string
+		if len(missing) > 0 {
+			parts = append(parts, "attach "+strings.Join(missing, ", "))
+		}
+		if len(added) > 0 {
+			parts = append(parts, "detach "+strings.Join(added, ", "))
+		}
+		return fmt.Sprintf("VMInstance %s does not have the disks it had when the snapshot was taken; %s and create a new RestoreJob",
+			ref.Name, strings.Join(parts, " and ")), nil
+	}
+	others, err := r.podsOfOthersMountingDisks(ctx, ns, vmName, disks)
+	if err != nil {
+		return "", err
+	}
+	if len(others) > 0 {
+		return fmt.Sprintf("a disk of VMInstance %s is also in use by %s; stop what uses it and create a new RestoreJob", ref.Name, strings.Join(others, ", ")), nil
+	}
+	return "", nil
+}
+
+// vmInstanceDiskClaims returns the claim of every disk in a VMInstance's
+// spec.disks.
+func vmInstanceDiskClaims(app *unstructured.Unstructured) ([]string, error) {
+	disks, _, err := unstructured.NestedSlice(app.Object, "spec", "disks")
+	if err != nil {
+		return nil, fmt.Errorf("read spec.disks of VMInstance %s: %w", app.GetName(), err)
+	}
+	var claims []string
+	for _, d := range disks {
+		if disk, ok := d.(map[string]any); ok {
+			if name, _ := disk["name"].(string); name != "" {
+				claims = append(claims, vmDiskNamePrefix+name)
+			}
+		}
+	}
+	return claims, nil
+}
+
+// diffNames returns the names in a that are not in b, sorted.
+func diffNames(a, b []string) []string {
+	var out []string
+	for _, name := range a {
+		if !slices.Contains(b, name) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// podsOfOthersMountingDisks returns the running Pods that mount one of the
+// disks and are not the VM's own. The VM's are its launchers, owned by its
+// VirtualMachineInstance, and the attachment Pods of hotplugged disks, owned
+// by a launcher. Halting this VM frees nothing another Pod holds, so the
+// revert would wait for it with the VM down until the preparation deadline.
+func (r *RestoreJobReconciler) podsOfOthersMountingDisks(ctx context.Context, ns, vmName string, disks []backupsv1alpha1.DataVolumeResource) ([]string, error) {
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	ownedBy := func(pod *corev1.Pod, kind, name string) bool {
+		return slices.ContainsFunc(pod.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.Kind == kind && ref.Name == name })
+	}
+	var launchers []string
+	for i := range pods.Items {
+		if ownedBy(&pods.Items[i], "VirtualMachineInstance", vmName) {
+			launchers = append(launchers, pods.Items[i].Name)
+		}
+	}
+	var others []string
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if slices.Contains(launchers, pod.Name) || slices.ContainsFunc(launchers, func(l string) bool { return ownedBy(pod, "Pod", l) }) ||
+			!pod.DeletionTimestamp.IsZero() || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for _, v := range pod.Spec.Volumes {
+			if v.PersistentVolumeClaim != nil && slices.ContainsFunc(disks, func(dv backupsv1alpha1.DataVolumeResource) bool {
+				return dv.DataVolumeName == v.PersistentVolumeClaim.ClaimName
+			}) {
+				others = append(others, fmt.Sprintf("pod/%s (PVC %s)", pod.Name, v.PersistentVolumeClaim.ClaimName))
+			}
+		}
+	}
+	sort.Strings(others)
+	return others, nil
+}
+
 // parseSnapshotRestoreOptions is parseRestoreOptions that refuses an unknown
 // key: a misspelt keepOriginalPVC would otherwise take its default, which
 // deletes the copy the author asked to keep.
@@ -164,6 +310,11 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 		if unrestorable == "" && !recorded {
 			unrestorable = fmt.Sprintf("Backup %s does not record the claim of disk %s", backup.Name, dv.DataVolumeName)
 		}
+		if unrestorable == "" {
+			if unrestorable, err = r.revertRefusal(ctx, restoreJob, backup); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		done, result, err := r.prepareSnapshotRevert(ctx, restoreJob, backup, unrestorable, target, opts)
 		if !done {
 			return result, err
@@ -220,6 +371,11 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 		unrestorable, err := r.vmSnapshotForRestore(ctx, backup, snapName)
 		if err != nil {
 			return ctrl.Result{}, err
+		}
+		if unrestorable == "" {
+			if unrestorable, err = r.revertRefusal(ctx, restoreJob, backup); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		if unrestorable == "" {
 			if res, err := r.recordVMRunStrategy(ctx, restoreJob, ns, vmName); err != nil || !res.IsZero() {
