@@ -218,6 +218,14 @@ func snapshotObjectMeta(j *backupsv1alpha1.BackupJob, res snapshotResources) (ma
 			appKindLabel:                            j.Spec.ApplicationRef.Kind,
 			appNameLabel:                            j.Spec.ApplicationRef.Name,
 		},
+		// Until a Backup stands for the snapshot, only the job accounts for
+		// it: deleting the job has to delete the snapshot too.
+		"ownerReferences": []any{map[string]any{
+			"apiVersion": backupsv1alpha1.GroupVersion.String(),
+			"kind":       "BackupJob",
+			"name":       j.Name,
+			"uid":        string(j.UID),
+		}},
 		"annotations": map[string]any{
 			snapshotJobUIDAnnotation:      string(j.UID),
 			underlyingResourcesAnnotation: string(raw),
@@ -537,15 +545,17 @@ func (r *BackupJobReconciler) ensureSnapshotBackup(ctx context.Context, j *backu
 	return existing, "", nil
 }
 
-// ownSnapshotByBackup makes the Backup the owner of its snapshot, so that
-// deleting the Backup deletes the snapshot even without this driver.
+// ownSnapshotByBackup moves a snapshot from its BackupJob to the Backup that
+// now stands for it: the snapshot outlives the job, and deleting the Backup
+// deletes it even without this driver.
 func (r *BackupJobReconciler) ownSnapshotByBackup(ctx context.Context, gvr schema.GroupVersionResource, obj *unstructured.Unstructured, backup *backupsv1alpha1.Backup) error {
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.UID == backup.UID {
-			return nil
-		}
+	if ownedBy(obj, "Backup") && !ownedBy(obj, "BackupJob") {
+		return nil
 	}
-	refs := append(obj.GetOwnerReferences(), metav1.OwnerReference{
+	refs := slices.DeleteFunc(obj.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+		return ref.Kind == "BackupJob" || ref.UID == backup.UID
+	})
+	refs = append(refs, metav1.OwnerReference{
 		APIVersion: backupsv1alpha1.GroupVersion.String(),
 		Kind:       "Backup",
 		Name:       backup.Name,
@@ -556,6 +566,11 @@ func (r *BackupJobReconciler) ownSnapshotByBackup(ctx context.Context, gvr schem
 		return fmt.Errorf("set Backup %s as owner of %s %s: %w", backup.Name, obj.GetKind(), obj.GetName(), err)
 	}
 	return nil
+}
+
+// ownedBy reports whether an object has an owner of the given backup API kind.
+func ownedBy(obj metav1.Object, kind string) bool {
+	return slices.ContainsFunc(obj.GetOwnerReferences(), func(ref metav1.OwnerReference) bool { return ref.Kind == kind })
 }
 
 // deleteFailedJobSnapshot deletes the snapshot a failed job created, so a
@@ -569,7 +584,7 @@ func (r *BackupJobReconciler) deleteFailedJobSnapshot(ctx context.Context, j *ba
 			}
 			return err
 		}
-		if obj.GetAnnotations()[snapshotJobUIDAnnotation] != string(j.UID) || len(obj.GetOwnerReferences()) > 0 {
+		if obj.GetAnnotations()[snapshotJobUIDAnnotation] != string(j.UID) || ownedBy(obj, "Backup") {
 			continue
 		}
 		if err := r.Resource(gvr).Namespace(j.Namespace).Delete(ctx, j.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {

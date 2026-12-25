@@ -194,6 +194,11 @@ func TestReconcileSnapshot_VMDisk(t *testing.T) {
 		t.Errorf("class %q, want the default class of the disk's driver", got)
 	}
 
+	// Deleting the job now has to take the unfinished snapshot with it.
+	if refs := vs.GetOwnerReferences(); len(refs) != 1 || refs[0].Kind != "BackupJob" || refs[0].UID != snapJobUID {
+		t.Errorf("VolumeSnapshot owners %+v while the job runs, want the BackupJob", refs)
+	}
+
 	// Not ready: the job waits and creates nothing more.
 	if j = reconcileSnapshotJob(t, r); j.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning || j.Status.BackupRef != nil {
 		t.Fatalf("job moved on before the snapshot was ready: %+v", j.Status)
