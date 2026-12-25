@@ -1,0 +1,11 @@
+{{- if eq (include "clickhouse.tls.enabled" .) "true" }}
+apiVersion: internal.cozystack.io/v1alpha1
+kind: TenantProjection
+metadata:
+  name: {{ .Release.Name }}-ca
+spec:
+  projections:
+    - type: CACert
+      sourceSecretName: {{ .Release.Name }}.ca-tls
+      sourceKey: ca.crt
+{{- end }}
