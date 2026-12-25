@@ -1016,3 +1016,53 @@ func TestSnapshotRestore_SpecEditedAfterTheStart(t *testing.T) {
 		t.Errorf("the VirtualMachineRestore was kept: %v", err)
 	}
 }
+
+func TestSnapshotRestore_WaitsForARunningBackupJob(t *testing.T) {
+	started := metav1.Now()
+	for _, tc := range []struct {
+		name  string
+		app   string
+		at    *metav1.Time
+		phase backupsv1alpha1.BackupJobPhase
+		age   time.Duration
+		want  backupsv1alpha1.RestoreJobPhase
+	}{
+		{name: "running", app: "web", at: &started, phase: backupsv1alpha1.BackupJobPhaseRunning, want: backupsv1alpha1.RestoreJobPhasePending},
+		{name: "running for too long", app: "web", at: &started, phase: backupsv1alpha1.BackupJobPhaseRunning, age: restorePreparationDeadline + time.Minute, want: backupsv1alpha1.RestoreJobPhaseFailed},
+		{name: "not started", app: "web", phase: backupsv1alpha1.BackupJobPhasePending, want: backupsv1alpha1.RestoreJobPhaseRunning},
+		{name: "finished", app: "web", at: &started, phase: backupsv1alpha1.BackupJobPhaseSucceeded, want: backupsv1alpha1.RestoreJobPhaseRunning},
+		{name: "of another VM", app: "db", at: &started, phase: backupsv1alpha1.BackupJobPhaseRunning, want: backupsv1alpha1.RestoreJobPhaseRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, backup := vmRevertFixture(t)
+			ctx := context.Background()
+			job := snapshotBackupJob(vmInstanceKind, tc.app)
+			job.Status.StartedAt, job.Status.Phase = tc.at, tc.phase
+			if err := r.Create(ctx, job); err != nil {
+				t.Fatalf("create BackupJob: %v", err)
+			}
+			rj := &backupsv1alpha1.RestoreJob{}
+			_ = r.Get(ctx, client.ObjectKey{Namespace: snapNS, Name: "rj"}, rj)
+			rj.CreationTimestamp = metav1.NewTime(time.Now().Add(-tc.age))
+			if err := r.Update(ctx, rj); err != nil {
+				t.Fatalf("age RestoreJob: %v", err)
+			}
+			if rj = runSnapshotRestore(t, r, backup, 1); rj.Status.Phase != tc.want {
+				t.Fatalf("phase %q (%s), want %q", rj.Status.Phase, rj.Status.Message, tc.want)
+			}
+			if tc.want != backupsv1alpha1.RestoreJobPhaseRunning && snapHRSuspended(t, r, "vm-instance-web") {
+				t.Errorf("preparation started under the BackupJob")
+			}
+			if tc.want != backupsv1alpha1.RestoreJobPhasePending {
+				return
+			}
+			if err := r.Delete(ctx, job); err != nil {
+				t.Fatalf("delete BackupJob: %v", err)
+			}
+			rj = runSnapshotRestore(t, r, backup, 1)
+			if c := meta.FindStatusCondition(rj.Status.Conditions, "Ready"); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning || c != nil {
+				t.Errorf("phase %q, Ready %+v once the BackupJob is gone, want Running and no wait left", rj.Status.Phase, c)
+			}
+		})
+	}
+}

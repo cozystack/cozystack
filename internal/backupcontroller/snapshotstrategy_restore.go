@@ -108,9 +108,18 @@ func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, res
 	}
 
 	if restoreJob.Status.StartedAt == nil {
+		running, err := backupRunningFor(ctx, r.apiReader(), r.Client, restoreJob)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if running != "" {
+			return r.waitForBackupJob(ctx, restoreJob, running)
+		}
 		now := metav1.Now()
 		restoreJob.Status.StartedAt = &now
 		restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseRunning
+		// It would go on saying the job waits for a BackupJob.
+		meta.RemoveStatusCondition(&restoreJob.Status.Conditions, "Ready")
 		meta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
 			Type: restoreCondAccepted, Status: metav1.ConditionTrue, Reason: "Started", ObservedGeneration: restoreJob.Generation,
 			Message: fmt.Sprintf("Restoring Backup %s into %s %s", backup.Name, target.AppKind, target.AppName),
@@ -310,6 +319,23 @@ func parseSnapshotRestoreOptions(raw *runtime.RawExtension) (RestoreOptions, err
 	dec := json.NewDecoder(bytes.NewReader(raw.Raw))
 	dec.DisallowUnknownFields()
 	return opts, dec.Decode(&opts)
+}
+
+// waitForBackupJob keeps a restore that has not started waiting for a backup
+// of the same application, and gives up after restorePreparationDeadline.
+func (r *RestoreJobReconciler) waitForBackupJob(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backupJob string) (ctrl.Result, error) {
+	msg := fmt.Sprintf("BackupJob %s of the same application is running", backupJob)
+	if time.Since(restoreJob.CreationTimestamp.Time) > restorePreparationDeadline {
+		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("%s and did not finish within %s; nothing was changed", msg, restorePreparationDeadline))
+	}
+	restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhasePending
+	meta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+		Type: "Ready", Status: metav1.ConditionFalse, Reason: "BackupInProgress", Message: "waiting: " + msg,
+	})
+	if err := r.Status().Update(ctx, restoreJob); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: RestoreInProgressRequeue}, nil
 }
 
 // prepareSnapshotRevert runs the in-place preparation the Velero strategy
