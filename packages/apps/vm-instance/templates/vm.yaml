@@ -339,6 +339,18 @@ spec:
       {{-   fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, from 0 to 9223372036854775807, got %v" $grace) }}
       {{- end }}
       terminationGracePeriodSeconds: {{ int64 $grace }}
+      {{- /* The cloud-init metadata names the guest after the VM, and the RHEL
+             family takes that name over a short hostname set in the user data.
+             Naming the VMI the same way makes both agree. A hostname with a dot
+             and an fqdn win over the metadata by themselves. */}}
+      {{- $cloudInit := .Values.cloudInit | default "" }}
+      {{- if hasPrefix "#cloud-config" $cloudInit }}
+      {{-   $userData := fromYaml $cloudInit }}
+      {{-   $hostname := $userData.hostname | default "" | toString }}
+      {{-   if and (not $userData.fqdn) (le (len $hostname) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $hostname) }}
+      hostname: {{ $hostname | quote }}
+      {{-   end }}
+      {{- end }}
 
       {{- include "virtual-machine.nodeAffinity" . | nindent 6 }}
 
