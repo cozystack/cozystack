@@ -8,6 +8,7 @@ release:
 templates:
   - templates/vm.yaml
   - templates/portclaim.yaml
+  - templates/secret-network-config.yaml
 set:
   fullnameOverride: test-vm
   instanceType: ""
@@ -27,6 +28,12 @@ kubernetesProvider:
         version: v1
         resource: ips
       namespaced: false
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: portclaims
+      namespaced: true
   objects:
     - apiVersion: kubeovn.io/v1
       kind: IP
@@ -35,6 +42,14 @@ kubernetesProvider:
       spec:
         macAddress: "00:00:5E:00:53:01"
         ipAddress: "192.0.2.10"
+    # The chart lists PortClaims, and the fake client can list a kind only when
+    # an object of it is present. This one belongs to another VM.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: another-vm
+        namespace: tenant-test
+      spec: {}
 tests:
   - it: leaves the address to the platform by default
     template: templates/vm.yaml
@@ -88,8 +103,8 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       macAddress: "00:50:56:00:00:0A"
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     asserts:
       - equal:
           path: spec
@@ -165,3 +180,40 @@ tests:
       - equal:
           path: spec
           value: {}
+
+  # The computed address of an additional interface must not follow it.
+  - it: gives the address to the pod interface only on cozyplane
+    template: templates/portclaim.yaml
+    capabilities: *cozyplane
+    set:
+      macAddress: "00:50:56:00:00:0a"
+      primaryNetwork:
+        name: mynet
+      networks:
+        - name: second
+    asserts:
+      - equal:
+          path: spec.mac
+          value: "00:50:56:00:00:0a"
+        documentIndex: 0
+      - matchRegex:
+          path: spec.mac
+          pattern: "^02:"
+        documentIndex: 1
+
+  # cloud-init finds the interface by its MAC to add the further addresses.
+  - it: matches the interface by the requested address in network-data
+    template: templates/secret-network-config.yaml
+    capabilities: *cozyplane
+    set:
+      macAddress: "00:50:56:00:00:0A"
+      netplanDhcp: true
+      primaryNetwork:
+        name: mynet
+        extraAddresses:
+          - name: web
+            ip: 10.0.0.6
+    asserts:
+      - matchRegex:
+          path: stringData.networkdata
+          pattern: "00:50:56:00:00:0a"

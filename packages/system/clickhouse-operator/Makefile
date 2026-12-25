@@ -3,6 +3,9 @@ export NAMESPACE=cozy-clickhouse-operator
 
 include ../../../hack/package.mk
 
+test:
+	helm unittest .
+
 update:
 	rm -rf charts
 	helm repo add clickhouse-operator https://docs.altinity.com/clickhouse-operator/
