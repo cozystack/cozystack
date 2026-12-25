@@ -288,7 +288,9 @@ func TestCleanupUnfinishedNewDisk_TargetWithoutKind(t *testing.T) {
 	if _, err := getVMDisk(r, "copy"); err != nil {
 		t.Fatalf("VMDisk copy not created: %v", err)
 	}
-	r.cleanupUnfinishedNewDisk(context.Background(), rj)
+	if err := r.cleanupUnfinishedNewDisk(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupUnfinishedNewDisk: %v", err)
+	}
 	if _, err := getVMDisk(r, "copy"); !apierrors.IsNotFound(err) {
 		t.Errorf("the unfinished VMDisk was kept: %v", err)
 	}

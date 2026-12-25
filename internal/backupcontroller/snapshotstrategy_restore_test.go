@@ -341,7 +341,7 @@ func TestSnapshotRestore_VMInstanceRevertsInPlace(t *testing.T) {
 	}
 
 	completeVMRestore(t, r)
-	rj = runSnapshotRestore(t, r, backup, 3)
+	runSnapshotRestore(t, r, backup, 3)
 	pvc := &corev1.PersistentVolumeClaim{}
 	_ = r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "vm-disk-root"}, pvc)
 	if pvc.Annotations[cdiPopulatedForAnnotation] != "vm-disk-root" {
