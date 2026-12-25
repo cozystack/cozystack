@@ -36,6 +36,14 @@ edit() {
   rm -f "$file.redact"
 }
 
+# Any change to an upstream file has to be read by a person before the build
+# accepts it: a line pattern cannot list every form an environment dump takes.
+pin() {
+  [ "$(sha256sum <"$1" | cut -d' ' -f1)" = "$2" ] || fail "upstream $(basename "$1") changed, re-read it and update the pin"
+}
+pin "$entrypoint" a8d756dc4d5948b519fd4b6d6d7c50471e697e158443e346ae4ecce31d4c2d5d
+pin "$nginx_conf" 070a5654619128c9f2fb857f758b11a4b02f2d725c265175c6c951bcfac939c2
+
 grep -qx '  alertad key --all' "$entrypoint" || fail "'alertad key --all' not found in $entrypoint"
 grep -qx '  alertad user --all --password "${ADMIN_PASSWORD}" || true' "$entrypoint" \
   || fail "admin user creation not found in $entrypoint"
