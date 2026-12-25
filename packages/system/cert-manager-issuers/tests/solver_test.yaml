@@ -68,6 +68,31 @@ tests:
           path: spec.acme.solvers[0].http01.gatewayHTTPRoute.parentRefs[0].name
           value: cozystack
 
+  # Without this parent no challenge for a name under the apex is answered
+  # while the publishing Gateway runs certMode http01.
+  - it: the gatewayHTTPRoute solver also names the ACME ListenerSet of the publishing Gateway
+    set:
+      _cluster:
+        solver: http01
+        expose-ingress: tenant-publishing
+        gateway-enabled: "true"
+    asserts:
+      - documentIndex: 0
+        equal: &acmeParentRefs
+          path: spec.acme.solvers[0].http01.gatewayHTTPRoute.parentRefs
+          value:
+            - group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-publishing
+              sectionName: http
+            - group: gateway.networking.k8s.io
+              kind: ListenerSet
+              name: cozystack-acme
+              namespace: tenant-publishing
+      - documentIndex: 1
+        equal: *acmeParentRefs
+
   - it: solver=dns01 is unaffected by gateway-enabled flag
     set:
       _cluster:
