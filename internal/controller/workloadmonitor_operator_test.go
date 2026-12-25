@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -172,6 +174,100 @@ func TestPerconaServerMongoDBNotReady(t *testing.T) {
 				t.Errorf("perconaServerMongoDBNotReady() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// withStorage sets the sizes in the spec, keyed by replica set name with "cfg"
+// for the config servers, and records requested in the annotation as is.
+func withStorage(obj *unstructured.Unstructured, requested string, sizes map[string]any) *unstructured.Unstructured {
+	if requested != "" {
+		obj.SetAnnotations(map[string]string{cozyv1alpha1.WorkloadMonitorRequestedStorageAnnotation: requested})
+	}
+	volumeSpec := func(size any) map[string]any {
+		if size == nil {
+			return map[string]any{"emptyDir": map[string]any{}}
+		}
+		return map[string]any{"persistentVolumeClaim": map[string]any{
+			"resources": map[string]any{"requests": map[string]any{"storage": size}},
+		}}
+	}
+	spec := map[string]any{}
+	var replsets []any
+	for _, name := range slices.Sorted(maps.Keys(sizes)) {
+		if name == "cfg" {
+			spec["sharding"] = map[string]any{"configsvrReplSet": map[string]any{"volumeSpec": volumeSpec(sizes[name])}}
+			continue
+		}
+		replsets = append(replsets, map[string]any{"name": name, "volumeSpec": volumeSpec(sizes[name])})
+	}
+	spec["replsets"] = replsets
+	obj.Object["spec"] = spec
+	return obj
+}
+
+func TestPerconaServerMongoDBNotReady_RefusedResize(t *testing.T) {
+	const hint = "; the operator could not expand the volumes: check the storage quota and that the StorageClass allows expansion, then set the old size back and raise it again, or request a different size"
+	cases := []struct {
+		name      string
+		requested string
+		sizes     map[string]any
+		want      string
+	}{
+		{"applied", `{"rs0":"2Gi"}`, map[string]any{"rs0": "2Gi"}, ""},
+		{"applied, written in another unit", `{"rs0":"2Gi"}`, map[string]any{"rs0": "2048Mi"}, ""},
+		// The chart renders a size given in bytes as a float.
+		{"applied, given in bytes", `{"rs0":"1.073741824e+09"}`, map[string]any{"rs0": "1Gi"}, ""},
+		{"applied, a number in the spec", `{"rs0":"1Gi"}`, map[string]any{"rs0": int64(1073741824)}, ""},
+		{"put back", `{"rs0":"2Gi"}`, map[string]any{"rs0": "1Gi"},
+			"PerconaServerMongoDB m kept the old storage size: replset rs0 has 1Gi, requested 2Gi" + hint},
+		// "10Gi" sorts before "9Gi" as a string.
+		{"put back, compared as quantities", `{"rs0":"10Gi"}`, map[string]any{"rs0": "9Gi"},
+			"PerconaServerMongoDB m kept the old storage size: replset rs0 has 9Gi, requested 10Gi" + hint},
+		{"put back on one shard", `{"cfg":"3Gi","rs0":"10Gi","rs1":"20Gi"}`, map[string]any{"cfg": "3Gi", "rs0": "10Gi", "rs1": "15Gi"},
+			"PerconaServerMongoDB m kept the old storage size: replset rs1 has 15Gi, requested 20Gi" + hint},
+		{"put back on the config servers and a shard", `{"cfg":"5Gi","rs0":"20Gi"}`, map[string]any{"cfg": "3Gi", "rs0": "10Gi"},
+			"PerconaServerMongoDB m kept the old storage size: replset cfg has 3Gi, requested 5Gi; replset rs0 has 10Gi, requested 20Gi" + hint},
+		{"raised in the resource by hand", `{"rs0":"1Gi"}`, map[string]any{"rs0": "2Gi"}, ""},
+		{"rendered by a chart that records no size", "", map[string]any{"rs0": "1Gi"}, ""},
+		{"a replica set with no recorded size", `{"rs0":"1Gi"}`, map[string]any{"rs0": "1Gi", "rs1": "1Gi"}, ""},
+		{"a replica set without a claim", `{"rs0":"1Gi"}`, map[string]any{"rs0": nil}, ""},
+		{"unreadable record", `{`, map[string]any{"rs0": "1Gi"},
+			"PerconaServerMongoDB m: reading annotation workloads.cozystack.io/requested-storage: unexpected end of JSON input"},
+		{"unreadable requested size", `{"rs0":"big"}`, map[string]any{"rs0": "1Gi"},
+			`PerconaServerMongoDB m: reading the requested storage "big" of replset rs0: ` + resource.ErrFormatWrong.Error()},
+		{"unreadable requested size of the config servers", `{"cfg":"big","rs0":"1Gi"}`, map[string]any{"cfg": "3Gi", "rs0": "1Gi"},
+			`PerconaServerMongoDB m: reading the requested storage "big" of replset cfg: ` + resource.ErrFormatWrong.Error()},
+		{"unreadable size in the spec", `{"rs0":"1Gi"}`, map[string]any{"rs0": "big"},
+			`PerconaServerMongoDB m: reading the storage "big" of replset rs0: ` + resource.ErrFormatWrong.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := withStorage(newPerconaServerMongoDB("m", nil, 3, psmdbStatus("ready", 3, "")), tc.requested, tc.sizes)
+			if got := perconaServerMongoDBNotReady(obj); got != tc.want {
+				t.Errorf("perconaServerMongoDBNotReady() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A volume the CSI driver expands after the operator gave up on it leaves the
+// operator failing on the size it put back itself, so its error alone would not
+// mention the size the tenant asked for.
+func TestPerconaServerMongoDBNotReady_RefusedResizeFollowsTheOperatorState(t *testing.T) {
+	const refused = "; PerconaServerMongoDB m kept the old storage size: replset rs0 has 1Gi, requested 2Gi; "
+	const smaller = "Error: requested storage (1Gi) is less than actual storage (2Gi)"
+	for _, tc := range []struct {
+		status map[string]any
+		want   string
+	}{
+		{psmdbStatus("error", 3, smaller), "PerconaServerMongoDB m: " + smaller + refused},
+		{psmdbStatus("ready", 2, ""), "PerconaServerMongoDB m has not applied its current spec yet" + refused},
+		{psmdbStatus("initializing", 3, ""), "PerconaServerMongoDB m is initializing" + refused},
+	} {
+		obj := withStorage(newPerconaServerMongoDB("m", nil, 3, tc.status), `{"rs0":"2Gi"}`, map[string]any{"rs0": "1Gi"})
+		if got := perconaServerMongoDBNotReady(obj); !strings.HasPrefix(got, tc.want) {
+			t.Errorf("perconaServerMongoDBNotReady() = %q, want it to start with %q", got, tc.want)
+		}
 	}
 }
 
@@ -646,6 +742,10 @@ func TestTryStartKindWatch_MissingKindQueuesMonitorsWithAVerdictOnce(t *testing.
 // application reported WorkloadsReady=True for the first one. Its conditions
 // keep a ready=True from the first rollout next to state initializing, so the
 // state is the field to read.
+//
+// The refused resize was read off the same operator version a minute after the
+// size went from 1Gi to 2Gi under a requests.storage quota of 1536Mi; the
+// last-applied annotation of kubectl is left out.
 func TestReconcile_LivePerconaServerMongoDB(t *testing.T) {
 	for _, tc := range []struct {
 		file        string
@@ -654,6 +754,8 @@ func TestReconcile_LivePerconaServerMongoDB(t *testing.T) {
 	}{
 		{"testdata/psmdb-initializing.json", false, "PerconaServerMongoDB mongodb-test is initializing"},
 		{"testdata/psmdb-ready.json", true, ""},
+		{"testdata/psmdb-resize-refused.json", false, "PerconaServerMongoDB mongodb-test kept the old storage size: replset rs0 has 1Gi, requested 2Gi" +
+			"; the operator could not expand the volumes: check the storage quota and that the StorageClass allows expansion, then set the old size back and raise it again, or request a different size"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			raw, err := os.ReadFile(tc.file)
