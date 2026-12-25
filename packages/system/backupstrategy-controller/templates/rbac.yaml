@@ -259,10 +259,10 @@ rules:
   resources: ["storageclasses"]
   verbs: ["get"]
 # A VMDisk snapshot is a CSI VolumeSnapshot, of the default class of the
-# disk's driver.
+# disk's driver. Listed to count the ones an application already has.
 - apiGroups: ["snapshot.storage.k8s.io"]
   resources: ["volumesnapshots"]
-  verbs: ["get", "create", "update", "delete"]
+  verbs: ["get", "list", "create", "update", "delete"]
 - apiGroups: ["snapshot.storage.k8s.io"]
   resources: ["volumesnapshotclasses"]
   verbs: ["get", "list"]
@@ -270,7 +270,7 @@ rules:
 # VirtualMachineRestore.
 - apiGroups: ["snapshot.kubevirt.io"]
   resources: ["virtualmachinesnapshots"]
-  verbs: ["get", "create", "update", "delete"]
+  verbs: ["get", "list", "create", "update", "delete"]
 - apiGroups: ["snapshot.kubevirt.io"]
   resources: ["virtualmachinerestores"]
   verbs: ["get", "create", "delete"]

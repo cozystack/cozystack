@@ -105,6 +105,15 @@ tests:
             name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
             value: Snapshot/cozy-default-snapshot
 
+  - it: "the number of snapshots per application is bounded by default"
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_SNAPSHOTS_PER_APPLICATION
+            value: "10"
+
   - it: "takes and reverts snapshots: VolumeSnapshots, VM snapshots and restores, claims, new disks"
     # The driver goes through the dynamic client, which the Go unit tests run
     # with no authorization, so a missing verb only shows up on a cluster.
@@ -115,7 +124,7 @@ tests:
           content:
             apiGroups: ["snapshot.storage.k8s.io"]
             resources: ["volumesnapshots"]
-            verbs: ["get", "create", "update", "delete"]
+            verbs: ["get", "list", "create", "update", "delete"]
       - contains:
           path: rules
           content:
@@ -127,7 +136,7 @@ tests:
           content:
             apiGroups: ["snapshot.kubevirt.io"]
             resources: ["virtualmachinesnapshots"]
-            verbs: ["get", "create", "update", "delete"]
+            verbs: ["get", "list", "create", "update", "delete"]
       - contains:
           path: rules
           content:

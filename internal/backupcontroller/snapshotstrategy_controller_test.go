@@ -597,3 +597,36 @@ func TestReconcileBackupJob_FailedSnapshotJobIsSweptWhateverItsClass(t *testing.
 		})
 	}
 }
+
+func TestReconcileSnapshot_LimitPerApplication(t *testing.T) {
+	existing := func(name, app string) *unstructured.Unstructured {
+		u := readyVolumeSnapshot(true)
+		u.SetName(name)
+		u.SetLabels(map[string]string{appKindLabel: vmDiskAppKind, appNameLabel: app})
+		return u
+	}
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  backupsv1alpha1.BackupJobPhase
+	}{
+		{name: "at the limit", limit: 2, want: backupsv1alpha1.BackupJobPhaseFailed},
+		{name: "below it, not counting another disk's", limit: 3, want: backupsv1alpha1.BackupJobPhaseRunning},
+		{name: "no limit", want: backupsv1alpha1.BackupJobPhaseRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapshotBackupJobReconciler(append(diskClaim("data"), snapshotBackupJob(vmDiskAppKind, "data"), snapshotStrategy()),
+				volumeSnapshotClass("linstor-snapshots", csiDriver, true),
+				existing("one", "data"), existing("two", "data"), existing("three", "other"))
+			r.SnapshotsPerApplication = tc.limit
+			j := reconcileSnapshotJob(t, r)
+			if j.Status.Phase != tc.want || (tc.want == backupsv1alpha1.BackupJobPhaseFailed) != strings.Contains(j.Status.Message, "already has 2 snapshots") {
+				t.Fatalf("job %q %q, want %s", j.Status.Phase, j.Status.Message, tc.want)
+			}
+			// Nothing is deleted to make room.
+			if _, err := r.Resource(volumeSnapshotGVR).Namespace(snapNS).Get(context.Background(), "one", metav1.GetOptions{}); err != nil {
+				t.Errorf("an existing snapshot is gone: %v", err)
+			}
+		})
+	}
+}

@@ -70,6 +70,10 @@ spec:
         - name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
           value: Snapshot/cozy-default-snapshot
         {{- end }}
+        # Applies to every Snapshot strategy, an administrator's own included,
+        # so it does not depend on snapshot.enabled.
+        - name: BACKUP_SNAPSHOTS_PER_APPLICATION
+          value: {{ .Values.snapshot.maxPerApplication | int | quote }}
         - name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAME
           value: {{ .Release.Name | quote }}
         - name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAMESPACE

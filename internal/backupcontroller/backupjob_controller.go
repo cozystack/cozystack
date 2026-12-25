@@ -40,6 +40,11 @@ type BackupJobReconciler struct {
 	// SetupWithManager.
 	APIReader client.Reader
 
+	// SnapshotsPerApplication is the most in-storage snapshots kept of one
+	// application; a BackupJob that would take another one fails. Zero sets no
+	// limit.
+	SnapshotsPerApplication int
+
 	// newS3ObjectLister overrides the S3 client used to measure artifact
 	// sizes; nil means a real minio client. Set by unit tests.
 	newS3ObjectLister func(conn s3Connection) (s3ObjectLister, error)

@@ -271,6 +271,10 @@ snapshot:
   # strategy, so no new snapshot can be taken; Backups taken before stay and
   # can still be restored and deleted.
   enabled: false
+  # Most snapshots kept of one VMInstance or one VMDisk, whether a tenant or a
+  # Plan took them. A BackupJob over the limit fails and nothing is deleted to
+  # make room: only an administrator can delete a Backup. 0 sets no limit.
+  maxPerApplication: 10
   # How long a snapshot may take to become ready before the BackupJob fails.
   # For a VMInstance KubeVirt thaws the guest filesystems when it passes.
   failureDeadline: 5m

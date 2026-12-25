@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"strconv"
 	"strings"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -255,11 +256,20 @@ func main() {
 		}
 	}
 
+	var snapshotsPerApplication int
+	if v := os.Getenv("BACKUP_SNAPSHOTS_PER_APPLICATION"); v != "" {
+		if snapshotsPerApplication, err = strconv.Atoi(v); err != nil {
+			setupLog.Error(err, "invalid BACKUP_SNAPSHOTS_PER_APPLICATION")
+			os.Exit(1)
+		}
+	}
+
 	if err = (&backupcontroller.BackupJobReconciler{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		Recorder:          mgr.GetEventRecorderFor("backup-controller"),
-		CredentialsConfig: credentialsConfig,
+		Client:                  mgr.GetClient(),
+		Scheme:                  mgr.GetScheme(),
+		Recorder:                mgr.GetEventRecorderFor("backup-controller"),
+		CredentialsConfig:       credentialsConfig,
+		SnapshotsPerApplication: snapshotsPerApplication,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BackupJob")
 		os.Exit(1)

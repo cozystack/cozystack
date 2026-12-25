@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -132,11 +133,13 @@ func (r *BackupJobReconciler) reconcileSnapshot(ctx context.Context, j *backupsv
 	obj, err := r.Resource(gvr).Namespace(j.Namespace).Get(ctx, j.Name, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		var msg string
-		if appKind == vmDiskAppKind {
-			msg, err = r.createVolumeSnapshot(ctx, j)
-		} else {
-			msg, err = r.createVMSnapshot(ctx, j, strategy)
+		msg, err := r.snapshotLimitReached(ctx, j, gvr)
+		if err == nil && msg == "" {
+			if appKind == vmDiskAppKind {
+				msg, err = r.createVolumeSnapshot(ctx, j)
+			} else {
+				msg, err = r.createVMSnapshot(ctx, j, strategy)
+			}
 		}
 		if err != nil {
 			return ctrl.Result{}, err
@@ -219,6 +222,32 @@ func (r *BackupJobReconciler) reconcileSnapshot(ctx context.Context, j *backupsv
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// snapshotLimitReached says why another snapshot of the application is
+// refused, or "". The snapshots are counted rather than the Backups: they are
+// what holds the space, and one whose Backup is being deleted still does. The
+// newest run is the one refused, since deleting an older snapshot to make room
+// would take away a recovery point nobody asked to lose.
+func (r *BackupJobReconciler) snapshotLimitReached(ctx context.Context, j *backupsv1alpha1.BackupJob, gvr schema.GroupVersionResource) (string, error) {
+	if r.SnapshotsPerApplication <= 0 {
+		return "", nil
+	}
+	app := j.Spec.ApplicationRef
+	list, err := r.Resource(gvr).Namespace(j.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: labels.Set{appKindLabel: app.Kind, appNameLabel: app.Name}.String(),
+	})
+	if err != nil {
+		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("list %s: %w", gvr.Resource, err)
+	}
+	if len(list.Items) < r.SnapshotsPerApplication {
+		return "", nil
+	}
+	return fmt.Sprintf("%s %s already has %d snapshots, the most this platform keeps per application; an administrator has to delete one of their Backups or raise the limit",
+		app.Kind, app.Name, len(list.Items)), nil
 }
 
 // snapshotObjectMeta is the metadata every snapshot object this driver
