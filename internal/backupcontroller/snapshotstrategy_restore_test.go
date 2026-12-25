@@ -200,6 +200,9 @@ func TestSnapshotRestore_RefusesWhatItDoesNotSupport(t *testing.T) {
 		{name: "into another namespace", kind: vmDiskAppKind, opts: `{"targetNamespace":"tenant-other"}`, want: "its own namespace"},
 		{name: "a new disk in another namespace", kind: vmDiskAppKind, opts: `{"targetNamespace":"tenant-other"}`,
 			target: &corev1.TypedLocalObjectReference{Kind: vmDiskAppKind, Name: "copy"}, want: "its own namespace"},
+		{name: "a target of another API group", kind: vmDiskAppKind,
+			target: &corev1.TypedLocalObjectReference{APIGroup: new("other.example.org"), Kind: vmDiskAppKind, Name: "data"}, want: `apiGroup "other.example.org"`},
+		{name: "a misspelt option", kind: vmDiskAppKind, opts: `{"keepOriginalPvcs":true}`, want: "unknown field"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			objKind := volumeSnapshotKind

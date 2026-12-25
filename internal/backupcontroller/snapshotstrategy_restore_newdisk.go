@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -252,36 +253,37 @@ func (r *RestoreJobReconciler) failNewDiskRestore(ctx context.Context, restoreJo
 // removeNewDisk deletes the VMDisk and the claim this job created for a new
 // disk, and nothing else: each is checked for the job's UID first, and
 // deleted with that object's UID as a precondition. It returns what it could
-// not remove.
+// not remove, or could not read to tell.
 func (r *RestoreJobReconciler) removeNewDisk(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, ns, diskName string) string {
-	var left string
-	if disk, err := r.Resource(vmDiskGVR).Namespace(ns).Get(ctx, diskName, metav1.GetOptions{}); err == nil && createdByRestoreJob(disk, restoreJob) {
+	var left []string
+	disk, err := r.Resource(vmDiskGVR).Namespace(ns).Get(ctx, diskName, metav1.GetOptions{})
+	if err == nil && createdByRestoreJob(disk, restoreJob) {
 		uid := disk.GetUID()
-		err := r.Resource(vmDiskGVR).Namespace(ns).Delete(ctx, diskName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
-		if err != nil && !apierrors.IsNotFound(err) {
-			left = "VMDisk " + diskName
-		}
+		err = r.Resource(vmDiskGVR).Namespace(ns).Delete(ctx, diskName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		left = append(left, "VMDisk "+diskName)
 	}
 	// The claim goes with the VMDisk once CDI adopted it; one never adopted
 	// has no owner and would stay.
 	pvc := &corev1.PersistentVolumeClaim{}
 	claimName := vmDiskNamePrefix + diskName
-	if err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: ns, Name: claimName}, pvc); err == nil && createdByRestoreJob(pvc, restoreJob) {
-		if err := r.Delete(ctx, pvc, client.Preconditions{UID: &pvc.UID}); err != nil && !apierrors.IsNotFound(err) {
-			if left != "" {
-				left += " and "
-			}
-			left += "PVC " + claimName
-		}
+	err = r.apiReader().Get(ctx, client.ObjectKey{Namespace: ns, Name: claimName}, pvc)
+	if err == nil && createdByRestoreJob(pvc, restoreJob) {
+		err = r.Delete(ctx, pvc, client.Preconditions{UID: &pvc.UID})
 	}
-	return left
+	if err != nil && !apierrors.IsNotFound(err) {
+		left = append(left, "PVC "+claimName)
+	}
+	return strings.Join(left, " and ")
 }
 
 // cleanupUnfinishedNewDisk removes a new disk a deleted RestoreJob left
 // unfinished. A disk the job finished restoring is the tenant's and stays.
 func (r *RestoreJobReconciler) cleanupUnfinishedNewDisk(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) {
 	ref := restoreJob.Spec.TargetApplicationRef
-	if ref == nil || ref.Kind != vmDiskAppKind || ref.Name == "" || restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded {
+	// An empty kind takes the Backup's, as resolveRestoreTarget reads it.
+	if ref == nil || (ref.Kind != "" && ref.Kind != vmDiskAppKind) || ref.Name == "" || restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded {
 		return
 	}
 	if left := r.removeNewDisk(ctx, restoreJob, restoreJob.Namespace, ref.Name); left != "" {

@@ -2,7 +2,9 @@
 package backupcontroller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,9 +41,15 @@ const (
 // reconcileSnapshotRestore reverts a VMDisk or a VMInstance in place to a
 // Snapshot Backup, or restores a VMDisk snapshot into a new VMDisk.
 func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup) (ctrl.Result, error) {
-	opts, err := parseRestoreOptions(restoreJob.Spec.Options)
+	opts, err := parseSnapshotRestoreOptions(restoreJob.Spec.Options)
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("invalid restore options: %v", err))
+	}
+	// resolveRestoreTarget keeps the kind and the name only, so a target of
+	// another API group would revert the application of the same name here.
+	if ref := restoreJob.Spec.TargetApplicationRef; ref != nil && ref.APIGroup != nil && *ref.APIGroup != vmDiskGVR.Group {
+		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+			"targetApplicationRef.apiGroup %q is not %q; nothing was changed", *ref.APIGroup, vmDiskGVR.Group))
 	}
 	target := resolveRestoreTarget(restoreJob, backup, opts)
 	appKind := backup.Spec.ApplicationRef.Kind
@@ -83,6 +92,19 @@ func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, res
 		return r.revertDiskSnapshot(ctx, restoreJob, backup, snapName, target, opts)
 	}
 	return r.revertVMSnapshot(ctx, restoreJob, backup, snapName, target, opts)
+}
+
+// parseSnapshotRestoreOptions is parseRestoreOptions that refuses an unknown
+// key: a misspelt keepOriginalPVC would otherwise take its default, which
+// deletes the copy the author asked to keep.
+func parseSnapshotRestoreOptions(raw *runtime.RawExtension) (RestoreOptions, error) {
+	var opts RestoreOptions
+	if raw == nil || len(raw.Raw) == 0 {
+		return opts, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw.Raw))
+	dec.DisallowUnknownFields()
+	return opts, dec.Decode(&opts)
 }
 
 // prepareSnapshotRevert runs the in-place preparation the Velero strategy
