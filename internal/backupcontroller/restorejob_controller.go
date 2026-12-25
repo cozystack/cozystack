@@ -182,7 +182,7 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		if ahead != "" {
 			return r.markRestoreJobFailedReason(ctx, restoreJob, ConditionReasonConcurrentRestore, fmt.Sprintf(
-				"RestoreJob %s is already restoring the same application; wait for it to finish, then create a new RestoreJob", ahead))
+				"RestoreJob %s is already restoring the same application or a disk of it; wait for it to finish, then create a new RestoreJob", ahead))
 		}
 	}
 
