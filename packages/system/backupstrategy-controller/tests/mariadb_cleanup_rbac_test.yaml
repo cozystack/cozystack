@@ -2,7 +2,8 @@ suite: RBAC of the MariaDB dump cleanup
 
 # Deleting a MariaDB Backup deletes its operator Backup once the dump is gone.
 # The Go unit tests run with no authorization, so a missing verb only shows up
-# on a cluster, where every such Backup would stay Terminating.
+# on a cluster, where every such Backup would stay Terminating. An operator
+# Restore whose MariaDB is gone is deleted before the dump.
 
 templates:
   - templates/rbac.yaml
@@ -12,7 +13,7 @@ release:
   namespace: cozy-backup-controller
 
 tests:
-  - it: "ClusterRole can delete operator Backups but not Restores"
+  - it: "ClusterRole can delete operator Backups and Restores"
     asserts:
       - contains:
           path: rules
@@ -25,4 +26,14 @@ tests:
           content:
             apiGroups: ["k8s.mariadb.com"]
             resources: ["restores"]
-            verbs: ["get", "list", "watch", "create"]
+            verbs: ["get", "list", "watch", "create", "delete"]
+  - it: "ClusterRole can read the MariaDB an operator Restore restores into"
+    # The cleanup reads it to tell a Restore that can still run from one whose
+    # MariaDB is gone; a ref may name another namespace.
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["k8s.mariadb.com"]
+            resources: ["mariadbs"]
+            verbs: ["get", "list", "watch"]

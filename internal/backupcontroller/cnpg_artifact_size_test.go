@@ -304,7 +304,10 @@ func TestCreateCNPGBackupArtifact_ExistingBackupSkipsProbe(t *testing.T) {
 			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: "pg"},
 		},
 	}
-	existing := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-retry"}}
+	existing := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-retry"},
+		Spec:       backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{cnpgBackupNameKey: "cnpg-bk"}},
+	}
 	l := &fakeS3Lister{objects: []s3ObjectInfo{{Key: "x", Size: 1}}}
 	r := reconcilerWithLister(t, l)
 	r.Client = newCNPGStrategyTestClient(t, existing, s3CredsSecret("tenant", "creds"))
@@ -327,7 +330,10 @@ func TestCreateCNPGBackupArtifact_AlreadyExistsRefetchReadsPastTheCache(t *testi
 			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: "pg"},
 		},
 	}
-	backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-race"}}
+	backup := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-race"},
+		Spec:       backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{cnpgBackupNameKey: "cnpg-bk"}},
+	}
 	store := newCNPGStrategyTestClient(t, backup)
 	r := &BackupJobReconciler{Client: staleCache(t, store), APIReader: notFoundOnce(t, store)}
 	rendered := &strategyv1alpha1.CNPGTemplate{BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://b/"}}

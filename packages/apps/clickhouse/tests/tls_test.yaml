@@ -1,0 +1,288 @@
+suite: clickhouse server TLS
+
+templates:
+  - templates/clickhouse.yaml
+  - templates/certmanager.yaml
+  - templates/tenant-projection.yaml
+
+release:
+  name: clickhouse-ch
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cozy.local
+  _namespace:
+    host: test.example.org
+
+tests:
+  - it: "default: no certificate, no anchor"
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/certmanager.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/tenant-projection.yaml
+
+  - it: "default: the installation is plaintext only and mounts no certificate"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - notExists:
+          path: spec.configuration.files["config.d/tls.xml"]
+      - notExists:
+          path: spec.templates.podTemplates[0].spec.volumes
+      - lengthEqual:
+          path: spec.templates.serviceTemplates[0].spec.ports
+          count: 2
+      - equal:
+          path: spec.configuration.users["backup/networks/ip"]
+          value: ["::/0"]
+
+  - it: "tls: null leaves TLS off"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      tls: null
+    asserts:
+      - notExists:
+          path: spec.configuration.files["config.d/tls.xml"]
+
+  - it: "tls.enabled serves TLS next to the plaintext ports"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      tls:
+        enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.configuration.files["config.d/tls.xml"]
+          pattern: "<https_port>8443</https_port>"
+      - matchRegex:
+          path: spec.configuration.files["config.d/tls.xml"]
+          pattern: "<tcp_port_secure>9440</tcp_port_secure>"
+      - matchRegex:
+          path: spec.configuration.files["config.d/tls.xml"]
+          pattern: "<certificateFile>/etc/clickhouse-server/tls/tls.crt</certificateFile>"
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].volumeMounts
+          content:
+            name: server-tls
+            mountPath: /etc/clickhouse-server/tls
+            readOnly: true
+      - contains:
+          path: spec.templates.podTemplates[0].spec.volumes
+          content:
+            name: server-tls
+            secret:
+              secretName: clickhouse-ch.tls
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
+      - equal:
+          path: spec.templates.serviceTemplates[0].spec.ports
+          value:
+            - name: http
+              port: 8123
+            - name: tcp
+              port: 9000
+            - name: https
+              port: 8443
+            - name: tcp-secure
+              port: 9440
+      - matchRegex:
+          path: spec.configuration.files["config.d/tls.xml"]
+          pattern: "<disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>"
+      # The operator's own flag would also move Distributed queries between
+      # replicas onto the TLS port.
+      - notExists:
+          path: spec.configuration.clusters[0].secure
+
+  - it: "the server certificate volume coexists with the backup volumes"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      tls:
+        enabled: true
+      backup:
+        enabled: true
+        useSystemBucket: true
+        endpointCA:
+          name: my-ca
+    asserts:
+      - lengthEqual:
+          path: spec.templates.podTemplates[0].spec.volumes
+          count: 3
+
+  - it: "the server certificate covers every name a client can dial"
+    template: templates/certmanager.yaml
+    documentSelector:
+      path: metadata.name
+      value: clickhouse-ch-tls
+    set:
+      tls:
+        enabled: true
+      shards: 2
+      replicas: 2
+    asserts:
+      - equal:
+          path: spec.secretName
+          value: clickhouse-ch.tls
+      - contains:
+          path: spec.dnsNames
+          content: chendpoint-clickhouse-ch.tenant-test.svc.cozy.local
+      - contains:
+          path: spec.dnsNames
+          content: chi-clickhouse-ch-clickhouse-1-1.tenant-test.svc.cozy.local
+      - contains:
+          path: spec.dnsNames
+          content: clickhouse-ch.test.example.org
+
+  - it: "without a tenant host the certificate covers the in-cluster names only"
+    template: templates/certmanager.yaml
+    documentSelector:
+      path: metadata.name
+      value: clickhouse-ch-tls
+    set:
+      tls:
+        enabled: true
+      _namespace: null
+    asserts:
+      - contains:
+          path: spec.dnsNames
+          content: chendpoint-clickhouse-ch
+      - notContains:
+          path: spec.dnsNames
+          content: "clickhouse-ch."
+
+  - it: "the CA keeps its key across renewals"
+    template: templates/certmanager.yaml
+    documentSelector:
+      path: spec.isCA
+      value: true
+    set:
+      tls:
+        enabled: true
+    asserts:
+      - equal:
+          path: spec.isCA
+          value: true
+      - equal:
+          path: spec.secretName
+          value: clickhouse-ch.ca-tls
+      - equal:
+          path: spec.privateKey.rotationPolicy
+          value: Never
+
+  - it: "the server certificate is signed by the CA the anchor comes from"
+    template: templates/certmanager.yaml
+    set:
+      tls:
+        enabled: true
+    asserts:
+      - equal:
+          path: metadata.name
+          value: clickhouse-ch-ca
+        documentSelector:
+          path: spec.ca.secretName
+          value: clickhouse-ch.ca-tls
+      - equal:
+          path: spec.issuerRef.name
+          value: clickhouse-ch-ca
+        documentSelector:
+          path: metadata.name
+          value: clickhouse-ch-tls
+
+  - it: "the trust anchor is projected from the CA Secret"
+    template: templates/tenant-projection.yaml
+    set:
+      tls:
+        enabled: true
+    asserts:
+      - equal:
+          path: spec.projections
+          value:
+            - type: CACert
+              sourceSecretName: clickhouse-ch.ca-tls
+              sourceKey: ca.crt
+      - notExists:
+          path: metadata.ownerReferences
+
+  - it: "a schedule left over beside useSystemBucket renders no CronJob and does not widen the backup account"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      tls:
+        enabled: true
+      backup:
+        enabled: true
+        useSystemBucket: true
+        schedule: "0 2 * * *"
+    asserts:
+      - equal:
+          path: spec.configuration.users["backup/networks/ip"]
+          value: ["127.0.0.1", "::1"]
+
+  - it: "a schedule with backups disabled does not widen the backup account"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      tls:
+        enabled: true
+      backup:
+        enabled: false
+        schedule: "0 2 * * *"
+    asserts:
+      - equal:
+          path: spec.configuration.users["backup/networks/ip"]
+          value: ["127.0.0.1", "::1"]
+
+  - it: "TLS without the legacy CronJob confines the backup account to the pod"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      tls:
+        enabled: true
+      backup:
+        enabled: true
+        schedule: ""
+    asserts:
+      - equal:
+          path: spec.configuration.users["backup/networks/ip"]
+          value: ["127.0.0.1", "::1"]
+
+  - it: "TLS with the legacy CronJob keeps the backup account to private networks"
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      tls:
+        enabled: true
+      backup:
+        enabled: true
+        schedule: "0 2 * * *"
+    asserts:
+      - contains:
+          path: spec.configuration.users["backup/networks/ip"]
+          content: "10.0.0.0/8"
+      - notContains:
+          path: spec.configuration.users["backup/networks/ip"]
+          content: "::/0"

@@ -2,12 +2,14 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,13 +19,18 @@ import (
 
 var perconaServerMongoDBGVK = schema.GroupVersionKind{Group: "psmdb.percona.com", Version: "v1", Kind: "PerconaServerMongoDB"}
 
+// psmdbConfigReplsetName is the name the PSMDB operator gives the config server
+// replica set, whose entry in the spec carries none.
+const psmdbConfigReplsetName = "cfg"
+
 // operatorKind is a resource an operator reconciles for a workload. Its pods
 // can all be ready while the operator still rolls out a change, or after the
 // operator has failed on it, so the workload is operational only once the
 // operator reports the current spec applied.
 type operatorKind struct {
 	gvk schema.GroupVersionKind
-	// notReady returns why the operator has not settled obj, or "" once it has.
+	// notReady returns why obj is not what was asked for: the operator has not
+	// settled it, or settled on something else. It is "" when neither holds.
 	notReady func(obj *unstructured.Unstructured) string
 }
 
@@ -31,13 +38,25 @@ var operatorKinds = [...]operatorKind{
 	{gvk: perconaServerMongoDBGVK, notReady: perconaServerMongoDBNotReady},
 }
 
-// perconaServerMongoDBNotReady reads the status that updateStatus of the PSMDB
+// perconaServerMongoDBNotReady reports the operator's state and a refused
+// resize together, as either can be there without the other.
+func perconaServerMongoDBNotReady(obj *unstructured.Unstructured) string {
+	var causes []string
+	for _, cause := range []string{stateNotReady(obj), storageNotReady(obj)} {
+		if cause != "" {
+			causes = append(causes, cause)
+		}
+	}
+	return strings.Join(causes, "; ")
+}
+
+// stateNotReady reads the status that updateStatus of the PSMDB
 // operator writes (pkg/controller/perconaservermongodb/status.go, v1.22.0).
 // A failed reconcile sets state to error and message to the error and leaves
 // observedGeneration where it was, so an error counts whatever generation it
 // comes with. Any other pass sets observedGeneration to the generation it
 // reconciled, so a state describes the current spec only when the two match.
-func perconaServerMongoDBNotReady(obj *unstructured.Unstructured) string {
+func stateNotReady(obj *unstructured.Unstructured) string {
 	name := obj.GetName()
 	state, _, _ := unstructured.NestedString(obj.Object, "status", "state")
 	switch state {
@@ -58,6 +77,76 @@ func perconaServerMongoDBNotReady(obj *unstructured.Unstructured) string {
 		return withComponentCauses(obj, fmt.Sprintf("PerconaServerMongoDB %s is %s", name, state))
 	}
 	return ""
+}
+
+func storageNotReady(obj *unstructured.Unstructured) string {
+	refused, err := refusedStorage(obj)
+	if err != nil {
+		return fmt.Sprintf("PerconaServerMongoDB %s: %v", obj.GetName(), err)
+	}
+	if len(refused) == 0 {
+		return ""
+	}
+	// Applying the same values again may not reach the operator: a client-side
+	// apply compares the old and the new render and finds no difference.
+	return fmt.Sprintf("PerconaServerMongoDB %s kept the old storage size: %s; the operator could not expand the volumes: "+
+		"check the storage quota and that the StorageClass allows expansion, then set the old size back and raise it again, or request a different size",
+		obj.GetName(), strings.Join(refused, "; "))
+}
+
+// refusedStorage names every replica set whose size in the spec is below the
+// one the chart recorded in WorkloadMonitorRequestedStorageAnnotation. When the
+// PSMDB operator cannot expand a PVC it writes the old size back into the spec
+// (handlePVCResizeFailure in pkg/controller/perconaservermongodb/volumes.go,
+// v1.22.0), logs the cause and settles on the reverted spec, so nothing in the
+// status tells. A chart that predates the annotation leaves nothing to compare.
+func refusedStorage(obj *unstructured.Unstructured) ([]string, error) {
+	record := obj.GetAnnotations()[cozyv1alpha1.WorkloadMonitorRequestedStorageAnnotation]
+	if record == "" {
+		return nil, nil
+	}
+	requested := map[string]string{}
+	if err := json.Unmarshal([]byte(record), &requested); err != nil {
+		return nil, fmt.Errorf("reading annotation %s: %w", cozyv1alpha1.WorkloadMonitorRequestedStorageAnnotation, err)
+	}
+	var refused []string
+	compare := func(name string, replset map[string]any) error {
+		want, recorded := requested[name]
+		value, found, _ := unstructured.NestedFieldNoCopy(replset, "volumeSpec", "persistentVolumeClaim", "resources", "requests", "storage")
+		if !recorded || !found {
+			return nil
+		}
+		wantSize, err := resource.ParseQuantity(want)
+		if err != nil {
+			return fmt.Errorf("reading the requested storage %q of replset %s: %w", want, name, err)
+		}
+		have := fmt.Sprint(value)
+		haveSize, err := resource.ParseQuantity(have)
+		if err != nil {
+			return fmt.Errorf("reading the storage %q of replset %s: %w", have, name, err)
+		}
+		if haveSize.Cmp(wantSize) < 0 {
+			refused = append(refused, fmt.Sprintf("replset %s has %s, requested %s", name, have, want))
+		}
+		return nil
+	}
+	if configServers, found, _ := unstructured.NestedMap(obj.Object, "spec", "sharding", "configsvrReplSet"); found {
+		if err := compare(psmdbConfigReplsetName, configServers); err != nil {
+			return nil, err
+		}
+	}
+	replsets, _, _ := unstructured.NestedSlice(obj.Object, "spec", "replsets")
+	for _, item := range replsets {
+		replset, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _, _ := unstructured.NestedString(replset, "name")
+		if err := compare(name, replset); err != nil {
+			return nil, err
+		}
+	}
+	return refused, nil
 }
 
 // withComponentCauses appends the message of every replica set, and of the
