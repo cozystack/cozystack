@@ -68,12 +68,33 @@ CHART=packages/apps/kubernetes-nodes
     cp -RL "$CHART" "$copy"
     yq '.tests = [
       {"it": "refuses a minor without a disk", "template": "templates/talos-reconcile-job.yaml",
-       "set": {"version": "v1.36"},
-       "asserts": [{"failedTemplate": {"errorPattern": "pool version v1.36: no Kairos worker disk is built for this Kubernetes minor"}}]},
+       "set": {"version": "v1.38"},
+       "asserts": [{"failedTemplate": {"errorPattern": "pool version v1.38: no Kairos worker disk is built for this Kubernetes minor"}}]},
       {"it": "refuses sshKeys that is not a list", "template": "templates/talos-reconcile-job.yaml",
        "set": {"sshKeys": "ssh-ed25519 AAAA one"},
        "asserts": [{"failedTemplate": {"errorPattern": "sshKeys must be a list of keys"}}]}]' \
         "$CHART/tests/kairos_pool_test.yaml" > "$copy/tests/kairos_schemaless_test.yaml"
     run helm unittest --skip-schema-validation --file tests/kairos_schemaless_test.yaml "$copy"
     [ "$status" -eq 0 ] || { echo "$output" >&2; return 1; }
+}
+
+# The Makefile builds a disk for every minor of files/versions.yaml from
+# kairosMinimumKubernetesMinor on, under a tag that starts with the minor's
+# patch, and the chart reads the tag from these files: a missing file refuses
+# the minor, and a file left on an older patch boots that patch.
+@test "every minor the Kairos disk build covers has its tag files, on the patch of the version map" {
+    minimum="$(yq -r '.kairosMinimumKubernetesMinor | sub("^v1\\.";"")' "$CHART/files/kairos-defaults.json")"
+    minors="$(yq -r "keys | .[] | select((sub(\"^v1\\\\.\";\"\") | tonumber) >= $minimum)" "$CHART/files/versions.yaml")"
+    [ -n "$minors" ]
+    for minor in $minors; do
+        patch="$(yq -r ".\"$minor\"" "$CHART/files/versions.yaml")"
+        for f in "$CHART/images/kairos-worker-$minor.tag" "$CHART/images/kairos-worker-base-$minor.tag"; do
+            [ -s "$f" ] || { echo "$f is missing for $minor" >&2; return 1; }
+            tag="$(sed -E 's/@.*$//; s/^.*://' "$f")"
+            case "$tag" in
+                "$patch"-*) ;;
+                *) echo "$f carries $tag, not a tag of $patch" >&2; return 1 ;;
+            esac
+        done
+    done
 }
