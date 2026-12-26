@@ -63,7 +63,7 @@ type Resources struct {
 type TLS struct {
 	// Maps to the Valkey `tls-auth-clients` directive. Defaults to `no` — the server certificate is presented but client certificates are not validated. `yes` requires a client certificate signed by this release's CA, which the platform does not issue. Changing it restarts the Valkey and Sentinel pods, because the directive is read from the config file once at startup.
 	AuthClients AuthClients `json:"authClients,omitempty"`
-	// Enable TLS for Valkey and Sentinel connections. Disabled unless set. Enabling it moves Valkey and Sentinel to a TLS-only listener, so existing plaintext clients must be migrated at the same time. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Valkey and Sentinel pods at `/tls`.
+	// Enable TLS for Valkey and Sentinel connections. Disabled unless set. Can be set only when the instance is created. Valkey and Sentinel then accept only TLS connections. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Valkey and Sentinel pods at `/tls`.
 	Enabled *bool `json:"enabled,omitempty"`
 }
 

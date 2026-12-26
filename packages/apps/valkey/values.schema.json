@@ -153,7 +153,7 @@
           ]
         },
         "enabled": {
-          "description": "Enable TLS for Valkey and Sentinel connections. Disabled unless set. Enabling it moves Valkey and Sentinel to a TLS-only listener, so existing plaintext clients must be migrated at the same time. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Valkey and Sentinel pods at `/tls`.",
+          "description": "Enable TLS for Valkey and Sentinel connections. Disabled unless set. Can be set only when the instance is created. Valkey and Sentinel then accept only TLS connections. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Valkey and Sentinel pods at `/tls`.",
           "type": "boolean"
         }
       }
