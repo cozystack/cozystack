@@ -35,7 +35,7 @@ type ConfigSpec struct {
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
-	// Enable external access from outside the cluster.
+	// Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working.
 	// +kubebuilder:default:=false
 	External bool `json:"external"`
 	// Enable the OpenBAO web UI.

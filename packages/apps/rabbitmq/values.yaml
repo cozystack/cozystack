@@ -74,7 +74,7 @@ size: 10Gi
 ## @x-cozystack-options {source: storageclass}
 storageClass: ""
 
-## @param {bool} external - Enable external access from outside the cluster.
+## @param {bool} external - Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working.
 external: false
 
 ## @param {*object} [affinity] - Pod affinity applied to RabbitMQ pods (standard Kubernetes corev1.Affinity). Use podAntiAffinity with topologyKey `kubernetes.io/hostname` to spread RabbitMQ pods across nodes.

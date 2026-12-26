@@ -16,17 +16,17 @@ Service runs Valkey on the freshworks-oss redis-operator, which manages Sentinel
 
 ### Common parameters
 
-| Name               | Description                                                                                                                      | Type       | Value     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ---------- | --------- |
-| `replicas`         | Number of Valkey replicas.                                                                                                       | `int`      | `2`       |
-| `resources`        | Explicit CPU and memory configuration for each Valkey replica. When omitted, the preset defined in `resourcesPreset` is applied. | `object`   | `{}`      |
-| `resources.cpu`    | CPU available to each replica.                                                                                                   | `quantity` | `""`      |
-| `resources.memory` | Memory (RAM) available to each replica.                                                                                          | `quantity` | `""`      |
-| `resourcesPreset`  | Default sizing preset used when `resources` is omitted.                                                                          | `string`   | `t1.nano` |
-| `size`             | Persistent Volume Claim size available for application data.                                                                     | `quantity` | `1Gi`     |
-| `storageClass`     | StorageClass used to store the data.                                                                                             | `string`   | `""`      |
-| `external`         | Enable external access from outside the cluster.                                                                                 | `bool`     | `false`   |
-| `version`          | Valkey major version to deploy                                                                                                   | `string`   | `v8`      |
+| Name               | Description                                                                                                                                       | Type       | Value     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | --------- |
+| `replicas`         | Number of Valkey replicas.                                                                                                                        | `int`      | `2`       |
+| `resources`        | Explicit CPU and memory configuration for each Valkey replica. When omitted, the preset defined in `resourcesPreset` is applied.                  | `object`   | `{}`      |
+| `resources.cpu`    | CPU available to each replica.                                                                                                                    | `quantity` | `""`      |
+| `resources.memory` | Memory (RAM) available to each replica.                                                                                                           | `quantity` | `""`      |
+| `resourcesPreset`  | Default sizing preset used when `resources` is omitted.                                                                                           | `string`   | `t1.nano` |
+| `size`             | Persistent Volume Claim size available for application data.                                                                                      | `quantity` | `1Gi`     |
+| `storageClass`     | StorageClass used to store the data.                                                                                                              | `string`   | `""`      |
+| `external`         | Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working. | `bool`     | `false`   |
+| `version`          | Valkey major version to deploy                                                                                                                    | `string`   | `v8`      |
 
 
 ### Application-specific parameters

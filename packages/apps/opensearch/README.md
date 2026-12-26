@@ -72,18 +72,18 @@ Every release listed with `EXTERNAL` true was annotated for `opensearch-<name>.<
 
 ### Common parameters
 
-| Name                   | Description                                                                                                                       | Type       | Value       |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------- |
-| `replicas`             | Number of OpenSearch nodes in the cluster.                                                                                        | `int`      | `3`         |
-| `resources`            | Explicit CPU and memory configuration for each OpenSearch node. When omitted, the preset defined in `resourcesPreset` is applied. | `object`   | `{}`        |
-| `resources.cpu`        | CPU available to each node.                                                                                                       | `quantity` | `""`        |
-| `resources.memory`     | Memory (RAM) available to each node.                                                                                              | `quantity` | `""`        |
-| `resourcesPreset`      | Default sizing preset used when `resources` is omitted. OpenSearch requires minimum 2Gi memory.                                   | `string`   | `c1.medium` |
-| `size`                 | Persistent Volume Claim size available for application data.                                                                      | `quantity` | `10Gi`      |
-| `storageClass`         | StorageClass used to store the data.                                                                                              | `string`   | `""`        |
-| `external`             | Enable external access from outside the cluster.                                                                                  | `bool`     | `false`     |
-| `topologySpreadPolicy` | How strictly to enforce pod distribution across nodes and zones.                                                                  | `string`   | `soft`      |
-| `version`              | OpenSearch major version to deploy.                                                                                               | `string`   | `v2`        |
+| Name                   | Description                                                                                                                                       | Type       | Value       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------- |
+| `replicas`             | Number of OpenSearch nodes in the cluster.                                                                                                        | `int`      | `3`         |
+| `resources`            | Explicit CPU and memory configuration for each OpenSearch node. When omitted, the preset defined in `resourcesPreset` is applied.                 | `object`   | `{}`        |
+| `resources.cpu`        | CPU available to each node.                                                                                                                       | `quantity` | `""`        |
+| `resources.memory`     | Memory (RAM) available to each node.                                                                                                              | `quantity` | `""`        |
+| `resourcesPreset`      | Default sizing preset used when `resources` is omitted. OpenSearch requires minimum 2Gi memory.                                                   | `string`   | `c1.medium` |
+| `size`                 | Persistent Volume Claim size available for application data.                                                                                      | `quantity` | `10Gi`      |
+| `storageClass`         | StorageClass used to store the data.                                                                                                              | `string`   | `""`        |
+| `external`             | Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working. | `bool`     | `false`     |
+| `topologySpreadPolicy` | How strictly to enforce pod distribution across nodes and zones.                                                                                  | `string`   | `soft`      |
+| `version`              | OpenSearch major version to deploy.                                                                                                               | `string`   | `v2`        |
 
 
 ### TLS configuration

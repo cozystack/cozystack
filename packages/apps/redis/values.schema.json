@@ -144,7 +144,7 @@
       }
     },
     "external": {
-      "description": "Enable external access from outside the cluster. Can be enabled only when the instance is created, together with `tls.enabled: true`; turning it on for an existing instance, or changing `tls.enabled` while it is on, is refused at admission.",
+      "description": "Enable external access from outside the cluster. Can be enabled only when the instance is created, together with `tls.enabled: true`; turning it on for an existing instance, or changing `tls.enabled` while it is on, is refused at admission. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working.",
       "type": "boolean",
       "default": false
     },

@@ -82,7 +82,7 @@ Keep a copy of the key outside the cluster. A Raft snapshot or a data PVC is unr
 | `resourcesPreset`  | Default sizing preset used when `resources` is omitted.                                                                                                                               | `string`   | `t1.small` |
 | `size`             | Persistent Volume Claim size for data storage.                                                                                                                                        | `quantity` | `10Gi`     |
 | `storageClass`     | StorageClass used to store the data.                                                                                                                                                  | `string`   | `""`       |
-| `external`         | Enable external access from outside the cluster.                                                                                                                                      | `bool`     | `false`    |
+| `external`         | Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working.                                     | `bool`     | `false`    |
 
 
 ### Application-specific parameters

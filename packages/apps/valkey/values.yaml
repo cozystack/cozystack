@@ -74,7 +74,7 @@ size: 1Gi
 ## @x-cozystack-options {source: storageclass}
 storageClass: ""
 
-## @param {bool} external - Enable external access from outside the cluster.
+## @param {bool} external - Enable external access from outside the cluster. DEPRECATED: publish the application with an EndpointAttachment instead. The value keeps working.
 external: false
 
 ## @enum {string} Version
