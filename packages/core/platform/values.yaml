@@ -351,7 +351,12 @@ publishing:
     - dashboard
     - vm-exportproxy
     - cdi-uploadproxy
-  apiServerEndpoint: "" # example: "https://api.example.org"
+  # The apiserver URL: the server of tenant kubeconfigs and, on the generic
+  # bundle variants, the default address the CNI dials (see
+  # networking.apiServerHost). Write the port out even when it is 443: without
+  # one, kubeconfig clients use 443 while the CNI dials 6443.
+  # Example: "https://api.example.org:443"
+  apiServerEndpoint: ""
   externalIPs: []
   # Native loadBalancerClass for the host ingress. When externalIPs is empty the
   # host ingress publishes its Service as type: LoadBalancer; set this to the
