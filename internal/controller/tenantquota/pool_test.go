@@ -225,6 +225,37 @@ func TestScaleResourceList(t *testing.T) {
 	quantityEqual(t, same, "cpu", "10")
 }
 
+// TestScaleResourceListLargeByteQuantities pins the buffer on byte budgets
+// above the int64 range of the milli-value product: from about 70Ti the scaled
+// quantity used to wrap around, shrinking or negating the pool budget the
+// buffer was meant to grow.
+func TestScaleResourceListLargeByteQuantities(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{name: "requests.storage", in: "64Ti", want: "76.8Ti"},
+		{name: "requests.storage", in: "69Ti", want: "82.8Ti"},
+		{name: "requests.storage", in: "70Ti", want: "84Ti"},
+		{name: "requests.storage", in: "100Ti", want: "120Ti"},
+		{name: "requests.storage", in: "1Pi", want: "1228.8Ti"},
+		// Sub-milli inputs must still come out at milli precision: without
+		// rounding, 120% of this cpu request keeps every digit (1.2000000012)
+		// and a Quantity serializes its bare mantissa, so a pool with such a
+		// subtraction remainder would print 10799999998800 instead of 10800m.
+		// Sub-milli inputs must round up to milli so a positive budget never
+		// becomes zero (500u at 120% -> 1m, not 0).
+		{name: "cpu", in: "500u", want: "1m"},
+		{name: "cpu", in: "1000000001n", want: "1201m"},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			in := rl(map[string]string{tc.name: tc.in})
+			got := ScaleResourceList(in, 120)
+			quantityEqual(t, got, tc.name, tc.want)
+			// Scaling must not rewrite the caller's quantities: the inputs are
+			// decimal-backed, so an in-place decimal multiply would mutate them.
+			quantityEqual(t, in, tc.name, tc.in)
+		})
+	}
+}
+
 // TestComputePools_CarveOutPerKey: a grandchild's cpu is carved out of the
 // nearest ancestor that declares cpu, past a parent that declares only memory.
 func TestComputePools_CarveOutPerKey(t *testing.T) {
