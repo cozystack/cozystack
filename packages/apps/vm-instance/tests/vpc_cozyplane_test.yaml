@@ -27,8 +27,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     asserts:
       # The bare name resolves against the VM's own namespace; the prefix is
       # the VPC application's release prefix, the same convention peers use.
@@ -45,7 +45,7 @@ tests:
           path: spec.template.spec.networks[0].name
           value: default
 
-  - it: refuses more than one network on cozyplane
+  - it: refuses one network twice on cozyplane
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -53,9 +53,10 @@ tests:
       networks:
         - name: one
         - name: two
+        - name: one
     asserts:
       - failedTemplate:
-          errorPattern: 'cozyplane networking variant joins a VM to exactly one VPC'
+          errorPattern: 'networks\[2\] repeats network "one", already in networks\[0\]: the cozyplane networking variant joins a VM to a VPC through one interface'
 
   - it: carries no VPC annotation without networks
     capabilities:
@@ -89,8 +90,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
       routeTable: to-internet
     asserts:
       - equal:
@@ -105,8 +106,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
     asserts:
       - notExists:
           path: spec.template.metadata.annotations["sdn.cozystack.io/route-table"]
@@ -119,12 +120,31 @@ tests:
       routeTable: to-internet
     asserts:
       - failedTemplate:
-          errorPattern: 'routeTable "to-internet" needs the VM to join a VPC'
+          errorPattern: 'routeTable "to-internet" routes the VM''s pod interface, which is on the default network: name the VirtualPrivateCloud in primaryNetwork'
+
+  # Outside cozyplane every network is an additional multus interface; the
+  # pod interface has no VPC to join.
+  - it: refuses primaryNetwork outside the cozyplane variant
+    set:
+      primaryNetwork:
+        name: mynet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'primaryNetwork puts the VM''s pod interface in a cozyplane VPC, but the cluster does not serve sdn\.cozystack\.io'
+
+  - it: refuses an address in primaryNetwork without a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        ip: 10.0.0.5
+    asserts:
+      - failedTemplate:
+          errorPattern: 'primaryNetwork sets an address but names no VirtualPrivateCloud'
 
   - it: refuses a route table outside the cozyplane variant
     set:
-      networks:
-        - name: mynet
       routeTable: to-internet
     asserts:
       - failedTemplate:
@@ -135,8 +155,8 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: mynet
+      primaryNetwork:
+        name: mynet
       routeTable: To_Internet
     asserts:
       - failedTemplate:
@@ -147,8 +167,19 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks:
-        - name: "mynet\n---\nkind: ClusterRoleBinding"
+      primaryNetwork:
+        name: "mynet\n---\nkind: ClusterRoleBinding"
     asserts:
       - failedTemplate:
-          errorPattern: 'networks/0/name'
+          errorPattern: 'primaryNetwork/name'
+
+  - it: refuses further addresses outside the cozyplane variant
+    set:
+      networks:
+        - name: back
+          extraAddresses:
+            - name: web
+              ip: 10.20.0.8
+    asserts:
+      - failedTemplate:
+          errorPattern: 'networks\[0\]\.extraAddresses adds addresses .* but the cluster does not serve sdn\.cozystack\.io'

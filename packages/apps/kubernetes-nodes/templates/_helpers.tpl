@@ -226,7 +226,11 @@ keys, which a pool on a class does not carry, and the platform configuration
 and the values of the library chart, which are not fields of the pool. A
 kubelet eviction threshold equal to kubernetes-nodes.kubeletEvictionDefaults
 counts as unset: the application API writes both into a pool's values on its
-first update, and that changes no template.
+first update, and that changes no template. So does an empty sshKeys, a field
+pools recorded their digest without and that no Talos pool can set, and so do
+empty labels and taints, which pools recorded their digest without too. Labels
+Cluster API syncs to the Nodes are left out: they go on the MachineDeployment
+alone, so changing one is no reason for new templates.
 */}}
 {{- define "kubernetes-nodes.inputDigest" -}}
 {{- $values := omit .Values "templateRevision" "workerClassName" "talos" "kernelModules" "osImage" "_cluster" "_namespace" "cozy-lib" -}}
@@ -239,7 +243,94 @@ first update, and that changes no template.
 {{- if eq (toString (get $kubelet $field)) $default -}}{{- $_ := unset $kubelet $field -}}{{- end -}}
 {{- end -}}
 {{- $_ := set $values "kubelet" $kubelet -}}
+{{- if empty (get $values "sshKeys") -}}{{- $_ := unset $values "sshKeys" -}}{{- end -}}
+{{- $labels := dict -}}
+{{- range $key, $value := .Values.labels | default dict -}}
+{{- if not (include "kubernetes-nodes.syncedLabel" $key) -}}{{- $_ := set $labels $key $value -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $values "labels" $labels -}}
+{{- range $field := list "labels" "taints" -}}
+{{- if empty (get $values $field) -}}{{- $_ := unset $values $field -}}{{- end -}}
+{{- end -}}
 {{- toJson $values | sha256sum -}}
+{{- end -}}
+
+{{/*
+For a pool whose MachineDeployment an earlier chart rendered: "true" when the
+workers of its live templates are not what the values of .root ask for. That is
+another CPU, memory, instance type or GPUs than in the machine template .ref,
+other kubelet reservations or eviction thresholds than in the bootstrap template
+.bootstrapRef, or taints and kubelet-registered labels, which no such chart
+knew. A template that is gone or is of another kind or shape counts as the same,
+since new templates roll the pool. Values are compared, not their spelling.
+*/}}
+{{- define "kubernetes-nodes.capacityDiffers" -}}
+{{- $values := .root.Values -}}
+{{- $isProxmox := eq ($values.substrate | default "kubevirt" | toString) "proxmox" -}}
+{{- $kind := ternary "ProxmoxMachineTemplate" "KubevirtMachineTemplate" $isProxmox -}}
+{{- $live := dig "spec" "template" "spec" dict (lookup "infrastructure.cluster.x-k8s.io/v1alpha1" $kind .root.Release.Namespace (get .ref "name") | default dict) -}}
+{{- $resources := $values.resources | default dict -}}
+{{- $want := dict -}}
+{{- $have := dict -}}
+{{- if and $isProxmox (hasKey $live "numCores") (hasKey $live "memoryMiB") $resources.cpu $resources.memory -}}
+{{- $want = dict "cpu" (ceil (divf (include "kubernetes.cpuToMillicores" $resources.cpu | float64) 1000.0)) "memory" (ceil (divf (include "cozy-lib.resources.toFloat" $resources.memory | float64) 1048576.0)) -}}
+{{- $have = dict "cpu" (float64 $live.numCores) "memory" (float64 $live.memoryMiB) -}}
+{{- else if not $isProxmox -}}
+{{- $vm := dig "virtualMachineTemplate" "spec" dict $live -}}
+{{- $domain := dig "template" "spec" "domain" dict $vm -}}
+{{- if $domain -}}
+{{- $gpus := include "cozy-lib.gpu.entries" (list $values.gpus $values._cluster) | fromJson -}}
+{{- $want = dict "cpu" 0.0 "memory" 0.0 "instanceType" "" "gpus" $gpus.names "classes" $gpus.classes -}}
+{{- with $resources.cpu -}}{{- $_ := set $want "cpu" (float64 (printf "v: %v" . | fromYaml).v) -}}{{- end -}}
+{{- /* The template emits the value unquoted, so digits alone are read as YAML. */ -}}
+{{- with $resources.memory -}}{{- $_ := set $want "memory" (include "cozy-lib.resources.toFloat" (toString (printf "v: %v" . | fromYaml).v) | float64) -}}{{- end -}}
+{{- if not (and $resources.cpu $resources.memory) -}}{{- $_ := set $want "instanceType" ($values.instanceType | default "" | toString) -}}{{- end -}}
+{{- $names := list -}}
+{{- range dig "devices" "gpus" list $domain -}}{{- $names = append $names (toString .deviceName) -}}{{- end -}}
+{{- $have = dict "cpu" (float64 (dig "cpu" "cores" 0 $domain)) "memory" 0.0 "instanceType" (dig "instancetype" "name" "" $vm) "gpus" $names -}}
+{{- with dig "memory" "guest" "" $domain -}}{{- $_ := set $have "memory" (include "cozy-lib.resources.toFloat" . | float64) -}}{{- end -}}
+{{- $_ := set $have "classes" (dig "template" "metadata" "annotations" "cozystack.io/gpus" "[]" $vm | fromJsonArray) -}}
+{{- end -}}
+{{- end -}}
+{{- $added := not (empty $values.taints) -}}
+{{- range $key, $_ := $values.labels | default dict -}}
+{{- if not (include "kubernetes-nodes.syncedLabel" $key) -}}{{- $added = true -}}{{- end -}}
+{{- end -}}
+{{- if or $added (ne (toJson $want) (toJson $have)) (include "kubernetes-nodes.reservationsDiffer" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The kubelet part of kubernetes-nodes.capacityDiffers: "true" when a reservation
+or a memory eviction threshold differs from the one in the live
+TalosConfigTemplate .bootstrapRef. One the pool does not set and the chart
+derives from the instance type is left out: the instance type is a cluster
+object that can be resized, which is no change of the pool.
+*/}}
+{{- define "kubernetes-nodes.reservationsDiffer" -}}
+{{- $live := lookup "bootstrap.cluster.x-k8s.io/v1alpha3" "TalosConfigTemplate" .root.Release.Namespace (get .bootstrapRef "name") | default dict -}}
+{{- $config := dig "machine" "kubelet" "extraConfig" dict (dig "spec" "template" "spec" "data" "" $live | fromYaml) -}}
+{{- $want := include "kubernetes-nodes.kubeletReservations" (dict "root" .root "group" .root.Values) | fromYaml -}}
+{{- $set := .root.Values.kubelet | default dict -}}
+{{- $resources := .root.Values.resources | default dict -}}
+{{- range $entry := list
+      (list "systemReservedCpu" "systemReserved" "cpu")
+      (list "kubeReservedCpu" "kubeReserved" "cpu")
+      (list "systemReservedMemory" "systemReserved" "memory")
+      (list "kubeReservedMemory" "kubeReserved" "memory")
+      (list "evictionHardMemory" "evictionHard" "memory.available")
+      (list "evictionSoftMemory" "evictionSoft" "memory.available") -}}
+{{- $field := index $entry 0 -}}
+{{- $asked := get $want $field | toString -}}
+{{- $has := dig (index $entry 1) (index $entry 2) "" $config | toString -}}
+{{- $derived := and (not (get $set $field)) (hasSuffix "Reserved" (index $entry 1)) (not (get $resources (index $entry 2))) -}}
+{{- if and $has (not $derived) -}}
+{{- $same := eq $asked $has -}}
+{{- if not (or $same (hasSuffix "%" $asked) (hasSuffix "%" $has)) -}}
+{{- $same = eq (include "cozy-lib.resources.toFloat" $asked | float64) (include "cozy-lib.resources.toFloat" $has | float64) -}}
+{{- end -}}
+{{- if not $same -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -249,8 +340,10 @@ record. It gets new ones when it has no MachineDeployment, when its writer
 asks with another templateRevision, when a template input changes, its own
 value or the chart default of one it does not set, and when it moves from
 one class to another. A MachineDeployment an earlier chart rendered records
-nothing; the pool keeps its templates and records what it has now. Kept, the
-state carries the live references and Kubernetes release.
+nothing; the pool keeps its templates and records what it has now, unless
+kubernetes-nodes.capacityDiffers: the digest recorded would then hide that change
+from every later render. Kept, the state carries the live references and
+Kubernetes release.
 */}}
 {{- define "kubernetes-nodes.templateState" -}}
 {{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .Release.Namespace (printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .)) | default dict -}}
@@ -267,7 +360,11 @@ state carries the live references and Kubernetes release.
 {{- $recordedClass := get $annotations "workerclasses.cozystack.io/class" | toString -}}
 {{- $recordsNothing := not (or (hasKey $annotations "workerclasses.cozystack.io/template-revision") (hasKey $annotations "workerclasses.cozystack.io/input-digest")) -}}
 {{- $asks := or (ne $recordedRevision $revision) (ne $recordedDigest $state.digest) (and $recordedClass $class (ne $recordedClass $class)) -}}
-{{- if or $recordsNothing (not $asks) -}}
+{{- $keep := not $asks -}}
+{{- if $recordsNothing -}}
+{{- $keep = not (include "kubernetes-nodes.capacityDiffers" (dict "root" . "ref" (dig "infrastructureRef" dict $refs) "bootstrapRef" (dig "bootstrap" "configRef" dict $refs))) -}}
+{{- end -}}
+{{- if $keep -}}
 {{- $_ := set $state "keep" true -}}
 {{- $_ := set $state "bootstrapTemplate" $bootstrap -}}
 {{- $_ := set $state "infrastructureTemplate" $infrastructure -}}
@@ -396,9 +493,16 @@ read here would change the pool's settings on a chart upgrade. Absent
 kernelModules is the exception, it selects the automatic NVIDIA modules. A
 pool without a class renders what it stores, over files/worker-defaults.json
 where it stores no Talos setting. A stored null counts as unset.
+
+Sets .workerBootstrap to the bootstrap provider the pool renders, talos or
+kairos; a pool without a class is Talos. A Kairos class leaves the four empty
+and sets .kairosDisk instead (kubernetes-nodes.kairosWorker). Fails, class or
+no class, when the pool's MachineDeployment bootstraps its workers from
+another kind than the one the pool renders.
 */}}
 {{- define "kubernetes-nodes.workerContext" -}}
 {{- if not (hasKey . "workerContextResolved") -}}
+{{- $_ := set . "workerBootstrap" "talos" -}}
 {{- $raw := .Values -}}
 {{- $name := get .Values "workerClassName" | default "" | toString -}}
 {{- $proxmox := deepCopy (.Values.proxmox | default dict) -}}
@@ -429,16 +533,22 @@ where it stores no Talos setting. A stored null counts as unset.
 {{- $shapes := .Files.Get "files/workerclass-shapes.json" | fromJson -}}
 {{- include "kubernetes-nodes.checkClassShape" (dict "value" $spec "shape" $shapes.spec "path" "" "class" $name) -}}
 {{- $provider := $spec.bootstrapProvider | default "" | toString -}}
-{{- if ne $provider "talos" -}}
-{{- fail (printf "WorkerClass %q has bootstrapProvider %q; this chart renders talos" $name $provider) -}}
+{{- if not (has $provider (list "talos" "kairos")) -}}
+{{- fail (printf "WorkerClass %q has bootstrapProvider %q; this chart renders talos and kairos" $name $provider) -}}
 {{- end -}}
+{{- $_ := set . "workerBootstrap" $provider -}}
 {{- $substrate := .Values.substrate | default "kubevirt" | toString -}}
 {{- $infrastructure := $spec.infrastructureProvider | default "" | toString -}}
 {{- if ne $infrastructure $substrate -}}
 {{- fail (printf "WorkerClass %q serves infrastructureProvider %q, and the pool's substrate is %q: name a class that serves %s" $name $infrastructure $substrate $substrate) -}}
 {{- end -}}
 {{- $config := $spec.bootstrapConfig | default dict -}}
-{{- include "kubernetes-nodes.checkClassShape" (dict "value" $config "shape" $shapes.bootstrapConfig.talos "path" "bootstrapConfig" "class" $name) -}}
+{{- include "kubernetes-nodes.checkClassShape" (dict "value" $config "shape" (index $shapes.bootstrapConfig $provider) "path" "bootstrapConfig" "class" $name) -}}
+{{- if eq $provider "kairos" -}}
+{{- include "kubernetes-nodes.kairosWorker" (dict "root" . "class" $name "imageRepository" $config.imageRepository "infrastructureConfig" ($spec.infrastructureConfig | default dict) "gpu" ($spec.gpu | default dict)) -}}
+{{- $_ := set .Values "talos" dict -}}
+{{- $_ := set .Values "osImage" dict -}}
+{{- else -}}
 {{- range $key := list "version" "schematicID" "imageFactoryURL" "installerRepository" -}}
 {{- if not (kindIs "string" (index $config $key)) -}}
 {{- fail (printf "WorkerClass %q: the talos bootstrapConfig needs %s as a string" $name $key) -}}
@@ -467,15 +577,103 @@ where it stores no Talos setting. A stored null counts as unset.
 {{- end -}}
 {{- $_ := set $proxmox "templateTags" $infrastructureConfig.templateTags -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .Release.Namespace (printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .)) | default dict -}}
 {{- $bootstrapKind := dig "spec" "template" "spec" "bootstrap" "configRef" "kind" "" $md -}}
-{{- if and $bootstrapKind (ne $bootstrapKind "TalosConfigTemplate") -}}
-{{- fail (printf "WorkerClass %q bootstraps with talos and the pool's workers with %s: a pool cannot change its bootstrap provider, replace it with a new pool" $name $bootstrapKind) -}}
+{{- if and $bootstrapKind (ne $bootstrapKind (ternary "KairosConfigTemplate" "TalosConfigTemplate" (eq .workerBootstrap "kairos"))) -}}
+{{- if eq $name "" -}}
+{{- fail (printf "a pool without a WorkerClass bootstraps with talos and the pool's workers with %s: a pool cannot change its bootstrap provider, name the WorkerClass its workers run on or replace it with a new pool" $bootstrapKind) -}}
 {{- end -}}
+{{- fail (printf "WorkerClass %q bootstraps with %s and the pool's workers with %s: a pool cannot change its bootstrap provider, replace it with a new pool" $name .workerBootstrap $bootstrapKind) -}}
+{{- end -}}
+{{- $keys := get .Values "sshKeys" | default list -}}
+{{- if not (kindIs "slice" $keys) -}}
+{{- fail "sshKeys must be a list of keys" -}}
+{{- end -}}
+{{- range $i, $key := $keys -}}
+{{- if or (not (kindIs "string" $key)) (eq $key "") (regexMatch "[\\r\\n\\x{85}\\x{2028}\\x{2029}]" $key) -}}
+{{- fail (printf "sshKeys[%d] must be one non-empty line, as in authorized_keys" $i) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $keys (eq .workerBootstrap "talos") -}}
+{{- fail (printf "%s: sshKeys is unsupported because Talos has no SSH server" (ternary "pool without a WorkerClass" (printf "WorkerClass %q" $name) (eq $name ""))) -}}
+{{- end -}}
+{{- if gt (len $keys) 1 -}}
+{{- fail (printf "sshKeys has %d keys, and a pool on the Kairos WorkerClass %q takes one: the Kairos bootstrap provider authorizes a single key" (len $keys) $name) -}}
 {{- end -}}
 {{- $_ := set .Values "proxmox" $proxmox -}}
 {{- $_ := set . "workerContextResolved" true -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The Kairos rules of a pool on a class with the kairos bootstrap provider,
+checked at render, the one place that sees the pool and its class together,
+and the disk it boots: the class's imageRepository with the tag the
+chart carries for the pool's Kubernetes minor, in images/kairos-worker-<minor>.tag,
+whose repository and digest the chart does not read. A worker pulls the disk
+by that tag, which a build never pushes again (docs/agents/image-refs.md). Sets
+.kairosDisk on the root context to the image, the Kubernetes release on it and
+how CDI pulls it.
+
+A class that lists GPU modes in gpu.modes has a hoster disk with the NVIDIA
+driver of those modes, which the node's container runtime pulls with the
+hoster's registry credentials, so no Secret with them reaches the tenant
+namespace. The application API checks the GPUClass modes of the pool's class
+entries against the list, when and how validateGPUClasses in
+pkg/registry/apps/application says; the chart reads no GPUClass. A class
+that lists vgpu carries the vGPU guest driver, which only a namespace
+entitled to vGPU may receive, pool GPUs or not. The entitlement is the
+namespace label the VMI webhook checks, not the vgpu key of _namespace,
+which a HelmRelease writer could set.
+Arguments: root, class, imageRepository, infrastructureConfig and gpu.
+*/}}
+{{- define "kubernetes-nodes.kairosWorker" -}}
+{{- $root := .root -}}
+{{- $repository := .imageRepository -}}
+{{- if not (kindIs "string" $repository) -}}
+{{- fail (printf "WorkerClass %q: the kairos bootstrapConfig needs imageRepository as a string" .class) -}}
+{{- end -}}
+{{- if not (and (le (len $repository) 255) (regexMatch "^([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?(/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)+$" $repository)) -}}
+{{- fail (printf "WorkerClass %q: imageRepository %q is not an image repository without a tag or digest, such as registry.example.org/kairos" .class $repository) -}}
+{{- end -}}
+{{- if .infrastructureConfig -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos: the disk comes from bootstrapConfig.imageRepository, and infrastructureConfig takes nothing" .class) -}}
+{{- end -}}
+{{- if ne ($root.Values.substrate | default "kubevirt" | toString) "kubevirt" -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos, and Kairos workers run on the kubevirt substrate only" .class) -}}
+{{- end -}}
+{{- $modes := .gpu.modes | default list -}}
+{{- if and $root.Values.gpus (not $modes) -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos and lists no GPU mode in gpu.modes, so its disk carries no NVIDIA driver: name a class whose disk serves the pool's GPUs" .class) -}}
+{{- end -}}
+{{- range $i, $gpu := $root.Values.gpus | default list -}}
+{{- if and (kindIs "map" $gpu) (ne (dig "name" "" $gpu | toString) "") -}}
+{{- fail (printf "WorkerClass %q bootstraps with kairos: gpus[%d] names a resource, and a Kairos pool takes GPUs through className entries only" $.class $i) -}}
+{{- end -}}
+{{- end -}}
+{{- if has "vgpu" $modes -}}
+{{- $namespace := lookup "v1" "Namespace" "" $root.Release.Namespace | default dict -}}
+{{- if ne (dig "metadata" "labels" "namespace.cozystack.io/vgpu" "" $namespace | toString) "true" -}}
+{{- fail (printf "WorkerClass %q lists vgpu in gpu.modes, so its disk carries the vGPU guest driver: namespace %q is not entitled to vGPU (label namespace.cozystack.io/vgpu=true)" .class $root.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- $version := $root.Values.version | toString -}}
+{{- $minimum := ($root.Files.Get "files/kairos-defaults.json" | fromJson).kairosMinimumKubernetesMinor -}}
+{{- if not (and (regexMatch "^v[0-9]+\\.[0-9]+$" $version) (semverCompare (printf ">=%s.0-0" $minimum) (printf "%s.0" $version))) -}}
+{{- fail (printf "pool version %s: Kairos workers need Kubernetes %s or later" $version $minimum) -}}
+{{- end -}}
+{{- $ref := regexReplaceAll "@.*$" ($root.Files.Get (printf "images/kairos-worker-%s.tag" $version) | trim) "" -}}
+{{- if not $ref -}}
+{{- fail (printf "pool version %s: no Kairos worker disk is built for this Kubernetes minor" $version) -}}
+{{- end -}}
+{{- $tag := regexFind ":[^/:]+$" $ref | trimPrefix ":" -}}
+{{- $release := regexFind "^v[0-9]+\\.[0-9]+\\.[0-9]+" $tag -}}
+{{- if not (hasPrefix (printf "%s." $version) $release) -}}
+{{- fail (printf "images/kairos-worker-%s.tag names %q, which is not a disk of Kubernetes %s" $version $ref $version) -}}
+{{- end -}}
+{{- $_ := set $root "kairosDisk" (dict "image" (printf "%s:%s" $repository $tag) "release" $release "pullMethod" (ternary "node" "" (not (empty $modes)))) -}}
 {{- end -}}
 
 {{/*
@@ -788,6 +986,161 @@ string this admits parses to a positive duration.
 {{-   fail (printf "%s must be a whole number of s, m or h (e.g. 30m, 1h30m), got %q" .field $value) -}}
 {{- end -}}
 {{- $value -}}
+{{- end -}}
+
+{{- /*
+  The node.kubernetes.io/instance-type value the MachineDeployment template
+  carries, empty when it carries none: a pool sized by its instancetype, whose
+  name fits a label value. nodegroup.yaml writes it and labelsAndTaints refuses
+  the key to a pool on the same condition.
+*/ -}}
+{{- define "kubernetes-nodes.instanceTypeLabel" -}}
+{{- $type := .Values.instanceType | default "" | toString -}}
+{{- $resources := .Values.resources | default dict -}}
+{{- if and $type (not (and $resources.cpu $resources.memory)) (le (len $type) 63) -}}
+{{- $type -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+  "true" for a label key in the domains Cluster API syncs from a Machine to its
+  Node that a pool may set.
+*/ -}}
+{{- define "kubernetes-nodes.syncedLabel" -}}
+{{- if regexMatch `^([^/]*\.)?(node-restriction\.kubernetes\.io|node\.cluster\.x-k8s\.io)/` . -}}true{{- end -}}
+{{- end -}}
+
+{{- /*
+  The pool's labels and taints, validated and split by who can put them on the
+  Node. Cluster API syncs labels from a Machine to its Node by default only for
+  node-role.kubernetes.io and the node-restriction.kubernetes.io and
+  node.cluster.x-k8s.io domains, and capi-providers-core adds
+  node.kubernetes.io/instance-type, which the chart sets on a pool sized by its
+  instancetype. Node roles come from roles alone, so a node-role.kubernetes.io
+  label is refused; the other two domains go on the MachineDeployment template.
+  Every other label and every taint goes through the bootstrap config: kubelet
+  --node-labels on Kairos, machine.nodeLabels on Talos (applied by machined
+  with the kubelet's credentials). The kubelet admits no other kubernetes.io or
+  k8s.io label than kubelet.kubernetes.io and node.kubernetes.io keys and a few
+  well-known ones. Of those, hostname, os and arch are refused because they
+  describe the node itself, and the deprecated beta forms of zone, region and
+  instance type because the cloud-node controller copies them over the GA keys.
+  The GA zone, region and instance-type keys are refused on Proxmox, whose
+  cloud controller manager sets them. On KubeVirt a Talos pool may set them:
+  its workers join without an external cloud provider, so no cloud controller
+  manager initializes their Nodes. A Kairos pool may set only the instance type
+  there. instance-type is still refused where the chart sets it. The Talos path
+  writes these into a shell heredoc, so keys and values are held to the label
+  character set rather than escaped.
+
+  Returns YAML: {capi: map, kubelet: map, taints: list}.
+*/ -}}
+{{- define "kubernetes-nodes.labelsAndTaints" -}}
+{{- include "kubernetes-nodes.workerContext" . -}}
+{{- $keyRe := `^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$` -}}
+{{- $valueRe := `^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$` -}}
+{{- $capi := dict -}}
+{{- $kubelet := dict -}}
+{{- $gpus := .Values.gpus -}}
+{{- $substrate := .Values.substrate | default "kubevirt" -}}
+{{- $kairos := eq .workerBootstrap "kairos" -}}
+{{- $instanceType := include "kubernetes-nodes.instanceTypeLabel" . -}}
+{{- range $k, $v := (.Values.labels | default dict) -}}
+{{-   if kindIs "invalid" $v -}}
+{{-     fail (printf "label %q has no value; use \"\" for an empty one" $k) -}}
+{{-   end -}}
+{{-   $val := printf "%v" $v -}}
+{{-   if or (not (regexMatch $keyRe $k)) (and (contains "/" $k) (gt (len (index (splitList "/" $k) 0)) 253)) -}}
+{{-     fail (printf "label %q is not a valid label key" $k) -}}
+{{-   end -}}
+{{-   if not (regexMatch $valueRe $val) -}}
+{{-     fail (printf "label %q has value %q, which is not a valid label value" $k $val) -}}
+{{-   end -}}
+{{-   $domain := "" -}}
+{{-   if contains "/" $k -}}{{- $domain = index (splitList "/" $k) 0 -}}{{- end -}}
+{{-   if eq $domain "node-role.kubernetes.io" -}}
+{{-     fail (printf "label %q sets a node role; list the role in roles instead" $k) -}}
+{{-   end -}}
+{{-   if eq $k "node.cluster.x-k8s.io/node-group" -}}
+{{-     fail (printf "label %q is set by the chart to the pool's name" $k) -}}
+{{-   end -}}
+{{-   if include "kubernetes-nodes.syncedLabel" $k -}}
+{{-     $_ := set $capi $k $val -}}
+{{-   else -}}
+{{-     $kubeletAllowed := or (eq $domain "kubelet.kubernetes.io") (hasSuffix ".kubelet.kubernetes.io" $domain) (eq $domain "node.kubernetes.io") (hasSuffix ".node.kubernetes.io" $domain) -}}
+{{-     $reserved := or (eq $domain "kubernetes.io") (hasSuffix ".kubernetes.io" $domain) (eq $domain "k8s.io") (hasSuffix ".k8s.io" $domain) -}}
+{{-     if has $k (list "kubernetes.io/hostname" "kubernetes.io/os" "kubernetes.io/arch" "beta.kubernetes.io/os" "beta.kubernetes.io/arch") -}}
+{{-       fail (printf "label %q describes the node itself and is set by the kubelet; a pool cannot override it" $k) -}}
+{{-     end -}}
+{{-     if has $k (list "failure-domain.beta.kubernetes.io/zone" "failure-domain.beta.kubernetes.io/region" "beta.kubernetes.io/instance-type") -}}
+{{-       fail (printf "label %q is deprecated, and the cloud-node controller copies it over the current key; use topology.kubernetes.io or node.kubernetes.io/instance-type" $k) -}}
+{{-     end -}}
+{{-     $cloudOwned := has $k (list "topology.kubernetes.io/zone" "topology.kubernetes.io/region" "node.kubernetes.io/instance-type") -}}
+{{-     if and $cloudOwned (eq $substrate "proxmox") -}}
+{{-       fail (printf "label %q is set by the Proxmox cloud controller manager on this substrate; a pool cannot override it" $k) -}}
+{{-     end -}}
+{{- /* A Kairos kubelet runs with an external cloud provider, so the KubeVirt
+           cloud controller manager copies the infrastructure node's zone and
+           region over these when it initializes the Node. It sets no
+           instance type: it reads an annotation the chart's VMs do not carry. */ -}}
+{{-     if and $kairos (has $k (list "topology.kubernetes.io/zone" "topology.kubernetes.io/region")) -}}
+{{-       fail (printf "label %q is set on a Kairos pool's Nodes by the KubeVirt cloud controller manager, from the infrastructure node; a pool cannot override it" $k) -}}
+{{-     end -}}
+{{-     if and (eq $k "node.kubernetes.io/instance-type") $instanceType -}}
+{{-       fail (printf "label %q is set by the chart from instanceType %q; a pool cannot override it" $k $instanceType) -}}
+{{-     end -}}
+{{-     if and $reserved (not $kubeletAllowed) (not $cloudOwned) -}}
+{{-       fail (printf "label %q is in a kubernetes.io namespace that neither the kubelet nor Cluster API may set on a Node" $k) -}}
+{{-     end -}}
+{{-     if eq $k "gpu" -}}
+{{-       fail "label \"gpu\" is set by the chart on GPU pools, where HAMi's device plugin selects it; leave it out of labels and set gpus instead" -}}
+{{-     end -}}
+{{-     $_ := set $kubelet $k $val -}}
+{{-   end -}}
+{{- end -}}
+{{- /* HAMi's device plugin runs only on gpu=on nodes. */ -}}
+{{- if $gpus -}}
+{{-   $_ := set $kubelet "gpu" "on" -}}
+{{- end -}}
+{{- $taints := list -}}
+{{- $seen := dict -}}
+{{- range $t := (.Values.taints | default list) -}}
+{{-   $key := printf "%v" (default "" $t.key) -}}
+{{-   $effect := printf "%v" (default "" $t.effect) -}}
+{{-   $val := "" -}}
+{{-   if not (kindIs "invalid" $t.value) -}}{{- $val = printf "%v" $t.value -}}{{- end -}}
+{{-   if or (not (regexMatch $keyRe $key)) (and (contains "/" $key) (gt (len (index (splitList "/" $key) 0)) 253)) -}}
+{{-     fail (printf "taint %q is not a valid taint key" $key) -}}
+{{-   end -}}
+{{-   $domain := "" -}}
+{{-   if contains "/" $key -}}{{- $domain = index (splitList "/" $key) 0 -}}{{- end -}}
+{{-   if or (eq $domain "kubernetes.io") (hasSuffix ".kubernetes.io" $domain) (eq $domain "k8s.io") (hasSuffix ".k8s.io" $domain) (eq $domain "x-k8s.io") (hasSuffix ".x-k8s.io" $domain) -}}
+{{-     fail (printf "taint %q is in a namespace reserved for Kubernetes and Cluster API" $key) -}}
+{{-   end -}}
+{{-   if not (regexMatch $valueRe $val) -}}
+{{-     fail (printf "taint %q has value %q, which is not a valid taint value" $key $val) -}}
+{{-   end -}}
+{{-   if not (has $effect (list "NoSchedule" "PreferNoSchedule" "NoExecute")) -}}
+{{-     fail (printf "taint %q has effect %q; use NoSchedule, PreferNoSchedule or NoExecute" $key $effect) -}}
+{{-   end -}}
+{{-   $id := printf "%s:%s" $key $effect -}}
+{{-   if hasKey $seen $id -}}
+{{-     fail (printf "taint %q with effect %q is listed twice" $key $effect) -}}
+{{-   end -}}
+{{-   $_ := set $seen $id true -}}
+{{-   $taints = append $taints (dict "key" $key "value" $val "effect" $effect) -}}
+{{- end -}}
+{{- if $kairos -}}
+{{-   if gt (len $taints) 100 -}}
+{{-     fail "taints: on a Kairos pool the bootstrap provider accepts at most 100 taints" -}}
+{{-   end -}}
+{{-   $pairs := list -}}
+{{-   range $k, $v := $kubelet -}}{{- $pairs = append $pairs (printf "%s=%s" $k $v) -}}{{- end -}}
+{{-   if gt (len (join "," $pairs)) 1024 -}}
+{{-     fail "labels: on a Kairos pool the kubelet labels join into one node-labels argument of at most 1024 characters" -}}
+{{-   end -}}
+{{- end -}}
+{{- dict "capi" $capi "kubelet" $kubelet "taints" $taints | toYaml -}}
 {{- end -}}
 
 {{- /*

@@ -198,6 +198,125 @@ tests:
           value: "1.22.0"
         documentIndex: 0
 
+  ####################
+  # Volume expansion #
+  ####################
+
+  # From crVersion 1.18.0 the operator keeps the existing PVC size when
+  # volume scaling is off, so a raised size would never reach the PVC.
+  - it: enables volume scaling in replica set mode
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: false
+    asserts:
+      - equal:
+          path: spec.storageScaling
+          value:
+            enableVolumeScaling: true
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
+  - it: enables volume scaling in sharded mode
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: true
+      shardingConfig:
+        configServers: 3
+        configServerSize: 3Gi
+        mongos: 2
+        shards:
+          - name: rs0
+            replicas: 3
+            size: 10Gi
+    asserts:
+      - equal:
+          path: spec.storageScaling
+          value:
+            enableVolumeScaling: true
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
+  # The operator puts the old size back into spec when it cannot grow a PVC, so
+  # the WorkloadMonitor compares spec with the sizes recorded here.
+  - it: records the requested storage in replica set mode
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: false
+      size: 20Gi
+    asserts:
+      - equal:
+          path: metadata.annotations["workloads.cozystack.io/requested-storage"]
+          value: '{"rs0":"20Gi"}'
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
+  - it: records the requested storage of every shard and of the config servers
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: true
+      size: 20Gi
+      shardingConfig:
+        configServers: 3
+        configServerSize: 3Gi
+        mongos: 2
+        shards:
+          - name: rs0
+            replicas: 3
+            size: 10Gi
+          - name: rs1
+            replicas: 3
+            size: 15Gi
+    asserts:
+      - equal:
+          path: metadata.annotations["workloads.cozystack.io/requested-storage"]
+          value: '{"cfg":"3Gi","rs0":"10Gi","rs1":"15Gi"}'
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
+  # A size given in bytes reaches the template as a float.
+  - it: records a numeric size as the same string the spec carries
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: false
+      size: 1073741824
+    asserts:
+      - equal:
+          path: metadata.annotations["workloads.cozystack.io/requested-storage"]
+          value: '{"rs0":"1.073741824e+09"}'
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+      - equal:
+          path: spec.replsets[0].volumeSpec.persistentVolumeClaim.resources.requests.storage
+          value: "1.073741824e+09"
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
   #####################
   # Cluster DNS       #
   #####################
@@ -1138,3 +1257,61 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "mongodb: backup.useSystemBucket=true requires backup.enabled=true: the percona-backup-mongodb agents only run when backups are enabled, so this combination renders a cluster that can never service a BackupJob. Set backup.enabled=true (or drop useSystemBucket). See https://cozystack.io/docs/v1/operations/services/backup-classes/."
+
+  # The WorkloadMonitor reads the operator's verdict from the
+  # PerconaServerMongoDB its selector matches, so the CR carries the labels the
+  # monitor selects by, in either topology.
+  - it: labels the CR with the WorkloadMonitor selector for a replica set
+    release:
+      name: my-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: percona-server-mongodb
+            app.kubernetes.io/instance: my-mongodb
+            app.kubernetes.io/component: mongod
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: percona-server-mongodb
+            app.kubernetes.io/instance: my-mongodb
+            app.kubernetes.io/component: mongod
+        documentSelector:
+          path: kind
+          value: WorkloadMonitor
+
+  - it: labels the CR with the WorkloadMonitor selector for a sharded cluster
+    release:
+      name: my-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: true
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: percona-server-mongodb
+            app.kubernetes.io/instance: my-mongodb
+            app.kubernetes.io/component: mongod
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: percona-server-mongodb
+            app.kubernetes.io/instance: my-mongodb
+            app.kubernetes.io/component: mongod
+        documentSelector:
+          path: kind
+          value: WorkloadMonitor

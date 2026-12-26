@@ -1,3 +1,4 @@
+{{- $sharedTLS := eq (printf "%s-ingress-tls" .Release.Name) (index (.Values._cluster | default dict) "wildcard-secret-name" | default "") }}
 {{- $harborHost := .Values.host | default (printf "%s.%s" .Release.Name .Values._namespace.host) }}
 ---
 apiVersion: batch/v1
@@ -124,10 +125,46 @@ spec:
               # In Gateway mode no per-app Ingress or "-ingress-tls"
               # Certificate is rendered, so this delete is simply a no-op there
               # and the dnsName-scoped sweep below still handles http01.
-              echo "Deleting ACME Certificate for {{ .Release.Name }}-ingress..."
-              kubectl delete certificate -n {{ .Release.Namespace }} \
-                {{ .Release.Name }}-ingress-tls --ignore-not-found \
-                || fail "failed to delete Certificate {{ .Release.Namespace }}/{{ .Release.Name }}-ingress-tls; orphaned ACME resources may remain"
+{{- if not $sharedTLS }}
+              # cert-manager runs without --enable-certificate-owner-ref, so the
+              # Secret of this Certificate outlives it and keeps the private
+              # key. The Certificate goes first, so it cannot issue the Secret
+              # again. Each goes only while it is still this release's: the
+              # Certificate writes this Secret, and the Secret is a TLS Secret
+              # written for this Certificate. The host is not compared,
+              # cert-manager fills the alt-names annotation from the last
+              # certificate it issued, so it is stale after a host change.
+              cleanup_ingress_tls() {
+                key={{ .Release.Name }}-ingress-tls
+                if ! target=$(kubectl get certificate "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --output jsonpath='{.spec.secretName}'); then
+                  echo "ERROR: failed to read Certificate {{ .Release.Namespace }}/$key" >&2
+                  return 1
+                fi
+                case "$target" in
+                  ""|"$key") ;;
+                  *) echo "ERROR: refusing to delete Certificate {{ .Release.Namespace }}/$key, it writes Secret $target" >&2; return 1 ;;
+                esac
+                if ! kubectl delete certificate "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --wait=true --timeout=20s; then
+                  echo "ERROR: failed to delete Certificate {{ .Release.Namespace }}/$key, so its Secret is left as well" >&2
+                  return 1
+                fi
+                if ! metadata=$(kubectl get secret "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --output jsonpath='{.type}{"|"}{.metadata.annotations.cert-manager\.io/certificate-name}'); then
+                  echo "ERROR: failed to read Secret {{ .Release.Namespace }}/$key" >&2
+                  return 1
+                fi
+                case "$metadata" in
+                  "") return 0 ;;
+                  "kubernetes.io/tls|$key") ;;
+                  *) echo "ERROR: refusing to delete Secret {{ .Release.Namespace }}/$key, it was not written for Certificate $key" >&2; return 1 ;;
+                esac
+                if ! kubectl delete secret "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --wait=false; then
+                  echo "ERROR: failed to delete Secret {{ .Release.Namespace }}/$key; it may still hold the private key" >&2
+                  return 1
+                fi
+              }
+              echo "Deleting ACME Certificate and TLS Secret for {{ .Release.Name }}-ingress..."
+              cleanup_ingress_tls || failures=$((failures + 1))
+{{- end }}
 
               # Belt-and-braces sweep for ACME http01 solver objects that
               # cert-manager may have orphaned (e.g. the Certificate was
@@ -208,6 +245,14 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "delete"]
+{{- if not $sharedTLS }}
+  # The TLS Secret of the Ingress Certificate, by name only, so the hook
+  # cannot reach any other Secret in the tenant namespace.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["{{ .Release.Name }}-ingress-tls"]
+    verbs: ["get", "delete"]
+{{- end }}
   # Only Challenges are touched directly (the host-scoped sweep lists and
   # deletes them); Orders are cascade-deleted by cert-manager itself when the
   # Certificate is removed, so the hook needs no RBAC for them.

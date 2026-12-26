@@ -1,0 +1,358 @@
+suite: Monitoring components
+templates:
+  - templates/alerta/alerta.yaml
+  - templates/alerta/alerta-db.yaml
+  - templates/alertmanager/alertmanager.yaml
+  - templates/vm/vmalert.yaml
+  - templates/vm/grafana-datasource.yaml
+  - templates/grafana/grafana.yaml
+  - templates/grafana/db.yaml
+  - templates/grafana/httproute.yaml
+  - templates/grafana/oidc-client-secret.yaml
+  - templates/grafana/oidc-keycloak.yaml
+  - templates/grafana/oidc-users-job.yaml
+  - templates/grafana/secret.yaml
+  - templates/vlogs/grafana-datasource.yaml
+  - templates/vtraces/grafana-datasource.yaml
+  - templates/dashboards.yaml
+
+release:
+  name: monitoring
+  namespace: tenant-root
+
+set:
+  _cluster:
+    root-host: example.org
+  _namespace:
+    host: tenant-root.example.org
+    ingress: tenant-root
+
+tests:
+  - it: routes Alertmanager to Alerta by default
+    template: templates/alertmanager/alertmanager.yaml
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "receiver: \"alerta\"\n"
+
+  - it: drops the Alerta receivers when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta.enabled: false
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "receiver: \"blackhole\"\n"
+      - notMatchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: alerta
+
+  - it: keeps the email routes without the Alerta receivers when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta:
+        enabled: false
+        alerts:
+          email:
+            to: "oncall@example.org"
+            from: "alerts@example.org"
+            smarthost: "smtp.example.org:465"
+            alertnames:
+              - KubePodCrashLooping
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - notMatchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: alerta
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "- receiver: email\n"
+
+  - it: refuses Telegram settings when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta:
+        enabled: false
+        alerts:
+          telegram:
+            token: "123:abc"
+            chatID: "-100123"
+    asserts:
+      - failedTemplate:
+          errorMessage: "alerta.alerts.telegram is set while alerta.enabled is false: only Alerta sends to Telegram, so turn Alerta on or clear the Telegram settings"
+
+  - it: refuses Slack settings when Alerta is off
+    template: templates/alertmanager/alertmanager.yaml
+    set:
+      alerta:
+        enabled: false
+        alerts:
+          slack:
+            url: "https://hooks.slack.com/services/x"
+    asserts:
+      - failedTemplate:
+          errorMessage: "alerta.alerts.slack is set while alerta.enabled is false: only Alerta sends to Slack, so turn Alerta on or clear the Slack settings"
+
+  - it: keeps Alertmanager and VMAlert when Alerta is off
+    template: templates/vm/vmalert.yaml
+    set:
+      alerta.enabled: false
+    asserts:
+      - isKind:
+          of: VMAlert
+
+  - it: renders no Alerta when Alerta is off
+    template: templates/alerta/alerta.yaml
+    set:
+      alerta.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Alerta database when Alerta is off
+    template: templates/alerta/alerta-db.yaml
+    set:
+      alerta.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana when Grafana is off
+    template: templates/grafana/grafana.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana database when Grafana is off
+    template: templates/grafana/db.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana datasources when Grafana is off
+    template: templates/vm/grafana-datasource.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no Grafana dashboards when Grafana is off
+    template: templates/dashboards.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  # Each of these renders with the same values while Grafana is on, so the
+  # empty result comes from grafana.enabled and not from a missing input.
+  - it: renders the Grafana admin Secret when Grafana is on
+    template: templates/grafana/secret.yaml
+    set:
+      grafana.enabled: true
+    asserts:
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          any: true
+
+  - it: renders no Grafana admin Secret when Grafana is off
+    template: templates/grafana/secret.yaml
+    set:
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Grafana HTTPRoute when Grafana is on
+    template: templates/grafana/httproute.yaml
+    set:
+      _cluster.gateway-enabled: "true"
+      grafana.enabled: true
+    asserts:
+      - containsDocument:
+          kind: HTTPRoute
+          apiVersion: gateway.networking.k8s.io/v1
+          any: true
+
+  - it: renders no Grafana HTTPRoute when Grafana is off
+    template: templates/grafana/httproute.yaml
+    set:
+      _cluster.gateway-enabled: "true"
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Grafana OIDC client Secret when Grafana is on
+    template: templates/grafana/oidc-client-secret.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster.oidc-enabled: "true"
+      oidc:
+        mode: System
+        users:
+          - email: alice@example.org
+            role: Admin
+      grafana.enabled: true
+    asserts:
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          any: true
+
+  - it: renders no Grafana OIDC client Secret when Grafana is off
+    template: templates/grafana/oidc-client-secret.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster.oidc-enabled: "true"
+      oidc:
+        mode: System
+        users:
+          - email: alice@example.org
+            role: Admin
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Grafana Keycloak client when Grafana is on
+    template: templates/grafana/oidc-keycloak.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster.oidc-enabled: "true"
+      oidc:
+        mode: System
+        users:
+          - email: alice@example.org
+            role: Admin
+      grafana.enabled: true
+    asserts:
+      - containsDocument:
+          kind: KeycloakClient
+          apiVersion: v1.edp.epam.com/v1
+          any: true
+
+  - it: renders no Grafana Keycloak client when Grafana is off
+    template: templates/grafana/oidc-keycloak.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster.oidc-enabled: "true"
+      oidc:
+        mode: System
+        users:
+          - email: alice@example.org
+            role: Admin
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Grafana users Job when Grafana is on
+    template: templates/grafana/oidc-users-job.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster.oidc-enabled: "true"
+      oidc:
+        mode: System
+        users:
+          - email: alice@example.org
+            role: Admin
+      grafana.enabled: true
+    asserts:
+      - containsDocument:
+          kind: Job
+          apiVersion: batch/v1
+          any: true
+
+  - it: renders no Grafana users Job when Grafana is off
+    template: templates/grafana/oidc-users-job.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster.oidc-enabled: "true"
+      oidc:
+        mode: System
+        users:
+          - email: alice@example.org
+            role: Admin
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Grafana logs datasource when Grafana is on
+    template: templates/vlogs/grafana-datasource.yaml
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+      grafana.enabled: true
+    asserts:
+      - containsDocument:
+          kind: GrafanaDatasource
+          apiVersion: grafana.integreatly.org/v1beta1
+          any: true
+
+  - it: renders no Grafana logs datasource when Grafana is off
+    template: templates/vlogs/grafana-datasource.yaml
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Grafana traces datasource when Grafana is on
+    template: templates/vtraces/grafana-datasource.yaml
+    set:
+      tracingStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+      grafana.enabled: true
+    asserts:
+      - containsDocument:
+          kind: GrafanaDatasource
+          apiVersion: grafana.integreatly.org/v1beta1
+          any: true
+
+  - it: renders no Grafana traces datasource when Grafana is off
+    template: templates/vtraces/grafana-datasource.yaml
+    set:
+      tracingStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+      grafana.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

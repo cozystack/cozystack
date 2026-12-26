@@ -152,3 +152,14 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
 @test "the worker classes package carries the pool chart's worker defaults" {
   cmp "$APP_DEFAULTS" "$REPO_ROOT/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
 }
+
+# The e2e install seeds an image-factory mirror for the default worker image
+# and falls back to the public factory, with only a warning, when the keys it
+# reads come back null.
+@test "the worker defaults name the Talos image the e2e image-factory mirror seeds" {
+  for key in schematicID version; do
+    value=$(yq --input-format=json --output-format=yaml --unwrapScalar ".talos.${key}" "$APP_DEFAULTS")
+    [ -n "$value" ] && [ "$value" != null ] \
+      || { echo "talos.${key} is missing from $APP_DEFAULTS" >&2; return 1; }
+  done
+}

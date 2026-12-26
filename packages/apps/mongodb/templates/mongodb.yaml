@@ -37,11 +37,38 @@ EXTERNAL HOSTNAME SANs:
   crVersion ≥ 1.22.0, so external clients can verify the TLS hostname. The DNS
   names must resolve to the per-pod LoadBalancers (operational prerequisite).
 */}}
+{{- $requestedStorage := dict }}
+{{- if .Values.sharding }}
+{{- $_ := set $requestedStorage "cfg" (toString .Values.shardingConfig.configServerSize) }}
+{{- range .Values.shardingConfig.shards }}
+{{- $_ := set $requestedStorage .name (toString .size) }}
+{{- end }}
+{{- else }}
+{{- $_ := set $requestedStorage "rs0" (toString .Values.size) }}
+{{- end }}
 ---
 apiVersion: psmdb.percona.com/v1
 kind: PerconaServerMongoDB
 metadata:
   name: {{ .Release.Name }}
+  {{- /*
+    The WorkloadMonitor below reads the operator's state from the
+    PerconaServerMongoDB its selector matches, so the CR carries that selector.
+    The operator builds the labels of its pods from fixed keys and does not
+    copy these, so the monitor still counts only the mongod pods.
+  */}}
+  labels:
+    app.kubernetes.io/name: percona-server-mongodb
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: mongod
+  {{- /*
+    When the operator cannot grow a PVC it puts the old size back into spec and
+    reports ready. The WorkloadMonitor controller compares spec with this copy
+    of the sizes, keyed by replica set name ("cfg" is the operator's fixed name
+    for the config servers), to report the refused resize.
+  */}}
+  annotations:
+    workloads.cozystack.io/requested-storage: {{ $requestedStorage | toJson | quote }}
   finalizers:
     - percona.com/delete-psmdb-pods-in-order
     - percona.com/delete-psmdb-pvc
@@ -59,6 +86,10 @@ spec:
     ssl: {{ .Release.Name }}-ssl
   pause: false
   unmanaged: false
+  # From crVersion 1.18.0 the operator silently keeps the old PVC size unless
+  # this is on. It replaces the deprecated spec.enableVolumeExpansion.
+  storageScaling:
+    enableVolumeScaling: true
 
   tls:
     # This pins the operator's own default rather than choosing a posture: the
@@ -303,8 +334,9 @@ spec:
       enabled: true
     {{- end }}
 ---
-# WorkloadMonitor tracks data-bearing mongod pods only (not config servers or mongos routers)
-# The selector filters by component=mongod, so we only count shard replicas
+# WorkloadMonitor counts data-bearing mongod pods only (not config servers or mongos routers)
+# The selector filters by component=mongod, so we only count shard replicas;
+# the PerconaServerMongoDB it also matches reports on the whole cluster
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
 metadata:

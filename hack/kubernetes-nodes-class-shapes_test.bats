@@ -20,7 +20,8 @@ SHAPES=$CHART/files/workerclass-shapes.json
 # Every field of the table, one JSON object per line: path (a jq path under the
 # WorkerClass), field (as the chart names it), type, whether an object refuses
 # keys the table does not list, whether it is a list element or map value,
-# where null is refused too, and substrate.
+# where null is refused too, substrate, and the bootstrap provider of the class
+# the field belongs to.
 shape_fields() {
     jq -c '
       def fields($shape; $path; $field; $element):
@@ -31,10 +32,11 @@ shape_fields() {
              + (if $shape.values then fields($shape.values; $path + ["k"]; $field + "[\"k\"]"; true) else [] end)
            elif $shape.type == "list" then fields($shape.items; $path + [0]; $field + "[0]"; true)
            else [] end);
-      [ (fields(.spec; ["spec"]; ""; false)[] | . + {substrate: "kubevirt"}),
-        (fields(.bootstrapConfig.talos; ["spec", "bootstrapConfig"]; "bootstrapConfig"; false)[] | . + {substrate: "kubevirt"}),
+      [ (fields(.spec; ["spec"]; ""; false)[] | . + {substrate: "kubevirt", provider: "talos"}),
+        (.bootstrapConfig | to_entries[] | .key as $p
+          | fields(.value; ["spec", "bootstrapConfig"]; "bootstrapConfig"; false)[] | . + {substrate: "kubevirt", provider: $p}),
         (.infrastructureConfig | to_entries[] | .key as $s
-          | fields(.value; ["spec", "infrastructureConfig"]; "infrastructureConfig"; false)[] | . + {substrate: $s}) ]
+          | fields(.value; ["spec", "infrastructureConfig"]; "infrastructureConfig"; false)[] | . + {substrate: $s, provider: "talos"}) ]
       | map(select(.field != "")) | unique_by([.field, .substrate])[]' "$SHAPES"
 }
 
@@ -79,13 +81,17 @@ read_fields() {
     copy="$BATS_TEST_TMPDIR/chart"
     cp -RL "$CHART" "$copy"
     shape_fields | jq -s '
-      def base($s):
-        {bootstrapProvider: "talos",
-         bootstrapConfig: {version: "v1.13.12", schematicID: "abc123",
-                           imageFactoryURL: "https://factory.example.com",
-                           installerRepository: "registry.example.com/installer"},
-         infrastructureProvider: $s}
-        + (if $s == "proxmox" then {infrastructureConfig: {templateTags: ["talos-v1.13.12"]}} else {} end);
+      def base($s; $p):
+        if $p == "kairos" then
+          {bootstrapProvider: "kairos", bootstrapConfig: {imageRepository: "registry.example.com/kairos"}, infrastructureProvider: $s}
+        else
+          {bootstrapProvider: "talos",
+           bootstrapConfig: {version: "v1.13.12", schematicID: "abc123",
+                             imageFactoryURL: "https://factory.example.com",
+                             installerRepository: "registry.example.com/installer"},
+           infrastructureProvider: $s}
+          + (if $s == "proxmox" then {infrastructureConfig: {templateTags: ["talos-v1.13.12"]}} else {} end)
+        end;
       def article: . as $t | {string: "a string", bool: "a boolean", object: "an object", list: "a list"}[$t];
       [.[] | . + {value: (if .type == "string" then true else "x" end), message: "is not \(.type | article)"},
              (select(.element) | . + {value: null, message: "is not \(.type | article)"}),
@@ -100,9 +106,9 @@ read_fields() {
          kubernetesProvider: {
            scheme: {"cozystack.io/v1alpha1/WorkerClass": {gvr: {group: "cozystack.io", version: "v1alpha1", resource: "workerclasses"}, namespaced: false}},
            objects: [$cases[] | {apiVersion: "cozystack.io/v1alpha1", kind: "WorkerClass", metadata: {name: .name},
-                                 spec: (. as $c | {spec: base($c.substrate)} | setpath($c.path; $c.value) | .spec)}]},
+                                 spec: (. as $c | {spec: base($c.substrate; $c.provider)} | setpath($c.path; $c.value) | .spec)}]},
          tests: [$cases[] | {
-           it: "names \(.field) set to \(.value | tojson) in a \(.substrate) class",
+           it: "names \(.field) set to \(.value | tojson) in a \(.provider) \(.substrate) class",
            set: {workerClassName: .name, substrate: .substrate},
            asserts: [{failedTemplate: {errorPattern:
              ("WorkerClass \"\(.name)\": \(.field) \(.message)" | gsub("(?<c>[][.()*+?^$|{}\\\\])"; "\\\(.c)"))}}]}]}' \

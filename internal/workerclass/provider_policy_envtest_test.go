@@ -34,6 +34,10 @@ func talos(extra string) string {
 	return "\n  bootstrapProvider: talos\n  bootstrapConfig:" + talosConfig + extra + "\n  infrastructureProvider: kubevirt"
 }
 
+func kairos(repository string) string {
+	return "\n  bootstrapProvider: kairos\n  bootstrapConfig: {imageRepository: " + repository + "}\n  infrastructureProvider: kubevirt"
+}
+
 func manyMirrors(n int) string {
 	var b strings.Builder
 	b.WriteString("\n    registryMirrors:")
@@ -64,6 +68,7 @@ func manyEndpoints(n int) string {
 // the other provider policies admit.
 var providerProbes = map[string]string{
 	"talos-policy.yaml":    talos("\n    unknown: x"),
+	"kairos-policy.yaml":   "\n  bootstrapProvider: kairos\n  bootstrapConfig: {unknown: x}\n  infrastructureProvider: kubevirt",
 	"kubevirt-policy.yaml": "\n  bootstrapProvider: example\n  infrastructureProvider: kubevirt\n  infrastructureConfig: {unknown: x}",
 	"proxmox-policy.yaml":  "\n  bootstrapProvider: example\n  infrastructureProvider: proxmox",
 }
@@ -88,7 +93,7 @@ func TestEnvtestProviderPolicies(t *testing.T) {
 	cfg := startAPIServer(t)
 	admin := kubernetes.NewForConfigOrDie(cfg)
 	classes := dynamic.NewForConfigOrDie(cfg).Resource(workerClasses)
-	installProviderPolicies(t, admin, classes, "talos-policy.yaml", "kubevirt-policy.yaml", "proxmox-policy.yaml")
+	installProviderPolicies(t, admin, classes, "talos-policy.yaml", "kairos-policy.yaml", "kubevirt-policy.yaml", "proxmox-policy.yaml")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	create := func(name, spec string) error {
@@ -141,6 +146,21 @@ func TestEnvtestProviderPolicies(t *testing.T) {
 		{"talos-module-parameter", talos("\n    kernelModules: [{name: nbd, parameters: [\"a=$(id)\"]}]"), true},
 		{"talos-modules-not-list", talos("\n    kernelModules: {name: nbd}"), true},
 
+		{"kairos-complete", kairos("registry.example.org/kairos"), false},
+		{"kairos-port-and-path", kairos("registry.example.org:5000/cozystack/kairos-worker"), false},
+		{"kairos-ipv6-host", kairos("\"[2001:db8::1]:5000/kairos\""), false},
+		{"kairos-no-config", "\n  bootstrapProvider: kairos\n  infrastructureProvider: kubevirt", true},
+		{"kairos-empty", kairos(`""`), true},
+		{"kairos-number", kairos("1"), true},
+		{"kairos-tag", kairos("registry.example.org/kairos:v1.35.6"), true},
+		{"kairos-digest", kairos("registry.example.org/kairos@sha256:1111111111111111111111111111111111111111111111111111111111111111"), true},
+		{"kairos-no-path", kairos("kairos"), true},
+		{"kairos-uppercase-path", kairos("registry.example.org/Kairos"), true},
+		{"kairos-shell", kairos(`"registry.example.org/$(id)"`), true},
+		{"kairos-too-long", kairos("registry.example.org/" + strings.Repeat("k", 250)), true},
+		{"kairos-unknown-key", "\n  bootstrapProvider: kairos\n  bootstrapConfig: {imageRepository: registry.example.org/kairos, version: v1.35}\n  infrastructureProvider: kubevirt", true},
+		{"kairos-is-not-talos", "\n  bootstrapProvider: kairos\n  bootstrapConfig:" + talosConfig + "\n  infrastructureProvider: kubevirt", true},
+
 		{"kubevirt-no-config", talos(""), false},
 		{"kubevirt-factory", talos("") + "\n  infrastructureConfig:\n    osImage: {factory: {version: v1.13.12, schematicID: abc, imageFactoryURL: https://f.example.org}}", false},
 		{"kubevirt-builtin", talos("") + "\n  infrastructureConfig:\n    osImage: {builtin: {version: v1.13.12, schematicID: abc}}", false},
@@ -185,6 +205,36 @@ func TestEnvtestProviderPolicies(t *testing.T) {
 			t.Fatalf("an edit to an unknown key was not refused: %v", err)
 		}
 		good := object(t, class("edited", talos("\n    sysctls: {user.max_user_namespaces: \"11255\"}")))
+		good.SetResourceVersion(live.GetResourceVersion())
+		if _, err := classes.Update(ctx, good, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("a valid edit was refused: %v", err)
+		}
+	})
+
+	t.Run("platform-classes", func(t *testing.T) {
+		for _, template := range []string{"templates/talos-class.yaml", "templates/kairos-class.yaml"} {
+			for _, doc := range renderDocuments(t, "../../packages/system/kubernetes-worker-classes", template) {
+				if _, err := classes.Create(ctx, doc, metav1.CreateOptions{}); err != nil {
+					t.Fatalf("%s: the class the package renders was refused: %v", template, err)
+				}
+			}
+		}
+	})
+
+	t.Run("edit-kairos", func(t *testing.T) {
+		if _, err := classes.Create(ctx, object(t, class("kairos-edited", kairos("registry.example.org/kairos"))), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		live, err := classes.Get(ctx, "kairos-edited", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := object(t, class("kairos-edited", kairos("registry.example.org/kairos:v1.35.6")))
+		bad.SetResourceVersion(live.GetResourceVersion())
+		if _, err := classes.Update(ctx, bad, metav1.UpdateOptions{}); !policytest.Refused(err) {
+			t.Fatalf("an edit to a tagged repository was not refused: %v", err)
+		}
+		good := object(t, class("kairos-edited", kairos("mirror.example.org/kairos")))
 		good.SetResourceVersion(live.GetResourceVersion())
 		if _, err := classes.Update(ctx, good, metav1.UpdateOptions{}); err != nil {
 			t.Fatalf("a valid edit was refused: %v", err)

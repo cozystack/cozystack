@@ -392,3 +392,244 @@ _stub_registry() {
   fi
   rm -rf "$tmp"
 }
+
+@test "the Kairos provider source and consumed gzip use the mirrored host" {
+  tmp=$(mktemp -d)
+  _make_tree "$tmp/tree"
+  _stub_registry "$tmp/bin"
+  carrier="$tmp/tree/system/capi-providers-bootstrap/files"
+  mkdir -p "$carrier"
+  printf 'image: iad.ocir.io/idyksih5sir9/cozystack/cluster-api-provider-kairos:v0.2.1@sha256:%s\nregistry: "iad.ocir.io/idyksih5sir9/cozystack"\n' "$D" > "$carrier/bootstrap-components-kairos.yaml"
+  gzip --no-name --stdout "$carrier/bootstrap-components-kairos.yaml" > "$carrier/components-kairos.gz"
+  mkdir -p "$tmp/tree/system/capi-providers-bootstrap/images"
+  printf 'iad.ocir.io/idyksih5sir9/cozystack/cluster-api-provider-kairos:v0.2.1@sha256:%s\n' "$D" > "$tmp/tree/system/capi-providers-bootstrap/images/cluster-api-provider-kairos.tag"
+
+  PATH="$tmp/bin:$PATH" hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" > "$tmp/out"
+
+  grep -q '/cluster-api-provider-kairos .*ghcr.io/cozystack/cozystack/cluster-api-provider-kairos' "$tmp/out"
+  grep -q '^image: ghcr.io/cozystack/cozystack/cluster-api-provider-kairos:v0.2.1@sha256:' "$carrier/bootstrap-components-kairos.yaml"
+  grep -q '^registry: "ghcr.io/cozystack/cozystack"$' "$carrier/bootstrap-components-kairos.yaml"
+  gzip --decompress --stdout "$carrier/components-kairos.gz" > "$tmp/consumed.yaml"
+  cmp "$carrier/bootstrap-components-kairos.yaml" "$tmp/consumed.yaml"
+  if grep -q 'iad.ocir.io' "$tmp/consumed.yaml"; then
+    echo "FAIL: consumed Kairos manifest retains the build registry"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "dry-run names the Kairos gzip it would recompress and leaves it alone" {
+  tmp=$(mktemp -d)
+  _make_tree "$tmp/tree"
+  _kairos_carrier "$tmp/tree"
+  gzip --no-name --stdout "$carrier/bootstrap-components-kairos.yaml" > "$carrier/components-kairos.gz"
+  cp "$carrier/components-kairos.gz" "$tmp/before.gz"
+
+  hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" --dry-run > "$tmp/out"
+
+  grep -q "^DRY-RUN recompress $carrier/components-kairos.gz from its rewritten system/capi-providers-bootstrap/files/bootstrap-components-kairos.yaml$" "$tmp/out"
+  cmp "$tmp/before.gz" "$carrier/components-kairos.gz"
+  rm -rf "$tmp"
+}
+
+_kairos_carrier() {
+  carrier="$1/system/capi-providers-bootstrap/files"
+  mkdir -p "$carrier" "$1/system/capi-providers-bootstrap/images"
+  printf 'image: iad.ocir.io/idyksih5sir9/cozystack/cluster-api-provider-kairos:v0.2.1@sha256:%s\n' "$D" > "$carrier/bootstrap-components-kairos.yaml"
+  printf 'iad.ocir.io/idyksih5sir9/cozystack/cluster-api-provider-kairos:v0.2.1@sha256:%s\n' "$D" > "$1/system/capi-providers-bootstrap/images/cluster-api-provider-kairos.tag"
+}
+
+@test "a Kairos gzip that differs from its readable copy fails the mirror and is left as it was" {
+  tmp=$(mktemp -d)
+  _make_tree "$tmp/tree"
+  _stub_registry "$tmp/bin"
+  _kairos_carrier "$tmp/tree"
+  printf 'image: iad.ocir.io/idyksih5sir9/cozystack/other:v1@sha256:%s\n' "$D" | gzip --no-name > "$carrier/components-kairos.gz"
+  cp "$carrier/components-kairos.gz" "$tmp/before.gz"
+  rc=0
+  PATH="$tmp/bin:$PATH" hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" > "$tmp/out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  grep -q 'bootstrap-components-kairos.yaml differ' "$tmp/out"
+  cmp "$tmp/before.gz" "$carrier/components-kairos.gz"
+  rm -rf "$tmp"
+}
+
+@test "a truncated Kairos gzip fails the mirror before any registry call" {
+  tmp=$(mktemp -d)
+  _make_tree "$tmp/tree"
+  _stub_registry "$tmp/bin"
+  printf '#!/bin/sh\necho "$*" >> "%s/skopeo-calls"\nexit 0\n' "$tmp" > "$tmp/bin/skopeo"
+  _kairos_carrier "$tmp/tree"
+  gzip --no-name --stdout "$carrier/bootstrap-components-kairos.yaml" | head -c 20 > "$carrier/components-kairos.gz"
+  rc=0
+  PATH="$tmp/bin:$PATH" hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" > "$tmp/out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  [ ! -e "$tmp/skopeo-calls" ]
+  rm -rf "$tmp"
+}
+
+@test "a build-registry host the rewrite cannot reach in the Kairos gzip fails the mirror" {
+  tmp=$(mktemp -d)
+  _make_tree "$tmp/tree"
+  _stub_registry "$tmp/bin"
+  _kairos_carrier "$tmp/tree"
+  printf 'registries: ["iad.ocir.io/idyksih5sir9/cozystack", "mirror.example.com"]\n' >> "$carrier/bootstrap-components-kairos.yaml"
+  gzip --no-name --stdout "$carrier/bootstrap-components-kairos.yaml" > "$carrier/components-kairos.gz"
+  rc=0
+  PATH="$tmp/bin:$PATH" hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" > "$tmp/out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  grep -qF "unrewritten image host in $carrier/components-kairos.gz" "$tmp/out"
+  rm -rf "$tmp"
+}
+
+# _stub_cas <dir> — a skopeo stub over a content-addressed registry: "<repo>
+# <tag> <digest>" lines in $MOCK/tags and one file per manifest in
+# $MOCK/blobs, so a digest is the real sha256 of the bytes `inspect --raw`
+# returns. `copy` tags the source's bytes at the destination. MOCK_FAIL names a
+# ref whose read fails with an error other than a missing manifest, and
+# MOCK_MISSING replaces the error text of a missing manifest.
+_stub_cas() {
+  MOCK="$1"
+  export MOCK
+  mkdir -p "$MOCK/bin" "$MOCK/blobs"
+  : >"$MOCK/tags"
+  : >"$MOCK/log"
+  cat >"$MOCK/bin/skopeo" <<'STUB'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >>"$MOCK/log"
+resolve() {
+  r="${1#docker://}"
+  case "$r" in
+    *@*) printf '%s' "${r##*@}" ;;
+    *) awk -v r="${r%:*}" -v t="${r##*:}" '$1 == r && $2 == t { d = $3 } END { printf "%s", d }' "$MOCK/tags" ;;
+  esac
+}
+case "$1" in
+  inspect)
+    if [ "$3" = "docker://${MOCK_FAIL:-}" ]; then echo "Error: reading manifest: unauthorized" >&2; exit 1; fi
+    d="$(resolve "$3")"
+    [ -n "$d" ] && [ -f "$MOCK/blobs/${d#sha256:}" ] || { echo "Error: reading manifest $3: ${MOCK_MISSING:-manifest unknown}" >&2; exit 1; }
+    cat "$MOCK/blobs/${d#sha256:}"
+    ;;
+  copy)
+    d="$(resolve "$4")"
+    r="${5#docker://}"
+    printf '%s %s %s\n' "${r%:*}" "${r##*:}" "$d" >>"$MOCK/tags"
+    ;;
+  *) exit 2 ;;
+esac
+STUB
+  chmod +x "$MOCK/bin/skopeo"
+}
+
+# _blob <body> stores a manifest and prints its digest.
+_blob() {
+  _b_hex="$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"
+  printf '%s' "$1" >"$MOCK/blobs/$_b_hex"
+  printf 'sha256:%s' "$_b_hex"
+}
+
+_dst_tag() {
+  awk -v r="ghcr.io/cozystack/cozystack/$1" -v t="$2" '$1 == r && $2 == t { d = $3 } END { printf "%s", d }' "$MOCK/tags"
+}
+
+# A tree with the disks of two Kubernetes minors in the tag-pulled kairos-worker
+# repository and one image pinned the usual way. Sets A_v135, A_v136, A_api.
+_make_pulled_tree() {
+  t="$1"
+  mkdir -p "$t/apps/kubernetes-nodes/images" "$t/system/api"
+  A_v135=$(_blob '{"name":"disk-v1.35"}')
+  A_v136=$(_blob '{"name":"disk-v1.36"}')
+  A_api=$(_blob '{"name":"api"}')
+  printf 'iad.ocir.io/idyksih5sir9/cozystack/kairos-worker:v1.35.6-aaaa@%s\n' "$A_v135" >"$t/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+  printf 'iad.ocir.io/idyksih5sir9/cozystack/kairos-worker:v1.36.2-bbbb@%s\n' "$A_v136" >"$t/apps/kubernetes-nodes/images/kairos-worker-v1.36.tag"
+  printf 'image: iad.ocir.io/idyksih5sir9/cozystack/api:main@%s\n' "$A_api" >"$t/system/api/values.yaml"
+}
+
+@test "an image pulled by tag is published under its own tag and no nightly tag" {
+  tmp=$(mktemp -d)
+  _stub_cas "$tmp/reg"
+  _make_pulled_tree "$tmp/tree"
+
+  PATH="$MOCK/bin:$PATH" hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" >"$tmp/out" 2>"$tmp/err"
+
+  [ "$(_dst_tag kairos-worker v1.35.6-aaaa)" = "$A_v135" ]
+  [ "$(_dst_tag kairos-worker v1.36.2-bbbb)" = "$A_v136" ]
+  [ -z "$(_dst_tag kairos-worker 0.0.0-nightly.test)" ]
+  [ -z "$(_dst_tag kairos-worker nightly)" ]
+  [ "$(_dst_tag api 0.0.0-nightly.test)" = "$A_api" ]
+  grep -qxF "ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aaaa@$A_v135" "$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+  rm -rf "$tmp"
+}
+
+@test "a tag pulled by tag the destination has is never moved, and the tree pins what it serves" {
+  tmp=$(mktemp -d)
+  _stub_cas "$tmp/reg"
+  _make_pulled_tree "$tmp/tree"
+  # v1.35 was published before and stitched into an index of this image and
+  # its arm64 twin; v1.36 was published first by a release build of the same
+  # inputs, whose bytes differ from the ones main built
+  index=$(_blob "{\"manifests\":[{\"digest\":\"$A_v135\"},{\"digest\":\"sha256:$(printf 'b%.0s' $(seq 1 64))\"}]}")
+  printf 'ghcr.io/cozystack/cozystack/kairos-worker v1.35.6-aaaa %s\n' "$index" >>"$MOCK/tags"
+  other=$(_blob '{"name":"release-build"}')
+  printf 'ghcr.io/cozystack/cozystack/kairos-worker v1.36.2-bbbb %s\n' "$other" >>"$MOCK/tags"
+
+  PATH="$MOCK/bin:$PATH" hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" >"$tmp/out" 2>"$tmp/err"
+
+  [ "$(_dst_tag kairos-worker v1.35.6-aaaa)" = "$index" ]
+  [ "$(_dst_tag kairos-worker v1.36.2-bbbb)" = "$other" ]
+  if grep -q 'copy .*kairos-worker:' "$MOCK/log"; then echo "FAIL: a published tag was copied over"; false; fi
+  grep -qxF "ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aaaa@$index" "$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+  grep -qxF "ghcr.io/cozystack/cozystack/kairos-worker:v1.36.2-bbbb@$other" "$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.36.tag"
+  grep -qF "kairos-worker:v1.36.2-bbbb serves $other, not $A_v136" "$tmp/err"
+  if grep -qF "kairos-worker:v1.35.6-aaaa serves" "$tmp/err"; then echo "FAIL: an index of the pinned image was reported as other bytes"; false; fi
+  rm -rf "$tmp"
+}
+
+@test "a stitched index that holds the image inside the tree's attested index is no other build" {
+  tmp=$(mktemp -d)
+  _stub_cas "$tmp/reg"
+  _make_pulled_tree "$tmp/tree"
+  # main built the disk with attestations, so the tree pins an index of the
+  # image and its attestation; the release stitched that image with its arm64
+  # twin into an index of its own under the same tag
+  img=$(_blob '{"name":"disk-v1.35-amd64"}')
+  att=$(_blob '{"name":"disk-v1.35-attestation"}')
+  pinned=$(_blob "{\"manifests\":[{\"digest\":\"$img\",\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}},{\"digest\":\"$att\",\"platform\":{\"os\":\"unknown\",\"architecture\":\"unknown\"}}]}")
+  printf 'iad.ocir.io/idyksih5sir9/cozystack/kairos-worker:v1.35.6-aaaa@%s\n' "$pinned" >"$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+  stitched=$(_blob "{\"manifests\":[{\"digest\":\"$img\",\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}},{\"digest\":\"$att\",\"platform\":{\"os\":\"unknown\",\"architecture\":\"unknown\"}},{\"digest\":\"sha256:$(printf 'c%.0s' $(seq 1 64))\",\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"}}]}")
+  printf 'ghcr.io/cozystack/cozystack/kairos-worker v1.35.6-aaaa %s\n' "$stitched" >>"$MOCK/tags"
+
+  PATH="$MOCK/bin:$PATH" hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" >"$tmp/out" 2>"$tmp/err"
+
+  [ "$(_dst_tag kairos-worker v1.35.6-aaaa)" = "$stitched" ]
+  grep -qxF "ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aaaa@$stitched" "$tmp/tree/apps/kubernetes-nodes/images/kairos-worker-v1.35.tag"
+  if grep -qF "kairos-worker:v1.35.6-aaaa serves" "$tmp/err"; then echo "FAIL: the release's index of the pinned image was reported as another build"; false; fi
+  rm -rf "$tmp"
+}
+
+@test "a destination repository that does not exist yet counts as an absent tag" {
+  tmp=$(mktemp -d)
+  _stub_cas "$tmp/reg"
+  _make_pulled_tree "$tmp/tree"
+
+  PATH="$MOCK/bin:$PATH" MOCK_MISSING='name unknown: repository name not known to registry' \
+    hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" >"$tmp/out" 2>"$tmp/err"
+
+  [ "$(_dst_tag kairos-worker v1.35.6-aaaa)" = "$A_v135" ]
+  rm -rf "$tmp"
+}
+
+@test "an error reading a tag pulled by tag fails the mirror instead of copying" {
+  tmp=$(mktemp -d)
+  _stub_cas "$tmp/reg"
+  _make_pulled_tree "$tmp/tree"
+  rc=0
+  PATH="$MOCK/bin:$PATH" MOCK_FAIL=ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aaaa \
+    hack/nightly-mirror.sh 0.0.0-nightly.test "$tmp/tree" >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [ "$rc" -ne 0 ]
+  grep -q 'cannot read ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aaaa: .*unauthorized' "$tmp/err"
+  if grep -q 'copy .*kairos-worker:v1.35.6-aaaa' "$MOCK/log"; then echo "FAIL: copied over an unreadable tag"; false; fi
+  rm -rf "$tmp"
+}

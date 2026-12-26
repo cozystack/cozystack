@@ -1057,7 +1057,7 @@ func TestCreateCNPGBackupArtifact_AlreadyExistsReturnsExisting(t *testing.T) {
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: "pg"},
 			StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: "strat"},
-			DriverMetadata: map[string]string{"marker": "first-reconcile"},
+			DriverMetadata: map[string]string{"marker": "first-reconcile", cnpgBackupNameKey: "cnpg-bk"},
 		},
 	}
 	c := newCNPGStrategyTestClient(t, preExisting)
@@ -1090,6 +1090,46 @@ func TestCreateCNPGBackupArtifact_AlreadyExistsReturnsExisting(t *testing.T) {
 	}
 }
 
+// A recreated BackupJob reuses its name. An artifact left by its predecessor
+// must not be returned as the restore source of the new completed backup.
+func TestCreateCNPGBackupArtifact_RejectsArtifactOfPredecessor(t *testing.T) {
+	apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
+	strategyGroup := strategyv1alpha1.GroupVersion.Group
+
+	preExisting := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: "pg"},
+			StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: "strat"},
+			DriverMetadata: map[string]string{cnpgBackupNameKey: "cnpg-old"},
+		},
+	}
+	c := newCNPGStrategyTestClient(t, preExisting)
+	r := &BackupJobReconciler{Client: c}
+
+	j := &backupsv1alpha1.BackupJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		Spec: backupsv1alpha1.BackupJobSpec{
+			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: "pg"},
+		},
+	}
+	resolved := &ResolvedBackupConfig{
+		StrategyRef: corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: "strat"},
+	}
+	cnpgBk := &cnpgtypes.Backup{ObjectMeta: metav1.ObjectMeta{Name: "cnpg-new"}}
+	rendered := &strategyv1alpha1.CNPGTemplate{
+		BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://b/"},
+	}
+
+	got, err := r.createCNPGBackupArtifact(context.Background(), j, resolved, cnpgBk, "postgres-pg", "postgres-pg", "postgresql", "", cnpgDestinationOf(rendered), rendered, newPostgresApp("pg", "tenant"))
+	if err == nil {
+		t.Fatalf("expected the predecessor artifact to be rejected, got %#v", got)
+	}
+	if got != nil {
+		t.Fatalf("expected no artifact on conflict, got %#v", got)
+	}
+}
+
 // TestApplyClusterPluginBackup_NotFoundOnMissingCluster locks in the
 // precondition on applyClusterPluginBackup: when the live cnpg.io Cluster has
 // not yet been rendered by the chart, the driver must surface NotFound (so the
@@ -1104,7 +1144,7 @@ func TestApplyClusterPluginBackup_NotFoundOnMissingCluster(t *testing.T) {
 		},
 	}
 
-	_, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-missing", tmpl, "postgres-missing", true, true, "bj")
+	_, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-missing", tmpl, "postgres-missing", true, true, "bj", "")
 	if err == nil {
 		t.Fatalf("expected NotFound error, got nil")
 	}
@@ -1776,7 +1816,7 @@ func TestApplyClusterPluginBackup_ReadsTheLiveClusterNotTheCache(t *testing.T) {
 		BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/x/"},
 	}
 
-	got, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-app", tmpl, "strategy-name", true, true, "bj")
+	got, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-app", tmpl, "strategy-name", true, true, "bj", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1821,7 +1861,7 @@ func TestReconcileCNPG_RecordsTheLiveClusterFlavor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			startedAt := metav1.Now()
 			job := &backupsv1alpha1.BackupJob{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bj"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bj", UID: "job-uid"},
 				Spec: backupsv1alpha1.BackupJobSpec{
 					ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: appName},
 				},
@@ -1845,7 +1885,7 @@ func TestReconcileCNPG_RecordsTheLiveClusterFlavor(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bj-cnpg", Labels: map[string]string{
 					backupsv1alpha1.OwningJobNameLabel:      job.Name,
 					backupsv1alpha1.OwningJobNamespaceLabel: job.Namespace,
-				}},
+				}, Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "job-uid"}},
 				Spec:   cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: clusterName}},
 				Status: cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete},
 			}
@@ -1986,7 +2026,7 @@ func TestApplyClusterPluginBackup_PreservesLiveServerName(t *testing.T) {
 				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/x/"},
 			}
 
-			got, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-app", tmpl, "strategy-name", true, true, "bj")
+			got, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-app", tmpl, "strategy-name", true, true, "bj", "")
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -2155,7 +2195,7 @@ func TestApplyClusterPluginBackup_PatchesExistingCluster(t *testing.T) {
 		},
 	}
 
-	if _, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-app", tmpl, "tenant-app", true, true, "bj"); err != nil {
+	if _, err := r.applyClusterPluginBackup(context.Background(), "tenant", "postgres-app", tmpl, "tenant-app", true, true, "bj", ""); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -2240,7 +2280,7 @@ func TestApplyClusterPluginBackup_PatchesExistingCluster(t *testing.T) {
 // that no longer has one and every platform backup would fail.
 func TestEnsureCNPGBackup_UsesPluginMethod(t *testing.T) {
 	j := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj", UID: "job-uid-1"},
 	}
 	c := newCNPGStrategyTestClient(t, j)
 	r := &BackupJobReconciler{Client: c}
@@ -2257,6 +2297,9 @@ func TestEnsureCNPGBackup_UsesPluginMethod(t *testing.T) {
 	}
 	if bk.Spec.Cluster.Name != "postgres-app" {
 		t.Errorf("Backup spec.cluster.name: got %q, want postgres-app", bk.Spec.Cluster.Name)
+	}
+	if got := bk.Annotations[cnpgOwningJobUIDAnnotation]; got != "job-uid-1" {
+		t.Errorf("%s on the created Backup: got %q, want job-uid-1", cnpgOwningJobUIDAnnotation, got)
 	}
 }
 
@@ -2416,7 +2459,7 @@ func TestReconcileCNPG_BackupPhaseOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			startedAt := metav1.NewTime(tc.startedAt)
 			job := &backupsv1alpha1.BackupJob{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bj"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bj", UID: "job-uid"},
 				Spec: backupsv1alpha1.BackupJobSpec{
 					ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: appName},
 				},
@@ -2437,7 +2480,7 @@ func TestReconcileCNPG_BackupPhaseOutcome(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bj-cnpg", Labels: map[string]string{
 					backupsv1alpha1.OwningJobNameLabel:      job.Name,
 					backupsv1alpha1.OwningJobNamespaceLabel: job.Namespace,
-				}},
+				}, Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "job-uid"}},
 				Spec:   cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: clusterName}},
 				Status: cnpgtypes.BackupStatus{Phase: tc.phase, Error: tc.errText},
 			}
@@ -2567,8 +2610,11 @@ func (f *cnpgRolloutFixture) seedCNPGBackup(name, owner, cluster, phase string) 
 			cnpgClusterLabel:                        cluster,
 		}
 	}
+	// The API server stamps creation time; the fake client does not. Give the
+	// seeded Backup a creation time after the fixture's zero job timestamp so
+	// the legacy timestamp fallback sees an ordinary post-job Backup.
 	b := &cnpgtypes.Backup{
-		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: name, Labels: backupLabels},
+		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: name, Labels: backupLabels, CreationTimestamp: metav1.NewTime(time.Now())},
 		Spec:       cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: cluster}},
 		Status:     cnpgtypes.BackupStatus{Phase: phase},
 	}
@@ -3433,6 +3479,141 @@ func TestReconcileCNPG_ClaimOfAJobWithItsOwnBackupDoesNotHold(t *testing.T) {
 	}
 }
 
+// A leftover Backup labelled for the claim holder but stamped with an earlier
+// job's UID must not release the holder's destination claim before the holder
+// creates its own Backup.
+func TestReconcileCNPG_ClaimOfAJobWithEarlierJobsBackupHolds(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://other/")
+	f.seedOtherBackupJob("bj-other", backupsv1alpha1.BackupJobPhaseRunning)
+	b := &cnpgtypes.Backup{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: rolloutNS,
+			Name:      "bj-other-leftover",
+			Annotations: map[string]string{
+				cnpgOwningJobUIDAnnotation: "job-old",
+			},
+			Labels: map[string]string{
+				backupsv1alpha1.OwningJobNameLabel:      "bj-other",
+				backupsv1alpha1.OwningJobNamespaceLabel: rolloutNS,
+				cnpgClusterLabel:                        rolloutCluster,
+			},
+		},
+		Spec:   cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: rolloutCluster}},
+		Status: cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete},
+	}
+	if err := f.c.Create(context.Background(), b); err != nil {
+		t.Fatalf("seed leftover cnpg.io/Backup: %v", err)
+	}
+	store := f.liveObjectStore()
+	store.Annotations = map[string]string{cnpgDestinationWrittenByAnnotation: "bj-other"}
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+	j, backups, res := f.passResult()
+	if got := f.liveDestination(); got != "s3://other/" {
+		t.Errorf("destination = %q, released by an earlier job's leftover Backup", got)
+	}
+	for _, created := range backups {
+		if created.Labels[backupsv1alpha1.OwningJobNameLabel] == "bj" {
+			t.Errorf("a cnpg.io/Backup was created under another job's claim: %+v", created)
+		}
+	}
+	if ready := apimeta.FindStatusCondition(j.Status.Conditions, "Ready"); ready == nil || ready.Reason != "WaitingForOtherBackup" || !strings.Contains(ready.Message, "bj-other") {
+		t.Errorf("Ready = %+v, want WaitingForOtherBackup naming bj-other", ready)
+	}
+	if res.RequeueAfter == 0 {
+		t.Errorf("a held job is not requeued: %+v", res)
+	}
+}
+
+// setBackupJobUID gives the seeded BackupJob name a UID, which the fake client
+// does not assign.
+func (f *cnpgRolloutFixture) setBackupJobUID(name string, uid types.UID) {
+	f.t.Helper()
+	job := &backupsv1alpha1.BackupJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: name}, job); err != nil {
+		f.t.Fatalf("get BackupJob %s: %v", name, err)
+	}
+	job.UID = uid
+	if err := f.c.Update(context.Background(), job); err != nil {
+		f.t.Fatalf("set UID of BackupJob %s: %v", name, err)
+	}
+}
+
+// A holder whose own Backup, stamped with the holder's UID, exists releases
+// the claim, so the legacy name-only path is not the only way it is released.
+func TestReconcileCNPG_ClaimOfAJobWithItsOwnUIDBackupDoesNotHold(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://other/")
+	f.seedOtherBackupJob("bj-other", backupsv1alpha1.BackupJobPhaseRunning)
+	f.setBackupJobUID("bj-other", "job-holder")
+	f.seedCNPGBackup("bj-other-cnpg", "bj-other", rolloutCluster, cnpgBackupPhaseComplete)
+	own := &cnpgtypes.Backup{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "bj-other-cnpg"}, own); err != nil {
+		t.Fatalf("get seeded Backup: %v", err)
+	}
+	own.Annotations = map[string]string{cnpgOwningJobUIDAnnotation: "job-holder"}
+	if err := f.c.Update(context.Background(), own); err != nil {
+		t.Fatalf("stamp Backup: %v", err)
+	}
+	store := f.liveObjectStore()
+	store.Annotations = map[string]string{cnpgDestinationWrittenByAnnotation: "bj-other", cnpgDestinationWrittenByUIDAnnotation: "job-holder"}
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+	j, _ := f.pass()
+	if got := f.liveDestination(); got != "s3://bucket/" {
+		t.Errorf("destination = %q, held by a job with its own Backup", got)
+	}
+	if ready := apimeta.FindStatusCondition(j.Status.Conditions, "Ready"); ready != nil && ready.Reason == "WaitingForOtherBackup" {
+		t.Errorf("Ready = %+v, held by a job with its own Backup", ready)
+	}
+}
+
+// A claim names the job that wrote it by name. A job created later under the
+// same name, possibly for another application, never wrote this destination,
+// so it must not hold the original application's backups.
+func TestReconcileCNPG_ClaimOfAReusedJobNameDoesNotHold(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://other/")
+	f.seedOtherBackupJob("bj-other", backupsv1alpha1.BackupJobPhaseRunning)
+	f.setBackupJobUID("bj-other", "job-new")
+	f.seedCNPGBackup("bj-other-leftover", "bj-other", rolloutCluster, cnpgBackupPhaseComplete)
+	leftover := &cnpgtypes.Backup{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "bj-other-leftover"}, leftover); err != nil {
+		t.Fatalf("get seeded Backup: %v", err)
+	}
+	leftover.Annotations = map[string]string{cnpgOwningJobUIDAnnotation: "job-old"}
+	if err := f.c.Update(context.Background(), leftover); err != nil {
+		t.Fatalf("stamp Backup: %v", err)
+	}
+	store := f.liveObjectStore()
+	store.Annotations = map[string]string{cnpgDestinationWrittenByAnnotation: "bj-other", cnpgDestinationWrittenByUIDAnnotation: "job-old"}
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+	j, _ := f.pass()
+	if got := f.liveDestination(); got != "s3://bucket/" {
+		t.Errorf("destination = %q, held for a job that never wrote it", got)
+	}
+	if ready := apimeta.FindStatusCondition(j.Status.Conditions, "Ready"); ready != nil && ready.Reason == "WaitingForOtherBackup" {
+		t.Errorf("Ready = %+v, held for a job that never wrote the destination", ready)
+	}
+}
+
+// The write records the writer's UID next to its name, which is what lets a
+// later job tell a reused name from the writer.
+func TestReconcileCNPG_DestinationWriteRecordsWriterUID(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://other/")
+	f.setBackupJobUID("bj", "job-writer")
+	f.pass()
+	store := f.liveObjectStore()
+	if got := store.Annotations[cnpgDestinationWrittenByAnnotation]; got != "bj" {
+		t.Fatalf("written-by = %q, want bj", got)
+	}
+	if got := store.Annotations[cnpgDestinationWrittenByUIDAnnotation]; got != "job-writer" {
+		t.Errorf("written-by UID = %q, want job-writer", got)
+	}
+}
+
 // A claim whose job cannot be read cannot be taken as released: writing over
 // it would let two jobs flip the destination again. The error goes back to
 // the controller for a retry.
@@ -3488,6 +3669,46 @@ func assertClaimHolderLookupErrorReturned(t *testing.T, setup func(f *cnpgRollou
 	}
 	if got := f.liveDestination(); got != "s3://other/" {
 		t.Errorf("destination written although the claim holder could not be read: %q", got)
+	}
+}
+
+// A claim must be checked against the live holder job, not a cached copy of a
+// predecessor with the same name: a stale UID must not release a live claim.
+func TestReconcileCNPG_ClaimReadsHolderJobLiveForUIDCheck(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://other/")
+	f.seedOtherBackupJob("bj-other", backupsv1alpha1.BackupJobPhaseRunning)
+	f.setBackupJobUID("bj-other", "job-live")
+	stale := &backupsv1alpha1.BackupJob{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "bj-other"}, stale); err != nil {
+		t.Fatalf("get seeded BackupJob: %v", err)
+	}
+	stale.UID = "job-stale"
+	f.r.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if job, ok := obj.(*backupsv1alpha1.BackupJob); ok && key.Namespace == rolloutNS && key.Name == "bj-other" {
+				job.ObjectMeta = stale.ObjectMeta
+				job.Spec = stale.Spec
+				job.Status = stale.Status
+				return nil
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
+	f.r.APIReader = f.c
+	store := f.liveObjectStore()
+	store.Annotations = map[string]string{
+		cnpgDestinationWrittenByAnnotation:    "bj-other",
+		cnpgDestinationWrittenByUIDAnnotation: "job-live",
+	}
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+	j, _ := f.pass()
+	if got := f.liveDestination(); got != "s3://other/" {
+		t.Errorf("destination = %q, released from a stale cached holder UID", got)
+	}
+	if ready := apimeta.FindStatusCondition(j.Status.Conditions, "Ready"); ready == nil || ready.Reason != "WaitingForOtherBackup" {
+		t.Errorf("Ready = %+v, want WaitingForOtherBackup for the live holder", ready)
 	}
 }
 
@@ -4297,7 +4518,7 @@ func newRolloutBackupJob(startedAt time.Time) *backupsv1alpha1.BackupJob {
 	apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
 	started := metav1.NewTime(startedAt)
 	return &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: "bj", UID: "job-uid"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: rolloutApp},
 		},
@@ -7526,4 +7747,191 @@ func TestReconcileCNPGRestore_WaitsForTheTargetsFirstInstall(t *testing.T) {
 			t.Fatalf("Ready = %+v, want reason TargetInstallTimeout", cond)
 		}
 	})
+}
+
+// A cnpg.io/Backup has no owner reference, so one left behind by an earlier
+// BackupJob of the same name still carries the labels of the new job. Taking
+// it for the new job's own fails the job with the old Backup's error and
+// creates no Backup.
+func TestFindCNPGBackupForJob_SkipsBackupOfEarlierJobWithSameName(t *testing.T) {
+	// The API server cuts stored timestamps to seconds; truncate the job too so
+	// the equal-second case really compares equal.
+	jobCreated := time.Now().Add(-time.Hour).Truncate(time.Second)
+	job := newRolloutBackupJob(time.Now().Add(-30 * time.Minute))
+	job.CreationTimestamp = metav1.NewTime(jobCreated)
+	f := newCNPGRolloutFixture(t, job, newRolloutCluster(cnpgClusterHealthyPhase))
+	ctx := context.Background()
+
+	seed := func(name string, created time.Time) {
+		t.Helper()
+		b := &cnpgtypes.Backup{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:         rolloutNS,
+				Name:              name,
+				CreationTimestamp: metav1.NewTime(created),
+				Labels: map[string]string{
+					backupsv1alpha1.OwningJobNameLabel:      job.Name,
+					backupsv1alpha1.OwningJobNamespaceLabel: rolloutNS,
+				},
+			},
+		}
+		if err := f.c.Create(ctx, b); err != nil {
+			t.Fatalf("seed cnpg.io/Backup %s: %v", name, err)
+		}
+	}
+
+	seed("bj-old", jobCreated.Add(-12*24*time.Hour))
+	got, err := f.r.findCNPGBackupForJob(ctx, job)
+	if err != nil {
+		t.Fatalf("findCNPGBackupForJob: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("found Backup %s, want none: it predates the job", got.Name)
+	}
+
+	// A legacy Backup in the job's own second is ambiguous: it could be a
+	// same-second leftover, so it must not be adopted as this job's own.
+	seed("bj-equal", jobCreated)
+	got, err = f.r.findCNPGBackupForJob(ctx, job)
+	if err != nil {
+		t.Fatalf("findCNPGBackupForJob: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("found Backup %s, want none: an equal timestamp is ambiguous", got.Name)
+	}
+
+	seed("bj-new", jobCreated.Add(time.Minute))
+	got, err = f.r.findCNPGBackupForJob(ctx, job)
+	if err != nil {
+		t.Fatalf("findCNPGBackupForJob: %v", err)
+	}
+	if got == nil || got.Name != "bj-new" {
+		t.Fatalf("found %v, want bj-new, the Backup created after the job", got)
+	}
+}
+
+func TestFindCNPGBackupForJob_MatchesJobUIDFirst(t *testing.T) {
+	jobCreated := time.Now().Add(-time.Hour).Truncate(time.Second)
+	job := newRolloutBackupJob(time.Now().Add(-30 * time.Minute))
+	job.CreationTimestamp = metav1.NewTime(jobCreated)
+	job.UID = "job-new"
+	f := newCNPGRolloutFixture(t, job, newRolloutCluster(cnpgClusterHealthyPhase))
+	ctx := context.Background()
+
+	seed := func(name, uid string, created time.Time) {
+		t.Helper()
+		b := &cnpgtypes.Backup{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:         rolloutNS,
+				Name:              name,
+				CreationTimestamp: metav1.NewTime(created),
+				Labels: map[string]string{
+					backupsv1alpha1.OwningJobNameLabel:      job.Name,
+					backupsv1alpha1.OwningJobNamespaceLabel: rolloutNS,
+				},
+			},
+		}
+		if uid != "" {
+			b.Annotations = map[string]string{cnpgOwningJobUIDAnnotation: uid}
+		}
+		if err := f.c.Create(ctx, b); err != nil {
+			t.Fatalf("seed cnpg.io/Backup %s: %v", name, err)
+		}
+	}
+
+	// A leftover stamped with the earlier job's UID must not be adopted, even
+	// when its timestamp is after the job: only the UID check skips it.
+	seed("bj-old", "job-old", jobCreated.Add(time.Minute))
+	got, err := f.r.findCNPGBackupForJob(ctx, job)
+	if err != nil {
+		t.Fatalf("findCNPGBackupForJob: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("found Backup %s, want none: its UID belongs to an earlier job", got.Name)
+	}
+
+	// The job's own Backup matches by UID even when clock ordering puts it before the job.
+	seed("bj-own", string(job.UID), jobCreated.Add(-time.Minute))
+	got, err = f.r.findCNPGBackupForJob(ctx, job)
+	if err != nil {
+		t.Fatalf("findCNPGBackupForJob: %v", err)
+	}
+	if got == nil || got.Name != "bj-own" {
+		t.Fatalf("found %v, want bj-own, the Backup stamped with the job UID", got)
+	}
+}
+
+// The cache can hold only the predecessor's Backup while the job's own Backup
+// is already live. Without the live List the lookup would report no Backup and
+// the job would create a second one.
+func TestFindCNPGBackupForJob_ReadsLiveListWhenCacheHasOnlyPredecessorsBackup(t *testing.T) {
+	jobCreated := time.Now().Add(-time.Hour).Truncate(time.Second)
+	job := newRolloutBackupJob(time.Now().Add(-30 * time.Minute))
+	job.CreationTimestamp = metav1.NewTime(jobCreated)
+	job.UID = "job-new"
+	f := newCNPGRolloutFixture(t, job, newRolloutCluster(cnpgClusterHealthyPhase))
+	ctx := context.Background()
+
+	seed := func(name, uid string, created time.Time) {
+		t.Helper()
+		b := &cnpgtypes.Backup{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:         rolloutNS,
+				Name:              name,
+				CreationTimestamp: metav1.NewTime(created),
+				Annotations:       map[string]string{cnpgOwningJobUIDAnnotation: uid},
+				Labels: map[string]string{
+					backupsv1alpha1.OwningJobNameLabel:      job.Name,
+					backupsv1alpha1.OwningJobNamespaceLabel: rolloutNS,
+				},
+			},
+		}
+		if err := f.c.Create(ctx, b); err != nil {
+			t.Fatalf("seed cnpg.io/Backup %s: %v", name, err)
+		}
+	}
+
+	seed("bj-old", "job-old", jobCreated.Add(time.Minute))
+	seed("bj-own", string(job.UID), jobCreated.Add(-time.Minute))
+	f.cacheLaggingBehind("bj-own")
+
+	got, err := f.r.findCNPGBackupForJob(ctx, job)
+	if err != nil {
+		t.Fatalf("findCNPGBackupForJob: %v", err)
+	}
+	if got == nil || got.Name != "bj-own" {
+		t.Fatalf("found %v, want bj-own from the live List", got)
+	}
+}
+
+// A recreated BackupJob whose predecessor left a Cozy Backup under the same
+// name must fail before it writes the destination or creates a cnpg.io/Backup,
+// rather than after uploading a full base backup.
+func TestReconcileCNPG_RefusesPredecessorsBackupArtifactBeforeWritingDestination(t *testing.T) {
+	f := newAttachedObjectStoreFixture(t, time.Now(), "s3://other/")
+	artifact := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: "bj"},
+		Spec: backupsv1alpha1.BackupSpec{
+			DriverMetadata: map[string]string{cnpgBackupNameKey: "cnpg-old"},
+		},
+	}
+	if err := f.c.Create(context.Background(), artifact); err != nil {
+		t.Fatalf("seed Backup artifact: %v", err)
+	}
+
+	j, backups := f.pass()
+	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {
+		t.Fatalf("phase = %q (%s), want Failed", j.Status.Phase, j.Status.Message)
+	}
+	if !strings.Contains(j.Status.Message, "delete that Backup") || !strings.Contains(j.Status.Message, "another BackupJob name") {
+		t.Errorf("message = %q, want to say to delete the old Backup or use another job name", j.Status.Message)
+	}
+	if got := f.liveDestination(); got != "s3://other/" {
+		t.Errorf("destination = %q, written before refusing the existing Backup artifact", got)
+	}
+	for _, created := range backups {
+		if created.Labels[backupsv1alpha1.OwningJobNameLabel] == "bj" {
+			t.Errorf("a cnpg.io/Backup was created despite the existing Backup artifact: %+v", created)
+		}
+	}
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package observabilityproxy
 
 import (
+	"errors"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -42,7 +43,6 @@ func TestStoreResolver(t *testing.T) {
 		"tenant-inherits-root": "tenant-root",
 		"tenant-a":             "tenant-a",
 		"tenant-a-child":       "tenant-a",
-		"tenant-b":             "tenant-b",
 	} {
 		add(ns, map[string]string{monitoringLabel: target})
 	}
@@ -53,19 +53,20 @@ func TestStoreResolver(t *testing.T) {
 		t.Fatalf("label naming a host outside a namespace resolved to %q", got)
 	}
 
+	// want "" is ErrNoStore: the root tenant takes nothing of another
+	// tenant, so a namespace whose only store would be the root's has none.
 	tests := []struct {
 		root, ns, want string
 	}{
 		{"tenant-root", "cozy-system", "tenant-root"},
-		{"tenant-root", "tenant-empty", "tenant-root"},
+		{"tenant-root", "tenant-empty", ""},
 		{"tenant-root", "tenant-root", "tenant-root"},
-		{"tenant-root", "tenant-inherits-root", "tenant-root"},
+		{"tenant-root", "tenant-inherits-root", ""},
 		{"tenant-root", "tenant-a", "tenant-a"},
 		{"tenant-root", "tenant-a-child", "tenant-a"},
-		{"tenant-root", "tenant-b", "tenant-b"},
 		{"tenant-root", "tenant-gone", "tenant-root"},
 		{"tenant-a", "tenant-a", "tenant-a"},
-		{"tenant-a", "tenant-a-child", "tenant-a"},
+		{"tenant-a", "tenant-a-child", ""},
 		{"tenant-a", "tenant-root", "tenant-root"},
 		{"tenant-a", "tenant-inherits-root", "tenant-root"},
 		{"tenant-a", "cozy-system", "tenant-a"},
@@ -73,6 +74,12 @@ func TestStoreResolver(t *testing.T) {
 	for _, tt := range tests {
 		r := NewStoreResolver(lister, synced, tt.root)
 		got, err := r.Resolve(tt.ns)
+		if tt.want == "" {
+			if !errors.Is(err, ErrNoStore) {
+				t.Errorf("root=%s Resolve(%s) = %q, %v, want ErrNoStore", tt.root, tt.ns, got, err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("root=%s Resolve(%s) error: %v", tt.root, tt.ns, err)
 		}

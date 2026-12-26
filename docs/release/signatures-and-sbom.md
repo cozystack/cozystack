@@ -5,10 +5,10 @@ A release cut from a tree that has [`hack/sign-release-assets.sh`](../../hack/si
 - `cozystack-source-sbom.spdx.json` is an SPDX SBOM, made with syft, of the committed source tree (the Go modules, npm lockfiles, GitHub Actions references and other manifests syft reads in it) and of the `cozypkg` binaries in the `cozypkg-*.tar.gz` assets. It does not describe what runs in the cluster: the container images carry their own SBOMs, see [SBOM of the container images](#sbom-of-the-container-images), and the Talos installer image, ISO, disk, kernel and initramfs images have none. Its name says what it covers, so that `cozystack-sbom` stays free for an SBOM of the release as a whole.
 - `cozystack-images.txt` lists every first-party container image the release pins, one `<repository>@<digest>` per line: the multi-arch indexes [`hack/stitch-multiarch.sh`](../../hack/stitch-multiarch.sh) repinned the tree on, which is what a cluster installed from this release pulls. The packages artifact and the installer chart are not in it, and neither is `cozystack-scheduler`: its image is built by the [cozystack-scheduler](https://github.com/cozystack/cozystack-scheduler) repository, pinned by a vendored chart under `charts/`, which the shared enumeration leaves out, so this release neither builds nor signs it.
 - `cozystack-images-sbom.tar.gz` holds the SPDX SBOM of each image in that list, as `<image>.<os>-<arch>.spdx.json`, one document per platform, read from the attestation BuildKit attached to the image at build time (`SBOM=1` in `tags.yaml`, the scanner pinned in [`hack/common-envs.mk`](../../hack/common-envs.mk)). These documents come from the syft inside that scanner, the source SBOM from the syft the workflow installs, so the two need not agree on a version. An image without a document for every platform its index serves fails the release instead of being left out.
-- `cozystack-checksums.txt` holds the SHA-256 of every other asset, the SBOMs and the image list among them.
+- `cozystack-checksums.txt` holds the SHA-256 of every other asset, the SBOMs and the image list among them, except `cozystack-provenance.intoto.jsonl`, which is written after it and carries its own signature (see [Build provenance](#build-provenance)).
 - `cozystack-checksums.txt.sigstore.json` is a Sigstore bundle with a keyless cosign signature over the checksums. Its certificate names the workflow that published the release: `tags.yaml` for a pre-release, `promote-rc.yaml` for a stable one.
 
-One signature covers every asset through the checksums. To check a download, verify the checksums, then the file against them, with cosign v3.1.3 or later (v2.6.5 or later on the v2 line):
+One signature covers every asset but the provenance bundle through the checksums, so `sha256sum --check` says nothing about that bundle. To check a download, verify the checksums, then the file against them, with cosign v3.1.3 or later (v2.6.5 or later on the v2 line):
 
 ```sh
 cosign verify-blob cozystack-checksums.txt \
@@ -25,6 +25,28 @@ The regexp pins the ref each workflow runs from: `tags.yaml` on a `v*` tag push,
 The script runs the same `cosign verify-blob` before it returns, so a signature this check would reject fails the job before the first upload, and the release is not published with assets but without a signature. Both jobs that call `make upload_assets`, `tags.yaml::prepare-release` and `promote-rc.yaml::promote`, hold `id-token: write` for the signing identity and install syft and cosign v3.1.3, the version users are asked for above. They install syft from its release tarball, checked against a SHA-256 committed in the workflow, and not with `anchore/sbom-action/download-syft`, which runs an install script fetched at run time in a job that holds the release credentials; [`hack/ci-tool-installs-contract.bats`](../../hack/ci-tool-installs-contract.bats) keeps it that way. A stable release gets its own three files rather than its rc's: promotion restamps several assets, so the checksums are recomputed and signed again.
 
 `promote-rc.yaml` runs the `hack/upload-assets.sh` of the rc tree, not the dispatch ref's. A stable release is therefore signed only when its rc was tagged from a tree that has `hack/sign-release-assets.sh`, and a maintenance line starts carrying signatures once that script is backported to its `release-X.Y` branch.
+
+### Build provenance
+
+A release whose tree writes `cozystack-checksums.txt` also carries `cozystack-provenance.intoto.jsonl`: a Sigstore bundle with a SLSA build provenance statement, made by [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) right after `make upload_assets`, in `tags.yaml::prepare-release` for a pre-release and `promote-rc.yaml::promote` for a stable one. Its subjects are every file `cozystack-checksums.txt` names, and it is signed keylessly as the same run, so its certificate names the same workflow as the checksums signature. The same attestation is stored in the repository's attestations, where the GitHub CLI finds it by the digest of a downloaded asset:
+
+```sh
+gh attestation verify metal-amd64.iso --repo cozystack/cozystack \
+  --cert-identity-regex '^https://github\.com/cozystack/cozystack/\.github/workflows/(tags\.yaml@refs/tags/v|promote-rc\.yaml@refs/heads/main$)'
+```
+
+or against the bundle from the release, without the attestations API. Offline, `gh` also needs the Sigstore trusted root, which it otherwise fetches: write it with `gh attestation trusted-root > trusted_root.jsonl` on a connected machine and copy it over with the bundle:
+
+```sh
+gh attestation verify metal-amd64.iso --repo cozystack/cozystack \
+  --cert-identity-regex '^https://github\.com/cozystack/cozystack/\.github/workflows/(tags\.yaml@refs/tags/v|promote-rc\.yaml@refs/heads/main$)' \
+  --bundle cozystack-provenance.intoto.jsonl \
+  --custom-trusted-root trusted_root.jsonl
+```
+
+Without `--cert-identity-regex`, `--repo` accepts an attestation made by any workflow in the repository, on any branch, so one pushed to a feature branch with `id-token: write` and `attestations: write` could attest any file and pass. The expression is the one the cosign check above pins, and `gh` matches it against the same certificate SAN. For a stable release the statement names `main` and the commit `promote-rc.yaml` was dispatched from as its source, because the action takes the ref and commit from the job's OIDC token while the assets come from the rc tree, so `--source-ref refs/tags/vX.Y.Z` fails for every stable asset.
+
+The statement says which workflow, at which ref and commit, built the release; it is not a replacement for the checksums signature above, which is what `hack/sign-release-assets.sh` checks before anything is uploaded. It exists mainly because OpenSSF Scorecard's Signed-Releases check, which CLOMonitor runs at a 2023 commit, counts a release as signed only by an asset named `*.intoto.jsonl`, `*.asc`, `*.minisig`, `*.sig` or `*.sign`, and never reads the `.sigstore.json` bundle. Like the other files here, `promote-rc.yaml` writes it for a stable release only when the rc tree writes the checksums, so a maintenance line gets it once `hack/sign-release-assets.sh` is backported to its `release-X.Y` branch; a pre-release cut from such a branch also needs this `tags.yaml` step backported. [`hack/upload-assets.bats`](../../hack/upload-assets.bats) keeps both workflows attesting after the upload.
 
 ### SBOM of the container images
 

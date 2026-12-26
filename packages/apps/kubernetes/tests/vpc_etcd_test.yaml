@@ -42,6 +42,32 @@ tests:
           path: spec.additionalMetadata.labels["cozystack.io/service"]
           value: kubernetes-etcd
 
+  - it: attaches the etcd members to the security groups of the network
+    set:
+      network:
+        name: myvpc
+        securityGroups:
+          - cluster-a
+          - web
+    documentSelector:
+      path: kind
+      value: EtcdCluster
+    asserts:
+      - equal:
+          path: spec.additionalMetadata.annotations["sdn.cozystack.io/security-groups"]
+          value: cluster-a,web
+
+  - it: names no security groups on an etcd whose network asks for none
+    set:
+      network:
+        name: myvpc
+    documentSelector:
+      path: kind
+      value: EtcdCluster
+    asserts:
+      - notExists:
+          path: spec.additionalMetadata.annotations["sdn.cozystack.io/security-groups"]
+
   - it: adds no annotations on the default network
     documentSelector:
       path: kind

@@ -241,6 +241,11 @@ const (
 	// serverName the Cluster archived under.
 	cnpgWrittenDestinationAnnotation = "backups.cozystack.io/cnpg-written-destination"
 
+	// Annotation on a cnpg.io/Backup recording the UID of the BackupJob that
+	// created it. A Backup left behind by an earlier job with the same name
+	// carries the old UID, so a recreated job cannot adopt it.
+	cnpgOwningJobUIDAnnotation = "backups.cozystack.io/owning-job-uid"
+
 	// Annotation on a cnpg.io/Cluster carrying, as RFC 3339, when a backup
 	// job attached the barman-cloud plugin. It is written by the same apply
 	// that attaches the plugin, so unlike the PluginRolledOut condition it
@@ -261,6 +266,11 @@ const (
 	// while it runs and has no cnpg.io/Backup of its own yet; from then on
 	// the queue sees that Backup instead.
 	cnpgDestinationWrittenByAnnotation = "backups.cozystack.io/destination-written-by"
+
+	// Annotation on the ObjectStore carrying the UID of the BackupJob named
+	// by cnpgDestinationWrittenByAnnotation. A BackupJob later created under
+	// the same name has another UID, so it is not mistaken for the writer.
+	cnpgDestinationWrittenByUIDAnnotation = "backups.cozystack.io/destination-written-by-uid"
 
 	// How long after an ObjectStore configuration change a Backup is held.
 	// The plugin-barman-cloud sidecar reads the ObjectStore through its own
@@ -415,6 +425,17 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// A Backup with this job's name belongs to this job only when it describes
+	// the cnpg.io/Backup this job owns. Anything else is an artifact left by an
+	// earlier BackupJob under the same name: refuse before writing the shared
+	// destination or creating a second cnpg.io/Backup, instead of uploading a
+	// full base backup and failing afterwards in checkCNPGArtifactBackup.
+	if existingArtifact, _ := r.existingBackup(ctx, j.Namespace, j.Name); existingArtifact != nil &&
+		(existingBackup == nil || existingArtifact.Spec.DriverMetadata[cnpgBackupNameKey] != existingBackup.Name) {
+		return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
+			"a Backup named %s/%s already exists from an earlier BackupJob; delete that Backup or use another BackupJob name",
+			existingArtifact.Namespace, existingArtifact.Name))
+	}
 	if stalled := apimeta.FindStatusCondition(j.Status.Conditions, backupCondCNPGBackupStalled); existingBackup == nil && stalled != nil && stalled.Status == metav1.ConditionTrue {
 		if stalled.Reason == cnpgStallAbandoningReason {
 			// The pass that gave up deleted the Backup and lost the status
@@ -489,7 +510,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 	}
 
 	attemptedAt := metav1.Now()
-	attachment, err := r.applyClusterPluginBackup(ctx, j.Namespace, clusterName, rendered, serverName, existingBackup != nil || awaitingRollout, writeDestination, j.Name)
+	attachment, err := r.applyClusterPluginBackup(ctx, j.Namespace, clusterName, rendered, serverName, existingBackup != nil || awaitingRollout, writeDestination, j.Name, j.UID)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// HelmRelease has not yet rendered the Cluster (fresh app, or
@@ -1093,7 +1114,7 @@ var cnpgClusterGVR = schema.GroupVersionResource{
 //
 // With write unset nothing is written: only what the live Cluster carries is
 // reported.
-func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, namespace, clusterName string, t *strategyv1alpha1.CNPGTemplate, serverName string, attach, write bool, jobName string) (cnpgPluginAttachment, error) {
+func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, namespace, clusterName string, t *strategyv1alpha1.CNPGTemplate, serverName string, attach, write bool, jobName string, jobUID types.UID) (cnpgPluginAttachment, error) {
 	// Live read: the cached Cluster can predate a restore re-render, and the
 	// serverName, the flavor and the UID below must come from the current
 	// object.
@@ -1159,6 +1180,9 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 	// through, so it holds the destination from this write while it runs
 	// and has not created its Backup.
 	objStore.Annotations = map[string]string{cnpgDestinationWrittenByAnnotation: jobName}
+	if jobUID != "" {
+		objStore.Annotations[cnpgDestinationWrittenByUIDAnnotation] = string(jobUID)
+	}
 	if !changedAt.IsZero() {
 		objStore.Annotations[cnpgDestinationChangedAtAnnotation] = changedAt.UTC().Format(time.RFC3339)
 	}
@@ -1239,11 +1263,17 @@ func (r *BackupJobReconciler) destinationClaimHolder(ctx context.Context, j *bac
 		return "", nil
 	}
 	holderJob := &backupsv1alpha1.BackupJob{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: j.Namespace, Name: holder}, holderJob); err != nil {
+	if err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: j.Namespace, Name: holder}, holderJob); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", nil
 		}
 		return "", err
+	}
+	// A job created under the writer's name after it was deleted never wrote
+	// this destination, and may belong to another application. Claims written
+	// before the UID was recorded keep holding by name.
+	if writer := store.Annotations[cnpgDestinationWrittenByUIDAnnotation]; writer != "" && holderJob.UID != types.UID(writer) {
+		return "", nil
 	}
 	if holderJob.Status.Phase == backupsv1alpha1.BackupJobPhaseSucceeded || holderJob.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
 		return "", nil
@@ -1255,7 +1285,7 @@ func (r *BackupJobReconciler) destinationClaimHolder(ctx context.Context, j *bac
 	}); err != nil {
 		return "", fmt.Errorf("list cnpg.io/Backups of BackupJob %s/%s: %w", j.Namespace, holder, err)
 	}
-	if len(holderBackups.Items) > 0 {
+	if backupOfJob(holderBackups.Items, holderJob) != nil {
 		return "", nil
 	}
 	return holder, nil
@@ -1411,6 +1441,10 @@ func (r *BackupJobReconciler) ensureCNPGBackup(ctx context.Context, j *backupsv1
 		return nil, fmt.Errorf("encode the WAL archive destination: %w", err)
 	}
 
+	annotations := map[string]string{cnpgWrittenDestinationAnnotation: string(record)}
+	if j.UID != "" {
+		annotations[cnpgOwningJobUIDAnnotation] = string(j.UID)
+	}
 	obj := &cnpgtypes.Backup{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:    j.Namespace,
@@ -1420,7 +1454,7 @@ func (r *BackupJobReconciler) ensureCNPGBackup(ctx context.Context, j *backupsv1
 				backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
 				cnpgClusterLabel:                        clusterName,
 			},
-			Annotations: map[string]string{cnpgWrittenDestinationAnnotation: string(record)},
+			Annotations: annotations,
 		},
 		Spec: cnpgtypes.BackupSpec{
 			Method:              cnpgtypes.BackupMethodPlugin,
@@ -1454,15 +1488,44 @@ func (r *BackupJobReconciler) findCNPGBackupForJob(ctx context.Context, j *backu
 	if err := r.List(ctx, list, opts...); err != nil {
 		return nil, err
 	}
-	if len(list.Items) == 0 {
-		if err := r.apiReader().List(ctx, list, opts...); err != nil {
-			return nil, err
+	if b := backupOfJob(list.Items, j); b != nil {
+		return b, nil
+	}
+	if err := r.apiReader().List(ctx, list, opts...); err != nil {
+		return nil, err
+	}
+	return backupOfJob(list.Items, j), nil
+}
+
+// backupOfJob returns the Backup that belongs to j, if any. A Backup stamped
+// with j's UID matches first, even if its creation timestamp is earlier than
+// the job's. A Backup stamped with another UID is a leftover of an earlier job
+// with the same name, so it is skipped. Backups without the UID annotation come
+// from an older controller or a job that was mid-backup during an upgrade; for
+// those, require a creation timestamp strictly after the job's. An equal
+// timestamp is ambiguous: a predecessor inside the same second and a legacy
+// Backup created by this job look the same. Skip it so a leftover is never
+// adopted; a genuine legacy Backup in that second is left alone and this job
+// creates its own Backup. New Backups carry the UID annotation, so this
+// fallback is only for upgrades.
+func backupOfJob(backups []cnpgtypes.Backup, j *backupsv1alpha1.BackupJob) *cnpgtypes.Backup {
+	if j.UID != "" {
+		for i := range backups {
+			if backups[i].Annotations[cnpgOwningJobUIDAnnotation] == string(j.UID) {
+				return &backups[i]
+			}
 		}
 	}
-	if len(list.Items) == 0 {
-		return nil, nil
+	for i := range backups {
+		if backups[i].Annotations[cnpgOwningJobUIDAnnotation] != "" {
+			continue
+		}
+		if !backups[i].CreationTimestamp.After(j.CreationTimestamp.Time) {
+			continue
+		}
+		return &backups[i]
 	}
-	return &list.Items[0], nil
+	return nil
 }
 
 // otherCNPGBackupInFlight returns the name of another BackupJob that is still
@@ -1787,6 +1850,9 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 ) (*backupsv1alpha1.Backup, error) {
 	existing, probe := r.existingBackup(ctx, j.Namespace, j.Name)
 	if existing != nil {
+		if err := checkCNPGArtifactBackup(existing, cnpgBackup); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	takenAt := metav1.Now()
@@ -1859,9 +1925,23 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 		if getErr := r.apiReader().Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backup.Name}, existing); getErr != nil {
 			return nil, fmt.Errorf("%w: %v", errBackupNotReadBack, getErr)
 		}
+		if checkErr := checkCNPGArtifactBackup(existing, cnpgBackup); checkErr != nil {
+			return nil, checkErr
+		}
 		return existing, nil
 	}
 	return backup, nil
+}
+
+// checkCNPGArtifactBackup refuses an existing Backup artifact that describes a
+// different cnpg.io/Backup. A recreated BackupJob reuses its name, so an
+// artifact left by a predecessor must not be reported as the new backup's
+// restore source.
+func checkCNPGArtifactBackup(artifact *backupsv1alpha1.Backup, cnpgBackup *cnpgtypes.Backup) error {
+	if got := artifact.Spec.DriverMetadata[cnpgBackupNameKey]; got != cnpgBackup.Name {
+		return fmt.Errorf("existing Backup %s/%s describes cnpg.io/Backup %q, not the completed %q", artifact.Namespace, artifact.Name, got, cnpgBackup.Name)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
