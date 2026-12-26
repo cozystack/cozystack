@@ -240,6 +240,9 @@ func TestScaleResourceListLargeByteQuantities(t *testing.T) {
 		// rounding, 120% of this cpu request keeps every digit (1.2000000012)
 		// and a Quantity serializes its bare mantissa, so a pool with such a
 		// subtraction remainder would print 10799999998800 instead of 10800m.
+		// Sub-milli inputs must round up to milli so a positive budget never
+		// becomes zero (500u at 120% -> 1m, not 0).
+		{name: "cpu", in: "500u", want: "1m"},
 		{name: "cpu", in: "1000000001n", want: "1201m"},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
