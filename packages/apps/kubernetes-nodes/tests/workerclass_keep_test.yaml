@@ -75,7 +75,7 @@ tests:
     set:
       templateRevision: "1"
     asserts:
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e326aa}
       - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "1"}
       - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
@@ -137,7 +137,7 @@ tests:
                 infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
                 version: v1.35.0
     asserts:
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e326aa}
       - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "2"}
       - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
@@ -353,7 +353,7 @@ tests:
                 infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
                 version: v1.35.0
     asserts:
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e326aa}
 
   - it: keeps the templates when the class is removed from a pool
     documentSelector: {path: kind, value: MachineDeployment}
