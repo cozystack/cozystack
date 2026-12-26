@@ -1,0 +1,178 @@
+# Upstream candidate: a replica added with or after a volume resize must get
+# the current volume size.
+#
+# The claim template of a StatefulSet cannot change, so the claim of a new
+# replica is created with the size the StatefulSet was created with. The
+# operator grew the claims once, when the requested size changed, recorded the
+# size as applied and never looked at the claims again.
+#
+# Now it compares the claims with the requested size on every pass and grows
+# the smaller ones. A larger claim is left alone, unless the requested size
+# itself changed: then the operator tries to set it, as before.
+diff --git a/service/k8s/statefulset.go b/service/k8s/statefulset.go
+index 1900855..bb86d52 100644
+--- a/service/k8s/statefulset.go
++++ b/service/k8s/statefulset.go
+@@ -113,7 +113,8 @@ func (s *StatefulSetService) CreateOrUpdateStatefulSet(namespace string, statefu
+ 	// resize pvc
+ 	// 1.Get the data already stored internally
+ 	// 2.Get the desired data
+-	// 3.Start querying the pvc list when you find data inconsistencies
++	// 3.Query the pvc list on every pass: the claim template of a StatefulSet cannot change, so
++	//   the pvc of a replica added after a resize is created with the old size
+ 	// 3.1 Comparison using real pvc capacity and desired data
+ 	// 3.1.1 Update if you find inconsistencies
+ 	// 3.2 Writing successful updates to internal
+@@ -128,43 +129,42 @@ func (s *StatefulSetService) CreateOrUpdateStatefulSet(namespace string, statefu
+ 	storedCapacity, _ := strconv.ParseInt(annotations["storageCapacity"], 0, 64)
+ 	if len(statefulSet.Spec.VolumeClaimTemplates) != 0 {
+ 		stateCapacity := statefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().Value()
+-		if storedCapacity != stateCapacity {
+-			rfName := strings.TrimPrefix(storedStatefulSet.Name, "rfr-")
+-			listOpt := metav1.ListOptions{
+-				LabelSelector: labels.FormatLabels(
+-					map[string]string{
+-						"app.kubernetes.io/component": "redis",
+-						"app.kubernetes.io/name":      strings.TrimPrefix(storedStatefulSet.Name, "rfr-"),
+-						"app.kubernetes.io/part-of":   "redis-failover",
+-					},
+-				),
+-			}
+-			pvcs, err := s.kubeClient.CoreV1().PersistentVolumeClaims(storedStatefulSet.Namespace).List(context.Background(), listOpt)
+-			if err != nil {
+-				return err
+-			}
+-			updateFailed := false
+-			realUpdate := false
+-			for _, pvc := range pvcs.Items {
+-				realCapacity := pvc.Spec.Resources.Requests.Storage().Value()
+-				if realCapacity != stateCapacity {
+-					realUpdate = true
+-					pvc.Spec.Resources.Requests = statefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests
+-					_, err = s.kubeClient.CoreV1().PersistentVolumeClaims(storedStatefulSet.Namespace).Update(context.Background(), &pvc, metav1.UpdateOptions{})
+-					if err != nil {
+-						updateFailed = true
+-						s.logger.WithField("namespace", namespace).WithField("pvc", pvc.Name).Warningf("resize pvc failed:%s", err.Error())
+-					}
++		resized := storedCapacity != stateCapacity
++		rfName := strings.TrimPrefix(storedStatefulSet.Name, "rfr-")
++		listOpt := metav1.ListOptions{
++			LabelSelector: labels.FormatLabels(
++				map[string]string{
++					"app.kubernetes.io/component": "redis",
++					"app.kubernetes.io/name":      strings.TrimPrefix(storedStatefulSet.Name, "rfr-"),
++					"app.kubernetes.io/part-of":   "redis-failover",
++				},
++			),
++		}
++		pvcs, err := s.kubeClient.CoreV1().PersistentVolumeClaims(storedStatefulSet.Namespace).List(context.Background(), listOpt)
++		if err != nil {
++			return err
++		}
++		updateFailed := false
++		realUpdate := false
++		for _, pvc := range pvcs.Items {
++			realCapacity := pvc.Spec.Resources.Requests.Storage().Value()
++			if realCapacity < stateCapacity || (resized && realCapacity != stateCapacity) {
++				realUpdate = true
++				pvc.Spec.Resources.Requests = statefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests
++				_, err = s.kubeClient.CoreV1().PersistentVolumeClaims(storedStatefulSet.Namespace).Update(context.Background(), &pvc, metav1.UpdateOptions{})
++				if err != nil {
++					updateFailed = true
++					s.logger.WithField("namespace", namespace).WithField("pvc", pvc.Name).Warningf("resize pvc failed:%s", err.Error())
+ 				}
+ 			}
+-			if !updateFailed && len(pvcs.Items) != 0 {
+-				annotations["storageCapacity"] = fmt.Sprintf("%d", stateCapacity)
+-				storedStatefulSet.Annotations = annotations
+-				if realUpdate {
+-					s.logger.WithField("namespace", namespace).WithField("statefulSet", statefulSet.Name).Infof("resize statefulset pvcs from %d to %d Success", storedCapacity, stateCapacity)
+-				} else {
+-					s.logger.WithField("namespace", namespace).WithField("pvc", rfName).Warningf("set annotations,resize nothing")
+-				}
++		}
++		if !updateFailed && len(pvcs.Items) != 0 && (resized || realUpdate) {
++			annotations["storageCapacity"] = fmt.Sprintf("%d", stateCapacity)
++			storedStatefulSet.Annotations = annotations
++			if realUpdate {
++				s.logger.WithField("namespace", namespace).WithField("statefulSet", statefulSet.Name).Infof("resize statefulset pvcs from %d to %d Success", storedCapacity, stateCapacity)
++			} else {
++				s.logger.WithField("namespace", namespace).WithField("pvc", rfName).Warningf("set annotations,resize nothing")
+ 			}
+ 		}
+ 	}
+diff --git a/service/k8s/statefulset_added_replica_test.go b/service/k8s/statefulset_added_replica_test.go
+new file mode 100644
+index 0000000..b4d77c9
+--- /dev/null
++++ b/service/k8s/statefulset_added_replica_test.go
+@@ -0,0 +1,69 @@
++package k8s_test
++
++import (
++	"context"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++	appsv1 "k8s.io/api/apps/v1"
++	corev1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/api/resource"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/client-go/kubernetes/fake"
++
++	"github.com/freshworks/redis-operator/log"
++	"github.com/freshworks/redis-operator/metrics"
++	"github.com/freshworks/redis-operator/service/k8s"
++)
++
++// The claim template of a StatefulSet cannot change, so a replica added with
++// or after a volume resize gets a claim of the old size.
++func TestAddedReplicaGetsTheCurrentVolumeSize(t *testing.T) {
++	storage := func(size string) corev1.VolumeResourceRequirements {
++		return corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)}}
++	}
++	claim := func(name, size string) *corev1.PersistentVolumeClaim {
++		return &corev1.PersistentVolumeClaim{
++			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", Labels: map[string]string{
++				"app.kubernetes.io/component": "redis",
++				"app.kubernetes.io/name":      "cache",
++				"app.kubernetes.io/part-of":   "redis-failover",
++			}},
++			Spec: corev1.PersistentVolumeClaimSpec{Resources: storage(size)},
++		}
++	}
++	set := func(size string) *appsv1.StatefulSet {
++		return &appsv1.StatefulSet{
++			ObjectMeta: metav1.ObjectMeta{Name: "rfr-cache", Namespace: "ns"},
++			Spec: appsv1.StatefulSetSpec{VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{
++				ObjectMeta: metav1.ObjectMeta{Name: "data"}, Spec: corev1.PersistentVolumeClaimSpec{Resources: storage(size)},
++			}}},
++		}
++	}
++
++	ctx := context.Background()
++	client := fake.NewSimpleClientset(set("5Gi"), claim("data-rfr-cache-0", "5Gi"), claim("data-rfr-cache-1", "5Gi"))
++	claims := client.CoreV1().PersistentVolumeClaims("ns")
++	service := k8s.NewStatefulSetService(client, log.Dummy, metrics.Dummy)
++	size := func(name string) string {
++		pvc, err := claims.Get(ctx, name, metav1.GetOptions{})
++		require.NoError(t, err)
++		return pvc.Spec.Resources.Requests.Storage().String()
++	}
++
++	require.NoError(t, service.CreateOrUpdateStatefulSet("ns", set("6Gi")))
++	require.Equal(t, "6Gi", size("data-rfr-cache-0"))
++	require.Equal(t, "6Gi", size("data-rfr-cache-1"))
++
++	_, err := claims.Create(ctx, claim("data-rfr-cache-2", "5Gi"), metav1.CreateOptions{})
++	require.NoError(t, err)
++	require.NoError(t, service.CreateOrUpdateStatefulSet("ns", set("6Gi")))
++	require.Equal(t, "6Gi", size("data-rfr-cache-2"))
++
++	// A claim enlarged by hand is left alone: it cannot shrink.
++	require.NoError(t, claims.Delete(ctx, "data-rfr-cache-1", metav1.DeleteOptions{}))
++	_, err = claims.Create(ctx, claim("data-rfr-cache-1", "8Gi"), metav1.CreateOptions{})
++	require.NoError(t, err)
++	require.NoError(t, service.CreateOrUpdateStatefulSet("ns", set("6Gi")))
++	require.Equal(t, "8Gi", size("data-rfr-cache-1"))
++}
