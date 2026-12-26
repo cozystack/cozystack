@@ -1,0 +1,32 @@
+{{- if .Values.alerts.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: nri-volume-qos
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: nri-volume-qos
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  groups:
+  - name: nri-volume-qos.rules
+    rules:
+    {{- /*
+    The plugin exits when it cannot reach the NRI socket, which is also what
+    happens on a node whose containerd has NRI disabled (the Talos default), so
+    an unavailable pod covers both a crashed plugin and a node that never had
+    NRI turned on.
+    */}}
+    - alert: NriVolumeQosUnavailable
+      expr: kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="{{ .Release.Name }}"} > 0
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: Volume IO limits are not enforced on {{`{{ $value }}`}} node(s)
+        description: >-
+          {{`{{ $value }}`}} pod(s) of the {{ .Release.Name }} DaemonSet in {{ .Release.Namespace }}
+          are not available. Containers started on those nodes run without the
+          qos.linbit.com IO limits of their volumes until they are restarted
+          after the plugin is back. Check that NRI is enabled in containerd on the node.
+{{- end }}

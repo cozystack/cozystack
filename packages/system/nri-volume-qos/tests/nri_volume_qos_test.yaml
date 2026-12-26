@@ -1,0 +1,42 @@
+suite: cozystack-managed nri-volume-qos shim
+release:
+  name: nri-volume-qos
+  namespace: cozy-linstor
+
+tests:
+  - it: pins the plugin image by digest
+    template: charts/nri-volume-qos/templates/daemonset.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^quay\.io/piraeusdatastore/nri-volume-qos:v[0-9.]+@sha256:[0-9a-f]{64}$'
+
+  - it: runs on every node, tainted ones included
+    template: charts/nri-volume-qos/templates/daemonset.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.tolerations
+          content:
+            operator: Exists
+
+  - it: alerts on the DaemonSet the chart renders
+    templates:
+      - charts/nri-volume-qos/templates/daemonset.yaml
+      - templates/alerts.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: nri-volume-qos
+        template: charts/nri-volume-qos/templates/daemonset.yaml
+      - equal:
+          path: spec.groups[0].rules[0].expr
+          value: kube_daemonset_status_number_unavailable{namespace="cozy-linstor", daemonset="nri-volume-qos"} > 0
+        template: templates/alerts.yaml
+
+  - it: renders no alert when alerts are disabled
+    template: templates/alerts.yaml
+    set:
+      alerts.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
