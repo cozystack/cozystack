@@ -113,10 +113,12 @@ func prepareInstallationDefaultsSchema(schema *internalapiext.JSONSchemaProps, p
 }
 
 // prepareInstallationDefaultsFragment prepares schema. For a branch of an allOf, anyOf
-// or oneOf, declared holds the properties of the object it belongs to: the branch
-// constrains a property declared next to it, so that property is judged like the
-// declared one, and is partial only if the merge completes the declared one.
-func prepareInstallationDefaultsFragment(schema *internalapiext.JSONSchemaProps, partial bool, declared map[string]internalapiext.JSONSchemaProps) {
+// or oneOf, declared is the object it belongs to: the branch constrains a property
+// declared next to it, so that property is judged like the declared one, and is
+// partial only if the merge completes the declared one. A branch does not close
+// itself to unknown keys when the declared object it constrains already decides
+// that, as a dictionary does.
+func prepareInstallationDefaultsFragment(schema *internalapiext.JSONSchemaProps, partial bool, declared *internalapiext.JSONSchemaProps) {
 	// Objects can be completed by user fields; replacement arrays cannot. What an
 	// object must contain cannot be judged on a partial one, so required and the
 	// lower bound on its properties are dropped, and so is its oneOf: with required
@@ -124,23 +126,29 @@ func prepareInstallationDefaultsFragment(schema *internalapiext.JSONSchemaProps,
 	// scalar's oneOf constrains its value and stays. Only an object that
 	// fillInstallationDefaults completes field by field is partial: a dictionary
 	// value or any other object it stores whole is judged whole, like an array row.
+	var siblings map[string]internalapiext.JSONSchemaProps
+	if declared != nil {
+		siblings = declared.Properties
+	}
 	if partial {
 		schema.Required = nil
 		schema.MinProperties = nil
-		if objectSchema(schema, declared) {
+		if objectSchema(schema, siblings) || objectAlternatives(schema, declared) {
 			schema.OneOf = nil
 		}
 	}
 	// Omitted additionalProperties is open in JSON Schema. Installation
 	// configuration requires an explicit declaration before accepting extra keys.
-	if objectSchema(schema, declared) && schema.AdditionalProperties == nil &&
+	if !declaresOpenness(declared) && objectSchema(schema, siblings) && schema.AdditionalProperties == nil &&
 		(schema.XPreserveUnknownFields == nil || !*schema.XPreserveUnknownFields) {
 		schema.AdditionalProperties = &internalapiext.JSONSchemaPropsOrBool{Allows: false}
 	}
 	for key, child := range schema.Properties {
-		whole, nested := storedWhole(&child), map[string]internalapiext.JSONSchemaProps(nil)
-		if sibling, ok := declared[key]; ok {
-			whole, nested = storedWhole(&sibling), sibling.Properties
+		whole, nested := storedWhole(&child), (*internalapiext.JSONSchemaProps)(nil)
+		if declared != nil {
+			if sibling, ok := declared.Properties[key]; ok {
+				whole, nested = storedWhole(&sibling), &sibling
+			}
 		}
 		prepareInstallationDefaultsFragment(&child, partial && !whole, nested)
 		schema.Properties[key] = child
@@ -156,13 +164,13 @@ func prepareInstallationDefaultsFragment(schema *internalapiext.JSONSchemaProps,
 			prepareInstallationDefaultsSchema(&schema.Items.JSONSchemas[i], false)
 		}
 	}
-	siblings := declared
-	if siblings == nil {
-		siblings = schema.Properties
+	counterpart := declared
+	if counterpart == nil {
+		counterpart = schema
 	}
 	for _, branches := range [][]internalapiext.JSONSchemaProps{schema.AllOf, schema.AnyOf, schema.OneOf} {
 		for i := range branches {
-			prepareInstallationDefaultsFragment(&branches[i], partial, siblings)
+			prepareInstallationDefaultsFragment(&branches[i], partial, counterpart)
 		}
 	}
 }
@@ -174,6 +182,39 @@ func prepareInstallationDefaultsFragment(schema *internalapiext.JSONSchemaProps,
 // properties it constrains, so it is never read as the whole object this way.
 func objectSchema(schema *internalapiext.JSONSchemaProps, declared map[string]internalapiext.JSONSchemaProps) bool {
 	return schema.Type == "object" || (declared == nil && schema.Type == "" && len(schema.Properties) > 0)
+}
+
+// objectAlternatives reports whether schema is an untyped branch fragment whose
+// oneOf picks between object alternatives of the declared object it constrains.
+// That oneOf tells partial objects apart like the oneOf of an object does.
+// The object-level oneOf of an untyped declared wrapper with properties is
+// dropped too, where it used to be kept: an entry matching both alternatives,
+// such as {"n":{"a":"x","b":"y"}} under an empty user spec, is now accepted
+// although the original schema rejects the merged spec. A typed declared object
+// with an object-level oneOf of required lists already makes this trade-off.
+func objectAlternatives(schema, declared *internalapiext.JSONSchemaProps) bool {
+	if schema.Type != "" || declared == nil || !objectSchema(declared, nil) || len(schema.OneOf) == 0 {
+		return false
+	}
+	for i := range schema.OneOf {
+		if schema.OneOf[i].Type != "object" {
+			return false
+		}
+	}
+	return true
+}
+
+// declaresOpenness reports whether schema decides by itself which keys its object
+// accepts, so a branch constraining the same value leaves that decision to it.
+// Leaving such a branch open is deliberate: under allOf the declared counterpart
+// still closes the keys, and closing the branch too would reject the keys a
+// dictionary or preserved object allows.
+func declaresOpenness(schema *internalapiext.JSONSchemaProps) bool {
+	if schema == nil {
+		return false
+	}
+	return objectSchema(schema, nil) || schema.AdditionalProperties != nil ||
+		(schema.XPreserveUnknownFields != nil && *schema.XPreserveUnknownFields)
 }
 
 // storedWhole reports whether an object of this schema is never completed from
