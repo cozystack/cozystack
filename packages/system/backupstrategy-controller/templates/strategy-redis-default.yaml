@@ -38,10 +38,10 @@ spec:
       activeDeadlineSeconds: {{ int .Values.backupStrategyController.redisBackupActiveDeadlineSeconds }}
       volumes:
         {{- /*
-        The Redis app's own CA. The chart moves Redis and Sentinel to a TLS-only
-        listener when the app has tls.enabled and publishes the CA at
-        redis-<app>.ca-cert; mounting it optionally means ca.crt is present
-        exactly when the app is TLS, and a non-TLS app (every Valkey app) leaves
+        The Redis or Valkey app's own CA. The chart moves the server and
+        Sentinel to a TLS-only listener when the app has tls.enabled and
+        publishes the CA at <prefix><app>.ca-cert; mounting it optionally means
+        ca.crt is present exactly when the app is TLS, and a non-TLS app leaves
         /etc/redis-ca empty so the script keeps its plaintext path (see the RTLS
         block). .Release.Prefix is the chart's name prefix, redis- or valkey-;
         it defaults to redis- because during an upgrade the previous controller,

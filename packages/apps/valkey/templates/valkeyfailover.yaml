@@ -23,6 +23,20 @@ metadata:
     redis-failover.freshworks.com/operator-group: cozystack
 spec:
   engine: Valkey
+  {{- if eq (include "valkey.tls.enabled" .) "true" }}
+  tls:
+    enabled: true
+    authClients: {{ include "valkey.tls.authClients" . | quote }}
+    # When TLS is on the operator always publishes an Opaque Secret holding just
+    # ca.crt; this only chooses its name, which otherwise defaults to
+    # "<tls-secret>-ca" — a name that reads as though it belonged to the leaf.
+    # Nothing in the tenant read path consumes it: the trust anchor reaches the
+    # tenant as the <release>.tenant-ca projection declared in
+    # templates/tenant-projection.yaml, sourced from the chart's own CA Secret.
+    caCertSecretName: {{ .Release.Name }}.ca-cert
+    certificateSecret:
+      secretName: {{ .Release.Name }}.tls
+  {{- end }}
   sentinel:
     # Sentinels run the same image as the data pods. Pinned explicitly because
     # the operator's compiled-in default (valkey/valkey:7.2.11-alpine in
