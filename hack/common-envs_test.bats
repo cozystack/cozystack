@@ -296,3 +296,11 @@ load test_helper
   echo "$out" | grep -q 'profiles/kernel-arm64.yaml'
   echo "$out" | grep -q 'profiles/initramfs-arm64.yaml'
 }
+
+@test "every talos push to the registry is retried when the registry throttles" {
+  out=$(env -u PUSH -u LOAD make -n -B -C packages/core/talos image IMAGE_TAG=pr-1-abc COZYSTACK_VERSION=0 BUILDER=b PUBLISH_VERSIONED=1 PUBLISH_FLOATING=1)
+  echo "$out" | grep -q 'hack/retry-throttled.sh docker buildx build -f images/matchbox/Dockerfile'
+  # The build tag, the Talos version and latest.
+  [ "$(echo "$out" | grep -o 'skopeo copy --all "$SRC" docker://' | wc -l)" -eq 3 ]
+  [ "$(echo "$out" | grep -o 'hack/retry-throttled.sh skopeo copy --all "$SRC" docker://' | wc -l)" -eq 3 ]
+}
