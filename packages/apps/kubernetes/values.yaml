@@ -71,6 +71,8 @@ storageClass: replicated
 
 ##
 ## @enum {string} Version
+## @value v1.37
+## @value v1.36
 ## @value v1.35
 ## @value v1.34
 ## @value v1.33

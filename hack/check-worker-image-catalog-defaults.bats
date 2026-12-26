@@ -106,7 +106,7 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
   fi
 }
 
-@test "the support matrix covers every Kubernetes version the schema offers, for the pool chart's default Talos" {
+@test "every Kubernetes version the schema offers is supported by the platform class's Talos or the pool chart's default Talos" {
   ver=$(yq --unwrapScalar '.talos.version' "$APP_DEFAULTS")
   minor=$(printf '%s\n' "$ver" | grep -oE '^v[0-9]+\.[0-9]+')
   [ -n "$minor" ]
@@ -117,10 +117,14 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
     echo "an unlisted Talos minor passes the guard unchecked, so the guard means nothing on the shipped defaults" >&2
     return 1
   fi
+  class_ver=$(jq --raw-output '.talos.version' "$CLASS_DEFAULTS")
+  class_minor=$(printf '%s\n' "$class_ver" | grep -oE '^v[0-9]+\.[0-9]+')
+  [ -n "$class_minor" ]
+  class_row=$(MINOR="$class_minor" yq --output-format=json '.talosKubernetesSupport[strenv(MINOR)]' "$APP_DEFAULTS")
 
-  # Every version the schema lets an operator pick must be in that row, or the
-  # guard rejects a combination the API advertises as valid. Capture the enum
-  # first and refuse an empty read: iterating straight over the command
+  # A version neither release supports is refused for a pool on the platform
+  # class and for a pool without a class, though the schema offers it. Capture
+  # the enum first and refuse an empty read: iterating straight over the command
   # substitution cannot tell "no versions" from "that query found nothing", so a
   # renamed or relocated property would run the loop zero times and report
   # success -- the drift this test exists to catch would be the change that
@@ -132,12 +136,10 @@ NODES_SCHEMA="$REPO_ROOT/packages/apps/kubernetes-nodes/values.schema.json"
     return 1
   fi
   for k in $enum; do
-    case "$row" in
+    case "$row $class_row" in
       *"\"$k\""*) ;;
       *)
-        echo "values.schema.json offers version $k, but the Talos ${minor} matrix row does not list it:" >&2
-        echo "  $row" >&2
-        echo "either the row is stale or the enum gained a version Talos ${minor} does not support" >&2
+        echo "values.schema.json offers version $k, which neither the platform class's Talos $class_ver nor the pool chart's default Talos $ver supports" >&2
         return 1 ;;
     esac
   done

@@ -36,11 +36,45 @@ tests:
       - hasDocuments:
           count: 4
 
-  - it: renders the newest Kubernetes version the schema offers against the default Talos
+  - it: renders the newest Kubernetes version the default Talos supports
     set:
-      version: "v1.35"
+      version: "v1.36"
     asserts:
       - notFailedTemplate: {}
+
+  - it: refuses v1.37 on the default Talos and tells a pool without a class to name a WorkerClass
+    set:
+      version: "v1.37"
+    asserts:
+      - failedTemplate:
+          errorPattern: "Kubernetes v1\\.37 is not supported by Talos v1\\.13\\.12\\. Supported versions: \\[v1\\.31 v1\\.32 v1\\.33 v1\\.34 v1\\.35 v1\\.36\\]\\. Set 'version' to one of those, or name a WorkerClass whose Talos release supports v1\\.37\\.$"
+
+  - it: refuses v1.37 on a class with a Talos v1.13 release and names the class and its release
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      version: "v1.37"
+      workerClassName: legacy-abc
+    kubernetesProvider:
+      scheme:
+        "cozystack.io/v1alpha1/WorkerClass":
+          gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+          namespaced: false
+      objects:
+        - apiVersion: cozystack.io/v1alpha1
+          kind: WorkerClass
+          metadata: {name: legacy-abc}
+          spec:
+            bootstrapProvider: talos
+            bootstrapConfig:
+              version: v1.13.12
+              schematicID: abc123
+              imageFactoryURL: https://factory.example.com
+              installerRepository: registry.example.com/installer
+            infrastructureProvider: kubevirt
+    asserts:
+      - failedTemplate:
+          errorPattern: "Kubernetes v1\\.37 is not supported by Talos v1\\.13\\.12\\..* Set 'version' to one of those, or name a WorkerClass whose Talos release supports v1\\.37; WorkerClass \"legacy-abc\" has v1\\.13\\.12\\.$"
 
   - it: renders v1.33 on Talos v1.15
     set:
@@ -59,6 +93,20 @@ tests:
   - it: renders v1.35 on Talos v1.15
     set:
       version: "v1.35"
+      talos: {version: v1.15.0}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: renders v1.36 on Talos v1.15
+    set:
+      version: "v1.36"
+      talos: {version: v1.15.0}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: renders v1.37 on Talos v1.15
+    set:
+      version: "v1.37"
       talos: {version: v1.15.0}
     asserts:
       - notFailedTemplate: {}

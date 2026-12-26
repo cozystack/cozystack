@@ -194,5 +194,5 @@ type Taint struct {
 // +kubebuilder:validation:Enum="NoSchedule";"PreferNoSchedule";"NoExecute"
 type TaintEffect string
 
-// +kubebuilder:validation:Enum="v1.35";"v1.34";"v1.33";"v1.32";"v1.31"
+// +kubebuilder:validation:Enum="v1.37";"v1.36";"v1.35";"v1.34";"v1.33";"v1.32";"v1.31"
 type Version string

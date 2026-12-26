@@ -10,7 +10,7 @@ Tenant clusters are fully separated from the management cluster and are intended
 
 Within a tenant cluster, users can take advantage of LoadBalancer services and easily provision physical volumes as needed. The control plane runs in containers in the management cluster, and the worker nodes are virtual machines, grouped into pools that are separate `KubernetesNodes` resources.
 
-Kubernetes version in tenant clusters is independent of Kubernetes in the management cluster. Users choose the Kubernetes minor version, from 1.31 to 1.35, and the chart deploys the patch release it pins for that minor.
+Kubernetes version in tenant clusters is independent of Kubernetes in the management cluster. Users choose the Kubernetes minor version from those the chart offers, and the chart deploys the patch release it pins for that minor.
 
 ## Why Use a Managed Kubernetes Cluster?
 

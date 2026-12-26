@@ -17,7 +17,7 @@ PY
 render_jobs() {
   helm template test "$CHART" --namespace tenant-test \
     --values "$CHART/tests/values/oidc-system.yaml" \
-    --set-string "version=$1" --skip-schema-validation
+    --set-string "version=$1"
 }
 
 @test "every supported Kubernetes version has a tenant kubectl of its own minor" {
@@ -30,12 +30,11 @@ render_jobs() {
 }
 
 @test "each tenant minor selects its bundled image in tenant jobs without replacing management kubectl" {
-  for minor in 31 32 33 34 35 36 37; do
-    if [ "$minor" -gt 35 ]; then
-      printf '"v1.%s": "v1.%s.0"\n' "$minor" "$minor" >> "$CHART/files/versions.yaml"
-    fi
-    render_jobs "v1.$minor" > "$BATS_TEST_TMPDIR/rendered.yaml"
-    expected=$(cat "$CHART/images/kubectl-v1.$minor.tag")
+  versions=$(yq 'keys | .[]' "$CHART/files/versions.yaml")
+  [ -n "$versions" ]
+  for version in $versions; do
+    render_jobs "$version" > "$BATS_TEST_TMPDIR/rendered.yaml"
+    expected=$(cat "$CHART/images/kubectl-$version.tag")
     actual=$(yq 'select(.kind == "Job" and .metadata.name == "test-oidc-bootstrap") | .spec.template.spec.initContainers[0].image' "$BATS_TEST_TMPDIR/rendered.yaml")
     [ "$actual" = "$expected" ]
     actual=$(yq 'select(.kind == "Job" and .metadata.name == "test-oidc-bootstrap") | .spec.template.spec.containers[0].image' "$BATS_TEST_TMPDIR/rendered.yaml")
