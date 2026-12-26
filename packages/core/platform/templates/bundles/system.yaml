@@ -322,8 +322,8 @@
        so the declaration is derived here rather than detected in the
        controller: it renders the include cozystack.platform.system.common-packages
        emits the cozy-proxy Package with, on the variants that call that helper,
-       so it cannot drift from the emission. Node ports follow cozy-lib's
-       convention: only Hetzner RobotLB forwards through them. */ -}}
+       so it cannot drift from the emission. Node ports are allocated only where
+       Hetzner RobotLB forwards through them. */ -}}
 {{- $disabledPackages := default (list) .Values.bundles.disabledPackages -}}
 {{- $enabledPackages := default (list) .Values.bundles.enabledPackages -}}
 {{- $commonPackagesVariant := has .Values.bundles.system.variant (list "isp-full" "isp-slim" "isp-full-generic" "isp-slim-generic") -}}

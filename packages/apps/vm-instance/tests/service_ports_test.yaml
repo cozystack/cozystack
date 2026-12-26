@@ -56,6 +56,14 @@ tests:
             port: 65535
             protocol: SCTP
 
+  # The Service used to set allocateLoadBalancerNodePorts: false on every cluster,
+  # so the Hetzner RobotLB had no node port to forward to (#4430). Allocation is
+  # left to Kubernetes.
+  - it: leaves node port allocation to Kubernetes
+    asserts:
+      - notExists:
+          path: spec.allocateLoadBalancerNodePorts
+
   - it: keeps the WholeIP placeholder when no ports are listed
     set:
       externalMethod: WholeIP

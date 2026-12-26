@@ -1,0 +1,23 @@
+suite: external LoadBalancer Service
+
+# The Service used to set allocateLoadBalancerNodePorts: false on every cluster,
+# so the Hetzner RobotLB had no node port to forward to (#4430). Allocation is
+# left to Kubernetes.
+
+templates:
+  - templates/service.yaml
+
+release:
+  name: my-valkey
+  namespace: tenant-test
+
+tests:
+  - it: leaves node port allocation to Kubernetes
+    set:
+      external: true
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+      - notExists:
+          path: spec.allocateLoadBalancerNodePorts

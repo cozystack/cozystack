@@ -10,9 +10,6 @@ metadata:
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
-  {{- if (include "cozy-lib.network.disableLoadBalancerNodePorts" $ | fromYaml) }}
-  allocateLoadBalancerNodePorts: false
-  {{- end }}
   selector:
     app.kubernetes.io/component: redis
     app.kubernetes.io/name: {{ .Release.Name }}
