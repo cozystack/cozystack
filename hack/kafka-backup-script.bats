@@ -43,6 +43,7 @@ init_stubs() {
   cat > "$BINDIR/kafka-topics.sh" <<STUB
 #!/usr/bin/env bash
 set -eu
+case " \$* " in *" --command-config "*) cat "\$(printf '%s\n' "\$@" | grep -A1 -xF -- --command-config | tail -1)" > "$STATE/client_topics" ;; esac
 mode=""; topic=""; parts=""; excl=""
 while [ \$# -gt 0 ]; do
   case "\$1" in
@@ -92,6 +93,7 @@ STUB
   cat > "$BINDIR/kafka-configs.sh" <<STUB
 #!/usr/bin/env bash
 set -eu
+case " \$* " in *" --command-config "*) cat "\$(printf '%s\n' "\$@" | grep -A1 -xF -- --command-config | tail -1)" > "$STATE/client_configs" ;; esac
 mode=""; name=""; add=""
 while [ \$# -gt 0 ]; do
   case "\$1" in
@@ -198,6 +200,19 @@ expect_fail() {
   grep -qxF "$(printf 'T\taudit-events\t5\t1')" "$STATE/s3_object"
   # And the describe was invoked with the literal \Q...\E wrapper.
   grep -qxF '\Qaudit.events\E' "$STATE/describe_args"
+}
+
+@test "backup logs in when the cluster has a user for it, and only then" {
+  init_stubs; seed_three
+  MODE=backup S3_ENDPOINT="https://s3.example.org" bash "$SCRIPT"
+  [ ! -f "$STATE/client_topics" ]
+  [ ! -f "$STATE/client_configs" ]
+  MODE=backup KAFKA_JAAS_CONFIG='login-line username="u" password="p";' S3_ENDPOINT="https://s3.example.org" bash "$SCRIPT"
+  for f in client_topics client_configs; do
+    grep -qxF 'security.protocol=SASL_PLAINTEXT' "$STATE/$f"
+    grep -qxF 'sasl.mechanism=SCRAM-SHA-512' "$STATE/$f"
+    grep -qxF 'sasl.jaas.config=login-line username="u" password="p";' "$STATE/$f"
+  done
 }
 
 @test "backup fails closed when --list errors (no empty backup as success)" {
