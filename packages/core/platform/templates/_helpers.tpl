@@ -392,6 +392,21 @@ nothing is placed on what blockstor half knows.
 {{- if and (eq (include "cozystack.platform.storage.backend" .) "blockstor") (not (include "cozystack.platform.storage.blockstorMigration" .)) }}true{{ end -}}
 {{- end -}}
 
+{{- /*
+The cozystack-encryption Package, told the storage drivers that encrypt under
+a tenant key. blockstor-csi, which the linstor package ships once blockstor
+serves the storage API, is the one implemented, so the Package is rendered
+only then, through the same include that tells linstor-scheduler and the
+DataVolume webhooks the backend. Nothing is rendered otherwise: no other
+backend has a driver.
+*/ -}}
+{{- define "cozystack.platform.package.encryption" -}}
+{{- if include "cozystack.platform.storage.blockstorServesApi" . -}}
+{{- $components := dict "cozystack-encryption" (dict "values" (dict "drivers" (list "blockstor-csi"))) -}}
+{{- include "cozystack.platform.package" (list "cozystack.cozystack-encryption" "default" . $components) }}
+{{- end -}}
+{{- end -}}
+
 {{/*
 The block Cilium takes its own addresses from on the kube-ovn variants, the
 last /21 of the pod CIDR, which kube-ovn is told to exclude. Called with the

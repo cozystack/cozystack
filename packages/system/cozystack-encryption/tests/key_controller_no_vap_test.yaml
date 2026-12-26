@@ -1,0 +1,18 @@
+# Without ValidatingAdmissionPolicy nothing would narrow the key controller's
+# Secret create, which RBAC cannot limit by name, so it is not shipped.
+suite: key controller without admission policies
+templates:
+  - templates/key-controller.yaml
+  - templates/admission-policies.yaml
+  - templates/tenant-view.yaml
+  - templates/key-backup-exclusion.yaml
+release:
+  name: cozystack-encryption
+  namespace: cozy-system
+tests:
+  - it: renders nothing where the cluster serves no ValidatingAdmissionPolicy
+    set:
+      drivers: [blockstor-csi]
+    asserts:
+      - hasDocuments:
+          count: 0
