@@ -42,11 +42,11 @@ metadata:
   name: {{ $name }}
 spec:
   version: {{ $values.version | quote }}
-  replicas: {{ $values.replicas }}
+  replicas: {{ int $values.replicas }}
   storage:
-    size: {{ $values.size }}
+    size: {{ $values.size | quote }}
     {{- with $values.storageClass }}
-    storageClassName: {{ . }}
+    storageClassName: {{ . | quote }}
     {{- end }}
   options:
     # quotaBackendBytes/snapshotCount are typed integers in v1alpha2 (no quotes).
@@ -113,7 +113,7 @@ spec:
   {{- end }}
   {{- with $values.affinity }}
   affinity:
-    {{- toYaml . | nindent 4 }}
+    {{- include "cozy-lib.affinity.toYaml" (list . "affinity") | nindent 4 }}
   {{- else }}
   # Soft anti-affinity, a preference on top of the spread constraint above,
   # which by default is the hard rule that keeps two members off one node
@@ -140,7 +140,9 @@ spec:
 {{- $name := .name -}}
 {{- $root := .root -}}
 {{- $ns := $root.Release.Namespace -}}
-{{- $dnsNames := list $name (printf "%s.%s.svc" $name $ns) (printf "*.%s.%s.svc" $name $ns) -}}
+{{- /* The operator's snapshot agent dials the <name>-client Service
+       and verifies its hostname. */ -}}
+{{- $dnsNames := list $name (printf "%s.%s.svc" $name $ns) (printf "*.%s.%s.svc" $name $ns) (printf "%s-client" $name) (printf "%s-client.%s.svc" $name $ns) -}}
 {{- $dnsNames = concat $dnsNames (.extraDNSNames | default list) (list "localhost") -}}
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -333,7 +335,7 @@ metadata:
   name: {{ $name }}
   namespace: {{ $root.Release.Namespace }}
 spec:
-  replicas: {{ .values.replicas }}
+  replicas: {{ int .values.replicas }}
   minReplicas: {{ div .values.replicas 2 | add1 }}
   kind: etcd
   type: etcd

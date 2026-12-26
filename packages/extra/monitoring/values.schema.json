@@ -5,7 +5,9 @@
     "host": {
       "description": "The hostname used to access Grafana externally (defaults to 'grafana' subdomain for the tenant host).",
       "type": "string",
-      "default": ""
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
     },
     "metricsStorages": {
       "description": "Configuration of metrics storage instances.",
@@ -41,7 +43,9 @@
           },
           "name": {
             "description": "Name of the storage instance.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "retentionPeriod": {
             "description": "Retention period for metrics.",
@@ -50,11 +54,14 @@
           "storage": {
             "description": "Persistent volume size.",
             "type": "string",
-            "default": "10Gi"
+            "default": "10Gi",
+            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
           },
           "storageClassName": {
             "description": "StorageClass used for the data.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           },
           "vminsert": {
             "description": "Configuration for vminsert.",
@@ -303,22 +310,38 @@
         "properties": {
           "name": {
             "description": "Name of the storage instance.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+          },
+          "retentionDiskUsage": {
+            "description": "Optional disk-usage cap, a Kubernetes quantity like storage (for example \"8Gi\"), on top of the age-based retentionPeriod: once the stored logs exceed it, the oldest days are dropped even inside retentionPeriod. The cap applies to each vlstorage replica (replicaCount 2). Unset, the store has no disk cap and stops accepting logs once its volume is full. Setting it on a store that already holds more than the cap drops the excess oldest days as soon as vlstorage restarts. VictoriaLogs always keeps the last two days, so logs arriving faster than the cap holds for two days can still fill the volume.",
+            "type": "string",
+            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
+          },
+          "retentionDiskUsagePercent": {
+            "description": "Optional disk-usage cap as a share of the volume, from 1 to 95 (for example 80), for a store that should not have to be resized together with a byte cap: once the volume is that full, the oldest days are dropped even inside retentionPeriod. Unset, there is no such cap. Setting it on a store whose volume is already fuller drops the excess oldest days as soon as vlstorage restarts. Cannot be combined with retentionDiskUsage. VictoriaLogs always keeps the last two days.",
+            "type": "integer",
+            "maximum": 95,
+            "minimum": 1
           },
           "retentionPeriod": {
-            "description": "Retention period for logs.",
+            "description": "Retention period for logs. A number without a unit counts months, so the default keeps one month; give h, d, w or y for other periods (for example \"7d\"). The minimum is one day (\"24h\" or \"1d\"): vlstorage does not start with a shorter period.",
             "type": "string",
             "default": "1"
           },
           "storage": {
             "description": "Persistent volume size.",
             "type": "string",
-            "default": "10Gi"
+            "default": "10Gi",
+            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
           },
           "storageClassName": {
             "description": "StorageClass used to store the data.",
             "type": "string",
-            "default": "replicated"
+            "default": "replicated",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           }
         }
       }
@@ -348,7 +371,9 @@
           },
           "name": {
             "description": "Name of the storage instance: a lowercase RFC 1123 label of at most 42 characters. Treat as immutable once a backend exists: the VTCluster/VTSingle, its Services, PVCs and Grafana datasource are all named after it, so renaming an entry deploys a new, empty backend and removes the old one, the same way changing mode does (single mode loses the old PVC, cluster mode leaves the old vtstorage PVCs Bound until the whole Monitoring release is deleted).",
-            "type": "string"
+            "type": "string",
+            "maxLength": 42,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "retentionDiskUsageBytes": {
             "description": "Optional disk-usage cap as a VictoriaMetrics BytesString (e.g. \"8GB\" or \"8GiB\"), bounding disk use on top of the age-based retentionPeriod. Uses byte-suffix grammar (kb/mb/gb/tb, KiB/MiB/GiB/TiB), NOT the Kubernetes-quantity grammar of the sibling storage field, so \"8Gi\" is rejected by the operator. In cluster mode the cap is per vtstorage replica (replicaCount 2), so the effective total is twice the value. Unset, the store drops its oldest day once its filesystem is 80% full instead, so every store is disk-bounded. Either way VictoriaTraces keeps the last two days, so spans arriving faster than the cap allows for two days can still fill the disk.",
@@ -376,7 +401,9 @@
           "storageClassName": {
             "description": "StorageClass used to store the data.",
             "type": "string",
-            "default": "replicated"
+            "default": "replicated",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
           }
         }
       }
@@ -505,6 +532,9 @@
       "description": "Configuration for the Alerta service.",
       "type": "object",
       "default": {},
+      "required": [
+        "enabled"
+      ],
       "properties": {
         "alerts": {
           "description": "Alert routing configuration.",
@@ -588,7 +618,8 @@
                 "url": {
                   "description": "Configuration uri for Slack alerts.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^(https?://[^\\s\"\\\\]*)?$"
                 }
               }
             },
@@ -604,7 +635,8 @@
                 "chatID": {
                   "description": "Telegram chat ID(s), separated by commas.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^[-@A-Za-z0-9_, ]*$"
                 },
                 "disabledSeverity": {
                   "description": "List of severities without alerts (e.g. [\"informational\",\"warning\"]).",
@@ -617,11 +649,17 @@
                 "token": {
                   "description": "Telegram bot token.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "pattern": "^([0-9]+:[A-Za-z0-9_-]+)?$"
                 }
               }
             }
           }
+        },
+        "enabled": {
+          "description": "Deploy Alerta with its PostgreSQL database. VMAlert and Alertmanager run either way. Off, Alertmanager still sends email, alerts that no other receiver takes are discarded, and the telegram and slack settings under alerts are refused, since only Alerta sends to them. Turning it off deletes the database, with the alert history in it; turning it on again starts empty.",
+          "type": "boolean",
+          "default": true
         },
         "resources": {
           "description": "Resource configuration.",
@@ -703,12 +741,15 @@
         "storage": {
           "description": "Persistent volume size for the database.",
           "type": "string",
-          "default": "10Gi"
+          "default": "10Gi",
+          "pattern": "^((\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?)?$"
         },
         "storageClassName": {
           "description": "StorageClass used for the database.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         }
       }
     },
@@ -716,6 +757,9 @@
       "description": "Configuration for Grafana.",
       "type": "object",
       "default": {},
+      "required": [
+        "enabled"
+      ],
       "properties": {
         "db": {
           "description": "Database configuration.",
@@ -725,9 +769,15 @@
             "size": {
               "description": "Persistent volume size for the database.",
               "type": "string",
-              "default": "10Gi"
+              "default": "10Gi",
+              "pattern": "^((\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?)?$"
             }
           }
+        },
+        "enabled": {
+          "description": "Deploy Grafana with its PostgreSQL database, datasources and dashboards. Turning it off deletes the database, with the users and dashboards in it; turning it on again starts empty.",
+          "type": "boolean",
+          "default": true
         },
         "resources": {
           "description": "Resource configuration.",
@@ -858,7 +908,9 @@
                 "name": {
                   "description": "Name of an existing Secret in the release namespace whose `auth.ini` key holds a ready-made `[auth.generic_oauth]` block. Mutually exclusive with `customConfig.config`.",
                   "type": "string",
-                  "default": ""
+                  "default": "",
+                  "maxLength": 253,
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
                 }
               }
             }

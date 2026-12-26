@@ -31,12 +31,14 @@ type ConfigSpec struct {
 	Size resource.Quantity `json:"size"`
 	// StorageClass used to store the data.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 	// Enable external access from outside the cluster.
 	// +kubebuilder:default:=false
 	External bool `json:"external"`
-	// MongoDB major version to deploy.
+	// MongoDB major version to deploy. The database server is Percona Server for MongoDB, licensed under SSPL-1.0, and offering it to third parties as a service may oblige you to release the source code of your service stack under SSPL section 13; see https://cozystack.io/docs/applications/mongodb/#license.
 	// +kubebuilder:default:="v8"
 	Version Version `json:"version"`
 	// Enable sharded cluster mode. When disabled, deploys a replica set.
@@ -45,7 +47,7 @@ type ConfigSpec struct {
 	// Configuration for sharded cluster mode.
 	// +kubebuilder:default:={}
 	ShardingConfig ShardingConfig `json:"shardingConfig"`
-	// Users configuration map.
+	// Users configuration map. Each user is a MongoDB user the operator manages from an account Secret the platform keeps. Passwords are issued through the Cozystack credentials API: a mint on the account's `Credential` (`core.cozystack.io`) returns a new password once, and a revoke retires the password without issuing one. A `password` key here is ignored. The names of the MongoDB system users (`backup`, `clusterAdmin`, `clusterMonitor`, `databaseAdmin`, `userAdmin`) are refused.
 	// +kubebuilder:default:={}
 	Users map[string]User `json:"users,omitempty"`
 	// Databases configuration map.
@@ -66,17 +68,19 @@ type ConfigSpec struct {
 type Backup struct {
 	// Destination path for backups (e.g. s3://bucket/path/). Ignored when useSystemBucket is true (the driver injects the platform bucket).
 	// +kubebuilder:default:="s3://bucket/path/to/folder/"
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	DestinationPath string `json:"destinationPath,omitempty"`
 	// Enable regular backups.
 	// +kubebuilder:default:=false
 	Enabled bool `json:"enabled"`
 	// S3 endpoint URL for uploads. Ignored when useSystemBucket is true (the strategy supplies the platform endpoint).
 	// +kubebuilder:default:="http://minio-gateway-service:9000"
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	EndpointURL string `json:"endpointURL,omitempty"`
 	// Skip TLS verification for the S3 endpoint (self-signed, e.g. in-cluster seaweedfs). Ignored when useSystemBucket is true (the platform backupStorage knob applies instead).
 	// +kubebuilder:default:=false
 	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
-	// Retention policy (e.g. "30d"). Ignored when useSystemBucket is true (no engine-side retention on that flow).
+	// Number of backups to keep, the newest ones. It counts backups, not days, so "30" and the older form "30d" both keep the 30 newest backups, which with an hourly schedule is about 30 hours. "0" keeps every backup. Ignored when useSystemBucket is true (no engine-side retention on that flow).
 	// +kubebuilder:default:="30d"
 	RetentionPolicy string `json:"retentionPolicy,omitempty"`
 	// Access key for S3 authentication. Ignored when useSystemBucket is true (credentials come from the projected cozy-backups-creds).
@@ -87,6 +91,7 @@ type Backup struct {
 	S3SecretKey string `json:"s3SecretKey,omitempty"`
 	// Cron schedule for automated backups. Ignored when useSystemBucket is true (scheduling moves to the BackupClass Plan).
 	// +kubebuilder:default:="0 2 * * *"
+	// +kubebuilder:validation:Pattern="^[-0-9A-Za-z*/,@? ._=]*$"
 	Schedule string `json:"schedule,omitempty"`
 	// Opt-in: back up to the platform system bucket without supplying S3 credentials. The cozy-default MongoDB BackupClass injects the storage at BackupJob time; tenants do not set s3AccessKey/s3SecretKey/destinationPath/endpointURL, and backups scope to `<namespace>/<application>`. Scheduling moves to a BackupClass Plan; `schedule`, `retentionPolicy` and PITR are ignored while this is on, and this flow has no retention yet (see https://cozystack.io/docs/v1/operations/services/backup-classes/). Requires `backup.enabled: true` (the pbm agents run on that flag); the chart refuses the combination with `enabled: false` at render time; the schema carries the same rule as a marker for the UI and for the day the apiserver enforces CEL on application schemas (cozystack/cozystack#2657), which it does not yet. A release that has not yet rendered this flag (its cluster still carries the chart's scheduled tasks and PITR) holds a BackupJob until it does, so the tenant's own storage is never injected over.
 	// +kubebuilder:default:=false
@@ -96,12 +101,21 @@ type Backup struct {
 type Bootstrap struct {
 	// Name of backup to restore from.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	BackupName string `json:"backupName"`
-	// Whether to restore from a backup.
+	// Databases to restore from the backup, for example when the backup comes from another application. Only the listed databases are restored, and this application keeps its own users, both the system users and the ones from `users`. Users and roles are not restored from the backup, and databases that are not listed are not restored. Names must match the backup exactly, a name the backup does not have restores nothing. Leave empty to restore the whole backup together with its users, which replace the users of this application. `admin`, `config` and `local` cannot be listed.
+	// +kubebuilder:default:={}
+	Databases []string `json:"databases,omitempty"`
+	// S3 path the backup to restore was written to, like s3://bucket/path/. Leave empty to restore from `backup.destinationPath`. Set it to the backup path of the source application when restoring its backup, so this application keeps writing its own backups to `backup.destinationPath` and not into the folder of the source. It is read with the endpoint and credentials from `backup`.
+	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
+	DestinationPath string `json:"destinationPath,omitempty"`
+	// Restore the backup named in `backupName` into this application. First create or update the application with `backup.enabled=true` and `bootstrap.enabled=false`, wait until the database and its backup agents are ready, then set `bootstrap.enabled=true`. Enabling backups and bootstrap in the same change is not supported.
 	// +kubebuilder:default:=false
 	Enabled bool `json:"enabled"`
 	// Timestamp for point-in-time recovery; empty means latest.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[0-9TZtz:.+ -]*$"
 	RecoveryTime string `json:"recoveryTime,omitempty"`
 }
 
@@ -126,6 +140,8 @@ type Resources struct {
 
 type Shard struct {
 	// Shard name.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	Name string `json:"name"`
 	// Number of replicas in this shard.
 	Replicas int `json:"replicas"`
@@ -149,8 +165,6 @@ type ShardingConfig struct {
 }
 
 type User struct {
-	// Password for the user (auto-generated if omitted).
-	Password string `json:"password,omitempty"`
 }
 
 // +kubebuilder:validation:Enum="t1.nano";"t1.micro";"t1.small";"t1.medium";"t1.large";"t1.xlarge";"t1.2xlarge";"t1.4xlarge";"c1.nano";"c1.micro";"c1.small";"c1.medium";"c1.large";"c1.xlarge";"c1.2xlarge";"c1.4xlarge";"s1.nano";"s1.micro";"s1.small";"s1.medium";"s1.large";"s1.xlarge";"s1.2xlarge";"s1.4xlarge";"u1.nano";"u1.micro";"u1.small";"u1.medium";"u1.large";"u1.xlarge";"u1.2xlarge";"u1.4xlarge";"m1.nano";"m1.micro";"m1.small";"m1.medium";"m1.large";"m1.xlarge";"m1.2xlarge";"m1.4xlarge";"nano";"micro";"small";"medium";"large";"xlarge";"2xlarge"

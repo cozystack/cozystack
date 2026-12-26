@@ -84,9 +84,11 @@ tests:
       # The solver sweep must be scoped to this release's host, not a
       # namespace-wide label sweep, so sibling apps' in-flight challenges in
       # the shared tenant namespace are never touched.
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: HOST="harbor-test\.example\.org"
+      - equal:
+          path: spec.template.spec.containers[0].env[1]
+          value:
+            name: HOST
+            value: harbor-test.example.org
       # Challenges are filtered by .spec.dnsName == $HOST.
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
@@ -274,6 +276,39 @@ tests:
             resources: ["pods"]
             verbs: ["get", "list", "watch", "delete"]
 
+  - it: may delete the TLS Secret of the Ingress Certificate and no other Secret
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            resourceNames: ["harbor-test-ingress-tls"]
+            verbs: ["get", "delete"]
+      # Without resourceNames the same rule would reach every Secret in the
+      # tenant namespace.
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["get", "delete"]
+
+  - it: deletes that Secret only once the Certificate delete has succeeded
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      # cert-manager writes the Secret with no owner reference, so nothing else
+      # reclaims it, and a Secret deleted while its Certificate still exists is
+      # issued again.
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'key=harbor-test-ingress-tls\n[\s\S]*if ! kubectl delete certificate "\$key"[^\n]*; then[\s\S]*return 1[\s\S]*if ! kubectl delete secret "\$key"'
+
   - it: binds the Role to the cleanup ServiceAccount
     documentSelector:
       path: kind
@@ -288,3 +323,50 @@ tests:
       - equal:
           path: subjects[0].name
           value: harbor-test-cleanup
+
+  - it: refuses a host that is not a DNS name
+    set:
+      host: 'x"; $(id) #'
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/host'.*does not match pattern"
+
+  - it: keeps the host out of the script text
+    set:
+      host: registry.example.com
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[1].value
+          value: registry.example.com
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: registry\.example\.com
+
+  - it: preserves the shared wildcard Certificate and Secret
+    set:
+      _cluster.wildcard-secret-name: harbor-test-ingress-tls
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'kubectl delete (certificate|secret) '
+
+  - it: grants no Secret deletion when the TLS name is shared
+    set:
+      _cluster.wildcard-secret-name: harbor-test-ingress-tls
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            resourceNames: ["harbor-test-ingress-tls"]
+            verbs: ["get", "delete"]

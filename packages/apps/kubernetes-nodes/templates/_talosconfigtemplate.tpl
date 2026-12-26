@@ -1,3 +1,61 @@
+{{- /* Kubelet reservations for one node group, shared by every worker
+       configuration and mirroring the computation the MachineDeployment side
+       validates: auto-computed system/kube reserved memory = 5% of effective
+       memory clamped to [256Mi, 1Gi]; auto-computed system/kube reserved CPU
+       = 5% of effective CPU clamped to [50m, 500m]. instanceType lookup is
+       optional — operators that override resources.cpu / resources.memory on
+       the nodeGroup get those, otherwise the chart falls back to the same
+       static-defaults pair the MachineDeployment validator uses on a
+       no-instanceType setup. Input: a dict with `root` and `group`. Output: a
+       YAML map of six strings. */}}
+{{- define "kubernetes-nodes.kubeletReservations" -}}
+{{- $root := .root }}
+{{- $group := .group }}
+{{- $instanceType := dict }}
+{{- if $group.instanceType }}
+{{-   $instanceType = lookup "instancetype.kubevirt.io/v1beta1" "VirtualMachineClusterInstancetype" "" $group.instanceType }}
+{{-   $instanceType = $instanceType | default dict }}
+{{- end }}
+{{- $effectiveMemory := "" }}
+{{- if and $group.resources $group.resources.memory }}
+{{-   $effectiveMemory = $group.resources.memory | toString }}
+{{- else if and $instanceType $instanceType.spec $instanceType.spec.memory $instanceType.spec.memory.guest }}
+{{-   $effectiveMemory = $instanceType.spec.memory.guest | toString }}
+{{- end }}
+{{- $effectiveCpu := "" }}
+{{- if and $group.resources $group.resources.cpu }}
+{{-   $effectiveCpu = $group.resources.cpu | toString }}
+{{- else if and $instanceType $instanceType.spec $instanceType.spec.cpu $instanceType.spec.cpu.guest }}
+{{-   $effectiveCpu = $instanceType.spec.cpu.guest | toString }}
+{{- end }}
+{{- $autoReservedMi := 256 }}
+{{- if $effectiveMemory }}
+{{-   $effectiveMemMi := divf (include "cozy-lib.resources.toFloat" $effectiveMemory | float64) 1048576.0 | int }}
+{{-   $fivePercentMi := mulf ($effectiveMemMi | float64) 0.05 | int }}
+{{-   $autoReservedMi = min (max $fivePercentMi 256) 1024 }}
+{{- end }}
+{{- $autoReservedMillicores := 50 }}
+{{- if $effectiveCpu }}
+{{-   $effectiveCpuMillicores := include "kubernetes.cpuToMillicores" $effectiveCpu | int }}
+{{-   $fivePercentMillis := mulf ($effectiveCpuMillicores | float64) 0.05 | int }}
+{{-   $autoReservedMillicores = min (max $fivePercentMillis 50) 500 }}
+{{- end }}
+{{- $kubeletOverride := $group.kubelet | default dict }}
+{{- $systemReservedMemory := $kubeletOverride.systemReservedMemory | default (printf "%dMi" $autoReservedMi) }}
+{{- $kubeReservedMemory := $kubeletOverride.kubeReservedMemory | default (printf "%dMi" $autoReservedMi) }}
+{{- $systemReservedCpu := $kubeletOverride.systemReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
+{{- $kubeReservedCpu := $kubeletOverride.kubeReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
+{{- $evictionDefaults := include "kubernetes-nodes.kubeletEvictionDefaults" $root | fromJson }}
+{{- $evictionHardMemory := $kubeletOverride.evictionHardMemory | default $evictionDefaults.evictionHardMemory }}
+{{- $evictionSoftMemory := $kubeletOverride.evictionSoftMemory | default $evictionDefaults.evictionSoftMemory }}
+systemReservedMemory: {{ $systemReservedMemory | quote }}
+kubeReservedMemory: {{ $kubeReservedMemory | quote }}
+systemReservedCpu: {{ $systemReservedCpu | quote }}
+kubeReservedCpu: {{ $kubeReservedCpu | quote }}
+evictionHardMemory: {{ $evictionHardMemory | quote }}
+evictionSoftMemory: {{ $evictionSoftMemory | quote }}
+{{- end }}
+
 {{- /*
   Talos worker machine config for one node group, rendered as the `spec:`
   block of a TalosConfigTemplate.
@@ -37,30 +95,43 @@
   group's values — instanceType / resources / gpus / kubelet / osImage /
   kernelModules). Everything else
   is derived here rather than passed in, so the two call sites cannot drift
-  apart and compute different hashes for the same node group.
+  apart and compute different hashes for the same node group. An optional
+  `kubeletVersion` replaces the release the version map gives, for the name
+  of the template a pool would get for the release it runs.
 */}}
 {{- define "kubernetes.talosConfigTemplateSpec" -}}
 {{- $root := .root }}
 {{- $group := .group }}
+{{- $classPrefix := include "kubernetes-nodes.classPrefix" $root }}
+{{- $talosField := ternary "bootstrapConfig" "talos" (ne $classPrefix "") }}
 {{- $sysctls := $root.Values.talos.sysctls }}
 {{- if not (kindIs "invalid" $sysctls) }}
 {{- if not (kindIs "map" $sysctls) }}
-{{- fail "talos.sysctls must be a map of strings" }}
+{{- fail (printf "%s%s.sysctls must be a map of strings" $classPrefix $talosField) }}
 {{- end }}
 {{- range $key, $value := $sysctls }}
 {{- if not (kindIs "string" $value) }}
-{{- fail (printf "talos.sysctls[%q] must be a string" $key) }}
+{{- fail (printf "%s%s.sysctls[%q] must be a string" $classPrefix $talosField $key) }}
 {{- end }}
 {{- /* JSON replaces invalid UTF-8 with replacement runes. Comparing the
       round-trip detects raw --set-file bytes that quote would change into
       different Unicode characters in the machine config. */}}
 {{- $roundTrip := dict "value" $value | toJson | fromJson }}
 {{- if ne $value $roundTrip.value }}
-{{- fail (printf "talos.sysctls[%q] must be valid UTF-8" $key) }}
+{{- fail (printf "%s%s.sysctls[%q] must be valid UTF-8" $classPrefix $talosField $key) }}
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $kubeletVersion := include "kubernetes.versionMap" $root | trim }}
+{{- if not (regexMatch "^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$" (toString $root.Values.talos.installerRepository)) }}
+{{- fail (printf "%s%s.installerRepository %q is not an OCI repository such as factory.talos.dev/installer" $classPrefix $talosField (toString $root.Values.talos.installerRepository)) }}
+{{- end }}
+{{- with $root.Values.talos.registryMirrors }}
+{{- if regexMatch `[\r\x{85}\x{2028}\x{2029}]` (toYaml .) }}
+{{- fail (printf "%s%s.registryMirrors must not contain carriage returns or Unicode line separators" $classPrefix $talosField) }}
+{{- end }}
+{{- end }}
+{{- $kubeletVersion := .kubeletVersion | default (include "kubernetes.versionMap" $root | trim) }}
+{{- $labelsAndTaints := include "kubernetes-nodes.labelsAndTaints" $root | fromYaml }}
 {{- /* Resolve this pool's worker image (schematicID, version) from .Values.osImage
        — the same selection templates/nodegroup.yaml uses for the boot disk — so the
        in-guest Talos installer image matches the OS this pool actually booted.
@@ -78,7 +149,8 @@
       "osImage" $group.osImage
       "talos" $root.Values.talos
       "out" $resolvedImage
-      "groupName" (include "kubernetes-nodes.groupName" $root)) }}
+      "groupName" (include "kubernetes-nodes.groupName" $root)
+      "classPrefix" $classPrefix) }}
 {{- $talosSchematicID := $resolvedImage.schematicID }}
 {{- $talosVersion := $resolvedImage.version }}
 {{- $podCIDR := "10.243.0.0/16" }}
@@ -99,50 +171,13 @@
        *management* cluster-domain, sourced from .Values._cluster
        (populated by cozystack-controller from the platform config). */}}
 {{- $mgmtClusterDomain := (index ($root.Values._cluster | default dict) "cluster-domain") | default "cozy.local" }}
-{{- /* Kubelet reservations, mirroring the computation the MachineDeployment
-       side validates: auto-computed system/kube reserved memory = 5% of
-       effective memory clamped to [256Mi, 1Gi]; auto-computed system/kube
-       reserved CPU = 5% of effective CPU clamped to [50m, 500m].
-       instanceType lookup is optional — operators that override
-       resources.cpu / resources.memory on the nodeGroup get those, otherwise
-       the chart falls back to the same static-defaults pair the
-       MachineDeployment validator uses on a no-instanceType setup. */}}
-{{- $instanceType := dict }}
-{{- if $group.instanceType }}
-{{-   $instanceType = lookup "instancetype.kubevirt.io/v1beta1" "VirtualMachineClusterInstancetype" "" $group.instanceType }}
-{{-   $instanceType = $instanceType | default dict }}
-{{- end }}
-{{- $effectiveMemory := "" }}
-{{- if and $group.resources $group.resources.memory }}
-{{-   $effectiveMemory = $group.resources.memory | toString }}
-{{- else if and $instanceType $instanceType.spec $instanceType.spec.memory $instanceType.spec.memory.guest }}
-{{-   $effectiveMemory = $instanceType.spec.memory.guest | toString }}
-{{- end }}
-{{- $effectiveCpu := "" }}
-{{- if and $group.resources $group.resources.cpu }}
-{{-   $effectiveCpu = $group.resources.cpu | toString }}
-{{- else if and $instanceType $instanceType.spec $instanceType.spec.cpu $instanceType.spec.cpu.guest }}
-{{-   $effectiveCpu = $instanceType.spec.cpu.guest | toString }}
-{{- end }}
-{{- $autoReservedMi := 256 }}
-{{- if $effectiveMemory }}
-{{-   $effectiveMemMi := divf (include "cozy-lib.resources.toFloat" $effectiveMemory | float64) 1048576.0 | int }}
-{{-   $fivePercentMi := mulf ($effectiveMemMi | float64) 0.05 | int }}
-{{-   $autoReservedMi = min (max $fivePercentMi 256) 1024 }}
-{{- end }}
-{{- $autoReservedMillicores := 50 }}
-{{- if $effectiveCpu }}
-{{-   $effectiveCpuMillicores := include "kubernetes.cpuToMillicores" $effectiveCpu | int }}
-{{-   $fivePercentMillis := mulf ($effectiveCpuMillicores | float64) 0.05 | int }}
-{{-   $autoReservedMillicores = min (max $fivePercentMillis 50) 500 }}
-{{- end }}
-{{- $kubeletOverride := $group.kubelet | default dict }}
-{{- $systemReservedMemory := $kubeletOverride.systemReservedMemory | default (printf "%dMi" $autoReservedMi) }}
-{{- $kubeReservedMemory := $kubeletOverride.kubeReservedMemory | default (printf "%dMi" $autoReservedMi) }}
-{{- $systemReservedCpu := $kubeletOverride.systemReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
-{{- $kubeReservedCpu := $kubeletOverride.kubeReservedCpu | default (printf "%dm" $autoReservedMillicores) }}
-{{- $evictionHardMemory := $kubeletOverride.evictionHardMemory | default "7%" }}
-{{- $evictionSoftMemory := $kubeletOverride.evictionSoftMemory | default "10%" -}}
+{{- $reservations := include "kubernetes-nodes.kubeletReservations" (dict "root" $root "group" $group) | fromYaml }}
+{{- $systemReservedMemory := $reservations.systemReservedMemory }}
+{{- $kubeReservedMemory := $reservations.kubeReservedMemory }}
+{{- $systemReservedCpu := $reservations.systemReservedCpu }}
+{{- $kubeReservedCpu := $reservations.kubeReservedCpu }}
+{{- $evictionHardMemory := $reservations.evictionHardMemory }}
+{{- $evictionSoftMemory := $reservations.evictionSoftMemory -}}
 {{- /* The spec proper. Everything above only computes inputs; nothing above
        this line may emit output, or the leading newline lands in the caller's
        heredoc and in the hash. */ -}}
@@ -224,13 +259,24 @@ spec:
           # main's kubeadm config (kubeletExtraArgs node-
           # labels: "gpu=on") so HAMi behaviour is identical
           # before and after the Talos worker rollover.
+          {{- end }}
+          {{- with $labelsAndTaints.kubelet }}
           nodeLabels:
-            gpu: "on"
+            {{- range $k, $v := . }}
+            {{- /* The chart's own gpu key stays bare so GPU pools keep their
+                   template hash; a tenant key is quoted, because a bare null
+                   key does not survive as a string. */}}
+            {{- if and $group.gpus (eq $k "gpu") }}
+            gpu: {{ $v | quote }}
+            {{- else }}
+            {{ $k | quote }}: {{ $v | quote }}
+            {{- end }}
+            {{- end }}
           {{- end }}
           {{- /* Emitted only when the pool resolves to a non-empty list, so a
                  pool without modules renders the machine config it rendered
                  before this field existed. */}}
-          {{- $kernelModules := include "kubernetes-nodes.kernelModules" (dict "group" $group "groupName" (include "kubernetes-nodes.groupName" $root)) }}
+          {{- $kernelModules := include "kubernetes-nodes.kernelModules" (dict "group" $group "groupName" (include "kubernetes-nodes.groupName" $root) "classPrefix" $classPrefix "field" (ternary "bootstrapConfig.kernelModules" "kernelModules" (ne $classPrefix ""))) }}
           {{- if $kernelModules }}
           kernel:
             modules:
@@ -276,9 +322,25 @@ spec:
                 imagefs.available: "1m30s"
               evictionMinimumReclaim:
                 memory.available: "256Mi"
+              {{- with $labelsAndTaints.taints }}
+              registerWithTaints:
+                {{- range . }}
+                - key: {{ .key | quote }}
+                  {{- if .value }}
+                  value: {{ .value | quote }}
+                  {{- end }}
+                  effect: {{ .effect | quote }}
+                {{- end }}
+              {{- end }}
           install:
             disk: /dev/vda
-            image: {{ $root.Values.talos.installerRepository | trimSuffix "/" | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}/{{ $talosSchematicID | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}:{{ $talosVersion | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`" }}
+            {{- $installerImage := printf "%s/%s:%s" ($root.Values.talos.installerRepository | trimSuffix "/" | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`") ($talosSchematicID | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`") ($talosVersion | replace "\\" "\\\\" | replace "$" "\\$" | replace "`" "\\`") }}
+            {{- /* A plain scalar that opens with "[" is a YAML flow sequence, so a
+                   registry given as a bracketed IPv6 address is quoted. Every
+                   other image stays unquoted: this spec is hashed into the
+                   TalosConfigTemplate name, and requoting it would roll every
+                   pool. */}}
+            image: {{ if hasPrefix "[" $installerImage }}"{{ $installerImage }}"{{ else }}{{ $installerImage }}{{ end }}
             wipe: false
           features:
             rbac: true

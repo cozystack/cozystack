@@ -26,3 +26,46 @@ tests:
     asserts:
       - hasDocuments:
           count: 2
+
+  # The host goes only into the ss:// URL, which takes any case and an IPv6
+  # address in brackets.
+  - it: writes an uppercase host into the access URL as given
+    set:
+      _namespace:
+        host: example.com
+      host: VPN.Example.COM
+      users:
+        alice:
+          password: secret
+    documentSelector:
+      path: metadata.name
+      value: vpn-test-urls
+    asserts:
+      - matchRegex:
+          path: stringData.alice
+          pattern: '^ss://[^@]+@VPN\.Example\.COM:40000/\?outline=1#vpn-test$'
+
+  - it: brackets an IPv6 host in the access URL
+    set:
+      _namespace:
+        host: example.com
+      host: "2001:db8::1"
+      users:
+        alice:
+          password: secret
+    documentSelector:
+      path: metadata.name
+      value: vpn-test-urls
+    asserts:
+      - matchRegex:
+          path: stringData.alice
+          pattern: '^ss://[^@]+@\[2001:db8::1\]:40000/\?outline=1#vpn-test$'
+
+  - it: refuses a host that is neither a DNS name nor an address
+    set:
+      _namespace:
+        host: example.com
+      host: "vpn.example.com/#@other.example"
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/host'.*does not match pattern"

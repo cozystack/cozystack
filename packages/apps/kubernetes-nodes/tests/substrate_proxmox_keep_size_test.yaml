@@ -1,0 +1,111 @@
+suite: a Proxmox pool whose size changed in the first render after an upgrade gets new templates
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: "1500m", memory: 4000M}
+  storageClass: replicated
+  substrate: proxmox
+  proxmox: {templateTags: [talos], network: {bridge: vmbr0}, dnsServers: ["10.0.0.1"]}
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/Cluster":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: clusters}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/ProxmoxMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: proxmoxmachinetemplates}
+      namespaced: true
+  objects:
+    - kind: Cluster
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: kubernetes-myk8s, namespace: tenant-test}
+      spec: {infrastructureRef: {kind: ProxmoxCluster, name: kubernetes-myk8s}}
+    # The fake client copies numbers only as floats, hence 2.0.
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    # Records neither a revision nor a digest, as an earlier chart left it.
+    - kind: MachineDeployment
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+      spec:
+        template:
+          spec:
+            bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+            infrastructureRef: {kind: ProxmoxMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+            version: v1.35.2
+
+tests:
+  - it: keeps the templates when the live machine template has the size the pool asks for
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - &sized
+          kind: ProxmoxMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata:
+            name: kubernetes-myk8s-md0-bbbbbb
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+          spec: {template: {spec: {numSockets: 1.0, numCores: 2.0, memoryMiB: 3815.0}}}
+    asserts: &kept
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+
+  - it: still renders the machine template it keeps
+    documentSelector: {path: metadata.name, value: kubernetes-myk8s-md0-bbbbbb}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts:
+      - isKind: {of: ProxmoxMachineTemplate}
+      - equal: {path: spec.template.spec.numCores, value: 2}
+      - equal: {path: spec.template.spec.memoryMiB, value: 3815}
+
+  - it: keeps the templates when the live machine template is gone
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - kind: ProxmoxMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata: {name: kubernetes-myk8s-other-cccccc, namespace: tenant-test}
+          spec: {template: {spec: {numSockets: 1.0, numCores: 4.0, memoryMiB: 8192.0}}}
+    asserts: *kept
+
+  - it: renders new templates when the memory changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "1500m", memory: 8Gi}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: &renewed
+      - matchRegex: {path: spec.template.spec.infrastructureRef.name, pattern: '^kubernetes-myk8s-md0-[0-9a-f]{6}$'}
+      - notEqual: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - notEqual: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+
+  - it: renders new templates when the CPU changed
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      resources: {cpu: "4", memory: 4000M}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts: *renewed

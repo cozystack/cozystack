@@ -11,5 +11,5 @@ cannot drift apart. `make components` in this package rewrites the vendored
 files, not this value.
 */}}
 {{- define "capi-providers-infraprovider-proxmox.version" -}}
-v0.7.7-infraprovider-proxmox
+v0.9.2-infraprovider-proxmox
 {{- end -}}

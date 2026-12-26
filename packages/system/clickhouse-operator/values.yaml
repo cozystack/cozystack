@@ -1,6 +1,16 @@
 altinity-clickhouse-operator:
   serviceMonitor:
     enabled: true
+    clickhouseMetrics:
+      # The exporter names a ClickHouse host only by the FQDN of its Service,
+      # chi-<chi>-<cluster>-<shard>-<replica>. The host's StatefulSet has the
+      # same name and one pod, so its pod is that name with -0. The
+      # observability proxy selects an application's series by exported_pod.
+      metricRelabelings:
+        - sourceLabels: [hostname]
+          regex: '(chi-[^.]+)\..+'
+          targetLabel: exported_pod
+          replacement: $1-0
   configs:
     files:
       config.yaml:

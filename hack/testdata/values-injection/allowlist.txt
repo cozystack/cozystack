@@ -1,0 +1,6 @@
+# Fields whose value is multi-line by design, one per line:
+#   <chart dir> <field> <reason>
+# A field listed here may be breakable: the check reports it and does not fail.
+# Injectable fails the check all the same, and so does an entry that no
+# breakable field matches any more.
+packages/apps/vm-instance cloudInit cloud-init user data is a multi-line document written whole, stored quoted as the userdata of the cloud-init Secret

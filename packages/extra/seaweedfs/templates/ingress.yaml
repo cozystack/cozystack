@@ -8,12 +8,12 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/backend-protocol: GRPCS
     nginx.ingress.kubernetes.io/ssl-passthrough: "true"
-    nginx.ingress.kubernetes.io/whitelist-source-range: "{{ join "," (.Values.filer.whitelist | default "0.0.0.0/32") }}"
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ include "seaweedfs.whitelist" .Values.filer.whitelist | default "0.0.0.0/32" | quote }}
   name: seaweedfs-filer-external
 spec:
   ingressClassName: tenant-root
   rules:
-  - host: {{ .Values.filer.grpcHost | default (printf "filer.%s" $host) }}
+  - host: {{ .Values.filer.grpcHost | default (printf "filer.%s" $host) | quote }}
     http:
       paths:
       - backend:

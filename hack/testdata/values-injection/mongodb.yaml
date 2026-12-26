@@ -1,0 +1,4 @@
+profiles:
+  # users.<key>: a user renders only when a database role names it;
+  # fuzzkey is the key the fuzzer gives a map entry it creates
+  - databases: {db1: {roles: {admin: ["$CANARY", fuzzkey]}}}

@@ -32,8 +32,26 @@ on:
     # (release-1.6.1) nor rc staging branches (release-1.6.0-rc.4) — building
     # those would be pure waste, since their images are built by tags.yaml.
     branches: ['release-[0-9]+.[0-9]+']
-    paths-ignore:
-      - 'docs/**'
+    # Mirrors hack/code-changed.sh; hack/code-changed_test.bats keeps them equal.
+    # `paths`, not `paths-ignore`: Markdown under packages/ is code (Go tests
+    # read chart READMEs), and only `paths` documents re-including after `!`.
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!cmd/api-gate/**'
+      - '!img/**'
+      - '!.gemini/**'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.github/CODEOWNERS'
+      - '!.github/PULL_REQUEST_TEMPLATE.md'
+      - '!.github/backport-policy.yaml'
+      - '!.github/labels.yml'
+      - '!.github/renovate.json'
+      - '!.coderabbit.yaml'
+      - '!security-insights.yml'
+      - '!LICENSE'
+      - '!**.md'
+      - 'packages/**.md'
 
   # Run against a line on request. The push trigger above cannot cover the moment
   # a line is BORN: cut-prerelease.yaml creates release-X.Y at a commit that is
@@ -63,7 +81,8 @@ jobs:
     if: github.repository == 'cozystack/cozystack'
     name: Build ${{ github.ref_name }} images and packages artifact
     runs-on: oracle-vm-24cpu-96gb-x86-64
-    timeout-minutes: 120
+    # Includes the Kairos worker disks, which build-kairos-worker budgets at 90m.
+    timeout-minutes: 210
     permissions:
       contents: read
       packages: write
@@ -72,8 +91,8 @@ jobs:
       # workflow_dispatch takes ANY ref, and the "Run workflow" ref selector
       # preselects the default branch — which is exactly where the recovery
       # advice above, and cut-prerelease.yaml's warning, send an operator. Since
-      # IMAGE_TAG below is github.ref_name, a dispatch from 'main' spends two
-      # hours republishing cozystack-packages:main and every main image tag while
+      # IMAGE_TAG below is github.ref_name, a dispatch from 'main' spends hours
+      # republishing cozystack-packages:main and every main image tag while
       # build-main.yaml may be writing the same ones: the 409 tag-collision class
       # #2711 fixed. Nothing is mislabeled (the content really is that ref), but
       # a runner and a cache generation are gone.

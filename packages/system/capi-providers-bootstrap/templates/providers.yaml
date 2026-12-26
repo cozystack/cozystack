@@ -36,3 +36,17 @@ spec:
         provider.cluster.x-k8s.io/version: {{ include "capi-providers-bootstrap.talosVersion" . }}
         bootstrap-components: cozy
         bootstrap-provider: talos
+---
+apiVersion: operator.cluster.x-k8s.io/v1alpha2
+kind: BootstrapProvider
+metadata:
+  name: kairos
+spec:
+  # https://github.com/kairos-io/cluster-api-provider-kairos
+  version: {{ include "capi-providers-bootstrap.kairosVersion" . }}
+  fetchConfig:
+    selector:
+      matchLabels:
+        provider.cluster.x-k8s.io/version: {{ include "capi-providers-bootstrap.kairosVersion" . }}
+        bootstrap-components: cozy
+        bootstrap-provider: kairos

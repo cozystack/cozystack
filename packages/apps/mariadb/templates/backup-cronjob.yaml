@@ -14,7 +14,7 @@ kind: CronJob
 metadata:
   name: {{ $cronJobName }}
 spec:
-  schedule: "{{ .Values.backup.schedule }}"
+  schedule: {{ .Values.backup.schedule | quote }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -65,7 +65,7 @@ spec:
                   name: {{ .Release.Name }}-backup
                   key: s3SecretKey
             - name: AWS_DEFAULT_REGION
-              value: {{ .Values.backup.s3Region }}
+              value: {{ .Values.backup.s3Region | quote }}
             - name: RESTIC_PASSWORD
               valueFrom:
                 secretKeyRef:

@@ -1,0 +1,16 @@
+apiVersion: apps.cozystack.io/v1alpha1
+kind: ClickHouse
+metadata:
+  name: secure
+spec:
+  size: 1Gi
+  logStorageSize: 1Gi
+  shards: 1
+  replicas: 1
+  storageClass: ""
+  tls:
+    enabled: true
+  clickhouseKeeper:
+    enabled: false
+  resources: {}
+  resourcesPreset: "micro"

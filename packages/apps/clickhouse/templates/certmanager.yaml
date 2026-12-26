@@ -1,0 +1,83 @@
+{{- if eq (include "clickhouse.tls.enabled" .) "true" }}
+{{- $clusterDomain := (index (.Values._cluster | default dict) "cluster-domain") | default "cozy.local" }}
+{{- $ns := .Release.Namespace }}
+{{- $services := list (printf "chendpoint-%s" .Release.Name) }}
+{{- range $shard := until (int .Values.shards) }}
+{{- range $replica := until (int $.Values.replicas) }}
+{{- $services = append $services (printf "chi-%s-clickhouse-%d-%d" $.Release.Name $shard $replica) }}
+{{- end }}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ .Release.Name }}-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .Release.Name }}-ca
+spec:
+  isCA: true
+  commonName: {{ .Release.Name }}-ca
+  {{- /*
+    A dot before the suffix: with a hyphen, the CA Secret of release foo and
+    the leaf Secret of release foo-ca would share the name foo-ca-tls.
+  */}}
+  secretName: {{ .Release.Name }}.ca-tls
+  duration: 43800h
+  issuerRef:
+    name: {{ .Release.Name }}-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    {{- /* A new CA key would invalidate the trust anchor clients have pinned. */}}
+    rotationPolicy: Never
+  usages:
+    - digital signature
+    - cert sign
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ .Release.Name }}-ca
+spec:
+  ca:
+    secretName: {{ .Release.Name }}.ca-tls
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .Release.Name }}-tls
+spec:
+  secretName: {{ .Release.Name }}.tls
+  duration: 8760h
+  renewBefore: 720h
+  issuerRef:
+    name: {{ .Release.Name }}-ca
+    kind: Issuer
+    group: cert-manager.io
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+  dnsNames:
+    - localhost
+    {{- range $svc := $services }}
+    - {{ $svc }}
+    - {{ $svc }}.{{ $ns }}
+    - {{ $svc }}.{{ $ns }}.svc
+    - {{ $svc }}.{{ $ns }}.svc.{{ $clusterDomain }}
+    {{- end }}
+    {{- /* For clients outside the cluster, which reach the release through an EndpointAttachment. */}}
+    {{- with dig "host" "" (.Values._namespace | default dict) }}
+    - {{ $.Release.Name }}.{{ . }}
+    {{- end }}
+{{- end }}

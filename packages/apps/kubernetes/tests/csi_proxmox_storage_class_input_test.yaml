@@ -1,0 +1,90 @@
+suite: csi-proxmox.yaml storage class input
+
+# The vendored proxmox-csi chart writes name, storage, fstype and reclaimPolicy
+# into its StorageClass without quoting them, so each is refused here unless it
+# is what Kubernetes or Proxmox accepts in its place, which keeps it one YAML
+# scalar.
+
+templates:
+  - templates/helmreleases/csi-proxmox.yaml
+
+values:
+  - values/common.yaml
+
+release:
+  name: kubernetes-test
+  namespace: tenant-test
+
+set:
+  _namespace:
+    etcd: etcd-test
+  substrate: proxmox
+  proxmox:
+    dnsServers: ["192.0.2.53"]
+    allowedNodes: [pve-1]
+    ipv4Config:
+      addresses: ["192.0.2.10-192.0.2.20"]
+      gateway: "192.0.2.1"
+      prefix: 24
+    csi:
+      enabled: true
+      credentialsSecretName: proxmox-csi-creds
+    ccm:
+      credentialsSecretName: proxmox-ccm-creds
+
+tests:
+  - it: hands on a storage class whose fields are all valid
+    set:
+      proxmox.csi.storageClasses:
+        - name: fast.ssd
+          storage: local-lvm_1
+          fstype: xfs
+          reclaimPolicy: Retain
+          ssd: true
+    asserts:
+      - equal:
+          path: spec.values.proxmox-csi-plugin.storageClass
+          value:
+            - name: fast.ssd
+              storage: local-lvm_1
+              fstype: xfs
+              reclaimPolicy: Retain
+              ssd: true
+
+  - it: refuses a name that is not a DNS subdomain
+    set:
+      proxmox.csi.storageClasses:
+        - name: "fast\n---\nkind: ConfigMap"
+          storage: local-lvm
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.csi.storageClasses\[0\].name is .*: a StorageClass name must be a DNS subdomain'
+
+  - it: refuses a storage id with characters Proxmox does not allow
+    set:
+      proxmox.csi.storageClasses:
+        - name: fast
+          storage: "local-lvm\nmountOptions: [nosuid]"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.csi.storageClasses\[0\].storage is .*: a Proxmox storage id'
+
+  - it: refuses a filesystem other than ext4 or xfs
+    set:
+      proxmox.csi.storageClasses:
+        - name: fast
+          storage: local-lvm
+          fstype: "ext4\ncache: unsafe"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.csi.storageClasses\[0\].fstype is .*: use ext4 or xfs'
+
+  - it: refuses a reclaim policy other than Delete or Retain
+    set:
+      proxmox.csi.storageClasses:
+        - name: fast
+          storage: local-lvm
+          reclaimPolicy: "Delete\n---\nkind: Namespace"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'proxmox.csi.storageClasses\[0\].reclaimPolicy is .*: use Delete or Retain'

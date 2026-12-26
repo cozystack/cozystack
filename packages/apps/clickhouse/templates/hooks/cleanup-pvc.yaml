@@ -1,3 +1,7 @@
+{{- /* The configured wildcard Secret belongs to the platform, even when its
+       name is one of these. */}}
+{{- $wildcard := index (.Values._cluster | default dict) "wildcard-secret-name" | default "" }}
+{{- $secrets := without (list (printf "%s.ca-tls" .Release.Name) (printf "%s.tls" .Release.Name)) $wildcard }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -55,12 +59,26 @@ spec:
             - -c
             - |
               set -eu
+              failed=0
               echo "Deleting orphaned PVCs for {{ .Release.Name }}..."
               if ! kubectl delete pvc -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }} --ignore-not-found --wait=true --timeout=120s; then
                 echo "ERROR: PVC cleanup failed for {{ .Release.Name }}; orphaned PVCs may remain" >&2
+                failed=1
+              fi
+              # cert-manager runs without --enable-certificate-owner-ref, so the
+              # Secrets of the Certificates in certmanager.yaml, the CA private
+              # key among them, outlive the release. They are listed whatever
+              # tls.enabled says now, since an earlier revision may have issued
+              # them.
+              echo "Deleting orphaned TLS Secrets for {{ .Release.Name }}..."
+              if ! kubectl delete secret --namespace {{ .Release.Namespace }} --ignore-not-found {{ join " " $secrets }}; then
+                echo "ERROR: failed to delete TLS Secrets of {{ .Release.Name }} in {{ .Release.Namespace }} ({{ join " " $secrets }}); their private keys may remain" >&2
+                failed=1
+              fi
+              if [ "$failed" -ne 0 ]; then
                 exit 1
               fi
-              echo "PVC cleanup complete."
+              echo "PVC and TLS Secret cleanup complete."
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -93,6 +111,13 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "delete"]
+    resourceNames:
+{{- range $secrets }}
+      - {{ . }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

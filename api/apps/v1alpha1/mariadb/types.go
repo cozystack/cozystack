@@ -31,6 +31,8 @@ type ConfigSpec struct {
 	Size resource.Quantity `json:"size"`
 	// StorageClass used to store the data.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 	// Enable external access from outside the cluster.
@@ -42,7 +44,7 @@ type ConfigSpec struct {
 	// MariaDB major.minor version to deploy
 	// +kubebuilder:default:="v11.8"
 	Version Version `json:"version"`
-	// Users configuration map. Passwords (including the `root` account) are always auto-generated and stored in the `<release>-credentials` Secret; they cannot be set from values — read a user's password from that Secret. A `password` left over in values from before the field was removed is ignored by the render and draws an admission warning, but it is not inert on an upgraded release: the chart preserves whatever password is already in the Secret, which on the first upgrade is the value that was set before removal, so that value stays the live credential until it is rotated (dedicated rotation is tracked in cozystack/community#72). The live password lives only in the Secret.
+	// Users configuration map. Each user is a MariaDB account the operator manages from an account Secret the platform keeps. Passwords are issued through the Cozystack credentials API: a mint on the account's `Credential` (`core.cozystack.io`) returns a new password once and stores only its `mysql_native_password` hash, and a revoke retires the password without issuing one. A `password` key here is ignored and draws an admission warning. A password set inside MariaDB is reverted by the operator. `root` is the platform's own account: a `root` entry here is ignored, and its password is not readable by tenants.
 	// +kubebuilder:default:={}
 	Users map[string]User `json:"users,omitempty"`
 	// Databases configuration map.
@@ -60,6 +62,7 @@ type ConfigSpec struct {
 type Backup struct {
 	// DEPRECATED: Retention strategy for cleaning up old backups.
 	// +kubebuilder:default:="--keep-last=3 --keep-daily=3 --keep-within-weekly=1m"
+	// +kubebuilder:validation:Pattern="^( *(--keep-(last|hourly|daily|weekly|monthly|yearly|tag|within|within-hourly|within-daily|within-weekly|within-monthly|within-yearly)(=| +)|-[lHdwmy](=| *))[A-Za-z0-9:_,./-]+)* *$"
 	CleanupStrategy string `json:"cleanupStrategy"`
 	// DEPRECATED: Enable regular backups (default: false).
 	// +kubebuilder:default:=false
@@ -72,15 +75,18 @@ type Backup struct {
 	S3AccessKey string `json:"s3AccessKey"`
 	// DEPRECATED: S3 bucket used for storing backups.
 	// +kubebuilder:default:="s3.example.org/mariadb-backups"
+	// +kubebuilder:validation:Pattern="^[^\\s\"'$`\\x5c;&|<>(){}]*$"
 	S3Bucket string `json:"s3Bucket"`
 	// DEPRECATED: AWS S3 region where backups are stored.
 	// +kubebuilder:default:="us-east-1"
+	// +kubebuilder:validation:Pattern="^[A-Za-z0-9_.-]*$"
 	S3Region string `json:"s3Region"`
 	// DEPRECATED: Secret key for S3 authentication.
 	// +kubebuilder:default:="<your-secret-key>"
 	S3SecretKey string `json:"s3SecretKey"`
 	// DEPRECATED: Cron schedule for automated backups.
 	// +kubebuilder:default:="0 2 * * *"
+	// +kubebuilder:validation:Pattern="^[-0-9A-Za-z*/,@? ]*$"
 	Schedule string `json:"schedule"`
 }
 
@@ -112,8 +118,8 @@ type TLS struct {
 }
 
 type User struct {
-	// Maximum number of connections.
-	MaxUserConnections int `json:"maxUserConnections"`
+	// Maximum number of simultaneous connections the user can open. Defaults to 10.
+	MaxUserConnections int `json:"maxUserConnections,omitempty"`
 }
 
 // +kubebuilder:validation:Enum="t1.nano";"t1.micro";"t1.small";"t1.medium";"t1.large";"t1.xlarge";"t1.2xlarge";"t1.4xlarge";"c1.nano";"c1.micro";"c1.small";"c1.medium";"c1.large";"c1.xlarge";"c1.2xlarge";"c1.4xlarge";"s1.nano";"s1.micro";"s1.small";"s1.medium";"s1.large";"s1.xlarge";"s1.2xlarge";"s1.4xlarge";"u1.nano";"u1.micro";"u1.small";"u1.medium";"u1.large";"u1.xlarge";"u1.2xlarge";"u1.4xlarge";"m1.nano";"m1.micro";"m1.small";"m1.medium";"m1.large";"m1.xlarge";"m1.2xlarge";"m1.4xlarge";"nano";"micro";"small";"medium";"large";"xlarge";"2xlarge"

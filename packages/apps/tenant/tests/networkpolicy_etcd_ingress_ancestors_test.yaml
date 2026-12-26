@@ -21,10 +21,6 @@ tests:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team": ""
             - toEndpoints:
                 - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-root
-            - toEndpoints:
-                - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
                     "k8s:io.kubernetes.pod.namespace": tenant-root
             - toEndpoints:
@@ -49,10 +45,6 @@ tests:
             - toEndpoints:
                 - matchLabels:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team-child": ""
-            - toEndpoints:
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team
             - toEndpoints:
                 - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
@@ -85,13 +77,6 @@ tests:
             - toEndpoints:
                 - matchLabels:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team-child-leaf": ""
-            - toEndpoints:
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team-child
             - toEndpoints:
                 - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
@@ -132,10 +117,6 @@ tests:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team": ""
             - toEndpoints:
                 - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-root
-            - toEndpoints:
-                - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
                     "k8s:io.kubernetes.pod.namespace": tenant-root
             - toEndpoints:
@@ -160,10 +141,6 @@ tests:
             - toEndpoints:
                 - matchLabels:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team-child": ""
-            - toEndpoints:
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team
             - toEndpoints:
                 - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
@@ -197,10 +174,6 @@ tests:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team-child": ""
             - toEndpoints:
                 - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team
-            - toEndpoints:
-                - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
                     "k8s:io.kubernetes.pod.namespace": tenant-root
                 - matchLabels:
@@ -232,10 +205,6 @@ tests:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team-child": ""
             - toEndpoints:
                 - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team
-            - toEndpoints:
-                - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
                     "k8s:io.kubernetes.pod.namespace": tenant-root
                 - matchLabels:
@@ -263,10 +232,6 @@ tests:
             - toEndpoints:
                 - matchLabels:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team-child": ""
-            - toEndpoints:
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team
             - toEndpoints:
                 - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd
@@ -298,10 +263,6 @@ tests:
             - toEndpoints:
                 - matchLabels:
                     "k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-team-child": ""
-            - toEndpoints:
-                - matchLabels:
-                    "k8s:app.kubernetes.io/name": vminsert
-                    "k8s:io.kubernetes.pod.namespace": tenant-team
             - toEndpoints:
                 - matchLabels:
                     "k8s:app.kubernetes.io/instance": etcd

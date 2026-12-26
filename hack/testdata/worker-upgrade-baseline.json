@@ -1,0 +1,21 @@
+{
+  "tag": "v1.8.0",
+  "source": "c0a8b3b820adc24b27493bda57d6feb46bdffd80",
+  "operatorImage": "ghcr.io/cozystack/cozystack/cozystack-operator:v1.8.0@sha256:9cd065d158b8c12f43b3ae63f2c235c4304da115edcc2ab215603952b22e0f27",
+  "packagesURL": "oci://ghcr.io/cozystack/cozystack/cozystack-packages",
+  "packagesRef": "digest=sha256:1b02bdfac46f7ef993aacd1df7a05a6059a32b3998b5695a25c41739b740818d",
+  "counterparts": {
+    "98a6bbdf8e20f15c21b465d2057c2db43964dbef": "4b8eaffa530da5e88b2c57fc650b10b9d741104c",
+    "7526fae5670e45934df8d85f31c5b68c0990b72a": "fb00301f0bb4961c292732fae48188482ce657e5",
+    "d80d6933bd9b85ea6b920610d901667f5a94cf39": "5a0ee76edf6dffd2672e3ee5e683129c211ea1cc",
+    "7a259c1fea101feaa1e4855455d081b5606aa64e": "26af1dafe50407773a34eaa38ef301caa292ccc0",
+    "7745a3eec26e8f8d90e01562e5cef360c950a7c6": "4e620687635179bcd3d359a8876caccd2efdda95"
+  },
+  "releasePreparation": [
+    "ebc7f54c2aa5d73b1d31d1f3ad3b92bb2c331010",
+    "71d40dbcd25b7b2fe5663754030ae49444be7a07",
+    "b60f99f87a0e56696bcf4b12262096f8f42903dd",
+    "a988f998214942dd4835dfb5325f8c3ce1f96f99",
+    "6ccca73b3445bc7955e211785b2954588e2f8713"
+  ]
+}

@@ -134,19 +134,60 @@ backupStorage:
   # tolerates the raw COSI Secret format (single BucketInfo JSON key) so a
   # cluster that wires an external S3 Secret manually still works.
   systemSecretName: bucket-cozy-backups-system-credentials
-  # endpointCASecretName — optional Secret (key ca.crt) in the app namespace
-  # that the Redis strategy Pod trusts when the S3 endpoint is https with a
-  # self-signed cert (e.g. SeaweedFS). Empty by default: the projected endpoint
-  # is always https and the platform bucket's ACME cert verifies against the
-  # image's system CA store unaided, so no CA override is needed. Set it only for
-  # a private-CA endpoint. When set, the Secret is required — a missing one fails
-  # the Pod loudly rather than silently skipping verification.
+  # endpointCASecretName — optional Secret (key ca.crt) with the CA of a
+  # private-CA S3 endpoint (e.g. a self-signed SeaweedFS). The redis, kafka,
+  # rabbitmq and kubernetes strategy Pods mount it from the app namespace at
+  # /etc/s3-ca and verify the endpoint against it, and the cozy-default
+  # Velero BSL reads it from velero.namespace. Nothing projects the Secret,
+  # so it has to be created in each of those namespaces; where a strategy
+  # Pod's optional mount finds none, the Pod verifies against the image CA
+  # store, which fails for a private CA rather than skipping verification.
+  # The etcd strategy hands the Secret to etcd-operator as caSecretRef, and
+  # the CA is trusted alongside the system roots rather than instead of
+  # them. The reference is not optional, so in an app namespace without the
+  # Secret with ca.crt an etcd snapshot waits for it and then fails, and a
+  # restore keeps the live cluster until it appears, unless
+  # insecureSkipTLSVerify is set.
+  # Set it only for a private-CA endpoint: a mounted CA replaces the image CA
+  # store for that Pod, so a publicly trusted endpoint stops verifying. Empty
+  # by default: the projected endpoint is always https and the platform
+  # bucket's ACME cert verifies against the image's system CA store unaided.
+  # ClickHouse applications on useSystemBucket get the bundle (ca.crt, else
+  # tls.crt) from their namespace through cozy-backups-creds; while the
+  # namespace lacks it, their backup and restore jobs fail and deleting a
+  # Backup leaves it in deletion with an ArtifactCleanupHeld Warning Event,
+  # so that its archive is not orphaned, unless insecureSkipTLSVerify is set,
+  # in which case they skip verification there as the strategy Pods do
+  # without a mounted CA. The sidecar loads it at its
+  # first S3 call, so a CA added or rotated later takes effect once the
+  # ClickHouse Pod restarts.
   endpointCASecretName: ""
-  # insecureSkipTLSVerify disables S3 certificate verification (curl -k). Off by
-  # default and an explicit opt-in, never a fallback: leaving it false keeps an
-  # untrusted-cert endpoint failing closed instead of silently insecure. Prefer
-  # endpointCASecretName for a self-signed endpoint.
+  # insecureSkipTLSVerify turns S3 certificate verification off (curl -k) in
+  # the redis, kafka, rabbitmq and kubernetes strategy Pods whenever no CA is
+  # mounted, for any endpoint, the platform bucket included, and in the
+  # cozy-default Velero BSL, object-store plugin and data mover alike,
+  # unless endpointCASecretName is set. The etcd snapshot and restore agents
+  # skip verification in an app namespace that lacks the
+  # endpointCASecretName Secret, as the strategy Pods do. ClickHouse
+  # applications on useSystemBucket get it as s3.disable_cert_verification
+  # wherever their namespace lacks that Secret, except a release that trusts
+  # the endpoint through its own backup.endpointCA, which keeps verifying.
+  # The MongoDB strategy, which mounts no CA, passes it to its driver as is.
+  # Off by default and an explicit opt-in, never a fallback: leaving it
+  # false keeps an untrusted-cert endpoint failing closed instead of silently
+  # insecure. Prefer endpointCASecretName for a self-signed endpoint.
   insecureSkipTLSVerify: false
+  # checksumAlgorithm is passed to the cozy-default Velero
+  # BackupStorageLocation and controls the per-object checksum
+  # velero-plugin-for-aws adds to uploads. Unset (null, the default) renders
+  # nothing, so the plugin keeps its own default of CRC32. An empty string is
+  # a distinct, explicit value that turns checksums off, multipart uploads
+  # included (that half needs velero-plugin-for-aws v1.14.5 or later, which
+  # the velero package pins), for an S3 implementation that rejects the CRC32
+  # trailer (NetApp ONTAP answers such an upload with 400 InvalidArgument). A named algorithm, spelled as the AWS
+  # SDK spells it (CRC32, CRC32C, SHA1, SHA256, CRC64NVME, ...), selects that
+  # one instead; a boolean, a number or a lowercase name fails the render.
+  checksumAlgorithm: null
   # systemNamespaces — namespaces where the controller eagerly projects
   # cozy-backups-creds so long-lived static references (Velero BSL, FDB
   # operator deployments) keep finding the Secret without on-demand

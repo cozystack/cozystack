@@ -1,0 +1,53 @@
+suite: seaweedfs zone nodeSelector reaches the data plane as a YAML map
+
+templates:
+  - templates/seaweedfs.yaml
+
+release:
+  name: seaweedfs
+  namespace: tenant-root
+
+set: &platform
+  topology: MultiZone
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+  _cluster:
+    issuer-name: letsencrypt-prod
+    solver: http01
+
+tests:
+  # fromYaml reports a parse error as a map with the single key "Error", so a
+  # label of that name must not read as one.
+  - it: hands on a nodeSelector on a label named Error
+    set:
+      <<: *platform
+      volume:
+        zones:
+          z1:
+            nodeSelector: "Error: value"
+          z2: {}
+          z3: {}
+    documentSelector:
+      path: metadata.name
+      value: seaweedfs-system
+    asserts:
+      - equal:
+          path: spec.values.seaweedfs.volumes.z1.nodeSelector
+          value: "Error: value\n"
+      - equal:
+          path: spec.values.seaweedfs.volumes.z2.nodeSelector
+          value: "topology.kubernetes.io/zone: z2\n"
+
+  - it: refuses a nodeSelector that is not valid YAML
+    set:
+      <<: *platform
+      volume:
+        zones:
+          z1:
+            nodeSelector: "a: [1, b"
+          z2: {}
+          z3: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'volume.zones.z1.nodeSelector must be a YAML map of node labels: error converting YAML to JSON'

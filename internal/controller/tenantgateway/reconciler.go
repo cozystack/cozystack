@@ -48,7 +48,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	gatewayv1alpha1 "github.com/cozystack/cozystack/api/gateway/v1alpha1"
 )
@@ -842,7 +841,7 @@ func (r *Reconciler) collectHostnameClaims(ctx context.Context, tgw *gatewayv1al
 		}
 	}
 
-	tlsRoutes := &gatewayv1alpha2.TLSRouteList{}
+	tlsRoutes := &gatewayv1.TLSRouteList{}
 	if err := r.List(ctx, tlsRoutes); err != nil {
 		return nil, nil, fmt.Errorf("list TLSRoutes: %w", err)
 	}
@@ -918,7 +917,7 @@ func (r *Reconciler) collectHostnameClaims(ctx context.Context, tgw *gatewayv1al
 // route is served on, only whether the route attaches at all, which
 // servableOn answers for a substituted hostname exactly as it does for
 // a declared one.
-func tlsRouteClaims(route *gatewayv1alpha2.TLSRoute, ref gatewayv1.ParentReference, rendered []passthroughListener, tenantNamespace string) []string {
+func tlsRouteClaims(route *gatewayv1.TLSRoute, ref gatewayv1.ParentReference, rendered []passthroughListener, tenantNamespace string) []string {
 	if len(route.Spec.Hostnames) > 0 {
 		out := make([]string, 0, len(route.Spec.Hostnames))
 		for _, h := range route.Spec.Hostnames {
@@ -1628,6 +1627,8 @@ func (r *Reconciler) renderGateway(tgw *gatewayv1alpha1.TenantGateway, dynHostna
 		})
 	}
 
+	applyTLSOptions(listeners, tgw.Spec.TLSOptions)
+
 	className := gatewayClassName(tgw)
 
 	// Gateway API caps spec.listeners at 64 and rejects the object
@@ -1815,7 +1816,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			r.routeToTenantGateway(),
 		).
 		Watches(
-			&gatewayv1alpha2.TLSRoute{},
+			&gatewayv1.TLSRoute{},
 			r.routeToTenantGateway(),
 		).
 		Watches(
@@ -1823,4 +1824,23 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.mapGatewayClassToTenantGateways),
 		).
 		Complete(r)
+}
+
+// applyTLSOptions copies opts into tls.options of every TLS-terminate
+// listener. Passthrough listeners are skipped: the Gateway does not
+// terminate TLS there, so termination options have nothing to apply to.
+func applyTLSOptions(listeners []gatewayv1.Listener, opts map[string]string) {
+	if len(opts) == 0 {
+		return
+	}
+	for i := range listeners {
+		tls := listeners[i].TLS
+		if tls == nil || tls.Mode == nil || *tls.Mode != gatewayv1.TLSModeTerminate {
+			continue
+		}
+		tls.Options = make(map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue, len(opts))
+		for k, v := range opts {
+			tls.Options[gatewayv1.AnnotationKey(k)] = gatewayv1.AnnotationValue(v)
+		}
+	}
 }

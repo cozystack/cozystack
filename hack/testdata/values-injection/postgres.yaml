@@ -1,0 +1,4 @@
+profiles:
+  # bootstrap.*: a recovery from a legacy S3 backup needs inline S3 credentials and a source cluster name
+  - backup: {s3AccessKey: access, s3SecretKey: secret}
+    bootstrap: {enabled: true, oldName: source}

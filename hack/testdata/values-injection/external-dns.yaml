@@ -1,0 +1,24 @@
+profiles:
+  # Each provider's credentials block renders only when provider names it.
+  # The blocks are free-form objects in the schema, so only their default keys
+  # (accessKeyId, apiToken, ...) reach the output, never an arbitrary key.
+  # cloudflare.*: apiToken
+  - {provider: cloudflare}
+  # cloudflare.*: apiKey and apiEmail, which render only as a pair and only without apiToken
+  - {provider: cloudflare, cloudflare: {apiKey: key, apiEmail: dns@example.org}}
+  # aws.*: accessKeyId, secretAccessKey, region, zoneType
+  - {provider: aws}
+  # azure.*: tenantId, subscriptionId, resourceGroup, aadClientId, aadClientSecret
+  - {provider: azure}
+  # google.*: project, serviceAccountKey
+  - {provider: google}
+  # digitalocean.*: token
+  - {provider: digitalocean}
+  # linode.*: token
+  - {provider: linode}
+  # ovh.*: endpoint, applicationKey, applicationSecret, consumerKey
+  - {provider: ovh}
+  # exoscale.*: apiKey, apiSecret
+  - {provider: exoscale}
+  # godaddy.*: apiKey, apiSecret
+  - {provider: godaddy}

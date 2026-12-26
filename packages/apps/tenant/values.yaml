@@ -3,6 +3,8 @@
 ##
 
 ## @param {string} [host] - The hostname used to access tenant services (defaults to using the tenant name as a subdomain for its parent tenant host).
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 host: ""
 
 ## @param {bool} etcd - Deploy own Etcd cluster.
@@ -23,6 +25,9 @@ gateway: false
 ## @param {string} [gatewayClass] - GatewayClass for this tenant's own Gateway. Empty uses the platform default (`gateway.className`). Only the classes the operator lists in the platform's `gateway.tenantSelectableClasses`, plus that default, may be named here — anything else fails this tenant's own gateway release and reaches no other tenant. Read only when this tenant owns a Gateway; an inheriting tenant uses its ancestor's. Whether a class terminates TLS itself or at its provider's edge is declared once per class on the platform, not here.
 gatewayClass: ""
 
+## @param {map[string]string} [tlsOptions] - Listener TLS options for this tenant's own Gateway, copied into `tls.options` of its TLS-terminate listeners. Keys must be Gateway API annotation keys (`domain/name`); they and their values belong to the GatewayClass implementation. When set, replaces the platform's `gateway.tlsOptions` for this tenant. Read only when this tenant owns a Gateway.
+tlsOptions: {}
+
 ## @param {bool} seaweedfs - Deploy own SeaweedFS.
 seaweedfs: false
 
@@ -30,6 +35,8 @@ seaweedfs: false
 computeplane: false
 
 ## @param {string} [schedulingClass] - The name of a SchedulingClass CR to apply scheduling constraints for this tenant's workloads.
+## @maxLength 63
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 schedulingClass: ""
 
 ## @param {[]string} allowedSchedulingClasses - SchedulingClasses an application in this tenant may select through its own `schedulingClass`, in place of the tenant's. Empty allows none, so every application runs under the tenant's class. Inherited from the parent tenant, and not settable here, when the parent has a `schedulingClass` or a non-empty list.
@@ -37,3 +44,10 @@ allowedSchedulingClasses: []
 
 ## @param {map[string]quantity} resourceQuotas - Define resource quotas for the tenant.
 resourceQuotas: {}
+
+## @typedef {struct} GPU - GPU settings of the tenant.
+## @field {bool} [vgpu] - Entitle the tenant to vGPU classes. Takes effect only when the parent tenant is entitled too; the root tenant takes its value from the platform's `gpu.vgpu`.
+
+## @param {GPU} gpu - GPU settings of the tenant.
+gpu:
+  vgpu: false

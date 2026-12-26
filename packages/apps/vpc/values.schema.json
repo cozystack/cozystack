@@ -21,11 +21,14 @@
           },
           "cidr": {
             "description": "IP address range",
-            "type": "string"
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f.:/,]*$"
           },
           "name": {
             "description": "Subnet name",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
           }
         }
       }
@@ -43,11 +46,15 @@
         "properties": {
           "tenantNamespace": {
             "description": "Namespace of the remote tenant",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           },
           "vpcName": {
             "description": "Logical name of the remote VPC (without \"virtualprivatecloud-\" prefix)",
-            "type": "string"
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
           }
         }
       }
@@ -65,11 +72,13 @@
         "properties": {
           "cidr": {
             "description": "Destination CIDR",
-            "type": "string"
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f.:/,]*$"
           },
           "nextHopIP": {
             "description": "Next hop IP address",
-            "type": "string"
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f.:]*$"
           }
         }
       }

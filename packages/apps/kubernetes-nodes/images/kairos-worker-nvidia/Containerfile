@@ -1,0 +1,141 @@
+# NVIDIA layer on the Kairos worker OS: open kernel modules built against the
+# Hadron kernel the base runs, the driver's glibc userspace in a side prefix,
+# and nvidia-container-toolkit for the CDI hooks of the tenant gpu-operator.
+# The node then looks like a Talos worker with the NVIDIA extensions to that
+# addon: driver root /, nvidia-ctk in /usr/local/bin, /dev/char links made by
+# the host.
+#
+# The Makefile beside this file runs the build and has the usage. The driver is
+# not downloaded: it comes from the build context `nvidia`, as driver.run.
+#
+# BASE_IMAGE is the platform's worker OS, kairos-worker-base, that the disk of
+# the same tag is made of (images/kairos-worker). HADRON_TOOLCHAIN_IMAGE has to
+# be of the same Hadron release, or the modules are built for another kernel;
+# the test stage checks that. Neither has a default, which would go stale.
+ARG BASE_IMAGE
+ARG HADRON_TOOLCHAIN_IMAGE
+ARG GLIBC_IMAGE=ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+
+FROM ${GLIBC_IMAGE} AS driver
+RUN --mount=type=bind,from=nvidia,source=.,target=/src \
+    sh /src/driver.run --extract-only --target /driver > /dev/null \
+    && if [ ! -d /driver/kernel-open ]; then echo "this NVIDIA installer has no open kernel modules (kernel-open), which the recipe builds" >&2; exit 1; fi
+
+FROM --platform=$BUILDPLATFORM ${HADRON_TOOLCHAIN_IMAGE} AS modules
+# The toolchain image carries the kernel files of its own architecture only,
+# and the driver is x86_64, so the recipe is amd64 to amd64 only.
+ARG BUILDARCH
+ARG TARGETARCH
+RUN if [ "${BUILDARCH}/${TARGETARCH}" != amd64/amd64 ]; then echo "build this image on amd64 for amd64, not on ${BUILDARCH} for ${TARGETARCH}" >&2; exit 1; fi
+# kbuild reads ARCH, and the toolchain exports ARCH=x86-64, which it does not
+# know.
+ENV ARCH=x86_64
+WORKDIR /build
+# kernel.org names an x.y.0 release linux-x.y.
+RUN --mount=type=bind,source=kernel.sha256,target=/kernel.sha256 \
+    kver=$(cat /usr/share/kernel-misc/kernel-version) && kver=${kver%.0} \
+    && tarball="linux-${kver}.tar.xz" \
+    && awk -v f="${tarball}" '$2 == f' /kernel.sha256 > sum \
+    && if [ ! -s sum ]; then echo "kernel.sha256 has no line for ${tarball}" >&2; exit 1; fi \
+    && curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 "https://cdn.kernel.org/pub/linux/kernel/v${kver%%.*}.x/${tarball}" -o "${tarball}" \
+    && sha256sum -c sum \
+    && tar -xf "${tarball}" && rm "${tarball}" sum && mv "linux-${kver}" linux
+WORKDIR /build/linux
+# The modules stay unsigned, since this build has no key the base kernel
+# trusts. They load, tainting the kernel, on a VM without Secure Boot, which is
+# how the pool's VMs boot.
+RUN cp /usr/share/kernel-misc/kernel-config .config \
+    && ./scripts/config --disable MODULE_SIG --disable MODULE_SIG_ALL --disable MODULE_SIG_FORCE \
+    && make -s olddefconfig \
+    && make -s -j"$(nproc)" modules_prepare \
+    && cp /usr/share/kernel-misc/Module.symvers .
+COPY --from=driver /driver/kernel-open /build/kernel-open
+WORKDIR /build/kernel-open
+RUN kr=$(cat /usr/share/kernel-misc/kernel-release) \
+    && { make -j"$(nproc)" SYSSRC=/build/linux SYSOUT=/build/linux modules > /build/make.log 2>&1 \
+         || { grep -E -m 40 'error' /build/make.log; tail -n 40 /build/make.log; exit 1; }; } \
+    && mkdir -p "/out/usr/lib/modules/${kr}/updates" \
+    && cp ./*.ko "/out/usr/lib/modules/${kr}/updates/"
+
+FROM ${GLIBC_IMAGE} AS userspace
+ARG NVIDIA_CONTAINER_TOOLKIT_VERSION=1.19.0
+ARG NVIDIA_CONTAINER_TOOLKIT_SHA256=871fafb9888cd9a9f1a2140a48def2416da02d71227cef68ebeec38115ad390b
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl > /dev/null
+COPY --from=driver /driver /driver
+# The compute libraries only: the graphics ones need X11 and GTK. NVIDIA's
+# binaries and libraries need glibc. glibc and the libraries go to
+# /usr/libc/lib, which only the glibc loader looks in, through the ld.so cache,
+# so the musl system does not see them. The glibc ldconfig goes to
+# /sbin/ldconfig, which the CDI update-ldcache hook runs.
+#
+# Only the vGPU guest driver has nvidia-gridd, the client of the license
+# server. With it come its library and rootfs-vgpu, whose unit hands it the
+# token from the GPULICENSE CD-ROM at every start. The image holds no token.
+#
+# rootfs has the modes the hoster's umask gave the checkout. Copied straight
+# onto the system they would land on /etc and /usr too, so they are set here.
+RUN --mount=type=bind,source=rootfs,target=/rootfs \
+    --mount=type=bind,source=rootfs-vgpu,target=/rootfs-vgpu \
+    set -eu; o=/out; d=/driver; v=$(ls "$d"/libcuda.so.*.* | sed 's#.*/libcuda\.so\.##'); \
+    mkdir -p $o/usr/libc/lib $o/usr/bin $o/usr/lib/firmware/nvidia/$v $o/etc; \
+    for b in nvidia-smi nvidia-persistenced nvidia-modprobe nvidia-debugdump nvidia-cuda-mps-control nvidia-cuda-mps-server; do \
+      [ -e "$d/$b" ] && install -m 0755 "$d/$b" $o/usr/bin/; \
+    done; \
+    for l in libcuda libnvidia-ml libnvidia-ptxjitcompiler libnvidia-nvvm libnvidia-gpucomp libnvidia-tls \
+             libnvidia-allocator libnvidia-cfg libnvidia-opencl libnvidia-sandboxutils libnvidia-rtcore \
+             libnvoptix libcudadebugger libnvcuvid libnvidia-encode; do \
+      [ -e "$d/$l.so.$v" ] || continue; \
+      cp "$d/$l.so.$v" $o/usr/libc/lib/; \
+      ln -sf "$l.so.$v" "$o/usr/libc/lib/$l.so.1"; \
+      ln -sf "$l.so.1" "$o/usr/libc/lib/$l.so"; \
+    done; \
+    for f in libnvidia-nvvm70.so.4 libnvidia-api.so.1; do [ -e "$d/$f" ] && cp "$d/$f" $o/usr/libc/lib/; done; \
+    [ -e $o/usr/libc/lib/libnvidia-nvvm.so.$v ] && ln -sf libnvidia-nvvm.so.$v $o/usr/libc/lib/libnvidia-nvvm.so.4; \
+    cp "$d"/firmware/*.bin $o/usr/lib/firmware/nvidia/$v/; \
+    if [ -e "$d/nvidia-gridd" ]; then \
+      install -m 0755 "$d/nvidia-gridd" $o/usr/bin/; \
+      install -D -m 0755 "$d/libFlxCore64.so.2018.02" $o/usr/lib/nvidia/gridd/libFlxCore64.so.2018.02; \
+      ln -sf libFlxCore64.so.2018.02 $o/usr/lib/nvidia/gridd/libFlxCore64.so; \
+      install -D -m 0644 "$d/init-scripts/systemd/nvidia-gridd.service" $o/usr/lib/systemd/system/nvidia-gridd.service; \
+      cp -R /rootfs-vgpu/. $o/; \
+    fi; \
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 "https://github.com/NVIDIA/nvidia-container-toolkit/releases/download/v${NVIDIA_CONTAINER_TOOLKIT_VERSION}/nvidia-container-toolkit_${NVIDIA_CONTAINER_TOOLKIT_VERSION}_deb_amd64.tar.gz" -o /tmp/tk.tgz; \
+    echo "${NVIDIA_CONTAINER_TOOLKIT_SHA256}  /tmp/tk.tgz" | sha256sum -c - > /dev/null; \
+    tar -xzf /tmp/tk.tgz -C /tmp --wildcards '*/nvidia-container-toolkit-base_*_amd64.deb'; \
+    dpkg-deb -x /tmp/release-*/packages/*/amd64/nvidia-container-toolkit-base_*_amd64.deb /tmp/tk; \
+    install -m 0755 /tmp/tk/usr/bin/nvidia-ctk /tmp/tk/usr/bin/nvidia-cdi-hook /tmp/tk/usr/bin/nvidia-container-runtime $o/usr/bin/; \
+    cp -L /lib64/ld-linux-x86-64.so.2 $o/usr/lib/; \
+    resolve() { LD_LIBRARY_PATH=$o/usr/libc/lib:$o/usr/lib/nvidia/gridd ldd $o/usr/bin/* $o/usr/libc/lib/*.so.* $o/usr/lib/nvidia/gridd/*.so.* 2>/dev/null || true; }; \
+    for dep in $(resolve | awk '$3 ~ /^\/(usr\/)?lib\/x86_64-linux-gnu\// {print $3}' | sort -u); do cp -L "$dep" $o/usr/libc/lib/; done; \
+    if resolve | grep 'not found'; then exit 1; fi; \
+    echo /usr/libc/lib > $o/etc/ld.so.conf; \
+    ldconfig -r $o -f /etc/ld.so.conf; \
+    cp -R /rootfs/. $o/; \
+    chmod -R u=rwX,go=rX $o; \
+    cp /sbin/ldconfig.real /ldconfig
+
+FROM ${BASE_IMAGE} AS gpu
+COPY --from=modules /out/ /
+COPY --from=userspace /out/ /
+# Hadron releases differ in where /sbin points, so the copy follows the link.
+# gpu-operator runs its own pods under the RuntimeClass nvidia, so containerd
+# gets a runtime of that name.
+RUN --mount=type=bind,from=userspace,source=/ldconfig,target=/tmp/ldconfig \
+    install -m 0755 /tmp/ldconfig /sbin/ldconfig \
+    && depmod "$(ls /usr/lib/modules | head -n 1)" \
+    && printf '%s\n' \
+         "" \
+         "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.nvidia]" \
+         "  runtime_type = 'io.containerd.runc.v2'" \
+         "" \
+         "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.nvidia.options]" \
+         "  BinaryName = '/usr/bin/nvidia-container-runtime'" \
+         "  SystemdCgroup = true" \
+         >> /etc/containerd/config.toml \
+    && systemctl enable nvidia-driver.service nvidia-persistenced.service \
+    && if [ -e /usr/bin/nvidia-gridd ]; then systemctl enable nvidia-gridd.service; fi
+
+FROM gpu AS test
+RUN --mount=type=bind,source=test.sh,target=/test.sh sh /test.sh
+
+FROM gpu

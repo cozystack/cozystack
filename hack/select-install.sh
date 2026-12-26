@@ -127,9 +127,11 @@ suite_to_source() {
     vminstance)
       echo "cozystack.vm-instance-application cozystack.vm-disk-application"
       return ;;
+    gpuclass)
+      echo "cozystack.vm-instance-application cozystack.kubernetes-nodes-application"
+      return ;;
     securitygroup) echo cozystack.securitygroup-controller ; return ;;
-    # The address substrate is what this suite draws every address from, and
-    # no other suite installs it.
+    # The address substrate is what this suite draws every address from.
     endpointattachment) echo "cozystack.address-controller cozystack.metallb-iad" ; return ;;
     kafka-metadata) echo cozystack.kafka-application ; return ;;
   esac
@@ -144,9 +146,16 @@ suite_to_source() {
 # would also change reverse test selection.
 suite_runtime_sources() {
   case "$1" in
-    clickhouse|etcd|kafka|kafka-metadata|mariadb|mongodb|postgres|rabbitmq|redis|valkey|vminstance)
+    # The TLS Test publishes the release through an EndpointAttachment.
+    clickhouse)
+      echo "cozystack.backupstrategy-controller cozystack.address-controller cozystack.metallb-iad" ;;
+    etcd|kafka|kafka-metadata|mariadb|mongodb|postgres|rabbitmq|redis|valkey|vminstance)
       echo cozystack.backupstrategy-controller ;;
     gateway) echo cozystack.kubeovn-webhook ;;
+    # The fake GPU resource needs the operator's variant and the suite
+    # populates a DataVolume from the vm-disk chart; it checks their
+    # preconditions, not their behavior.
+    gpuclass) echo "cozystack.gpu-operator cozystack.vm-disk-application" ;;
     endpointattachment)
       echo "cozystack.postgres-application cozystack.vm-instance-application cozystack.vm-disk-application cozystack.cozy-proxy" ;;
   esac

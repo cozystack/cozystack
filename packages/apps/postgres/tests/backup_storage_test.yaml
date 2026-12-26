@@ -348,10 +348,9 @@ tests:
       - equal:
           path: spec.bootstrap.recovery.recoveryTarget.backupID
           value: "20260921T062713"
-      # targetTime renders unquoted, so both sides read as a YAML timestamp.
       - equal:
           path: spec.bootstrap.recovery.recoveryTarget.targetTime
-          value: 2026-09-22T10:00:00Z
+          value: "2026-09-22T10:00:00Z"
 
   - it: "bootstrap recovery with backupID only: recovery starts from it and replays to the end of the log"
     template: templates/db.yaml

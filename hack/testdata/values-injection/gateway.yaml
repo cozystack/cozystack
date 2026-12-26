@@ -1,0 +1,5 @@
+profiles:
+  # gatewayClassName: a tenant may select only a class the operator lists in gateway.tenantSelectableClasses
+  - _cluster: {gateway-tenant-classes: "$CANARY"}
+  # tlsPassthroughServices[0]: passthrough listeners render only on the publishing tenant, with the gateway on, for services it exposes
+  - _cluster: {expose-ingress: tenant-test, gateway-enabled: "true", expose-services: "$CANARY"}

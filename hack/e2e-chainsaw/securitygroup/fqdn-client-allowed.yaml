@@ -1,0 +1,54 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sg-fqdn-allowed-e2e
+  labels:
+    app: sg-fqdn-client
+    internal.cozystack.io/managed-by-cozystack: "true"
+    apps.cozystack.io/application.group: apps.cozystack.io
+    apps.cozystack.io/application.kind: Postgres
+    apps.cozystack.io/application.name: sg-fqdn-client-app
+    securitygroup.sdn.cozystack.io/sg-fqdn-e2e: ""
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: curl
+    image: curlimages/curl:8.10.1
+    command:
+    - sh
+    - -c
+    - |
+      set -eu
+      resolved=$(getent ahosts "${FQDN}") || {
+        echo "FAIL: allowed FQDN ${FQDN} did not resolve through cluster DNS" >&2
+        exit 1
+      }
+      echo "${resolved}"
+      set -- ${resolved}
+      if [ "$#" -eq 0 ] || [ $(( $# % 3 )) -ne 0 ]; then
+        echo "FAIL: allowed FQDN returned malformed getent ahosts output" >&2
+        exit 1
+      fi
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" != "${EXPECTED_IP}" ]; then
+          echo "FAIL: allowed FQDN returned unexpected DNS answers; expected only ${EXPECTED_IP}" >&2
+          exit 1
+        fi
+        shift 3
+      done
+      curl --fail --silent --show-error --max-time 15 --output /dev/null "http://${FQDN}/"
+    env:
+    - name: FQDN
+      value: sg-fqdn-allowed-e2e.sg-fqdn-e2e.svc.cozy.local
+    - name: EXPECTED_IP
+      value: "192.168.123.251"
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]

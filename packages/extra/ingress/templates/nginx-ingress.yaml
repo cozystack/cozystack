@@ -117,7 +117,7 @@ spec:
         {{- if or .Values.whitelist .Values.cloudflareProxy $proxyProtocol }}
         config:
           {{- with .Values.whitelist }}
-          whitelist-source-range: "{{ join "," . }}"
+          whitelist-source-range: {{ include "ingress.whitelist" . | quote }}
           {{- end }}
           {{- if .Values.cloudflareProxy }}
           {{- /* ssl-passthrough forwards HTTPS from loopback with the edge address

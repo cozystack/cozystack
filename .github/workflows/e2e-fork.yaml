@@ -60,9 +60,8 @@ jobs:
   # cannot forge — the workflow_run conclusion, the base-repo PR list, and the
   # base-repo PR file list — NOT from the presence/absence of an artifact the
   # fork's own build controls. Fail-closed if the fork build failed or the
-  # pr-patch artifact is missing; green-and-stop only for a PR whose file list is
-  # entirely under docs/ or the CI-only tools cmd/backport-batch/ and
-  # cmd/api-gate/ (verified against the base-repo API).
+  # pr-patch artifact is missing; green-and-stop only for a PR whose file list
+  # hack/code-changed.sh calls non-code (verified against the base-repo API).
   resolve:
     name: Resolve fork PR
     # Only fork PRs: head_repository differs from the base repository. Same-repo
@@ -88,6 +87,12 @@ jobs:
       changed_b64:  ${{ steps.r.outputs.changed_b64 }}
       full_e2e:     ${{ steps.r.outputs.full_e2e }}
     steps:
+      # The docs-only classifier for the verdict below. Under workflow_run this
+      # checks out the base repository's default branch, never the fork.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: hack
       # Decide the verdict and post the "E2E Tests" commit status directly, with
       # this job's default (workflow_run) token — it already has the actions:read
       # / pull-requests:read scopes the lookups need, plus statuses:write from the
@@ -273,15 +278,19 @@ jobs:
             // hack/gate-concurrency-contract.bats holds the two lists equal.
             //
             // A rename reports the NEW path in `filename` and the old one in
-            // `previous_filename`. Checking only `filename` would read a
-            // packages/… -> docs/… rename as docs-only, when it in fact removes
-            // a code path. BOTH sides must be under these prefixes to count.
-            const noRuntimePrefixes = ['docs/', 'cmd/backport-batch/', 'cmd/api-gate/'];
-            const isNoRuntime = p => typeof p === 'string' && noRuntimePrefixes.some(x => p.startsWith(x));
-            const hasRuntime = files.some(f =>
-              !isNoRuntime(f.filename) || (f.previous_filename && !isNoRuntime(f.previous_filename)));
-            if (!hasRuntime) {
-              await decide('success', 'docs or CI-only tools (verified via PR file list) — e2e not required');
+            // `previous_filename`. List BOTH, the shape `git diff --no-renames`
+            // gives the in-tree plan job, so a packages/… -> docs/… rename
+            // still reads as code. hack/code-changed.sh (base repo, checked
+            // out above) is the one classifier for both lanes.
+            const paths = files.flatMap(f => [f.filename, f.previous_filename])
+              .filter(p => typeof p === 'string');
+            const listFile = `${process.env.RUNNER_TEMP}/pr-files.txt`;
+            require('fs').writeFileSync(listFile, paths.map(p => `${p}\n`).join(''));
+            let code = '';
+            await exec.exec('hack/code-changed.sh', [listFile],
+              { listeners: { stdout: d => { code += d.toString(); } } });
+            if (code.trim() === 'false') {
+              await decide('success', 'no code changed (docs/metadata only, verified via PR file list) — e2e not required');
               return;
             }
 
@@ -549,7 +558,8 @@ jobs:
     runs-on: oracle-vm-32cpu-128gb-x86-64
     # Covers a green full suite. It does not cover a tenant-Kubernetes suite
     # running into its node-join deadline, so a red there can end as a
-    # cancelled job. Held to one figure across every lane that runs the suite.
+    # cancelled job. Held to one figure across every lane that runs the full
+    # suite.
     timeout-minutes: 265
     permissions:
       contents: read
@@ -642,11 +652,11 @@ jobs:
       - name: Prepare environment
         run: |
           attempt=0
-          until make SANDBOX_NAME=$SANDBOX_NAME prepare-env-container; do
+          until make SANDBOX_NAME="$SANDBOX_NAME" prepare-env-container; do
             attempt=$((attempt + 1))
             if [ $attempt -ge 3 ]; then echo "Attempt $attempt failed, exiting..."; exit 1; fi
             echo "Attempt $attempt failed, retrying..."
-            make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME delete-cluster-container || true
+            make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" delete-cluster-container || true
           done
       # Test-Impact Analysis: select only the Chainsaw suites the PR diff
       # affects. The changed-file list is resolve's TRUSTED base-repo listFiles
@@ -696,7 +706,7 @@ jobs:
           COZY_E2E_STORAGE_CLASS: local
           COZY_DISABLED_PACKAGES: ${{ steps.select.outputs.disabled }}
         run: |
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME install-cozystack; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" install-cozystack; then
             echo "❌ Install failed (no retry — diagnostics below)"
             echo "::group::HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -100' || true
@@ -712,7 +722,7 @@ jobs:
           fi
       - name: Run OpenAPI tests
         run: |
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-openapi
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-openapi
       # Each suite runs once, one `chainsaw test` per suite directory, with no
       # retry loop (e2e-testing.md §1) — Chainsaw polls each assertion to its own
       # timeout. Full suite only when the full-e2e label skipped selection: if
@@ -736,7 +746,7 @@ jobs:
             suites="$SELECTED_APPS"
             echo "Running selected chainsaw suites: $suites"
           fi
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-chainsaw CHAINSAW_SUITES="$suites"; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-chainsaw CHAINSAW_SUITES="$suites"; then
             echo "❌ Chainsaw E2E failed (see the assertion diffs or LEAKED-PODS lines above and diagnostics below)"
             echo "::group::Diagnostics: HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -50' || true
@@ -770,7 +780,7 @@ jobs:
       - name: Collect report
         if: always()
         run: |
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME collect-report || true
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-report || true
       - name: Upload cozyreport.tgz
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -34,12 +34,16 @@ COZYRDS="$REPO_ROOT/packages/system/rabbitmq-rd/cozyrds/rabbitmq.yaml"
 # label whitelist alone passes an added name. Either dimension reaches a
 # key-bearing Secret -- controller.cert-manager.io/fao is stamped on both the CA
 # and the leaf, so a selector on it is a one-line grant of the CA private key.
-EXPECTED_RD_INCLUDE='[{"resourceNames":["rabbitmq-{{ .name }}-default-user"]},{"matchLabels":{"internal.cozystack.io/tenant-ca":"true"}},{"matchLabels":{"apps.cozystack.io/user-secret":"true"}}]'
+#
+# Since the credentials conversion the trust anchor is the only Secret a tenant
+# reads here: -default-user is the platform administrator, and the tenant
+# accounts live in account Secrets no definition selects.
+EXPECTED_RD_INCLUDE='[{"matchLabels":{"internal.cozystack.io/tenant-ca":"true"}}]'
 
 # exclude is evaluated before include and wins, so it is the structural backstop
 # against a mis-stamped label on a key-bearing object. Asserted whole for the same
 # reason as the include: dropping one entry is the edit that has to be caught.
-EXPECTED_RD_EXCLUDE='[{"resourceNames":["rabbitmq-{{ .name }}-ca","rabbitmq-{{ .name }}-tls","rabbitmq-{{ .name }}-erlang-cookie"]}]'
+EXPECTED_RD_EXCLUDE='[{"resourceNames":["rabbitmq-{{ .name }}-ca","rabbitmq-{{ .name }}-tls","rabbitmq-{{ .name }}-erlang-cookie","rabbitmq-{{ .name }}-default-user"]}]'
 
 # Subsumed by the whitelist below, which cannot match without this entry. Kept
 # because the runner stops at the first failing test, so this one fires first and
@@ -61,7 +65,7 @@ EXPECTED_RD_EXCLUDE='[{"resourceNames":["rabbitmq-{{ .name }}-ca","rabbitmq-{{ .
   fi
 }
 
-@test "rabbitmq-rd cozyrds grants nothing beyond the default user, the trust anchor and user credentials" {
+@test "rabbitmq-rd cozyrds grants nothing beyond the trust anchor" {
   if [ ! -f "$COZYRDS" ]; then
     echo "ResourceDefinition not found at $COZYRDS -- did it move?" >&2
     exit 1

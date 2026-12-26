@@ -8,22 +8,43 @@
 
 ## @typedef {struct} Disk - Disk configuration.
 ## @field {string} name - Disk name.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @x-cozystack-options {source: vmdisk}
 ## @field {string} [bus] - Disk bus type (e.g. "sata").
-## @field {*int} [bootOrder] - Boot priority of the disk, 1 being tried first. Unset falls back to the disk's position in `disks` (the first disk gets 1), so set it to boot from a disk other than the first, such as an attached installer or rescue ISO, without reordering the list. Effective boot orders must be unique across disks: when one disk is given a value that another takes from its position, set both.
+## @maxLength 16
+## @pattern ^[a-z0-9]*$
+## @field {*int} [bootOrder] - Boot priority of the disk, 1 being tried first. Unset falls back to the disk's position in `disks` (the first disk gets 1), not counting hotpluggable disks, which get no order; set it to boot from a disk other than the first, such as an attached installer or rescue ISO, without reordering the list. Effective boot orders must be unique across disks: when one disk is given a value that another takes from its position, set both.
 ## @minimum 1
+## @field {bool} [hotpluggable] - Allow attaching and detaching the disk while the VM is running. Requires the DeclarativeHotplugVolumes feature gate on the cluster, and bus to be "scsi" or "virtio". Such a disk has no boot priority unless bootOrder is set, so set it on a disk the VM boots from.
 
 ## @typedef {struct} Network - Network to attach the VM to.
-## @field {string} [name] - Network attachment name.
+## @field {string} [name] - Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
 ## @x-cozystack-options {source: network}
+## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.
+## @field {[]Address} [extraAddresses] - Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<network>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.
+## @field {[]string} [securityGroups] - Names of the cozyplane SecurityGroups, in the VirtualPrivateCloud this entry names, that the VM's interface is attached to; cozyplane takes at most 16. An interface attached to a group passes only what its groups admit, and a name no SecurityGroup of the VPC has closes it until one exists. Can change while the VM runs, without a restart. Requires the cozyplane networking variant.
 
-## @typedef {struct} GPU - GPU device configuration.
-## @field {string} name - The name of the GPU resource to attach.
+## @typedef {struct} Address - A further address on a VM's interface.
+## @field {string} name - Address name, unique among the addresses of its network.
+## @maxLength 63
+## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+## @field {string} ip - Address to request, such as 10.0.0.6, written in canonical form. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
+
+## @typedef {struct} GPU - GPU configuration. Set exactly one of name and className; a list holds either only name entries or only className entries.
+## @field {string} [name] - Resource name of the GPU to request directly.
+## @maxLength 317
+## @pattern ^((([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$
 ## @x-cozystack-options {source: gpu}
+## @field {string} [className] - GPUClass to take GPUs of.
+## @x-cozystack-options {source: gpuclass}
+## @field {int} [count] - For class entries, a whole number of at least 1; omit count to use 1. All class entries of one VM together may not exceed 1024 GPUs. A raw-name entry is one GPU and ignores count; the API refuses count on it when the gpus list is written.
 
 ## @typedef {struct} Resources - Resource configuration for the virtual machine.
 ## @field {quantity} [cpu] - Number of CPU cores allocated, as a positive whole number such as `2`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.cores`.
-## @field {quantity} [memory] - Amount of memory allocated, as a quantity of at least `1M` such as `8Gi`. Less than 1M is rejected at render time, because KubeVirt refuses a non-zero amount below 1M and a zero or negative amount sizes nothing.
+## @field {quantity} [memory] - Amount of memory allocated, as a quantity of at least `1Mi` such as `8Gi`. The API rejects a new or changed value below 1Mi before it stores the application.
 ## @field {quantity} [sockets] - Number of CPU sockets (vCPU topology), as a positive whole number such as `1`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.sockets`.
 
 ## @typedef {struct} Firmware - Firmware and boot configuration. When left empty, the boot mode is inherited from the instanceProfile.
@@ -55,10 +76,14 @@ externalAllowICMP: true
 runStrategy: Always
 
 ## @param {string} instanceType - Virtual Machine instance type. Ignored when `resources` sizes the VM, which needs whole-number cpu and sockets plus memory; the whole type is dropped then, so any dedicated CPU placement, hugepages, NUMA or realtime settings it carries go with it. While this field is set, a `resources` block that sizes only part of the VM is rejected outright instead of ignored, so complete it or clear it.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: instancetype}
 instanceType: "u1.medium"
 
 ## @param {string} instanceProfile - Virtual Machine preferences profile.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: instanceprofile}
 instanceProfile: ubuntu
 
@@ -75,18 +100,34 @@ disks: []
 ##   bootOrder: 2
 ## - name: example-iso
 ##   bootOrder: 1
+## Attach a disk to a running VM:
+## disks:
+## - name: example-system
+## - name: example-hotplug
+##   bus: scsi
+##   hotpluggable: true
 
-## @param {[]Network} networks - Networks to attach the VM to. On the cozyplane networking variant the single entry names the VirtualPrivateCloud the VM joins (at most one; the VM keeps its one pod interface).
+## @param {Network} [primaryNetwork] - VirtualPrivateCloud for the VM's pod interface, the one with the default route. Empty keeps the pod interface on the default network. Needs the cozyplane networking variant, and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
+primaryNetwork: {}
+## Example:
+## primaryNetwork:
+##   name: subnet-84dbec17
+##   ip: 10.10.0.5
+##   extraAddresses:
+##     - name: web
+##       ip: 10.10.0.6
+
+## @param {[]Network} networks - Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches a network added to a running VM at once, through a live migration, with the address requested here; otherwise the network is attached at the VM's next restart.
 networks: []
 ## Example:
 ## networks:
-##   - name: subnet-84dbec17
 ##   - name: subnet-aa8896b5
+##     ip: 10.20.0.15
 
 ## @param {[]Network} subnets - Deprecated: use networks instead.
 subnets: []
 
-## @param {string} routeTable - Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `networks`.
+## @param {string} routeTable - Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `primaryNetwork`.
 ## @maxLength 253
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 routeTable: ""
@@ -95,9 +136,12 @@ routeTable: ""
 gpus: []
 ## Example:
 ## gpus:
-## - name: nvidia.com/GA102GL_A10
+## - className: l40s-24c
+##   count: 1
 
 ## @param {string} cpuModel - Model specifies the CPU model inside the VMI. List of available models https://github.com/libvirt/libvirt/tree/master/src/cpu_map
+## @maxLength 128
+## @pattern ^([A-Za-z0-9][-A-Za-z0-9_.+]*)?$
 cpuModel: ""
 
 ## @param {Firmware} [firmware] - Firmware and boot configuration (UEFI/BIOS selection, Secure Boot, persistent EFI NVRAM).
@@ -128,13 +172,17 @@ cloudInit: ""
 ##   chpasswd: { expire: False }
 ##
 
-## @param {bool} netplanDhcp - Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot.
+## @param {bool} netplanDhcp - Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot. cloud-init applies network-data on a first boot only; the user-data this chart renders for `sshKeys` asks it to do so on every boot, so that further addresses (extraAddresses) bound after the first boot reach the guest. A VM with its own `cloudInit` needs `updates: {network: {when: [boot]}}` in it for that.
 netplanDhcp: false
 
 ## @param {string} cloudInitSeed - Seed string to generate SMBIOS UUID for the VM.
 cloudInitSeed: ""
 ## Example:
 ## cloudInitSeed: "upd1"
+
+## @param {int} terminationGracePeriodSeconds - Seconds the guest gets to shut down cleanly (ACPI power button, or the guest agent) before the VM is stopped forcefully. Raise it for guests that need longer, such as Windows or databases. A change takes effect after the VM's next restart.
+## @minimum 0
+terminationGracePeriodSeconds: 30
 
 ## @param {string} schedulingClass - Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.
 ## @maxLength 63

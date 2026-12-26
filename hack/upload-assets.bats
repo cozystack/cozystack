@@ -177,3 +177,28 @@ cleanup() {
     fi
     cleanup
 }
+
+@test "every workflow that uploads the assets attests their provenance after the upload" {
+    # Why the provenance asset exists: docs/release/signatures-and-sbom.md#build-provenance.
+    # The checksums it attests exist only once `make upload_assets` has run, so
+    # the attestation comes after it, and both steps keep the conditions that let
+    # them run.
+    workflows="$REPO_ROOT/.github/workflows"
+    files="$(grep --recursive --files-with-matches --extended-regexp '^[[:space:]]*([^#[:space:]].*)?make upload_assets' "$workflows")"
+    [ "$(printf '%s\n' "$files" | grep --count .)" -ge 2 ] || { printf '%s\n' "$files"; false; }
+    for f in $files; do
+        order="$(awk '
+            /^[[:space:]]*#/ { next }
+            /attestations: write/ { print "permission" }
+            /make upload_assets/ { print "upload" }
+            /^[[:space:]]*if: (needs\.build-amd64\.outputs\.release_exists == .false. && )?hashFiles\(._out\/assets\/cozystack-checksums\.txt.\) != ..$/ { print "if-attest" }
+            /^[[:space:]]*if: steps\.provenance\.outcome == .success.$/ { print "if-asset" }
+            /subject-checksums: _out\/assets\/cozystack-checksums\.txt$/ { print "attest" }
+            /gh release upload --clobber "\$TAG" _out\/assets\/cozystack-provenance\.intoto\.jsonl$/ { print "asset" }
+        ' "$f" | tr '\n' ' ')"
+        if [ "$order" != "permission upload if-attest attest if-asset asset " ]; then
+            printf '%s: %s\n' "$f" "$order" >&2
+            exit 1
+        fi
+    done
+}

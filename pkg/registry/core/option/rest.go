@@ -8,6 +8,7 @@ package option
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
+	"k8s.io/klog/v2"
 
 	corev1alpha1 "github.com/cozystack/cozystack/pkg/apis/core/v1alpha1"
 )
@@ -109,7 +111,15 @@ func (r *REST) List(ctx context.Context, _ *metainternal.ListOptions) (runtime.O
 		items, err := r.providers[name](ctx, ns)
 		if err != nil {
 			// Tolerate a single failing source (e.g. an optional CRD that is
-			// not installed) so the rest of the dropdowns keep working.
+			// not installed, or the GPU catalog) so the rest of the dropdowns
+			// keep working. The class failure hides its cause from clients,
+			// not from the log.
+			if cause := errors.Unwrap(err); cause != nil && gpuClassFailure(err) {
+				// cozystack-api runs without -v, so the V(2) line would leave
+				// an empty class dropdown with no trace.
+				klog.ErrorS(cause, "option provider failed", "source", name)
+				continue
+			}
 			logProviderError(name, err)
 			continue
 		}

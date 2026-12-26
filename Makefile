@@ -1,4 +1,4 @@
-.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-unit-files-check bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check test test-controllers test-controllers-envtest test-backport-batch preflight
+.PHONY: manifests assets prepare-env prepare-env-container unit-tests helm-unit-tests bats-unit-tests bats-posix-compat-tests print-bats-unit-files print-bats-posix-compat-files print-bats-jobs rd-presets-check rd-consumption-check migrations-target-check values-injection-check test test-controllers test-controllers-envtest preflight
 
 include hack/common-envs.mk
 
@@ -13,6 +13,7 @@ build: build-deps
 	make -C packages/apps/mariadb image
 	make -C packages/apps/clickhouse image
 	make -C packages/apps/kubernetes image
+	make -C packages/apps/kubernetes-nodes image
 	make -C packages/apps/vpn image
 	make -C packages/system/cozystack-api image
 	make -C packages/system/cozystack-controller image
@@ -35,6 +36,7 @@ build: build-deps
 	make -C packages/system/talos-log-collector image
 	make -C packages/system/kamaji image
 	make -C packages/system/capi-providers-cpprovider image
+	make -C packages/system/capi-providers-bootstrap image
 	make -C packages/system/capi-providers-infraprovider image
 	make -C packages/system/multus image
 	make -C packages/system/bucket image
@@ -48,6 +50,7 @@ build: build-deps
 	make -C packages/system/velero image
 	make -C packages/system/opensearch-operator image
 	make -C packages/system/keycloak-operator image
+	make -C packages/system/gpu-host-layer image
 	make -C packages/core/testing image
 	make -C packages/core/talos image
 	make -C packages/core/platform image
@@ -59,6 +62,7 @@ build: build-deps
 # other unit stamps.
 build-parallel: build-deps
 	hack/build-units.sh
+	make -C packages/apps/kubernetes-nodes image
 	make -C packages/core/talos image
 	make -C packages/core/installer image
 	make manifests
@@ -151,10 +155,21 @@ rd-consumption-check:
 migrations-target-check:
 	hack/check-migrations-target.sh
 
-# ./internal/... runs in test-controllers; ./test/... and cmd/backport-batch
-# run in targets of their own.
+# Render every chart in packages/apps and packages/extra with generated values
+# in each field its schema allows, and fail when one changes the structure of
+# the output rather than only its content. Fields multi-line by design are
+# listed in hack/testdata/values-injection/allowlist.txt. The check is a module
+# of its own under hack/values-injection; go-module-tests runs its unit tests.
+# It is not part of unit-tests: it would take most of that lane's CPU, so pull
+# requests run it in a CI job of its own.
+values-injection-check:
+	go -C hack/values-injection build -o $(CURDIR)/_out/bin/values-injection .
+	_out/bin/values-injection
+
+# ./internal/... runs in test-controllers; ./test/... runs in a target of its
+# own.
 go-unit-tests:
-	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(filter-out cmd/backport-batch,$(wildcard cmd/*)))
+	go test -count=1 ./pkg/... $(patsubst %,./%/...,$(wildcard cmd/*))
 
 # The nested Go modules (image sources and the published API types) are
 # outside ./... of the root module, so no other target reaches their tests.
@@ -172,13 +187,14 @@ go-module-tests:
 test-controllers:
 	go test ./internal/... -count=1
 
-# Controller suites that need a real apiserver (build tag `envtest`): server-side
-# apply ownership, apply preconditions and finalizer handling, which a fake client
-# does not implement. setup-envtest fetches the kube-apiserver and etcd release
-# pinned by ENVTEST_K8S_VERSION into _out/envtest; the HelmRelease CRD comes from
-# the in-tree Flux manifests (envtest skips their non-CRD objects). CI runs it
-# next to test-controllers. Only the packages listed below are compiled, so a
-# package that gains an envtest suite has to be added here.
+# Suites that need a real apiserver (build tag `envtest`): server-side apply
+# ownership, apply preconditions, finalizer handling and CRD field validation,
+# which a fake client does not implement. setup-envtest fetches the
+# kube-apiserver and etcd release pinned by ENVTEST_K8S_VERSION into
+# _out/envtest; the HelmRelease CRD comes from the in-tree Flux manifests
+# (envtest skips their non-CRD objects). CI runs it next to test-controllers.
+# Only the packages listed below are compiled, so a package that gains an
+# envtest suite has to be added here.
 #
 # setup-envtest itself is built into _out/envtest too, and binaries already there
 # are used without asking the release index, so a warm _out/envtest (CI caches
@@ -193,7 +209,7 @@ $(SETUP_ENVTEST):
 test-controllers-envtest: $(SETUP_ENVTEST)
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --installed-only --bin-dir $(ENVTEST_DIR) --print path 2>/dev/null || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(ENVTEST_DIR) --print path)" \
 		HELMRELEASE_CRD_DIR=$(CURDIR)/internal/fluxinstall/manifests \
-		go test -tags envtest -run '^TestEnvtest' ./internal/controller/fluxplunger/... -count=1
+		go test -tags envtest -run '^TestEnvtest' ./internal/controller ./internal/controller/fluxplunger/... ./internal/gpuhost/... ./internal/gpu/apitest/... ./internal/gpu/controller/... ./internal/gpu/webhook/... ./internal/workerclass/... -count=1
 
 # Black-box golden test for cmd/check-readiness. Builds the binary and runs it
 # against a mock kubectl (fixtures under test/check-readiness/testdata),
@@ -201,13 +217,6 @@ test-controllers-envtest: $(SETUP_ENVTEST)
 #   go test ./test/check-readiness/ -update
 test-check-readiness:
 	go test ./test/check-readiness/ -count=1
-
-# The batch tool's suite drives real git repositories for minutes, so it is
-# kept out of go-unit-tests in a target of its own. It is not a prerequisite
-# of unit-tests: the checks job in pull-requests.yaml runs it only when the
-# diff touches a path listed in cmd/backport-batch/test-inputs.txt.
-test-backport-batch:
-	go test ./cmd/backport-batch/... -count=1
 
 # Unit discovery is one level deep. Live-cluster files need an invocation in
 # packages/core/testing; hack/bats-runner-coverage.bats checks that boundary.
@@ -242,12 +251,15 @@ print-bats-jobs:
 # JUnit XML is preserved as a CI artifact for inspection. _out is gitignored.
 BATS_REPORT_DIR ?= _out/test-reports
 
-bats-unit-files-check:
+# The empty-discovery guard is the recipe's first line rather than a
+# prerequisite. Under -j, make passes over a target whose prerequisite is
+# still running and comes back to it only after it has started every other
+# goal on the command line, which made the longest unit target start last.
+bats-unit-tests:
 	@if [ -z "$(BATS_UNIT_FILES)" ]; then \
 		echo "ERROR: no hack/*.bats unit test files found"; \
 		exit 1; \
 	fi
-bats-unit-tests: bats-unit-files-check
 	@command -v bats >/dev/null 2>&1 || { \
 		echo "ERROR: bats not found. Install bats-core >= 1.5 — https://bats-core.readthedocs.io"; \
 		exit 1; \
@@ -305,7 +317,7 @@ bats-posix-compat-tests:
 # own too; hack/unit-lane-no-cluster.bats fails when one is missing.
 NO_CLUSTER_TARGETS := unit-tests test-controllers helm-unit-tests bats-unit-tests \
 	bats-posix-compat-tests go-unit-tests go-module-tests rd-presets-check rd-consumption-check \
-	test-check-readiness test-backport-batch migrations-target-check
+	test-check-readiness migrations-target-check values-injection-check
 $(NO_CLUSTER_TARGETS): export KUBECONFIG := /dev/null
 $(NO_CLUSTER_TARGETS): export KUBERNETES_SERVICE_HOST :=
 

@@ -39,9 +39,9 @@ spec:
         - name: DRIVERNAME
           value: {{ .Release.Namespace }}.seaweedfs.objectstorage.k8s.io
         - name: ENDPOINT
-          value: https://{{ .Values.host | default (printf "s3.%s" $host) }}
+          value: {{ printf "https://%s" (.Values.host | default (printf "s3.%s" $host)) | quote }}
         - name: SEAWEEDFS_FILER
-          value: "{{ .Values.filer.grpcHost }}:{{ .Values.filer.grpcPort }}"
+          value: {{ printf "%s:%v" .Values.filer.grpcHost .Values.filer.grpcPort | quote }}
         - name: WEED_GRPC_CLIENT_KEY
           value: /usr/local/share/ca-certificates/client/tls.key
         - name: WEED_GRPC_CLIENT_CERT

@@ -84,7 +84,7 @@ spec:
           {
             echo "clusters:"
             echo "  - url: $(cat /proxmox-credentials/url)"
-            echo "    insecure: {{ .Values.proxmox.insecure }}"
+            echo "    insecure: {{ eq (toString .Values.proxmox.insecure) "true" }}"
             echo "    token_id: $(cat /proxmox-credentials/token_id)"
             echo "    token_secret: $(cat /proxmox-credentials/token_secret)"
             echo "    region: $(cat /proxmox-credentials/region)"

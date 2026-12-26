@@ -1,0 +1,51 @@
+suite: bootbox machine hostnames
+templates:
+  - templates/matchbox/machines.yaml
+
+release:
+  name: bootbox
+  namespace: tenant-root
+
+set:
+  _namespace:
+    host: example.org
+    ingress: tenant-root
+
+# The hostname names the Hardware object and its DHCP host, both quoted, so a
+# DNS subdomain is what it is held to.
+tests:
+  - it: accepts a hostname that is a DNS subdomain
+    set:
+      machines:
+        - arch: x86_64
+          hostname: node1.rack2.example.org
+          mac: ["00:00:5e:00:53:01"]
+          uefi: true
+          leaseTime: 3600
+          ip:
+            address: 192.0.2.10
+            gateway: 192.0.2.1
+            netmask: 255.255.255.0
+    asserts:
+      - equal:
+          path: metadata.name
+          value: node1.rack2.example.org
+      - equal:
+          path: spec.interfaces[0].dhcp.hostname
+          value: node1.rack2.example.org
+
+  - it: refuses a hostname that is not a DNS subdomain
+    set:
+      machines:
+        - arch: x86_64
+          hostname: "node1\n---\nkind: Namespace"
+          mac: ["00:00:5e:00:53:01"]
+          uefi: true
+          leaseTime: 3600
+          ip:
+            address: 192.0.2.10
+            gateway: 192.0.2.1
+            netmask: 255.255.255.0
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/machines/0/hostname'.*does not match pattern"

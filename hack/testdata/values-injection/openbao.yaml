@@ -1,0 +1,5 @@
+profiles:
+  # seal.secretName, seal.keyId: the static seal needs both
+  - seal: {type: static, secretName: unseal-key, keyId: key-1}
+  # seal.previousSecretName, seal.previousKeyId: an n-1 key rotation of the static seal sets both, distinct from the current pair
+  - seal: {type: static, secretName: unseal-key, keyId: key-1, previousSecretName: unseal-key-old, previousKeyId: key-0}

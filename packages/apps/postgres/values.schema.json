@@ -112,6 +112,8 @@
       "description": "StorageClass used to store the data.",
       "type": "string",
       "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
       "x-kubernetes-validations": [
         {
           "rule": "self == oldSelf",
@@ -274,7 +276,7 @@
           "default": false
         },
         "enabled": {
-          "description": "Enable horizontal autoscaling of read replicas. Requires the platform `keda` package to be enabled by an administrator first; the chart fails to render (rather than break the release) if KEDA is not installed. Prerequisite: the queried vmselect must hold BOTH the CNPG metrics (cnpg_backends_total / container CPU) AND kube_pod_labels (kube-state-metrics). This holds for a tenant on the shared root monitoring stack (`monitoring: false`, both land in tenant-root). A tenant running its OWN Monitoring app (`monitoring: true`) has the CNPG metrics but not kube_pod_labels (KSM is root-only), so it must set `serverAddress` to a vmselect carrying both series or autoscaling never actuates.",
+          "description": "Enable horizontal autoscaling of read replicas. Requires the platform `keda` package to be enabled by an administrator first; the chart fails to render (rather than break the release) if KEDA is not installed. The queried vmselect must hold both the CNPG metrics (cnpg_backends_total / container CPU) and kube_pod_labels (kube-state-metrics); the default, the platform store in tenant-root, holds both whether or not the tenant runs its own Monitoring.",
           "type": "boolean",
           "default": false
         },
@@ -303,7 +305,7 @@
           "default": 2
         },
         "serverAddress": {
-          "description": "Override the Prometheus/vmselect URL the ScaledObject queries. Empty (default) derives `http://vmselect-shortterm.\u003cmonitoring-ns\u003e.svc:8481/select/0/prometheus`. Set it when the derived vmselect does not hold both the CNPG metrics and kube_pod_labels (e.g. `monitoring: true` tenants, or a non-default `metricsStorages` name). SSRF constraint: the host must be an in-cluster Service DNS name (`\u003csvc\u003e.\u003cns\u003e.svc[.\u003cclusterDomain\u003e]`) whose namespace is within the tenant's own subtree (its namespace, its parents, or `tenant-root`) — the cluster-privileged KEDA operator fetches this URL every poll, so it is refused a metadata endpoint, an external host, or a sibling/system namespace. Residual surface (accepted trade-off): `tenant-root` is always allowed because the derived default points there, so a tenant can still aim the operator at any Service in `tenant-root` on any port/path (a blind in-cluster reachability probe — the operator reads no response body back to the tenant); the egress NetworkPolicy does not narrow that.",
+          "description": "Override the Prometheus/vmselect URL the ScaledObject queries. Empty (default) queries the platform store, `http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus`; where tenant-root runs no platform monitoring stack, turning autoscaling on without it fails to render, while a database already autoscaled keeps rendering. Set it to query another vmselect that holds both the CNPG metrics and kube_pod_labels. SSRF constraint: the host must be an in-cluster Service DNS name (`\u003csvc\u003e.\u003cns\u003e.svc[.\u003cclusterDomain\u003e]`) whose namespace is within the tenant's own subtree (its namespace, its parents, or `tenant-root`) — the cluster-privileged KEDA operator fetches this URL every poll, so it is refused a metadata endpoint, an external host, or a sibling/system namespace. Residual surface (accepted trade-off): `tenant-root` is always allowed because the default points there, so a tenant can still aim the operator at any Service in `tenant-root` on any port/path (a blind in-cluster reachability probe — the operator reads no response body back to the tenant); the egress NetworkPolicy does not narrow that.",
           "type": "string",
           "default": ""
         },
@@ -389,7 +391,8 @@
         "destinationPath": {
           "description": "DEPRECATED. Per-tenant S3 configuration is superseded by the platform-managed `cozy-default` BackupClass and the `cozy-backups` system bucket. Leave empty for new installations; the BackupClass driver picks up the system-managed coordinates. Kept for in-place upgrade compatibility.",
           "type": "string",
-          "default": "s3://bucket/path/to/folder/"
+          "default": "s3://bucket/path/to/folder/",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "enabled": {
           "description": "Enable regular backups.",
@@ -404,24 +407,30 @@
             "key": {
               "description": "Key within the Secret containing the CA bundle. Defaults to `ca.crt`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             },
             "name": {
               "description": "Name of the Secret in the application namespace. Empty means no endpointCA is emitted (the plugin uses the system trust store).",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
             }
           }
         },
         "endpointURL": {
           "description": "DEPRECATED. See `destinationPath`.",
           "type": "string",
-          "default": "http://minio-gateway-service:9000"
+          "default": "http://minio-gateway-service:9000",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "retentionPolicy": {
           "description": "Retention policy (e.g. \"30d\").",
           "type": "string",
-          "default": "30d"
+          "default": "30d",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "s3AccessKey": {
           "description": "DEPRECATED. Tenants no longer supply S3 keys; the system Bucket Secret is projected into the tenant namespace by the backup controller. Ignored when `s3CredentialsSecret.name` is set or `useSystemBucket` is true. The chart skips materialising `\u003crelease\u003e-s3-creds` whenever this field is empty so a default install does not leak placeholder credentials into the tenant namespace.",
@@ -436,17 +445,23 @@
             "accessKeyIDKey": {
               "description": "Key in the Secret holding the access key ID. Defaults to `AWS_ACCESS_KEY_ID`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             },
             "name": {
               "description": "Name of the Secret in the application namespace. Empty means the chart materialises `\u003crelease\u003e-s3-creds` from `s3AccessKey`/`s3SecretKey`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
             },
             "secretAccessKeyKey": {
               "description": "Key in the Secret holding the secret access key. Defaults to `AWS_SECRET_ACCESS_KEY`.",
               "type": "string",
-              "default": ""
+              "default": "",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]*$"
             }
           }
         },
@@ -479,7 +494,8 @@
         "backupID": {
           "description": "Barman ID of the base backup to recover from, passed as `recoveryTarget.backupID`. Empty lets the barman-cloud plugin pick one: the newest backup when `recoveryTime` is empty, otherwise the newest one ending at or before it, on any timeline. The CNPG backup driver sets this on restore.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "enabled": {
           "description": "Whether to restore from a backup.",
@@ -489,22 +505,27 @@
         "newServerName": {
           "description": "WAL-archive server name (S3 path prefix) the RESTORED cluster writes to. Must differ from `serverName` (the recovery source) so a restored cluster archives to a fresh, empty prefix and barman-cloud-check-wal-archive passes while it recovers from the source's prefix. The CNPG backup driver sets this on restore; empty means the cluster archives under its own name.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "oldName": {
           "description": "Previous cluster name before deletion.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "recoveryTime": {
           "description": "Timestamp (RFC3339) for point-in-time recovery; empty means latest.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[0-9TZtz:.+ -]*$"
         },
         "serverName": {
           "description": "Server name (S3 path prefix) used by the original cluster when writing backups; passed to the barman-cloud plugin via `externalClusters[].plugin.parameters.serverName`. Defaults to `bootstrap.oldName`. Set this only when the original cluster wrote backups under an explicit server name that differed from its Kubernetes resource name.",
           "type": "string",
-          "default": ""
+          "default": "",
+          "pattern": "^[^\\s\"'$`\\x5c;\u0026|\u003c\u003e(){}]*$"
         },
         "sourceImageName": {
           "description": "Image of the cluster the backup was taken from. A restore of a backup taken on one of the bare Debian bullseye tags the chart used before standard-trixie comes back on that image (see `allowCollationChange`); any other value is ignored. The CNPG backup driver sets this on restore and clears it with `enabled`.",

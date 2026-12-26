@@ -221,3 +221,20 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --cookie-csrf-per-request-limit=10
+
+  # The CSRF cookie has to outlive Keycloak's 30m login lifespan, or a login page
+  # left open that long fails its callback, and stay finite and below the 168h
+  # signature lifetime, past which oauth2-proxy can neither read nor prune it.
+  - it: keeps the CSRF cookie for an hour
+    template: templates/gatekeeper.yaml
+    set:
+      _cluster:
+        root-host: example.org
+        oidc-enabled: "true"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-expire=1h
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --cookie-csrf-expire=0

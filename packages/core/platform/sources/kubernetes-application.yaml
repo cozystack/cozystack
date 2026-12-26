@@ -26,6 +26,8 @@ spec:
       libraries:
         - name: cozy-lib
           path: library/cozy-lib
+        - name: victoria-metrics-operator
+          path: system/victoria-metrics-operator/charts/victoria-metrics-operator
       components:
         - name: kubernetes-ingress-nginx
           path: system/ingress-nginx
@@ -58,6 +60,7 @@ spec:
           path: system/cert-manager
         - name: kubernetes-monitoring-agents
           path: system/monitoring-agents
+          libraries: ["victoria-metrics-operator"]
         - name: kubernetes-cilium
           path: system/cilium
         - name: kubernetes-gpu-operator

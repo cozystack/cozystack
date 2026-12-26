@@ -5,6 +5,9 @@ release:
   name: kubernetes-nodes-myk8s-md0
   namespace: tenant-test
 set:
+  # Pinned rather than tracking the chart default: the template-name hashes
+  # below were computed from this release, so a Talos bump leaves it alone.
+  talos.version: v1.13.12
   cluster: myk8s
   _cluster:
     cluster-domain: cozy.local
@@ -60,6 +63,20 @@ tests:
           value: "3"
       - notExists:
           path: spec.replicas
+
+  - it: renders replicas 0 for a pool paused with maxReplicas 0
+    set:
+      maxReplicas: 0
+    documentSelector:
+      path: kind
+      value: MachineDeployment
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0
+      - equal:
+          path: metadata.annotations["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"]
+          value: "0"
 
   # The TalosConfigTemplate spec is immutable, so the object can only ever be
   # created, never updated: the name carries a content hash of the machine config
@@ -144,6 +161,32 @@ tests:
     asserts:
       - notExists:
           path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].metadata.labels["cluster.x-k8s.io/cluster-name"]
+
+  # The tenant image sources policy in cozystack-basics leaves the
+  # KubevirtMachineTemplate unread, since CAPK writes the worker VM from it, so
+  # no pool value may put an image of the tenant's choice there. This pins the
+  # default render: an HTTP worker disk, and no registry source, containerDisk
+  # or kernelBoot container.
+  - it: renders the worker disk over HTTP and no image a host node pulls
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates
+          count: 1
+      - exists:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http
+      - notExists:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.volumes
+          value:
+            - name: system
+              dataVolume:
+                name: disk-system
+      - notExists:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.domain.firmware
 ---
 suite: worker node pool validation
 templates:

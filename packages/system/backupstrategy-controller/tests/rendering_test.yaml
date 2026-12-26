@@ -42,6 +42,14 @@ tests:
           path: metadata.namespace
           value: tenant-root
         template: templates/bucket.yaml
+      # The system user is a platform account: its keys stay in the Secret
+      # this controller reads, and no tenant credential can rotate them.
+      - equal:
+          path: spec.users.system
+          value:
+            readonly: false
+            platform: true
+        template: templates/bucket.yaml
       - hasDocuments:
           count: 0
         template: templates/strategy-cnpg-default.yaml
@@ -294,6 +302,61 @@ tests:
     set:
       backupStorage.bucketNameOverride: test-bucket
       backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: true
+        template: templates/strategy-mongodb-default.yaml
+
+  # The kubernetes, kafka and rabbitmq strategy scripts compare the env value
+  # with "true", so a forwarded "True" must arrive normalised or the Pod keeps
+  # verifying while the Velero half of the same backup skips it.
+  - it: "the shell strategies normalise a string insecureSkipTLSVerify"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: "True"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
+        template: templates/strategy-kubernetes-default.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
+        template: templates/strategy-kafka-default.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
+        template: templates/strategy-rabbitmq-default.yaml
+
+  # An override that nulls the knob deletes it from the merged values; it must
+  # read as off, not as an empty env value or a null boolean.
+  - it: "a nulled insecureSkipTLSVerify reads as false"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "false"
+        template: templates/strategy-kubernetes-default.yaml
+      - equal:
+          path: spec.template.s3.insecureSkipTLSVerify
+          value: false
+        template: templates/strategy-mongodb-default.yaml
+
+  - it: "the MongoDB strategy normalises a string insecureSkipTLSVerify to a boolean"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: "yes"
     asserts:
       - equal:
           path: spec.template.s3.insecureSkipTLSVerify

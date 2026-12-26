@@ -72,17 +72,17 @@ tests:
   - it: never renders the restore mark into the script verbatim
     set:
       bootstrap:
-        newServerName: "x'; DROP DATABASE orders; --"
+        newServerName: pg-test-restore-0123456789abcdef
     documentSelector:
       path: metadata.name
       value: pg-test-init-script
     asserts:
       - notMatchRegex:
           path: stringData["init.sh"]
-          pattern: 'DROP DATABASE orders'
+          pattern: 'pg-test-restore-0123456789abcdef'
       - matchRegex:
           path: stringData["init.sh"]
-          pattern: 'RESTORE_MARK=\$\(echo eCc7IERST1AgREFUQUJBU0Ugb3JkZXJzOyAtLQ== \| base64 -d\)'
+          pattern: 'RESTORE_MARK=\$\(echo cGctdGVzdC1yZXN0b3JlLTAxMjM0NTY3ODlhYmNkZWY= \| base64 -d\)'
 
   - it: keeps the plain drop and records nothing when no restore is in play
     documentSelector:

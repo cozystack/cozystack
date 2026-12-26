@@ -1,0 +1,11 @@
+suite: etcd render guards without schema validation
+templates:
+  - templates/etcd.yaml
+tests:
+  - it: refuses an even member count
+    set:
+      etcd:
+        replicas: 2
+    asserts:
+      - failedTemplate:
+          errorMessage: "etcd.replicas must be 1 or 3, got 2: an even member count tolerates no more failures than the odd count below it"

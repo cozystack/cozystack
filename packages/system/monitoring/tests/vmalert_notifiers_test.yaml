@@ -1,7 +1,7 @@
 suite: vmalert notifies every Alertmanager replica
 templates:
   - templates/vm/vmalert.yaml
-  - templates/alerta/alerta.yaml
+  - templates/alertmanager/alertmanager.yaml
 
 release:
   name: monitoring
@@ -36,7 +36,7 @@ tests:
             - url: http://vmalertmanager-alertmanager-2.vmalertmanager-alertmanager.tenant-root.svc:9093
 
   - it: runs as many Alertmanager replicas as vmalert has notifiers
-    template: templates/alerta/alerta.yaml
+    template: templates/alertmanager/alertmanager.yaml
     documentSelector:
       path: kind
       value: VMAlertmanager

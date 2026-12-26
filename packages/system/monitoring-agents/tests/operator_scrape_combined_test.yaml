@@ -1,0 +1,50 @@
+suite: operator scrape follows the owning release selector
+release:
+  name: monitoring
+  namespace: cozy-monitoring
+templates:
+  - templates/vmoperator-scrape.yaml
+  - charts/victoria-metrics-operator/templates/service.yaml
+tests:
+  - it: keeps the separate management operator selector by default
+    template: templates/vmoperator-scrape.yaml
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: victoria-metrics-operator
+            app.kubernetes.io/instance: victoria-metrics-operator
+  - it: matches the combined operator service selector
+    set:
+      victoria-metrics-operator.enabled: true
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: victoria-metrics-operator
+            app.kubernetes.io/instance: monitoring
+        template: templates/vmoperator-scrape.yaml
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: victoria-metrics-operator
+            app.kubernetes.io/instance: monitoring
+        template: charts/victoria-metrics-operator/templates/service.yaml
+  - it: follows upstream name and release overrides in both selectors
+    set:
+      victoria-metrics-operator.enabled: true
+      victoria-metrics-operator.argocdReleaseOverride: guest-operator
+      victoria-metrics-operator.nameOverride: guest-vm-operator
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: guest-vm-operator
+            app.kubernetes.io/instance: guest-operator
+        template: templates/vmoperator-scrape.yaml
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: guest-vm-operator
+            app.kubernetes.io/instance: guest-operator
+        template: charts/victoria-metrics-operator/templates/service.yaml

@@ -19,7 +19,7 @@
       ]
     },
     "domainFilters": {
-      "description": "List of domains this external-dns instance can manage.",
+      "description": "List of domains this external-dns instance can manage. Each must be a DNS name such as `example.com`, optionally with a leading or trailing dot.",
       "type": "array",
       "default": [],
       "items": {
@@ -37,7 +37,7 @@
       ]
     },
     "extraArgs": {
-      "description": "Extra arguments for external-dns.",
+      "description": "Extra arguments for external-dns, each passed to it as written.",
       "type": "array",
       "default": [],
       "items": {
@@ -50,7 +50,7 @@
       "default": false
     },
     "annotationPrefix": {
-      "description": "Custom annotation prefix for external-dns (useful for running multiple instances).",
+      "description": "Custom annotation prefix for external-dns (useful for running multiple instances): a DNS name followed by `/`, such as `dns.example.com/`.",
       "type": "string",
       "default": ""
     },

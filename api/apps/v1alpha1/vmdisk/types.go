@@ -29,6 +29,8 @@ type ConfigSpec struct {
 	Storage resource.Quantity `json:"storage"`
 	// StorageClass used to store the data.
 	// +kubebuilder:default:="replicated"
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 	// Provision the volume at disk creation instead of waiting for a consumer.
@@ -53,6 +55,8 @@ type Source struct {
 
 type SourceDisk struct {
 	// Name of the vm-disk to clone.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	Name string `json:"name"`
 }
 
@@ -63,6 +67,8 @@ type SourceHTTP struct {
 
 type SourceImage struct {
 	// Name of the image to use.
+	// +kubebuilder:validation:MaxLength=235
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
 	Name string `json:"name"`
 }
 

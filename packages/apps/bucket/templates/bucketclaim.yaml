@@ -1,5 +1,15 @@
 {{- $seaweedfs := .Values._namespace.seaweedfs }}
+{{- if not $seaweedfs }}
+{{- fail "a bucket needs S3, and neither this tenant nor a tenant above it runs SeaweedFS" }}
+{{- end }}
 {{- $pool := .Values.storagePool }}
+{{- /* A platform user's BucketAccess and Secret take the user name as given;
+       a tenant user's are named by bucket.accessName, which is always valid. */}}
+{{- range $name, $user := .Values.users }}
+{{-   if and (default false $user.platform) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)) }}
+{{-     fail (printf "invalid bucket user name %q: use lowercase letters, digits, \"-\" and \".\", starting and ending with a letter or a digit" $name) }}
+{{-   end }}
+{{- end }}
 {{- /*
 COSI classes are cluster-scoped and named after the namespace of the instance
 that owns them, so a class name built from a storagePool can also be the name
@@ -38,20 +48,27 @@ metadata:
   labels:
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
-  bucketClassName: {{ $seaweedfs }}{{- if $pool }}-{{ $pool }}{{- end }}{{- if .Values.locking }}-lock{{- if eq (toString .Values.lockingDefaultRetention) "false" }}-noretention{{- end }}{{- end }}
+  bucketClassName: {{ printf "%s%s%s" $seaweedfs (ternary (printf "-%s" $pool) "" (not (empty $pool))) (ternary (ternary "-lock-noretention" "-lock" (eq (toString .Values.lockingDefaultRetention) "false")) "" (not (not .Values.locking))) | quote }}
   protocols:
     - s3
+{{- /*
+  Only a platform user's BucketAccess is rendered here. A tenant user's is
+  created by cozystack-controller from its CredentialTemplate
+  (credentials.yaml), so that a mint can re-create it and a revoke delete it.
+*/}}
 {{- range $name, $user := .Values.users }}
+{{- if default false $user.platform }}
 ---
 apiVersion: objectstorage.k8s.io/v1alpha1
 kind: BucketAccess
 metadata:
-  name: {{ $.Release.Name }}-{{ $name }}
+  name: {{ printf "%s-%s" $.Release.Name $name | quote }}
 spec:
-  bucketAccessClassName: {{ $seaweedfs }}{{- if $pool }}-{{ $pool }}{{- end }}{{- if $user.readonly }}-readonly{{- end }}
+  bucketAccessClassName: {{ include "bucket.accessClass" (list $ $user) | quote }}
   bucketClaimName: {{ $.Release.Name }}
-  credentialsSecretName: {{ $.Release.Name }}-{{ $name }}
+  credentialsSecretName: {{ printf "%s-%s" $.Release.Name $name | quote }}
   protocol: s3
+{{- end }}
 {{- end }}
 {{- if .Values.publicRead }}
 {{- if hasKey .Values.users "public-read" }}
@@ -63,7 +80,7 @@ kind: BucketAccess
 metadata:
   name: {{ .Release.Name }}-public-read
 spec:
-  bucketAccessClassName: {{ $seaweedfs }}{{- if $pool }}-{{ $pool }}{{- end }}-public
+  bucketAccessClassName: {{ printf "%s%s-public" $seaweedfs (ternary (printf "-%s" $pool) "" (not (empty $pool))) | quote }}
   bucketClaimName: {{ .Release.Name }}
   credentialsSecretName: {{ .Release.Name }}-public-read
   protocol: s3

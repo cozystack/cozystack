@@ -18,7 +18,7 @@ type Config struct {
 }
 
 type ConfigSpec struct {
-	// Number of replicas.
+	// Number of replicas. One replica runs a standalone server and two or more run a cluster. Switching a running instance between the two is not supported and needs a data migration, because a cluster deletes the streams a standalone server stored, and a standalone server does not load the replicated streams of a cluster.
 	// +kubebuilder:default:=2
 	Replicas int `json:"replicas"`
 	// Explicit CPU and memory configuration for each NATS replica. When omitted, the preset defined in `resourcesPreset` is applied.
@@ -29,6 +29,8 @@ type ConfigSpec struct {
 	ResourcesPreset ResourcesPreset `json:"resourcesPreset"`
 	// StorageClass used to store the data.
 	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
 	StorageClass string `json:"storageClass"`
 	// Enable external access from outside the cluster.

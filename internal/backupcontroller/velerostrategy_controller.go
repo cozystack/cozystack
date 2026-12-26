@@ -376,7 +376,7 @@ func (r *BackupJobReconciler) reconcileVelero(ctx context.Context, j *backupsv1a
 	}
 
 	// Step 5: On failure
-	if phase == "Failed" || phase == "PartiallyFailed" {
+	if phase == "Failed" || phase == "PartiallyFailed" || phase == "FailedValidation" {
 		// The Velero backup is deleted by deleteFailedJobVeleroBackups once
 		// the Failed phase written here triggers the next reconcile.
 		message := formatVeleroBackupFailureMessageForBackupJob(ctx, r.Client, veleroBackup)

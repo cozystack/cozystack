@@ -1,0 +1,99 @@
+{{- /* Checks the bootstrapConfig of every class whose bootstrap provider is
+       talos, on create and on every edit. The keys and limits are the ones
+       the pool chart reads; it checks again at render every value it hands
+       to a shell or a resource name, so a class stored before this policy
+       existed cannot get past it either. The size limits also keep an
+       evaluation within its CEL cost budget. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-workerclass-talos
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["cozystack.io"]
+      apiVersions: ["v1alpha1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["workerclasses"]
+  matchConditions:
+  - name: talos
+    expression: object.spec.bootstrapProvider == "talos"
+  variables:
+  - name: config
+    expression: "has(object.spec.bootstrapConfig) ? object.spec.bootstrapConfig : {}"
+  - name: mirrors
+    expression: "'registryMirrors' in variables.config ? variables.config.registryMirrors : {}"
+  - name: sysctls
+    expression: "'sysctls' in variables.config ? variables.config.sysctls : {}"
+  - name: modules
+    expression: "'kernelModules' in variables.config ? variables.config.kernelModules : []"
+  - name: class
+    expression: "'WorkerClass ' + object.metadata.name + ': '"
+  validations:
+  - expression: >-
+      variables.config.all(k, k in ['version', 'schematicID', 'imageFactoryURL', 'imageFactoryCA',
+        'installerRepository', 'registryMirrors', 'sysctls', 'kernelModules'])
+    messageExpression: >-
+      variables.class + 'the talos bootstrapConfig takes only version, schematicID, imageFactoryURL,
+      imageFactoryCA, installerRepository, registryMirrors, sysctls and kernelModules'
+  - expression: >-
+      ['version', 'schematicID', 'imageFactoryURL', 'installerRepository'].all(k, k in variables.config)
+    messageExpression: >-
+      variables.class + 'the talos bootstrapConfig requires version, schematicID, imageFactoryURL and
+      installerRepository; imageFactoryURL may be empty for an image that is not imported from a factory'
+  - expression: >-
+      ['version', 'schematicID', 'imageFactoryURL', 'imageFactoryCA', 'installerRepository'].all(k,
+        !(k in variables.config) || type(variables.config[k]) == string)
+    messageExpression: >-
+      variables.class + 'version, schematicID, imageFactoryURL, imageFactoryCA and installerRepository
+      of the talos bootstrapConfig are strings'
+  - expression: >-
+      ['version', 'schematicID', 'installerRepository'].all(k,
+        !(k in variables.config) || type(variables.config[k]) != string || variables.config[k] != '')
+    messageExpression: >-
+      variables.class + 'version, schematicID and installerRepository of the talos bootstrapConfig must not be empty'
+  - expression: >-
+      !('installerRepository' in variables.config) || type(variables.config.installerRepository) != string ||
+      variables.config.installerRepository.matches('^([A-Za-z0-9]|\\[[0-9A-Fa-f:.]+\\])[-A-Za-z0-9._:/@]*$')
+    messageExpression: >-
+      variables.class + 'installerRepository must be an OCI repository such as factory.talos.dev/installer'
+  - expression: >-
+      type(variables.mirrors) == map && variables.mirrors.size() <= 64 &&
+      variables.mirrors.all(host, type(variables.mirrors[host]) == map &&
+        variables.mirrors[host].all(k, k in ['endpoints', 'skipFallback', 'overridePath']))
+    messageExpression: >-
+      variables.class + 'registryMirrors maps at most 64 registry hosts, each to an object of endpoints,
+      skipFallback and overridePath'
+  - expression: >-
+      type(variables.mirrors) != map || variables.mirrors.all(host, type(variables.mirrors[host]) != map ||
+        ((!('endpoints' in variables.mirrors[host]) ||
+          (type(variables.mirrors[host].endpoints) == list && variables.mirrors[host].endpoints.size() <= 32 &&
+           variables.mirrors[host].endpoints.all(e, type(e) == string))) &&
+         ['skipFallback', 'overridePath'].all(k, !(k in variables.mirrors[host]) ||
+           type(variables.mirrors[host][k]) == bool)))
+    messageExpression: >-
+      variables.class + 'the endpoints of a registry mirror are a list of at most 32 strings, and
+      skipFallback and overridePath are booleans'
+  - expression: >-
+      type(variables.sysctls) == map && variables.sysctls.size() <= 128 &&
+      variables.sysctls.all(k, type(variables.sysctls[k]) == string)
+    messageExpression: >-
+      variables.class + 'sysctls maps at most 128 names to string values'
+  - expression: >-
+      type(variables.modules) == list && variables.modules.all(m, type(m) == map &&
+        m.all(k, k in ['name', 'parameters']) && 'name' in m && type(m.name) == string &&
+        m.name.matches('^[a-z0-9_-]+$') &&
+        (!('parameters' in m) || (type(m.parameters) == list &&
+          m.parameters.all(p, type(p) == string && p.matches('^[!#%&(-\\[\\]-_a-~]+$')))))
+    messageExpression: >-
+      variables.class + 'kernelModules is a list of {name, parameters}: a name of lowercase letters,
+      digits, - and _, and parameters of printable ASCII without spaces, quotes, backticks, backslashes or $'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-workerclass-talos
+spec:
+  policyName: cozystack-workerclass-talos
+  validationActions: [Deny]

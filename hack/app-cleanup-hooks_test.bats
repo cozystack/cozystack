@@ -1,9 +1,11 @@
 #!/usr/bin/env bats
-# Behavioural tests for the two post-delete cleanup hooks that reclaim storage
-# and ACME objects when an app release is uninstalled:
+# Behavioural tests for the post-delete cleanup hooks that reclaim storage,
+# TLS Secrets and ACME objects when an app release is uninstalled:
 #
 #   packages/apps/qdrant/templates/hooks/cleanup-pvc.yaml
 #   packages/apps/harbor/templates/hooks/cleanup.yaml
+#   packages/apps/bucket/templates/hooks/cleanup-acme.yaml
+#   packages/extra/bootbox/templates/hooks/cleanup-secrets.yaml
 #
 # The scripts are extracted from the rendered charts and RUN against a fake
 # kubectl, because the property under test is the container's exit code and no
@@ -17,7 +19,10 @@
 #   * one failed delete does not skip the deletes that follow it;
 #   * an object that is already gone stays a success, so a re-run over an
 #     already-clean namespace exits 0;
-#   * a listing that FAILED is distinguishable from one that returned nothing.
+#   * a listing that FAILED is distinguishable from one that returned nothing;
+#   * an ingress TLS Secret goes only after its Certificate, and stays when the
+#     Certificate delete failed, because cert-manager issues the Secret of a
+#     live Certificate again.
 #
 # Run from the repo root through `make bats-unit-tests`; relative paths resolve
 # against that cwd. The file also remains compatible with the legacy
@@ -30,18 +35,26 @@ load test_helper
 
 QDRANT_CHART=packages/apps/qdrant
 HARBOR_CHART=packages/apps/harbor
+BUCKET_CHART=packages/apps/bucket
+BOOTBOX_CHART=packages/extra/bootbox
 
 # render_hook <chart> <release> <namespace> <job-name> <out> [extra helm args…]
-# Extract the named Job's shell script from the rendered chart into <out>. The
-# non-empty check must be an early `return 1`: hack/cozytest.sh rewrites every
-# line matching ^}$ into `return 0` plus `}`, helpers included, so a check left
-# in last-command position has its status discarded.
+# Extract the named Job's shell script from the rendered chart into <out>,
+# preceded by an export of every literal env value of its container: the hooks
+# take release data such as harbor's host from the environment rather than
+# from the script text, so a script run without them is not the one the Job
+# runs. The non-empty check must be an early `return 1`: hack/cozytest.sh
+# rewrites every line matching ^}$ into `return 0` plus `}`, helpers included,
+# so a check left in last-command position has its status discarded.
 render_hook() {
   chart=$1 release=$2 namespace=$3 job=$4 out=$5
   shift 5
-  helm template "$release" "$chart" --namespace "$namespace" "$@" \
-    | yq eval "select(.kind == \"Job\" and .metadata.name == \"$job\") | .spec.template.spec.containers[0].command[2]" - > "$out"
-  [ -s "$out" ] || return 1
+  container="select(.kind == \"Job\" and .metadata.name == \"$job\") | .spec.template.spec.containers[0]"
+  helm template "$release" "$chart" --namespace "$namespace" "$@" > "$out.yaml" || return 1
+  yq eval "$container | .command[2]" "$out.yaml" > "$out.script"
+  [ -s "$out.script" ] || return 1
+  yq eval "$container | .env[] | select(has(\"value\")) | \"export \" + .name + \"=\" + (.value | @sh)" "$out.yaml" > "$out"
+  cat "$out.script" >> "$out"
 }
 
 # write_fake_kubectl <dir>
@@ -51,6 +64,10 @@ render_hook() {
 #     $SOLVER_LIST and exits 0 — or, when its kind is named in $FAIL_GET, prints
 #     an error and exits 1 having printed nothing, which is what makes "the
 #     listing failed" and "the listing was empty" different events;
+#   * a get of a Certificate or Secret named in $EXISTING prints the fields
+#     the hooks read: spec.secretName ($CERT_TARGET), or the Secret type
+#     ($SECRET_TYPE), certificate-name ($SECRET_CERT) and, only when asked
+#     for, alt-names ($SECRET_ALT). Each defaults to a match for that name;
 #   * a delete whose kind is named in $FAIL_DELETE exits 1;
 #   * a delete of an object absent from $EXISTING is a NotFound: exit 0 under
 #     --ignore-not-found, exit 1 without it. Dropping that flag from a hook
@@ -65,14 +82,15 @@ echo "$*" >> "$KLOG"
 verb=$1
 kind=${2:-}
 
-# The by-name deletes put the object name last. Flags and the value that
-# follows -n / -l are skipped, so what survives is the trailing positional.
+# The by-name calls put the object name last or right after the kind. Flags
+# and the value that follows -n / -l / -o and their long forms are skipped, so
+# what survives is the last positional.
 obj=""
 skip=0
 for a in "$@"; do
   if [ "$skip" = 1 ]; then skip=0; continue; fi
   case "$a" in
-    -n|-l) skip=1 ;;
+    -n|--namespace|-l|-o|--output) skip=1 ;;
     -*) ;;
     *) obj=$a ;;
   esac
@@ -86,6 +104,16 @@ if [ "$verb" = get ]; then
     pvc) printf '%s' "${PVC_LIST:-}" ;;
     challenge) printf '%s' "${CHALLENGE_LIST:-}" ;;
     ingress) printf '%s' "${SOLVER_LIST:-}" ;;
+    certificate)
+      case " ${EXISTING:-} " in *" $obj "*) printf '%s' "${CERT_TARGET:-$obj}" ;; esac ;;
+    secret)
+      case " ${EXISTING:-} " in *" $obj "*)
+        printf '%s|%s' "${SECRET_TYPE:-kubernetes.io/tls}" "${SECRET_CERT:-$obj}"
+        case "$*" in *alt-names*)
+          host=${obj%-ingress-tls}; host=${host%-ui-tls}
+          printf '|%s' "${SECRET_ALT:-$host.example.org}" ;;
+        esac ;;
+      esac ;;
     *) echo "fake kubectl: unexpected get kind $kind" >&2; exit 64 ;;
   esac
   exit 0
@@ -154,7 +182,7 @@ persistentvolumeclaim/db-qdrant-test-0'
     cat "$tmp/out" "$tmp/err"
     false
   fi
-  if ! grep -q 'PVC cleanup complete' "$tmp/out"; then
+  if ! grep -q 'Cleanup complete' "$tmp/out"; then
     echo "FAIL: hook did not report completion"
     cat "$tmp/out" "$tmp/err"
     false
@@ -242,7 +270,7 @@ persistentvolumeclaim/db-qdrant-test-0'
     cat "$tmp/err"
     false
   fi
-  if grep -q 'PVC cleanup complete' "$tmp/out"; then
+  if grep -q 'Cleanup complete' "$tmp/out"; then
     echo "FAIL: hook reported completion after a failed delete"
     cat "$tmp/out"
     false
@@ -282,11 +310,79 @@ persistentvolumeclaim/db-qdrant-test-0'
   rm -rf "$tmp"
 }
 
+@test "qdrant hook deletes the release's TLS Secrets and fails when that delete fails" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  render_hook "$QDRANT_CHART" qdrant-test tenant-test qdrant-test-qdrant-cleanup "$tmp/hook.sh"
+
+  export KLOG="$tmp/calls"
+  export PVC_LIST=''
+  export EXISTING='qdrant-test-ca qdrant-test-tls'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when every delete succeeded"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q 'delete secret .* qdrant-test-ca qdrant-test-tls$' "$tmp/calls"; then
+    echo "FAIL: the TLS Secrets of the release were never deleted"
+    cat "$tmp/calls"
+    false
+  fi
+
+  # The PVC listing fails first, so this also shows that one failure does not
+  # skip the Secret delete after it.
+  : > "$tmp/calls"
+  export FAIL_GET='pvc' FAIL_DELETE='secret'
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: hook exited 0 although the Secret delete failed"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q '^ERROR: failed to delete TLS Secrets of qdrant-test in tenant-test (qdrant-test-ca qdrant-test-tls)' "$tmp/err"; then
+    echo "FAIL: the failed Secret delete was not reported by name"
+    cat "$tmp/err"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "qdrant hook leaves a configured wildcard Secret of the same name alone" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  render_hook "$QDRANT_CHART" myapp tenant-root myapp-qdrant-cleanup "$tmp/hook.sh" \
+    --set 'tls.enabled=false' --set '_cluster.wildcard-secret-name=myapp-tls'
+
+  export KLOG="$tmp/calls" PVC_LIST='' EXISTING='myapp-ca myapp-tls'
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when every delete succeeded"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q 'delete secret .* myapp-ca' "$tmp/calls"; then
+    echo "FAIL: the app's own CA Secret was not deleted"
+    cat "$tmp/calls"
+    false
+  fi
+  if grep -q 'delete secret .*myapp-tls' "$tmp/calls"; then
+    echo "FAIL: the shared wildcard Secret was deleted"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
 @test "harbor hook exits 0 and sweeps PVCs, Certificate and ACME solvers" {
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -315,6 +411,50 @@ persistentvolumeclaim/db-qdrant-test-0'
   rm -rf "$tmp"
 }
 
+@test "harbor hook passes a host holding shell syntax to kubectl verbatim" {
+  # The host reaches the script only through HOST, so the script text is
+  # static and a substitution in the host stays text, reaching kubectl's
+  # filters verbatim. The chart's own host field is held to a DNS name by the
+  # schema; the _namespace.host it falls back to is not in the schema.
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
+    --set "_namespace.host=example.org\$(touch $tmp/marker)" --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
+
+  export KLOG="$tmp/calls"
+  export CHALLENGE_LIST=''
+  export SOLVER_LIST=''
+  export EXISTING=''
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc on an already-clean namespace"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if [ -e "$tmp/marker" ]; then
+    echo "FAIL: the substitution in the host was expanded"
+    false
+  fi
+  if ! grep -qF "dnsName=='harbor-test.example.org\$(touch $tmp/marker)'" "$tmp/calls"; then
+    echo "FAIL: the host did not reach the Challenge filter literally"
+    cat "$tmp/calls"
+    false
+  fi
+  if helm template harbor-test "$HARBOR_CHART" --namespace tenant-test \
+      --set "host=example.org\$(touch $tmp/marker)" > /dev/null 2> "$tmp/schema"; then
+    echo "FAIL: the schema accepted a host that is not a DNS name"
+    false
+  fi
+  if ! grep -q "at '/host'" "$tmp/schema"; then
+    echo "FAIL: the host was refused for some other reason"
+    cat "$tmp/schema"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
 @test "harbor hook exits 0 when every object is already gone" {
   # No in-flight ACME challenge and no solver Ingress is the ordinary case, and
   # the Certificate is usually collected with the release before the hook runs.
@@ -322,7 +462,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST=''
@@ -350,7 +490,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -396,7 +536,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -438,7 +578,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST='harbor-test-cert-1 '
@@ -480,7 +620,7 @@ persistentvolumeclaim/db-qdrant-test-0'
   tmp=$(mktemp -d)
   write_fake_kubectl "$tmp"
   render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$tmp/hook.sh" \
-    --set '_namespace.host=example.org' --set '_cluster.solver=http01'
+    --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01'
 
   export KLOG="$tmp/calls"
   export CHALLENGE_LIST=''
@@ -513,4 +653,383 @@ persistentvolumeclaim/db-qdrant-test-0'
     false
   fi
   rm -rf "$tmp"
+}
+
+# line_of <file> <pattern> prints the number of the first line matching
+# <pattern>, or nothing. Used to compare the order of two calls in $KLOG.
+line_of() {
+  grep -n -e "$2" "$1" | head -n 1 | cut -d: -f1
+} # line_of
+
+# tls_hook <app> <dir> [extra helm args…] renders the cleanup hook of harbor,
+# bucket or bootbox into <dir>/hook.sh and sets $key to the name of its
+# ingress TLS Certificate and Secret.
+tls_hook() {
+  app=$1 dir=$2
+  shift 2
+  case "$app" in
+    harbor)
+      key=harbor-test-ingress-tls
+      render_hook "$HARBOR_CHART" harbor-test tenant-test harbor-test-cleanup "$dir/hook.sh" \
+        --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' --set '_cluster.solver=http01' "$@" ;;
+    bucket)
+      key=bucket-test-ui-tls
+      render_hook "$BUCKET_CHART" bucket-test tenant-root bucket-test-cleanup-acme "$dir/hook.sh" \
+        --set '_namespace.host=example.org' --set '_namespace.seaweedfs=tenant-root' "$@" ;;
+    bootbox)
+      key=bootbox-tls
+      render_hook "$BOOTBOX_CHART" bootbox tenant-root bootbox-cleanup "$dir/hook.sh" \
+        --set '_namespace.host=example.org' --set '_namespace.ingress=tenant-root' --set '_cluster.solver=http01' "$@" ;;
+  esac
+} # tls_hook
+
+@test "harbor hook deletes the TLS Secret of the Ingress Certificate, after that Certificate" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook harbor "$tmp"
+  export KLOG="$tmp/calls" CHALLENGE_LIST='' SOLVER_LIST='' EXISTING="$key"
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when every delete succeeded"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  cert=$(line_of "$tmp/calls" "delete certificate $key")
+  secret=$(line_of "$tmp/calls" "delete secret $key")
+  if [ -z "$secret" ]; then
+    echo "FAIL: the TLS Secret of the Ingress Certificate was never deleted"
+    cat "$tmp/calls"
+    false
+  fi
+  if [ -z "$cert" ] || [ "$secret" -lt "$cert" ]; then
+    echo "FAIL: the Secret was deleted before its Certificate"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "harbor hook leaves the TLS Secret and fails when its Certificate could not be deleted" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook harbor "$tmp"
+  export KLOG="$tmp/calls" CHALLENGE_LIST='' SOLVER_LIST='' EXISTING="$key" FAIL_DELETE='certificate'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: hook exited 0 although the Certificate delete failed"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if grep -q 'delete secret' "$tmp/calls"; then
+    echo "FAIL: the Secret was deleted while its Certificate may still exist"
+    cat "$tmp/calls"
+    false
+  fi
+  if ! grep -q "^ERROR: .*Certificate tenant-test/$key, so its Secret is left as well" "$tmp/err"; then
+    echo "FAIL: the hook did not say the Secret was left with the Certificate"
+    cat "$tmp/err"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "harbor hook reports a failed TLS Secret delete by name and still runs the later sweeps" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook harbor "$tmp"
+  export KLOG="$tmp/calls" CHALLENGE_LIST='harbor-test-cert-1 ' SOLVER_LIST=''
+  export EXISTING="$key harbor-test-cert-1" FAIL_DELETE='secret'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: hook exited 0 although the Secret delete failed"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q "^ERROR: failed to delete Secret tenant-test/$key" "$tmp/err"; then
+    echo "FAIL: the failed Secret delete was not reported by name"
+    cat "$tmp/err"
+    false
+  fi
+  if ! grep -q 'delete challenge .*harbor-test-cert-1' "$tmp/calls"; then
+    echo "FAIL: the failed Secret delete stopped the ACME sweep after it"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "bucket hook deletes the UI TLS Secret after its Certificate and exits 0" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook bucket "$tmp"
+  export KLOG="$tmp/calls" CHALLENGE_LIST='' SOLVER_LIST='' EXISTING="$key"
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when every delete succeeded"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  cert=$(line_of "$tmp/calls" "delete certificate $key")
+  secret=$(line_of "$tmp/calls" "delete secret $key")
+  if [ -z "$cert" ] || [ -z "$secret" ] || [ "$secret" -lt "$cert" ]; then
+    echo "FAIL: the Certificate and then the Secret were not both deleted, in that order"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "bucket hook keeps the UI TLS Secret and fails when its Certificate could not be deleted" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook bucket "$tmp"
+  export KLOG="$tmp/calls" CHALLENGE_LIST='' SOLVER_LIST='' EXISTING="$key" FAIL_DELETE='certificate'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: hook exited 0 although the private key may remain"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if grep -q 'delete secret' "$tmp/calls"; then
+    echo "FAIL: the Secret was deleted while its Certificate may still exist"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "bucket hook fails when the UI TLS Secret delete fails and still sweeps the ACME solvers" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook bucket "$tmp"
+  export KLOG="$tmp/calls" CHALLENGE_LIST='bucket-test-cert-1 ' SOLVER_LIST=''
+  export EXISTING="$key bucket-test-cert-1" FAIL_DELETE='secret'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: hook exited 0 although the Secret delete failed"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q "^ERROR: failed to delete Secret tenant-root/$key" "$tmp/err"; then
+    echo "FAIL: the failed Secret delete was not reported by name"
+    cat "$tmp/err"
+    false
+  fi
+  if ! grep -q 'delete challenge .*bucket-test-cert-1' "$tmp/calls"; then
+    echo "FAIL: the failed Secret delete stopped the ACME sweep after it"
+    cat "$tmp/calls"
+    false
+  fi
+  if grep -q 'ACME cleanup complete' "$tmp/out"; then
+    echo "FAIL: hook reported completion although the private key may remain"
+    cat "$tmp/out"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "bucket hook still only warns about an ACME object it could not delete" {
+  # Leftover ACME objects are clutter rather than key material, so they keep
+  # the warning they always had and the hook still succeeds.
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook bucket "$tmp"
+  export KLOG="$tmp/calls" CHALLENGE_LIST='bucket-test-cert-1 ' SOLVER_LIST=''
+  export EXISTING="$key bucket-test-cert-1" FAIL_DELETE='challenge'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc for a leftover Challenge alone"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q '^WARNING: failed to delete challenge bucket-test-cert-1' "$tmp/err"; then
+    echo "FAIL: the failed Challenge delete was not reported"
+    cat "$tmp/err"
+    false
+  fi
+  if ! grep -q "delete secret $key" "$tmp/calls"; then
+    echo "FAIL: the Secret delete did not run"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "bootbox hook deletes its Certificate before its Secret and exits 0" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook bootbox "$tmp"
+  export KLOG="$tmp/calls" EXISTING="$key"
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when both deletes succeeded"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  cert=$(line_of "$tmp/calls" "delete certificate $key")
+  secret=$(line_of "$tmp/calls" "delete secret $key")
+  if [ -z "$cert" ] || [ -z "$secret" ] || [ "$secret" -lt "$cert" ]; then
+    echo "FAIL: the Certificate and then the Secret were not both deleted, in that order"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "bootbox hook exits 0 when the Certificate and the Secret are already gone" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook bootbox "$tmp"
+  export KLOG="$tmp/calls" EXISTING=''
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc on an already-clean namespace"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q 'Secret cleanup complete' "$tmp/out"; then
+    echo "FAIL: hook did not report completion"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "bootbox hook fails and says so when the Secret delete fails" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  tls_hook bootbox "$tmp"
+  export KLOG="$tmp/calls" EXISTING="$key" FAIL_DELETE='secret'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: hook exited 0 although the Secret delete failed"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if ! grep -q "^ERROR: failed to delete Secret tenant-root/$key" "$tmp/err"; then
+    echo "FAIL: the failed Secret delete was not reported"
+    cat "$tmp/err"
+    false
+  fi
+  if grep -q 'Secret cleanup complete' "$tmp/out"; then
+    echo "FAIL: hook reported completion after a failed delete"
+    cat "$tmp/out"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "harbor and bucket preserve a colliding wildcard key and still clean their solvers" {
+  for app in harbor bucket; do
+    tmp=$(mktemp -d)
+    write_fake_kubectl "$tmp"
+    key=$app-test-ingress-tls
+    [ "$app" = harbor ] || key=$app-test-ui-tls
+    tls_hook "$app" "$tmp" --set "_cluster.wildcard-secret-name=$key"
+    export KLOG="$tmp/calls" CHALLENGE_LIST='old-challenge' SOLVER_LIST='old-solver'
+    export EXISTING="$key old-challenge old-solver"
+    PATH="$tmp:$PATH" sh "$tmp/hook.sh"
+    if grep -Eq 'delete (certificate|secret) ' "$tmp/calls"; then
+      echo "FAIL: $app attempted to delete the shared wildcard key"
+      cat "$tmp/calls"
+      false
+    fi
+    grep -q 'delete challenge .*old-challenge' "$tmp/calls"
+    grep -q 'delete ingress .*old-solver' "$tmp/calls"
+    rm -rf "$tmp"
+  done
+}
+
+@test "harbor, bucket and bootbox still remove old app keys with a different wildcard name" {
+  for app in harbor bucket bootbox; do
+    tmp=$(mktemp -d)
+    write_fake_kubectl "$tmp"
+    tls_hook "$app" "$tmp" --set '_cluster.wildcard-secret-name=shared-tls'
+    export KLOG="$tmp/calls" CHALLENGE_LIST='' SOLVER_LIST='' EXISTING="$key shared-tls"
+    PATH="$tmp:$PATH" sh "$tmp/hook.sh"
+    grep -q "delete certificate $key" "$tmp/calls"
+    grep -q "delete secret $key" "$tmp/calls"
+    if grep -q 'shared-tls' "$tmp/calls"; then
+      echo "FAIL: $app touched the shared wildcard key"
+      cat "$tmp/calls"
+      false
+    fi
+    rm -rf "$tmp"
+  done
+}
+
+@test "ingress TLS cleanup leaves a Certificate or Secret that is not the release's and fails" {
+  for app in harbor bucket bootbox; do
+    tmp=$(mktemp -d)
+    write_fake_kubectl "$tmp"
+    tls_hook "$app" "$tmp"
+    export KLOG="$tmp/calls" CHALLENGE_LIST='' SOLVER_LIST='' EXISTING="$key"
+    for bad in CERT_TARGET=shared-tls SECRET_TYPE=Opaque SECRET_CERT=other-certificate; do
+      : > "$KLOG"
+      export "$bad"
+      if PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err"; then
+        echo "FAIL: $app exited 0 with $bad"
+        cat "$tmp/out" "$tmp/err"
+        false
+      fi
+      if grep -q 'delete secret' "$KLOG"; then
+        echo "FAIL: $app deleted a Secret with $bad"
+        cat "$KLOG"
+        false
+      fi
+      if [ "$bad" = CERT_TARGET=shared-tls ] && grep -q 'delete certificate' "$KLOG"; then
+        echo "FAIL: $app deleted a Certificate that writes another Secret"
+        cat "$KLOG"
+        false
+      fi
+      unset "${bad%%=*}"
+    done
+    rm -rf "$tmp"
+  done
+}
+
+@test "ingress TLS cleanup deletes a Secret whose alt-names still name an old host" {
+  # cert-manager fills the alt-names annotation from the last certificate it
+  # issued, so after a host change it names the old host until a reissue.
+  for app in harbor bucket bootbox; do
+    tmp=$(mktemp -d)
+    write_fake_kubectl "$tmp"
+    tls_hook "$app" "$tmp"
+    export KLOG="$tmp/calls" CHALLENGE_LIST='' SOLVER_LIST='' EXISTING="$key" SECRET_ALT=old.example.net
+
+    rc=0
+    PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "FAIL: $app exited $rc for its own Secret with stale alt-names"
+      cat "$tmp/out" "$tmp/err"
+      false
+    fi
+    if ! grep -q "delete secret $key" "$tmp/calls"; then
+      echo "FAIL: $app left its own Secret with stale alt-names"
+      cat "$tmp/calls"
+      false
+    fi
+    unset SECRET_ALT
+    rm -rf "$tmp"
+  done
 }
