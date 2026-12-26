@@ -51,7 +51,7 @@ tests:
         documentIndex: 3
         equal:
           path: spec.template.spec.containers[0].image
-          value: docker.io/clastix/kubectl:v1.32
+          value: clastix/kubectl:v1.32@sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c
 
   - it: cleanup Job invokes a shell the image actually ships
     asserts:
@@ -182,3 +182,13 @@ tests:
         contains:
           path: spec.template.spec.containers[0].securityContext.capabilities.drop
           content: ALL
+  - it: cleanup Job routes its image through _cluster.images-registry
+    set:
+      _cluster:
+        images-registry: registry.airgap.example.test
+    asserts:
+      - template: templates/cleanup-job.yaml
+        documentIndex: 3
+        equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.airgap.example.test/clastix/kubectl:v1.32@sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c
