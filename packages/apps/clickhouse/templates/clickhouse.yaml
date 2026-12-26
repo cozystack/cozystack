@@ -1,5 +1,6 @@
 {{- $clusterDomain := (index .Values._cluster "cluster-domain") | default "cozy.local" }}
 {{- include "clickhouse.accountsGuard" $ }}
+{{- $tlsEnabled := eq (include "clickhouse.tls.enabled" .) "true" }}
 {{- /*
   <release>-credentials holds only the platform's backup account, which the
   backup sidecar and the legacy CronJob log in with. It stays chart-generated
@@ -62,7 +63,7 @@ spec:
       {{- end }}
       backup/password_sha256_hex: {{ sha256sum $backupPassword | quote }}
       backup/profile: default
-      backup/networks/ip: ["::/0"]
+      backup/networks/ip: {{ include "clickhouse.backupNetworks" . }}
     files:
       config.d/z_log_disable.xml: |
         <clickhouse>
@@ -98,6 +99,27 @@ spec:
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_thread_log>
         </clickhouse>
+      {{- if $tlsEnabled }}
+      {{- /*
+        Set here and not through the operator's cluster-level secure flag,
+        which would also move Distributed queries between replicas to the TLS
+        port.
+      */}}
+      config.d/tls.xml: |
+        <clickhouse>
+            <https_port>8443</https_port>
+            <tcp_port_secure>9440</tcp_port_secure>
+            <openSSL>
+                <server>
+                    <certificateFile>/etc/clickhouse-server/tls/tls.crt</certificateFile>
+                    <privateKeyFile>/etc/clickhouse-server/tls/tls.key</privateKeyFile>
+                    <verificationMode>none</verificationMode>
+                    <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+                    <preferServerCiphers>true</preferServerCiphers>
+                </server>
+            </openSSL>
+        </clickhouse>
+      {{- end }}
     profiles:
       readonly/readonly: "1"
     clusters:
@@ -171,6 +193,11 @@ spec:
                   mountPath: /var/lib/clickhouse
                 - name: log-volume-template
                   mountPath: /var/log/clickhouse-server
+                {{- if $tlsEnabled }}
+                - name: server-tls
+                  mountPath: /etc/clickhouse-server/tls
+                  readOnly: true
+                {{- end }}
 {{- if .Values.backup.enabled }}
 {{- /*
   clickhouse-backup sidecar exposes the Altinity tool as an HTTP API on
@@ -406,8 +433,11 @@ spec:
                 runAsGroup: 0
                 seccompProfile:
                   type: RuntimeDefault
-{{- if or $endpointCAName .Values.backup.useSystemBucket }}
+{{- if or $tlsEnabled $endpointCAName .Values.backup.useSystemBucket }}
           volumes:
+{{- if $tlsEnabled }}
+            {{- include "clickhouse.tls.volume" . | nindent 12 }}
+{{- end }}
 {{- if $endpointCAName }}
             # Private-CA bundle for the backup sidecar, projected as ca.crt for
             # SSL_CERT_DIR above. Not optional on purpose: a missing Secret holds
@@ -435,6 +465,9 @@ spec:
                     path: ca/ca.crt
 {{- end }}
 {{- end }}
+{{- else if $tlsEnabled }}
+          volumes:
+            {{- include "clickhouse.tls.volume" . | nindent 12 }}
 {{- end }}
     serviceTemplates:
       - name: svc-template
@@ -448,3 +481,9 @@ spec:
               port: 8123
             - name: tcp
               port: 9000
+            {{- if $tlsEnabled }}
+            - name: https
+              port: 8443
+            - name: tcp-secure
+              port: 9440
+            {{- end }}

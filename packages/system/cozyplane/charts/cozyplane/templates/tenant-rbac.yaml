@@ -27,6 +27,7 @@ rules:
       - natgateways
       - routetables
       - routes
+      - vpcendpoints
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["sdn.cozystack.io"]
     resources:
@@ -39,6 +40,7 @@ rules:
       - natgateways/status
       - routetables/status
       - routes/status
+      - vpcendpoints/status
     verbs: ["get"]
 
   {{- /* Granting the virtual verbs in an aggregated edit role is not an
@@ -73,4 +75,5 @@ rules:
       - natgateways
       - routetables
       - routes
+      - vpcendpoints
     verbs: ["get", "list", "watch"]

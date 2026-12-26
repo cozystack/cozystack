@@ -180,6 +180,11 @@ func (h *LineageControllerWebhook) Handle(ctx context.Context, req admission.Req
 			logger.Error(err, "error applying scheduling class")
 			return admission.Errored(500, fmt.Errorf("error applying scheduling class: %w", err))
 		}
+		// The CNI reads the claims once, when the Pod's sandbox is created.
+		if err := h.applyPortClaims(ctx, obj); err != nil {
+			logger.Error(err, "error applying port claims")
+			return admission.Errored(500, fmt.Errorf("error applying port claims: %w", err))
+		}
 	}
 
 	mutated, err := json.Marshal(obj)

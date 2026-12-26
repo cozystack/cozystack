@@ -270,8 +270,8 @@ src_to_suites() {
     # create KubernetesNodes natively. gpuclass checks its GPU budget admission.
     kubernetes-nodes-application) echo "kubernetes-latest kubernetes-previous computeplane gpuclass" ;;
     securitygroup-controller) echo securitygroup ;;
-    # endpointattachment is the only suite that installs the address
-    # substrate, so it is the one that covers both packages.
+    # clickhouse installs the address substrate too, as a requirement of one
+    # Test; endpointattachment is the suite that covers both packages.
     address-controller|metallb-iad) echo endpointattachment ;;
     # The kafka app source covers both the app suite and the metadata-backup
     # roundtrip, so an edit to packages/apps/kafka (or kafka-operator, which

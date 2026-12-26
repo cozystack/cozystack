@@ -10,14 +10,11 @@
 
 {{- $apiKey := include "monitoring.alerta.apiKey" . }}
 {{- /*
-  Alerta signs its session JWTs with SECRET_KEY. The upstream image never
-  wires a real value into it: the entrypoint renders the generated key into
-  alertad.conf under the name SECRET (which the application never reads) and
-  unsets SECRET_KEY before exec, so at runtime the built-in default from
-  alerta.settings ("changeme") is used to sign and verify every token. We
-  generate a strong key here, persist it in this Secret so it survives
-  upgrades and pod restarts, and feed it to the application as a mounted
-  alertad.conf under the name the application actually reads.
+  Alerta signs its session JWTs with SECRET_KEY. Without a mounted
+  alertad.conf the upstream entrypoint generates a key into the container's
+  own copy, so every new container would sign with a different key and void
+  the sessions issued before it. The key is generated here once, kept in this
+  Secret across upgrades and pod restarts, and mounted as alertad.conf.
 */}}
 {{- $secretKey := randAlphaNum 64 }}
 {{- /*

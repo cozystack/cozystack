@@ -1,0 +1,239 @@
+{
+  "apiVersion": "psmdb.percona.com/v1",
+  "kind": "PerconaServerMongoDB",
+  "metadata": {
+    "annotations": {
+      "workloads.cozystack.io/requested-storage": "{\"rs0\":\"2Gi\"}"
+    },
+    "creationTimestamp": "2026-12-25T10:26:25Z",
+    "finalizers": [
+      "percona.com/delete-psmdb-pods-in-order",
+      "percona.com/delete-psmdb-pvc"
+    ],
+    "generation": 3,
+    "labels": {
+      "app.kubernetes.io/component": "mongod",
+      "app.kubernetes.io/instance": "mongodb-test",
+      "app.kubernetes.io/name": "percona-server-mongodb"
+    },
+    "name": "mongodb-test",
+    "namespace": "default",
+    "resourceVersion": "410001842",
+    "uid": "07d3ccf8-bf38-450a-be3b-5ad1896c6d58"
+  },
+  "spec": {
+    "backup": {
+      "enabled": false,
+      "image": "percona/percona-backup-mongodb:2.11.0",
+      "startingDeadlineSeconds": 120
+    },
+    "clusterServiceDNSSuffix": "svc.cozy.local",
+    "crVersion": "1.22.0",
+    "image": "percona/percona-server-mongodb:8.0.17-6",
+    "imagePullPolicy": "IfNotPresent",
+    "pause": false,
+    "pmm": {
+      "enabled": false,
+      "image": "percona/pmm-client:2.44.1",
+      "serverHost": ""
+    },
+    "replsets": [
+      {
+        "affinity": {
+          "antiAffinityTopologyKey": "kubernetes.io/hostname"
+        },
+        "arbiter": {
+          "enabled": false,
+          "hookScript": {
+            "configMapRef": {}
+          },
+          "resources": {},
+          "size": 0
+        },
+        "containerSecurityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 1001
+        },
+        "expose": {
+          "enabled": false
+        },
+        "hidden": {
+          "enabled": false,
+          "hookScript": {
+            "configMapRef": {}
+          },
+          "resources": {},
+          "size": 0
+        },
+        "hookScript": {
+          "configMapRef": {}
+        },
+        "livenessProbe": {
+          "exec": {
+            "command": [
+              "/opt/percona/mongodb-healthcheck",
+              "k8s",
+              "liveness",
+              "--ssl",
+              "--sslInsecure",
+              "--sslCAFile",
+              "/etc/mongodb-ssl/ca.crt",
+              "--sslPEMKeyFile",
+              "/tmp/tls.pem",
+              "--startupDelaySeconds",
+              "7200"
+            ]
+          },
+          "failureThreshold": 4,
+          "initialDelaySeconds": 60,
+          "periodSeconds": 30,
+          "startupDelaySeconds": 7200,
+          "timeoutSeconds": 10
+        },
+        "name": "rs0",
+        "nonvoting": {
+          "enabled": false,
+          "hookScript": {
+            "configMapRef": {}
+          },
+          "resources": {},
+          "size": 0
+        },
+        "podDisruptionBudget": {
+          "maxUnavailable": 1
+        },
+        "podSecurityContext": {
+          "fsGroup": 1001
+        },
+        "readinessProbe": {
+          "exec": {
+            "command": [
+              "/opt/percona/mongodb-healthcheck",
+              "k8s",
+              "readiness",
+              "--component",
+              "mongod",
+              "--ssl",
+              "--sslInsecure",
+              "--sslCAFile",
+              "/etc/mongodb-ssl/ca.crt",
+              "--sslPEMKeyFile",
+              "/tmp/tls.pem"
+            ]
+          },
+          "failureThreshold": 8,
+          "initialDelaySeconds": 10,
+          "periodSeconds": 3,
+          "successThreshold": 1,
+          "timeoutSeconds": 2
+        },
+        "resources": {
+          "limits": {
+            "cpu": "1",
+            "ephemeral-storage": "2Gi",
+            "memory": "512Mi"
+          },
+          "requests": {
+            "cpu": "100m",
+            "ephemeral-storage": "53687091",
+            "memory": "536870912"
+          }
+        },
+        "serviceAccountName": "default",
+        "size": 1,
+        "storage": {
+          "engine": "wiredTiger",
+          "wiredTiger": {
+            "collectionConfig": {},
+            "engineConfig": {
+              "cacheSizeRatio": 0.5
+            },
+            "indexConfig": {
+              "prefixCompression": true
+            }
+          }
+        },
+        "terminationGracePeriodSeconds": 60,
+        "volumeSpec": {
+          "persistentVolumeClaim": {
+            "accessModes": [
+              "ReadWriteOnce"
+            ],
+            "resources": {
+              "requests": {
+                "storage": "1Gi"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "roles": [
+      {
+        "db": "admin",
+        "privileges": [],
+        "role": "cozystack-managed"
+      }
+    ],
+    "secrets": {
+      "ssl": "mongodb-test-ssl",
+      "users": "mongodb-test-percona-server-mongodb-users"
+    },
+    "sharding": {
+      "balancer": {
+        "enabled": true
+      },
+      "enabled": false
+    },
+    "storageScaling": {
+      "enableVolumeScaling": true
+    },
+    "tls": {
+      "mode": "preferTLS"
+    },
+    "unmanaged": false,
+    "unsafeFlags": {
+      "replsetSize": true
+    },
+    "updateStrategy": "SmartUpdate",
+    "upgradeOptions": {
+      "apply": "disabled"
+    }
+  },
+  "status": {
+    "conditions": [
+      {
+        "lastTransitionTime": "2026-12-25T10:26:28Z",
+        "status": "True",
+        "type": "initializing"
+      },
+      {
+        "lastTransitionTime": "2026-12-25T10:27:29Z",
+        "status": "True",
+        "type": "ready"
+      }
+    ],
+    "host": "mongodb-test-rs0.default.svc.cozy.local",
+    "mongoImage": "percona/percona-server-mongodb:8.0.17-6",
+    "mongoVersion": "8.0.17-6",
+    "observedGeneration": 3,
+    "ready": 1,
+    "replsets": {
+      "rs0": {
+        "initialized": true,
+        "members": {
+          "mongodb-test-rs0-0": {
+            "name": "mongodb-test-rs0-0.mongodb-test-rs0.default.svc.cozy.local:27017",
+            "state": 1,
+            "stateStr": "PRIMARY"
+          }
+        },
+        "ready": 1,
+        "size": 1,
+        "status": "ready"
+      }
+    },
+    "size": 1,
+    "state": "ready"
+  }
+}

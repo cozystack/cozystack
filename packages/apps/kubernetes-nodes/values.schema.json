@@ -23,6 +23,13 @@
           "type": "string",
           "maxLength": 63,
           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "securityGroups": {
+          "description": "Names of the cozyplane SecurityGroups, in that VirtualPrivateCloud, that the pool's worker VMs are attached to; cozyplane takes at most 16. Use the parent Kubernetes cluster's `network.securityGroups`, so that the workers and the control plane admit each other. Requires `name`. Like `name`, changing it rolls every worker VM of the pool.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -314,7 +321,7 @@
       }
     },
     "templateRevision": {
-      "description": "Asks for new bootstrap and machine templates for an existing pool. The chart renders new templates for a pool only when it has none yet, when a value they are rendered from changes, the pool's own or the chart default of one it does not set, when the pool moves from one class to another, or when this field changes; otherwise the pool keeps the templates it has, and its workers stay as they are. Any new value asks: send one to apply an edit of the pool's class, a class named on a pool that had none, or a newer Talos or Kubernetes patch release. The exception is the first render of a pool an earlier chart rendered: unless the pool's CPU, memory, instance type or GPUs differ from what its machine template has or the pool sets taints or labels the kubelet registers, it keeps the pool's templates whatever this field holds and records the value, so a request needs another new value after that render. Absent and empty are the same value. New templates roll the pool if they differ from the ones it has.",
+      "description": "Asks for new bootstrap and machine templates for an existing pool. The chart renders new templates for a pool only when it has none yet, when a value they are rendered from changes, the pool's own or the chart default of one it does not set, when the pool moves from one class to another, or when this field changes; otherwise the pool keeps the templates it has, and its workers stay as they are. Any new value asks: send one to apply an edit of the pool's class, a class named on a pool that had none, or a newer Talos or Kubernetes patch release. The exception is the first render of a pool an earlier chart rendered: unless the pool's CPU, memory, instance type, GPUs, kubelet reservations or eviction thresholds differ from what its templates have or the pool sets taints or labels the kubelet registers, it keeps the pool's templates whatever this field holds and records the value, so a request needs another new value after that render. A reservation the pool does not set and the chart derives from the instance type does not count there. Absent and empty are the same value. New templates roll the pool if they differ from the ones it has.",
       "type": "string"
     },
     "substrate": {

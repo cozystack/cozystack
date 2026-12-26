@@ -63,11 +63,23 @@ tests:
         - &sized
           kind: ProxmoxMachineTemplate
           apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
-          metadata: {name: kubernetes-myk8s-md0-bbbbbb, namespace: tenant-test}
+          metadata:
+            name: kubernetes-myk8s-md0-bbbbbb
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
           spec: {template: {spec: {numSockets: 1.0, numCores: 2.0, memoryMiB: 3815.0}}}
     asserts: &kept
       - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
       - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+
+  - it: still renders the machine template it keeps
+    documentSelector: {path: metadata.name, value: kubernetes-myk8s-md0-bbbbbb}
+    kubernetesProvider:
+      objects: [*sized]
+    asserts:
+      - isKind: {of: ProxmoxMachineTemplate}
+      - equal: {path: spec.template.spec.numCores, value: 2}
+      - equal: {path: spec.template.spec.memoryMiB, value: 3815}
 
   - it: keeps the templates when the live machine template is gone
     documentSelector: {path: kind, value: MachineDeployment}
