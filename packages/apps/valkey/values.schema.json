@@ -130,7 +130,7 @@
       "default": false
     },
     "version": {
-      "description": "Valkey major version to deploy",
+      "description": "Valkey major version to deploy. The Valkey and Sentinel pods run the same image.",
       "type": "string",
       "default": "v8",
       "enum": [

@@ -1,3 +1,5 @@
+{{- /* One image for the data pods and the Sentinels, resolved once so they cannot drift apart. */}}
+{{- $valkeyImage := printf "valkey/valkey:%s" (include "valkey.versionMap" $) }}
 {{- $spreadConstraints := list }}
 {{- with dig "scheduling" "globalAppTopologySpreadConstraints" "" (.Values._cluster | default dict) }}
 {{-   $policy := fromYaml . }}
@@ -22,6 +24,12 @@ metadata:
 spec:
   engine: Valkey
   sentinel:
+    # Sentinels run the same image as the data pods. Pinned explicitly because
+    # the operator's compiled-in default (valkey/valkey:7.2.11-alpine in
+    # freshworks-oss v3.3.5) would otherwise run them on another version and
+    # move them on an operator upgrade. They keep no RDB, only a sentinel.conf
+    # the init container rewrites on every start.
+    image: {{ $valkeyImage | quote }}
     replicas: 3
     {{- if $spreadConstraints }}
     topologySpreadConstraints:
@@ -43,7 +51,7 @@ spec:
     {{- end }}
     resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 6 }}
   redis:
-    image: "valkey/valkey:{{ include "valkey.versionMap" $ }}"
+    image: {{ $valkeyImage | quote }}
     resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 6 }}
     replicas: {{ .Values.replicas | int }}
     {{- if $spreadConstraints }}

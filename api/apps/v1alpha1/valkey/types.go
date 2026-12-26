@@ -38,7 +38,7 @@ type ConfigSpec struct {
 	// Enable external access from outside the cluster.
 	// +kubebuilder:default:=false
 	External bool `json:"external"`
-	// Valkey major version to deploy
+	// Valkey major version to deploy. The Valkey and Sentinel pods run the same image.
 	// +kubebuilder:default:="v8"
 	Version Version `json:"version"`
 	// Require a password. The password of the `default` user is issued through the credentials API, and issuing a new one takes effect without restarting anything. Replication, the Sentinels and the metrics exporter use an internal account of their own; backups use the `default` password.

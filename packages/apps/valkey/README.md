@@ -26,7 +26,7 @@ Service runs Valkey on the freshworks-oss redis-operator, which manages Sentinel
 | `size`             | Persistent Volume Claim size available for application data.                                                                     | `quantity` | `1Gi`     |
 | `storageClass`     | StorageClass used to store the data.                                                                                             | `string`   | `""`      |
 | `external`         | Enable external access from outside the cluster.                                                                                 | `bool`     | `false`   |
-| `version`          | Valkey major version to deploy                                                                                                   | `string`   | `v8`      |
+| `version`          | Valkey major version to deploy. The Valkey and Sentinel pods run the same image.                                                 | `string`   | `v8`      |
 
 
 ### Application-specific parameters

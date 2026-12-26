@@ -81,7 +81,7 @@ external: false
 ## @value v8
 ## @value v7
 
-## @param {Version} version - Valkey major version to deploy
+## @param {Version} version - Valkey major version to deploy. The Valkey and Sentinel pods run the same image.
 version: v8
 
 ##
