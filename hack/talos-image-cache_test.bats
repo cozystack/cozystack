@@ -415,8 +415,8 @@ _stub_kubectl_dir() {
 @test "a required upgrade seeds the mirror with the baseline's Talos images too" {
     tmp=$(mktemp -d)
     helper="$PWD/hack/e2e-chainsaw/_lib/talos-image-cache.sh"
-    mkdir -p "$tmp/packages/apps/kubernetes-nodes/files" "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes" "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes"
-    printf '{"talos":{"schematicID":"aaa","version":"v1.14.0"}}\n' > "$tmp/packages/apps/kubernetes-nodes/files/worker-defaults.json"
+    mkdir -p "$tmp/packages/system/kubernetes-worker-classes/files" "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes" "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes"
+    printf '{"talos":{"schematicID":"aaa","version":"v1.14.0"}}\n' > "$tmp/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
     printf 'talos:\n  schematicID: aaa\n  version: v1.13.6\n' > "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes/values.yaml"
     printf 'talos:\n  schematicID: aaa\n  version: v1.13.6\n' > "$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml"
     rc=0; output=$(cd "$tmp" && COZY_WORKER_UPGRADE_MODE=required sh -c '. "$1"; talos_image_cache_seeds' _ "$helper") || rc=$?
@@ -429,7 +429,7 @@ _stub_kubectl_dir() {
     rc=0; output=$(cd "$tmp" && COZY_WORKER_UPGRADE_MODE=required sh -c '. "$1"; talos_image_cache_seeds' _ "$helper") || rc=$?
     [ "$rc" -eq 0 ]
     [ "$output" = "aaa/v1.14.0 aaa/v1.13.6" ]
-    printf '{"talos":{"version":"v1.13.6"}}\n' > "$tmp/packages/apps/kubernetes-nodes/files/worker-defaults.json"
+    printf '{"talos":{"version":"v1.13.6"}}\n' > "$tmp/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
     rc=0; output=$(cd "$tmp" && sh -c '. "$1"; talos_image_cache_seeds' _ "$helper") || rc=$?
     [ "$rc" -ne 0 ]
     rm -rf "$tmp"

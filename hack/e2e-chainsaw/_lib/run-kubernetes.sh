@@ -22,7 +22,7 @@ cozy_e2e_storage_class() {
 # talos except that its workers import their disk from the in-sandbox Talos OS
 # image cache at $1.
 talos_image_cache_class() {
-  local defaults=packages/apps/kubernetes-nodes/files/worker-defaults.json
+  local defaults=packages/system/kubernetes-worker-classes/files/worker-defaults.json
   printf 'apiVersion: cozystack.io/v1alpha1\nkind: WorkerClass\nmetadata:\n  name: e2e-talos-image-cache\nspec:\n  bootstrapProvider: talos\n  bootstrapConfig:\n'
   printf '    version: %s\n' "$(jq --raw-output '.talos.version' "$defaults")"
   printf '    schematicID: %s\n' "$(jq --raw-output '.talos.schematicID' "$defaults")"

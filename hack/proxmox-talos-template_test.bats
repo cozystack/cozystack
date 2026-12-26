@@ -1,15 +1,16 @@
 #!/usr/bin/env bats
 # hack/proxmox-talos-template.sh builds the VM template a proxmox kubernetes-nodes
 # pool clones. Nothing at render time can see what the template carries, so what
-# the script writes is pinned here: the image is the chart's own talos.* in its
-# nocloud flavour, the agent the default schematic waits for is enabled, and the
-# tag set capmox selects on is checked before anything is downloaded.
+# the script writes is pinned here: the image is the schematic and version of
+# the platform class talos in its nocloud flavour, the agent the default
+# schematic waits for is enabled, and the tag set capmox selects on is checked
+# before anything is downloaded.
 
 load test_helper
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/hack/proxmox-talos-template.sh"
-VALUES="$REPO_ROOT/packages/apps/kubernetes-nodes/files/worker-defaults.json"
+VALUES="$REPO_ROOT/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
 
 chart() { yq --unwrapScalar ".talos.$1" "$VALUES"; }
 
@@ -35,7 +36,7 @@ EOF
   : > "$stub/calls"
 }
 
-@test "the template image is the chart's talos schematic and version, in the nocloud flavour" {
+@test "the template image is the schematic and version of the platform class talos, in the nocloud flavour" {
   out="$("$SCRIPT" print 9002 main-pool)"
   url="$(chart imageFactoryURL)/image/$(chart schematicID)/$(chart version)/nocloud-amd64.raw.xz"
   printf '%s' "$out" | grep -qxF "URL='$url'"

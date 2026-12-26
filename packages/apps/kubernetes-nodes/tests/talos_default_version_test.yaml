@@ -1,4 +1,4 @@
-suite: shipped default Talos version
+suite: the chart's default Talos version
 
 templates:
   - templates/nodegroup.yaml
@@ -18,7 +18,7 @@ set:
     memory: 4Gi
 
 tests:
-  - it: imports the shipped default Talos release when no version is set
+  - it: imports the chart's default Talos release when no version is set
     documentSelector:
       path: kind
       value: KubevirtMachineTemplate

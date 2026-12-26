@@ -457,3 +457,58 @@ tests:
     asserts:
       - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-82f711}
       - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+
+  - it: keeps rendering a pool on the class talos that keeps its templates once the class moves to a Talos release that does not support its version
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      version: "v1.32"
+      templateRevision: "1"
+      workerClassName: talos
+      talos: null
+    kubernetesProvider:
+      objects:
+        - &talos-v115
+          kind: WorkerClass
+          apiVersion: cozystack.io/v1alpha1
+          metadata: {name: talos}
+          spec:
+            bootstrapProvider: talos
+            bootstrapConfig:
+              version: v1.15.0
+              schematicID: abc123
+              imageFactoryURL: https://factory.example.com
+              installerRepository: registry.example.com/installer
+            infrastructureProvider: kubevirt
+        - &v132
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.32.13
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+
+  - it: refuses that pool once it asks for new templates
+    set:
+      version: "v1.32"
+      templateRevision: "2"
+      workerClassName: talos
+      talos: null
+    kubernetesProvider:
+      objects:
+        - *talos-v115
+        - <<: *v132
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: recorded
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Kubernetes v1\.32 is not supported by Talos v1\.15\.0\..*WorkerClass "talos" has v1\.15\.0\.'

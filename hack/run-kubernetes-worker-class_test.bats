@@ -71,7 +71,7 @@ spec_doc() {
     [ "$(printf '%s\n' "$class" | yq '.spec.bootstrapProvider')" = talos ] || { echo "bootstrapProvider is not talos" >&2; exit 1; }
     [ "$(printf '%s\n' "$class" | yq '.spec.infrastructureProvider')" = kubevirt ] || { echo "infrastructureProvider is not kubevirt" >&2; exit 1; }
     for key in version schematicID installerRepository; do
-        want=$(jq --raw-output ".talos.${key}" packages/apps/kubernetes-nodes/files/worker-defaults.json)
+        want=$(jq --raw-output ".talos.${key}" packages/system/kubernetes-worker-classes/files/worker-defaults.json)
         got=$(printf '%s\n' "$class" | yq ".spec.bootstrapConfig.${key}")
         [ -n "$want" ] && [ "$want" != null ] && [ "$got" = "$want" ] || { echo "bootstrapConfig.${key}: got [$got], want [$want]" >&2; exit 1; }
     done
