@@ -36,7 +36,7 @@ grep -oE '#[0-9]+' docs/changelogs/v<new>.md | sort -u | while read pr; do
 done
 ```
 
-**7. Bot accounts as human contributors.** `cozystack-ci[bot]`, `github-actions`, `dependabot`, `renovate`, and any `app/*` login must NOT appear in the `## Contributors` list. They legitimately appear in **per-entry attribution** (e.g. a Renovate-authored PR) — but not in the human roll-call.
+**7. Bot accounts as human contributors.** `cozystack-release[bot]`, `cozystack-backport[bot]`, `cozystack-ci[bot]`, `github-actions`, `dependabot`, `renovate`, and any `app/*` login must NOT appear in the `## Contributors` list. They legitimately appear in **per-entry attribution** (e.g. a Renovate-authored PR) — but not in the human roll-call.
 
 **8. Title duplicated as description.** `* **fix(foo): X**: fix(foo): X (...)` means you wrote the conventional-commit subject twice and never wrote a user-facing description. The brief and the detail must say different things — the detail explains what the change means for users.
 
@@ -60,7 +60,7 @@ git diff --name-only $PREV..$NEW -- 'packages/*/charts/*/Chart.yaml' 'packages/*
 done
 
 # B. Out-of-Chart.yaml pins (Talos, tenant K8s, vendored images)
-for path in packages/core/talos/images/talos/profiles/installer.yaml packages/core/installer/values.yaml packages/apps/kubernetes/values.yaml packages/apps/kubernetes-nodes/values.yaml; do
+for path in packages/core/talos/images/talos/profiles/installer.yaml packages/core/installer/values.yaml packages/apps/kubernetes/values.yaml packages/apps/kubernetes-nodes/values.yaml packages/apps/kubernetes-nodes/files/worker-defaults.json; do
   git diff $PREV..$NEW -- "$path" | head -40
 done
 git diff --name-only $PREV..$NEW -- '*Dockerfile' '*Containerfile'

@@ -84,6 +84,17 @@ storageClass: ""
 version: v24.9
 
 ##
+## @section TLS parameters
+##
+
+## @typedef {struct} TLS - TLS configuration for the ClickHouse server.
+## @field {bool} [enabled] - Serve HTTPS on 8443 and the native protocol over TLS on 9440, next to the plaintext ports. Limits the logins of the platform's own `backup` account to the pod or to private networks. Turning it on or off restarts the pods.
+
+## @param {TLS} [tls] - TLS configuration.
+tls:
+  enabled: false
+
+##
 ## @section Application-specific parameters
 ##
 

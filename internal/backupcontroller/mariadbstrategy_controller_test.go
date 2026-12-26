@@ -432,6 +432,36 @@ func TestMarshalMariaDBBackupSnapshot_RoundTrip(t *testing.T) {
 // Restore options
 // ---------------------------------------------------------------------------
 
+func TestParseMariaDBRestoreOptions_BestEffortDump(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    bool
+		wantErr bool
+	}{
+		{raw: `{}`},
+		{raw: `{"bestEffortDump":null}`},
+		{raw: `{"bestEffortDump":true}`, want: true},
+		{raw: `{"bestEffortDump":false}`},
+		{raw: `{"bestEffortDump":"true"}`, want: true},
+		{raw: `{"bestEffortDump":"false"}`},
+		{raw: `{"bestEffortDump":"true","restoreTimeoutSeconds":"7200"}`, want: true},
+		{raw: `{"bestEffortDump":""}`, wantErr: true},
+		{raw: `{"bestEffortDump":"yes"}`, wantErr: true},
+		{raw: `{"bestEffortDump":1}`, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			got, err := parseMariaDBRestoreOptions(&runtime.RawExtension{Raw: []byte(tc.raw)})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, want error %t", err, tc.wantErr)
+			}
+			if bool(got.BestEffortDump) != tc.want {
+				t.Errorf("BestEffortDump = %t, want %t", got.BestEffortDump, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseMariaDBRestoreOptions(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -442,6 +472,9 @@ func TestParseMariaDBRestoreOptions(t *testing.T) {
 		{"nil blob", "", 0, false},
 		{"missing fields", `{"foo":"bar"}`, 0, false},
 		{"override", `{"restoreTimeoutSeconds":7200}`, 7200, false},
+		{"override as a string", `{"restoreTimeoutSeconds":"7200"}`, 7200, false},
+		{"not a number", `{"restoreTimeoutSeconds":"2h"}`, 0, true},
+		{"empty string", `{"restoreTimeoutSeconds":""}`, 0, true},
 		{"malformed", `not-json`, 0, true},
 	}
 	for _, tc := range cases {
@@ -460,7 +493,7 @@ func TestParseMariaDBRestoreOptions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
-			if got.RestoreTimeoutSeconds != tc.want {
+			if int64(got.RestoreTimeoutSeconds) != tc.want {
 				t.Errorf("RestoreTimeoutSeconds: got %d want %d", got.RestoreTimeoutSeconds, tc.want)
 			}
 		})

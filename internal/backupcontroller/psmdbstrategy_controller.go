@@ -120,10 +120,18 @@ const (
 	// restore is first seen ready, preventing a replay after its CR is deleted.
 	psmdbRestoreCondReplayed = "OperatorRestoreCompleted"
 
+	// psmdbRestoreCondTarget is latched with it. Its message is the name of the
+	// PerconaServerMongoDB the backup was replayed into.
+	psmdbRestoreCondTarget = "OperatorRestoreTarget"
+
 	psmdbReasonFullReplayed      = "FullRestoreReplayed"
 	psmdbReasonSelectiveReplayed = "SelectiveRestoreReplayed"
 	psmdbReasonWaitingForTarget  = "WaitingForTargetReady"
 	psmdbReasonTargetNotReady    = "TargetNotReadyAfterRestore"
+
+	// Annotation on the operator restore with the UID of the RestoreJob that
+	// created it.
+	psmdbRestoreJobUIDAnnotation = "backups.cozystack.io/restore-job-uid"
 
 	// psmdbLiveReadGrace bounds how long past the backup deadline the driver keeps
 	// deferring a cancel it cannot confirm: the live re-read of the operator CR
@@ -1596,6 +1604,15 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		}
 	}
 
+	// The operator runs whatever its CR said when it was created, so the checks
+	// below that shape the restore apply only until then.
+	existingRestore, err := r.findMongoDBRestoreForJob(ctx, restoreJob)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	replayed := apimeta.IsStatusConditionTrue(restoreJob.Status.Conditions, psmdbRestoreCondReplayed)
+	handedOver := existingRestore != nil || replayed
+
 	// parseMongoDBRestoreOptions is intentionally permissive (event + log,
 	// proceed with defaults) for a malformed blob, but a malformed recoveryTime
 	// is load-bearing — restoring to the wrong point silently would be worse
@@ -1609,7 +1626,8 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		// runtime.RawExtension, so a non-string recoveryTime (e.g. {"recoveryTime":
 		// 20260805}) passes admission yet fails the typed decode here — fail
 		// terminally rather than restore to the snapshot and report Succeeded.
-		if restoreOptionsCarryRecoveryTimeKey(restoreJob.Spec.Options) {
+		// Once the operator has the restore, failing would only stop tracking it.
+		if !handedOver && restoreOptionsCarryRecoveryTimeKey(restoreJob.Spec.Options) {
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
 				"restoreJob.spec.options carries a recoveryTime but is malformed (%v); refusing to fall back to a plain snapshot restore, which would silently ignore the requested point-in-time", err))
 		}
@@ -1628,7 +1646,7 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 			k, strings.Join(mongodbKnownRestoreOptionKeys, ", "))
 	}
 	pitr, perr := options.pitrSpec()
-	if perr != nil {
+	if perr != nil && !handedOver {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("invalid restoreJob.spec.options.recoveryTime: %v", perr))
 	}
 
@@ -1656,7 +1674,7 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 	// time, not from the resolved credentialsSecret: a BackupClass may name any
 	// Secret, so the Secret name is only a proxy, while the snapshot flag is what
 	// the backup actually ran on.
-	if pitr != nil {
+	if pitr != nil && !handedOver {
 		snap, serr := unmarshalMongoDBBackupSnapshot(backup.Status.UnderlyingResources)
 		if serr != nil {
 			// Flow unknown: refuse rather than fall open. resolveMongoDBBackupSource
@@ -1677,6 +1695,13 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 	// restore, have backups enabled). Mirror the backup path's transient
 	// handling and let the deadline guard a target that never shows up.
 	targetPSMDBName := mongodbNameForApp(target.AppName)
+	// Once handed over, the restore is judged by the cluster it went into, even
+	// if the target was edited since.
+	if existingRestore != nil {
+		targetPSMDBName = existingRestore.Spec.ClusterName
+	} else if cond := apimeta.FindStatusCondition(restoreJob.Status.Conditions, psmdbRestoreCondTarget); cond != nil {
+		targetPSMDBName = cond.Message
+	}
 	targetCluster := &psmdbtypes.PerconaServerMongoDB{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: target.Namespace, Name: targetPSMDBName}, targetCluster); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -1702,16 +1727,10 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 			fmt.Sprintf("waiting for target psmdb.percona.com/PerconaServerMongoDB %s/%s to enable backups", target.Namespace, targetPSMDBName))
 	}
 
-	// The operator runs whatever its CR said when it was created, so the checks
-	// below that shape the restore apply only until then.
-	existingRestore, err := r.findMongoDBRestoreForJob(ctx, restoreJob)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	// A latched replay has done its work. If its CR is deleted while the job
 	// waits for the target, creating it again would replay the backup over what
 	// the target took in since, so the wait goes on without it.
-	if existingRestore == nil && apimeta.IsStatusConditionTrue(restoreJob.Status.Conditions, psmdbRestoreCondReplayed) {
+	if existingRestore == nil && replayed {
 		return r.awaitMongoDBTargetReady(ctx, restoreJob, nil, targetCluster, options)
 	}
 	// Percona can fail the restore permanently if PBM has not reported its version yet.
@@ -1868,6 +1887,12 @@ func (r *RestoreJobReconciler) awaitMongoDBTargetReady(ctx context.Context, rj *
 			Reason:  reason,
 			Message: fmt.Sprintf("psmdb.percona.com/PerconaServerMongoDBRestore %s/%s completed%s", mdbRestore.Namespace, mdbRestore.Name, note),
 		})
+		apimeta.SetStatusCondition(&rj.Status.Conditions, metav1.Condition{
+			Type:    psmdbRestoreCondTarget,
+			Status:  metav1.ConditionTrue,
+			Reason:  reason,
+			Message: mdbRestore.Spec.ClusterName,
+		})
 		// Saved before anything below can fail. Unsaved, a retry would set a
 		// new transition time and move the grace window, and a deleted operator
 		// restore would no longer read as replayed.
@@ -2021,11 +2046,15 @@ func (r *RestoreJobReconciler) resolveMongoDBBackupSource(ctx context.Context, b
 	return src, nil
 }
 
-// findMongoDBRestoreForJob returns the PerconaServerMongoDBRestore labelled with
-// the RestoreJob's OwningJob{Name,Namespace}, or (nil, nil) when none exists.
+// findMongoDBRestoreForJob returns the PerconaServerMongoDBRestore this
+// RestoreJob created, or (nil, nil) when none exists. The labels carry only the
+// name, and an earlier RestoreJob of that name leaves its operator restore
+// behind, so the UID decides. One created before the UID was recorded counts if
+// it is not older than the RestoreJob.
+// Read live: missed in the cache, the restore would be created a second time.
 func (r *RestoreJobReconciler) findMongoDBRestoreForJob(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (*psmdbtypes.PerconaServerMongoDBRestore, error) {
 	list := &psmdbtypes.PerconaServerMongoDBRestoreList{}
-	if err := r.List(ctx, list,
+	if err := r.apiReader().List(ctx, list,
 		client.InNamespace(rj.Namespace),
 		client.MatchingLabels{
 			backupsv1alpha1.OwningJobNameLabel:      rj.Name,
@@ -2034,10 +2063,14 @@ func (r *RestoreJobReconciler) findMongoDBRestoreForJob(ctx context.Context, rj 
 	); err != nil {
 		return nil, err
 	}
-	if len(list.Items) == 0 {
-		return nil, nil
+	for i := range list.Items {
+		item := &list.Items[i]
+		uid, recorded := item.Annotations[psmdbRestoreJobUIDAnnotation]
+		if recorded && uid == string(rj.UID) || !recorded && !item.CreationTimestamp.Before(&rj.CreationTimestamp) {
+			return item, nil
+		}
 	}
-	return &list.Items[0], nil
+	return nil, nil
 }
 
 // ensureMongoDBRestore creates a PerconaServerMongoDBRestore CR labelled with
@@ -2056,6 +2089,7 @@ func (r *RestoreJobReconciler) ensureMongoDBRestore(ctx context.Context, rj *bac
 				backupsv1alpha1.OwningJobNameLabel:      rj.Name,
 				backupsv1alpha1.OwningJobNamespaceLabel: rj.Namespace,
 			},
+			Annotations: map[string]string{psmdbRestoreJobUIDAnnotation: string(rj.UID)},
 		},
 		Spec: psmdbtypes.PerconaServerMongoDBRestoreSpec{
 			ClusterName:  targetClusterName,
@@ -2359,8 +2393,13 @@ func restoreOptionsCarryRecoveryTimeKey(opts *runtime.RawExtension) bool {
 	if err := json.Unmarshal(opts.Raw, &obj); err != nil {
 		return false
 	}
-	_, ok := obj["recoveryTime"]
-	return ok
+	for key := range obj {
+		// encoding/json matches field names in any letter case.
+		if strings.EqualFold(key, "recoveryTime") {
+			return true
+		}
+	}
+	return false
 }
 
 // unknownJSONKeys returns the top-level object keys in raw that are not in

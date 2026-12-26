@@ -1,0 +1,171 @@
+suite: Kairos GPU pool
+templates:
+  - templates/nodegroup.yaml
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+capabilities:
+  apiVersions:
+    - cozystack.io/v1alpha1/WorkerClass
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+    gpu-vm-enabled: "true"
+  version: "v1.35"
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ""
+  resources:
+    cpu: "2"
+    memory: 4Gi
+  diskSize: 30Gi
+  storageClass: replicated
+  workerClassName: kairos-passthrough
+kubernetesProvider:
+  scheme:
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+    "v1/Namespace":
+      gvr: {group: "", version: v1, resource: namespaces}
+      namespaced: false
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: ignored-kmt, namespace: tenant-test}
+    - kind: Namespace
+      apiVersion: v1
+      metadata: {name: tenant-test, labels: {namespace.cozystack.io/vgpu: "true"}}
+    - kind: Namespace
+      apiVersion: v1
+      metadata: {name: tenant-plain, labels: {namespace.cozystack.io/vgpu: "false"}}
+    - kind: Namespace
+      apiVersion: v1
+      metadata: {name: tenant-unlabelled}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos-passthrough}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos-gpu}
+        infrastructureProvider: kubevirt
+        gpu: {modes: [passthrough]}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos-vgpu}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos-vgpu}
+        infrastructureProvider: kubevirt
+        gpu: {modes: [vgpu]}
+tests:
+  - it: takes GPU class entries on a Kairos class that lists a GPU mode
+    set:
+      gpus:
+        - className: l40s
+    documentSelector: {path: kind, value: KubevirtMachineTemplate}
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.metadata.annotations["cozystack.io/gpus"]
+          value: '[{"className":"l40s","count":1}]'
+
+  # The node's container runtime pulls the disk with the hoster's registry
+  # credentials, so no Secret with them goes into the tenant namespace.
+  - it: imports the disk of a class that lists a GPU mode through the node
+    documentSelector: {path: kind, value: KubevirtMachineTemplate}
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry.pullMethod
+          value: node
+
+  - it: imports the disk of a class that lists no GPU mode by the importer pod
+    set:
+      workerClassName: kairos
+    documentSelector: {path: kind, value: KubevirtMachineTemplate}
+    asserts:
+      - notExists:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry.pullMethod
+
+  - it: refuses GPUs on a Kairos class that lists no GPU mode
+    set:
+      workerClassName: kairos
+      gpus:
+        - className: l40s
+    asserts:
+      - failedTemplate:
+          errorMessage: 'WorkerClass "kairos" bootstraps with kairos and lists no GPU mode in gpu.modes, so its disk carries no NVIDIA driver: name a class whose disk serves the pool''s GPUs'
+
+  - it: refuses a resource name entry on a Kairos class
+    set:
+      gpus:
+        - name: nvidia.com/AD102GL_L40S
+    asserts:
+      - failedTemplate:
+          errorMessage: 'WorkerClass "kairos-passthrough" bootstraps with kairos: gpus[0] names a resource, and a Kairos pool takes GPUs through className entries only'
+
+  - it: takes a class that lists vgpu in a namespace entitled to vGPU
+    set:
+      workerClassName: kairos-vgpu
+      gpus:
+        - className: l40s-24c
+    documentSelector: {path: kind, value: KubevirtMachineTemplate}
+    asserts:
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry.pullMethod
+          value: node
+
+  # The disk carries the vGPU guest driver, which only an entitled tenant may
+  # receive, so the rule holds for a pool without GPUs too.
+  - it: refuses a class that lists vgpu in a namespace not entitled to vGPU, without GPUs too
+    release:
+      namespace: tenant-plain
+    set:
+      workerClassName: kairos-vgpu
+    asserts:
+      - failedTemplate:
+          errorMessage: 'WorkerClass "kairos-vgpu" lists vgpu in gpu.modes, so its disk carries the vGPU guest driver: namespace "tenant-plain" is not entitled to vGPU (label namespace.cozystack.io/vgpu=true)'
+
+  - it: refuses a class that lists vgpu in a namespace without the label
+    release:
+      namespace: tenant-unlabelled
+    set:
+      workerClassName: kairos-vgpu
+    asserts:
+      - failedTemplate:
+          errorPattern: 'namespace "tenant-unlabelled" is not entitled to vGPU'
+
+  - it: refuses a class that lists vgpu when the namespace cannot be read
+    release:
+      namespace: tenant-missing
+    set:
+      workerClassName: kairos-vgpu
+    asserts:
+      - failedTemplate:
+          errorPattern: 'namespace "tenant-missing" is not entitled to vGPU'
+
+  - it: needs no entitlement for a class that lists only passthrough
+    release:
+      namespace: tenant-plain
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.bootstrap.configRef.kind
+          value: KairosConfigTemplate

@@ -1,7 +1,8 @@
 # Chainsaw port of hack/e2e-apps/vminstance.bats. Scenarios: a standalone
 # VMDisk, a VMDisk whose import can never finish, VMDisks cloned from a golden
-# image and from another disk, and a VMInstance booting from its own VMDisk. The
-# first and the last download the Ubuntu noble cloud image, so the readiness
+# image and from another disk, a VMInstance booting from its own VMDisk, backup
+# round trips of a VMInstance and a VMDisk, and the tenant image sources policy.
+# Several of them download the Ubuntu noble cloud image, so the readiness
 # timeouts are generous. Chainsaw deletes the CRs it applied at cleanup.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
@@ -765,3 +766,187 @@ spec:
           fi
           kubectl -n cozy-velero delete bsl cozy-e2e-vmdisk --ignore-not-found
           exit "$rc"
+---
+# The tenant image sources policy refuses, in a tenant namespace, a registry
+# DataVolume, a claim with registry import annotations and a containerDisk VM
+# that Flux writes and a containerDisk VM from a tenant user, and admits an HTTP
+# DataVolume from Flux, a cluster administrator who also has a tenant group, and
+# Flux outside tenant namespaces. The suite's own credentials are
+# system:masters, which the policy does not check, so each write impersonates
+# its writer and is a server-side dry run: admission decides and nothing is
+# stored. The policy also binds the vmdisk Tests above, whose HTTP and clone
+# imports keep working under it.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: tenant-image-sources
+spec:
+  catch:
+  - events: {}
+  - get:
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicyBinding
+      name: cozystack-tenant-image-sources-policy
+      format: yaml
+  - get:
+      apiVersion: v1
+      kind: Namespace
+      name: ($namespace)
+      format: yaml
+  steps:
+  # The policy names Flux by the namespace its ServiceAccounts live in, so a
+  # helm-controller moved to another namespace would apply tenant releases
+  # unchecked.
+  - name: every-helm-controller-runs-where-the-policy-looks
+    try:
+    - script:
+        timeout: 1m
+        content: |
+          set -eu
+          expr=$(kubectl get validatingadmissionpolicy cozystack-tenant-image-sources-policy \
+                   --output jsonpath='{.spec.matchConditions[0].expression}')
+          found=0
+          for ns in $(kubectl get deployments --all-namespaces \
+                        --output jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.spec.template.spec.containers[*].name}{"\n"}{end}' |
+                      awk '{ for (i = 2; i <= NF; i++) if ($i == "helm-controller") print $1 }'); do
+            found=$((found + 1))
+            case "$expr" in
+              *"\"system:serviceaccounts:$ns\""*) ;;
+              *) echo "a helm-controller runs in $ns, which the policy does not check" >&2; exit 1 ;;
+            esac
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "no helm-controller Deployment found" >&2
+            exit 1
+          fi
+  - name: grant-the-tenant-probe-create
+    try:
+    - apply:
+        resource:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: tenant-image-sources-probe
+          rules:
+          - apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachines"]
+            verbs: ["create"]
+    - apply:
+        resource:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: tenant-image-sources-probe
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: tenant-image-sources-probe
+          subjects:
+          - apiGroup: rbac.authorization.k8s.io
+            kind: Group
+            name: tenant-e2e-probe-admin
+  - name: refuse-registry-sources-and-container-disks
+    try:
+    - script:
+        timeout: 1m
+        content: |
+          set -eu
+          as_flux() {
+            kubectl --as=system:serviceaccount:cozy-fluxcd:flux \
+                    --as-group=system:serviceaccounts \
+                    --as-group=system:serviceaccounts:cozy-fluxcd "$@"
+          }
+          as_tenant() {
+            kubectl --as=e2e-tenant-probe --as-group=tenant-e2e-probe-admin "$@"
+          }
+          refused() {
+            if out=$("$@" --namespace "$NAMESPACE" create --dry-run=server --filename - 2>&1); then
+              echo "admitted, want refused: $out" >&2
+              return 1
+            fi
+            # The rule's own message, so an expression that fails to evaluate
+            # and is refused under failurePolicy Fail does not pass for one.
+            case "$out" in
+              *cozystack-tenant-image-sources-policy*"refused in tenant namespace $NAMESPACE"*) ;;
+              *) echo "refused for another reason: $out" >&2; return 1 ;;
+            esac
+          }
+          refused as_flux <<'DOC'
+          apiVersion: cdi.kubevirt.io/v1beta1
+          kind: DataVolume
+          metadata: {name: e2e-registry-source}
+          spec:
+            source: {registry: {url: "docker://quay.io/containerdisks/fedora:latest"}}
+            storage: {resources: {requests: {storage: 1Gi}}}
+          DOC
+          refused as_flux <<'DOC'
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: e2e-container-disk}
+          spec:
+            runStrategy: Halted
+            template:
+              spec:
+                domain: {devices: {disks: [{name: root, disk: {bus: virtio}}]}, resources: {requests: {memory: 128Mi}}}
+                volumes: [{name: root, containerDisk: {image: quay.io/containerdisks/fedora:latest}}]
+          DOC
+          refused as_flux <<'DOC'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: e2e-registry-import
+            annotations:
+              cdi.kubevirt.io/storage.import.source: registry
+              cdi.kubevirt.io/storage.import.endpoint: "docker://quay.io/containerdisks/fedora:latest"
+              cdi.kubevirt.io/storage.import.registryImportMethod: node
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources: {requests: {storage: 1Gi}}
+          DOC
+          refused as_tenant <<'DOC'
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: e2e-container-disk}
+          spec:
+            runStrategy: Halted
+            template:
+              spec:
+                domain: {devices: {disks: [{name: root, disk: {bus: virtio}}]}, resources: {requests: {memory: 128Mi}}}
+                volumes: [{name: root, containerDisk: {image: quay.io/containerdisks/fedora:latest}}]
+          DOC
+  - name: admit-what-the-policy-leaves-alone
+    try:
+    - script:
+        timeout: 1m
+        content: |
+          set -eu
+          kubectl --as=system:serviceaccount:cozy-fluxcd:flux \
+                  --as-group=system:serviceaccounts \
+                  --as-group=system:serviceaccounts:cozy-fluxcd \
+                  --namespace "$NAMESPACE" create --dry-run=server --filename - <<'DOC'
+          apiVersion: cdi.kubevirt.io/v1beta1
+          kind: DataVolume
+          metadata: {name: e2e-http-source}
+          spec:
+            source: {http: {url: "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"}}
+            storage: {resources: {requests: {storage: 1Gi}}}
+          DOC
+          vm='
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata: {name: e2e-container-disk}
+          spec:
+            runStrategy: Halted
+            template:
+              spec:
+                domain: {devices: {disks: [{name: root, disk: {bus: virtio}}]}, resources: {requests: {memory: 128Mi}}}
+                volumes: [{name: root, containerDisk: {image: quay.io/containerdisks/fedora:latest}}]
+          '
+          printf '%s\n' "$vm" |
+            kubectl --as=e2e-admin-probe --as-group=system:masters --as-group=tenant-e2e-probe-admin \
+                    --namespace "$NAMESPACE" create --dry-run=server --filename -
+          printf '%s\n' "$vm" |
+            kubectl --as=system:serviceaccount:cozy-fluxcd:flux \
+                    --as-group=system:serviceaccounts \
+                    --as-group=system:serviceaccounts:cozy-fluxcd \
+                    --namespace cozy-public create --dry-run=server --filename -

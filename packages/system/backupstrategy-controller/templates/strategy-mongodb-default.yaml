@@ -77,5 +77,5 @@ spec:
       region: {{ .Values.backupStorage.region | quote }}
       credentialsSecret: cozy-backups-creds
       forcePathStyle: {{ include "backupstrategy-controller.forcePathStyle" . }}
-      insecureSkipTLSVerify: {{ .Values.backupStorage.insecureSkipTLSVerify }}
+      insecureSkipTLSVerify: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . }}
 {{- end -}}

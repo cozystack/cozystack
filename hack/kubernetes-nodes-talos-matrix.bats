@@ -17,14 +17,18 @@ load test_helper
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 CHART="$REPO_ROOT/packages/apps/kubernetes-nodes"
 
-# render_pool <args...> renders the pool chart copy with the given --set flags and
-# prints helm's output, errors included. The copy lives in the test's own tmpdir.
-render_pool() {
+chart_copy() {
   copy="$BATS_TEST_TMPDIR/chart"
   if [ ! -d "$copy" ]; then
     cp -RL "$CHART" "$copy"
     printf '"v1.30": "v1.30.14"\n' >> "$copy/files/versions.yaml"
   fi
+}
+
+# render_pool <args...> renders the pool chart copy with the given --set flags and
+# prints helm's output, errors included. The copy lives in the test's own tmpdir.
+render_pool() {
+  chart_copy
   helm template kubernetes-nodes-myk8s-md0 "$copy" --namespace tenant-test \
     --skip-schema-validation \
     --set talos.version=v1.13.6 \
@@ -78,5 +82,61 @@ render_pool() {
   fi
   printf '%s\n' "$out" | grep -qF 'Kubernetes v1.30 is not supported by Talos v1.13.0.' \
     && printf '%s\n' "$out" | grep -qF 'nodeGroup md0 reaches this Talos release through its osImage override' \
+    || { echo "$out" >&2; return 1; }
+}
+
+# class_pool <bootstrapConfig> <infrastructureConfig> <pattern> runs helm unittest
+# on the copy for a pool on Kubernetes v1.30 whose WorkerClass "old" carries the
+# given configuration, and fails unless the render fails with a message matching
+# the pattern. helm template has no cluster to look the class up in.
+class_pool() {
+  chart_copy
+  cat > "$copy/tests/class_matrix_test.yaml" <<EOF
+suite: a WorkerClass whose Talos release does not list the pool's Kubernetes version
+templates: [templates/nodegroup.yaml]
+release: {name: kubernetes-nodes-myk8s-md0, namespace: tenant-test}
+capabilities: {apiVersions: [cozystack.io/v1alpha1/WorkerClass]}
+set:
+  cluster: myk8s
+  _cluster: {cluster-domain: cozy.local}
+  version: v1.30
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: 2, memory: 4Gi}
+  storageClass: replicated
+  workerClassName: old
+kubernetesProvider:
+  scheme:
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+  objects:
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: old}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: $1
+        infrastructureProvider: kubevirt
+        infrastructureConfig: $2
+tests:
+  - it: refuses the pool
+    asserts:
+      - failedTemplate:
+          errorPattern: '$3'
+EOF
+  helm unittest --skip-schema-validation --file tests/class_matrix_test.yaml "$copy" 2>&1
+}
+
+@test "a Kubernetes version outside the row of the class's Talos release names the class and the release" {
+  out=$(class_pool '{version: v1.13.0, schematicID: class123, imageFactoryURL: "https://factory.example.com", installerRepository: registry.example.com/installer}' '{}' \
+    "Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.0\\..*WorkerClass \"old\" has v1\\.13\\.0\\.") \
+    || { echo "$out" >&2; return 1; }
+}
+
+@test "a Kubernetes version outside the row of the release the class's osImage names names the class" {
+  out=$(class_pool '{version: v1.12.0, schematicID: class123, imageFactoryURL: "https://factory.example.com", installerRepository: registry.example.com/installer}' '{osImage: {factory: {version: v1.13.0}}}' \
+    "Kubernetes v1\\.30 is not supported by Talos v1\\.13\\.0\\..*nodeGroup md0 reaches this Talos release through the osImage of WorkerClass \"old\"") \
     || { echo "$out" >&2; return 1; }
 }

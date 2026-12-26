@@ -2,7 +2,7 @@
 
 load test_helper
 
-# The fixtures reproduce the lines of the upstream alerta-web 9.1.0
+# The fixtures reproduce the lines of the upstream alerta-web 9.3.0
 # docker-entrypoint.sh and nginx.conf.j2 that the respin edits.
 SCRIPT="packages/system/monitoring/images/alerta/patch-upstream.sh"
 
@@ -13,8 +13,6 @@ set -e
 
 ADMIN_USER=${ADMIN_USERS%%,*}
 ADMIN_PASSWORD=${ADMIN_PASSWORD:-alerta}
-
-env | sort
 
 if [ -n "${ADMIN_USERS}" ]; then
   echo "# Create admin users."
@@ -44,11 +42,10 @@ http {
 EOF
 }
 
-@test "the entrypoint no longer prints the environment or the admin API keys" {
+@test "the entrypoint no longer prints the admin API keys" {
   write_fixtures
   sh "${SCRIPT}" "${BATS_TEST_TMPDIR}/docker-entrypoint.sh" "${BATS_TEST_TMPDIR}/nginx.conf.j2"
 
-  assert_file_lacks_pattern '^env' "${BATS_TEST_TMPDIR}/docker-entrypoint.sh"
   grep -qx '  alertad key --all >/dev/null' "${BATS_TEST_TMPDIR}/docker-entrypoint.sh"
   grep -qx '    alertad key --username "${ADMIN_USER}" --key "${ADMIN_KEY}" --duration "${MAXAGE}" >/dev/null || true' \
     "${BATS_TEST_TMPDIR}/docker-entrypoint.sh"
@@ -77,9 +74,18 @@ EOF
 
 @test "an upstream file that no longer matches fails the build instead of passing unedited" {
   write_fixtures
-  sed 's/^env | sort$/printenv/' "${BATS_TEST_TMPDIR}/docker-entrypoint.sh" >"${BATS_TEST_TMPDIR}/changed.sh"
+  sed 's/^  alertad key --all$/  alertad key --all --text admin/' "${BATS_TEST_TMPDIR}/docker-entrypoint.sh" >"${BATS_TEST_TMPDIR}/changed.sh"
 
   run sh "${SCRIPT}" "${BATS_TEST_TMPDIR}/changed.sh" "${BATS_TEST_TMPDIR}/nginx.conf.j2"
   [ "${status}" -ne 0 ]
-  [[ "${output}" == *"env dump not found"* ]]
+  [[ "${output}" == *"'alertad key --all' not found"* ]]
+}
+
+@test "an upstream entrypoint that prints the environment again fails the build" {
+  write_fixtures
+  { cat "${BATS_TEST_TMPDIR}/docker-entrypoint.sh"; echo 'env | sort'; } >"${BATS_TEST_TMPDIR}/changed.sh"
+
+  run sh "${SCRIPT}" "${BATS_TEST_TMPDIR}/changed.sh" "${BATS_TEST_TMPDIR}/nginx.conf.j2"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"env dump found"* ]]
 }

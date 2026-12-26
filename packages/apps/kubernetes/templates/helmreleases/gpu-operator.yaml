@@ -3,7 +3,7 @@
   Default for the Talos workers of tenant clusters, where the NVIDIA driver
   comes from a Talos system extension baked into the worker image. Nothing
   here loads the module or sets its parameters: that is the kernelModules
-  field of the worker pool, in the KubernetesNodes app
+  field of the worker pool's WorkerClass, rendered by the KubernetesNodes app
   (packages/apps/kubernetes-nodes).
 
   driver and toolkit are off. The driver container would load its own module

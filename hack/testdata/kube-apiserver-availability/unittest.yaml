@@ -1,0 +1,28 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 3m
+
+tests:
+  - name: a tenant control plane does not count towards the platform's requests
+    interval: 1m
+    input_series:
+      - series: 'apiserver_request_sli_duration_seconds_count{job="kube-apiserver", cluster="cozystack", verb="GET", scope="resource"}'
+        values: '0+60x120'
+      - series: 'apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver", cluster="cozystack", verb="GET", scope="resource", le="1"}'
+        values: '0+60x120'
+      - series: 'apiserver_request_sli_duration_seconds_count{job="tenant-a/kubernetes-alpha-control-plane", cluster="cozystack", verb="GET", scope="resource"}'
+        values: '0+600x120'
+      - series: 'apiserver_request_sli_duration_seconds_bucket{job="tenant-a/kubernetes-alpha-control-plane", cluster="cozystack", verb="GET", scope="resource", le="1"}'
+        values: '0+600x120'
+    metricsql_expr_test:
+      - expr: sum(cluster_verb_scope:apiserver_request_sli_duration_seconds_count:increase1h)
+        eval_time: 2h
+        exp_samples:
+          - labels: '{}'
+            value: 3600
+      - expr: sum(cluster_verb_scope_le:apiserver_request_sli_duration_seconds_bucket:increase1h{le="1"})
+        eval_time: 2h
+        exp_samples:
+          - labels: '{}'
+            value: 3600

@@ -1,0 +1,15 @@
+suite: the role the migration hook of a pool binds
+templates:
+  - templates/migration-clusterrole.yaml
+tests:
+  - it: reads and creates WorkerClasses and does nothing else
+    asserts:
+      - equal:
+          path: metadata.name
+          value: cozystack-workerclass-migration
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["cozystack.io"]
+              resources: ["workerclasses"]
+              verbs: ["get", "create"]
