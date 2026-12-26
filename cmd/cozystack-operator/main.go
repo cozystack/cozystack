@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -36,6 +37,7 @@ import (
 	sourcewatcherv1beta1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -65,6 +67,15 @@ var (
 	scheme   = runtime.NewScheme()
 	setupLog = ctrl.Log.WithName("setup")
 )
+
+// fieldManager owns everything this operator applies. It is also the name the
+// takeover from client-side apply hands ownership to.
+const fieldManager = "cozystack-operator"
+
+// clientSideApplyManager is the field manager kubectl records for a
+// `kubectl apply` when it falls back to client-side apply, which older install
+// instructions and releases did for the platform PackageSource.
+const clientSideApplyManager = "kubectl-client-side-apply"
 
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -842,18 +853,62 @@ func installPlatformPackageSource(ctx context.Context, k8sClient client.Client, 
 		return fmt.Errorf("failed to check existing PackageSource %s: %w", packageSourceName, err)
 	}
 
-	// Force is deliberately omitted: server-side apply then surfaces a
-	// field-ownership conflict (from any manager other than cozystack-operator)
-	// as an error instead of silently stealing the object. Re-applying the
-	// platform's own PackageSource never conflicts.
+	// Force is deliberately omitted on the first attempt: server-side apply then
+	// surfaces a field-ownership conflict instead of silently stealing the object.
+	// Re-applying the platform's own PackageSource never conflicts.
 	patchOptions := &client.PatchOptions{
-		FieldManager: "cozystack-operator",
+		FieldManager: fieldManager,
 	}
 
 	if err := k8sClient.Patch(ctx, ps, client.Apply, patchOptions); err != nil {
-		return fmt.Errorf("failed to apply PackageSource %s: %w", packageSourceName, err)
+		// A client-side `kubectl apply` at install time (or during an older
+		// release) leaves a kubectl-client-side-apply owner on .spec.variants.
+		// Nobody maintains that ownership, and it outlives the tool that wrote
+		// it, so an upgrade would otherwise crash the operator on startup for
+		// ever. Take the field over only from client-side owners this package
+		// is replacing; any other owner keeps the refusal above.
+		if !conflictsOnlyWithClientSideApply(err) {
+			return fmt.Errorf("failed to apply PackageSource %s: %w", packageSourceName, err)
+		}
+		logger.Info("Taking over the platform PackageSource from client-side apply owners", "name", packageSourceName)
+		forceTakeover := true
+		patchOptions.Force = &forceTakeover
+		if err := k8sClient.Patch(ctx, ps, client.Apply, patchOptions); err != nil {
+			return fmt.Errorf("failed to apply PackageSource %s: %w", packageSourceName, err)
+		}
 	}
 
 	logger.Info("Applied platform PackageSource", "name", packageSourceName)
 	return nil
+}
+
+// conflictsOnlyWithClientSideApply reports whether every field-ownership
+// conflict in err names kubectl's client-side apply manager, and there is at
+// least one. Those owners are the residue of a `kubectl apply` run at install
+// time; nothing can update or delete them any more, so leaving the ownership
+// in place keeps every later operator start failing on the same conflict.
+// A conflict with any other manager returns false, so the platform still
+// refuses to steal an object someone else maintains.
+func conflictsOnlyWithClientSideApply(err error) bool {
+	if !apierrors.IsConflict(err) {
+		return false
+	}
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	if details == nil || len(details.Causes) == 0 {
+		return false
+	}
+	// The cause carries the owning manager only inside its message, rendered as
+	// `conflict with "<manager>" using <apiVersion>`. Matching the quoted name
+	// keeps a manager that merely starts the same way from counting.
+	prefix := `conflict with "` + clientSideApplyManager + `"`
+	for _, cause := range details.Causes {
+		if cause.Type != metav1.CauseTypeFieldManagerConflict || !strings.HasPrefix(cause.Message, prefix) {
+			return false
+		}
+	}
+	return true
 }
