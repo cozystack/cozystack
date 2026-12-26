@@ -56,6 +56,7 @@
 ## @value 2xlarge
 
 ## @param {int} replicas - Number of RabbitMQ replicas.
+## @minimum 1
 replicas: 3
 
 ## @param {Resources} [resources] - Explicit CPU and memory configuration for each RabbitMQ replica. Every resource left unset here is taken from `resourcesPreset`.
