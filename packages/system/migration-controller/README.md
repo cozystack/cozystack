@@ -115,7 +115,52 @@ Exactly one of these must be set, and the API rejects the object at admission ot
 
 `caCert` is the PEM certificate authority that signed the endpoint's certificate. `insecureSkipVerify: true` turns verification off — convenient in a lab and a poor idea anywhere else, since the credentials above travel over that same connection.
 
-A SHA-1 **thumbprint does not work here**, and this is worth stating plainly because the engine's own error is misleading. Forklift's vSphere provider validation requires `user`, `password`, and either a `cacert` key or `insecureSkipVerify`; given a thumbprint instead it marks the provider `SecretNotValid` with the message "The secret is not valid", which reads like a credentials problem and is not. A thumbprint is what the engine wants for a *direct ESXi host* connection, a path this version does not expose.
+A SHA-1 **thumbprint is never supplied**, on either kind of endpoint, and the field does not exist. Forklift's vSphere provider validation requires `user`, `password`, and either a `cacert` key or `insecureSkipVerify`; given a thumbprint instead it marks the provider `SecretNotValid` with the message "The secret is not valid", which reads like a credentials problem and is not. The thumbprint the disk transfer pins is computed by the engine itself: while it validates the Provider, it reads the certificate the endpoint presents, stores its SHA-1 fingerprint in the Provider's status, and hands that value to the VDDK transfer. A `thumbprint` key in a secret is read only for Forklift's own Host objects, which this API creates solely for `spec.hosts` overrides.
+
+## Importing from a standalone ESXi host
+
+A host that no vCenter manages can be imported from directly. Set `endpoint: esxi` and point `url` at the host's own SDK endpoint:
+
+```yaml
+apiVersion: forklift.cozystack.io/v1alpha1
+kind: VMImportSource
+metadata:
+  name: esxi01
+  namespace: tenant-foo
+spec:
+  type: vsphere
+  endpoint: esxi
+  url: https://esxi01.example.com/sdk
+  credentials:
+    username: root
+    password: "..."
+    insecureSkipVerify: true
+```
+
+The controller passes `sdkEndpoint: esxi` to the Forklift Provider. Forklift checks that the URL agrees with this setting and refuses the connection otherwise, so a vCenter URL with `endpoint: esxi`, or an ESXi URL without it, leaves the source `Ready=False`. Leaving `endpoint` unset means `vcenter`, so every source created before the field existed keeps working unchanged. The field is immutable, because a vCenter and a standalone host identify the same machines differently and a task already pointing at the source would otherwise refer to machines that no longer exist.
+
+The credentials are an account on the host itself, usually `root`; there is no SSO domain to append. The host is the only component involved, serving both the inventory and the disk data, so the address in `url` must be reachable from the worker nodes on TCP 443 and 902 and must not fall inside the cluster's Service CIDR. That is also why `spec.hosts` is rejected at admission for an ESXi source: there is no advertised address to override, and the reachable address belongs in `url`.
+
+For TLS, `insecureSkipVerify: true` is the usual choice, because a standalone host typically presents a self-signed certificate. To verify it instead, put that certificate into `caCert`: for a self-signed certificate the certificate is its own authority. `openssl s_client -connect esxi01.example.com:443 -showcerts </dev/null` prints it. Either way, the thumbprint pinned for the disk transfer is the one the engine reads from the host when it validates the Provider, as described in the previous section.
+
+VM ids on an ESXi host are the host's own managed-object references, which are plain numbers (`1`, `2`, ...) rather than vCenter's `vm-1234`. The source's published inventory lists them, and `govc ls -i` against the host prints them as `VirtualMachine:2`:
+
+```yaml
+apiVersion: forklift.cozystack.io/v1alpha1
+kind: VMImportTask
+metadata:
+  name: import-from-esxi01
+  namespace: tenant-foo
+spec:
+  sourceRef:
+    name: esxi01
+  vms:
+  - id: "2"
+    name: web-01
+  storageClass: replicated
+```
+
+The VDDK image is required exactly as for vCenter: without `vmImport.vddkImage` an ESXi source reports `VDDKNotConfigured`. The account needs the same privileges that the vCenter role below lists; `root` holds them.
 
 ## vCenter privileges
 

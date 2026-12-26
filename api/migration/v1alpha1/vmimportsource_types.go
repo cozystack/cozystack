@@ -92,6 +92,20 @@ const (
 	ProviderVSphere ProviderType = "vsphere"
 )
 
+// Endpoint names the kind of vSphere endpoint a source's URL points at.
+// +kubebuilder:validation:Enum=vcenter;esxi
+type Endpoint string
+
+const (
+	// EndpointVCenter is a vCenter Server. Inventory and disk data are reached
+	// through it, and the disks are read from whichever ESXi host it advertises.
+	EndpointVCenter Endpoint = "vcenter"
+	// EndpointESXi is a standalone ESXi host with no vCenter in front of it.
+	// The host is the only component involved: it serves the inventory and the
+	// disk data itself.
+	EndpointESXi Endpoint = "esxi"
+)
+
 // ProviderCredentials holds the account the platform uses to read the source
 // inventory and the disk data. The controller materializes these into a Secret;
 // a tenant never creates a Kubernetes Secret itself.
@@ -110,9 +124,11 @@ type ProviderCredentials struct {
 	// the migration engine refuses a vSphere connection that can neither
 	// verify the endpoint nor was told not to.
 	//
-	// This is a CA certificate, not a fingerprint. A SHA-1 thumbprint is what
-	// the engine wants for a direct ESXi host connection, which v1 does not
-	// expose, and supplying one here does not satisfy the check.
+	// This is a CA certificate, not a fingerprint. For a standalone ESXi host
+	// with a self-signed certificate, the host's own certificate serves as its
+	// CA. No thumbprint is ever supplied: the engine computes the SHA-1
+	// thumbprint the disk transfer pins from the certificate the endpoint
+	// presents when the connection is first validated.
 	// +optional
 	CACert string `json:"caCert,omitempty"`
 
@@ -124,12 +140,26 @@ type ProviderCredentials struct {
 }
 
 // VMImportSourceSpec describes a connection to a source virtualization platform.
+// +kubebuilder:validation:XValidation:rule="(has(self.endpoint) ? self.endpoint : 'vcenter') == (has(oldSelf.endpoint) ? oldSelf.endpoint : 'vcenter')",message="endpoint is immutable: a vCenter and a standalone ESXi host name the same machines differently, so tasks already pointing at this source would refer to machines that no longer exist"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpoint) || self.endpoint != 'esxi' || !has(self.hosts) || size(self.hosts) == 0",message="hosts cannot be set when endpoint is esxi: the disk transfer already goes to the host named by url, so there is no advertised address to override; put the reachable address into url instead"
 type VMImportSourceSpec struct {
 	// Type is the source platform this connection speaks to.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="type is immutable"
 	Type ProviderType `json:"type"`
 
-	// URL is the provider's API endpoint (e.g. `https://vcenter.example.com/sdk`).
+	// Endpoint is the kind of vSphere endpoint url points at: `vcenter`
+	// (the default) or `esxi` for a standalone ESXi host with no vCenter.
+	//
+	// With `esxi`, url is the host's own SDK endpoint
+	// (`https://esxi01.example.com/sdk`), credentials are an account on that
+	// host (typically `root`), and VM ids are the host's managed-object
+	// references, which are plain numbers (`1`, `2`, ...) rather than vCenter's
+	// `vm-1234`. hosts is rejected: the transfer already goes to url.
+	// +optional
+	Endpoint Endpoint `json:"endpoint,omitempty"`
+
+	// URL is the provider's API endpoint (e.g. `https://vcenter.example.com/sdk`,
+	// or `https://esxi01.example.com/sdk` for a standalone ESXi host).
 	// +kubebuilder:validation:MinLength=1
 	URL string `json:"url"`
 
@@ -153,10 +183,19 @@ type VMImportSourceSpec struct {
 	// connection itself rather than honouring the vCenter session, and the
 	// engine connection-tests them before the transfer starts.
 	//
+	// Only meaningful with a vCenter endpoint, and rejected with `esxi`.
+	//
 	// +optional
 	// +listType=map
 	// +listMapKey=id
 	Hosts []HostOverride `json:"hosts,omitempty"`
+}
+
+// IsESXi reports whether the source points straight at a standalone ESXi host
+// rather than at a vCenter. An unset endpoint means vCenter, which is what
+// every source created before the field existed speaks to.
+func (s *VMImportSourceSpec) IsESXi() bool {
+	return s.Endpoint == EndpointESXi
 }
 
 // HostOverride redirects the disk transfer for one ESXi host.
@@ -197,6 +236,7 @@ type VMImportSourceStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=vmis;vmimportsrc
 // +kubebuilder:printcolumn:name="Type",type="string",JSONPath=".spec.type",priority=0
+// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".spec.endpoint",priority=1
 // +kubebuilder:printcolumn:name="URL",type="string",JSONPath=".spec.url",priority=0
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",priority=0
 // +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",priority=1
