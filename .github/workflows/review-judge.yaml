@@ -1,0 +1,437 @@
+name: Review Judge
+
+# Decides what a push does to the approvals a pull request already has. It
+# replaces the branch protection setting "dismiss stale pull request approvals
+# when new commits are pushed", which dismisses on every push, a rebase and a
+# one-line test fix included, and so teaches reviewers to approve again
+# without looking.
+#
+# For every approval given at an earlier head, the push is classified in this
+# order (hack/review-judge/):
+#
+#   1. The pull request still makes the same change: `git range-diff` pairs
+#      all commits as unchanged (a clean rebase), or every file is changed in
+#      the same way as before (a squash, a reworded commit, a merge of the
+#      base branch). The approval stays. No model is asked.
+#   2. The change touches a path in hack/review-judge/protected-paths.txt
+#      (CI, the API, RBAC and admission, CODEOWNERS and the like), or it is too
+#      large. The approval is dismissed. No model is asked.
+#   3. Otherwise a model reads the change since the approval and answers
+#      whether it is limited to making a check pass. Only "keep" with high
+#      confidence keeps the approval.
+#
+# Dismissal is the default. A model that is unavailable, slow or answers in
+# any form but the one asked for, a commit that can no longer be fetched, a job
+# that fails: each ends in the approval being dismissed, because the `apply`
+# job starts from "dismiss" and needs a positive verdict to do anything else.
+#
+# TRUST MODEL. This runs on `pull_request_target`, so it has a write token
+# and, in one job, a secret, on pull requests from forks too. What keeps that
+# safe:
+#   - Nothing from the pull request is checked out or executed. The scripts
+#     come from the base branch; the pull request's commits are fetched as
+#     objects and only read with `git diff` and `git range-diff`.
+#   - The pull request's text reaches exactly one place that acts on it, the
+#     model, as data inside a frame whose marker token is drawn after the text
+#     was written.
+#   - The job that runs the model has no GitHub token and no tools: it can
+#     neither read the repository nor write anywhere. Its one output is a file
+#     the next job accepts only as a JSON object of a fixed shape.
+#   - The job that can dismiss and comment never sees the pull request's text.
+#     What it posts is built from fixed sentences, counts and file paths, plus
+#     the model's one-sentence reason restricted to plain characters.
+#
+# WHAT IT DOES NOT CHANGE. The API Review Gate still counts an API owner's
+# approval only at the current head (api-review-gate.yaml), whatever is kept
+# here. A review that requested changes is never touched.
+#
+# The "Review Judge" commit status is pending from the start of a run until
+# the approvals have been kept or dismissed. Requiring it in branch protection
+# closes the window in which a pull request could be merged on an approval
+# this workflow has not judged yet; without that the window is the length of
+# a run. The `merge-group` job reports it on merge groups so that it can be
+# required on a branch with a merge queue.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  merge_group:
+    types: [checks_requested]
+
+# A newer push supersedes the run for an older one: every run compares the
+# approved commit with its own head, so the newest run judges the whole
+# distance and a cancelled one leaves nothing undone.
+concurrency:
+  group: review-judge-${{ github.event.pull_request.number || github.event.merge_group.head_ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  STATUS_CONTEXT: Review Judge
+
+jobs:
+  compare:
+    name: Compare with the approved commits
+    if: ${{ github.event_name == 'pull_request_target' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    outputs:
+      approvals: ${{ steps.approvals.outputs.count }}
+      ask: ${{ steps.classify.outputs.ask }}
+    steps:
+      - name: Open the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            --field state=pending --field context="$STATUS_CONTEXT" \
+            --field description="judging the approvals against this push" \
+            --field target_url="$RUN_URL" --silent
+
+      # The approvals in force: each reviewer's latest review that is not a
+      # plain comment, where that review approves. `commit_id` is the head the
+      # reviewer approved.
+      - name: List the approvals in force
+        id: approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100" \
+            | jq --compact-output '
+                [.[][] | select(.state != "COMMENTED" and .state != "PENDING" and .user != null)]
+                | group_by(.user.id) | map(max_by(.submitted_at))
+                | map(select(.state == "APPROVED")) | map({id, commit_id})' > "$RUNNER_TEMP/approvals.json"
+          count="$(jq 'length' "$RUNNER_TEMP/approvals.json")"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "approvals in force: $count"
+
+      - name: Nothing to judge
+        if: ${{ steps.approvals.outputs.count == '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            --field state=success --field context="$STATUS_CONTEXT" \
+            --field description="no approval predates this push" \
+            --field target_url="$RUN_URL" --silent
+
+      # The base branch, for the scripts and for history to compare against.
+      # On pull_request_target this is the default: the pull request's own
+      # tree is never checked out, here or anywhere in this workflow.
+      - name: Check out the base branch
+        if: ${{ steps.approvals.outputs.count != '0' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Classify the push against each approved commit
+        id: classify
+        if: ${{ steps.approvals.outputs.count != '0' }}
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          cases="$RUNNER_TEMP/cases"
+          mkdir -p "$cases"
+          jq '{title: (.pull_request.title // ""), body: (.pull_request.body // "")}' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-meta.json"
+
+          # Commits only, as objects, from this repository: a pull request's
+          # commits are reachable here through refs/pull/<n>/head whatever
+          # repository they were pushed to. A commit that cannot be fetched
+          # is not an error here: the classifier dismisses for it.
+          git fetch --quiet --no-tags origin "refs/pull/${PR_NUMBER}/head" || true
+          git fetch --quiet --no-tags origin "$HEAD_SHA" || true
+
+          ask=false
+          n=0
+          for approved in $(jq --raw-output '[.[].commit_id | select(. != null)] | unique | .[]' "$RUNNER_TEMP/approvals.json"); do
+            n=$((n + 1))
+            # Approvals at more than three different commits are left
+            # without a verdict, which dismisses them.
+            [ "$n" -le 3 ] || break
+            git fetch --quiet --no-tags origin "$approved" || true
+            out="$cases/$approved"
+            hack/review-judge/classify.sh "refs/remotes/origin/${BASE_REF}" "$approved" "$HEAD_SHA" "$out"
+            jq --compact-output '{decision, layer, reason}' "$out/verdict.json"
+            if [ "$(jq --raw-output '.decision' "$out/verdict.json")" = ask ]; then
+              hack/review-judge/build-prompt.sh "$out/delta.txt" "$RUNNER_TEMP/pr-meta.json" > "$out/prompt.txt"
+              ask=true
+            fi
+            # The next job gets the prompt and nothing else of the delta.
+            rm -f "$out/delta.txt"
+          done
+          echo "ask=$ask" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the cases over
+        if: ${{ steps.approvals.outputs.count != '0' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-judge-cases
+          path: ${{ runner.temp }}/cases
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The only job that sees a secret, and the only place the pull request's
+  # text is acted on. It has no GitHub token at all: the artifact transfer
+  # uses the runner's own credentials, not GITHUB_TOKEN.
+  model:
+    name: Ask the model
+    needs: ["compare"]
+    if: ${{ needs.compare.outputs.ask == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Check out the judge's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: hack/review-judge
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-judge-cases
+          path: ${{ runner.temp }}/cases
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      # The same CLI and the same secret as changelog generation
+      # (changelog-generate.yaml), with the CLI's default model. Pinned: this
+      # job's safety rests on how one version of it treats its tool flags
+      # (hack/review-judge/ask-model.sh), so a new version is taken on purpose.
+      - name: Install GitHub Copilot CLI
+        run: npm install --global @github/copilot@1.0.129
+
+      - name: Ask about each case
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+        run: |
+          answers="$RUNNER_TEMP/answers"
+          mkdir -p "$answers"
+          for prompt in "$RUNNER_TEMP"/cases/*/prompt.txt; do
+            [ -f "$prompt" ] || continue
+            approved="$(basename "$(dirname "$prompt")")"
+            # A failure leaves no reply file, and no reply is a dismissal.
+            if hack/review-judge/ask-model.sh "$prompt" "$answers/$approved.txt"; then
+              echo "$approved: the model replied"
+            else
+              echo "::warning title=review-judge::no usable reply from the model for ${approved}; the approval will be dismissed"
+              rm -f "$answers/$approved.txt"
+            fi
+          done
+
+      - name: Hand the replies over
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-judge-answers
+          path: ${{ runner.temp }}/answers
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Acts on the verdicts. It runs whenever there are approvals, whatever became
+  # of the two jobs before it: with no verdict for an approval, it dismisses.
+  apply:
+    name: Keep or dismiss the approvals
+    needs: ["compare", "model"]
+    if: ${{ !cancelled() && github.event_name == 'pull_request_target' && needs.compare.outputs.approvals != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Check out the judge's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: hack/review-judge
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: review-judge-cases
+          path: ${{ runner.temp }}/cases
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: review-judge-answers
+          path: ${{ runner.temp }}/answers
+
+      - name: Keep or dismiss
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            const { HEAD_SHA, BEFORE_SHA, RUN_URL, RUNNER_TEMP, STATUS_CONTEXT } = process.env;
+            const pull_number = Number(process.env.PR_NUMBER);
+            const { owner, repo } = context.repo;
+            const short = sha => String(sha || '').slice(0, 9);
+            const status = (state, description) => github.rest.repos.createCommitStatus({
+              owner, repo, sha: HEAD_SHA, state, context: STATUS_CONTEXT,
+              description: description.slice(0, 140), target_url: RUN_URL,
+            });
+
+            // Everything posted below is built from these two: text reduced to
+            // plain characters, and a path shown as code. Paths and the
+            // model's sentence both trace back to what the author wrote.
+            const plain = s => String(s || '').replace(/[^A-Za-z0-9 .,;:()\/_+=%'-]/g, '').replace(/_/g, '\\_').slice(0, 300);
+            const code = s => '`' + String(s || '').replace(/[^A-Za-z0-9 .,()\/_+=@%-]/g, '?').slice(0, 200) + '`';
+
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number });
+            if (pr.data.head.sha !== HEAD_SHA) {
+              // A newer push has its own run, which judges the whole distance.
+              core.info(`the head moved on to ${short(pr.data.head.sha)}; leaving it to that run`);
+              return;
+            }
+
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number, per_page: 100 });
+            const latest = new Map();
+            for (const r of reviews) {
+              if (!r.user || r.state === 'COMMENTED' || r.state === 'PENDING') continue;
+              const seen = latest.get(r.user.id);
+              if (!seen || new Date(r.submitted_at) > new Date(seen.submitted_at)) latest.set(r.user.id, r);
+            }
+            const approvals = [...latest.values()].filter(r => r.state === 'APPROVED' && r.commit_id !== HEAD_SHA);
+            if (approvals.length === 0) {
+              await status('success', 'no approval predates this push');
+              return;
+            }
+
+            // The verdict for one approved commit. Starts at dismiss; only a
+            // readable verdict that says so moves it.
+            const judge = async (approved) => {
+              const fallback = { keep: false, by: 'default', reason: 'no verdict was reached for this push', files: [], added: 0, removed: 0 };
+              if (!/^[0-9a-f]{40}$/.test(String(approved))) return { ...fallback, reason: 'the review does not record the commit it approved' };
+              let v;
+              try {
+                v = JSON.parse(fs.readFileSync(`${RUNNER_TEMP}/cases/${approved}/verdict.json`, 'utf8'));
+              } catch (err) {
+                return fallback;
+              }
+              if (v.approved !== approved || v.head !== HEAD_SHA) return fallback;
+              const facts = { files: Array.isArray(v.files) ? v.files : [], added: Number(v.added) || 0, removed: Number(v.removed) || 0 };
+              if (v.decision === 'keep') return { keep: true, by: v.layer, reason: v.reason, ...facts };
+              if (v.decision !== 'ask') return { keep: false, by: v.layer, reason: v.reason, ...facts };
+
+              let reply = '';
+              const code_ = await exec.exec('hack/review-judge/parse-answer.sh', [`${RUNNER_TEMP}/answers/${approved}.txt`], {
+                ignoreReturnCode: true, silent: true,
+                listeners: { stdout: d => { reply += d.toString(); } },
+              });
+              if (code_ !== 0) return { keep: false, by: 'model', reason: 'the model gave no usable answer, and no answer means a fresh review', ...facts };
+              let a;
+              try {
+                a = JSON.parse(reply);
+              } catch (err) {
+                return { keep: false, by: 'model', reason: 'the model gave no usable answer, and no answer means a fresh review', ...facts };
+              }
+              const keep = a.decision === 'keep' && a.confidence === 'high';
+              return { keep, by: 'model', category: a.category, confidence: a.confidence, reason: a.reason, ...facts };
+            };
+
+            const layers = {
+              'range-diff': 'patch comparison (git range-diff)',
+              'same-change': 'patch comparison',
+              'identical': 'patch comparison',
+              'protected': 'path rules',
+              'size': 'size limits',
+              'unavailable': 'missing commit',
+              'error': 'failed comparison',
+              'model': 'model',
+              'default': 'default',
+            };
+
+            let failed = false;
+            const lines = [];
+            const byCommit = new Map();
+            for (const review of approvals) {
+              if (!byCommit.has(review.commit_id)) byCommit.set(review.commit_id, await judge(review.commit_id));
+              const v = byCommit.get(review.commit_id);
+              const who = code(review.user.login);
+              const what = v.files.length
+                ? `${v.files.length} file(s) differ, +${v.added} -${v.removed}: ${v.files.slice(0, 8).map(code).join(', ')}${v.files.length > 8 ? ` and ${v.files.length - 8} more` : ''}`
+                : 'no file differs';
+              const how = `${layers[v.by] || 'default'}${v.by === 'model' && v.category ? `, ${plain(v.category)}, ${plain(v.confidence)} confidence` : ''}`;
+              if (v.keep) {
+                lines.push(`- **Kept** the approval by ${who} given at ${code(short(review.commit_id))}. Decided by ${how}: ${plain(v.reason)}. Since that commit: ${what}.`);
+                continue;
+              }
+              try {
+                await github.rest.pulls.dismissReview({
+                  owner, repo, pull_number, review_id: review.id,
+                  message: `Dismissed by the review judge after the push to ${short(HEAD_SHA)} (${how}): ${plain(v.reason)}.`.slice(0, 500),
+                });
+                lines.push(`- **Dismissed** the approval by ${who} given at ${code(short(review.commit_id))}. Decided by ${how}: ${plain(v.reason)}. Since that commit: ${what}.`);
+              } catch (err) {
+                failed = true;
+                core.error(`could not dismiss review ${review.id}: ${err}`);
+                lines.push(`- **Could not dismiss** the approval by ${who} given at ${code(short(review.commit_id))}, which should not stand (${how}: ${plain(v.reason)}). A maintainer has to dismiss it by hand.`);
+              }
+            }
+
+            const kept = lines.filter(l => l.startsWith('- **Kept**')).length;
+            const body = [
+              /^[0-9a-f]{40}$/.test(BEFORE_SHA) && !/^0+$/.test(BEFORE_SHA)
+                ? `### Review Judge: push ${code(short(BEFORE_SHA))} to ${code(short(HEAD_SHA))}`
+                : `### Review Judge: ${code(short(HEAD_SHA))}`,
+              '',
+              ...lines,
+              '',
+              `An approval is kept only when the pull request still makes the same change, or the difference is limited to making a check pass. [Run](${RUN_URL}).`,
+            ].join('\n');
+            try {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pull_number, body });
+            } catch (err) {
+              core.warning(`could not post the summary: ${err}`);
+            }
+
+            if (failed) {
+              await status('failure', 'an approval that should not stand could not be dismissed');
+              core.setFailed('an approval that should not stand could not be dismissed');
+              return;
+            }
+            await status('success', `${kept} approval(s) kept, ${approvals.length - kept} dismissed`);
+
+  # A merge group is the pull request as it was approved and queued; a push to
+  # it removes it from the queue. There is nothing to judge, and the status is
+  # reported so that it can be a required check on a branch with a queue.
+  merge-group:
+    name: Report on a merge group
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Report the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            --field state=success --field context="$STATUS_CONTEXT" \
+            --field description="approvals were judged on the pull request" \
+            --field target_url="$RUN_URL" --silent

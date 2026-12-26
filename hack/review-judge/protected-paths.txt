@@ -1,0 +1,53 @@
+# Paths whose change after an approval always dismisses it, with no model
+# asked. One extended regular expression per line, matched against the path
+# from the repository root. Read by hack/review-judge/classify.sh.
+#
+# The list answers one question: could a change here alter what the approver
+# agreed to in a way a quick look at a "small fix" would not show? It errs
+# towards dismissing. A path missing from it is still judged by the model,
+# whose instructions name the same areas.
+
+# CI, and the judge itself
+^\.github/
+^hack/review-judge/
+^hack/.*\.(sh|py|mk)$
+^hack/lib/
+(^|/)Makefile$
+(^|/)Dockerfile[^/]*$
+
+# Who reviews and how the project is run
+(^|/)CODEOWNERS$
+^(MAINTAINERS|GOVERNANCE|SECURITY|CONTRIBUTOR_LADDER|CONTRIBUTING)\.md$
+^docs/security/
+^security-insights\.yml$
+
+# Instructions other agents and reviewers act on
+^(AGENTS|CLAUDE)\.md$
+^\.claude/
+^docs/agents/
+
+# API surface
+^api/
+^pkg/apis/
+^internal/crdinstall/manifests/
+(^|/)crds?/
+(^|/)definitions?/
+(^|/)cozyrds/
+(^|/)values\.schema\.json$
+
+# What is installed, in which order, and what runs once on upgrade
+^packages/core/(installer|platform)/
+
+# Dependencies and patches carried over other projects' code
+^go\.(mod|sum)$
+^vendor/
+(^|/)patches/
+
+# Access control and admission, wherever the file lives
+[Rr][Bb][Aa][Cc]
+[Rr]ole
+[Ss]ervice[Aa]ccount
+[Ww]ebhook
+[Aa]dmission
+[Nn]etwork[Pp]olic
+[Pp]od[Ss]ecurity
