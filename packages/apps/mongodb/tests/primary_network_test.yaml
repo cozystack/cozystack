@@ -1,0 +1,162 @@
+suite: primaryNetwork puts MongoDB in a VPC
+
+templates:
+  - templates/mongodb.yaml
+
+release:
+  name: mongo
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cozy.local
+
+tests:
+  - it: annotates the pods and the headless Service of the replica set
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - equal:
+          path: spec.replsets[0].annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - equal:
+          path: spec.replsets[0].expose.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - equal:
+          path: spec.replsets[0].expose.enabled
+          value: false
+
+  - it: annotates every shard, the config servers and mongos
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+      sharding: true
+      shardingConfig:
+        configServers: 3
+        configServerSize: 3Gi
+        mongos: 2
+        shards:
+          - name: rs0
+            replicas: 3
+            size: 10Gi
+          - name: rs1
+            replicas: 3
+            size: 10Gi
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - equal:
+          path: spec.replsets[0].annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - equal:
+          path: spec.replsets[1].annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - equal:
+          path: spec.replsets[1].expose
+          value:
+            enabled: false
+            annotations:
+              sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.sharding.configsvrReplSet.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - equal:
+          path: spec.sharding.configsvrReplSet.expose
+          value:
+            enabled: false
+            annotations:
+              sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.sharding.mongos.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+      - equal:
+          path: spec.sharding.mongos.expose.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+
+  - it: leaves the pods on the default network without primaryNetwork
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - notExists:
+          path: spec.replsets[0].annotations
+      - equal:
+          path: spec.replsets[0].expose
+          value:
+            enabled: false
+
+  - it: refuses a VPC on a cluster without cozyplane
+    set:
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not serve sdn.cozystack.io"
+
+  - it: refuses moving a running cluster into a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "psmdb.percona.com/v1/PerconaServerMongoDB":
+          gvr:
+            group: psmdb.percona.com
+            version: v1
+            resource: perconaservermongodbs
+          namespaced: true
+      objects:
+        - apiVersion: psmdb.percona.com/v1
+          kind: PerconaServerMongoDB
+          metadata:
+            name: mongo
+            namespace: tenant-test
+          spec:
+            replsets:
+              - name: rs0
+    asserts:
+      - failedTemplate:
+          errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
+
+  - it: keeps a running cluster in its VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "psmdb.percona.com/v1/PerconaServerMongoDB":
+          gvr:
+            group: psmdb.percona.com
+            version: v1
+            resource: perconaservermongodbs
+          namespaced: true
+      objects:
+        - apiVersion: psmdb.percona.com/v1
+          kind: PerconaServerMongoDB
+          metadata:
+            name: mongo
+            namespace: tenant-test
+          spec:
+            replsets:
+              - name: rs0
+                annotations:
+                  sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    asserts:
+      - notFailedTemplate: {}
