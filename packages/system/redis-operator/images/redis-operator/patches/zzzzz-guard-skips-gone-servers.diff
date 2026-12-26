@@ -1,0 +1,242 @@
+# Downstream: the guard of the internal user must not wait for servers that
+# are gone.
+#
+# zz-password-rotation.diff checks the ACL users of every server each two
+# seconds, by the addresses the last reconcile pass left, and for up to five
+# minutes after a RedisFailover is deleted. A call to an address without a pod
+# blocks for 20 s and more. The guard held the RedisFailover's lock meanwhile,
+# so one created again under the same name waited minutes for its pods, and it
+# checked one RedisFailover after another, so the others were not checked.
+#
+# Now it skips a server that accepts no connection, checks the RedisFailovers side by
+# side, and does not queue behind a check that is still running.
+#
+# It applies after zz-password-rotation.diff and retires with it.
+diff --git a/operator/redisfailover/service/export_test.go b/operator/redisfailover/service/export_test.go
+index 04927ed..9af00d6 100644
+--- a/operator/redisfailover/service/export_test.go
++++ b/operator/redisfailover/service/export_test.go
+@@ -1,6 +1,9 @@
+ package service
+ 
+-import "time"
++import (
++	"crypto/tls"
++	"time"
++)
+ 
+ // SetFailoverTiming shortens FailoverMaster's wait for the tests and returns
+ // a function restoring it.
+@@ -21,3 +24,17 @@ func SetGuardNow(now func() time.Time) func() {
+ 	guardNow = now
+ 	return func() { guardNow = old }
+ }
++
++// The fake servers of the tests listen nowhere.
++func init() { guardReachable = func(string, string, *tls.Config) bool { return true } }
++
++// SetGuardReachable replaces the guard's probe and returns a function
++// restoring it.
++func SetGuardReachable(probe func(ip, port string, tlsConfig *tls.Config) bool) func() {
++	old := guardReachable
++	guardReachable = probe
++	return func() { guardReachable = old }
++}
++
++// GuardReachable is the probe itself.
++var GuardReachable = guardReachable
+diff --git a/operator/redisfailover/service/guard_wait_test.go b/operator/redisfailover/service/guard_wait_test.go
+new file mode 100644
+index 0000000..e53a509
+--- /dev/null
++++ b/operator/redisfailover/service/guard_wait_test.go
+@@ -0,0 +1,77 @@
++package service_test
++
++import (
++	"crypto/tls"
++	"net"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/mock"
++	"github.com/stretchr/testify/require"
++
++	rfservice "github.com/freshworks/redis-operator/operator/redisfailover/service"
++)
++
++// The pods of a deleted RedisFailover are gone, but the guard still has their
++// addresses. A call to such an address blocks for 20 s and more, and the pass
++// of a RedisFailover created again under the same name waits for it.
++func TestGuardSkipsAServerThatIsGone(t *testing.T) {
++	healer, _, mr := trackedHealer(t)
++	defer rfservice.SetGuardReachable(func(ip, _ string, _ *tls.Config) bool { return ip != "10.0.0.1" })()
++	mr.On("ListUsers", "10.0.0.2", "0", newPassword, mock.Anything).Once().Return(operatorUserList, nil)
++	mr.On("GetUserACL", "10.0.0.2", "0", newPassword, "rf-internal", mock.Anything).Once().Return(intactACL, nil)
++
++	healer.GuardInternalUsersOnce()
++	mr.AssertExpectations(t)
++}
++
++// A server that accepts the connection and does not answer holds up only the
++// check of its own RedisFailover: the next round skips it and returns.
++func TestGuardDoesNotQueueBehindASlowServer(t *testing.T) {
++	healer, _, mr := trackedHealer(t)
++	entered, answer := make(chan struct{}, 1), make(chan struct{})
++	mr.On("ListUsers", "10.0.0.1", "0", newPassword, mock.Anything).Once().
++		Run(func(mock.Arguments) { entered <- struct{}{}; <-answer }).Return(operatorUserList, nil)
++	mr.On("ListUsers", "10.0.0.2", "0", newPassword, mock.Anything).Once().Return(operatorUserList, nil)
++	mr.On("GetUserACL", mock.Anything, "0", newPassword, "rf-internal", mock.Anything).Return(intactACL, nil)
++
++	first, second := make(chan struct{}), make(chan struct{})
++	go func() { healer.GuardInternalUsersOnce(); close(first) }()
++	<-entered
++	go func() { healer.GuardInternalUsersOnce(); close(second) }()
++	select {
++	case <-second:
++	case <-time.After(5 * time.Second):
++		require.Fail(t, "the second round waits for the first")
++	}
++	close(answer)
++	<-first
++	mr.AssertExpectations(t)
++}
++
++// The probe completes the TLS handshake: a server logs a warning for every
++// connection cut short, and the guard probes it each two seconds.
++func TestGuardProbeCompletesTheTLSHandshake(t *testing.T) {
++	// Only for its certificate.
++	server := httptest.NewTLSServer(nil)
++	defer server.Close()
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	host, port, err := net.SplitHostPort(listener.Addr().String())
++	require.NoError(t, err)
++	handshake := make(chan error, 1)
++	go func() {
++		conn, err := listener.Accept()
++		if err == nil {
++			err = tls.Server(conn, server.TLS).Handshake()
++			_ = conn.Close()
++		}
++		handshake <- err
++	}()
++
++	require.True(t, rfservice.GuardReachable(host, port, &tls.Config{InsecureSkipVerify: true}))
++	require.NoError(t, <-handshake)
++	require.NoError(t, listener.Close())
++	require.False(t, rfservice.GuardReachable(host, port, nil))
++}
+diff --git a/operator/redisfailover/service/password.go b/operator/redisfailover/service/password.go
+index e056724..c0b509f 100644
+--- a/operator/redisfailover/service/password.go
++++ b/operator/redisfailover/service/password.go
+@@ -1445,15 +1445,20 @@ func guardKey(rf *redisfailoverv1.RedisFailover) string {
+ 	return rf.Namespace + "/" + rf.Name
+ }
+ 
+-// lock takes the lock of one RedisFailover and returns its unlock.
+-func (g *internalUserGuard) lock(key string) func() {
++func (g *internalUserGuard) lockOf(key string) *sync.Mutex {
+ 	g.mu.Lock()
++	defer g.mu.Unlock()
+ 	m, ok := g.locks[key]
+ 	if !ok {
+ 		m = &sync.Mutex{}
+ 		g.locks[key] = m
+ 	}
+-	g.mu.Unlock()
++	return m
++}
++
++// lock takes the lock of one RedisFailover and returns its unlock.
++func (g *internalUserGuard) lock(key string) func() {
++	m := g.lockOf(key)
+ 	m.Lock()
+ 	return m.Unlock
+ }
+@@ -1482,6 +1487,26 @@ var (
+ 	// after it was deleted or this operator lost the leadership.
+ 	guardTTL = 5 * time.Minute
+ 	guardNow = time.Now
++	// guardReachable reports whether the server accepts connections. The
++	// addresses are those of the last pass: a pod that is gone since, as of a
++	// deleted RedisFailover, takes the redis client 20 s and more per call,
++	// with the lock the next pass needs held. With TLS it completes the
++	// handshake, as the server logs a warning for each one cut short.
++	guardReachable = func(ip, port string, tlsConfig *tls.Config) bool {
++		var conn net.Conn
++		var err error
++		dialer := &net.Dialer{Timeout: 2 * time.Second}
++		if tlsConfig != nil {
++			conn, err = tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(ip, port), tlsConfig)
++		} else {
++			conn, err = dialer.Dial("tcp", net.JoinHostPort(ip, port))
++		}
++		if err != nil {
++			return false
++		}
++		_ = conn.Close()
++		return true
++	}
+ )
+ 
+ func newInternalUserGuard() *internalUserGuard {
+@@ -1516,7 +1541,8 @@ func (g *internalUserGuard) snapshot() map[string]guardTarget {
+ }
+ 
+ // RunInternalUserGuard calls GuardInternalUsersOnce every guardInterval
+-// until stop is closed.
++// until stop is closed. It does not wait for the previous call: a slow
++// RedisFailover is skipped while it is being checked and holds up no other.
+ func (r *RedisFailoverHealer) RunInternalUserGuard(stop <-chan struct{}) {
+ 	ticker := time.NewTicker(guardInterval)
+ 	defer ticker.Stop()
+@@ -1525,7 +1551,7 @@ func (r *RedisFailoverHealer) RunInternalUserGuard(stop <-chan struct{}) {
+ 		case <-stop:
+ 			return
+ 		case <-ticker.C:
+-			r.GuardInternalUsersOnce()
++			go r.GuardInternalUsersOnce()
+ 		}
+ 	}
+ }
+@@ -1541,21 +1567,34 @@ func (r *RedisFailoverHealer) RunInternalUserGuard(stop <-chan struct{}) {
+ // cannot reach, or that no longer takes the password the last pass saw (a
+ // mint in between), is left to the next pass.
+ func (r *RedisFailoverHealer) GuardInternalUsersOnce() {
++	var wg sync.WaitGroup
+ 	for key := range r.guard.snapshot() {
+-		r.guardOne(key)
++		wg.Add(1)
++		go func(key string) {
++			defer wg.Done()
++			r.guardOne(key)
++		}(key)
+ 	}
++	wg.Wait()
+ }
+ 
+ // guardOne checks one RedisFailover under its lock, with what the last pass
+-// left once that pass is over.
++// left. While a pass or an earlier check holds the lock it does nothing.
+ func (r *RedisFailoverHealer) guardOne(key string) {
+-	defer r.guard.lock(key)()
++	m := r.guard.lockOf(key)
++	if !m.TryLock() {
++		return
++	}
++	defer m.Unlock()
+ 	t, ok := r.guard.snapshot()[key]
+ 	if !ok {
+ 		return
+ 	}
+ 	repaired := false
+ 	for _, ip := range t.servers {
++		if !guardReachable(ip, t.port, t.tlsConfig) {
++			continue
++		}
+ 		if err := r.purgeForeignUsers(ip, t.port, t.auth, t.tlsConfig, r.logger); err != nil {
+ 			r.logger.Warningf("Could not delete foreign ACL users of %s: %v", key, err)
+ 		}
