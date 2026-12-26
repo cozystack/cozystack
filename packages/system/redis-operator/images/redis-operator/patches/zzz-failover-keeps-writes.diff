@@ -1,0 +1,685 @@
+# Downstream: lose no acknowledged write when the roll moves the master role.
+#
+# After SENTINEL FAILOVER the old master stays a master for about ten more
+# seconds, until a Sentinel turns it into a replica. Clients that stay
+# connected keep writing to it, and those writes are dropped when it starts to
+# follow the new master. The roll now holds writes on the old master with
+# CLIENT PAUSE WRITE, waits for the replicas to catch up, makes the old master
+# a replica as soon as another one is promoted, and then moves the labels and
+# disconnects its clients so they look up the new master. A replica that stays
+# behind puts the failover off to a later pass, and a Sentinel in TILT mode,
+# which would sit on the failover, is not asked. The pause ends by itself after
+# three seconds if the operator does not end it.
+#
+# There is no upstream change to carry: v3.3.5 deletes the stale master and
+# sends no failover. It applies after zz-roll-repairs-sentinels.diff, on top of
+# the failover zz-password-rotation.diff adds, and retires with it.
+diff --git a/mocks/service/redis/Client.go b/mocks/service/redis/Client.go
+index 9190d87..073a701 100644
+--- a/mocks/service/redis/Client.go
++++ b/mocks/service/redis/Client.go
+@@ -6,6 +6,7 @@ import (
+ 	mock "github.com/stretchr/testify/mock"
+ 
+ 	tls "crypto/tls"
++	"time"
+ 
+ 	redis "github.com/freshworks/redis-operator/service/redis"
+ )
+@@ -455,6 +456,76 @@ func (_m *Client) KillClients(ip string, port string, auth string, ids []string,
+ 	return ret.Error(0)
+ }
+ 
++// ReplicationOffset provides a mock function with given fields: ip, port, auth, tlsConfig
++func (_m *Client) ReplicationOffset(ip string, port string, auth string, tlsConfig *tls.Config) (int64, error) {
++	ret := _m.Called(ip, port, auth, tlsConfig)
++
++	if len(ret) == 0 {
++		panic("no return value specified for ReplicationOffset")
++	}
++
++	if rf, ok := ret.Get(0).(func(string, string, string, *tls.Config) (int64, error)); ok {
++		return rf(ip, port, auth, tlsConfig)
++	}
++	return ret.Get(0).(int64), ret.Error(1)
++}
++
++// SentinelInTilt provides a mock function with given fields: ip, tlsConfig
++func (_m *Client) SentinelInTilt(ip string, tlsConfig *tls.Config) (bool, error) {
++	ret := _m.Called(ip, tlsConfig)
++
++	if len(ret) == 0 {
++		panic("no return value specified for SentinelInTilt")
++	}
++
++	if rf, ok := ret.Get(0).(func(string, *tls.Config) (bool, error)); ok {
++		return rf(ip, tlsConfig)
++	}
++	return ret.Bool(0), ret.Error(1)
++}
++
++// PauseWrites provides a mock function with given fields: ip, port, auth, timeout, tlsConfig
++func (_m *Client) PauseWrites(ip string, port string, auth string, timeout time.Duration, tlsConfig *tls.Config) error {
++	ret := _m.Called(ip, port, auth, timeout, tlsConfig)
++
++	if len(ret) == 0 {
++		panic("no return value specified for PauseWrites")
++	}
++
++	if rf, ok := ret.Get(0).(func(string, string, string, time.Duration, *tls.Config) error); ok {
++		return rf(ip, port, auth, timeout, tlsConfig)
++	}
++	return ret.Error(0)
++}
++
++// ResumeWrites provides a mock function with given fields: ip, port, auth, tlsConfig
++func (_m *Client) ResumeWrites(ip string, port string, auth string, tlsConfig *tls.Config) error {
++	ret := _m.Called(ip, port, auth, tlsConfig)
++
++	if len(ret) == 0 {
++		panic("no return value specified for ResumeWrites")
++	}
++
++	if rf, ok := ret.Get(0).(func(string, string, string, *tls.Config) error); ok {
++		return rf(ip, port, auth, tlsConfig)
++	}
++	return ret.Error(0)
++}
++
++// DisconnectClients provides a mock function with given fields: ip, port, auth, tlsConfig
++func (_m *Client) DisconnectClients(ip string, port string, auth string, tlsConfig *tls.Config) error {
++	ret := _m.Called(ip, port, auth, tlsConfig)
++
++	if len(ret) == 0 {
++		panic("no return value specified for DisconnectClients")
++	}
++
++	if rf, ok := ret.Get(0).(func(string, string, string, *tls.Config) error); ok {
++		return rf(ip, port, auth, tlsConfig)
++	}
++	return ret.Error(0)
++}
++
+ // DeleteUsers provides a mock function with given fields: ip, port, auth, users, tlsConfig
+ func (_m *Client) DeleteUsers(ip string, port string, auth string, users []string, tlsConfig *tls.Config) error {
+ 	ret := _m.Called(ip, port, auth, users, tlsConfig)
+diff --git a/operator/redisfailover/service/export_test.go b/operator/redisfailover/service/export_test.go
+index 80ec75c..5ac87db 100644
+--- a/operator/redisfailover/service/export_test.go
++++ b/operator/redisfailover/service/export_test.go
+@@ -5,9 +5,9 @@ import "time"
+ // SetFailoverTiming shortens FailoverMaster's wait for the tests and returns
+ // a function restoring it.
+ func SetFailoverTiming(timeout, poll time.Duration) func() {
+-	oldTimeout, oldPoll := failoverTimeout, failoverPoll
+-	failoverTimeout, failoverPoll = timeout, poll
+-	return func() { failoverTimeout, failoverPoll = oldTimeout, oldPoll }
++	oldTimeout, oldPoll, oldCatchUp := failoverTimeout, failoverPoll, failoverCatchUp
++	failoverTimeout, failoverPoll, failoverCatchUp = timeout, poll, timeout
++	return func() { failoverTimeout, failoverPoll, failoverCatchUp = oldTimeout, oldPoll, oldCatchUp }
+ }
+ 
+ // GenerateRedisConfigMapForTest exposes generateRedisConfigMap.
+diff --git a/operator/redisfailover/service/password.go b/operator/redisfailover/service/password.go
+index 69ff8b2..943c89d 100644
+--- a/operator/redisfailover/service/password.go
++++ b/operator/redisfailover/service/password.go
+@@ -1012,7 +1012,8 @@ func useInternalAuth(spec *corev1.PodSpec, rf *redisfailoverv1.RedisFailover, ex
+ // pods, so the master Service follows at once rather than at the next check.
+ // The pod roll calls it instead of deleting a stale master: the old master
+ // is then a replica, and is rolled as one on a later pass, so writes pause
+-// only for the switch instead of for failure detection.
++// only for the switch instead of for failure detection, and no acknowledged
++// write is lost.
+ func (r *RedisFailoverHealer) FailoverMaster(rf *redisfailoverv1.RedisFailover) error {
+ 	tlsConfig, err := tlsConfigFor(r.k8sService, rf)
+ 	if err != nil {
+@@ -1025,6 +1026,30 @@ func (r *RedisFailoverHealer) FailoverMaster(rf *redisfailoverv1.RedisFailover)
+ 	if len(sentinels) == 0 {
+ 		return errors.New("no running Sentinel to fail the master over")
+ 	}
++	password, err := k8s.GetRedisPassword(r.k8sService, rf)
++	if err != nil {
++		return err
++	}
++	pods, err := runningPods(r.k8sService.GetStatefulSetPods(rf.Namespace, GetRedisName(rf)))
++	if err != nil {
++		return err
++	}
++	port := getRedisPort(rf.Spec.Redis.Port)
++	// The old master goes on taking writes until it becomes a replica, and
++	// then drops every write the new master never saw. Hold the writes back
++	// meanwhile. Without the pause (Redis before 6.2 has none) only the
++	// writes of that short moment are lost, so a failure is no reason to stop.
++	paused := ""
++	resume := func() {
++		if paused == "" {
++			return
++		}
++		if err := r.redisClient.ResumeWrites(paused, port, password, tlsConfig); err != nil {
++			r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Could not resume writes on %s, they resume in %s: %s", paused, failoverPause, err)
++		}
++		paused = ""
++	}
++	defer resume()
+ 	// Ask the first Sentinel that answers and accepts. Only a refusal moves
+ 	// on to the next one: after any other error the failover may be running.
+ 	sip, old := "", ""
+@@ -1036,7 +1061,38 @@ func (r *RedisFailoverHealer) FailoverMaster(rf *redisfailoverv1.RedisFailover)
+ 			refused = errors.Join(refused, fmt.Errorf("sentinel %s: %w", ip, err))
+ 			continue
+ 		}
++		// In TILT mode it would sit on the failover until long after the
++		// pause has ended.
++		tilt, err := r.redisClient.SentinelInTilt(ip, tlsConfig)
++		if err == nil && tilt {
++			err = errors.New("in TILT mode")
++		}
++		if err != nil {
++			refused = errors.Join(refused, fmt.Errorf("sentinel %s: %w", ip, err))
++			continue
++		}
+ 		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Infof("Moving the master role off %s before rolling it", monitored)
++		if paused == "" {
++			var refusal interface{ RedisError() }
++			if err := r.redisClient.PauseWrites(monitored, port, password, failoverPause, tlsConfig); err != nil && !errors.As(err, &refusal) {
++				// No answer: the pause may be on.
++				paused = monitored
++				return err
++			} else if err != nil {
++				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Could not pause writes on %s for the failover: %s", monitored, err)
++			} else {
++				paused = monitored
++				// A replica that is behind would be promoted without the
++				// tail of the stream. Try again on a later pass.
++				if err := r.waitForReplicas(pods, monitored, port, password, tlsConfig); err != nil {
++					return fmt.Errorf("not failing over, a write could be lost: %w", err)
++				}
++				// The wait used up part of the pause.
++				if err := r.redisClient.PauseWrites(monitored, port, password, failoverPause, tlsConfig); err != nil {
++					return err
++				}
++			}
++		}
+ 		err = r.redisClient.SentinelFailover(ip, rf.MasterName(), tlsConfig)
+ 		if err != nil && strings.Contains(err.Error(), "NOGOODSLAVE") {
+ 			refused = errors.Join(refused, fmt.Errorf("sentinel %s: %w", ip, err))
+@@ -1051,44 +1107,121 @@ func (r *RedisFailoverHealer) FailoverMaster(rf *redisfailoverv1.RedisFailover)
+ 	if sip == "" {
+ 		return refused
+ 	}
+-	current := old
+-	for deadline := time.Now().Add(failoverTimeout); current == old; {
+-		if time.Now().After(deadline) {
+-			return fmt.Errorf("the Sentinels still name %s as master %s after the failover", old, failoverTimeout)
++	deadline := time.Now().Add(failoverTimeout)
++	// Demote the old master as soon as a replica is promoted. The Sentinels
++	// do that only about ten seconds later.
++	promoted := ""
++	for promoted == "" {
++		for _, pod := range pods {
++			if ip := pod.Status.PodIP; ip != old {
++				if isMaster, err := r.redisClient.IsMaster(ip, port, password, tlsConfig); err == nil && isMaster {
++					promoted = ip
++					break
++				}
++			}
+ 		}
+-		time.Sleep(failoverPoll)
+-		if current, _, err = r.redisClient.GetSentinelMonitor(sip, rf.MasterName(), tlsConfig); err != nil {
+-			return err
++		if promoted == "" {
++			if time.Now().After(deadline) {
++				return fmt.Errorf("no replica of %s was promoted %s after the failover", old, failoverTimeout)
++			}
++			time.Sleep(failoverPoll)
+ 		}
+ 	}
+-	pods, err := runningPods(r.k8sService.GetStatefulSetPods(rf.Namespace, GetRedisName(rf)))
+-	if err != nil {
+-		return err
++	// The replica is the master now whatever happens to the old one, so from
++	// here on a failure must not leave the Service on the old master.
++	if err := r.redisClient.MakeSlaveOfWithPort(old, port, promoted, port, password, tlsConfig); err != nil {
++		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Could not make %s a replica of %s, the Sentinels will: %s", old, promoted, err)
+ 	}
++	resume()
+ 	// The master label first, so the master Service never selects nothing.
+ 	for _, pod := range pods {
+-		if pod.Status.PodIP == current {
++		if pod.Status.PodIP == promoted {
+ 			if err := r.setMasterLabelIfNecessary(rf.Namespace, pod); err != nil {
+ 				return err
+ 			}
+ 		}
+ 	}
+ 	for _, pod := range pods {
+-		if pod.Status.PodIP != current {
++		if pod.Status.PodIP != promoted {
+ 			if err := r.setSlaveLabelIfNecessary(rf.Namespace, pod); err != nil {
+ 				return err
+ 			}
+ 		}
+ 	}
++	// The Sentinels disconnect the clients only from a master they demote
++	// themselves. A client left here would get READONLY errors until the pod
++	// is rolled. The second time is for one that reconnected before the
++	// Service followed the labels.
++	disconnect := func() {
++		if err := r.redisClient.DisconnectClients(old, port, password, tlsConfig); err != nil {
++			r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Could not disconnect the clients from %s: %s", old, err)
++		}
++	}
++	disconnect()
++	defer disconnect()
++	for current := old; current == old; {
++		if time.Now().After(deadline) {
++			return fmt.Errorf("the Sentinels still name %s as master %s after the failover", old, failoverTimeout)
++		}
++		time.Sleep(failoverPoll)
++		if current, _, err = r.redisClient.GetSentinelMonitor(sip, rf.MasterName(), tlsConfig); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// waitForReplicas waits until every replica has applied what the master had
++// written when its writes were paused. The Sentinel picks the replica itself,
++// so all of them have to be there.
++func (r *RedisFailoverHealer) waitForReplicas(pods []corev1.Pod, master, port, password string, tlsConfig *tls.Config) error {
++	deadline := time.Now().Add(failoverCatchUp)
++	want, err := r.redisClient.ReplicationOffset(master, port, password, tlsConfig)
++	if err != nil {
++		return err
++	}
++	for _, pod := range pods {
++		ip := pod.Status.PodIP
++		if ip == master {
++			continue
++		}
++		for {
++			have, err := r.redisClient.ReplicationOffset(ip, port, password, tlsConfig)
++			// An answer this late may come after the pause has ended, with
++			// writes on the master that want does not count.
++			if err == nil && time.Now().After(deadline.Add(failoverPoll)) {
++				return fmt.Errorf("replica %s answered too late", ip)
++			}
++			if err == nil && have >= want {
++				break
++			}
++			if time.Now().After(deadline) {
++				if err != nil {
++					return fmt.Errorf("replica %s: %w", ip, err)
++				}
++				return fmt.Errorf("replica %s is %d bytes behind", ip, want-have)
++			}
++			time.Sleep(failoverPoll)
++		}
++	}
+ 	return nil
+ }
+ 
+ // Variables so the tests need not wait.
+ var (
+ 	failoverTimeout = 30 * time.Second
+-	failoverPoll    = 500 * time.Millisecond
++	failoverPoll    = 50 * time.Millisecond
++	failoverCatchUp = time.Second
+ )
+ 
++// failoverPause bounds how long a failover may hold writes back. A promotion
++// takes a fraction of a second; when it takes longer, or the operator dies in
++// between, the server takes writes again by itself. The pause also holds the
++// PUBLISH of the Sentinels and the PING behind it, so it has to stay below
++// their down-after-milliseconds (5 s by default), or they fail over a healthy
++// master.
++const failoverPause = 3 * time.Second
++
+ // runningPods keeps the pods that are running, not being deleted, and have
+ // an IP, the ones a server or Sentinel can be reached on.
+ func runningPods(list *corev1.PodList, err error) ([]corev1.Pod, error) {
+diff --git a/operator/redisfailover/service/password_test.go b/operator/redisfailover/service/password_test.go
+index f04f352..bbc84b6 100644
+--- a/operator/redisfailover/service/password_test.go
++++ b/operator/redisfailover/service/password_test.go
+@@ -370,23 +370,44 @@ func TestFailoverMasterMovesTheRoleThenTheLabels(t *testing.T) {
+ 	ms.On("UpdatePodLabels", namespace, "rfr-0", mock.MatchedBy(func(l map[string]string) bool { return l["redisfailovers-role"] == "slave" })).Run(calls.add("slave rfr-0")).Return(nil)
+ 
+ 	mr := &mRedisService.Client{}
++	mr.On("SentinelInTilt", mock.Anything, mock.Anything).Return(false, nil)
+ 	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Once().Return("10.0.0.1", "6379", nil)
++	mr.On("PauseWrites", "10.0.0.1", "0", newPassword, mock.Anything, mock.Anything).Run(calls.add("pause")).Twice().Return(nil)
++	mr.On("ReplicationOffset", "10.0.0.1", "0", newPassword, mock.Anything).Return(int64(100), nil)
++	mr.On("ReplicationOffset", "10.0.0.2", "0", newPassword, mock.Anything).Once().Return(int64(90), nil)
++	mr.On("ReplicationOffset", "10.0.0.2", "0", newPassword, mock.Anything).Return(int64(100), nil)
+ 	mr.On("SentinelFailover", "10.0.1.1", rf.MasterName(), mock.Anything).Run(calls.add("failover")).Once().Return(nil)
++	mr.On("IsMaster", "10.0.0.2", "0", newPassword, mock.Anything).Once().Return(false, nil)
++	mr.On("IsMaster", "10.0.0.2", "0", newPassword, mock.Anything).Once().Return(true, nil)
++	mr.On("MakeSlaveOfWithPort", "10.0.0.1", "0", "10.0.0.2", "0", newPassword, mock.Anything).Run(calls.add("demote")).Once().Return(nil)
++	mr.On("ResumeWrites", "10.0.0.1", "0", newPassword, mock.Anything).Run(calls.add("resume")).Once().Return(nil)
++	mr.On("DisconnectClients", "10.0.0.1", "0", newPassword, mock.Anything).Run(calls.add("disconnect")).Twice().Return(nil)
+ 	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Once().Return("10.0.0.1", "6379", nil)
+-	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Once().Return("10.0.0.2", "6379", nil)
++	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Run(calls.add("sentinel")).Once().Return("10.0.0.2", "6379", nil)
+ 
+ 	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy)
+ 	assert.NoError(healer.FailoverMaster(rf))
+-	assert.Equal([]string{"failover", "master rfr-1", "slave rfr-0"}, []string(calls))
++	// The demotion before the resume: a held write must meet a replica.
++	assert.Equal([]string{"pause", "pause", "failover", "demote", "resume", "master rfr-1", "slave rfr-0", "disconnect", "sentinel", "disconnect"}, []string(calls))
+ 	ms.AssertNotCalled(t, "DeletePod", mock.Anything, mock.Anything)
+ }
+ 
++// redisReply is an error the server itself answered with.
++type redisReply string
++
++func (e redisReply) Error() string { return string(e) }
++func (redisReply) RedisError()     {}
++
+ // A Sentinel that does not answer or knows no replica yet is passed over.
+ func TestFailoverMasterAsksTheNextSentinel(t *testing.T) {
+ 	for name, first := range map[string]func(*mRedisService.Client, string){
+ 		"no answer": func(mr *mRedisService.Client, master string) {
+ 			mr.On("GetSentinelMonitor", "10.0.1.1", master, mock.Anything).Return("", "", errors.New("i/o timeout"))
+ 		},
++		"tilt": func(mr *mRedisService.Client, master string) {
++			mr.On("GetSentinelMonitor", "10.0.1.1", master, mock.Anything).Return("10.0.0.1", "6379", nil)
++			mr.On("SentinelInTilt", "10.0.1.1", mock.Anything).Return(true, nil)
++		},
+ 		"refusal": func(mr *mRedisService.Client, master string) {
+ 			mr.On("GetSentinelMonitor", "10.0.1.1", master, mock.Anything).Return("10.0.0.1", "6379", nil)
+ 			mr.On("SentinelFailover", "10.0.1.1", master, mock.Anything).Once().Return(errors.New("NOGOODSLAVE No suitable replica to promote"))
+@@ -399,29 +420,126 @@ func TestFailoverMasterAsksTheNextSentinel(t *testing.T) {
+ 			ms.On("UpdatePodLabels", namespace, mock.Anything, mock.Anything).Return(nil)
+ 			mr := &mRedisService.Client{}
+ 			first(mr, rf.MasterName())
++			mr.On("SentinelInTilt", mock.Anything, mock.Anything).Return(false, nil)
+ 			mr.On("GetSentinelMonitor", "10.0.1.2", rf.MasterName(), mock.Anything).Once().Return("10.0.0.1", "6379", nil)
+ 			mr.On("SentinelFailover", "10.0.1.2", rf.MasterName(), mock.Anything).Once().Return(nil)
+ 			mr.On("GetSentinelMonitor", "10.0.1.2", rf.MasterName(), mock.Anything).Return("10.0.0.2", "6379", nil)
++			// A server that cannot pause writes is failed over all the same.
++			mr.On("PauseWrites", "10.0.0.1", "0", newPassword, mock.Anything, mock.Anything).Return(redisReply("ERR syntax error"))
++			mr.On("IsMaster", "10.0.0.2", "0", newPassword, mock.Anything).Return(true, nil)
++			mr.On("MakeSlaveOfWithPort", "10.0.0.1", "0", "10.0.0.2", "0", newPassword, mock.Anything).Once().Return(nil)
++			mr.On("DisconnectClients", "10.0.0.1", "0", newPassword, mock.Anything).Return(nil)
+ 			assert.NoError(t, rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy).FailoverMaster(rf))
+-			mr.AssertNumberOfCalls(t, "SentinelFailover", map[string]int{"no answer": 1, "refusal": 2}[name])
++			mr.AssertNumberOfCalls(t, "SentinelFailover", map[string]int{"no answer": 1, "tilt": 1, "refusal": 2}[name])
++		})
++	}
++}
++
++// A replica that is behind, or does not answer, would take over without the
++// last writes: the master gets its writes back and keeps the role.
++func TestFailoverMasterWaitsForTheReplicas(t *testing.T) {
++	for name, err := range map[string]error{"behind": nil, "no answer": errors.New("i/o timeout")} {
++		t.Run(name, func(t *testing.T) {
++			defer rfservice.SetFailoverTiming(20*time.Millisecond, time.Millisecond)()
++			rf := authRF()
++			ms := authServices(rf, newPassword, internalPassword, redisConf(rf, newPassword, internalPassword))
++			mr := &mRedisService.Client{}
++			mr.On("SentinelInTilt", mock.Anything, mock.Anything).Return(false, nil)
++			mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Return("10.0.0.1", "6379", nil)
++			mr.On("PauseWrites", "10.0.0.1", "0", newPassword, mock.Anything, mock.Anything).Once().Return(nil)
++			mr.On("ReplicationOffset", "10.0.0.1", "0", newPassword, mock.Anything).Return(int64(100), nil)
++			mr.On("ReplicationOffset", "10.0.0.2", "0", newPassword, mock.Anything).Return(int64(90), err)
++			mr.On("ResumeWrites", "10.0.0.1", "0", newPassword, mock.Anything).Once().Return(nil)
++
++			assert.ErrorContains(t, rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy).FailoverMaster(rf), "not failing over")
++			mr.AssertExpectations(t)
++			mr.AssertNotCalled(t, "SentinelFailover", mock.Anything, mock.Anything, mock.Anything)
+ 		})
+ 	}
+ }
+ 
++// A replica that hung through the pause answers with an offset that was enough
++// when the pause began. The master has taken writes again since.
++func TestFailoverMasterDistrustsALateReplica(t *testing.T) {
++	defer rfservice.SetFailoverTiming(20*time.Millisecond, time.Millisecond)()
++	rf := authRF()
++	ms := authServices(rf, newPassword, internalPassword, redisConf(rf, newPassword, internalPassword))
++	mr := &mRedisService.Client{}
++	mr.On("SentinelInTilt", mock.Anything, mock.Anything).Return(false, nil)
++	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Return("10.0.0.1", "6379", nil)
++	mr.On("PauseWrites", "10.0.0.1", "0", newPassword, mock.Anything, mock.Anything).Once().Return(nil)
++	mr.On("ReplicationOffset", "10.0.0.1", "0", newPassword, mock.Anything).Return(int64(100), nil)
++	mr.On("ReplicationOffset", "10.0.0.2", "0", newPassword, mock.Anything).After(60*time.Millisecond).Return(int64(100), nil)
++	mr.On("ResumeWrites", "10.0.0.1", "0", newPassword, mock.Anything).Once().Return(nil)
++
++	assert.ErrorContains(t, rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy).FailoverMaster(rf), "answered too late")
++	mr.AssertExpectations(t)
++	mr.AssertNotCalled(t, "SentinelFailover", mock.Anything, mock.Anything, mock.Anything)
++}
++
++// No answer to the pause is not a server without one: writes may or may not
++// be held, so nothing is failed over.
++func TestFailoverMasterStopsWhenThePauseIsNotAnswered(t *testing.T) {
++	rf := authRF()
++	ms := authServices(rf, newPassword, internalPassword, redisConf(rf, newPassword, internalPassword))
++	mr := &mRedisService.Client{}
++	mr.On("SentinelInTilt", mock.Anything, mock.Anything).Return(false, nil)
++	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Return("10.0.0.1", "6379", nil)
++	mr.On("PauseWrites", "10.0.0.1", "0", newPassword, mock.Anything, mock.Anything).Once().Return(errors.New("i/o timeout"))
++	mr.On("ResumeWrites", "10.0.0.1", "0", newPassword, mock.Anything).Once().Return(nil)
++
++	assert.Error(t, rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy).FailoverMaster(rf))
++	mr.AssertExpectations(t)
++	mr.AssertNotCalled(t, "SentinelFailover", mock.Anything, mock.Anything, mock.Anything)
++}
++
++// Once the replica is promoted the Service has to follow it, whatever the old
++// master or the Sentinel answers.
++func TestFailoverMasterMovesTheLabelsPastLateErrors(t *testing.T) {
++	defer rfservice.SetFailoverTiming(20*time.Millisecond, time.Millisecond)()
++	rf := authRF()
++	ms := authServices(rf, newPassword, internalPassword, redisConf(rf, newPassword, internalPassword))
++	var calls recorder
++	ms.On("UpdatePodLabels", namespace, "rfr-1", mock.Anything).Run(calls.add("rfr-1")).Return(nil)
++	ms.On("UpdatePodLabels", namespace, "rfr-0", mock.Anything).Run(calls.add("rfr-0")).Return(nil)
++	mr := &mRedisService.Client{}
++	mr.On("SentinelInTilt", mock.Anything, mock.Anything).Return(false, nil)
++	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Once().Return("10.0.0.1", "6379", nil)
++	mr.On("PauseWrites", "10.0.0.1", "0", newPassword, mock.Anything, mock.Anything).Return(nil)
++	mr.On("ReplicationOffset", mock.Anything, "0", newPassword, mock.Anything).Return(int64(100), nil)
++	mr.On("SentinelFailover", "10.0.1.1", rf.MasterName(), mock.Anything).Return(nil)
++	mr.On("IsMaster", "10.0.0.2", "0", newPassword, mock.Anything).Return(true, nil)
++	mr.On("MakeSlaveOfWithPort", "10.0.0.1", "0", "10.0.0.2", "0", newPassword, mock.Anything).Return(errors.New("i/o timeout"))
++	mr.On("ResumeWrites", "10.0.0.1", "0", newPassword, mock.Anything).Return(nil)
++	mr.On("DisconnectClients", "10.0.0.1", "0", newPassword, mock.Anything).Return(nil)
++	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Return("", "", errors.New("i/o timeout"))
++
++	assert.Error(t, rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy).FailoverMaster(rf))
++	assert.Equal(t, []string{"rfr-1", "rfr-0"}, []string(calls))
++}
++
+ func TestFailoverMasterGivesUpWhenTheRoleDoesNotMove(t *testing.T) {
+ 	defer rfservice.SetFailoverTiming(20*time.Millisecond, time.Millisecond)()
+ 	rf := authRF()
+ 	ms := authServices(rf, newPassword, internalPassword, redisConf(rf, newPassword, internalPassword))
+ 	mr := &mRedisService.Client{}
++	mr.On("SentinelInTilt", mock.Anything, mock.Anything).Return(false, nil)
+ 	mr.On("GetSentinelMonitor", "10.0.1.1", rf.MasterName(), mock.Anything).Return("10.0.0.1", "6379", nil)
+ 	// A failover already running is waited for, not an error.
+ 	mr.On("SentinelFailover", "10.0.1.1", rf.MasterName(), mock.Anything).Return(errors.New("INPROG Failover already in progress"))
++	mr.On("PauseWrites", "10.0.0.1", "0", newPassword, mock.Anything, mock.Anything).Return(nil)
++	mr.On("ReplicationOffset", mock.Anything, "0", newPassword, mock.Anything).Return(int64(100), nil)
++	mr.On("IsMaster", "10.0.0.2", "0", newPassword, mock.Anything).Return(false, nil)
++	// Nobody took over: the old master stays the master and takes writes.
++	mr.On("ResumeWrites", "10.0.0.1", "0", newPassword, mock.Anything).Once().Return(nil)
+ 
+ 	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy)
+ 	err := healer.FailoverMaster(rf)
+ 	if assert.Error(t, err) {
+-		assert.True(t, strings.Contains(err.Error(), "still name"), err.Error())
++		assert.True(t, strings.Contains(err.Error(), "no replica of 10.0.0.1 was promoted"), err.Error())
+ 	}
++	mr.AssertCalled(t, "ResumeWrites", "10.0.0.1", "0", newPassword, mock.Anything)
++	mr.AssertNotCalled(t, "MakeSlaveOfWithPort", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+ 	ms.AssertNotCalled(t, "UpdatePodLabels", mock.Anything, mock.Anything, mock.Anything)
+ }
+ 
+diff --git a/service/redis/client.go b/service/redis/client.go
+index f11c0d0..3fe12d4 100644
+--- a/service/redis/client.go
++++ b/service/redis/client.go
+@@ -9,6 +9,7 @@ import (
+ 	"regexp"
+ 	"strconv"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/freshworks/redis-operator/log"
+ 	"github.com/freshworks/redis-operator/metrics"
+@@ -37,12 +38,17 @@ type Client interface {
+ 	ChangeClientPassword(ip, port, auth, password string, reset []ACLUser, deleteUsers, killUsers []string, tlsConfig *tls.Config) error
+ 	ListClients(ip, port, auth string, tlsConfig *tls.Config) ([]ClientInfo, error)
+ 	KillClients(ip, port, auth string, ids []string, tlsConfig *tls.Config) error
++	ReplicationOffset(ip, port, auth string, tlsConfig *tls.Config) (int64, error)
++	PauseWrites(ip, port, auth string, timeout time.Duration, tlsConfig *tls.Config) error
++	ResumeWrites(ip, port, auth string, tlsConfig *tls.Config) error
++	DisconnectClients(ip, port, auth string, tlsConfig *tls.Config) error
+ 	GetUserACL(ip, port, auth, user string, tlsConfig *tls.Config) (UserACL, error)
+ 	GetMasterAuth(ip, port, auth string, tlsConfig *tls.Config) (user, password string, err error)
+ 	GetClientUsers(ip, port, auth string, tlsConfig *tls.Config) (map[string][]string, error)
+ 	SetSentinelAuth(ip, masterName, user, password string, tlsConfig *tls.Config) error
+ 	SetMasterAuth(ip, port, auth, user, password string, tlsConfig *tls.Config) error
+ 	SentinelFailover(ip, masterName string, tlsConfig *tls.Config) error
++	SentinelInTilt(ip string, tlsConfig *tls.Config) (bool, error)
+ 	SetCustomRedisConfig(ip string, port string, configs []string, password string, tlsConfig *tls.Config) error
+ 	SlaveIsReady(ip, port, password string, tlsConfig *tls.Config) (bool, error)
+ 	SentinelCheckQuorum(ip, masterName string, tlsConfig *tls.Config) error
+@@ -671,6 +677,107 @@ func (c *client) KillClients(ip, port, auth string, ids []string, tlsConfig *tls
+ 	return nil
+ }
+ 
++// SentinelInTilt reports whether a Sentinel is in TILT mode. It enters it for
++// 30 seconds after a freeze of more than two, and while in it accepts a
++// failover without acting on it.
++func (c *client) SentinelInTilt(ip string, tlsConfig *tls.Config) (bool, error) {
++	rClient := rediscli.NewClient(&rediscli.Options{
++		Addr:      net.JoinHostPort(ip, sentinelPort),
++		Password:  "",
++		DB:        0,
++		TLSConfig: tlsConfig,
++	})
++	defer func() { _ = rClient.Close() }()
++	info, err := rClient.Info(context.TODO(), "sentinel").Result()
++	if err != nil {
++		return false, err
++	}
++	return parseSentinelTilt(info), nil
++}
++
++func parseSentinelTilt(info string) bool {
++	for _, line := range strings.Split(info, "\n") {
++		if strings.TrimSpace(line) == "sentinel_tilt:1" {
++			return true
++		}
++	}
++	return false
++}
++
++// ReplicationOffset reports how far a server is in the replication stream: a
++// master what it has written, a replica what it has applied.
++func (c *client) ReplicationOffset(ip, port, auth string, tlsConfig *tls.Config) (int64, error) {
++	rClient := rediscli.NewClient(&rediscli.Options{
++		Addr:      net.JoinHostPort(ip, port),
++		Password:  auth,
++		DB:        0,
++		TLSConfig: tlsConfig,
++		// Asked while writes are paused: a server that hangs has to fail
++		// well before the pause ends.
++		DialTimeout: time.Second,
++		ReadTimeout: time.Second,
++		MaxRetries:  -1,
++	})
++	defer func() { _ = rClient.Close() }()
++	info, err := rClient.Info(context.TODO(), "replication").Result()
++	if err != nil {
++		return 0, err
++	}
++	return parseReplicationOffset(info)
++}
++
++func parseReplicationOffset(info string) (int64, error) {
++	fields := map[string]string{}
++	for _, line := range strings.Split(info, "\n") {
++		if key, value, ok := strings.Cut(strings.TrimSpace(line), ":"); ok {
++			fields[key] = value
++		}
++	}
++	key := "master_repl_offset"
++	if fields["role"] == "slave" {
++		key = "slave_repl_offset"
++	}
++	offset, err := strconv.ParseInt(fields[key], 10, 64)
++	if err != nil {
++		return 0, fmt.Errorf("no %s in INFO replication: %w", key, err)
++	}
++	return offset, nil
++}
++
++// PauseWrites makes the server hold every write until ResumeWrites or until
++// the timeout. Reads, replication and INFO go on.
++func (c *client) PauseWrites(ip, port, auth string, timeout time.Duration, tlsConfig *tls.Config) error {
++	return c.clientCommand(ip, port, auth, tlsConfig, "PAUSE", timeout.Milliseconds(), "WRITE")
++}
++
++// ResumeWrites ends PauseWrites. A write held on a server that has become a
++// replica since is refused rather than run.
++func (c *client) ResumeWrites(ip, port, auth string, tlsConfig *tls.Config) error {
++	return c.clientCommand(ip, port, auth, tlsConfig, "UNPAUSE")
++}
++
++// DisconnectClients drops every connection but the replicas', as a Sentinel
++// does to a master it turns into a replica, so clients look up the new one.
++func (c *client) DisconnectClients(ip, port, auth string, tlsConfig *tls.Config) error {
++	return c.clientCommand(ip, port, auth, tlsConfig, "KILL", "TYPE", "normal", "SKIPME", "yes")
++}
++
++func (c *client) clientCommand(ip, port, auth string, tlsConfig *tls.Config, args ...interface{}) error {
++	rClient := rediscli.NewClient(&rediscli.Options{
++		Addr:      net.JoinHostPort(ip, port),
++		Password:  auth,
++		DB:        0,
++		TLSConfig: tlsConfig,
++	})
++	defer func() { _ = rClient.Close() }()
++	if err := rClient.Do(context.TODO(), append([]interface{}{"CLIENT"}, args...)...).Err(); err != nil {
++		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.APPLY_REDIS_CONFIG, metrics.FAIL, getRedisError(err))
++		return err
++	}
++	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.APPLY_REDIS_CONFIG, metrics.SUCCESS, metrics.NOT_APPLICABLE)
++	return nil
++}
++
+ func parseClientUsers(list string) map[string][]string {
+ 	out := map[string][]string{}
+ 	for _, line := range strings.Split(list, "\n") {
+diff --git a/service/redis/password_test.go b/service/redis/password_test.go
+index 80061d4..6a65ed8 100644
+--- a/service/redis/password_test.go
++++ b/service/redis/password_test.go
+@@ -111,3 +111,21 @@ func TestParseClients(t *testing.T) {
+ 		{ID: "6", Host: "/tmp/redis.sock", User: "rf-internal", Flags: "N"},
+ 	}, parseClients(list))
+ }
++
++func TestParseReplicationOffset(t *testing.T) {
++	for info, want := range map[string]int64{
++		"# Replication\r\nrole:master\r\nmaster_repl_offset:120\r\n":                       120,
++		"# Replication\r\nrole:slave\r\nslave_repl_offset:90\r\nmaster_repl_offset:95\r\n": 90,
++	} {
++		got, err := parseReplicationOffset(info)
++		assert.NoError(t, err)
++		assert.Equal(t, want, got)
++	}
++	_, err := parseReplicationOffset("")
++	assert.Error(t, err)
++}
++
++func TestParseSentinelTilt(t *testing.T) {
++	assert.True(t, parseSentinelTilt("# Sentinel\r\nsentinel_masters:1\r\nsentinel_tilt:1\r\n"))
++	assert.False(t, parseSentinelTilt("# Sentinel\r\nsentinel_masters:1\r\nsentinel_tilt:0\r\nsentinel_tilt_since_seconds:-1\r\n"))
++}
