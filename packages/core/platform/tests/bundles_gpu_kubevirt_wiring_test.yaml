@@ -569,6 +569,68 @@ tests:
               parallelMigrationsPerCluster: 2
               parallelOutboundMigrationsPerNode: 1
 
+  - it: forwards kubevirt.additionalGuestMemoryOverheadRatio into the kubevirt component values as a string
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        iaas:
+          enabled: true
+        enabledPackages: []
+      kubevirt:
+        additionalGuestMemoryOverheadRatio: 2
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - equal:
+          path: spec.components.kubevirt.values
+          value:
+            cpuAllocationRatio: 10
+            additionalGuestMemoryOverheadRatio: "2"
+
+  - it: omits an empty kubevirt.additionalGuestMemoryOverheadRatio
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        iaas:
+          enabled: true
+        enabledPackages: []
+      kubevirt:
+        additionalGuestMemoryOverheadRatio: ""
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - equal:
+          path: spec.components.kubevirt.values
+          value:
+            cpuAllocationRatio: 10
+
+  - it: forwards a numeric zero kubevirt.additionalGuestMemoryOverheadRatio so the kubevirt chart rejects it
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        iaas:
+          enabled: true
+        enabledPackages: []
+      kubevirt:
+        additionalGuestMemoryOverheadRatio: 0
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubevirt
+    asserts:
+      - equal:
+          path: spec.components.kubevirt.values
+          value:
+            cpuAllocationRatio: 10
+            additionalGuestMemoryOverheadRatio: "0"
+
   - it: omits empty kubevirt.migrations
     set:
       bundles:
