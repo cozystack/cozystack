@@ -1,0 +1,23 @@
+[Unit]
+Description=Load the NVIDIA driver and create its device nodes
+After=systemd-modules-load.service
+Before=kubelet.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=120
+# A worker without an NVIDIA device skips the unit instead of failing it.
+ExecCondition=/bin/sh -c 'grep -qx 0x10de /sys/bus/pci/devices/*/vendor'
+ExecStart=/sbin/modprobe nvidia
+ExecStart=/sbin/modprobe nvidia-uvm
+# Nothing creates the device nodes on its own: udev has no rules for them.
+# nvidia-smi creates /dev/nvidiactl and one /dev/nvidiaN per GPU, and
+# nvidia-modprobe -u the UVM nodes.
+ExecStart=/usr/bin/nvidia-smi -L
+ExecStart=/usr/bin/nvidia-modprobe -u -c 0
+ExecStart=/usr/bin/nvidia-ctk system create-dev-char-symlinks --create-all
+ExecStart=/usr/bin/nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml
+
+[Install]
+WantedBy=multi-user.target

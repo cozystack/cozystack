@@ -1,0 +1,157 @@
+suite: the golden refusals skip a pool that keeps its templates
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+capabilities:
+  apiVersions:
+    - cozystack.io/v1alpha1/WorkerClass
+
+# The pool and its MachineDeployment are those of workerclass_keep_test.yaml:
+# 71fa5094... is the input digest of these values, so the pool keeps its
+# templates until it sends another templateRevision. Its class moved to a
+# golden that its disk, cloned from talos-worker-abc123-v1.13.6, does not use.
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  storageClass: replicated
+  templateRevision: "1"
+  workerClassName: edited
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+    "cdi.kubevirt.io/v1beta1/DataVolume":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: MachineDeployment
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata:
+        name: kubernetes-myk8s-md0
+        namespace: tenant-test
+        annotations:
+          workerclasses.cozystack.io/class: edited
+          workerclasses.cozystack.io/template-revision: "1"
+          workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+      spec:
+        template:
+          spec:
+            bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-82f711}}
+            infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-93493b}
+            version: v1.35.0
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: kubernetes-myk8s-md0-93493b, namespace: tenant-test}
+      spec: {template: {spec: {live: "true"}}}
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata:
+        name: disk-system-kubernetes-myk8s-md0-abc
+        namespace: tenant-test
+        annotations:
+          kubernetes-worker-image.cozystack.io/pool: kubernetes-myk8s-md0
+          kubernetes-worker-image.cozystack.io/golden: talos-worker-abc123-v1.13.6
+      status: {phase: Succeeded}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: edited}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: abc123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: kubevirt
+        infrastructureConfig: {osImage: {builtin: {}}}
+
+tests:
+  - it: keeps its templates when the golden its class names is absent
+    documentSelector: {path: kind, value: MachineDeployment}
+    asserts:
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+      - matchRegex: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]', pattern: 'machine template kubernetes-myk8s-md0-93493b, would render'}
+
+  - it: is still refused the absent golden when it asks for new templates
+    set:
+      templateRevision: "2"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'requested golden image "talos-worker-abc123-v1.13.12" not found in cozy-public'
+
+  - it: keeps its templates when the golden its class names failed to import
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: talos-worker-abc123-v1.13.12, namespace: cozy-public}
+          spec: {storage: {storageClassName: replicated, resources: {requests: {storage: 5Gi}}}}
+          status: {phase: Failed}
+    asserts:
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+
+  - it: keeps its templates when the golden its class names keeps failing to import
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: talos-worker-abc123-v1.13.12, namespace: cozy-public}
+          spec: {storage: {storageClassName: replicated, resources: {requests: {storage: 5Gi}}}}
+          status:
+            phase: ImportInProgress
+            restartCount: "5"
+            conditions: [{type: Running, status: "False"}]
+    asserts:
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+
+  - it: keeps its templates when the golden its class names is on another StorageClass
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: talos-worker-abc123-v1.13.12, namespace: cozy-public}
+          spec: {storage: {storageClassName: local, resources: {requests: {storage: 5Gi}}}}
+          status: {phase: Succeeded}
+    asserts:
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+
+  - it: keeps its templates when the golden its class names is larger than its disk
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - kind: DataVolume
+          apiVersion: cdi.kubevirt.io/v1beta1
+          metadata: {name: talos-worker-abc123-v1.13.12, namespace: cozy-public}
+          spec: {storage: {storageClassName: replicated, resources: {requests: {storage: 50Gi}}}}
+          status: {phase: Succeeded}
+    asserts:
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}

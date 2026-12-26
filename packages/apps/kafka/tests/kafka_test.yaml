@@ -310,3 +310,14 @@ tests:
       - equal:
           path: spec.kafka.template.pod.metadata.labels["policy.cozystack.io/allow-to-apiserver"]
           value: "true"
+
+  - it: refuses a negative volume size
+    release:
+      name: test-kafka
+      namespace: tenant-test
+    set:
+      kafka:
+        size: -1Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'kafka.size \(-1Gi\) must be a positive size'

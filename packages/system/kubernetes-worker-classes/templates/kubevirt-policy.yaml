@@ -1,0 +1,59 @@
+{{- /* Checks the infrastructureConfig of every class that serves the
+       kubevirt substrate, on create and on every edit. Its only key is the
+       image the workers boot: imported from a factory, or cloned from a
+       golden of the worker image catalog. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-workerclass-kubevirt
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["cozystack.io"]
+      apiVersions: ["v1alpha1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["workerclasses"]
+  matchConditions:
+  - name: kubevirt
+    expression: object.spec.infrastructureProvider == "kubevirt"
+  variables:
+  - name: config
+    expression: "has(object.spec.infrastructureConfig) ? object.spec.infrastructureConfig : {}"
+  - name: image
+    expression: "'osImage' in variables.config ? variables.config.osImage : {'factory': {}}"
+  - name: class
+    expression: "'WorkerClass ' + object.metadata.name + ': '"
+  validations:
+  - expression: variables.config.all(k, k == 'osImage')
+    messageExpression: variables.class + 'the kubevirt infrastructureConfig takes only osImage'
+  - expression: >-
+      type(variables.image) == map && variables.image.all(k, k in ['factory', 'builtin']) &&
+      variables.image.size() == 1
+    messageExpression: variables.class + 'osImage takes exactly one of factory or builtin'
+  - expression: >-
+      type(variables.image) != map || !('factory' in variables.image) ||
+      (type(variables.image.factory) == map &&
+       variables.image.factory.all(k, k in ['version', 'schematicID', 'imageFactoryURL'] &&
+         type(variables.image.factory[k]) == string))
+    messageExpression: >-
+      variables.class + 'osImage.factory takes only the strings version, schematicID and imageFactoryURL'
+  - expression: >-
+      type(variables.image) != map || !('builtin' in variables.image) ||
+      (type(variables.image.builtin) == map &&
+       variables.image.builtin.all(k, k in ['version', 'schematicID']) &&
+       'version' in variables.image.builtin && type(variables.image.builtin.version) == string &&
+       variables.image.builtin.version.matches('^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9a-z.]+)?$') &&
+       'schematicID' in variables.image.builtin && type(variables.image.builtin.schematicID) == string &&
+       variables.image.builtin.schematicID.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
+    messageExpression: >-
+      variables.class + 'osImage.builtin names a golden by version, a Talos release such as v1.13.12,
+      and schematicID, a lowercase alphanumeric identifier, and takes nothing else'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-workerclass-kubevirt
+spec:
+  policyName: cozystack-workerclass-kubevirt
+  validationActions: [Deny]

@@ -12,6 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizerfactory"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -54,9 +56,9 @@ func TestWatch_SendInitialEvents_EmitsInitialEventsEndBookmark(t *testing.T) {
 		t.Fatalf("add helmv2 to scheme: %v", err)
 	}
 	fc := fake.NewClientBuilder().WithScheme(scheme).Build()
-	r := NewREST(fc, fc)
+	r := NewREST(fc, fc, authorizerfactory.NewAlwaysAllowAuthorizer())
 
-	ctx, cancel := context.WithCancel(request.WithNamespace(context.Background(), testNamespace))
+	ctx, cancel := context.WithCancel(request.WithUser(request.WithNamespace(context.Background(), testNamespace), &user.DefaultInfo{Name: "admin"}))
 	defer cancel()
 
 	sendInitialEvents := true
@@ -139,8 +141,8 @@ func TestWatch_BackingBookmarksFollowTheClient(t *testing.T) {
 			}
 			fc := fake.NewClientBuilder().WithScheme(scheme).Build()
 			spy := &registrytest.RawRecordingWatch{WithWatch: fc}
-			r := NewREST(fc, spy)
-			ctx, cancel := context.WithCancel(request.WithNamespace(context.Background(), testNamespace))
+			r := NewREST(fc, spy, authorizerfactory.NewAlwaysAllowAuthorizer())
+			ctx, cancel := context.WithCancel(request.WithUser(request.WithNamespace(context.Background(), testNamespace), &user.DefaultInfo{Name: "admin"}))
 			defer cancel()
 
 			w, err := r.Watch(ctx, &tc.opts)
@@ -169,9 +171,9 @@ func TestWatch_PlainWatch_EmitsNoInitialEventsEndBookmark(t *testing.T) {
 		t.Fatalf("add helmv2 to scheme: %v", err)
 	}
 	fc := fake.NewClientBuilder().WithScheme(scheme).Build()
-	r := NewREST(fc, fc)
+	r := NewREST(fc, fc, authorizerfactory.NewAlwaysAllowAuthorizer())
 
-	ctx, cancel := context.WithCancel(request.WithNamespace(context.Background(), testNamespace))
+	ctx, cancel := context.WithCancel(request.WithUser(request.WithNamespace(context.Background(), testNamespace), &user.DefaultInfo{Name: "admin"}))
 	defer cancel()
 
 	sendInitialEvents := true

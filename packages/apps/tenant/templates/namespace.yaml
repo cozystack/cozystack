@@ -86,6 +86,8 @@
 {{- if or $parentNamespace.schedulingClass $parentNamespace.allowedSchedulingClasses }}
 {{- $allowedSchedulingClasses = $parentNamespace.allowedSchedulingClasses | default list }}
 {{- end }}
+
+{{- $vgpu := and (eq (printf "%v" ($parentNamespace.vgpu | default false)) "true") (eq (printf "%v" ((.Values.gpu).vgpu | default false)) "true") }}
 ---
 apiVersion: v1
 kind: Namespace
@@ -101,6 +103,7 @@ metadata:
     namespace.cozystack.io/monitoring: {{ $monitoring | quote }}
     namespace.cozystack.io/seaweedfs: {{ $seaweedfs | quote }}
     namespace.cozystack.io/host: {{ $computedHost | quote }}
+    namespace.cozystack.io/vgpu: {{ $vgpu | quote }}
     {{- with $schedulingClass }}
     scheduler.cozystack.io/scheduling-class: {{ . | quote }}
     {{- end }}
@@ -149,5 +152,8 @@ stringData:
              scalar inside this block whatever characters it holds. */}}
       {{- with $allowedSchedulingClasses }}
       allowedSchedulingClasses: [{{ range $i, $class := . }}{{ if $i }},{{ end }}{{ quote $class }}{{ end }}]
+      {{- end }}
+      {{- if $vgpu }}
+      vgpu: true
       {{- end }}
 {{- end }}

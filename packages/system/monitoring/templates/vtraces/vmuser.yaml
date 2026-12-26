@@ -7,6 +7,8 @@
   proxy as ../insert, past the collector's rate limit. A namespace name holds
   no dot, so the reader's username never matches another tenant's. Their
   passwords live in the chart-owned Secrets of central-credentials.yaml.
+  With Grafana off nothing reads, so there is no reader. The collector's login
+  stays, and with it the label that vmauth.yaml finds a central tenant by.
 */ -}}
 {{- if include "monitoring.tracingCentral" . }}
 {{- /* Without the tenant-root VMAuth every export fails while every object
@@ -16,7 +18,11 @@
 {{- fail "monitoring: shared-central tracing is on for this tenant, but tenant-root does not host a shared traces store (VMAuth tenant-root/traces-central is missing), so every span would be dropped. In the tenant-root Monitoring set tracingCentralHost: true with a tracingStorages entry named \"generic\" in cluster mode, or turn tracingCentral off for this tenant." }}
 {{- end }}
 {{- $tenantID := splitList ":" (include "monitoring.tracingTenantID" .) }}
-{{- range $login := list (dict "name" "traces-central" "username" $.Release.Namespace "kind" "VTCluster/vtinsert" "path" "/insert/opentelemetry/v1/traces") (dict "name" "traces-central-reader" "username" (printf "%s.reader" $.Release.Namespace) "kind" "VTCluster/vtselect" "path" "/select/jaeger/.*") }}
+{{- $logins := list (dict "name" "traces-central" "username" .Release.Namespace "kind" "VTCluster/vtinsert" "path" "/insert/opentelemetry/v1/traces") }}
+{{- if .Values.grafana.enabled }}
+{{- $logins = append $logins (dict "name" "traces-central-reader" "username" (printf "%s.reader" .Release.Namespace) "kind" "VTCluster/vtselect" "path" "/select/jaeger/.*") }}
+{{- end }}
+{{- range $login := $logins }}
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMUser

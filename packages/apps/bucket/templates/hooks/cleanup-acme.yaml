@@ -1,3 +1,4 @@
+{{- $sharedTLS := eq (printf "%s-ui-tls" .Release.Name) (index (.Values._cluster | default dict) "wildcard-secret-name" | default "") }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -63,17 +64,53 @@ spec:
               # value makes kubectl skip its in-cluster credentials: client-go
               # consults them only while the assembled config still equals the
               # default, and the flag lands in that config. Every call then goes
-              # to localhost:8080 and is refused, which here is worse than
-              # failing -- each one is guarded by `|| echo WARNING`, so the hook
-              # exits 0, prints "ACME cleanup complete.", and hook-succeeded
-              # deletes the Job carrying those warnings (#4288). The whole
-              # cleanup stays bounded by activeDeadlineSeconds above.
+              # to localhost:8080 and is refused, and the ACME sweeps below only
+              # warn about that (#4288). The whole cleanup stays bounded by
+              # activeDeadlineSeconds above.
               # Delete the per-bucket Certificate/Order/Challenge. cert-manager
               # then cascade-removes the cm-acme-http-solver-* solver objects it
               # owns. The release's TLS Certificate is named after the secret it
               # populates ({{ .Release.Name }}-ui-tls).
-              kubectl delete certificate {{ .Release.Name }}-ui-tls -n {{ .Release.Namespace }} --ignore-not-found --wait=false \
-                || echo "WARNING: cert-manager cleanup failed for {{ .Release.Name }}; orphaned ACME resources may remain" >&2
+              key_left=0
+{{- if not $sharedTLS }}
+              # cert-manager runs without --enable-certificate-owner-ref, so the
+              # Secret of this Certificate outlives it and keeps the private
+              # key. The Certificate goes first, so it cannot issue the Secret
+              # again. Each goes only while it is still this release's: the
+              # Certificate writes this Secret, and the Secret is a TLS Secret
+              # written for this Certificate. The host is not compared,
+              # cert-manager fills the alt-names annotation from the last
+              # certificate it issued, so it is stale after a host change.
+              cleanup_ingress_tls() {
+                key={{ .Release.Name }}-ui-tls
+                if ! target=$(kubectl get certificate "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --output jsonpath='{.spec.secretName}'); then
+                  echo "ERROR: failed to read Certificate {{ .Release.Namespace }}/$key" >&2
+                  return 1
+                fi
+                case "$target" in
+                  ""|"$key") ;;
+                  *) echo "ERROR: refusing to delete Certificate {{ .Release.Namespace }}/$key, it writes Secret $target" >&2; return 1 ;;
+                esac
+                if ! kubectl delete certificate "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --wait=true --timeout=20s; then
+                  echo "ERROR: failed to delete Certificate {{ .Release.Namespace }}/$key, so its Secret is left as well" >&2
+                  return 1
+                fi
+                if ! metadata=$(kubectl get secret "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --output jsonpath='{.type}{"|"}{.metadata.annotations.cert-manager\.io/certificate-name}'); then
+                  echo "ERROR: failed to read Secret {{ .Release.Namespace }}/$key" >&2
+                  return 1
+                fi
+                case "$metadata" in
+                  "") return 0 ;;
+                  "kubernetes.io/tls|$key") ;;
+                  *) echo "ERROR: refusing to delete Secret {{ .Release.Namespace }}/$key, it was not written for Certificate $key" >&2; return 1 ;;
+                esac
+                if ! kubectl delete secret "$key" --namespace {{ .Release.Namespace }} --ignore-not-found --wait=false; then
+                  echo "ERROR: failed to delete Secret {{ .Release.Namespace }}/$key; it may still hold the private key" >&2
+                  return 1
+                fi
+              }
+              cleanup_ingress_tls || key_left=1
+{{- end }}
               # Orders are owned by the Certificate and are removed by the cascade
               # above; Challenges carry no labels and are reaped by the
               # host-scoped .spec.dnsName sweep below. There is therefore no
@@ -107,6 +144,10 @@ spec:
                 kubectl delete ingress -n {{ .Release.Namespace }} "$ing" --ignore-not-found --wait=false \
                   || echo "WARNING: failed to delete solver ingress $ing for {{ .Release.Name }}; orphaned ACME resources may remain" >&2
               done
+              if [ "$key_left" -ne 0 ]; then
+                echo "ACME cleanup FAILED for {{ .Release.Name }}, Secret {{ .Release.Name }}-ui-tls may still hold its private key." >&2
+                exit 1
+              fi
               echo "ACME cleanup complete."
           volumeMounts:
             - name: tmp
@@ -139,7 +180,15 @@ metadata:
 rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
-    verbs: ["get", "list", "delete"]
+    verbs: ["get", "list", "watch", "delete"]
+{{- if not $sharedTLS }}
+  # The TLS Secret of the UI Certificate, by name only, so the hook
+  # cannot reach any other Secret in the tenant namespace.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["{{ .Release.Name }}-ui-tls"]
+    verbs: ["get", "delete"]
+{{- end }}
   - apiGroups: ["acme.cert-manager.io"]
     resources: ["orders", "challenges"]
     verbs: ["get", "list", "delete"]

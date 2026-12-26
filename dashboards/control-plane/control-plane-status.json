@@ -888,7 +888,7 @@
       "targets": [
         {
           "exemplar": true,
-          "expr": "sum by(verb) (rate(apiserver_request_total{verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval]))",
+          "expr": "sum by(verb) (rate(apiserver_request_total{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval]))",
           "interval": "",
           "legendFormat": "",
           "refId": "A"
@@ -1046,7 +1046,7 @@
             "uid": "$ds_prometheus"
           },
           "exemplar": true,
-          "expr": "sum by(verb, resource, subresource) (rate(apiserver_request_total{verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range]))",
+          "expr": "sum by(verb, resource, subresource) (rate(apiserver_request_total{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range]))",
           "format": "table",
           "instant": true,
           "interval": "",
@@ -1151,7 +1151,7 @@
       "targets": [
         {
           "exemplar": true,
-          "expr": "max by (verb) (rate(apiserver_response_sizes_sum{verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval])/rate(apiserver_response_sizes_count{verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval]))",
+          "expr": "max by (verb) (rate(apiserver_response_sizes_sum{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval])/rate(apiserver_response_sizes_count{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval]))",
           "interval": "",
           "legendFormat": "",
           "refId": "A"
@@ -1309,7 +1309,7 @@
             "uid": "$ds_prometheus"
           },
           "exemplar": true,
-          "expr": "max by (verb, resource, subresource) (rate(apiserver_response_sizes_sum{verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval])/rate(apiserver_response_sizes_count{verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range]))",
+          "expr": "max by (verb, resource, subresource) (rate(apiserver_response_sizes_sum{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__rate_interval])/rate(apiserver_response_sizes_count{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range]))",
           "format": "table",
           "instant": true,
           "interval": "",
@@ -1591,7 +1591,7 @@
             "uid": "$ds_prometheus"
           },
           "exemplar": true,
-          "expr": "max by (verb, resource, subresource) (rate(apiserver_request_duration_seconds_sum{verb!~\"CONNECT|WATCH\", subresource!~\"exec|log\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range])/rate(apiserver_request_duration_seconds_count{verb!~\"CONNECT|WATCH\", subresource!~\"exec|log\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range]))",
+          "expr": "max by (verb, resource, subresource) (rate(apiserver_request_duration_seconds_sum{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", subresource!~\"exec|log\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range])/rate(apiserver_request_duration_seconds_count{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\", subresource!~\"exec|log\", verb=~\"$verb\", instance=~\"$instance:.*\", resource=~\"$resource\"}[$__range]))",
           "format": "table",
           "instant": true,
           "interval": "",
@@ -2477,7 +2477,7 @@
           "type": "prometheus",
           "uid": "$ds_prometheus"
         },
-        "definition": "label_values(apiserver_request_total, resource)",
+        "definition": "label_values(apiserver_request_total{job=\"kube-apiserver\"}, resource)",
         "hide": 0,
         "includeAll": true,
         "label": "Resource",
@@ -2485,7 +2485,7 @@
         "name": "resource",
         "options": [],
         "query": {
-          "query": "label_values(apiserver_request_total, resource)",
+          "query": "label_values(apiserver_request_total{job=\"kube-apiserver\"}, resource)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 2,
@@ -2512,7 +2512,7 @@
           "type": "prometheus",
           "uid": "$ds_prometheus"
         },
-        "definition": "label_values(apiserver_request_total{verb!~\"CONNECT|WATCH\"}, verb)",
+        "definition": "label_values(apiserver_request_total{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\"}, verb)",
         "hide": 0,
         "includeAll": true,
         "label": "VERB",
@@ -2520,7 +2520,7 @@
         "name": "verb",
         "options": [],
         "query": {
-          "query": "label_values(apiserver_request_total{verb!~\"CONNECT|WATCH\"}, verb)",
+          "query": "label_values(apiserver_request_total{job=\"kube-apiserver\", verb!~\"CONNECT|WATCH\"}, verb)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 2,

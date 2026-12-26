@@ -14,8 +14,9 @@
 # This Deployment fetches the image ONCE at e2e-install time with an aggressive
 # curl retry loop (decoupling the one flaky external fetch from the many
 # per-worker imports), then serves it locally over plain HTTP with range support.
-# Tenant `KubernetesNodes` CRs point `spec.talos.imageFactoryURL` at this Service
-# (see hack/e2e-chainsaw/_lib/run-kubernetes.sh) so every worker imports from the
+# The e2e harness publishes a WorkerClass whose `imageFactoryURL` points at this
+# Service and the tenant pools name it (worker_class_block in
+# hack/e2e-chainsaw/_lib/run-kubernetes.sh), so every worker imports from the
 # warm local copy instead of the public internet. Tenant namespaces run under a
 # default-deny Cilium egress installed by the tenant chart, whose allow rules cover
 # same-namespace endpoints, the tenant tree and the `world` entity (which is why the
@@ -27,12 +28,16 @@
 # ClusterIP with a 206; otherwise it falls back to the public factory, so the
 # mirror can only help, never make CI worse.
 #
-# The __SCHEMATIC_ID__ / __TALOS_VERSION__ placeholders are substituted at apply
-# time by hack/e2e-install-cozystack.bats from packages/apps/kubernetes-nodes/values.yaml.
+# The __SEEDS__ placeholder is substituted at apply time by
+# hack/e2e-install-cozystack.bats with the <schematicID>/<version> pairs of
+# packages/apps/kubernetes-nodes/files/worker-defaults.json and, in a required
+# worker upgrade, those talos_image_cache_seeds adds from the pinned baseline's
+# charts. The server answers 404 for any other image, which the harness does
+# not fall back from.
 #
-# CI band-aid, not a product artifact. The durable fix is the overridable
-# `talos.imageFactoryURL` chart value this manifest exercises; a self-hosted
-# Talos Image Factory or an operator's own mirror is the production path.
+# CI band-aid, not a product artifact. The durable fix is a WorkerClass whose
+# `imageFactoryURL` names a self-hosted Talos Image Factory or an operator's own
+# mirror, which this manifest exercises.
 apiVersion: v1
 kind: Service
 metadata:
@@ -82,8 +87,10 @@ spec:
           command: [/bin/sh, -ec]
           args:
             - |
-              dest="/data/image/__SCHEMATIC_ID__/__TALOS_VERSION__/openstack-amd64.raw.xz"
-              url="https://factory.talos.dev/image/__SCHEMATIC_ID__/__TALOS_VERSION__/openstack-amd64.raw.xz"
+              # One <schematicID>/<version> pair per seeded image.
+              for seed in __SEEDS__; do
+              dest="/data/image/$seed/openstack-amd64.raw.xz"
+              url="https://factory.talos.dev/image/$seed/openstack-amd64.raw.xz"
               mkdir -p "$(dirname "$dest")"
               echo "seeding $dest from $url"
               # --retry-all-errors + a long retry budget rides out the mid-transfer
@@ -99,6 +106,7 @@ spec:
                    --output "$dest" \
                    "$url"
               ls -la "$dest"
+              done
           volumeMounts:
             - name: data
               mountPath: /data

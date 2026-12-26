@@ -1,0 +1,67 @@
+suite: cluster-autoscaler image selection
+
+templates:
+  - templates/cluster-autoscaler/deployment.yaml
+
+values:
+  - values/common.yaml
+
+release:
+  name: test-k8s
+  namespace: tenant-test
+
+tests:
+  - it: selects the Kubernetes 1.31 autoscaler
+    set:
+      version: v1.31
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '/cluster-autoscaler-v1\.31:'
+
+  - it: selects the Kubernetes 1.32 autoscaler
+    set:
+      version: v1.32
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '/cluster-autoscaler:'
+
+  - it: selects the Kubernetes 1.33 autoscaler
+    set:
+      version: v1.33
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '/cluster-autoscaler-v1\.33:'
+
+  - it: selects the Kubernetes 1.34 autoscaler
+    set:
+      version: v1.34
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '/cluster-autoscaler-v1\.34:'
+
+  - it: selects the Kubernetes 1.35 autoscaler
+    set:
+      version: v1.35
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '/cluster-autoscaler-v1\.35:'

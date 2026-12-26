@@ -477,9 +477,10 @@ tests:
       - failedTemplate:
           errorPattern: 'is not a plain http\(s\) URL'
 
-  # A minor-only version is schema-valid and renders an artifact path the Image
-  # Factory does not publish, so the import 404s and the installer tag does not
-  # exist -- a failure that surfaces in the guest rather than at render.
+  # Nothing before the render refuses a minor-only version, which renders an
+  # artifact path the Image Factory does not publish, so the import 404s and the
+  # installer tag does not exist -- a failure that surfaces in the guest rather
+  # than at render.
   - it: a Talos version without a patch segment is refused
     set:
       osImage:

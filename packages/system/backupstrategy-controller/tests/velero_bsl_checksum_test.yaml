@@ -1,0 +1,114 @@
+suite: cozy-default Velero BSL — checksum and TLS config pass-through
+
+templates:
+  - templates/velero-bsl.yaml
+
+tests:
+  # The default must not change the wire behaviour of existing installs: with
+  # the knob unset the key is absent, so velero-plugin-for-aws keeps its own
+  # CRC32 default. insecureSkipTLSVerify stays absent too.
+  - it: "default render carries neither checksumAlgorithm nor insecureSkipTLSVerify"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+    asserts:
+      - hasDocuments:
+          count: 1
+      - notExists:
+          path: spec.config.checksumAlgorithm
+      - notExists:
+          path: spec.config.insecureSkipTLSVerify
+
+  # The empty string is a real value, distinct from unset: it has to reach the
+  # BSL so the plugin drops the checksum trailer (the ONTAP case from #5686).
+  - it: "checksumAlgorithm set to the empty string renders the key"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: ""
+    asserts:
+      - equal:
+          path: spec.config.checksumAlgorithm
+          value: ""
+
+  - it: "a named checksumAlgorithm is passed through verbatim"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: CRC32C
+    asserts:
+      - equal:
+          path: spec.config.checksumAlgorithm
+          value: CRC32C
+
+  # false would read as "turn checksums off" to an admin, but the plugin
+  # rejects "false" as an algorithm name and the BSL goes Unavailable.
+  - it: "a boolean checksumAlgorithm fails the render"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "backupStorage.checksumAlgorithm must be unset, empty, or an uppercase AWS SDK checksum name"
+
+  - it: "a lowercase checksumAlgorithm fails the render"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.checksumAlgorithm: crc32
+    asserts:
+      - failedTemplate:
+          errorPattern: "backupStorage.checksumAlgorithm must be unset, empty, or an uppercase AWS SDK checksum name"
+
+  - it: "insecureSkipTLSVerify flows into the BSL config as a quoted string"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - equal:
+          path: spec.config.insecureSkipTLSVerify
+          value: "true"
+
+  # The platform Package forwards values verbatim, so a quoted "false" arrives
+  # as a string; Go-template truthiness would read it as true.
+  - it: "insecureSkipTLSVerify given as the string \"false\" keeps verification on"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: "false"
+    asserts:
+      - notExists:
+          path: spec.config.insecureSkipTLSVerify
+
+  - it: "insecureSkipTLSVerify that is not a boolean fails the render"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.insecureSkipTLSVerify: maybe
+    asserts:
+      - failedTemplate:
+          errorPattern: "backupStorage.insecureSkipTLSVerify must be a boolean or unset"
+
+  - it: "no endpointCASecretName leaves caCertRef out"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+    asserts:
+      - notExists:
+          path: spec.objectStorage.caCertRef
+
+  - it: "endpointCASecretName becomes a caCertRef on ca.crt"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.endpointCASecretName: s3-ca
+    asserts:
+      - equal:
+          path: spec.objectStorage.caCertRef
+          value:
+            name: s3-ca
+            key: ca.crt
+
+  - it: "endpointCASecretName wins over insecureSkipTLSVerify on the BSL"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStorage.endpointCASecretName: s3-ca
+      backupStorage.insecureSkipTLSVerify: true
+    asserts:
+      - equal:
+          path: spec.objectStorage.caCertRef.name
+          value: s3-ca
+      - notExists:
+          path: spec.config.insecureSkipTLSVerify

@@ -193,6 +193,144 @@ tests:
       - failedTemplate:
           errorPattern: "at least one nodeGroup must carry roles"
 
+  - it: refuses a GPU class entry in a pool
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: ""
+              className: l40s-24c
+              count: 8
+    asserts:
+      - failedTemplate:
+          errorPattern: "nodeGroup \"md0\" gpus\\[0\\] names a GPU class"
+
+  - it: accepts a name entry with a className of false
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: nvidia.com/AD102GL_L40S
+              className: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a name entry with a className of 0
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: nvidia.com/AD102GL_L40S
+              className: 0
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts an entry with an empty name and an empty className
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: ""
+              className: ""
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts an entry with an empty name and a null className
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: ""
+              className: null
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a name entry with a class name
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: nvidia.com/AD102GL_L40S
+              className: l40s-24c
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a className of false beside an empty name
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: ""
+              className: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "nodeGroup \"md0\" gpus\\[0\\] names a GPU class"
+
+  - it: accepts a name entry with an empty className
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: nvidia.com/AD102GL_L40S
+              className: ""
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a name entry with a null className
+    set:
+      nodeGroups:
+        md0:
+          minReplicas: 1
+          maxReplicas: 2
+          instanceType: u1.large
+          diskSize: 32Gi
+          roles: ["ingress-nginx"]
+          gpus:
+            - name: nvidia.com/AD102GL_L40S
+              className: null
+    asserts:
+      - notFailedTemplate: {}
+
   - it: accepts nodeGroups when any group carries the ingress-nginx role
     documentSelector:
       path: metadata.name
@@ -404,3 +542,39 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "is not a valid RFC-1123 label"
+
+  - it: passes a node group's template revision to that pool only
+    set:
+      nodeGroups:
+        md0: {roles: [ingress-nginx], minReplicas: 0, maxReplicas: 3, instanceType: u1.medium, diskSize: 20Gi, templateRevision: "2"}
+        md1: {roles: [ingress-nginx], minReplicas: 0, maxReplicas: 3, instanceType: u1.medium, diskSize: 20Gi}
+    asserts:
+      - equal:
+          path: spec.values.templateRevision
+          value: '["","2"]'
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-computeplane-cluster-md0}
+      - notExists:
+          path: spec.values.templateRevision
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-computeplane-cluster-md1}
+
+  - it: passes the template revision of the ComputePlane to every pool
+    set:
+      templateRevision: "a"
+      nodeGroups:
+        md0: {roles: [ingress-nginx], minReplicas: 0, maxReplicas: 3, instanceType: u1.medium, diskSize: 20Gi, templateRevision: "2"}
+        md1: {roles: [ingress-nginx], minReplicas: 0, maxReplicas: 3, instanceType: u1.medium, diskSize: 20Gi}
+    asserts:
+      - equal:
+          path: spec.values.templateRevision
+          value: '["a","2"]'
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-computeplane-cluster-md0}
+      - equal:
+          path: spec.values.templateRevision
+          value: '["a",""]'
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-computeplane-cluster-md1}
+
+  - it: passes no template revision when neither is set
+    documentSelector: {path: metadata.name, value: kubernetes-nodes-computeplane-cluster-md0}
+    asserts:
+      - notExists:
+          path: spec.values.templateRevision

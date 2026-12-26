@@ -48,6 +48,16 @@ describe("useLogTail", () => {
     expect(raw).toHaveBeenCalledTimes(1)
   })
 
+  it("stops where the project has no store", async () => {
+    const { raw, wrapper } = setup(new Response("project has no telemetry store", { status: 409 }))
+
+    const { result } = renderHook(() => useLogTail("/root/", "*", 1, { cap: 100, retryDelayMs: 1 }), { wrapper })
+
+    await waitFor(() => expect(result.current.state).toBe("stopped"))
+    expect(result.current.error).toMatchObject({ kind: "no-store" })
+    expect(raw).toHaveBeenCalledTimes(1)
+  })
+
   it("starts a new follow session with an empty buffer", async () => {
     const { wrapper } = setup(ndjson(line(T1, "first")), ndjson(line(T3, "second")))
     const { result, rerender } = renderHook(

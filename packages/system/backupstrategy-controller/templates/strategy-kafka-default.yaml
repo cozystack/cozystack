@@ -30,6 +30,19 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      {{- if .Values.backupStorage.endpointCASecretName }}
+      volumes:
+        {{- /*
+        Optional, because nothing projects endpointCASecretName into the app
+        namespace: a required mount would wedge the Pod on FailedMount when the
+        admin has not created it. A missing ca.crt does NOT skip verification;
+        the script falls through to the image CA store.
+        */}}
+        - name: s3-ca
+          secret:
+            secretName: {{ .Values.backupStorage.endpointCASecretName | quote }}
+            optional: true
+      {{- end }}
       containers:
         - name: kafka-backup
           # The driver fills .ClientImage per job with the target Kafka broker's
@@ -38,6 +51,12 @@ spec:
           # drift. Cleanup reuses the image the backup recorded.
           image: {{ printf "{{ .ClientImage }}" | quote }}
           imagePullPolicy: IfNotPresent
+          {{- if .Values.backupStorage.endpointCASecretName }}
+          volumeMounts:
+            - name: s3-ca
+              mountPath: /etc/s3-ca
+              readOnly: true
+          {{- end }}
           env:
             - name: MODE
               value: {{ printf "{{ .Mode }}" | quote }}
@@ -70,6 +89,10 @@ spec:
               value: {{ .Values.backupStorage.region | quote }}
             - name: S3_FORCE_PATH_STYLE
               value: {{ include "backupstrategy-controller.forcePathStyle" . | quote }}
+            # Skip-verify is an explicit opt-in, never a silent fallback; off by
+            # default so the platform bucket's ACME cert verifies unaided.
+            - name: S3_INSECURE_SKIP_VERIFY
+              value: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . | quote }}
           command: ["/usr/bin/bash", "-c"]
           # The driver script is kept as a standalone shell file and
           # embedded verbatim so hack/kafka-backup-script.bats can execute
