@@ -1,96 +1,59 @@
+Relocate the replicas of cloned and restored volumes to the nodes the LINSTOR
+autoplacer would pick, since LINSTOR creates them next to their source.
+
+Upstream: https://github.com/piraeusdatastore/linstor-csi/pull/419 (open)
+Drop when: a linstor-csi release that includes that pull request, or an
+equivalent rebalance in LINSTOR itself, is the version built here.
+
 diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
+index 5849b81..90f724b 100644
 --- a/pkg/client/linstor.go
 +++ b/pkg/client/linstor.go
-@@ -498,6 +498,14 @@
+@@ -610,6 +610,14 @@ func (s *Linstor) Clone(ctx context.Context, vol, src *volume.Info, params *volu
  		return err
  	}
  
 +	if params.RelocateAfterClone {
 +		logger.Debug("relocate resources to optimal nodes")
 +
-+		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name); err != nil {
++		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name, params, topologies); err != nil {
 +			logger.WithError(err).Warn("resource relocation failed, volume is still usable")
 +		}
 +	}
 +
  	logger.Debug("reconcile extra properties")
  
- 	err = s.client.ResourceDefinitions.Modify(ctx, vol.ResourceName, lapi.GenericPropsModify{OverrideProps: vol.Properties})
-@@ -1614,6 +1622,14 @@
+ 	err = s.reconcileInheritedProperties(ctx, vol)
+@@ -1820,6 +1828,14 @@ func (s *Linstor) VolFromSnap(ctx context.Context, snap *volume.Snapshot, vol *v
  		return err
  	}
  
 +	if snapParams != nil && snapParams.RelocateAfterRestore {
 +		logger.Debug("relocate resources to optimal nodes")
 +
-+		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name); err != nil {
++		if err := s.relocateResources(ctx, vol.ResourceName, rGroup.Name, params, topologies); err != nil {
 +			logger.WithError(err).Warn("resource relocation failed, volume is still usable")
 +		}
 +	}
 +
  	logger.Debug("reconcile extra properties")
  
- 	err = s.client.ResourceDefinitions.Modify(ctx, vol.ResourceName, lapi.GenericPropsModify{OverrideProps: vol.Properties})
-@@ -1818,9 +1834,8 @@
- 		return fmt.Errorf("snapshot '%s' not deployed on any node", snap.Name)
- 	}
+ 	err = s.reconcileInheritedProperties(ctx, vol)
+@@ -2316,6 +2332,123 @@ func (s *Linstor) reconcileResourcePlacement(ctx context.Context, vol *volume.In
+ 	return nil
+ }
  
--	// Optimize the node we use to restore. It should be one of the preferred nodes, or just the first with a snapshot
--	// if no preferred nodes match.
--	var selectedNode string
-+	// Collect available snapshot nodes, preferring those matching the topology hints.
-+	var preferred, available []string
- 	for _, snapNode := range snap.Nodes {
- 		if err := s.NodeAvailable(ctx, snapNode); err != nil {
- 			logger.WithField("selected node candidate", snapNode).WithError(err).Debug("node is not available")
-@@ -1828,15 +1843,25 @@
- 		}
- 
- 		if slices.Contains(preferredNodes, snapNode) {
--			// We found a perfect candidate.
--			selectedNode = snapNode
--			break
--		} else if selectedNode == "" {
--			// Set a fallback if we have no candidate yet.
--			selectedNode = snapNode
-+			preferred = append(preferred, snapNode)
- 		}
-+
-+		available = append(available, snapNode)
- 	}
- 
-+	// Pick a random node from preferred candidates, falling back to any available node.
-+	// Randomization distributes restore load across snapshot nodes, preventing all
-+	// clones of the same source from concentrating on a single node.
-+	candidates := preferred
-+	if len(candidates) == 0 {
-+		candidates = available
-+	}
-+
-+	var selectedNode string
-+	if len(candidates) > 0 {
-+		selectedNode = candidates[rand.Intn(len(candidates))]
-+	}
-+
- 	if selectedNode == "" {
- 		return fmt.Errorf("no node [%s] available for snapshot '%s'", strings.Join(snap.Nodes, ","), snap.Name)
- 	}
-@@ -2030,6 +2055,114 @@
- 	err = volumeScheduler.Create(ctx, vol.ResourceName, params, topologies)
- 	if err != nil {
- 		return err
-+	}
-+
-+	return nil
-+}
-+
++// propertyRelocationTriggered holds the name of the resource whose relocation was started. Clones and restores copy
++// the properties of their source, so a marker naming another resource was inherited and does not count.
 +const propertyRelocationTriggered = "Aux/csi-relocation-triggered"
 +
 +// relocateResources migrates replicas from their current nodes to the nodes that
 +// LINSTOR's autoplacer considers optimal. This is a best-effort, fire-and-forget
 +// operation: migrate-disk API is asynchronous and the volume remains usable on its
 +// current nodes even if relocation fails.
-+func (s *Linstor) relocateResources(ctx context.Context, volID, rgName string) error {
++//
++// The autoplacer does not know the topology of the request, so nodes the volume may not be placed on are never targets.
++func (s *Linstor) relocateResources(ctx context.Context, volID, rgName string, params *volume.Parameters, topologies *csi.TopologyRequirement) error {
 +	logger := s.log.WithFields(logrus.Fields{
 +		"volume":        volID,
 +		"resourceGroup": rgName,
@@ -102,7 +65,7 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
 +		return fmt.Errorf("failed to get resource definition: %w", err)
 +	}
 +
-+	if rd.Props[propertyRelocationTriggered] != "" {
++	if rd.Props[propertyRelocationTriggered] == volID {
 +		logger.Debug("relocation already triggered, skipping")
 +		return nil
 +	}
@@ -126,13 +89,18 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
 +		return nil
 +	}
 +
++	allowedNodes, err := s.client.GetAllTopologyNodes(ctx, params.AllowRemoteVolumeAccess, topologies.GetRequisite())
++	if err != nil {
++		return fmt.Errorf("failed to get nodes for requisite topology: %w", err)
++	}
++
 +	// Build a map of optimal node -> storage pool.
 +	optimalPools := make(map[string]string, len(sizeInfo.SpaceInfo.NextSpawnResult))
 +	for _, r := range sizeInfo.SpaceInfo.NextSpawnResult {
 +		optimalPools[r.NodeName] = r.StorPoolName
 +	}
 +
-+	// Compute nodes to remove (current but not optimal) and nodes to add (optimal but not current).
++	// Compute nodes to remove (current but not optimal) and nodes to add (optimal and allowed, but not current).
 +	var nodesToRemove, nodesToAdd []string
 +
 +	for _, node := range currentNodes {
@@ -142,7 +110,7 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
 +	}
 +
 +	for _, r := range sizeInfo.SpaceInfo.NextSpawnResult {
-+		if !slices.Contains(currentNodes, r.NodeName) {
++		if !slices.Contains(currentNodes, r.NodeName) && slices.Contains(allowedNodes, r.NodeName) {
 +			nodesToAdd = append(nodesToAdd, r.NodeName)
 +		}
 +	}
@@ -158,7 +126,7 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
 +
 +	// Mark relocation as triggered before starting migrations.
 +	err = s.client.ResourceDefinitions.Modify(ctx, volID, lapi.GenericPropsModify{
-+		OverrideProps: map[string]string{propertyRelocationTriggered: "true"},
++		OverrideProps: map[string]string{propertyRelocationTriggered: volID},
 +	})
 +	if err != nil {
 +		return fmt.Errorf("failed to set relocation property: %w", err)
@@ -187,13 +155,182 @@ diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
 +			logger.WithError(err).Warn("migrate-disk failed, skipping this pair")
 +			continue
 +		}
- 	}
- 
- 	return nil
++	}
++
++	return nil
++}
++
+ // FindSnapsByID searches the snapshot in the backend
+ func (s *Linstor) FindSnapsByID(ctx context.Context, id string) ([]*volume.Snapshot, error) {
+ 	snapshotId, err := volume.ParseSnapshotId(id)
+diff --git a/pkg/client/linstor_relocate_test.go b/pkg/client/linstor_relocate_test.go
+new file mode 100644
+index 0000000..775dd73
+--- /dev/null
++++ b/pkg/client/linstor_relocate_test.go
+@@ -0,0 +1,157 @@
++package client
++
++import (
++	"maps"
++	"testing"
++
++	lapi "github.com/LINBIT/golinstor/client"
++	"github.com/LINBIT/golinstor/clonestatus"
++	"github.com/container-storage-interface/spec/lib/go/csi"
++	"github.com/sirupsen/logrus"
++	"github.com/stretchr/testify/mock"
++	"github.com/stretchr/testify/require"
++
++	"github.com/piraeusdatastore/linstor-csi/pkg/client/mocks"
++	lc "github.com/piraeusdatastore/linstor-csi/pkg/linstor/highlevelclient"
++	"github.com/piraeusdatastore/linstor-csi/pkg/topology"
++	"github.com/piraeusdatastore/linstor-csi/pkg/volume"
++)
++
++const (
++	relocateRG     = "rg"
++	relocateSource = "pvc-source"
++	relocateTarget = "pvc-target"
++)
++
++// relocateSetup returns a client for a volume with one replica on node-1 that the autoplacer would put on node-2.
++func relocateSetup(t *testing.T, rdProps, extraParams map[string]string) (*Linstor, *mocks.ResourceProvider, *volume.Parameters) {
++	t.Helper()
++
++	scParams := map[string]string{
++		"resourceGroup":   relocateRG,
++		"placementPolicy": topology.Manual.String(),
++	}
++	maps.Copy(scParams, extraParams)
++
++	params, err := volume.NewParameters(scParams, "")
++	require.NoError(t, err)
++	require.True(t, params.RelocateAfterClone, "relocation after clone is on by default")
++
++	rgs := &mocks.ResourceGroupProvider{}
++	rgs.On("Get", mock.Anything, relocateRG).Return(lapi.ResourceGroup{Name: relocateRG}, nil)
++	rgs.On("Modify", mock.Anything, relocateRG, mock.Anything).Return(nil)
++	rgs.On("QuerySizeInfo", mock.Anything, relocateRG, mock.Anything).Return(lapi.QuerySizeInfoResponse{
++		SpaceInfo: &lapi.QuerySizeInfoResponseSpaceInfo{
++			NextSpawnResult: []lapi.QuerySizeInfoSpawnResult{{NodeName: "node-2", StorPoolName: "data"}},
++		},
++	}, nil)
++
++	// Modify writes to the properties that Get returns, so a repeated request sees what the first one stored.
++	props := maps.Clone(rdProps)
++	if props == nil {
++		props = map[string]string{}
++	}
++
++	rds := &mocks.ResourceDefinitionProvider{}
++	rds.On("Get", mock.Anything, relocateTarget).Return(lapi.ResourceDefinition{
++		Name: relocateTarget, ResourceGroupName: relocateRG, Props: props,
++	}, nil)
++	rds.On("Modify", mock.Anything, relocateTarget, mock.Anything).Run(func(args mock.Arguments) {
++		maps.Copy(props, args.Get(2).(lapi.GenericPropsModify).OverrideProps)
++	}).Return(nil)
++	rds.On("CloneStatus", mock.Anything, relocateSource, relocateTarget).Return(lapi.ResourceDefinitionCloneStatus{Status: clonestatus.Complete}, nil)
++
++	res := &mocks.ResourceProvider{}
++	res.On("GetAll", mock.Anything, relocateTarget).Return([]lapi.Resource{{Name: relocateTarget, NodeName: "node-1"}}, nil)
++	res.On("MakeAvailable", mock.Anything, relocateTarget, "node-2", mock.Anything).Return(nil)
++	res.On("Migrate", mock.Anything, relocateTarget, "node-1", "node-2", "data").Return(nil)
++
++	nodes := &mocks.NodeProvider{}
++	nodes.On("GetAll", mock.Anything, mock.Anything).Return([]lapi.Node{{Name: "node-1"}, {Name: "node-2"}}, nil)
++
++	return &Linstor{
++		client: &lc.HighLevelClient{Client: &lapi.Client{
++			ResourceGroups: rgs, ResourceDefinitions: rds, Resources: res, Nodes: nodes,
++		}},
++		log: logrus.WithField("test", t.Name()),
++	}, res, &params
++}
++
++func TestRelocateAfterClone(t *testing.T) {
++	requisite := func(node string) *csi.TopologyRequirement {
++		return &csi.TopologyRequirement{Requisite: []*csi.Topology{{Segments: map[string]string{topology.LinstorNodeKey: node}}}}
++	}
++
++	testcases := []struct {
++		name       string
++		rdProps    map[string]string
++		params     map[string]string
++		topologies *csi.TopologyRequirement
++		migrated   bool
++	}{
++		{name: "moved to the optimal node", migrated: true},
++		{
++			name:     "marker inherited from the source does not count",
++			rdProps:  map[string]string{propertyRelocationTriggered: relocateSource},
++			migrated: true,
++		},
++		{
++			name:    "already triggered for this volume",
++			rdProps: map[string]string{propertyRelocationTriggered: relocateTarget},
++		},
++		{
++			name:       "local volume stays on its requisite node",
++			params:     map[string]string{"allowRemoteVolumeAccess": "false"},
++			topologies: requisite("node-1"),
++		},
++		{
++			name:       "local volume moves to its requisite node",
++			params:     map[string]string{"allowRemoteVolumeAccess": "false"},
++			topologies: requisite("node-2"),
++			migrated:   true,
++		},
++		{
++			name:       "remotely accessible volume is not bound to the requisite node",
++			params:     map[string]string{"allowRemoteVolumeAccess": "true"},
++			topologies: requisite("node-1"),
++			migrated:   true,
++		},
++	}
++
++	for _, tc := range testcases {
++		t.Run(tc.name, func(t *testing.T) {
++			cl, res, params := relocateSetup(t, tc.rdProps, tc.params)
++
++			err := cl.Clone(t.Context(), &volume.Info{ID: volume.ID{ResourceName: relocateTarget}},
++				&volume.Info{ID: volume.ID{ResourceName: relocateSource}}, params, tc.topologies)
++			require.NoError(t, err)
++
++			if tc.migrated {
++				res.AssertCalled(t, "Migrate", mock.Anything, relocateTarget, "node-1", "node-2", "data")
++			} else {
++				res.AssertNotCalled(t, "Migrate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
++			}
++		})
++	}
++}
++
++// The migration is asynchronous, so a retried request must not start a second one.
++func TestRelocateAfterCloneOnce(t *testing.T) {
++	cl, res, params := relocateSetup(t, nil, nil)
++
++	for range 2 {
++		err := cl.Clone(t.Context(), &volume.Info{ID: volume.ID{ResourceName: relocateTarget}},
++			&volume.Info{ID: volume.ID{ResourceName: relocateSource}}, params, nil)
++		require.NoError(t, err)
++	}
++
++	res.AssertNumberOfCalls(t, "Migrate", 1)
++}
++
++// A new volume was just placed for its consumer: moving it could leave the consumer on a node without the data.
++func TestCreateDoesNotRelocate(t *testing.T) {
++	cl, res, params := relocateSetup(t, nil, nil)
++
++	require.NoError(t, cl.Create(t.Context(), &volume.Info{ID: volume.ID{ResourceName: relocateTarget}}, params, nil))
++	res.AssertNotCalled(t, "Migrate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
++}
 diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
+index 7f12919..8a5b5cc 100644
 --- a/pkg/volume/parameter.go
 +++ b/pkg/volume/parameter.go
-@@ -51,6 +51,7 @@
+@@ -51,6 +51,7 @@ const (
  	nfsservicename
  	nfssquash
  	nfsrecoveryvolumesize
@@ -201,7 +338,7 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  )
  
  // Parameters configuration for linstor volumes.
-@@ -122,6 +123,8 @@
+@@ -122,6 +123,8 @@ type Parameters struct {
  	// IOQoSLimits holds the IO QoS limits parsed from the qos.linbit.com/* parameters. They are stored on
  	// the LINSTOR resource definition and passed to the nri-volume-qos plugin via VolumeAttachment metadata.
  	IOQoSLimits meta.Limits
@@ -210,7 +347,7 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  }
  
  const DefaultDisklessStoragePoolName = "DfltDisklessStorPool"
-@@ -144,6 +147,7 @@
+@@ -144,6 +147,7 @@ func NewParameters(params map[string]string, topologyPrefix string) (Parameters,
  		NfsServiceName:         "linstor-csi-nfs",
  		NfsSquash:              "no_root_squash",
  		NfsRecoveryVolumeBytes: 300 * 1024 * 1024,
@@ -218,7 +355,7 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  	}
  
  	limits, err := meta.ParseLimits(params)
-@@ -298,6 +302,13 @@
+@@ -298,6 +302,13 @@ func NewParameters(params map[string]string, topologyPrefix string) (Parameters,
  			}
  
  			p.NfsRecoveryVolumeBytes = s.Value()
@@ -233,9 +370,10 @@ diff --git a/pkg/volume/parameter.go b/pkg/volume/parameter.go
  	}
  
 diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
+index 65742fa..2fcd0b9 100644
 --- a/pkg/volume/paramkey_enumer.go
 +++ b/pkg/volume/paramkey_enumer.go
-@@ -7,11 +7,11 @@
+@@ -7,11 +7,11 @@ import (
  	"strings"
  )
  
@@ -250,7 +388,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  
  func (i paramKey) String() string {
  	if i < 0 || i >= paramKey(len(_paramKeyIndex)-1) {
-@@ -50,9 +50,10 @@
+@@ -50,9 +50,10 @@ func _paramKeyNoOp() {
  	_ = x[nfsservicename-(23)]
  	_ = x[nfssquash-(24)]
  	_ = x[nfsrecoveryvolumesize-(25)]
@@ -262,7 +400,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  
  var _paramKeyNameToValueMap = map[string]paramKey{
  	_paramKeyName[0:23]:    allowremotevolumeaccess,
-@@ -81,6 +82,7 @@
+@@ -81,6 +82,7 @@ var _paramKeyNameToValueMap = map[string]paramKey{
  	_paramKeyName[310:324]: nfsservicename,
  	_paramKeyName[324:333]: nfssquash,
  	_paramKeyName[333:354]: nfsrecoveryvolumesize,
@@ -270,7 +408,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  }
  
  var _paramKeyLowerNameToValueMap = map[string]paramKey{
-@@ -110,6 +112,7 @@
+@@ -110,6 +112,7 @@ var _paramKeyLowerNameToValueMap = map[string]paramKey{
  	_paramKeyLowerName[310:324]: nfsservicename,
  	_paramKeyLowerName[324:333]: nfssquash,
  	_paramKeyLowerName[333:354]: nfsrecoveryvolumesize,
@@ -278,7 +416,7 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  }
  
  var _paramKeyNames = []string{
-@@ -139,6 +142,7 @@
+@@ -139,6 +142,7 @@ var _paramKeyNames = []string{
  	_paramKeyName[310:324],
  	_paramKeyName[324:333],
  	_paramKeyName[333:354],
@@ -287,9 +425,10 @@ diff --git a/pkg/volume/paramkey_enumer.go b/pkg/volume/paramkey_enumer.go
  
  // paramKeyString retrieves an enum value from the enum constants string name.
 diff --git a/pkg/volume/snapshot_params.go b/pkg/volume/snapshot_params.go
+index 02247ac..c8c7b95 100644
 --- a/pkg/volume/snapshot_params.go
 +++ b/pkg/volume/snapshot_params.go
-@@ -38,6 +38,7 @@
+@@ -38,6 +38,7 @@ type SnapshotParameters struct {
  	LinstorTargetUrl         string        `json:"linstor-target-url,omitempty"`
  	LinstorTargetClusterID   string        `json:"linstor-target-cluster-id,omitempty"`
  	LinstorTargetStoragePool string        `json:"linstor-target-storage-pool,omitempty"`
@@ -297,7 +436,7 @@ diff --git a/pkg/volume/snapshot_params.go b/pkg/volume/snapshot_params.go
  }
  
  func NewSnapshotParameters(params, secrets map[string]string) (*SnapshotParameters, error) {
-@@ -116,6 +117,13 @@
+@@ -116,6 +117,13 @@ func NewSnapshotParameters(params, secrets map[string]string) (*SnapshotParamete
  			p.LinstorTargetClusterID = v
  		case "/linstor-target-storage-pool":
  			p.LinstorTargetStoragePool = v

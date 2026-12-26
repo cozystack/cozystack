@@ -1,0 +1,161 @@
+Send volume_sizes in a clone request only to a controller that advertises
+REST API 1.29.1 or newer. linstor-csi v1.13.3 sends it unconditionally;
+blockstor advertises 1.29.0 and answers 501 to a non-zero size, so a clone
+larger than its source fails there. Older servers get no sizes, and
+reconcileVolumeDefinition grows the volume after the clone, as before v1.13.3.
+
+Upstream: not yet offered to piraeusdatastore/linstor-csi.
+Drop when: a linstor-csi release built here gates volume_sizes on the server
+version, or blockstor serves volume_sizes and advertises REST API 1.29.1.
+
+diff --git a/pkg/client/clone_volume_sizes_test.go b/pkg/client/clone_volume_sizes_test.go
+new file mode 100644
+index 0000000..f3eec1b
+--- /dev/null
++++ b/pkg/client/clone_volume_sizes_test.go
+@@ -0,0 +1,23 @@
++package client
++
++import (
++	"testing"
++
++	lapi "github.com/LINBIT/golinstor/client"
++	"github.com/stretchr/testify/require"
++
++	lc "github.com/piraeusdatastore/linstor-csi/pkg/linstor/highlevelclient"
++	"github.com/piraeusdatastore/linstor-csi/pkg/volume"
++)
++
++func TestCloneVolumeSizesKiBNeedsServerSupport(t *testing.T) {
++	src := &volume.Info{DeviceBytes: map[int]int64{0: 10 * KiB, 1: 10 * KiB}}
++	vol := &volume.Info{DeviceBytes: map[int]int64{0: 10 * KiB, 1: 20 * KiB}}
++
++	cl := Linstor{client: &lc.HighLevelClient{Client: &lapi.Client{}, CloneVolumeSizes: true}}
++	require.Equal(t, []int64{0, 20}, cl.cloneVolumeSizesKiB(vol, src))
++
++	// A server that does not serve volume_sizes gets none, and the volume is grown after the clone.
++	cl.client.CloneVolumeSizes = false
++	require.Nil(t, cl.cloneVolumeSizesKiB(vol, src))
++}
+diff --git a/pkg/client/linstor.go b/pkg/client/linstor.go
+index 90f724b..860b5ff 100644
+--- a/pkg/client/linstor.go
++++ b/pkg/client/linstor.go
+@@ -549,9 +549,9 @@ func (s *Linstor) Clone(ctx context.Context, vol, src *volume.Info, params *volu
+ 				Name:          vol.ResourceName,
+ 				LayerList:     params.LayerList,
+ 				ResourceGroup: rGroup.Name,
+-				// Since LINSTOR 1.35.0 the server grows the volumes as part of the clone, before any placement. Older
+-				// servers ignore the sizes, and reconcileVolumeDefinition below grows the volumes instead.
+-				VolumeSizes: cloneVolumeSizesKiB(vol, src),
++				// Since LINSTOR 1.35.0 (REST API 1.29.1) the server grows the volumes as part of the clone, before any
++				// placement. Older servers get no sizes, and reconcileVolumeDefinition below grows the volumes instead.
++				VolumeSizes: s.cloneVolumeSizesKiB(vol, src),
+ 				// Since LINSTOR 1.32.0 the server applies these to the cloned resource definition right after copying
+ 				// the source properties, so inherited QoS limits never take effect. The reconcile below still runs for
+ 				// retries, which skip this request, and for older servers, which ignore the props.
+@@ -631,7 +631,12 @@ func (s *Linstor) Clone(ctx context.Context, vol, src *volume.Info, params *volu
+ 
+ // cloneVolumeSizesKiB returns the sizes to grow the cloned volume definitions to, indexed by volume number. Volumes
+ // that do not need to grow get 0, which keeps the source size: LINSTOR rejects sizes smaller than the source.
+-func cloneVolumeSizesKiB(vol, src *volume.Info) []int64 {
++// Servers older than REST API 1.29.1 get none: some refuse the field rather than ignore it.
++func (s *Linstor) cloneVolumeSizesKiB(vol, src *volume.Info) []int64 {
++	if !s.client.CloneVolumeSizes {
++		return nil
++	}
++
+ 	var sizes []int64
+ 
+ 	for vn, size := range vol.DeviceBytes {
+diff --git a/pkg/linstor/highlevelclient/api_version_test.go b/pkg/linstor/highlevelclient/api_version_test.go
+new file mode 100644
+index 0000000..da54718
+--- /dev/null
++++ b/pkg/linstor/highlevelclient/api_version_test.go
+@@ -0,0 +1,47 @@
++package highlevelclient_test
++
++import (
++	"testing"
++
++	lapi "github.com/LINBIT/golinstor/client"
++	"github.com/stretchr/testify/mock"
++	"github.com/stretchr/testify/require"
++
++	"github.com/piraeusdatastore/linstor-csi/pkg/client/mocks"
++	lc "github.com/piraeusdatastore/linstor-csi/pkg/linstor/highlevelclient"
++)
++
++func TestEnsureMinimumApiVersionCloneVolumeSizes(t *testing.T) {
++	testcases := []struct {
++		restApiVersion   string
++		wantErr          bool
++		cloneVolumeSizes bool
++	}{
++		// blockstor advertises 1.29.0 and refuses volume_sizes with 501.
++		{restApiVersion: "1.29.0"},
++		{restApiVersion: "1.29"},
++		{restApiVersion: "1.29.1", cloneVolumeSizes: true},
++		{restApiVersion: "1.30.0", cloneVolumeSizes: true},
++		{restApiVersion: "1.28.9", wantErr: true},
++		{restApiVersion: "2.0.0", wantErr: true},
++		{restApiVersion: "garbage", wantErr: true},
++	}
++
++	for _, tc := range testcases {
++		t.Run(tc.restApiVersion, func(t *testing.T) {
++			m := mocks.ControllerProvider{}
++			m.On("GetVersion", mock.Anything).Return(lapi.ControllerVersion{RestApiVersion: tc.restApiVersion}, nil)
++
++			c := &lc.HighLevelClient{Client: &lapi.Client{Controller: &m}}
++
++			err := c.EnsureMinimumApiVersion(t.Context())
++			if tc.wantErr {
++				require.Error(t, err)
++				return
++			}
++
++			require.NoError(t, err)
++			require.Equal(t, tc.cloneVolumeSizes, c.CloneVolumeSizes)
++		})
++	}
++}
+diff --git a/pkg/linstor/highlevelclient/high_level_client.go b/pkg/linstor/highlevelclient/high_level_client.go
+index 02766f7..c43a532 100644
+--- a/pkg/linstor/highlevelclient/high_level_client.go
++++ b/pkg/linstor/highlevelclient/high_level_client.go
+@@ -45,6 +45,9 @@ const (
+ type HighLevelClient struct {
+ 	*lapi.Client
+ 	PropertyNamespace string
++	// CloneVolumeSizes reports whether the controller reads volume_sizes in a clone request (REST API 1.29.1).
++	// Set by EnsureMinimumApiVersion. A server that advertises 1.29.0 may refuse the field instead of ignoring it.
++	CloneVolumeSizes bool
+ }
+ 
+ // EnsureMinimumApiVersion returns an error if the connected LINSTOR controller does not provide
+@@ -55,10 +58,11 @@ func (c *HighLevelClient) EnsureMinimumApiVersion(ctx context.Context) error {
+ 		return fmt.Errorf("failed to fetch LINSTOR version: %w", err)
+ 	}
+ 
+-	var major, minor int
++	var major, minor, patch int
+ 
+-	_, err = fmt.Sscanf(version.RestApiVersion, "%d.%d", &major, &minor)
+-	if err != nil {
++	// The patch number is optional: "1.29" parses as 1.29.0.
++	n, err := fmt.Sscanf(version.RestApiVersion, "%d.%d.%d", &major, &minor, &patch)
++	if n < 2 {
+ 		return fmt.Errorf("failed to parse LINSTOR REST API version '%s': %w", version.RestApiVersion, err)
+ 	}
+ 
+@@ -67,6 +71,8 @@ func (c *HighLevelClient) EnsureMinimumApiVersion(ctx context.Context) error {
+ 			version.Version, version.RestApiVersion, MinimumRestApiMajor, MinimumRestApiMinor, MinimumRestApiMajor)
+ 	}
+ 
++	c.CloneVolumeSizes = minor > 29 || minor == 29 && patch >= 1
++
+ 	return nil
+ }
+ 
