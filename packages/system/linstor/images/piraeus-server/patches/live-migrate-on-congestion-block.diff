@@ -1,0 +1,289 @@
+diff --git a/controller/src/main/java/com/linbit/linstor/core/apicallhandler/controller/CtrlRscLiveMigrateHelper.java b/controller/src/main/java/com/linbit/linstor/core/apicallhandler/controller/CtrlRscLiveMigrateHelper.java
+index ef2ab9a..460fa33 100644
+--- a/controller/src/main/java/com/linbit/linstor/core/apicallhandler/controller/CtrlRscLiveMigrateHelper.java
++++ b/controller/src/main/java/com/linbit/linstor/core/apicallhandler/controller/CtrlRscLiveMigrateHelper.java
+@@ -38,7 +38,7 @@ import java.util.Map;
+ /**
+  * Shared logic of "make-available --auto-manage-dual-primary" and "unmake-available": determining the
+  * live-migration source, computing effective DRBD net options and setting/reverting the dual-primary
+- * properties (allow-two-primaries, protocol C) including the internal marker props on the rsc-dfn.
++ * properties (allow-two-primaries, protocol C, on-congestion block) including the internal marker props on the rsc-dfn.
+  */
+ @Singleton
+ public class CtrlRscLiveMigrateHelper
+@@ -46,6 +46,8 @@ public class CtrlRscLiveMigrateHelper
+     private static final String KEY_ALLOW_TWO_PRIMARIES = "allow-two-primaries";
+     private static final String KEY_PROTOCOL = "protocol";
+     private static final String PROTOCOL_C = "C";
++    private static final String KEY_ON_CONGESTION = "on-congestion";
++    private static final String ON_CONGESTION_BLOCK = "block";
+     private static final String VALUE_YES = "yes";
+ 
+     private final SystemConfRepository systemConfRepository;
+@@ -330,6 +332,7 @@ public class CtrlRscLiveMigrateHelper
+         Props rscDfnProps = rscDfn.getProps();
+         // evaluate the effective protocol before changing anything
+         String effectiveProtocol = getEffectiveProtocol(srcRsc, tgtRsc);
++        @Nullable String effectiveOnCongestion = getEffectiveNetOption(srcRsc, tgtRsc, KEY_ON_CONGESTION);
+         if (!PROTOCOL_C.equalsIgnoreCase(effectiveProtocol))
+         {
+             @Nullable String prevExplicit = getProp(scopeProps, KEY_PROTOCOL, ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
+@@ -353,6 +356,41 @@ public class CtrlRscLiveMigrateHelper
+                 "DRBD protocol temporarily changed from '" + effectiveProtocol + "' to 'C' on " + scopeDescr,
+                 ApiConsts.MASK_INFO
+             );
++
++            /*
++             * pull-ahead and disconnect are only valid with protocol A: DRBD refuses the adjust with
++             * "on-congestion policy pull-ahead only with prot A allowed", so the target never gets
++             * allow-two-primaries and the migration hangs. Force block in the same place as protocol C.
++             */
++            if (effectiveOnCongestion != null && !ON_CONGESTION_BLOCK.equalsIgnoreCase(effectiveOnCongestion))
++            {
++                @Nullable String prevExplicitOnCongestion = getProp(
++                    scopeProps,
++                    KEY_ON_CONGESTION,
++                    ApiConsts.NAMESPC_DRBD_NET_OPTIONS
++                );
++                setProp(scopeProps, KEY_ON_CONGESTION, ON_CONGESTION_BLOCK, ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++                setProp(
++                    rscDfnProps,
++                    InternalApiConsts.KEY_LIVE_MIGRATE_ON_CONGESTION_SET,
++                    VALUE_YES,
++                    InternalApiConsts.NAMESPC_LIVE_MIGRATE
++                );
++                if (prevExplicitOnCongestion != null)
++                {
++                    setProp(
++                        rscDfnProps,
++                        InternalApiConsts.KEY_LIVE_MIGRATE_PREV_ON_CONGESTION,
++                        prevExplicitOnCongestion,
++                        InternalApiConsts.NAMESPC_LIVE_MIGRATE
++                    );
++                }
++                responses.addEntry(
++                    "DRBD on-congestion temporarily changed from '" + effectiveOnCongestion + "' to 'block' on " +
++                        scopeDescr,
++                    ApiConsts.MASK_INFO
++                );
++            }
+         }
+ 
+         setProp(scopeProps, KEY_ALLOW_TWO_PRIMARIES, VALUE_YES, ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
+@@ -459,6 +497,26 @@ public class CtrlRscLiveMigrateHelper
+                 {
+                     removeProp(protocolProps, KEY_PROTOCOL, ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
+                 }
++                if (getMarker(rscDfn, InternalApiConsts.KEY_LIVE_MIGRATE_ON_CONGESTION_SET) != null)
++                {
++                    @Nullable String prevOnCongestion = getMarker(
++                        rscDfn,
++                        InternalApiConsts.KEY_LIVE_MIGRATE_PREV_ON_CONGESTION
++                    );
++                    if (prevOnCongestion != null)
++                    {
++                        setProp(
++                            protocolProps,
++                            KEY_ON_CONGESTION,
++                            prevOnCongestion,
++                            ApiConsts.NAMESPC_DRBD_NET_OPTIONS
++                        );
++                    }
++                    else
++                    {
++                        removeProp(protocolProps, KEY_ON_CONGESTION, ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++                    }
++                }
+                 changed = true;
+             }
+         }
+@@ -479,6 +537,16 @@ public class CtrlRscLiveMigrateHelper
+      * satellite's ConfFileBuilder: rsc-conn, rsc-dfn, node-conn, rsc-grp, controller.
+      */
+     public String getEffectiveProtocol(Resource srcRsc, Resource tgtRsc)
++    {
++        @Nullable String protocol = getEffectiveNetOption(srcRsc, tgtRsc, KEY_PROTOCOL);
++        return protocol == null ? PROTOCOL_C : protocol;
++    }
++
++    /**
++     * The effective value of a DRBD net option between the two given resources, mirroring the priority order of
++     * the satellite's ConfFileBuilder: rsc-conn, rsc-dfn, node-conn, rsc-grp, controller. Null if none sets it.
++     */
++    private @Nullable String getEffectiveNetOption(Resource srcRsc, Resource tgtRsc, String key)
+     {
+         PriorityProps prioProps = new PriorityProps();
+         @Nullable ResourceConnection rscConn = srcRsc.getAbsResourceConnection(tgtRsc);
+@@ -498,16 +566,14 @@ public class CtrlRscLiveMigrateHelper
+             systemConfRepository.getStltConfForView(),
+             systemConfRepository.getCtrlConfForView()
+         );
+-        @Nullable String protocol;
+         try
+         {
+-            protocol = prioProps.getProp(KEY_PROTOCOL, ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++            return prioProps.getProp(key, ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
+         }
+         catch (InvalidKeyException exc)
+         {
+             throw new ImplementationError(exc);
+         }
+-        return protocol == null ? PROTOCOL_C : protocol;
+     }
+ 
+     public @Nullable String getMarker(ResourceDefinition rscDfn, String key)
+diff --git a/server/src/main/java/com/linbit/linstor/InternalApiConsts.java b/server/src/main/java/com/linbit/linstor/InternalApiConsts.java
+index 9a5cf11..8a452de 100644
+--- a/server/src/main/java/com/linbit/linstor/InternalApiConsts.java
++++ b/server/src/main/java/com/linbit/linstor/InternalApiConsts.java
+@@ -305,6 +305,13 @@ public class InternalApiConsts
+     public static final String KEY_LIVE_MIGRATE_PROTOCOL_SET_ON = "ProtocolSetOn";
+     /** the explicit protocol value that was overridden by make-available, absent if there was none */
+     public static final String KEY_LIVE_MIGRATE_PREV_PROTOCOL = "PrevProtocol";
++    /**
++     * set when make-available also forced "on-congestion block", in the same place as "protocol C": any other
++     * congestion policy is only valid with protocol A
++     */
++    public static final String KEY_LIVE_MIGRATE_ON_CONGESTION_SET = "OnCongestionSet";
++    /** the explicit on-congestion value that was overridden by make-available, absent if there was none */
++    public static final String KEY_LIVE_MIGRATE_PREV_ON_CONGESTION = "PrevOnCongestion";
+     /**
+      * node of the still INACTIVE target of a live migration in a shared storage pool: the source already needs to
+      * share its LV locks with it
+diff --git a/src/test/java/com/linbit/linstor/api/RscMakeAvailableApiTest.java b/src/test/java/com/linbit/linstor/api/RscMakeAvailableApiTest.java
+index b2fd83d..1c199fb 100644
+--- a/src/test/java/com/linbit/linstor/api/RscMakeAvailableApiTest.java
++++ b/src/test/java/com/linbit/linstor/api/RscMakeAvailableApiTest.java
+@@ -63,6 +63,7 @@ public class RscMakeAvailableApiTest extends ApiTestBase
+ {
+     private static final String PROP_KEY_TWO_PRIMARIES = "allow-two-primaries";
+     private static final String PROP_KEY_PROTOCOL = "protocol";
++    private static final String PROP_KEY_ON_CONGESTION = "on-congestion";
+     private static final String SHARED_RSC_NAME = "SharedRsc";
+     private static final String SHARED_SP_NAME = "SharedPool";
+     private static final String SHARED_SPACE_NAME = "SharedSpace";
+@@ -876,6 +877,47 @@ public class RscMakeAvailableApiTest extends ApiTestBase
+         assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PROTOCOL_SET_ON))
+             .isEqualTo(InternalApiConsts.SET_ON_RSC_CONN);
+         assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PREV_PROTOCOL)).isNull();
++        // no congestion policy was set, so there is none to override
++        assertThat(rscConn.getProps().getProp(PROP_KEY_ON_CONGESTION, ApiConsts.NAMESPC_DRBD_NET_OPTIONS)).isNull();
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_ON_CONGESTION_SET)).isNull();
++    }
++
++    @Test
++    public void makeAvailableDualPrimaryEnforcesOnCongestionBlock() throws Exception
++    {
++        addStorPool();
++        createResourceOnNode();
++        Node node2 = createSecondNode();
++        createStorPool(node2, testDisklessStorPoolName, DeviceProviderKind.DISKLESS);
++        createRscOnNode(testNode2Name, Resource.Flags.DRBD_DISKLESS.flagValue, testDisklessStorPoolName);
++
++        // an asynchronous resource that lets a slow peer fall behind instead of throttling the primary
++        enterScope();
++        testRscDfn.getProps().setProp(PROP_KEY_PROTOCOL, "A", ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++        testRscDfn.getProps().setProp(PROP_KEY_ON_CONGESTION, "pull-ahead", ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++        commitAndCleanUp(true);
++
++        setInUse(satelliteState, Boolean.TRUE);
++
++        evaluateTest(
++            new MakeAvailableCall()
++                .setNodeName(testNode2Name.displayValue)
++                .setAutoManageDualPrimary(true),
++            false
++        );
++
++        ResourceConnection rscConn = getRscConn(testSatelliteNode, node2);
++        assertThat(rscConn).isNotNull();
++        assertThat(rscConn.getProps().getProp(PROP_KEY_PROTOCOL, ApiConsts.NAMESPC_DRBD_NET_OPTIONS))
++            .isEqualTo("C");
++        // DRBD rejects pull-ahead with protocol C, so the connection has to block for the migration
++        assertThat(rscConn.getProps().getProp(PROP_KEY_ON_CONGESTION, ApiConsts.NAMESPC_DRBD_NET_OPTIONS))
++            .isEqualTo("block");
++        // the user-set policy of the rsc-dfn must not be touched
++        assertThat(testRscDfn.getProps().getProp(PROP_KEY_ON_CONGESTION, ApiConsts.NAMESPC_DRBD_NET_OPTIONS))
++            .isEqualTo("pull-ahead");
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_ON_CONGESTION_SET)).isEqualTo("yes");
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PREV_ON_CONGESTION)).isNull();
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/linbit/linstor/api/RscUnmakeAvailableApiTest.java b/src/test/java/com/linbit/linstor/api/RscUnmakeAvailableApiTest.java
+index a78a8df..cf04f18 100644
+--- a/src/test/java/com/linbit/linstor/api/RscUnmakeAvailableApiTest.java
++++ b/src/test/java/com/linbit/linstor/api/RscUnmakeAvailableApiTest.java
+@@ -56,6 +56,7 @@ public class RscUnmakeAvailableApiTest extends ApiTestBase
+ 
+     private static final String PROP_KEY_TWO_PRIMARIES = "allow-two-primaries";
+     private static final String PROP_KEY_PROTOCOL = "protocol";
++    private static final String PROP_KEY_ON_CONGESTION = "on-congestion";
+ 
+     @Inject
+     private Provider<CtrlRscUnmakeAvailableApiCallHandler> rscUnmakeAvailableApiCallHandlerProvider;
+@@ -308,6 +309,64 @@ public class RscUnmakeAvailableApiTest extends ApiTestBase
+         assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PREV_PROTOCOL)).isNull();
+     }
+ 
++    @Test
++    public void unmakeAvailableRestoresOnCongestion() throws Exception
++    {
++        createStorPool(testSatelliteNode, testStorPoolName, DeviceProviderKind.LVM);
++        createRscOnNode(TEST_NODE_NAME, 0L, TEST_SP_NAME);
++
++        Node node2 = createSecondNode();
++        createStorPool(node2, testDisklessStorPoolName, DeviceProviderKind.DISKLESS);
++        createRscOnNode(TEST_NODE_2_NAME, Resource.Flags.DRBD_DISKLESS.flagValue, TEST_DISKLESS_SP_NAME);
++
++        // simulate the state make-available with auto_manage_dual_primary left behind for a migration
++        // from the diskful node to the diskless node, with a protocol that was overridden from A to C and a
++        // congestion policy overridden from pull-ahead to block: one inherited, one set on the connection
++        enterScope();
++        Resource srcRsc = testSatelliteNode.getResource(testRscName);
++        Resource tgtRsc = node2.getResource(testRscName);
++        ResourceConnection rscConn = resourceConnectionFactory.create(srcRsc, tgtRsc, null);
++        rscConn.getProps().setProp(PROP_KEY_TWO_PRIMARIES, "yes", ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++        rscConn.getProps().setProp(PROP_KEY_PROTOCOL, "C", ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++        rscConn.getProps().setProp(PROP_KEY_ON_CONGESTION, "block", ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++        // also an rsc-dfn level prop, the cleanup is unconditional and has to remove it as well
++        testRscDfn.getProps().setProp(PROP_KEY_TWO_PRIMARIES, "yes", ApiConsts.NAMESPC_DRBD_NET_OPTIONS);
++        setLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_SOURCE_NODE, TEST_NODE_NAME);
++        setLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_TARGET_NODE, TEST_NODE_2_NAME);
++        setLiveMigrateMarker(
++            InternalApiConsts.KEY_LIVE_MIGRATE_PROTOCOL_SET_ON,
++            InternalApiConsts.SET_ON_RSC_CONN
++        );
++        setLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PREV_PROTOCOL, "A");
++        setLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_ON_CONGESTION_SET, "yes");
++        setLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PREV_ON_CONGESTION, "pull-ahead");
++        commitAndCleanUp(true);
++
++        // unmake on the diskful migration source: the resource is kept, but all dual-primary
++        // settings have to be reverted
++        evaluateTest(
++            new UnmakeAvailableCall(),
++            false
++        );
++
++        assertThat(testSatelliteNode.getResource(testRscName)).isNotNull();
++
++        assertThat(rscConn.getProps().getProp(PROP_KEY_TWO_PRIMARIES, ApiConsts.NAMESPC_DRBD_NET_OPTIONS))
++            .isNull();
++        assertThat(rscConn.getProps().getProp(PROP_KEY_PROTOCOL, ApiConsts.NAMESPC_DRBD_NET_OPTIONS))
++            .isEqualTo("A");
++        assertThat(testRscDfn.getProps().getProp(PROP_KEY_TWO_PRIMARIES, ApiConsts.NAMESPC_DRBD_NET_OPTIONS))
++            .isNull();
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_SOURCE_NODE)).isNull();
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_TARGET_NODE)).isNull();
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PROTOCOL_SET_ON)).isNull();
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PREV_PROTOCOL)).isNull();
++        assertThat(rscConn.getProps().getProp(PROP_KEY_ON_CONGESTION, ApiConsts.NAMESPC_DRBD_NET_OPTIONS))
++            .isEqualTo("pull-ahead");
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_ON_CONGESTION_SET)).isNull();
++        assertThat(getLiveMigrateMarker(InternalApiConsts.KEY_LIVE_MIGRATE_PREV_ON_CONGESTION)).isNull();
++    }
++
+     @Test
+     public void unmakeAvailableExternalLockingSecondLegDeleted() throws Exception
+     {
