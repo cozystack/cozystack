@@ -37,7 +37,7 @@ tests:
   - it: applies the TalosConfigTemplate of a pool that has no MachineDeployment yet
     documentSelector: {path: kind, value: Job}
     asserts:
-      - equal: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-reconcile-md0-74d6b6}
+      - equal: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-reconcile-md0-be3cec}
       - matchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: 'TCT_MANIFEST'}
 
   - it: keeps the same Job, still applying, when the pool keeps the template the chart renders now
@@ -61,7 +61,7 @@ tests:
                 infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-1b0215}
                 version: v1.35.6
     asserts:
-      - equal: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-reconcile-md0-74d6b6}
+      - equal: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-reconcile-md0-be3cec}
       - matchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: 'TCT_MANIFEST'}
       - notMatchRegex: {path: 'spec.template.spec.containers[0].command[2]', pattern: '(?m)^refresh_talos_config_template$'}
 
