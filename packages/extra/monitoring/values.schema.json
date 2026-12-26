@@ -868,16 +868,27 @@
           "type": "object",
           "default": {
             "cluster": "cozystack"
+          },
+          "additionalProperties": {
+            "type": "string"
           }
         },
         "remoteWrite": {
           "description": "Remote write configuration.",
           "type": "object",
-          "default": {
-            "urls": [
-              "http://vminsert-shortterm:8480/insert/0/prometheus",
-              "http://vminsert-longterm:8480/insert/0/prometheus"
-            ]
+          "default": {},
+          "properties": {
+            "urls": {
+              "description": "List of remoteWrite endpoint URLs.",
+              "type": "array",
+              "default": [
+                "http://vminsert-shortterm:8480/insert/0/prometheus",
+                "http://vminsert-longterm:8480/insert/0/prometheus"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
           }
         }
       }

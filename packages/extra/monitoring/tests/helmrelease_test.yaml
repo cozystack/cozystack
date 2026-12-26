@@ -218,6 +218,39 @@ tests:
           path: spec.values.vmagent.externalLabels.cluster
           value: "prod: eu/west #1"
 
+  # vmagent takes a list of URLs and string label values; the schema says so,
+  # so a client building a form from it gets typed fields.
+  - it: passes remoteWrite urls through
+    set:
+      vmagent:
+        remoteWrite:
+          urls:
+            - http://vminsert-a:8480/insert/0/prometheus
+    asserts:
+      - equal:
+          path: spec.values.vmagent.remoteWrite.urls
+          value:
+            - http://vminsert-a:8480/insert/0/prometheus
+
+  - it: refuses remoteWrite urls that are not a list
+    set:
+      vmagent:
+        remoteWrite:
+          urls: http://vminsert-a:8480/insert/0/prometheus
+    asserts:
+      - failedTemplate:
+          errorPattern: '/vmagent/remoteWrite/urls'
+
+  - it: refuses an external label value that is not a string
+    set:
+      vmagent:
+        externalLabels:
+          cluster:
+            name: tenant-a
+    asserts:
+      - failedTemplate:
+          errorPattern: '/vmagent/externalLabels/cluster'
+
   # The inner chart turns it into the store's disk cap; a key missing from the
   # child value shape is cut before it gets there, and the store runs uncapped.
   - it: passes a logs store disk cap through
