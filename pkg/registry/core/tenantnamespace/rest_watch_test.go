@@ -819,3 +819,87 @@ func TestWatch_BackingWatchError_Propagates(t *testing.T) {
 		t.Fatalf("expected nil watch on error, got %v", w)
 	}
 }
+
+// TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject
+// pins the watch-list resume a reflector makes after a broken watch:
+// sendInitialEvents with the last resourceVersion it saw. Unlike a plain
+// resumed watch (TestWatch_SkipsAddedAtOrBelowStartingRV), the replay must
+// carry objects at or below that version, because the initial-events-end
+// bookmark tells the client its state is complete.
+func TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject(t *testing.T) {
+	fc := fake.NewClientBuilder().WithScheme(newTestScheme(t)).Build()
+	r := newTestREST(fc, fc)
+
+	u := &user.DefaultInfo{Name: "admin", Groups: []string{"system:masters"}}
+	ctx, cancel := context.WithCancel(request.WithUser(context.Background(), u))
+	defer cancel()
+
+	sendInitialEvents := true
+	w, err := r.Watch(ctx, &metainternal.ListOptions{SendInitialEvents: &sendInitialEvents, AllowWatchBookmarks: true, ResourceVersion: "1000000000"})
+	if err != nil {
+		t.Fatalf("Watch returned error: %v", err)
+	}
+	defer w.Stop()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-foo"}}
+	if err := r.c.Create(ctx, ns); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	ns.Labels = map[string]string{"touched": "1"}
+	if err := r.c.Update(ctx, ns); err != nil {
+		t.Fatalf("update namespace: %v", err)
+	}
+
+	evs := collectEvents(t, w, 2, 2*time.Second)
+	if len(evs) < 2 {
+		t.Fatalf("expected at least 2 events (Added, Bookmark), got %d: %+v", len(evs), evs)
+	}
+	requireTenantNamespaceEvent(t, evs[0], watch.Added, "tenant-foo")
+	if evs[1].Type != watch.Bookmark {
+		t.Fatalf("event[1]: expected the initial-events-end Bookmark, got %s", evs[1].Type)
+	}
+}
+
+// TestWatch_WatchListResume_AsksTheBackingServerForTheInitialState pins that a
+// watch-list resumed from a resourceVersion asks the backing API server for
+// the initial state. Without SendInitialEvents the server streams only the
+// changes after that version, and the objects the client already had never
+// reach it before the initial-events-end bookmark. A plain watch the apiserver
+// defaulted carries no ResourceVersionMatch and is left as it was.
+func TestWatch_WatchListResume_AsksTheBackingServerForTheInitialState(t *testing.T) {
+	yes := true
+	for _, tc := range []struct {
+		name      string
+		opts      metainternal.ListOptions
+		wantMatch metav1.ResourceVersionMatch
+		wantSend  bool
+	}{
+		{"watch list resumed", metainternal.ListOptions{SendInitialEvents: &yes, AllowWatchBookmarks: true, ResourceVersion: "100", ResourceVersionMatch: metav1.ResourceVersionMatchNotOlderThan}, metav1.ResourceVersionMatchNotOlderThan, true},
+		{"plain watch defaulted by the apiserver", metainternal.ListOptions{SendInitialEvents: &yes}, "", false},
+		{"plain watch resumed", metainternal.ListOptions{ResourceVersion: "100"}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := fake.NewClientBuilder().WithScheme(newTestScheme(t)).Build()
+			spy := &registrytest.RawRecordingWatch{WithWatch: fc}
+			r := newTestREST(fc, spy)
+			u := &user.DefaultInfo{Name: "admin", Groups: []string{"system:masters"}}
+			ctx, cancel := context.WithCancel(request.WithUser(context.Background(), u))
+			defer cancel()
+
+			w, err := r.Watch(ctx, &tc.opts)
+			if err != nil {
+				t.Fatalf("Watch returned error: %v", err)
+			}
+			defer w.Stop()
+
+			raw := spy.RawFor(&corev1.NamespaceList{})
+			if raw == nil {
+				t.Fatal("backing watch was called without raw options")
+			}
+			gotSend := raw.SendInitialEvents != nil && *raw.SendInitialEvents
+			if gotSend != tc.wantSend || raw.ResourceVersionMatch != tc.wantMatch {
+				t.Fatalf("backing SendInitialEvents = %v, ResourceVersionMatch = %q; want %v, %q", gotSend, raw.ResourceVersionMatch, tc.wantSend, tc.wantMatch)
+			}
+		})
+	}
+}
