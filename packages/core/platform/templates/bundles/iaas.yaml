@@ -29,6 +29,9 @@
 {{- with (.Values.kubevirt).migrations -}}
 {{- $_ := set $kubevirtValues "migrations" . -}}
 {{- end -}}
+{{- with (.Values.kubevirt).vmStateStorageClass -}}
+{{- $_ := set $kubevirtValues "vmStateStorageClass" . -}}
+{{- end -}}
 {{- /* On cozyplane a VM's further networks are VPCs the CNI attaches, named
        as multus networks with no NetworkAttachmentDefinition behind them, so
        virt-controller must not look one up. */ -}}
