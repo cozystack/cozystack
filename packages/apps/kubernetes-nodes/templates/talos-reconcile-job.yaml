@@ -340,6 +340,7 @@ rules:
     resourceNames: {{ compact (list $tctName $tctCopyName) | toJson }}
     verbs: ["delete"]
   {{- include "kubernetes-nodes.vpcProbeRules" (dict "vpc" $vpc "probeName" $probeName) }}
+{{- if include "kubernetes-nodes.ciliumPolicies" . }}
 ---
 {{- /* The tenant-root chart installs a default-deny egress policy on every
        pod in the tenant namespace; without an explicit allow, this Job
@@ -372,6 +373,7 @@ spec:
               protocol: UDP
             - port: "53"
               protocol: TCP
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
