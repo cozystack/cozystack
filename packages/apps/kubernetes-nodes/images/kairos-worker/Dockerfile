@@ -113,7 +113,7 @@ RUN set -eux; \
     containerd --version; \
     runc --version | head -1; \
     test -x /opt/cni/bin/loopback; \
-    systemctl is-enabled containerd.service kubelet.service; \
+    for u in containerd.service kubelet.service; do systemctl is-enabled "$u"; done; \
     test -s /etc/kairos-release; \
     find /etc/systemd/resolved.conf.d -maxdepth 0 -type d -perm 0755 | grep -q .; \
     for s in 'EnvironmentFile=-/var/lib/kubelet/kubeadm-flags.env' 'EnvironmentFile=-/etc/sysconfig/kubelet' \
