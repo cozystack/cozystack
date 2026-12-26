@@ -70,7 +70,7 @@ Regenerate rather than hand-delete the generated files: the values type is `cozy
 
 Leave history alone. Published changelogs are a record, and earlier migrations that name the retired kind replay what those clusters actually did.
 
-## Downstream
+## Satellite repositories
 
 Two repositories carry per-application code that nothing here checks. `cozystack/website` lists each app in a hardcoded `Makefile` list and keeps one reference page per documentation version, so the `next` page and the list entry go while released versions stay. `cozystack/terraform-provider-cozystack` hand-writes a resource and a data source per kind, plus a per-kind schema guard that imports this repository's `api/apps/v1alpha1` module and breaks when that pin moves past the removal.
 
@@ -86,4 +86,4 @@ Two repositories carry per-application code that nothing here checks. `cozystack
 - [ ] The migration number is one past main's highest, `targetVersion` one past that, with in-flight PRs checked
 - [ ] Generated files are regenerated, not edited
 - [ ] The release note says what an upgraded cluster experiences, on both branches
-- [ ] Downstream follow-ups are open and linked in the PR
+- [ ] Satellite follow-ups are linked in the PR as [Satellite Repositories](./agents/contributing.md#satellite-repositories) requires
