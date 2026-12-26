@@ -12,6 +12,12 @@ Service runs Valkey on the freshworks-oss redis-operator, which manages Sentinel
 
 > `storageClass` is annotated as immutable in the chart schema — see [storageClass immutability](https://cozystack.io/docs/v1/operations/storage-class-immutability/) for the contract and which consumers enforce it.
 
+## Restoring a backup
+
+A restore replaces all keys of the target. If the target has `maxmemory`, the restore first compares it with the size of the backup, and fails without touching the data when the backup is larger.
+
+The size is an estimate. A backup close to `maxmemory` can pass this check and still not fit. The restore then fails too, but the previous keys of the target are already deleted and only a part of the backup is loaded. To avoid this, restore into an instance with more memory than the source had, or into a new instance.
+
 ## Parameters
 
 ### Common parameters
