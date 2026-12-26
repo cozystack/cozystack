@@ -87,7 +87,7 @@
       "x-kubernetes-int-or-string": true
     },
     "roles": {
-      "description": "List of node roles. Each role `r` labels nodes with `node-role.kubernetes.io/\u003cr\u003e`. Use `[ingress-nginx]` for a pool that hosts the tenant ingress-nginx controller.",
+      "description": "List of node roles. Each role `r` labels nodes with `node-role.kubernetes.io/\u003cr\u003e`. Use `[ingress-nginx]` for a pool that hosts the tenant ingress-nginx controller. If the cluster has other pools, set `minReplicas` of that pool to at least 1: the controller is a DaemonSet, and the cluster-autoscaler neither adds a node for a DaemonSet nor keeps one.",
       "type": "array",
       "default": [],
       "items": {
