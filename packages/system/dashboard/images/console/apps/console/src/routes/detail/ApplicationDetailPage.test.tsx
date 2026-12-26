@@ -12,18 +12,21 @@ const h = vi.hoisted(() => ({
   configMaps: [] as unknown[],
   configMapsError: undefined as unknown,
   credentials: [] as unknown[],
+  published: {} as Record<string, unknown[]>,
+  mayWrite: false,
 }))
 
 vi.mock("@cozystack/k8s-client", async (importOriginal) => ({
   K8sApiError: (await importOriginal<typeof import("@cozystack/k8s-client")>()).K8sApiError,
   useK8sGet: () => h.get,
   useK8sDelete: () => ({ mutateAsync: vi.fn() }),
+  useSelfSubjectAccessReview: () => ({ allowed: h.mayWrite, isLoading: false, error: null }),
   // Presence probes (use-resource-presence.ts) — report empty lists.
   useK8sList: (ref: { plural: string }) => ref.plural === "configmaps"
     ? { data: { items: h.configMaps }, error: h.configMapsError, isLoading: false }
     : ref.plural === "credentials"
       ? { data: { items: h.credentials }, isLoading: false }
-      : { data: { items: [] }, isLoading: false },
+      : { data: { items: h.published[ref.plural] ?? [] }, isLoading: false },
 }))
 vi.mock("../../lib/app-definitions.ts", () => ({
   useApplicationDefinitions: () => ({
@@ -57,6 +60,7 @@ vi.mock("./OverviewTab.tsx", () => ({ OverviewTab: () => null }))
 vi.mock("./WorkloadsTab.tsx", () => ({ WorkloadsTab: () => null }))
 vi.mock("./ServicesTab.tsx", () => ({ ServicesTab: () => null }))
 vi.mock("./IngressesTab.tsx", () => ({ IngressesTab: () => null }))
+vi.mock("./RoutesTab.tsx", () => ({ RoutesTab: () => null }))
 vi.mock("./SecretsTab.tsx", () => ({ SecretsTab: () => null }))
 vi.mock("./EventsTab.tsx", () => ({ EventsTab: () => null }))
 vi.mock("./VncTab.tsx", () => ({ VncTab: () => null }))
@@ -216,5 +220,55 @@ describe("ApplicationDetailPage credentials", () => {
       spec: { application: { apiGroup: "apps.cozystack.io", kind: "Postgres", name: "other" }, user: "app" },
     }])
     expect(h.tabLabels).not.toContain("Credentials")
+  })
+})
+
+describe("ApplicationDetailPage routes", () => {
+  function showPublished(kind: string, plural: string, published: Record<string, unknown[]>) {
+    h.appKind = kind
+    h.appPlural = plural
+    h.get = {
+      data: { kind, metadata: { name: "demo", namespace: "tenant-test" } },
+      isLoading: false,
+      error: undefined,
+    }
+    h.configMaps = []
+    h.configMapsError = undefined
+    h.credentials = []
+    h.published = published
+    h.tabLabels = []
+    renderPage()
+    h.published = {}
+  }
+
+  it.each(["httproutes", "tlsroutes", "tcproutes", "endpointattachments"])(
+    "offers Routes next to Ingresses when the application has %s",
+    (resource) => {
+      showPublished("Bucket", "buckets", { ingresses: [{}], [resource]: [{ metadata: { name: "demo" } }] })
+      expect(h.tabLabels.slice(0, 3)).toEqual(["Overview", "Ingresses", "Routes"])
+    },
+  )
+
+  it("leaves Routes off an application nothing publishes", () => {
+    showPublished("Bucket", "buckets", {})
+    expect(h.tabLabels).not.toContain("Routes")
+  })
+
+  it.each([
+    ["someone who may attach its Service", true, "true", true],
+    ["someone who may not", false, "true", false],
+    ["an application whose only Service is internal", true, "false", false],
+  ])("with nothing published yet, for %s", (_case, mayWrite, tenantFacing, offered) => {
+    h.mayWrite = mayWrite
+    showPublished("Postgres", "postgreses", {
+      services: [{ metadata: { name: "demo", labels: { "internal.cozystack.io/tenantresource": tenantFacing } } }],
+    })
+    h.mayWrite = false
+    expect(h.tabLabels.includes("Routes")).toBe(offered)
+  })
+
+  it("offers Routes on a virtual machine that has an attachment", () => {
+    showPublished("VMInstance", "vminstances", { endpointattachments: [{ metadata: { name: "demo" } }] })
+    expect(h.tabLabels).toContain("Routes")
   })
 })

@@ -30,6 +30,7 @@ import { OverviewTab } from "./OverviewTab.tsx"
 import { WorkloadsTab } from "./WorkloadsTab.tsx"
 import { ServicesTab } from "./ServicesTab.tsx"
 import { IngressesTab } from "./IngressesTab.tsx"
+import { RoutesTab } from "./RoutesTab.tsx"
 import { SecretsTab } from "./SecretsTab.tsx"
 import { EventsTab } from "./EventsTab.tsx"
 import { VncTab } from "./VncTab.tsx"
@@ -149,6 +150,7 @@ export function ApplicationDetailPage() {
       { to: `${base}/vnc`, label: "VNC", end: false },
       { to: `${base}/workloads`, label: "Workloads", end: false },
       { to: `${base}/services`, label: "Services", end: false },
+      ...(presence.routes ? [{ to: `${base}/routes`, label: "Routes", end: false }] : []),
       { to: `${base}/metrics`, label: "Metrics", end: false },
       { to: `${base}/logs`, label: "Logs", end: false },
       { to: `${base}/events`, label: "Events", end: false },
@@ -165,6 +167,9 @@ export function ApplicationDetailPage() {
     }
     if (presence.ingresses) {
       tabs.push({ to: `${base}/ingresses`, label: "Ingresses", end: false })
+    }
+    if (presence.routes) {
+      tabs.push({ to: `${base}/routes`, label: "Routes", end: false })
     }
     if (configMaps.names.length > 0 || configMaps.error) {
       tabs.push({ to: `${base}/configmaps`, label: "ConfigMaps", end: false })
@@ -248,6 +253,10 @@ export function ApplicationDetailPage() {
           <Route
             path="ingresses"
             element={<IngressesTab ad={ad} instance={instance} />}
+          />
+          <Route
+            path="routes"
+            element={<RoutesTab ad={ad} instance={instance} />}
           />
           <Route
             path="configmaps"
