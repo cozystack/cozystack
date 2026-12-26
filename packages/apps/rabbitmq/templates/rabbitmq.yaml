@@ -1,4 +1,7 @@
 {{- $tlsEnabled := (include "rabbitmq.tls.enabled" .) | eq "true" }}
+{{- $vpcAnnotation := include "cozy-lib.primaryNetwork.annotation" $ }}
+{{- $liveCluster := lookup "rabbitmq.com/v1beta1" "RabbitmqCluster" .Release.Namespace .Release.Name }}
+{{- include "cozy-lib.primaryNetwork.validate" (list $ $liveCluster (dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCluster | default dict))) }}
 {{- $wantDisableNonTLS := dig "disableNonTLSListeners" false (.Values.tls | default dict) }}
 
 {{- /* Closing the plaintext listeners with TLS off would leave nothing listening.
@@ -63,7 +66,17 @@ metadata:
   labels:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-  {{- if and $tlsEnabled (not $disableNonTLS) }}
+  {{- $pinPlaintextManagement := and $tlsEnabled (not $disableNonTLS) }}
+  {{- if or $pinPlaintextManagement $vpcAnnotation }}
+  annotations:
+    {{- /* The operator copies the cluster's annotations onto its Services, the
+         headless one the nodes name each other by included, but not onto the
+         pods: those get it through the StatefulSet override below. */}}
+    {{- with $vpcAnnotation }}
+    {{- . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+  {{- if $pinPlaintextManagement }}
   {{- /* Pins messaging-topology-operator to the plaintext management port. Without
        it, spec.tls.secretName alone flips the operator to https://…:15671, where it
        verifies the per-release CA against x509.SystemCertPool() and every User,
@@ -75,7 +88,6 @@ metadata:
        Expect this key on tenant-visible objects: ReconcileAndFilterAnnotations
        strips only kubernetes.io / k8s.io keys, so the operator copies it onto every
        child it builds. See README "TLS scope". */}}
-  annotations:
     rabbitmq.com/operator-connection-uri: "http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc.{{ include "rabbitmq.clusterDomain" . }}:15672"
   {{- end }}
 spec:
@@ -86,6 +98,23 @@ spec:
     type: LoadBalancer
   {{- end }}
   resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 4 }}
+  {{- if and $vpcAnnotation (semverCompare "<4.1.0-0" (include "rabbitmq.versionMap" $)) }}
+  {{- /* Before 4.1 the Kubernetes peer discovery backend lists the cluster's
+       Endpoints through the Kubernetes API, which a pod in a VPC cannot reach;
+       after 30 failed attempts each node boots as a cluster of one. The node
+       names are known here, so they are listed instead. From 4.1 the backend
+       derives the seed node from the pod's own name and calls nothing.
+
+       The list follows replicas, and a change to additionalConfig restarts the
+       nodes one by one: on these versions, in a VPC, scaling is a rolling
+       restart. */}}
+  rabbitmq:
+    additionalConfig: |
+      cluster_formation.peer_discovery_backend = classic_config
+      {{- range $i := until (int .Values.replicas) }}
+      cluster_formation.classic_config.nodes.{{ add $i 1 }} = rabbit@{{ $.Release.Name }}-server-{{ $i }}.{{ $.Release.Name }}-nodes.{{ $.Release.Namespace }}
+      {{- end }}
+  {{- end }}
   {{- with .Values.affinity }}
   affinity: {{- include "cozy-lib.affinity.toYaml" (list . "affinity") | nindent 4 }}
   {{- end }}
@@ -122,6 +151,10 @@ spec:
           metadata:
             labels:
               policy.cozystack.io/allow-to-apiserver: "true"
+            {{- with $vpcAnnotation }}
+            annotations:
+              {{- . | nindent 14 }}
+            {{- end }}
 
   persistence:
     {{- with .Values.storageClass }}

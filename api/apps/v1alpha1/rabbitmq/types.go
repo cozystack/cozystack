@@ -18,6 +18,9 @@ type Config struct {
 }
 
 type ConfigSpec struct {
+	// VirtualPrivateCloud the RabbitMQ pods run in. The Services of the cluster get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. Set it when the application is created: it cannot be changed afterwards. Before RabbitMQ 4.1, changing `replicas` of a cluster in a VPC restarts its nodes one by one. Needs the cozyplane networking variant.
+	// +kubebuilder:default:={}
+	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
 	// Number of RabbitMQ replicas.
 	// +kubebuilder:default:=3
 	Replicas int `json:"replicas"`
@@ -58,6 +61,13 @@ type ConfigSpec struct {
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=63
 	SchedulingClass string `json:"schedulingClass"`
+}
+
+type Network struct {
+	// Name of a VirtualPrivateCloud in this namespace, without the "virtualprivatecloud-" prefix.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	Name string `json:"name,omitempty"`
 }
 
 type Resources struct {
