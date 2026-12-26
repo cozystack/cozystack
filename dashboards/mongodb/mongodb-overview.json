@@ -154,7 +154,7 @@
               "uid": "${ds_prometheus}"
             },
             "editorMode": "code",
-            "expr": "rate(mongodb_mongod_op_counters_total{job=~\"$job\", type!=\"command\"}[$interval]) or \nirate(mongodb_mongod_op_counters_total{job=~\"$job\", type!=\"command\"}[5m]) or \nrate(mongodb_mongos_op_counters_total{job=~\"$job\", type!=\"command\"}[$interval]) or \nirate(mongodb_mongos_op_counters_total{job=~\"$job\", type!=\"command\"}[5m])",
+            "expr": "rate(mongodb_mongod_op_counters_total{job=~\"$job\", type!=\"command\"}[$interval]) or \nirate(mongodb_mongod_op_counters_total{job=~\"$job\", type!=\"command\"}[5m]) or \nrate(mongodb_mongos_op_counters_total{job=~\"$job\", type!=\"command\"}[$interval]) or \nirate(mongodb_mongos_op_counters_total{job=~\"$job\", type!=\"command\"}[5m]) or \nrate(mongodb_op_counters_total{job=~\"$job\", type!=\"command\"}[$interval]) or \nirate(mongodb_op_counters_total{job=~\"$job\", type!=\"command\"}[5m])",
             "interval": "$interval",
             "legendFormat": "{{type}}",
             "range": true,
@@ -1221,7 +1221,7 @@
               "type": "prometheus",
               "uid": "${ds_prometheus}"
             },
-            "expr": "rate(mongodb_mongod_asserts_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongod_asserts_total{job=~\"$job\"}[5m]) or\nrate(mongodb_mongos_asserts_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongos_asserts_total{job=~\"$job\"}[5m])",
+            "expr": "rate(mongodb_mongod_asserts_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongod_asserts_total{job=~\"$job\"}[5m]) or\nrate(mongodb_mongos_asserts_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongos_asserts_total{job=~\"$job\"}[5m]) or \nrate(mongodb_asserts_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_asserts_total{job=~\"$job\"}[5m])",
             "interval": "$interval",
             "legendFormat": "{{type}}",
             "refId": "A"
@@ -1322,7 +1322,7 @@
               "type": "prometheus",
               "uid": "${ds_prometheus}"
             },
-            "expr": "rate(mongodb_mongod_extra_info_page_faults_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongod_extra_info_page_faults_total{job=~\"$job\"}[5m]) or\nrate(mongodb_mongos_extra_info_page_faults_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongos_extra_info_page_faults_total{job=~\"$job\"}[5m])",
+            "expr": "rate(mongodb_mongod_extra_info_page_faults_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongod_extra_info_page_faults_total{job=~\"$job\"}[5m]) or\nrate(mongodb_mongos_extra_info_page_faults_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_mongos_extra_info_page_faults_total{job=~\"$job\"}[5m]) or \nrate(mongodb_extra_info_page_faults_total{job=~\"$job\"}[$interval]) or \nirate(mongodb_extra_info_page_faults_total{job=~\"$job\"}[5m])",
             "interval": "$interval",
             "legendFormat": "Faults",
             "refId": "A"
