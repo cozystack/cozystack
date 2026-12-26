@@ -44,6 +44,9 @@ spec:
         {{- if .Values.cozystackController.disableTelemetry }}
         - --disable-telemetry
         {{- end }}
+        {{- if .Values.cozystackController.tenantQuotaReservation }}
+        - --tenant-quota-reservation
+        {{- end }}
         {{- with include "cozystack-controller.seaweedfsMetricsEndpoint" . }}
         - --seaweedfs-metrics-endpoint={{ . }}
         {{- end }}
