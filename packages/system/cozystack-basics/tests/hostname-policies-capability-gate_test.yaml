@@ -3,6 +3,7 @@ templates:
   - templates/tenant-namespace-delete-policy.yaml
   - templates/route-hostname-policy.yaml
   - templates/gateway-hostname-policy.yaml
+  - templates/listenerset-hostname-policy.yaml
   - templates/ingress-hostname-policy.yaml
   - templates/database-external-tls-policy.yaml
   - templates/scheduling-class-policy.yaml
@@ -32,6 +33,9 @@ tests:
       - hasDocuments:
           count: 0
         template: templates/gateway-hostname-policy.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/listenerset-hostname-policy.yaml
       - hasDocuments:
           count: 0
         template: templates/ingress-hostname-policy.yaml

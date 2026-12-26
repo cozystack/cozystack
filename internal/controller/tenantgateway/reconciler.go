@@ -43,10 +43,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	gatewayv1alpha1 "github.com/cozystack/cozystack/api/gateway/v1alpha1"
@@ -133,16 +135,22 @@ const (
 // +kubebuilder:rbac:groups=gateway.cozystack.io,resources=tenantgateways,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.cozystack.io,resources=tenantgateways/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.cozystack.io,resources=tenantgateways/finalizers,verbs=update
-// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;httproutes;tlsroutes,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;listenersets;httproutes;tlsroutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways/status;httproutes/status;tlsroutes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers;clusterissuers,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;patch;delete
 
 // Reconciler reconciles TenantGateway resources, owning the downstream
 // Gateway and Certificate state.
 type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// Reader reads past the cache. Secrets have to be read through it: the
+	// manager's Secret cache holds only the copies of the wildcard Secret, so
+	// through Client every other Secret looks absent. Falls back to Client.
+	Reader client.Reader
 }
 
 // routeStatusRetryDelay backs the retry of a retryably-failed route
@@ -161,10 +169,34 @@ const routeStatusRetryDelay = 10 * time.Second
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	tgw := &gatewayv1alpha1.TenantGateway{}
 	if err := r.Get(ctx, req.NamespacedName, tgw); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			// Everything else rendered for a TenantGateway goes with it
+			// by owner reference. The Secrets of its Certificates and the
+			// ClusterIssuer cannot carry one, so they are collected here;
+			// the watch on ClusterIssuers brings the key back after a
+			// restart, which covers a TenantGateway deleted while the
+			// controller was down.
+			return ctrl.Result{}, errors.Join(
+				r.sweepPerListenerSecrets(ctx, req.NamespacedName, nil, ""),
+				r.sweepListenerSetSecrets(ctx, req.NamespacedName, ""),
+				r.deleteClusterIssuer(ctx, req.NamespacedName),
+			)
+		}
+		return ctrl.Result{}, err
 	}
 
-	if err := r.runReconcileSteps(ctx, tgw); err != nil {
+	err := r.runReconcileSteps(ctx, tgw)
+	var routeWrite routeStatusWriteError
+	var again bool
+	var certErr error
+	if err == nil || errors.As(err, &routeWrite) {
+		// Not one of the steps, whose failure is written on the
+		// TenantGateway: the Certificates here are objects of the
+		// applications, and one tenant's Certificate quota must not mark a
+		// Gateway others share as failed. The error is still retried.
+		again, certErr = r.reconcileListenerSetCertificates(ctx, tgw)
+	}
+	if err != nil {
 		// A route-status write that failed retryably cost the pass
 		// nothing else: every desired-state step already ran, so the
 		// failure is not surfaced on the TenantGateway and the requeue
@@ -172,8 +204,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// the tenant for a race between two status writers, and on a
 		// fresh install could withhold the http-to-https redirect for as
 		// long as the race runs.
-		var rsw routeStatusWriteError
-		if errors.As(err, &rsw) && retryableRouteWrite(rsw.err) {
+		if routeWrite.err != nil && retryableRouteWrite(routeWrite.err) {
 			// Logged because the requeue is the only thing that acts on
 			// this and it says nothing: the tenant keeps reading Ready,
 			// no event is recorded, and returning a nil error opts out
@@ -183,7 +214,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// decision above not to pin Ready=False stands; what it
 			// gives up is the condition, not the record.
 			log.FromContext(ctx).V(1).Info("route status write failed retryably, requeueing",
-				"error", rsw.err, "requeueAfter", routeStatusRetryDelay)
+				"error", routeWrite.err, "requeueAfter", routeStatusRetryDelay)
+			if certErr != nil {
+				return ctrl.Result{}, certErr
+			}
 			return ctrl.Result{RequeueAfter: routeStatusRetryDelay}, nil
 		}
 		// Surface the failure on the TenantGateway status so
@@ -193,9 +227,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if statusErr := r.markFailed(ctx, tgw, err); statusErr != nil {
 			return ctrl.Result{}, fmt.Errorf("reconcile failed: %w (status update also failed: %v)", err, statusErr)
 		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(err, certErr)
 	}
-
+	if certErr != nil {
+		return ctrl.Result{}, certErr
+	}
+	if again {
+		return ctrl.Result{RequeueAfter: secretHandOverDelay}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -276,6 +315,7 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 	}
 	dynHostnames := make([]string, 0, len(claims))
 	withdrawn := map[routeRef][]withdrawnHostname{}
+	shadowed := map[routeRef][]string{}
 	for h, refs := range claims {
 		// A TLS-passthrough listener terminates nothing: it forwards
 		// the stream it matched by SNI, so an HTTPRoute pinning one by
@@ -335,6 +375,9 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 				claimants = append(claimants, ref)
 			case httpClaimServedPlain:
 				plain = append(plain, ref)
+				if answeredByACMEListenerSet(h, tgw) {
+					shadowed[ref] = append(shadowed[ref], h)
+				}
 			case httpClaimRefused:
 				refused[ref] = struct{}{}
 				withdrawn[ref] = append(withdrawn[ref], w)
@@ -586,11 +629,21 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 		return err
 	}
 	var routeStatusErrs []error
-	if err := r.updateRouteStatuses(ctx, tgw, attached, claimed, losers, withdrawn); err != nil {
+	if err := r.updateRouteStatuses(ctx, tgw, attached, claimed, losers, withdrawn, shadowed); err != nil {
 		routeStatusErrs = append(routeStatusErrs, err)
 	}
 	if err := r.reconcileWholeApexRouteStatuses(ctx, tgw); err != nil {
 		routeStatusErrs = append(routeStatusErrs, err)
+	}
+	// Late on purpose: the ACME ListenerSet and the ClusterIssuer serve
+	// Certificates outside this namespace, so a refusal to take over a
+	// foreign one must not hold back the listeners, certificates and
+	// redirect of the routes attached to the Gateway itself.
+	if err := r.reconcileACMEListenerSet(ctx, tgw); err != nil {
+		return err
+	}
+	if err := r.reconcileClusterIssuer(ctx, tgw); err != nil {
+		return err
 	}
 	if err := r.reconcileStatus(ctx, tgw); err != nil {
 		return err
@@ -1064,6 +1117,7 @@ func (r *Reconciler) reconcilePerListenerCertificates(ctx context.Context, tgw *
 	if err := r.List(ctx, owned, client.InNamespace(tgw.Namespace), client.MatchingLabels{cozystackManagedByLabel: cozystackManagedByValue}); err != nil {
 		return fmt.Errorf("list owned Certificates: %w", err)
 	}
+	var retired []string
 	for i := range owned.Items {
 		c := &owned.Items[i]
 		if c.Name == gatewayCertificateName(tgw) {
@@ -1082,7 +1136,88 @@ func (r *Reconciler) reconcilePerListenerCertificates(ctx context.Context, tgw *
 			return fmt.Errorf("delete orphan Certificate %s: %w", c.Name, err)
 		}
 		logger.V(1).Info("deleted orphan Certificate", "namespace", tgw.Namespace, "name", c.Name)
+		retired = append(retired, c.Spec.SecretName)
 	}
+	inUse := ""
+	if tgw.Spec.WildcardSecretRef != nil {
+		inUse = tgw.Spec.WildcardSecretRef.Name
+	}
+	return r.sweepPerListenerSecrets(ctx, client.ObjectKeyFromObject(tgw), retired, inUse)
+}
+
+// sweepPerListenerSecrets deletes the Secrets of per-listener Certificates
+// that no longer exist. cert-manager keeps the Secret of a deleted Certificate,
+// and the private key in it with nothing left to use it.
+//
+// Secrets are found by the labels the Certificate's secretTemplate puts on
+// them, so one left by an interrupted pass is found again without its
+// Certificate. retired names the Secrets of the Certificates deleted in this
+// pass, for those issued before the template existed. inUse is left alone: an
+// operator may have pointed wildcardSecretRef at a Secret issued here.
+//
+// A candidate goes only if cert-manager wrote it for a Certificate of its own
+// name, which is how renderPerListenerCertificate names both. A Secret put in
+// place by hand carries no such annotation, or the one of the Certificate it
+// was copied from, until cert-manager takes it over.
+func (r *Reconciler) sweepPerListenerSecrets(ctx context.Context, gateway types.NamespacedName, retired []string, inUse string) error {
+	reader := r.uncached()
+	secretKind := corev1.SchemeGroupVersion.WithKind("Secret")
+	// Metadata alone, so that no private key is read.
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(secretKind.GroupVersion().WithKind("SecretList"))
+	if err := reader.List(ctx, list, client.InNamespace(gateway.Namespace), client.MatchingLabels(perListenerCertLabels(gateway.Name))); err != nil {
+		return fmt.Errorf("list per-listener Secrets: %w", err)
+	}
+	candidates := list.Items
+	for _, name := range retired {
+		if slices.ContainsFunc(candidates, func(s metav1.PartialObjectMetadata) bool { return s.Name == name }) {
+			continue
+		}
+		secret := metav1.PartialObjectMetadata{}
+		secret.SetGroupVersionKind(secretKind)
+		err := reader.Get(ctx, types.NamespacedName{Namespace: gateway.Namespace, Name: name}, &secret)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("get per-listener Secret %s: %w", name, err)
+		}
+		candidates = append(candidates, secret)
+	}
+	for i := range candidates {
+		secret := &candidates[i]
+		if secret.Name == inUse || secret.Annotations[cmv1.CertificateNameKey] != secret.Name {
+			continue
+		}
+		// An application in the Gateway's own namespace: its Secret is for
+		// sweepListenerSetSecrets to judge.
+		if secret.Labels[cozystackGatewayKey] != "" {
+			continue
+		}
+		// While the Certificate exists cert-manager would issue the Secret
+		// anew. Its deletion brings the TenantGateway back here.
+		err := reader.Get(ctx, client.ObjectKeyFromObject(secret), &cmv1.Certificate{})
+		if err == nil {
+			continue
+		}
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("get Certificate of Secret %s: %w", secret.Name, err)
+		}
+		if err := r.deleteOrphanSecret(ctx, secret); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteOrphanSecret deletes a Secret a sweep has judged. The preconditions
+// spare one replaced since.
+func (r *Reconciler) deleteOrphanSecret(ctx context.Context, secret *metav1.PartialObjectMetadata) error {
+	orphan := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace, Name: secret.Name}}
+	if err := r.Delete(ctx, orphan, client.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete orphan Secret %s: %w", secret.Name, err)
+	}
+	log.FromContext(ctx).V(1).Info("deleted orphan Secret", "namespace", secret.Namespace, "name", secret.Name)
 	return nil
 }
 
@@ -1255,6 +1390,138 @@ func (r *Reconciler) reconcileIssuer(ctx context.Context, tgw *gatewayv1alpha1.T
 		}
 		logger.V(1).Info("updated Issuer", "namespace", tgw.Namespace, "name", desired.Name)
 	}
+	return nil
+}
+
+// reconcileACMEListenerSet keeps the ListenerSet the ClusterIssuer's
+// solver publishes challenges on, for as long as there is a
+// ClusterIssuer: in http01 only.
+func (r *Reconciler) reconcileACMEListenerSet(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway) error {
+	logger := log.FromContext(ctx)
+	key := types.NamespacedName{Namespace: tgw.Namespace, Name: acmeListenerSetName(tgw)}
+	existing := &gatewayv1.ListenerSet{}
+	getErr := r.Get(ctx, key, existing)
+	if getErr != nil && !apierrors.IsNotFound(getErr) {
+		return fmt.Errorf("get ACME ListenerSet: %w", getErr)
+	}
+	found := getErr == nil
+	owned := found && ownedByTenantGateway(existing.OwnerReferences, tgw)
+
+	if !solvesHTTP01(tgw) {
+		if !owned {
+			return nil
+		}
+		if err := r.Delete(ctx, existing); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete stale ACME ListenerSet %s: %w", key, err)
+		}
+		logger.V(1).Info("deleted stale ACME ListenerSet", "namespace", key.Namespace, "name", key.Name)
+		return nil
+	}
+
+	childApexes, err := r.collectInheritingChildApexes(ctx, tgw)
+	if err != nil {
+		return fmt.Errorf("collect inheriting child apexes: %w", err)
+	}
+	desired, err := r.renderACMEListenerSet(tgw, childApexes)
+	if err != nil {
+		return fmt.Errorf("render ACME ListenerSet: %w", err)
+	}
+	if !found {
+		if err := r.Create(ctx, desired); err != nil {
+			return fmt.Errorf("create ACME ListenerSet: %w", err)
+		}
+		logger.V(1).Info("created ACME ListenerSet", "namespace", key.Namespace, "name", key.Name)
+		return nil
+	}
+	// Same takeover guard as reconcileGateway.
+	if !owned {
+		return fmt.Errorf("listenerset %s exists but is not owned by TenantGateway %s; refusing to take over (delete it manually if you want the controller to manage this ListenerSet)", key, tgw.Name)
+	}
+	if equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
+		return nil
+	}
+	existing.Spec = desired.Spec
+	if err := r.Update(ctx, existing); err != nil {
+		return fmt.Errorf("update ACME ListenerSet: %w", err)
+	}
+	logger.V(1).Info("updated ACME ListenerSet", "namespace", key.Namespace, "name", key.Name)
+	return nil
+}
+
+// clusterIssuerBelongsTo reports whether issuer was rendered for the
+// TenantGateway key names. The labels stand in for the owner reference
+// a cluster-scoped object cannot have.
+func clusterIssuerBelongsTo(issuer *cmv1.ClusterIssuer, key types.NamespacedName) bool {
+	return issuer.Labels[cozystackManagedByLabel] == cozystackManagedByValue &&
+		issuer.Labels[cozystackGatewayKey] == key.Namespace &&
+		issuer.Labels[cozystackTenantGatewayKey] == key.Name
+}
+
+// reconcileClusterIssuer keeps the ClusterIssuer that Certificates in
+// the namespaces attached to this Gateway are issued from.
+//
+// HTTP-01 only. In dns01 the solver reads its provider credentials from
+// a Secret, which a ClusterIssuer looks up in cert-manager's cluster
+// resource namespace rather than in the tenant's, and the other modes
+// issue nothing.
+func (r *Reconciler) reconcileClusterIssuer(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway) error {
+	logger := log.FromContext(ctx)
+	key := client.ObjectKeyFromObject(tgw)
+	if !solvesHTTP01(tgw) {
+		return r.deleteClusterIssuer(ctx, key)
+	}
+
+	desired, err := renderClusterIssuer(tgw)
+	if err != nil {
+		return fmt.Errorf("render ClusterIssuer: %w", err)
+	}
+	existing := &cmv1.ClusterIssuer{}
+	getErr := r.Get(ctx, types.NamespacedName{Name: desired.Name}, existing)
+	switch {
+	case apierrors.IsNotFound(getErr):
+		if err := r.Create(ctx, desired); err != nil {
+			return fmt.Errorf("create ClusterIssuer: %w", err)
+		}
+		logger.V(1).Info("created ClusterIssuer", "name", desired.Name)
+	case getErr != nil:
+		return fmt.Errorf("get ClusterIssuer: %w", getErr)
+	default:
+		// Same takeover guard as reconcileIssuer. It is also what a
+		// second TenantGateway in one namespace meets, since the name
+		// is derived from the namespace alone.
+		if !clusterIssuerBelongsTo(existing, key) {
+			return fmt.Errorf("clusterissuer %s exists but does not belong to TenantGateway %s; refusing to take over (delete it manually if you want the controller to manage this ClusterIssuer)", desired.Name, key)
+		}
+		if equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
+			return nil
+		}
+		existing.Spec = desired.Spec
+		if err := r.Update(ctx, existing); err != nil {
+			return fmt.Errorf("update ClusterIssuer: %w", err)
+		}
+		logger.V(1).Info("updated ClusterIssuer", "name", desired.Name)
+	}
+	return nil
+}
+
+// deleteClusterIssuer removes the ClusterIssuer rendered for the
+// TenantGateway key names, and leaves one of that name that belongs to
+// anything else.
+func (r *Reconciler) deleteClusterIssuer(ctx context.Context, key types.NamespacedName) error {
+	stale := &cmv1.ClusterIssuer{}
+	if err := r.Get(ctx, types.NamespacedName{Name: clusterIssuerName(key.Namespace)}, stale); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get ClusterIssuer for cleanup: %w", err)
+	}
+	if !clusterIssuerBelongsTo(stale, key) {
+		return nil
+	}
+	if err := r.Delete(ctx, stale); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete stale ClusterIssuer %s: %w", stale.Name, err)
+	}
+	log.FromContext(ctx).V(1).Info("deleted stale ClusterIssuer", "name", stale.Name)
 	return nil
 }
 
@@ -1649,13 +1916,14 @@ func (r *Reconciler) renderGateway(tgw *gatewayv1alpha1.TenantGateway, dynHostna
 			Name:      tgw.Name,
 			Namespace: tgw.Namespace,
 			Labels: map[string]string{
-				"cozystack.io/gateway":  tgw.Namespace,
+				cozystackGatewayKey:     tgw.Namespace,
 				cozystackManagedByLabel: cozystackManagedByValue,
 			},
 		},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: gatewayv1.ObjectName(className),
 			Listeners:        listeners,
+			AllowedListeners: buildAllowedListeners(tgw),
 		},
 	}
 	if err := controllerutil.SetControllerReference(tgw, gw, r.Scheme); err != nil {
@@ -1692,7 +1960,7 @@ func (r *Reconciler) collectInheritingChildApexes(ctx context.Context, tgw *gate
 		if nsObj.Name == tgw.Namespace {
 			continue
 		}
-		host := nsObj.Labels["namespace.cozystack.io/host"]
+		host := nsObj.Labels[namespaceHostLabel]
 		if host == "" {
 			continue
 		}
@@ -1797,17 +2065,22 @@ func (r *Reconciler) stripNamespaceGatewayLabel(ctx context.Context, name string
 }
 
 // SetupWithManager wires the Reconciler into the controller manager
-// with For (TenantGateway as primary), Owns (Gateway, HTTPRoute,
-// Certificate and Issuer as owned children), Watches against HTTPRoute
+// with For (TenantGateway as primary), Owns (Gateway, ListenerSet,
+// HTTPRoute, Certificate and Issuer as owned children), Watches against HTTPRoute
 // and TLSRoute so route additions in attached namespaces re-trigger
-// reconciliation of the parent TenantGateway, and a Watch against
+// reconciliation of the parent TenantGateway, a Watch against
 // GatewayClass so a class that changes its supportedFeatures re-judges
-// the TenantGateways on it.
+// the TenantGateways on it, a Watch against ClusterIssuer in place
+// of the Owns its missing owner reference rules out, and Watches against
+// the ListenerSets of applications and the Certificates in their
+// namespaces. The status of a ListenerSet decides nothing here and is
+// rewritten often, hence the predicate.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("tenantgateway-controller").
 		For(&gatewayv1alpha1.TenantGateway{}).
 		Owns(&gatewayv1.Gateway{}).
+		Owns(&gatewayv1.ListenerSet{}).
 		Owns(&gatewayv1.HTTPRoute{}).
 		Owns(&cmv1.Certificate{}).
 		Owns(&cmv1.Issuer{}).
@@ -1822,6 +2095,19 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&gatewayv1.GatewayClass{},
 			handler.EnqueueRequestsFromMapFunc(r.mapGatewayClassToTenantGateways),
+		).
+		Watches(
+			&cmv1.ClusterIssuer{},
+			handler.EnqueueRequestsFromMapFunc(mapClusterIssuerToTenantGateway),
+		).
+		Watches(
+			&gatewayv1.ListenerSet{},
+			handler.EnqueueRequestsFromMapFunc(mapListenerSetToTenantGateway),
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{})),
+		).
+		Watches(
+			&cmv1.Certificate{},
+			handler.EnqueueRequestsFromMapFunc(r.mapCertificateToTenantGateways),
 		).
 		Complete(r)
 }

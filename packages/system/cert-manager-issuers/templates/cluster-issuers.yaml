@@ -38,6 +38,14 @@
   route would match no listener and the certificate would never issue.
   Without the pin the route attaches by hostname, which those listeners
   serve.
+
+  The second parent is the ListenerSet the TenantGateway controller
+  renders beside a Gateway in certMode http01
+  (internal/controller/tenantgateway/renderers.go::acmeListenerSetName).
+  Port 80 sends every name under the apex to it, and the http listener
+  answers for the bare apex alone. In the other modes the set does not
+  exist, and a parent that does not resolve leaves the route attached
+  through the first one, so it is named whatever the mode.
 */}}
 {{- if eq $gatewayEnabled "true" }}
 http01:
@@ -50,6 +58,10 @@ http01:
       {{- if not $gatewayAtEdge }}
       sectionName: http
       {{- end }}
+    - group: gateway.networking.k8s.io
+      kind: ListenerSet
+      name: cozystack-acme
+      namespace: {{ $exposeIngress }}
 {{- else }}
 http01:
   ingress:

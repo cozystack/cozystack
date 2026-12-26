@@ -1,0 +1,79 @@
+suite: listenerset-hostname-policy
+templates:
+  - templates/listenerset-hostname-policy.yaml
+
+release:
+  name: cozystack-basics
+  namespace: cozy-system
+
+capabilities:
+  apiVersions:
+    - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+
+# What the expressions admit and deny is driven through the apiserver's own CEL
+# library in pkg/registry/apps/application/listenerset_hostname_policy_test.go.
+# This suite pins what that test does not evaluate: which requests reach the
+# policy, and that its verdict is enforced.
+tests:
+  - it: matches ListenerSet writes in tenant namespaces
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: metadata.name
+          value: cozystack-listenerset-hostname-policy
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups: ["gateway.networking.k8s.io"]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["listenersets"]
+      - equal:
+          path: spec.matchConditions
+          value:
+            - name: tenant-namespace
+              expression: object.metadata.namespace.startsWith("tenant-")
+
+  - it: exempts only TCP from naming a hostname, whether or not the host label is set
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: 'all\(l,\s+\(has\(l\.hostname\) && l\.hostname != ""\) \|\|\s+\(l\.protocol == "TCP" && !\(l\.port in \[80, 443\]\)\)\s+\)'
+      - notMatchRegex:
+          path: spec.validations[0].expression
+          pattern: 'tenantHost'
+
+  - it: keeps the Gateway policy's rule and its fail-open exception
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - matchRegex:
+          path: spec.validations[1].expression
+          pattern: '^variables\.tenantHost == "" \|\|'
+      - matchRegex:
+          path: spec.validations[1].expression
+          pattern: 'l\.hostname\.lowerAscii\(\) == variables\.tenantHost\.lowerAscii\(\)'
+      - matchRegex:
+          path: spec.validations[1].expression
+          pattern: 'l\.hostname\.lowerAscii\(\)\.endsWith\("\." \+ variables\.tenantHost\.lowerAscii\(\)\)'
+
+  - it: binds the policy with Deny
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicyBinding
+    asserts:
+      - equal:
+          path: spec.policyName
+          value: cozystack-listenerset-hostname-policy
+      - equal:
+          path: spec.validationActions
+          value: [Deny]

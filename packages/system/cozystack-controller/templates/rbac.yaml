@@ -6,10 +6,10 @@ rules:
 - apiGroups: ['cozystack.io', 'gateway.cozystack.io']
   resources: ['*']
   verbs: ['*']
-# TenantGatewayReconciler renders Gateway / HTTPRoute / TLSRoute and
+# TenantGatewayReconciler renders Gateway / ListenerSet / HTTPRoute and
 # reads back their status to populate TenantGateway.Status.
 - apiGroups: ["gateway.networking.k8s.io"]
-  resources: ["gateways", "httproutes", "tlsroutes"]
+  resources: ["gateways", "listenersets", "httproutes", "tlsroutes"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["gateways/status", "httproutes/status", "tlsroutes/status"]
@@ -45,9 +45,11 @@ rules:
   resources: ["floatingips"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # TenantGatewayReconciler renders the per-tenant Issuer and the
-# wildcard / per-listener Certificates the Gateway listeners reference.
+# wildcard / per-listener Certificates the Gateway listeners reference, and
+# the ClusterIssuer that Certificates in the attached namespaces are issued
+# from.
 - apiGroups: ["cert-manager.io"]
-  resources: ["issuers", "certificates"]
+  resources: ["issuers", "clusterissuers", "certificates"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # TenantLogRoutingReconciler patches the forced-upgrade request annotations on
 # cozy-monitoring/monitoring-agents when a namespace monitoring label changes.
@@ -105,7 +107,10 @@ rules:
 # reference, never a foreign Secret; the GPU license copier writes the
 # gpuclass-<class>-license copies labelled cozystack.io/gpuclass into namespaces
 # entitled to vGPU and deletes the copies no longer due, every one of them when
-# GPU features are off. The catch-all rule below covers read as well.
+# GPU features are off; TenantGatewayReconciler deletes the TLS Secret of a
+# published hostname that is gone, and patches the cert-manager annotations of the
+# Secret an application's ListenerSet serves, so that its certificate is not
+# ordered again when another Certificate takes it over. The catch-all rule below covers read as well.
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

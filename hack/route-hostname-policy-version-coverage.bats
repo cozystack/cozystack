@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # Asserts that the cozystack-basics admission policies name every API version
 # the vendored Gateway API CRD bundle actually serves for the kind they gate:
-# the three route hostname policies and the Gateway listener hostname policy.
+# the three route hostname policies and the Gateway and ListenerSet listener
+# hostname policies.
 #
 # Why this needs a test rather than a comment. The policy lists API versions
 # literally in matchConstraints, but the version set it must cover lives in a
@@ -132,7 +133,12 @@ assert_covers() {
     cozystack-gateway-hostname-policy gateways
 }
 
-# The four cases above only ever see a tree that is already correct, so on
+@test "ListenerSet hostname policy names every served listenersets version" {
+  assert_covers listenersets.gateway.networking.k8s.io \
+    cozystack-listenerset-hostname-policy listenersets
+}
+
+# The five cases above only ever see a tree that is already correct, so on
 # their own they cannot tell a working comparison from one that stopped
 # comparing.
 # These drive it with synthetic input, the way hack/bats-no-exit-trap.bats and

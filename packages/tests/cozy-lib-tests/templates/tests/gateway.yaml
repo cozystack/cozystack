@@ -1,0 +1,22 @@
+{{- with .Values.gatewayTest }}
+{{- if .listenerset }}
+---
+{{ include "cozy-lib.gateway.listenerset" (merge (dict "root" $) .listenerset) }}
+{{- end }}
+{{- if .certificate }}
+---
+{{ include "cozy-lib.gateway.certificate" (merge (dict "root" $) .certificate) }}
+{{- end }}
+{{- if .parentRefs }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app
+spec:
+  parentRefs:
+  {{- range .parentRefs }}
+  - {{- include "cozy-lib.gateway.parentRef" . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}

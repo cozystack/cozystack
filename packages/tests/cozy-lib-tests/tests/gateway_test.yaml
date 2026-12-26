@@ -1,0 +1,279 @@
+# ./tests/gateway_test.yaml
+suite: gateway helpers
+
+templates:
+  - templates/tests/gateway.yaml
+
+release:
+  name: app
+  namespace: tenant-alice
+
+set:
+  _namespace:
+    gateway: tenant-root
+
+tests:
+  - it: renders a ListenerSet with a terminate and a passthrough listener
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          labels:
+            app.kubernetes.io/instance: app
+          listeners:
+            - name: https
+              hostname: app.alice.example.org
+              secretName: app-tls
+            - name: grpc
+              hostname: grpc.alice.example.org
+              port: 8443
+              mode: Passthrough
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - isKind:
+          of: ListenerSet
+      - equal:
+          path: metadata
+          value:
+            name: app
+            labels:
+              app.kubernetes.io/instance: app
+      - equal:
+          path: spec
+          value:
+            parentRef:
+              group: gateway.networking.k8s.io
+              kind: Gateway
+              name: cozystack
+              namespace: tenant-root
+            listeners:
+              - name: https
+                hostname: app.alice.example.org
+                port: 443
+                protocol: HTTPS
+                tls:
+                  mode: Terminate
+                  certificateRefs:
+                    - group: ""
+                      kind: Secret
+                      name: app-tls
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+              - name: grpc
+                hostname: grpc.alice.example.org
+                port: 8443
+                protocol: TLS
+                tls:
+                  mode: Passthrough
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+
+  - it: asks the controller for certificates beside the labels of the caller
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          labels:
+            app.kubernetes.io/instance: app
+          issueCertificates: true
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - equal:
+          path: metadata.labels
+          value:
+            app.kubernetes.io/instance: app
+            gateway.cozystack.io/issue-certificates: "true"
+
+  - it: asks the controller for certificates without other labels
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          issueCertificates: true
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - equal:
+          path: metadata.labels
+          value:
+            gateway.cozystack.io/issue-certificates: "true"
+
+  - it: asks for no certificates unless told to
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          issueCertificates: false
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - notExists:
+          path: metadata.labels
+
+  - it: refuses a ListenerSet without a name
+    set:
+      gatewayTest:
+        listenerset:
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "listenerset: name is required"
+
+  - it: refuses a ListenerSet without listeners
+    set:
+      gatewayTest:
+        listenerset: {name: app, listeners: []}
+    asserts:
+      - failedTemplate:
+          errorPattern: "listeners is required"
+
+  - it: refuses a listener without a hostname
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, secretName: app-tls}]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'listener "https" needs a hostname'
+
+  - it: refuses a terminate listener without a certificate Secret
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, hostname: app.alice.example.org}]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'listener "https" terminates TLS and needs a secretName'
+
+  - it: refuses a passthrough listener with a certificate Secret
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: grpc, hostname: app.alice.example.org, mode: Passthrough, secretName: app-tls}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "would never be served"
+
+  - it: refuses an unknown TLS mode
+    set:
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, hostname: app.alice.example.org, mode: passthrough}]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'mode "passthrough", expected Terminate or Passthrough'
+
+  - it: refuses a ListenerSet in a namespace that publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+      gatewayTest:
+        listenerset:
+          name: app
+          listeners: [{name: https, hostname: app.alice.example.org, secretName: app-tls}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "listenerset: this namespace publishes on no Gateway"
+
+  - it: renders a Certificate issued by the tenant Gateway's ClusterIssuer
+    set:
+      gatewayTest:
+        certificate:
+          name: app-tls
+          hostname: app.alice.example.org
+    asserts:
+      - equal:
+          path: apiVersion
+          value: cert-manager.io/v1
+      - isKind:
+          of: Certificate
+      - equal:
+          path: metadata.name
+          value: app-tls
+      - equal:
+          path: spec
+          value:
+            secretName: app-tls
+            dnsNames:
+              - app.alice.example.org
+            issuerRef:
+              group: cert-manager.io
+              kind: ClusterIssuer
+              name: tenant-gateway-tenant-root
+
+  - it: stores the certificate in the Secret the caller names
+    set:
+      gatewayTest:
+        certificate:
+          name: app
+          hostname: app.alice.example.org
+          secretName: app-serving
+    asserts:
+      - equal:
+          path: metadata.name
+          value: app
+      - equal:
+          path: spec.secretName
+          value: app-serving
+
+  - it: refuses a Certificate for a wildcard
+    set:
+      gatewayTest:
+        certificate: {name: app-tls, hostname: "*.alice.example.org"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "is a wildcard"
+
+  - it: refuses a Certificate without a hostname
+    set:
+      gatewayTest:
+        certificate: {name: app-tls}
+    asserts:
+      - failedTemplate:
+          errorPattern: "certificate: hostname is required"
+
+  - it: refuses a Certificate in a namespace that publishes on no Gateway
+    set:
+      _namespace:
+        gateway: ""
+      gatewayTest:
+        certificate: {name: app-tls, hostname: app.alice.example.org}
+    asserts:
+      - failedTemplate:
+          errorPattern: "certificate: this namespace publishes on no Gateway"
+
+  - it: renders parentRefs to a ListenerSet with and without a sectionName
+    set:
+      gatewayTest:
+        parentRefs:
+          - name: app
+          - name: app
+            sectionName: https
+    asserts:
+      - equal:
+          path: spec.parentRefs
+          value:
+            - group: gateway.networking.k8s.io
+              kind: ListenerSet
+              name: app
+            - group: gateway.networking.k8s.io
+              kind: ListenerSet
+              name: app
+              sectionName: https
+
+  - it: refuses a parentRef without a name
+    set:
+      gatewayTest:
+        parentRefs:
+          - sectionName: https
+    asserts:
+      - failedTemplate:
+          errorPattern: "parentRef: name is required"

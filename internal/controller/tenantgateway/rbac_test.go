@@ -59,12 +59,15 @@ func TestShippedClusterRoleNamesEveryTypeThisControllerReads(t *testing.T) {
 	}{
 		{"gateway.cozystack.io", "tenantgateways"},
 		{"gateway.networking.k8s.io", "gateways"},
+		{"gateway.networking.k8s.io", "listenersets"},
 		{"gateway.networking.k8s.io", "httproutes"},
 		{"gateway.networking.k8s.io", "tlsroutes"},
 		{"gateway.networking.k8s.io", "gatewayclasses"},
 		{"cert-manager.io", "certificates"},
 		{"cert-manager.io", "issuers"},
+		{"cert-manager.io", "clusterissuers"},
 		{"", "namespaces"},
+		{"", "secrets"},
 	}
 
 	raw, err := os.ReadFile(clusterRolePath)
