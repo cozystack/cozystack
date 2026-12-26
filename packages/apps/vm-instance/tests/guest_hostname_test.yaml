@@ -1,0 +1,68 @@
+suite: vm-instance guest hostname
+
+# cloud-init on the RHEL family prefers the FQDN, which it builds from the
+# local-hostname metadata, to the hostname in the user data. KubeVirt fills
+# local-hostname from the VMI's hostname, or its name.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+tests:
+  - it: names the guest as its user data does
+    set:
+      cloudInit: |
+        #cloud-config
+        hostname: web-1
+        packages: [nginx]
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: web-1}
+  - it: keeps a numeric hostname a string
+    set:
+      cloudInit: "#cloud-config\nhostname: 42\n"
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: "42"}
+  - it: leaves the VM's name without cloud-init
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: leaves the VM's name when the user data sets none
+    set:
+      cloudInit: "#cloud-config\npackages: [nginx]\n"
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: leaves an fqdn to cloud-init
+    set:
+      cloudInit: "#cloud-config\nhostname: web-1\nfqdn: web-1.example.org\n"
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: leaves a hostname with a domain to cloud-init
+    set:
+      cloudInit: "#cloud-config\nhostname: web-1.example.org\n"
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: leaves out a name Kubernetes refuses
+    set:
+      cloudInit: "#cloud-config\nhostname: Web_1\n"
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: renders with user data that is not a cloud-config
+    set:
+      cloudInit: "#!/bin/sh\nhostname: web-1\n"
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: renders with a cloud-config that does not parse
+    set:
+      cloudInit: "#cloud-config\nhostname: [web-1\n"
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}

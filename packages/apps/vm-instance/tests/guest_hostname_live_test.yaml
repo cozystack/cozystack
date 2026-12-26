@@ -1,0 +1,53 @@
+suite: vm-instance guest hostname against the VM that exists
+
+# A hostname added to a running VM sets RestartRequired, and KubeVirt then
+# applies no change of CPU or memory until the restart.
+release:
+  name: running
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  cloudInit: |
+    #cloud-config
+    hostname: web-1
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "kubevirt.io/v1/VirtualMachine":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachineInstance":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachineinstances}
+      namespaced: true
+  objects:
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachine, metadata: {name: running, namespace: tenant-test}, spec: {template: {spec: {domain: {}}}}}
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachineInstance, metadata: {name: running, namespace: tenant-test}}
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachine, metadata: {name: named, namespace: tenant-test}, spec: {template: {spec: {hostname: web-0, domain: {}}}}}
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachineInstance, metadata: {name: named, namespace: tenant-test}}
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachine, metadata: {name: stopped, namespace: tenant-test}, spec: {template: {spec: {domain: {}}}}}
+tests:
+  - it: leaves a VM that runs without a hostname alone
+    set: {fullnameOverride: running}
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: keeps the hostname of a running VM that has one
+    set: {fullnameOverride: named}
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: web-1}
+  - it: names a stopped VM
+    set: {fullnameOverride: stopped}
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: web-1}
+  - it: names a new VM
+    set: {fullnameOverride: fresh}
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: web-1}

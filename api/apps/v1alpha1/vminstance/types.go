@@ -80,7 +80,7 @@ type ConfigSpec struct {
 	// List of SSH public keys for authentication.
 	// +kubebuilder:default:={}
 	SshKeys []string `json:"sshKeys,omitempty"`
-	// Cloud-init user data.
+	// Cloud-init user data. A short `hostname` in a plain `#cloud-config` names the guest on every OS when it is a lowercase DNS label; a VM created without one takes it when it is updated while stopped.
 	// +kubebuilder:default:=""
 	CloudInit string `json:"cloudInit"`
 	// Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot. cloud-init applies network-data on a first boot only; the user-data this chart renders for `sshKeys` asks it to do so on every boot, so that further addresses (extraAddresses) bound after the first boot reach the guest. A VM with its own `cloudInit` needs `updates: {network: {when: [boot]}}` in it for that.
@@ -160,7 +160,7 @@ type Network struct {
 type Resources struct {
 	// Number of CPU cores allocated, as a positive whole number such as `2`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.cores`.
 	Cpu resource.Quantity `json:"cpu,omitempty"`
-	// Amount of memory allocated, as a quantity of at least `1M` such as `8Gi`. Less than 1M is rejected at render time, because KubeVirt refuses a non-zero amount below 1M and a zero or negative amount sizes nothing.
+	// Amount of memory allocated, as a quantity of at least `1Mi` such as `8Gi`. The API rejects a new or changed value below 1Mi before it stores the application.
 	Memory resource.Quantity `json:"memory,omitempty"`
 	// Number of CPU sockets (vCPU topology), as a positive whole number such as `1`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.sockets`.
 	Sockets resource.Quantity `json:"sockets,omitempty"`
