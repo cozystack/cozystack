@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
@@ -151,6 +152,10 @@ type DefaultObjectsGate struct {
 	// BackupClassName is the platform BackupClass whose strategyRefs
 	// enumerate the objects that must exist. Empty disables the gate.
 	BackupClassName string
+	// Strategies lists default Strategy objects to check besides the ones
+	// the BackupClass routes to: the Snapshot strategy is bound by its own
+	// class, and its default object is rendered behind the same CRD lookup.
+	Strategies []corev1.TypedLocalObjectReference
 	// HelmRelease is the release that renders those objects and is forced
 	// when they are missing. Empty name disables the gate.
 	HelmRelease types.NamespacedName
@@ -343,7 +348,8 @@ func (g *DefaultObjectsGate) forcedReleasesFor(missing []string) []string {
 // While the source Secret is absent or carries no bucket name, the gate
 // cannot evaluate the routed objects — their templates gate on the same
 // unresolved bucket — so it instead forces the release that renders that
-// Secret (see reconcileCredentials). The bucket name is read from the
+// Secret (see reconcileCredentials) and checks only the objects in
+// Strategies, which wait for no bucket. The bucket name is read from the
 // projector's source Secret rather than from the BucketClaim, so the gate
 // needs no objectstorage RBAC and works for the external-S3 path too.
 func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) {
@@ -355,7 +361,7 @@ func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) 
 			// permanent skip this gate exists to repair, and the two are
 			// indistinguishable from here — so treat both the same way and
 			// let the throttle bound the cost.
-			return g.reconcileCredentials(ctx)
+			return g.checkWithoutBucket(ctx)
 		}
 		defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
 		return nil, false, fmt.Errorf("get source credentials Secret %s/%s: %w", g.Config.SourceNamespace, g.Config.SourceSecretName, err)
@@ -369,7 +375,7 @@ func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) 
 		// The Secret exists but carries no bucket name: a partially rendered
 		// or hand-written Secret. Same treatment — a re-render of the
 		// producing release is the only thing that can complete it.
-		return g.reconcileCredentials(ctx)
+		return g.checkWithoutBucket(ctx)
 	}
 
 	// The credentials comparison needs only the two Secrets, so its force goes
@@ -395,6 +401,9 @@ func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) 
 			defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
 		}
 		return needed, forced, errors.Join(append(errs, fmt.Errorf("get BackupClass %s: %w", g.BackupClassName, err))...)
+	}
+	for _, ref := range g.Strategies {
+		backupClass.Spec.Strategies = append(backupClass.Spec.Strategies, backupsv1alpha1.BackupClassStrategy{StrategyRef: ref})
 	}
 
 	// With provisionBucket=false (no bucket release) the chart renders
@@ -476,6 +485,32 @@ func renderedEndpointFor(raw []byte) string {
 	}
 	host := strings.TrimSpace(string(raw))
 	return "https://" + strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+}
+
+// checkWithoutBucket is Check while the bucket name cannot be resolved. The
+// objects in Strategies are rendered without one, so they are still checked
+// and repaired; on external S3 no release renders the Secret, and they would
+// otherwise stay missing for as long as an administrator does not create it.
+func (g *DefaultObjectsGate) checkWithoutBucket(ctx context.Context) ([]string, bool, error) {
+	missing, forced, credsErr := g.reconcileCredentials(ctx)
+
+	var state defaultObjectsState
+	strategies := make([]backupsv1alpha1.BackupClassStrategy, 0, len(g.Strategies))
+	for _, ref := range g.Strategies {
+		strategies = append(strategies, backupsv1alpha1.BackupClassStrategy{StrategyRef: ref})
+	}
+	if err := g.inspectStrategies(ctx, &state, strategies, ""); err != nil {
+		defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
+		return missing, forced, errors.Join(credsErr, err)
+	}
+	if len(state.missing) == 0 {
+		return missing, forced, credsErr
+	}
+	sort.Strings(state.missing)
+	_, objectsForced, err := g.force(ctx, g.HelmRelease, &g.lastForce, state.missing)
+	missing = append(missing, state.missing...)
+	defaultObjectsMissing.WithLabelValues(g.BackupClassName).Set(float64(len(missing)))
+	return missing, forced || objectsForced, errors.Join(credsErr, err)
 }
 
 // reconcileCredentials handles the one object the gate cannot check the same
@@ -579,53 +614,9 @@ func (g *DefaultObjectsGate) staleEndpoint(state *defaultObjectsState, key strin
 // missing: no Helm re-render can create an object whose CRD is absent, and
 // counting it would keep the gate forcing upgrades forever.
 func (g *DefaultObjectsGate) inspectObjects(ctx context.Context, backupClass *backupsv1alpha1.BackupClass, want string) (defaultObjectsState, error) {
-	seen := map[string]struct{}{}
 	var state defaultObjectsState
-
-	for _, strategy := range backupClass.Spec.Strategies {
-		name := strategy.StrategyRef.Name
-		kind := strategy.StrategyRef.Kind
-		if name == "" || kind == "" {
-			continue
-		}
-		group := strategyAPIGroup
-		if strategy.StrategyRef.APIGroup != nil && *strategy.StrategyRef.APIGroup != "" {
-			group = *strategy.StrategyRef.APIGroup
-		}
-		// When the Velero BSL is disabled (velero.bslEnabled=false, surfaced
-		// here as an empty VeleroNamespace) the chart gates the Strategy CRs
-		// that back up through Velero (Velero, Kubernetes) off the SAME flag,
-		// so they are never rendered. The BackupClass still routes to them
-		// unconditionally, so counting them as missing would force a Helm
-		// upgrade every MinForceInterval forever against a render that can
-		// never produce them.
-		if g.VeleroNamespace == "" && group == strategyAPIGroup && (kind == "Velero" || kind == "Kubernetes") {
-			continue
-		}
-		key := fmt.Sprintf("%s/%s", kind, name)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-
-		mapping, err := g.RESTMapping(schema.GroupKind{Group: group, Kind: kind})
-		if err != nil {
-			if meta.IsNoMatchError(err) {
-				continue
-			}
-			return defaultObjectsState{}, fmt.Errorf("map %s/%s: %w", group, kind, err)
-		}
-		// Strategy CRs are cluster-scoped; Namespace("") is correct for
-		// both scopes on the dynamic client.
-		obj, err := g.Resource(mapping.Resource).Get(ctx, name, metav1.GetOptions{})
-		switch {
-		case err == nil:
-			g.staleEndpoint(&state, key, obj, want)
-		case apierrors.IsNotFound(err):
-			state.missing = append(state.missing, key)
-		default:
-			return defaultObjectsState{}, fmt.Errorf("get %s %s: %w", kind, name, err)
-		}
+	if err := g.inspectStrategies(ctx, &state, backupClass.Spec.Strategies, want); err != nil {
+		return defaultObjectsState{}, err
 	}
 
 	if g.VeleroNamespace != "" {
@@ -658,6 +649,62 @@ func (g *DefaultObjectsGate) inspectObjects(ctx context.Context, backupClass *ba
 
 	sort.Strings(state.missing)
 	return state, nil
+}
+
+// inspectStrategies adds to state the Strategy objects strategies names that
+// are missing or rendered with another endpoint than want.
+func (g *DefaultObjectsGate) inspectStrategies(ctx context.Context, state *defaultObjectsState, strategies []backupsv1alpha1.BackupClassStrategy, want string) error {
+	seen := map[string]struct{}{}
+	for _, strategy := range strategies {
+		name := strategy.StrategyRef.Name
+		kind := strategy.StrategyRef.Kind
+		if name == "" || kind == "" {
+			continue
+		}
+		group := strategyAPIGroup
+		if strategy.StrategyRef.APIGroup != nil && *strategy.StrategyRef.APIGroup != "" {
+			group = *strategy.StrategyRef.APIGroup
+		}
+		// When the Velero BSL is disabled (velero.bslEnabled=false, surfaced
+		// here as an empty VeleroNamespace) the chart gates the Strategy CRs
+		// that back up through Velero (Velero, Kubernetes) off the SAME flag,
+		// so they are never rendered. The BackupClass still routes to them
+		// unconditionally, so counting them as missing would force a Helm
+		// upgrade every MinForceInterval forever against a render that can
+		// never produce them.
+		if g.VeleroNamespace == "" && group == strategyAPIGroup && (kind == "Velero" || kind == "Kubernetes") {
+			continue
+		}
+		key := fmt.Sprintf("%s/%s", kind, name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+
+		mapping, err := g.RESTMapping(schema.GroupKind{Group: group, Kind: kind})
+		if err != nil {
+			if meta.IsNoMatchError(err) {
+				continue
+			}
+			return fmt.Errorf("map %s/%s: %w", group, kind, err)
+		}
+		// Strategy CRs are cluster-scoped; Namespace("") is correct for
+		// both scopes on the dynamic client.
+		obj, err := g.Resource(mapping.Resource).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case err == nil:
+			// A Snapshot writes nothing to the bucket, so the chart renders
+			// no endpoint on it and there is nothing to compare.
+			if kind != strategyv1alpha1.SnapshotStrategyKind {
+				g.staleEndpoint(state, key, obj, want)
+			}
+		case apierrors.IsNotFound(err):
+			state.missing = append(state.missing, key)
+		default:
+			return fmt.Errorf("get %s %s: %w", kind, name, err)
+		}
+	}
+	return nil
 }
 
 // forceHelmRelease stamps BOTH reconcile.fluxcd.io/forceAt and

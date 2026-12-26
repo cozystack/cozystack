@@ -1,0 +1,168 @@
+suite: Snapshot strategy — its class, default object, RBAC and gate wiring
+
+templates:
+  - templates/backupclass-snapshot.yaml
+  - templates/strategy-snapshot-default.yaml
+  - templates/rbac.yaml
+  - templates/deployment.yaml
+
+release:
+  name: backupstrategy-controller
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "snapshots are off until an administrator turns them on"
+    set:
+      backupStorage.bucketNameOverride: offline
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/backupclass-snapshot.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-snapshot-default.yaml
+      # The gate would force an upgrade every few minutes for a strategy the
+      # chart does not render.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
+          any: true
+        template: templates/deployment.yaml
+
+  - it: "the class is snapshot, not a route in cozy-default"
+    # A snapshot lives in the storage it was taken from. Routing the platform
+    # default class to it would let a tenant believe they have a backup.
+    set:
+      snapshot.enabled: true
+    template: templates/backupclass-snapshot.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: snapshot
+      - lengthEqual:
+          path: spec.strategies
+          count: 2
+      - contains:
+          path: spec.strategies
+          content:
+            application:
+              apiGroup: apps.cozystack.io
+              kind: VMDisk
+            strategyRef:
+              apiGroup: strategy.backups.cozystack.io
+              kind: Snapshot
+              name: cozy-default-snapshot
+      - contains:
+          path: spec.strategies
+          content:
+            application:
+              apiGroup: apps.cozystack.io
+              kind: VMInstance
+            strategyRef:
+              apiGroup: strategy.backups.cozystack.io
+              kind: Snapshot
+              name: cozy-default-snapshot
+
+  - it: "the default Strategy waits for its CRD"
+    # No apiserver in helm-unittest: the CRD lookup answers absent, the state
+    # of the install that first ships this kind.
+    set:
+      snapshot.enabled: true
+    template: templates/strategy-snapshot-default.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "the default Strategy renders the values and no bucket endpoint"
+    set:
+      backupStorage.bucketNameOverride: offline
+      snapshot.enabled: true
+      snapshot.failureDeadline: 2m
+    template: templates/strategy-snapshot-default.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: cozy-default-snapshot
+      - equal:
+          path: spec.failureDeadline
+          value: 2m
+      # Nothing ties a snapshot to the platform bucket; the default-objects
+      # gate does not compare an endpoint on it.
+      - notExists:
+          path: metadata.annotations["backups.cozystack.io/endpoint"]
+
+  - it: "the gate is told to repair the default Snapshot, which no gated class routes to"
+    set:
+      snapshot.enabled: true
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
+            value: Snapshot/cozy-default-snapshot
+
+  - it: "the number of snapshots per application is bounded by default"
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_SNAPSHOTS_PER_APPLICATION
+            value: "10"
+
+  - it: "takes and reverts snapshots: VolumeSnapshots, VM snapshots and restores, claims, new disks"
+    # The driver goes through the dynamic client, which the Go unit tests run
+    # with no authorization, so a missing verb only shows up on a cluster.
+    template: templates/rbac.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.storage.k8s.io"]
+            resources: ["volumesnapshots"]
+            verbs: ["get", "list", "create", "update", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.storage.k8s.io"]
+            resources: ["volumesnapshotclasses"]
+            verbs: ["get", "list"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.kubevirt.io"]
+            resources: ["virtualmachinesnapshots"]
+            verbs: ["get", "list", "create", "update", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.kubevirt.io"]
+            resources: ["virtualmachinerestores"]
+            verbs: ["get", "create", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps.cozystack.io"]
+            resources: ["vmdisks"]
+            verbs: ["create", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["persistentvolumeclaims"]
+            verbs: ["update", "patch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["storage.k8s.io"]
+            resources: ["storageclasses"]
+            verbs: ["get"]
+      # Snapshot content is KubeVirt's to manage; the driver deletes the
+      # VirtualMachineSnapshot and KubeVirt deletes its content.
+      - notContains:
+          path: rules[?(@.apiGroups[0]=="snapshot.kubevirt.io")].resources
+          content: virtualmachinesnapshotcontents

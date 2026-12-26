@@ -964,6 +964,15 @@ backupStorage: {}
 # via spec.components.platform.values.backupStrategyController.redisBackupResources
 # on the cozystack.cozystack-platform Package. Empty forwards nothing.
 backupStrategyController: {}
+# In-storage snapshots of VMInstance and VMDisk, off by default. Forwarded
+# verbatim into the same Package as
+# components.backupstrategy-controller.values.snapshot, whose defaults and
+# every knob are in packages/system/backupstrategy-controller/values.yaml. Set
+# {enabled: true} via spec.components.platform.values.backupSnapshot on the
+# cozystack.cozystack-platform Package to give tenants the snapshot
+# BackupClass. A snapshot shares the storage pool with the disk and no tenant
+# quota counts it. Empty forwards nothing.
+backupSnapshot: {}
 # Overrides for the optional cozystack.kubernetes-worker-image package (the
 # golden Talos worker OS images tenant Kubernetes node pools clone instead of
 # each worker importing the raw image over HTTP). Everything set here is

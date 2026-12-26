@@ -132,7 +132,9 @@ func TestCleanupOnDelete_CNPG_DoesNotTouchVeleroNamespace(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	if err := r.cleanupOnDelete(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -177,7 +179,9 @@ func TestCleanupOnDelete_FoundationDB_DoesNotTouchVeleroNamespace(t *testing.T) 
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	if err := r.cleanupOnDelete(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -225,7 +229,9 @@ func TestCleanupOnDelete_Etcd_DoesNotTouchVeleroNamespace(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	if err := r.cleanupOnDelete(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -268,7 +274,9 @@ func TestCleanupOnDelete_Kafka_DoesNotTouchVeleroNamespace(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	if err := r.cleanupOnDelete(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -305,7 +313,9 @@ func TestCleanupOnDelete_Velero_DeletesOwnedRestore(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	if err := r.cleanupOnDelete(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
 
 	got := &velerov1.Restore{}
 	err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got)
@@ -355,9 +365,11 @@ func TestCleanupOnDelete_BackupUnreadable_DoesNotEmitVeleroCleanupEvent(t *testi
 		}).
 		Build()
 	rec := record.NewFakeRecorder(10)
-	r := &RestoreJobReconciler{Client: c, Recorder: rec}
+	r := &RestoreJobReconciler{Client: c, Interface: snapshotDynamic(s), Recorder: rec}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	if err := r.cleanupOnDelete(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
 
 	select {
 	case ev := <-rec.Events:

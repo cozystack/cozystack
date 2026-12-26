@@ -44,6 +44,7 @@ strategy_crs() {
   # answers "absent": the state of an upgrade that ships a new kind, and of the
   # first external-S3 install.
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.provisionBucket=false \
     --set backupStorage.bucketName=ext-bucket \
     --output-dir "$tmp/gated" >/dev/null
@@ -53,6 +54,7 @@ strategy_crs() {
   # offline bucketNameOverride short-circuits it) must produce Strategy CRs,
   # or the assertion above it would hold for an empty render.
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.provisionBucket=false \
     --set backupStorage.bucketName=ext-bucket \
     --set backupStorage.bucketNameOverride=ext-bucket \
@@ -100,6 +102,7 @@ strategy_crs() {
   fi
 
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.bucketNameOverride=ext-bucket \
     --output-dir "$tmp/open" >/dev/null
   strategy_crs "$tmp/open" > "$tmp/open.txt"
@@ -140,10 +143,13 @@ $tpl: $obj does not gate on crdEstablished for $crd"
 # a different path in every kind. An object the chart renders without it
 # counts as stale on every check, so a new template that forgets it would
 # force this release every MinForceInterval forever.
+# A Snapshot writes nothing to the bucket, so the chart renders it without
+# the annotation and the gate skips the endpoint check for that kind.
 @test "every rendered Strategy CR and the Velero BSL carry the rendered endpoint annotation" {
   tmp=$(mktemp -d)
 
   helm template t "$CHART" -n cozy-backup-controller \
+    --set snapshot.enabled=true \
     --set backupStorage.bucketNameOverride=ext-bucket \
     --set backupStorage.endpoint=https://s3.example.org \
     --output-dir "$tmp/open" >/dev/null
@@ -160,7 +166,7 @@ $tpl: $obj does not gate on crdEstablished for $crd"
     echo "render produced no Strategy CR; nothing was checked" >&2
     false
   fi
-  bad=$(echo "$objs" | awk '$3 != "https://s3.example.org"')
+  bad=$(echo "$objs" | awk '$2 !~ /^Snapshot\// && $3 != "https://s3.example.org"')
   if [ -n "$bad" ]; then
     echo "objects without the rendered endpoint in backups.cozystack.io/endpoint:" >&2
     echo "$bad" >&2
