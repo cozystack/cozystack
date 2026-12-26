@@ -24,9 +24,9 @@ UPSTREAM=$2
 # Normalize the COPY instructions of every stage built FROM kubeovn/kube-ovn-base
 # to `<source>... <destination>` lines.
 #
-# Only those stages are comparable. Our builder stage clones and patches
-# kube-ovn, which upstream does not do at all, so its COPY lines have no
-# counterpart and reading them would make every run fail.
+# Only those stages are comparable. Our builder stage clones and builds
+# kube-ovn, which upstream does not do at all, so a COPY line in it has no
+# counterpart and reading it would make every run fail.
 #
 # Flags are dropped so that `--from=builder /source/dist/images/kube-ovn` and a
 # bare `kube-ovn` read the same: upstream copies out of a build context that our

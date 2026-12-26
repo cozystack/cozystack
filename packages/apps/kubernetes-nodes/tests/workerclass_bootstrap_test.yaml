@@ -1,0 +1,346 @@
+suite: the bootstrap configuration a WorkerClass renders
+
+templates:
+  - templates/talos-reconcile-job.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: u1.medium
+  storageClass: replicated
+  workerClassName: mirror
+
+kubernetesProvider:
+  scheme:
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterInstancetype":
+      gvr: {group: instancetype.kubevirt.io, version: v1beta1, resource: virtualmachineclusterinstancetypes}
+      namespaced: false
+    "cozystack.io/v1alpha1/WorkerClass":
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: ignored-kmt, namespace: tenant-test}
+    - kind: VirtualMachineClusterInstancetype
+      apiVersion: instancetype.kubevirt.io/v1beta1
+      metadata: {name: u1.medium}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: mirror}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+          registryMirrors:
+            docker.io: {endpoints: ["https://mirror.example.com"]}
+          sysctls: {user.max_user_namespaces: "11255"}
+          kernelModules: [{name: nbd}]
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: golden}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: ""
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: kubevirt
+        infrastructureConfig:
+          osImage: {factory: {version: v1.13.6, imageFactoryURL: https://other.example.com}}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: kairos}
+      spec:
+        bootstrapProvider: kairos
+        bootstrapConfig: {imageRepository: registry.example.com/kairos}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: proxmox-only}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: proxmox
+        infrastructureConfig: {templateTags: [talos-v1.13.12]}
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: unchecked}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: class123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: "registry.example.com/$(id)"
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: incomplete}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-sysctls-map}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer, sysctls: "kernel.x=1"}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-sysctl}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer, sysctls: {kernel.x: true}}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-mirrors}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer, registryMirrors: {docker.io: {endpoints: ["https://mirror.example.com\u2028x"]}}}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-module}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer, kernelModules: [{name: "nv$(id)"}]}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-module-parameter}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer, kernelModules: [{name: nbd, parameters: ["a b"]}]}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-schematic}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: "Class 123", imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-version}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: "v1.13", schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: bad-factory-url}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: "https://factory example.com", installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: two-images}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer}
+        infrastructureProvider: kubevirt
+        infrastructureConfig: {osImage: {builtin: {}, factory: {}}}
+
+    - kind: WorkerClass
+      apiVersion: cozystack.io/v1alpha1
+      metadata: {name: mirror-unknown-key}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig: {version: v1.13.12, schematicID: class123, imageFactoryURL: https://factory.example.com, installerRepository: registry.example.com/installer, registryMirrors: {docker.io: {endpoints: ["https://mirror.example.com"], fallback: false}}}
+        infrastructureProvider: kubevirt
+tests:
+  - it: renders the installer, mirrors, sysctls and modules of the class
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'image: registry\.example\.com/installer/class123:v1\.13\.12'
+        documentSelector: {path: kind, value: Job}
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'https://mirror\.example\.com'
+        documentSelector: {path: kind, value: Job}
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '"user\.max_user_namespaces": "11255"'
+        documentSelector: {path: kind, value: Job}
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '- name: nbd'
+        documentSelector: {path: kind, value: Job}
+
+  - it: loads the NVIDIA modules for a GPU class entry when the class names no kernel modules
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: golden
+      gpus: [{className: a100}]
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '- name: nvidia_uvm'
+        documentSelector: {path: kind, value: Job}
+
+  - it: loads the NVIDIA modules for an nvidia.com GPU name when the class names no kernel modules
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: golden
+      gpus: [{name: nvidia.com/AD102GL_L40S}]
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '- name: nvidia_uvm'
+        documentSelector: {path: kind, value: Job}
+
+  - it: loads no NVIDIA modules for a GPU name outside nvidia.com when the class names no kernel modules
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: golden
+      gpus: [{name: example.com/fpga}]
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '- name: nvidia'
+        documentSelector: {path: kind, value: Job}
+
+  - it: checks again at render a value of the class that reaches a shell
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: unchecked
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "unchecked": bootstrapConfig\.installerRepository "registry\.example\.com/\$\(id\)" is not an OCI repository'
+
+  - it: names the class and its field when bad-sysctls-map fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-sysctls-map
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-sysctls-map": bootstrapConfig\.sysctls is not an object'
+
+  - it: names the class and its field when bad-sysctl fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-sysctl
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-sysctl": bootstrapConfig\.sysctls\["kernel\.x"\] is not a string'
+
+  - it: names the class and its field when bad-mirrors fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-mirrors
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-mirrors": bootstrapConfig\.registryMirrors must not contain carriage returns'
+
+  - it: names the class and its field when bad-module fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-module
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-module": nodeGroup "md0": invalid bootstrapConfig\.kernelModules name "nv\$\(id\)"'
+
+  - it: names the class and its field when bad-module-parameter fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-module-parameter
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-module-parameter": nodeGroup "md0": invalid bootstrapConfig\.kernelModules parameter "a b" on module "nbd"'
+
+  - it: names the class and its field when bad-schematic fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-schematic
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-schematic": nodeGroup "md0": Talos schematicID "Class 123" is not'
+
+  - it: names the class and its field when bad-version fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-version
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-version": nodeGroup "md0": Talos version "v1\.13" is not'
+
+  - it: names the class and its field when bad-factory-url fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: bad-factory-url
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "bad-factory-url": nodeGroup "md0": imageFactoryURL "https://factory example\.com" is not'
+
+  - it: names the class and its field when two-images fails the render
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: two-images
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "two-images": nodeGroup "md0": set only one of infrastructureConfig\.osImage\.builtin or infrastructureConfig\.osImage\.factory'
+
+  - it: fails the render when the WorkerClass API is not served
+    asserts:
+      - failedTemplate:
+          errorPattern: 'workerClassName "mirror": the WorkerClass API is not served'
+
+  - it: names the class when a registry mirror carries a key Talos does not know
+    capabilities:
+      apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+    set:
+      workerClassName: mirror-unknown-key
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "mirror-unknown-key": bootstrapConfig\.registryMirrors\["docker\.io"\]\.fallback is not a field of'

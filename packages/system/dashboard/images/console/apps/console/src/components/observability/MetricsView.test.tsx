@@ -65,6 +65,16 @@ describe("MetricsView", () => {
     expect(screen.queryByText("CPU (cores)")).toBeNull()
   })
 
+  it("shows one quiet notice when the project has no store", async () => {
+    const { client } = clientWith(() => new Response("project has no telemetry store", { status: 409 }))
+
+    renderWithK8sProvider(<MetricsView scope={scope} />, { client })
+
+    expect(await screen.findByText("Metrics are not available: this project has no monitoring of its own.")).toBeInTheDocument()
+    expect(screen.getAllByRole("status")).toHaveLength(1)
+    expect(screen.queryByText("CPU (cores)")).toBeNull()
+  })
+
   it("keeps the other panels when one query hits a limit", async () => {
     const { client } = clientWith((url) =>
       url.searchParams.get("query")?.includes("memory")

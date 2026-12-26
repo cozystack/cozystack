@@ -1,0 +1,13 @@
+# Publishes the TLS ports only, as the chart README tells tenants to.
+apiVersion: local.sdn.cozystack.io/v1alpha1
+kind: EndpointAttachment
+metadata:
+  name: clickhouse-secure
+spec:
+  applicationRef:
+    kind: ClickHouse
+    name: secure
+  endpoint:
+    serviceName: chendpoint-clickhouse-secure
+  loadBalancer:
+    ports: [8443, 9440]

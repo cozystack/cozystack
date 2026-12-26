@@ -9,6 +9,9 @@
 {{- $segmentBytesMin := 1048576 }}
 {{- range $topic := .Values.topics }}
 {{- $config := $topic.config | default dict }}
+{{- if gt (int $topic.replicas) (int $.Values.kafka.replicas) }}
+{{- fail (printf "topic %q has %d replicas but the cluster has %d brokers: Kafka places each replica on a different broker, so it cannot create the topic" $topic.name (int $topic.replicas) (int $.Values.kafka.replicas)) }}
+{{- end }}
 {{- range $key, $_ := $config }}
 {{- if not (regexMatch "^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$" $key) }}
 {{- fail (printf "topic %q config key %q is not a Kafka topic config name such as retention.ms" $topic.name $key) }}

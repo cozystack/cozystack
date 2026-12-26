@@ -464,3 +464,120 @@ func TestValidateTenantResourceQuotas_ExactKey(t *testing.T) {
 		t.Fatalf("a sibling rendering cpu=3 leaves 1 of the parent's 4; cpu=2 must be refused")
 	}
 }
+
+// GPU budget keys are checked by the GPU budget check, so the ordinary
+// carve-out rules neither count nor refuse them.
+func TestValidateTenantResourceQuotas_IgnoresGPUBudgetKeys(t *testing.T) {
+	const total, class = "gpuclass.cozystack.io/devices", "l40s.gpuclass.cozystack.io/devices"
+	parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{total: "1", class: "1", "cpu": "4"})
+	r := newTenantREST(t, parent)
+	if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{total: "3", class: "3", "cpu": "1"})); len(errs) != 0 {
+		t.Fatalf("GPU budget keys were checked as ordinary quota: %v", errs)
+	}
+	if errs := r.validateTenantResourceQuotas(context.Background(), childApplication(t, "bar", "tenant-foo", map[string]string{total: "3", "cpu": "5"})); len(errs) == 0 {
+		t.Fatalf("an ordinary key next to a GPU budget key must still be checked")
+	}
+}
+
+// A tenant that declares only GPU budgets claims no ordinary resource of its
+// own, so it stays in its parent's pool of that resource: its usage counts
+// against the parent, and a sibling may take only what is left.
+func TestGPUOnlyTenantSharesOrdinaryResourcePool(t *testing.T) {
+	const total, class = "gpuclass.cozystack.io/devices", "h100.gpuclass.cozystack.io/devices"
+	for _, tc := range []struct {
+		key, usedKey, budget, used, remaining string
+	}{
+		{"cpu", "limits.cpu", "10", "8", "2"},
+		{"memory", "limits.memory", "10Gi", "8Gi", "2Gi"},
+		{"ephemeral-storage", "limits.ephemeral-storage", "10Gi", "8Gi", "2Gi"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			for _, gpuQuotas := range []map[string]string{nil, {total: "2"}, {class: "2"}} {
+				parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{tc.key: tc.budget})
+				child := tenantHelmRelease(t, "c", "tenant-foo", gpuQuotas)
+				used := usageQuota(t, "tenant-foo-c", "tenant-quota-allocated", map[string]string{tc.usedKey: tc.used})
+				r := newTenantREST(t, parent, child, used)
+				for _, request := range []struct {
+					amount string
+					denied bool
+				}{{tc.budget, true}, {tc.remaining, false}} {
+					app := childApplication(t, "sibling", "tenant-foo", map[string]string{tc.key: request.amount})
+					errs := r.validateTenantResourceQuotas(context.Background(), app)
+					if (len(errs) > 0) != request.denied {
+						t.Errorf("GPU quotas %v, sibling %s=%s: errors %v, want denied=%v", gpuQuotas, tc.key, request.amount, errs, request.denied)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The usage of a GPU-only tenant and of its sub-tree counts in its parent's
+// pool of every ordinary resource.
+func TestGPUOnlyTenantPoolUsage(t *testing.T) {
+	const total = "gpuclass.cozystack.io/devices"
+	for _, res := range []string{"cpu", "memory", "ephemeral-storage", "example.com/device", "hugepages-2Mi", "storage", "pods"} {
+		t.Run(res, func(t *testing.T) {
+			parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{res: "10"})
+			child := tenantHelmRelease(t, "c", "tenant-foo", map[string]string{total: "2"})
+			grandchild := tenantHelmRelease(t, "d", "tenant-foo-c", nil)
+			childUsed := usageQuota(t, "tenant-foo-c", "tenant-quota-allocated", map[string]string{usageKey(res): "5"})
+			grandchildUsed := usageQuota(t, "tenant-foo-c-d", "tenant-quota-allocated", map[string]string{usageKey(res): "3"})
+			r := newTenantREST(t, parent, child, grandchild, childUsed, grandchildUsed)
+			declared, err := r.declaredQuotasByNamespace(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			used, err := r.parentPoolUsage(context.Background(), "tenant-foo", res, declared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := used[usageKey(res)]; got.Cmp(resource.MustParse("8")) != 0 {
+				t.Errorf("parent pool %s usage = %s, want 8", usageKey(res), got.String())
+			}
+		})
+	}
+}
+
+// A tenant that declares an ordinary resource, alone or next to a GPU budget,
+// holds its own pool of it: its usage is charged as its declared quota, not
+// again on top of it.
+func TestOrdinaryResourceDeclarationKeepsSeparatePool(t *testing.T) {
+	const total = "gpuclass.cozystack.io/devices"
+	for name, quotas := range map[string]map[string]string{
+		"ordinary": {"cpu": "4"},
+		"mixed":    {"cpu": "4", total: "2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := tenantHelmRelease(t, "foo", "tenant-root", map[string]string{"cpu": "10"})
+			child := tenantHelmRelease(t, "c", "tenant-foo", quotas)
+			used := usageQuota(t, "tenant-foo-c", "tenant-quota", map[string]string{"limits.cpu": "4"})
+			r := newTenantREST(t, parent, child, used)
+			app := childApplication(t, "sibling", "tenant-foo", map[string]string{"cpu": "6"})
+			if errs := r.validateTenantResourceQuotas(context.Background(), app); len(errs) > 0 {
+				t.Errorf("child usage counted in addition to its declared quota: %v", errs)
+			}
+		})
+	}
+}
+
+// The namespace a tenant release owns depends only on where the release is
+// and what it is called, never on the release prefix of the REST that reads
+// it: the GPU checks of every application kind map tenants alike.
+func TestTenantNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		parent, name, want string
+	}{
+		{"tenant-root", "root", "tenant-root"},
+		{"tenant-root", "foo", "tenant-foo"},
+		{"tenant-foo", "root", "tenant-foo-root"},
+		{"tenant-foo", "bar", "tenant-foo-bar"},
+		{"tenant-foo-bar", "baz", "tenant-foo-bar-baz"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			if got := tenantNamespace(tc.parent, tc.name); got != tc.want {
+				t.Errorf("tenantNamespace(%q, %q) = %q, want %q", tc.parent, tc.name, got, tc.want)
+			}
+		})
+	}
+}

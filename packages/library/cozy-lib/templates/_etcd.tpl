@@ -140,7 +140,9 @@ spec:
 {{- $name := .name -}}
 {{- $root := .root -}}
 {{- $ns := $root.Release.Namespace -}}
-{{- $dnsNames := list $name (printf "%s.%s.svc" $name $ns) (printf "*.%s.%s.svc" $name $ns) -}}
+{{- /* The operator's snapshot agent dials the <name>-client Service
+       and verifies its hostname. */ -}}
+{{- $dnsNames := list $name (printf "%s.%s.svc" $name $ns) (printf "*.%s.%s.svc" $name $ns) (printf "%s-client" $name) (printf "%s-client.%s.svc" $name $ns) -}}
 {{- $dnsNames = concat $dnsNames (.extraDNSNames | default list) (list "localhost") -}}
 apiVersion: cert-manager.io/v1
 kind: Issuer

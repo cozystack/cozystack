@@ -2,7 +2,7 @@
 # default keeps the chart renderable on its own, outside a cluster.
 _cluster: {}
 
-image: quay.io/keycloak/keycloak:26.8.2-3
+image: quay.io/keycloak/keycloak:26.8.4-0
 
 ingress:
   # Custom hostname for the Keycloak Ingress (e.g., "auth.example.com").
@@ -167,12 +167,13 @@ truststores: []
 #     production prefer kms.backend=vault-transit.
 encryption:
   enabled: false
-  image: ghcr.io/cozystack/keycloak-kms-proxy:0.2.3@sha256:6ad52ca209b31afe0fb118ca5c2ada418ec22c16a20c5153003c954d9bb54e8e
+  image: ghcr.io/cozystack/keycloak-kms-proxy:0.3.0@sha256:06efe176395e632eee9b25cf71f2ada81f3da81e8403221520f160a004695ca7
   # Encrypted field set: "" = full default set (username, email, names,
   # PII attributes, credentials), "email-only", or "disabled" (passthrough).
   fields: ""
-  # Bootstrap window only: downgrades fail-loud rules to passthrough so the
-  # Keycloak Liquibase migrations can complete. MUST be false in steady state.
+  # Downgrades fail-loud rules to passthrough. A fresh install does not need
+  # it; only a database created before Keycloak 8 does, while its migrations
+  # run. MUST be false in steady state.
   lenient: false
   # Number of proxy replicas. >1 requires deksetSecretName (a shared wrapped
   # DEK set) so every replica encrypts deterministic columns under one key.

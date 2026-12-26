@@ -18,25 +18,25 @@
 # tier rule above it — add a person to an existing rule rather than carving a new
 # path for them.
 
-*                                    @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters
+*                                    @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo
 
-/api/                                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu
-/cmd/                                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu
-/internal/                           @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu
-/pkg/                                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu
+/api/                                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu
+/cmd/                                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu
+/internal/                           @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu
+/pkg/                                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu
 
-/packages/core/                      @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu @kingdonb
-/packages/system/                    @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu @mattia-eleuteri
-/packages/extra/                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu @mattia-eleuteri
-/packages/apps/                      @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @matthieu-robin @scooby87
+/packages/core/                      @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu @kingdonb
+/packages/system/                    @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu @mattia-eleuteri
+/packages/extra/                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu @mattia-eleuteri
+/packages/apps/                      @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @matthieu-robin @scooby87
 
-/packages/apps/vm-*/                 @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @scooby87 @mattia-eleuteri
-/packages/system/kubevirt*/          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @scooby87 @mattia-eleuteri
-/packages/system/vm-*/               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @scooby87 @mattia-eleuteri
-/packages/system/gpu-operator/       @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @scooby87 @mattia-eleuteri
-/packages/system/hami/               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @scooby87 @mattia-eleuteri
-/dashboards/gpu/                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @scooby87 @mattia-eleuteri
-/dashboards/kubevirt/                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @scooby87 @mattia-eleuteri
+/packages/apps/vm-*/                 @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @scooby87 @mattia-eleuteri
+/packages/system/kubevirt*/          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @scooby87 @mattia-eleuteri
+/packages/system/vm-*/               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @scooby87 @mattia-eleuteri
+/packages/system/gpu-operator/       @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @scooby87 @mattia-eleuteri
+/packages/system/hami/               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @scooby87 @mattia-eleuteri
+/dashboards/gpu/                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @scooby87 @mattia-eleuteri
+/dashboards/kubevirt/                @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @scooby87 @mattia-eleuteri
 
 /api/backups/                        @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @mattia-eleuteri
 /cmd/backup*-controller/             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @mattia-eleuteri
@@ -46,36 +46,36 @@
 /packages/system/velero/             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @mattia-eleuteri
 /packages/system/vsnap-crd/          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @mattia-eleuteri
 
-/packages/system/keycloak*/          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu
+/packages/system/keycloak*/          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu
 
-/packages/system/capi-providers-infraprovider-proxmox/ @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu @mattia-eleuteri @themoriarti
-/packages/system/proxmox-*/          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @sircthulhu @mattia-eleuteri @themoriarti
+/packages/system/capi-providers-infraprovider-proxmox/ @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu @mattia-eleuteri @themoriarti
+/packages/system/proxmox-*/          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @sircthulhu @mattia-eleuteri @themoriarti
 
-/cmd/flux-*/                         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @kingdonb
-/internal/flux*/                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @kingdonb
-/packages/core/flux-aio/             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @kingdonb
-/packages/system/flux-*/             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @kingdonb
-/dashboards/flux/                    @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @kingdonb
+/cmd/flux-*/                         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @kingdonb
+/internal/flux*/                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @kingdonb
+/packages/core/flux-aio/             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @kingdonb
+/packages/system/flux-*/             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @kingdonb
+/dashboards/flux/                    @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @kingdonb
 
-/.github/                            @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters
-/hack/                               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters
-/test/                               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters
-/tools/                              @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters
-/Makefile                            @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters
-/.pre-commit-config.yaml             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters
+/.github/                            @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo
+/hack/                               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo
+/test/                               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo
+/tools/                              @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo
+/Makefile                            @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo
+/.pre-commit-config.yaml             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo
 
-/docs/                               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/ADOPTERS.md                         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/CODE_OF_CONDUCT.md                  @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/CONTRIBUTING.md                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/CONTRIBUTOR_LADDER.md               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/GENERAL_TECHNICAL_REVIEW.md         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/GOVERNANCE.md                       @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/LICENSE                             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/MAINTAINERS.md                      @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/README.md                           @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/ROADMAP.md                          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
-/SECURITY.md                         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @tym83
+/docs/                               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/ADOPTERS.md                         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/CODE_OF_CONDUCT.md                  @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/CONTRIBUTING.md                     @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/CONTRIBUTOR_LADDER.md               @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/GENERAL_TECHNICAL_REVIEW.md         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/GOVERNANCE.md                       @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/LICENSE                             @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/MAINTAINERS.md                      @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/README.md                           @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/ROADMAP.md                          @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
+/SECURITY.md                         @kvaps @lllamnyp @lexfrei @myasnikovdaniil @IvanHunters @androndo @tym83
 
 # `make generate` produces the paths below from each app's values.yaml, which is
 # already reviewed under the rules above, and the pre-commit run-make-generate /

@@ -1,0 +1,40 @@
+{{- if .Values.cozystackController.gpu.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-gpu-usage
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - operations: [UPDATE]
+      apiGroups: [kubevirt.io]
+      apiVersions: [v1]
+      resources: [virtualmachineinstances, virtualmachineinstances/*]
+    - operations: [UPDATE]
+      apiGroups: [""]
+      apiVersions: [v1]
+      resources: [pods, pods/*]
+  variables:
+  - name: currentPresent
+    expression: "has(object.metadata.annotations) && 'cozystack.io/gpu-usage' in object.metadata.annotations"
+  - name: previousPresent
+    expression: "has(oldObject.metadata.annotations) && 'cozystack.io/gpu-usage' in oldObject.metadata.annotations"
+  - name: currentTolerations
+    expression: "has(object.metadata.annotations) && 'cozystack.io/gpu-tolerations' in object.metadata.annotations"
+  - name: previousTolerations
+    expression: "has(oldObject.metadata.annotations) && 'cozystack.io/gpu-tolerations' in oldObject.metadata.annotations"
+  validations:
+  - expression: "variables.currentPresent == variables.previousPresent && (!variables.currentPresent || object.metadata.annotations['cozystack.io/gpu-usage'] == oldObject.metadata.annotations['cozystack.io/gpu-usage'])"
+    message: GPU usage snapshot is immutable
+  - expression: "variables.currentTolerations == variables.previousTolerations && (!variables.currentTolerations || object.metadata.annotations['cozystack.io/gpu-tolerations'] == oldObject.metadata.annotations['cozystack.io/gpu-tolerations'])"
+    message: GPU tolerations snapshot is immutable
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-gpu-usage
+spec:
+  policyName: cozystack-gpu-usage
+  validationActions: [Deny]
+{{- end }}

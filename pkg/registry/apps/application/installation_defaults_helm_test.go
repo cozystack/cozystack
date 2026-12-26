@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -36,11 +35,12 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
+	"k8s.io/apiserver/pkg/warning"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
 
-type nodeDefaultsRender struct{ name, diskURL, script string }
+type nodeDefaultsRender struct{ name, diskURL, script, digest string }
 
 func nodeDefaultsREST(t *testing.T, objects ...client.Object) *REST {
 	t.Helper()
@@ -104,6 +104,9 @@ func renderStoredNodeDefaults(t *testing.T, values *apiextv1.JSON) nodeDefaultsR
 			}
 			result.diskURL, _, _ = unstructured.NestedString(volumes[0].(map[string]any), "spec", "source", "http", "url")
 		}
+		if doc["kind"] == "MachineDeployment" {
+			result.digest, _, _ = unstructured.NestedString(doc, "metadata", "annotations", "workerclasses.cozystack.io/input-digest")
+		}
 		if doc["kind"] == "Job" {
 			containers, _, _ := unstructured.NestedSlice(doc, "spec", "template", "spec", "containers")
 			for _, container := range containers {
@@ -116,14 +119,14 @@ func renderStoredNodeDefaults(t *testing.T, values *apiextv1.JSON) nodeDefaultsR
 			}
 		}
 	}
-	if result.name == "" || result.diskURL == "" || result.script == "" {
+	if result.name == "" || result.diskURL == "" || result.script == "" || result.digest == "" {
 		t.Fatalf("missing rendered node resources: %+v", result)
 	}
 	return result
 }
 
 func TestInstallationDefaultsKubernetesNodesPersistedRender(t *testing.T) {
-	r := nodeDefaultsREST(t, defaultsConfig(`{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com","installerRepository":"registry.example.com/installer","registryMirrors":{"ghcr.io":{"endpoints":["https://registry.example.com"]}}}}}`))
+	r := nodeDefaultsREST(t, defaultsConfig(`{"kubernetesnodeses":{"storageClass":"platform-class"}}`))
 	ctx := request.WithNamespace(context.Background(), "tenant-test")
 	app := defaultsApp(`{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"}}`)
 	app.Name = "demo-md0"
@@ -136,16 +139,14 @@ func TestInstallationDefaultsKubernetesNodesPersistedRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := renderStoredNodeDefaults(t, hr.Spec.Values)
-	if !strings.HasPrefix(before.diskURL, "https://factory.example.com/image/") ||
-		!strings.Contains(before.script, "registry.example.com/installer") ||
-		!strings.Contains(before.script, "https://registry.example.com") {
-		t.Fatalf("stored defaults not rendered: %+v", before)
+	if stored := jsonValue(t, hr.Spec.Values.Raw).(map[string]any); stored["storageClass"] != "platform-class" {
+		t.Fatalf("stored defaults not applied: %v", stored)
 	}
 	cm := &corev1.ConfigMap{}
 	if err := r.c.Get(ctx, client.ObjectKeyFromObject(defaultsConfig("")), cm); err != nil {
 		t.Fatal(err)
 	}
-	cm.Data["defaults.json"] = `{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://new-factory.example.com","installerRepository":"new-registry.example.com/installer"}}}`
+	cm.Data["defaults.json"] = `{"kubernetesnodeses":{"storageClass":"new-class"}}`
 	if err := r.c.Update(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
@@ -169,65 +170,41 @@ func TestInstallationDefaultsKubernetesNodesPersistedRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := jsonValue(t, created.(*appsv1alpha1.Application).Spec.Raw).(map[string]any)
-	talos := values["talos"].(map[string]any)
-	if talos["imageFactoryURL"] != "https://new-factory.example.com" {
-		t.Fatalf("new pool did not use new defaults: %v", talos)
+	if values["storageClass"] != "new-class" {
+		t.Fatalf("new pool did not use new defaults: %v", values)
 	}
 }
 
-// A pool that declares its own mirrors keeps exactly those. Merging would hand it
-// the platform's other registries and add the platform's fields to its docker.io
-// entry, an entry neither side wrote.
-func TestInstallationDefaultsKubernetesNodesMirrorsReplaceAsAWhole(t *testing.T) {
-	r := nodeDefaultsREST(t, defaultsConfig(`{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com","registryMirrors":{"docker.io":{"endpoints":["https://platform.example.com"],"skipFallback":true},"ghcr.io":{"endpoints":["https://platform.example.com"]}}}}}`))
-	ctx := request.WithNamespace(context.Background(), "tenant-test")
-	app := defaultsApp(`{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"},"talos":{"registryMirrors":{"docker.io":{"endpoints":["https://pool.example.com"]}}}}`)
-	app.Name = "demo-md0"
-	created, err := r.Create(ctx, app, nil, &metav1.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	talos := jsonValue(t, created.(*appsv1alpha1.Application).Spec.Raw).(map[string]any)["talos"].(map[string]any)
-	if talos["imageFactoryURL"] != "https://factory.example.com" {
-		t.Fatalf("the entry was skipped, so this test would pass without the merge rule: %v", talos)
-	}
-	want := jsonValue(t, []byte(`{"docker.io":{"endpoints":["https://pool.example.com"]}}`))
-	if !reflect.DeepEqual(talos["registryMirrors"], want) {
-		t.Fatalf("registryMirrors = %v, want %v", talos["registryMirrors"], want)
-	}
-}
-
-// The chart refuses a pool that sets both osImage.builtin and osImage.factory, and an
-// entry that sets one of them passes validation, so only the atomic marker on the real
-// schema keeps the merge from handing a factory pool the platform's builtin.
-func TestInstallationDefaultsKubernetesNodesOsImageIsAtomic(t *testing.T) {
-	entry := `{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com"},"osImage":{"builtin":{"version":"v1.13.0","schematicID":"376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba"}}}}`
-	create := func(osImage string) *appsv1alpha1.Application {
+// A pool takes its class from the installation default when it names none,
+// and an entry that also sets a key the pool schema no longer declares, an OS
+// setting, is skipped as a whole, so the pool gets no class from it either.
+func TestInstallationDefaultsKubernetesNodesWorkerClass(t *testing.T) {
+	create := func(entry, spec string) (map[string]any, recordedWarnings) {
+		t.Helper()
+		var warnings recordedWarnings
 		r := nodeDefaultsREST(t, defaultsConfig(entry))
-		app := defaultsApp(`{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"}` + osImage + `}`)
+		ctx := request.WithNamespace(warning.WithWarningRecorder(context.Background(), &warnings), "tenant-test")
+		app := defaultsApp(spec)
 		app.Name = "demo-md0"
-		created, err := r.Create(request.WithNamespace(context.Background(), "tenant-test"), app, nil, &metav1.CreateOptions{})
+		created, err := r.Create(ctx, app, nil, &metav1.CreateOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored := created.(*appsv1alpha1.Application)
-		if talos := jsonValue(t, stored.Spec.Raw).(map[string]any)["talos"].(map[string]any); talos["imageFactoryURL"] != "https://factory.example.com" {
-			t.Fatalf("the entry was skipped, so this test would pass without the merge rule: %v", talos)
-		}
-		return stored
+		return jsonValue(t, created.(*appsv1alpha1.Application).Spec.Raw).(map[string]any), warnings
 	}
-
-	factory := create(`,"osImage":{"factory":{"version":"v1.13.0"}}`)
-	want := jsonValue(t, []byte(`{"factory":{"version":"v1.13.0"}}`))
-	if got := jsonValue(t, factory.Spec.Raw).(map[string]any)["osImage"]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("osImage = %v, want %v", got, want)
+	const pool = `{"cluster":"demo","version":"v1.35","instanceType":"","resources":{"cpu":"2","memory":"4Gi"}`
+	if got, _ := create(`{"kubernetesnodeses":{"workerClassName":"talos"}}`, pool+`}`); got["workerClassName"] != "talos" {
+		t.Fatalf("a pool naming no class did not get the default one: %v", got)
 	}
-	renderStoredNodeDefaults(t, &apiextv1.JSON{Raw: factory.Spec.Raw})
-
-	omitted := create(``)
-	builtin := jsonValue(t, omitted.Spec.Raw).(map[string]any)["osImage"].(map[string]any)
-	if _, ok := builtin["builtin"]; !ok || len(builtin) != 1 {
-		t.Fatalf("a pool without osImage should receive the platform's builtin whole, got %v", builtin)
+	if got, _ := create(`{"kubernetesnodeses":{"workerClassName":"talos"}}`, pool+`,"workerClassName":"gvisor"}`); got["workerClassName"] != "gvisor" {
+		t.Fatalf("the default replaced the class the pool named: %v", got)
+	}
+	got, warnings := create(`{"kubernetesnodeses":{"workerClassName":"talos","talos":{"imageFactoryURL":"https://factory.example.com"}}}`, pool+`}`)
+	if _, ok := got["workerClassName"]; ok || len(warnings) == 0 {
+		t.Fatalf("an entry with an OS setting was applied: %v, warnings %v", got, warnings)
+	}
+	if _, ok := got["talos"]; ok {
+		t.Fatalf("an entry with an OS setting wrote it into the pool: %v", got)
 	}
 }
 
@@ -303,7 +280,7 @@ func TestInstallationDefaultsLegacyKubernetesNodesRender(t *testing.T) {
 	}
 	stored := hr.Spec.Values.DeepCopy()
 	before := renderStoredNodeDefaults(t, stored)
-	if err := r.c.Create(ctx, defaultsConfig(`{"kubernetesnodeses":{"talos":{"imageFactoryURL":"https://factory.example.com","installerRepository":"registry.example.com/installer","registryMirrors":{"ghcr.io":{"endpoints":["https://registry.example.com"]}}}}}`)); err != nil {
+	if err := r.c.Create(ctx, defaultsConfig(`{"kubernetesnodeses":{"storageClass":"platform-class"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	current, err := r.Get(ctx, app.Name, &metav1.GetOptions{})

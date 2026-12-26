@@ -1,6 +1,6 @@
 <!-- Thank you for making a contribution! Here are some tips for you:
 - Use Conventional Commits for the PR title: `type(scope): description`
-  - Types: feat, fix, security (a fix that comes through a security advisory), docs, style, refactor, perf, test, build, ci, chore
+  - Types: feat, fix (a fix that comes through a security advisory too), docs, style, refactor, perf, test, build, ci, chore
   - Scopes are not an exhaustive list — pick the most specific scope for the change and extend the list when a genuinely new area appears. Examples:
     - System components: dashboard, platform, operator, cilium, kube-ovn, linstor, fluxcd, cluster-api
     - Managed apps: postgres, mariadb, redis, kafka, clickhouse, virtual-machine, kubernetes

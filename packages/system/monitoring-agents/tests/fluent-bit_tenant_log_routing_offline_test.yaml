@@ -2,7 +2,8 @@ suite: fluent-bit routes no tenant logs when lookup sees no cluster
 
 # No kubernetesProvider: lookup returns nothing, as it does under helm template
 # and dry-run. The config must then carry no routing at all, rather than a
-# rewrite_tag with no Rule or an output with an empty host.
+# rewrite_tag with no Rule or an output with an empty host. The one rewrite_tag
+# left is the default output's.
 templates:
   - charts/fluent-bit/templates/configmap.yaml
 release:
@@ -12,8 +13,11 @@ set:
   global:
     target: tenant-root
 tests:
-  - it: renders no rewrite_tag filter, tenant output or tenant label override
+  - it: renders no tenant rewrite_tag rule, output or label override
     asserts:
       - notMatchRegex:
           path: data["fluent-bit.conf"]
-          pattern: 'rewrite_tag|Match tenant\.|Set tenant'
+          pattern: 'Rule \$kubernetes_namespace_name|Match tenant\.|Set tenant'
+      - matchRegex:
+          path: data["fluent-bit.conf"]
+          pattern: 'Name rewrite_tag\n\s+Match kube\.var\.\*\n\s+Emitter_Storage\.type filesystem\n\s+Rule \$log_source \. kube\.node false\n\s*\[OUTPUT\]'

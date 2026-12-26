@@ -1,0 +1,55 @@
+{
+  "apiVersion": "psmdb.percona.com/v1",
+  "kind": "PerconaServerMongoDB",
+  "metadata": {
+    "generation": 2,
+    "labels": {
+      "app.kubernetes.io/name": "percona-server-mongodb",
+      "app.kubernetes.io/instance": "mongodb-test",
+      "app.kubernetes.io/component": "mongod"
+    },
+    "name": "mongodb-test",
+    "namespace": "default"
+  },
+  "status": {
+    "conditions": [
+      {
+        "lastTransitionTime": "2026-12-22T13:30:48Z",
+        "status": "True",
+        "type": "initializing"
+      },
+      {
+        "lastTransitionTime": "2026-12-22T13:31:14Z",
+        "status": "True",
+        "type": "ready"
+      },
+      {
+        "lastTransitionTime": "2026-12-22T13:41:21Z",
+        "status": "False",
+        "type": "sharding"
+      }
+    ],
+    "host": "mongodb-test-rs0.default.svc.cozy.local",
+    "mongoImage": "percona/percona-server-mongodb:8.0.17-6",
+    "mongoVersion": "8.0.17-6",
+    "observedGeneration": 2,
+    "ready": 0,
+    "replsets": {
+      "rs0": {
+        "initialized": true,
+        "members": {
+          "mongodb-test-rs0-0": {
+            "name": "mongodb-test-rs0-0.mongodb-test-rs0.default.svc.cozy.local:27017",
+            "state": 1,
+            "stateStr": "PRIMARY"
+          }
+        },
+        "ready": 0,
+        "size": 1,
+        "status": "initializing"
+      }
+    },
+    "size": 1,
+    "state": "initializing"
+  }
+}

@@ -161,6 +161,32 @@ tests:
     asserts:
       - notExists:
           path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].metadata.labels["cluster.x-k8s.io/cluster-name"]
+
+  # The tenant image sources policy in cozystack-basics leaves the
+  # KubevirtMachineTemplate unread, since CAPK writes the worker VM from it, so
+  # no pool value may put an image of the tenant's choice there. This pins the
+  # default render: an HTTP worker disk, and no registry source, containerDisk
+  # or kernelBoot container.
+  - it: renders the worker disk over HTTP and no image a host node pulls
+    documentSelector:
+      path: kind
+      value: KubevirtMachineTemplate
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates
+          count: 1
+      - exists:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http
+      - notExists:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.volumes
+          value:
+            - name: system
+              dataVolume:
+                name: disk-system
+      - notExists:
+          path: spec.template.spec.virtualMachineTemplate.spec.template.spec.domain.firmware
 ---
 suite: worker node pool validation
 templates:

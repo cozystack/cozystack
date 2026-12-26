@@ -38,13 +38,33 @@ type EndpointApplicationReference struct {
 	Name string `json:"name"`
 }
 
-// EndpointReference selects one endpoint of the application. It is a struct
-// so that a named-endpoint vocabulary can be added beside serviceName later.
+// LocalPortClaimReference names a cozyplane PortClaim (sdn.cozystack.io) in
+// the attachment's namespace.
+type LocalPortClaimReference struct {
+	// Name of the PortClaim.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}
+
+// EndpointReference selects one endpoint of the application: a Service, or
+// one address of one of its network interfaces.
+// +kubebuilder:validation:XValidation:rule="has(self.serviceName) != has(self.portClaimRef)",message="exactly one of serviceName and portClaimRef must be set"
 type EndpointReference struct {
 	// ServiceName is a tenant-facing Service of the application, in the
 	// attachment's namespace.
 	// +kubebuilder:validation:MinLength=1
-	ServiceName string `json:"serviceName"`
+	// +optional
+	ServiceName string `json:"serviceName,omitempty"`
+
+	// PortClaimRef is a cozyplane PortClaim of the application: the claim of
+	// an interface selects that interface's own address, and a claim with a
+	// parentRef selects that further address. The claim must carry the
+	// application's lineage labels and sit in a VPC of this namespace. The
+	// address is bound one to one through a FloatingIP, so it needs method
+	// WholeIP and a cluster that serves sdn.cozystack.io.
+	// +optional
+	PortClaimRef *LocalPortClaimReference `json:"portClaimRef,omitempty"`
 }
 
 // AddressFamily is the IP family an address claim requests.
@@ -122,13 +142,13 @@ type LoadBalancerAttachment struct {
 // future member is added by extending the list in the exactly-one rule.
 // +kubebuilder:validation:XValidation:rule="[has(self.loadBalancer)].filter(m, m).size() == 1",message="exactly one mechanism member must be set"
 // +kubebuilder:validation:XValidation:rule="has(self.loadBalancer) == has(oldSelf.loadBalancer)",message="the mechanism member is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.portClaimRef) || (has(self.loadBalancer) && has(self.loadBalancer.method) && self.loadBalancer.method == 'WholeIP')",message="endpoint.portClaimRef requires loadBalancer.method WholeIP"
 type EndpointAttachmentSpec struct {
 	// ApplicationRef names the application in this namespace. Immutable.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="applicationRef is immutable"
 	ApplicationRef EndpointApplicationReference `json:"applicationRef"`
 
-	// Endpoint selects which tenant-facing Service of the application to
-	// attach the address to.
+	// Endpoint selects what of the application the address is attached to.
 	Endpoint EndpointReference `json:"endpoint"`
 
 	// LoadBalancer attaches a dedicated address through an additive
@@ -153,8 +173,9 @@ const (
 
 // Condition types and reasons reported on an EndpointAttachment.
 const (
-	// ConditionResolved is true when the endpoint Service exists and passes
-	// the tenant-facing authorization check.
+	// ConditionResolved is true when the endpoint exists and belongs to the
+	// application: a Service passes the tenant-facing authorization check, a
+	// PortClaim carries the application's lineage labels.
 	ConditionResolved = "Resolved"
 	// ConditionProvisioned is true when the claim is bound and the rendered
 	// Service carries its address. It asserts address and Service wiring
@@ -193,6 +214,9 @@ const (
 	ReasonWaitingForVPCAddress      = "WaitingForVPCAddress"
 	ReasonFloatingIPNotReady        = "FloatingIPNotReady"
 	ReasonDualStackUnsupportedInVPC = "DualStackUnsupportedInVPC"
+	// ReasonPortClaimNotInVPC: endpoint.portClaimRef names a claim on the
+	// default network, which a FloatingIP cannot bind.
+	ReasonPortClaimNotInVPC = "PortClaimNotInVPC"
 )
 
 // EndpointAttachmentStatus defines the observed state of EndpointAttachment.
@@ -229,12 +253,14 @@ type EndpointAttachmentStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Application",type="string",JSONPath=".spec.applicationRef.name"
 // +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".spec.endpoint.serviceName"
+// +kubebuilder:printcolumn:name="PortClaim",type="string",JSONPath=".spec.endpoint.portClaimRef.name",priority=1
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Addresses",type="string",JSONPath=".status.addresses"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // EndpointAttachment attaches an external address to one tenant-facing
-// endpoint of one managed application.
+// endpoint of one managed application, or to one address of one of its
+// network interfaces.
 type EndpointAttachment struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

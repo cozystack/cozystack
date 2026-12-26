@@ -1,6 +1,6 @@
 suite: Alertmanager email input boundaries
 templates:
-  - templates/alerta/alerta.yaml
+  - templates/alertmanager/alertmanager.yaml
 release:
   name: monitoring
   namespace: tenant-root
