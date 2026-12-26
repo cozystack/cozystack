@@ -30,10 +30,10 @@
 #
 # The __SEEDS__ placeholder is substituted at apply time by
 # hack/e2e-install-cozystack.bats with the <schematicID>/<version> pairs of
-# packages/apps/kubernetes-nodes/files/worker-defaults.json and, in a required
-# worker upgrade, those talos_image_cache_seeds adds from the pinned baseline's
-# charts. The server answers 404 for any other image, which the harness does
-# not fall back from.
+# packages/system/kubernetes-worker-classes/files/worker-defaults.json and, in a
+# required worker upgrade, those talos_image_cache_seeds adds from the pinned
+# baseline's charts. The server answers 404 for any other image, which the
+# harness does not fall back from.
 #
 # CI band-aid, not a product artifact. The durable fix is a WorkerClass whose
 # `imageFactoryURL` names a self-hosted Talos Image Factory or an operator's own
