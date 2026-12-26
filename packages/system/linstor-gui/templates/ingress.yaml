@@ -5,6 +5,7 @@
 {{- $oidcEnabled := index .Values._cluster "oidc-enabled" }}
 {{- $exposeServices := splitList "," ((index .Values._cluster "expose-services") | default "") }}
 {{- $exposeIngress := (index .Values._cluster "expose-ingress") | default "tenant-root" }}
+{{- $gatewayEnabled := (index .Values._cluster "gateway-enabled") | default "false" }}
 
 {{- /*
 Only publish an Ingress when the operator has opted this service in AND
@@ -13,7 +14,7 @@ expose linstor-gui: without Keycloak there is no authentication layer in
 front of the LINSTOR REST API proxy. Users can still reach the UI via
 `kubectl port-forward` to the ClusterIP service.
 */ -}}
-{{- if and (has "linstor-gui" $exposeServices) (eq $oidcEnabled "true") }}
+{{- if and (has "linstor-gui" $exposeServices) (eq $oidcEnabled "true") (ne $gatewayEnabled "true") }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

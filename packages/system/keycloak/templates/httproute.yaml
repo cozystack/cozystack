@@ -8,6 +8,10 @@
        adminHost or the Gateway mode is turned on. */}}
 {{- $realms := include "keycloak.publishedRealms" . | fromYamlArray }}
 {{- $loginPaths := include "keycloak.loginPaths" . | fromYamlArray }}
+{{- /* The cookie affinity in ingress.annotations is not carried over. Both
+       replicas share one Infinispan cluster and keep user sessions in the
+       database, so either can serve any request, and Keycloak's reverse proxy
+       guide has advised against sticky sessions since 26.6. */}}
 {{- if eq $gatewayEnabled "true" }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

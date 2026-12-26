@@ -1,0 +1,32 @@
+{{- $host := index .Values._cluster "root-host" }}
+{{- $oidcEnabled := index .Values._cluster "oidc-enabled" }}
+{{- $exposeServices := splitList "," ((index .Values._cluster "expose-services") | default "") }}
+{{- $exposeIngress := (index .Values._cluster "expose-ingress") | default "tenant-root" }}
+{{- $gatewayEnabled := (index .Values._cluster "gateway-enabled") | default "false" }}
+{{- /* OIDC is required for the same reason as in ingress.yaml: without
+       Keycloak nothing authenticates callers of the LINSTOR API proxy. */}}
+{{- if and (has "linstor-gui" $exposeServices) (eq $oidcEnabled "true") (eq $gatewayEnabled "true") }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: linstor-gui
+  labels:
+    {{- include "linstor-gui.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: cozystack
+    namespace: {{ $exposeIngress }}
+  hostnames:
+  - {{ printf "linstor-gui.%s" $host | quote }}
+  rules:
+  - backendRefs:
+    - name: linstor-gui-gatekeeper
+      port: 8000
+    {{- /* Without a request timeout Cilium leaves Envoy's 15s route default in
+           place. This bounds the whole response, where the Ingress's 3600s
+           bounds the silence between two reads. */}}
+    timeouts:
+      request: 3600s
+{{- end }}

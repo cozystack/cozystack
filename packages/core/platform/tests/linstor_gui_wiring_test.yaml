@@ -1,0 +1,28 @@
+suite: linstor-gui package wiring
+templates:
+  - templates/sources.yaml
+  - templates/apps.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+
+# linstor-gui installs next to the LINSTOR controller, not into a namespace
+# named after itself, so the two halves are pinned side by side: the namespace
+# the package installs into, and the namespaces the Gateway admits routes from.
+tests:
+  - it: installs into cozy-linstor
+    template: templates/sources.yaml
+    documentSelector:
+      path: metadata.name
+      value: cozystack.linstor-gui
+    asserts:
+      - equal:
+          path: spec.variants[0].components[0].install.namespace
+          value: cozy-linstor
+
+  - it: lets that namespace attach a route to the publishing Gateway
+    template: templates/apps.yaml
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'gateway-attached-namespaces: "([^"]*,)?cozy-linstor(,[^"]*)?"'

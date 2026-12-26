@@ -3,7 +3,7 @@
   "type": "object",
   "properties": {
     "uploadProxyURL": {
-      "description": "Upload proxy URL, set as uploadProxyURLOverride on the CDI object. Empty leaves it unset.",
+      "description": "Upload proxy URL, set as uploadProxyURLOverride on the CDI object. Empty sets the published hostname when cdi-uploadproxy is exposed through the Gateway, and otherwise leaves it unset for CDI to read from the Ingress.",
       "type": "string",
       "default": ""
     },
