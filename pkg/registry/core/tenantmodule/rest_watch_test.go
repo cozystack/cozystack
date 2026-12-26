@@ -225,9 +225,9 @@ func TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject(t
 		t.Fatalf("add helmv2 to scheme: %v", err)
 	}
 	fc := fake.NewClientBuilder().WithScheme(scheme).Build()
-	r := NewREST(fc, fc)
+	r := NewREST(fc, fc, authorizerfactory.NewAlwaysAllowAuthorizer())
 
-	ctx, cancel := context.WithCancel(request.WithNamespace(context.Background(), testNamespace))
+	ctx, cancel := context.WithCancel(request.WithUser(request.WithNamespace(context.Background(), testNamespace), &user.DefaultInfo{Name: "admin"}))
 	defer cancel()
 
 	sendInitialEvents := true
