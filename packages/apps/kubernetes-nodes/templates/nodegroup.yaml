@@ -81,6 +81,9 @@
 {{-     fail "network.name applies to kubevirt workers, which are pods; substrate proxmox workers are not" }}
 {{-   end }}
 {{- end }}
+{{- if and (dig "securityGroups" list (.Values.network | default dict)) (not $vpc) }}
+{{-   fail "network.securityGroups names cozyplane SecurityGroups of a VPC: name the VirtualPrivateCloud in network.name" }}
+{{- end }}
 {{- $routeTable := .Values.routeTable | default "" }}
 {{- if $routeTable }}
 {{-   if not (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") }}
@@ -695,6 +698,9 @@ spec:
             kubevirt.io/allow-pod-bridge-network-live-migration: "true"
             {{- with dig "name" "" (.Values.network | default dict) }}
             sdn.cozystack.io/vpc: {{ printf "virtualprivatecloud-%s" . | quote }}
+            {{- end }}
+            {{- with dig "securityGroups" list (.Values.network | default dict) }}
+            sdn.cozystack.io/security-groups: {{ join "," . | quote }}
             {{- end }}
             {{- with .Values.routeTable }}
             sdn.cozystack.io/route-table: {{ . | quote }}

@@ -61,7 +61,7 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 
 	// The operator Restore reads the dump through the operator Backup, so
 	// neither may go while a restore from this Backup runs.
-	restore, err := r.activeRestoreOf(ctx, backup, opName)
+	restore, stranded, err := r.activeRestoreOf(ctx, backup, opName)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -73,6 +73,9 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 				restore, mariadbSkipArtifactCleanupAnnotation)
 		}
 		return ctrl.Result{RequeueAfter: mariadbCleanupRetryInterval}, nil
+	}
+	if len(stranded) > 0 {
+		return r.deleteStrandedMariaDBRestores(ctx, backup, stranded)
 	}
 
 	op := &mariadbtypes.Backup{}
@@ -310,10 +313,16 @@ func contestedMariaDBDump(ctx context.Context, lister s3ObjectLister, reader cli
 // deadline, while the Restore it created keeps reading the dump.
 // mariadb-operator marks a Restore Complete=True once its Job has
 // completed or failed.
-func (r *BackupReconciler) activeRestoreOf(ctx context.Context, backup *backupsv1alpha1.Backup, opName string) (string, error) {
+//
+// Once its MariaDB is gone a Restore never gets there, and one that had
+// finished falls back to Complete=False when reconciled again: the operator
+// stops at resolving the MariaDB. Those a RestoreJob created are returned as
+// stranded, for the caller to delete; one somebody else created is not the
+// driver's to delete and counts as unfinished.
+func (r *BackupReconciler) activeRestoreOf(ctx context.Context, backup *backupsv1alpha1.Backup, opName string) (active string, stranded []*mariadbtypes.Restore, err error) {
 	list := &backupsv1alpha1.RestoreJobList{}
 	if err := r.apiReader().List(ctx, list, client.InNamespace(backup.Namespace)); err != nil {
-		return "", fmt.Errorf("list RestoreJobs: %w", err)
+		return "", nil, fmt.Errorf("list RestoreJobs: %w", err)
 	}
 	for i := range list.Items {
 		rj := &list.Items[i]
@@ -321,7 +330,7 @@ func (r *BackupReconciler) activeRestoreOf(ctx context.Context, backup *backupsv
 			continue
 		}
 		if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded && rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
-			return "RestoreJob " + rj.Name, nil
+			return "RestoreJob " + rj.Name, nil, nil
 		}
 	}
 	restores := &mariadbtypes.RestoreList{}
@@ -329,20 +338,61 @@ func (r *BackupReconciler) activeRestoreOf(ctx context.Context, backup *backupsv
 		// Without the operator's CRDs no Restore can run; the operator
 		// Backup read that follows releases the Backup.
 		if apimeta.IsNoMatchError(err) {
-			return "", nil
+			return "", nil, nil
 		}
-		return "", fmt.Errorf("list k8s.mariadb.com/Restores: %w", err)
+		return "", nil, fmt.Errorf("list k8s.mariadb.com/Restores: %w", err)
 	}
 	for i := range restores.Items {
 		restore := &restores.Items[i]
 		if restore.Spec.BackupRef == nil || restore.Spec.BackupRef.Name != opName {
 			continue
 		}
-		if !apimeta.IsStatusConditionTrue(restore.Status.Conditions, mariadbtypes.ConditionTypeComplete) {
-			return "k8s.mariadb.com/Restore " + restore.Name, nil
+		if apimeta.IsStatusConditionTrue(restore.Status.Conditions, mariadbtypes.ConditionTypeComplete) {
+			continue
 		}
+		target := types.NamespacedName{Namespace: restore.Namespace, Name: restore.Spec.MariaDBRef.Name}
+		if restore.Spec.MariaDBRef.Namespace != "" {
+			target.Namespace = restore.Spec.MariaDBRef.Namespace
+		}
+		err := r.apiReader().Get(ctx, target, &mariadbtypes.MariaDB{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return "", nil, fmt.Errorf("get k8s.mariadb.com/MariaDB %s of Restore %s: %w", target, restore.Name, err)
+		}
+		if err != nil && restore.Labels[backupsv1alpha1.OwningJobNameLabel] != "" {
+			stranded = append(stranded, restore)
+			continue
+		}
+		return "k8s.mariadb.com/Restore " + restore.Name, nil, nil
 	}
-	return "", nil
+	return "", stranded, nil
+}
+
+// deleteStrandedMariaDBRestores deletes the operator Restores activeRestoreOf
+// found stranded and holds the Backup until they are gone. Their dump may not
+// go first: a Restore resumes once a MariaDB of that name exists again, as
+// does its Job, which outlives the MariaDB, and mariadb-operator restores the
+// nearest dump left under the prefix in place of a missing one. The delete is
+// in the foreground so that a Restore stays listed until its Job and pods are
+// gone.
+func (r *BackupReconciler) deleteStrandedMariaDBRestores(ctx context.Context, backup *backupsv1alpha1.Backup, stranded []*mariadbtypes.Restore) (ctrl.Result, error) {
+	names := make([]string, 0, len(stranded))
+	for _, restore := range stranded {
+		names = append(names, "k8s.mariadb.com/Restore "+restore.Name)
+		if !restore.DeletionTimestamp.IsZero() {
+			continue
+		}
+		policy := metav1.DeletePropagationForeground
+		if err := r.Delete(ctx, restore, &client.DeleteOptions{PropagationPolicy: &policy}); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("delete k8s.mariadb.com/Restore %s/%s: %w", restore.Namespace, restore.Name, err)
+		}
+		getLogger(ctx).Info("deleting a MariaDB Restore whose MariaDB is gone", "backup", backup.Name, "restore", restore.Name, "mariadb", restore.Spec.MariaDBRef.Name)
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
+			"deleting %s, whose MariaDB is gone; the dump is deleted after that. Annotate the Backup %s=true to release it now and leave the dump",
+			strings.Join(names, ", "), mariadbSkipArtifactCleanupAnnotation)
+	}
+	return ctrl.Result{RequeueAfter: mariadbCleanupRetryInterval}, nil
 }
 
 // mariadbCleanupConnection returns how to reach the bucket op wrote to. A

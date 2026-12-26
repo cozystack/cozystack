@@ -45,13 +45,16 @@ type ConfigSpec struct {
 	// List of disks to attach.
 	// +kubebuilder:default:={}
 	Disks []Disk `json:"disks,omitempty"`
-	// Networks to attach the VM to. On the cozyplane networking variant the single entry names the VirtualPrivateCloud the VM joins (at most one; the VM keeps its one pod interface), and the network cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
+	// VirtualPrivateCloud for the VM's pod interface, the one with the default route. Empty keeps the pod interface on the default network. Needs the cozyplane networking variant, and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
+	// +kubebuilder:default:={}
+	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
+	// Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches a network added to a running VM at once, through a live migration, with the address requested here; otherwise the network is attached at the VM's next restart.
 	// +kubebuilder:default:={}
 	Networks []Network `json:"networks,omitempty"`
 	// Deprecated: use networks instead.
 	// +kubebuilder:default:={}
 	Subnets []Network `json:"subnets,omitempty"`
-	// Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `networks`.
+	// Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `primaryNetwork`.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
@@ -76,26 +79,41 @@ type ConfigSpec struct {
 	// Cloud-init user data.
 	// +kubebuilder:default:=""
 	CloudInit string `json:"cloudInit"`
-	// Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot.
+	// Supply cloud-init network-data that requests DHCP on every `en*` and `eth*` interface and keeps the DNS search domains DHCP offers. Needed for a netplan guest (Ubuntu, Debian) to address a secondary network such as a VPC subnet. Leave it off for a guest rendered by anything other than netplan, which would lose DHCP on every interface, and for a guest that configures an interface statically through netplan, which this configuration would shadow. Turning it on for a VM that has neither `cloudInit` nor `sshKeys` adds a cloud-init disk, and the guest's next boot is then treated as a first boot. cloud-init applies network-data on a first boot only; the user-data this chart renders for `sshKeys` asks it to do so on every boot, so that further addresses (extraAddresses) bound after the first boot reach the guest. A VM with its own `cloudInit` needs `updates: {network: {when: [boot]}}` in it for that.
 	// +kubebuilder:default:=false
 	NetplanDhcp bool `json:"netplanDhcp"`
 	// Seed string to generate SMBIOS UUID for the VM.
 	// +kubebuilder:default:=""
 	CloudInitSeed string `json:"cloudInitSeed"`
+	// Seconds the guest gets to shut down cleanly (ACPI power button, or the guest agent) before the VM is stopped forcefully. Raise it for guests that need longer, such as Windows or databases. A change takes effect after the VM's next restart.
+	// +kubebuilder:default:=30
+	// +kubebuilder:validation:Minimum=0
+	TerminationGracePeriodSeconds int `json:"terminationGracePeriodSeconds"`
 	// Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=63
 	SchedulingClass string `json:"schedulingClass"`
 }
 
+type Address struct {
+	// Address to request, such as 10.0.0.6, written in canonical form. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
+	Ip string `json:"ip"`
+	// Address name, unique among the addresses of its network.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	Name string `json:"name"`
+}
+
 type Disk struct {
-	// Boot priority of the disk, 1 being tried first. Unset falls back to the disk's position in `disks` (the first disk gets 1), so set it to boot from a disk other than the first, such as an attached installer or rescue ISO, without reordering the list. Effective boot orders must be unique across disks: when one disk is given a value that another takes from its position, set both.
+	// Boot priority of the disk, 1 being tried first. Unset falls back to the disk's position in `disks` (the first disk gets 1), not counting hotpluggable disks, which get no order; set it to boot from a disk other than the first, such as an attached installer or rescue ISO, without reordering the list. Effective boot orders must be unique across disks: when one disk is given a value that another takes from its position, set both.
 	// +kubebuilder:validation:Minimum=1
 	BootOrder *int `json:"bootOrder,omitempty"`
 	// Disk bus type (e.g. "sata").
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern="^[a-z0-9]*$"
 	Bus string `json:"bus,omitempty"`
+	// Allow attaching and detaching the disk while the VM is running. Requires the DeclarativeHotplugVolumes feature gate on the cluster, and bus to be "scsi" or "virtio". Such a disk has no boot priority unless bootOrder is set, so set it on a disk the VM boots from.
+	Hotpluggable bool `json:"hotpluggable,omitempty"`
 	// Disk name.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
@@ -123,16 +141,22 @@ type GPU struct {
 }
 
 type Network struct {
-	// Network attachment name.
+	// Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<network>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.
+	ExtraAddresses []Address `json:"extraAddresses,omitempty"`
+	// Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.
+	Ip string `json:"ip,omitempty"`
+	// Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.
 	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
 	Name string `json:"name,omitempty"`
+	// Names of the cozyplane SecurityGroups, in the VirtualPrivateCloud this entry names, that the VM's interface is attached to; cozyplane takes at most 16. An interface attached to a group passes only what its groups admit, and a name no SecurityGroup of the VPC has closes it until one exists. Can change while the VM runs, without a restart. Requires the cozyplane networking variant.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 type Resources struct {
 	// Number of CPU cores allocated, as a positive whole number such as `2`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.cores`.
 	Cpu resource.Quantity `json:"cpu,omitempty"`
-	// Amount of memory allocated, as a quantity of at least `1M` such as `8Gi`. Less than 1M is rejected at render time, because KubeVirt refuses a non-zero amount below 1M and a zero or negative amount sizes nothing.
+	// Amount of memory allocated, as a quantity of at least `1Mi` such as `8Gi`. The API rejects a new or changed value below 1Mi before it stores the application.
 	Memory resource.Quantity `json:"memory,omitempty"`
 	// Number of CPU sockets (vCPU topology), as a positive whole number such as `1`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.sockets`.
 	Sockets resource.Quantity `json:"sockets,omitempty"`

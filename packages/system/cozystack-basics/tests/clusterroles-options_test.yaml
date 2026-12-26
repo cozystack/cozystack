@@ -24,6 +24,21 @@ tests:
             resources: ["options", "taps"]
             verbs: ["get", "list", "watch"]
 
+  # cozystack-api lists TenantModules only in namespaces where the caller may
+  # get them, so without get here a view-only user sees an empty list and
+  # every module as Unknown.
+  - it: cozy:tenant:view:base grants read on core.cozystack.io tenantmodules
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["core.cozystack.io"]
+            resources: ["tenantmodules"]
+            verbs: ["get", "list", "watch"]
+
   # The tenant ServiceAccount role carries its own core.cozystack.io grant, so
   # the marketplace taps listing has to be added there too or the dashboard's
   # tap views are empty for the tenant's own controllers.
