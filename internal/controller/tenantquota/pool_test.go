@@ -239,8 +239,8 @@ func TestScaleResourceListLargeByteQuantities(t *testing.T) {
 		// Sub-milli inputs must still come out at milli precision: without
 		// rounding, 120% of this cpu request keeps every digit (1.2000000012)
 		// and a Quantity serializes its bare mantissa, so a pool with such a
-		// subtraction remainder would print 10799999998800 instead of 10799m.
-		{name: "cpu", in: "1000000001n", want: "1200m"},
+		// subtraction remainder would print 10799999998800 instead of 10800m.
+		{name: "cpu", in: "1000000001n", want: "1201m"},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
 			in := rl(map[string]string{tc.name: tc.in})

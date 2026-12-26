@@ -235,15 +235,14 @@ func ScaleResourceList(rl corev1.ResourceList, percent int64) corev1.ResourceLis
 	ratio := inf.NewDec(percent, 2)
 	out := make(corev1.ResourceList, len(rl))
 	for name, qty := range rl {
-		// Multiply into a fresh decimal: AsDec returns the input's own decimal
-		// pointer for decimal-backed quantities, so an in-place Mul would rewrite
-		// the caller's ResourceList.
-		dec := new(inf.Dec).Mul(qty.AsDec(), ratio)
-		// Keep the milli precision the previous milli-value arithmetic had: a
-		// Quantity drops the exponent and serializes the bare mantissa, so a
-		// sub-milli remainder (e.g. a 1000000001n cpu request leaving a 10-cpu
-		// pool at 8.999999999) would otherwise scale to 10799999998800 instead
-		// of 10799m.
+		// Round the input up to milli precision first: the old milli-value path
+		// rounded up (ceil) before scaling, so sub-milli remainders are charged
+		// conservatively and the scaled pool matches the pre-buffer behaviour
+		// (e.g. a 10-cpu pool with an 8.999999999 remainder scales to 10800m at
+		// 120%, not 10799m). Then scale and truncate the product back to milli,
+		// all on a fresh decimal so the caller's ResourceList is untouched.
+		dec := new(inf.Dec).Round(qty.AsDec(), 3, inf.RoundCeil)
+		dec.Mul(dec, ratio)
 		dec.Round(dec, 3, inf.RoundDown)
 		out[name] = *resource.NewDecimalQuantity(*dec, qty.Format)
 	}
