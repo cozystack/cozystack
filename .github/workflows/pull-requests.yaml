@@ -3,12 +3,36 @@ name: Pull Request
 env:
   # TODO: unhardcode this
   REGISTRY: iad.ocir.io/idyksih5sir9/cozystack
+  # The two names a run is known by, for both events this workflow runs on. A
+  # merge group has no pull request in its payload, so every expression that
+  # read the pull request's number or head for these reads them here instead.
+  #
+  # The tag is unique per (pull request, commit) or per merge group, so two
+  # builds never push the same one. The status goes on the commit the branch
+  # rules read it from: the pull request's head, or the head of the merge
+  # group, which is the commit the queue fast-forwards the base branch to.
+  RUN_IMAGE_TAG: ${{ github.event_name == 'merge_group' && format('mq-{0}', github.event.merge_group.head_sha) || format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
+  STATUS_SHA: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
 on:
   pull_request:
-    # `labeled` makes the promote PR's release-candidate verification and manual
-    # full-e2e opt-in actionable after the bot opens it. The plan/resolve guards
-    # below discard every other label event before it can launch work.
+    # `labeled` makes the promote PR's release-candidate verification and the
+    # manual e2e and full-e2e opt-ins actionable after the PR is opened. The
+    # plan/resolve guards below discard every other label event before it can
+    # launch work.
     types: [opened, synchronize, reopened, labeled]
+  # The merge queue asks for the required checks of a merge group: the pull
+  # request merged onto the base branch and onto everything queued ahead of
+  # it. This is where the e2e suite gates a branch that has a queue; see `plan`
+  # for how a run decides, and docs/agents/e2e-testing.md §10.
+  #
+  # A merge group is a branch of this repository whatever repository the pull
+  # request came from, so its run has the registry credentials and takes the
+  # same-repo path throughout: every `head.repo.fork` below reads empty here.
+  # That is deliberate. A fork's change reaches a merge group only after it was
+  # approved and a maintainer queued it, which is the bar it clears to reach
+  # the base branch, where build-main.yaml runs it with the same credentials.
+  merge_group:
+    types: [checks_requested]
 
 # Cancel in‑flight runs for the same PR when a new push arrives.
 #
@@ -48,7 +72,7 @@ on:
 # F)) is (NOT A) AND (NOT B) AND (NOT C OR F), and for a same-repo PR F is false
 # and both sides reduce to exactly what they were.
 concurrency:
-  group: pr-${{ github.workflow }}-${{ github.event.pull_request.number }}${{ (github.event.action == 'labeled' && github.event.label.name != 'full-e2e' && (github.event.label.name != 'release' || github.event.pull_request.head.repo.fork)) && '-label' || '' }}
+  group: pr-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_ref }}${{ (github.event.action == 'labeled' && github.event.label.name != 'full-e2e' && github.event.label.name != 'e2e' && (github.event.label.name != 'release' || github.event.pull_request.head.repo.fork)) && '-label' || '' }}
   cancel-in-progress: true
 
 # Top-level token defaults to read-only. A job-level block replaces this one
@@ -69,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     # Exact complement of the concurrency key above; see the reasoning there,
     # including why `release` is admitted for same-repo PRs only.
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork)
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'e2e' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork)
     permissions:
       contents: read
       # For the opening `E2E Tests` status below; e2e-report writes the terminal
@@ -84,6 +108,8 @@ jobs:
       talos: ${{ steps.p.outputs.talos }}
       kairos-worker: ${{ steps.p.outputs.kairos-worker }}
       worker_upgrade: ${{ steps.p.outputs.worker_upgrade }}
+      e2e: ${{ steps.mode.outputs.e2e }}
+      full_e2e: ${{ steps.mode.outputs.full_e2e }}
     steps:
       # Claim the required context for THIS run before anything can be merged on
       # the strength of the last one. Commit statuses are latest-wins per (sha,
@@ -118,7 +144,7 @@ jobs:
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ env.STATUS_SHA }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
@@ -135,12 +161,80 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # Where the suite runs, and whether it decides "E2E Tests" there
+      # (hack/pr-e2e-mode.sh has the three answers). A branch with a merge
+      # queue tests a pull request in the queue, against what it is merged
+      # into, so a push to that pull request builds and runs the unit tests
+      # and leaves the suite for the queue unless a label asks for it.
+      #
+      # The queue is looked up rather than configured. GraphQL answers for a
+      # queue required by a ruleset and for one required by classic branch
+      # protection alike, where the REST rules endpoint sees only rulesets,
+      # and a fork's run cannot read a repository variable at all. Reading the
+      # branch's own state also means there is no order in which this workflow
+      # and the queue have to be switched on: until the queue exists, and on
+      # every branch that has none (the release lines), a pull request is
+      # tested as it was before. A lookup that fails counts as no queue.
+      #
+      # A merge group carries no pull request and so no labels; its branch
+      # names the one pull request it is for (`…/pr-<number>-<sha>`), and the
+      # labels are read from there, for `full-e2e` to mean in the queue what
+      # it means on a pull request.
+      - name: Decide where e2e runs
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
+          MERGE_GROUP_REF: ${{ github.event.merge_group.head_ref }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -eu
+          BASE_REF="${BASE_REF#refs/heads/}"
+          owner="${GITHUB_REPOSITORY%%/*}"
+          name="${GITHUB_REPOSITORY#*/}"
+          labels="$RUNNER_TEMP/pr-labels.txt"
+          if [ "$EVENT_NAME" = merge_group ]; then
+            number="$(printf '%s\n' "$MERGE_GROUP_REF" | sed -nE 's#^refs/heads/gh-readonly-queue/.*/pr-([0-9]+)-[0-9a-f]+$#\1#p')"
+            if [ -z "$number" ]; then
+              echo "::error title=merge-group::cannot read a pull request number from '${MERGE_GROUP_REF}'"
+              exit 1
+            fi
+            gh api "repos/${GITHUB_REPOSITORY}/pulls/${number}" --jq '.labels[].name' > "$labels"
+            queue=true
+          else
+            printf '%s' "$PR_LABELS" | jq --raw-output '.[]' > "$labels"
+            # shellcheck disable=SC2016 # $owner, $name and $branch are GraphQL variables
+            if queue="$(gh api graphql \
+                  --field owner="$owner" --field name="$name" --field branch="$BASE_REF" \
+                  --raw-field query='query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } } }' \
+                  --jq '.data.repository.mergeQueue != null')"; then
+              :
+            else
+              echo "::warning title=merge-queue::could not look up a merge queue on ${BASE_REF}; running e2e on this pull request"
+              queue=unknown
+            fi
+          fi
+          echo "Labels:"; sed 's/^/  /' "$labels"
+          echo "Merge queue on ${BASE_REF}: ${queue}"
+          e2e="$(hack/pr-e2e-mode.sh "$EVENT_NAME" "$queue" "$labels")"
+          echo "E2E: ${e2e}"
+          echo "e2e=${e2e}" >> "$GITHUB_OUTPUT"
+          if grep -qxF full-e2e "$labels"; then
+            echo "full_e2e=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full_e2e=false" >> "$GITHUB_OUTPUT"
+          fi
       # e2e-fork.yaml pushes a fork's images only under names the base tree
       # already exports, so an image the PR adds is refused there after the
       # whole build. Refuse it here instead, before anything builds. The push
       # check stays the boundary; a fork can edit this step away.
+      #
+      # Only where that push happens. With the suite deferred to the merge
+      # queue nothing publishes the fork's archives, and the merge group
+      # builds and pushes the new image like a same-repo branch does.
       - name: Refuse images the base branch does not build (fork PR)
-        if: ${{ github.event.pull_request.head.repo.fork }}
+        if: ${{ github.event.pull_request.head.repo.fork && steps.mode.outputs.e2e != 'deferred' }}
         run: |
           bt="$(mktemp -d)/basetree"
           git worktree add --quiet --detach "$bt" HEAD^1
@@ -148,8 +242,15 @@ jobs:
       - name: Compute changed files and build matrix
         id: p
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
         run: |
+          # A merge group names its base as a full ref. Its list is taken the
+          # same way as a pull request's, against the base branch rather than
+          # against the group's parent: a group queued behind others contains
+          # their changes and nothing has published their images yet, so the
+          # build has to cover them, exactly as it does for a stacked pull
+          # request.
+          BASE_REF="${BASE_REF#refs/heads/}"
           # hack/pr-changed-paths.sh lists a stacked pull request's changes
           # against its fork point from main, so the images of the pull requests
           # below it are built too. When it cannot, nothing below may trust the
@@ -268,7 +369,7 @@ jobs:
     if: |
       contains(github.event.pull_request.labels.*.name, 'release')
       && contains(fromJSON('["cozystack-release[bot]", "cozystack-ci[bot]"]'), github.event.pull_request.user.login)
-      && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'release')
+      && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'e2e' || github.event.label.name == 'release')
     permissions:
       contents: read
       packages: read
@@ -454,8 +555,8 @@ jobs:
       - name: Check new Helm document indices
         if: ${{ !cancelled() }}
         env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: python3 hack/check-helm-document-indices.py "$(git merge-base HEAD "origin/$BASE_REF")"
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
+        run: python3 hack/check-helm-document-indices.py "$(git merge-base HEAD "origin/${BASE_REF#refs/heads/}")"
       - name: Upload unit test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -594,7 +695,7 @@ jobs:
           PLATFORM: linux/amd64
           # Unique per (PR, commit) so concurrent PR builds never push the same
           # tag. PR images are consumed by digest; :latest belongs to releases.
-          IMAGE_TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          IMAGE_TAG: ${{ env.RUN_IMAGE_TAG }}
           PUBLISH_VERSIONED: '0'
           PUBLISH_FLOATING: '0'
           # Fork PRs get no registry credentials, so instead of pushing, build
@@ -723,7 +824,7 @@ jobs:
           # but nothing a PR runs boots it. matchbox still gets the arm64 kernel
           # and initramfs.
           PLATFORM: linux/amd64
-          IMAGE_TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          IMAGE_TAG: ${{ env.RUN_IMAGE_TAG }}
           PUBLISH_VERSIONED: '0'
           PUBLISH_FLOATING: '0'
           # Fork PR: export to OCI archive instead of pushing (see build job).
@@ -802,7 +903,7 @@ jobs:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
           BUILDER: ${{ steps.buildx.outputs.name }}
           PLATFORM: linux/amd64
-          IMAGE_TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          IMAGE_TAG: ${{ env.RUN_IMAGE_TAG }}
           PUSH: ${{ github.event.pull_request.head.repo.fork && '0' || '1' }}
       - name: Capture Kairos worker patch fragment
         run: |
@@ -921,6 +1022,7 @@ jobs:
       # also covers a line whose first build-release run has not landed yet.
       - name: Pull base-branch packages tree
         run: |
+          BASE_REF="${BASE_REF#refs/heads/}"
           ARTIFACT_REF="$(hack/pr-artifact-ref.sh "$BASE_REF")"
           if [ "$ARTIFACT_REF" != "$BASE_REF" ]; then
             echo "::notice::Base ${BASE_REF} publishes no packages artifact; overlaying cozystack-packages:${ARTIFACT_REF}."
@@ -945,8 +1047,8 @@ jobs:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
           # Env-passed, not interpolated into the script: base_ref is repo-controlled
           # here (a branch name in this repo), but the workflow-injection hygiene
-          # applies uniformly.
-          BASE_REF: ${{ github.base_ref }}
+          # applies uniformly. A merge group names its base as a full ref.
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
       - name: Overlay base-branch refs for unbuilt packages
         # Missing artifacts, broken base payloads and non-reference drift keep
         # committed refs inside the overlay script. A payload-integrity failure
@@ -1015,7 +1117,7 @@ jobs:
           BUILDER: ${{ steps.buildx.outputs.name }}
           # amd64 only, as in the build job.
           PLATFORM: linux/amd64
-          IMAGE_TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          IMAGE_TAG: ${{ env.RUN_IMAGE_TAG }}
           PUBLISH_VERSIONED: '0'
           PUBLISH_FLOATING: '0'
           IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
@@ -1046,12 +1148,12 @@ jobs:
       # needs: continue-on-error absorbs an error and the timeouts a hang.
       - name: Build the worker upgrade candidates
         id: worker_upgrade_candidates
-        if: needs.plan.outputs.worker_upgrade == 'required' && !github.event.pull_request.head.repo.fork
+        if: needs.plan.outputs.worker_upgrade == 'required' && needs.plan.outputs.e2e != 'deferred' && !github.event.pull_request.head.repo.fork
         continue-on-error: true
         timeout-minutes: 12
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
-          IMAGE_TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          IMAGE_TAG: ${{ env.RUN_IMAGE_TAG }}
         run: |
           set -eu
           defaults=(packages/apps/kubernetes-nodes/files/worker-defaults.json packages/system/kubernetes-worker-classes/files/worker-defaults.json)
@@ -1092,7 +1194,7 @@ jobs:
     # pre-existing behaviour on a push to such a PR is unchanged.
     if: |
       contains(github.event.pull_request.labels.*.name, 'release')
-      && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork))
+      && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'e2e' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork))
     # A draft release is listed only to a token with push access, so the
     # workflow token gets contents: write here; a pull request run has no
     # access to the release App's key, which only the release environment holds.
@@ -1189,7 +1291,7 @@ jobs:
       contents: read
       packages: read
       checks: write
-    needs: ["finalize", "resolve_assets", "verify-release-candidate"]
+    needs: ["plan", "finalize", "resolve_assets", "verify-release-candidate"]
     # Regular PRs still enter through finalize. A release-labelled promote PR
     # enters through resolve_assets only when a maintainer explicitly adds
     # full-e2e; without that label the immutable rc's already-green suite is not
@@ -1199,9 +1301,16 @@ jobs:
     # pushing images, so there is no closure for this job to test. e2e-fork.yaml
     # runs the suite for them from the privileged workflow_run and concludes the
     # required "E2E Tests" status; for same-repo PRs e2e-report concludes it.
+    #
+    # `deferred` is a pull request whose base branch has a merge queue and
+    # which no label asked to test here: the merge group runs this job for it
+    # (see `plan`, step `mode`). The comparison is with the one value that
+    # skips, so an empty output from a `plan` that did not finish cannot be
+    # read as permission to skip the suite.
     if: |
       !cancelled()
       && !github.event.pull_request.head.repo.fork
+      && needs.plan.outputs.e2e != 'deferred'
       && (
         needs.finalize.result == 'success'
         || (
@@ -1319,10 +1428,14 @@ jobs:
       # sees it.
       - name: Select E2E tests
         id: select
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
+        if: ${{ needs.plan.outputs.full_e2e != 'true' }}
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
         run: |
+          # A merge group names its base as a full ref. Diffed against the base
+          # branch, a group queued behind others selects their suites too,
+          # which is what it runs on top of.
+          BASE_REF="${BASE_REF#refs/heads/}"
           git diff --name-only "origin/${BASE_REF}...HEAD" > /tmp/changed.txt
           apps=$(./hack/select-e2e.sh /tmp/changed.txt)
           echo "Selected apps: ${apps:-<none>}"
@@ -1403,7 +1516,7 @@ jobs:
           # remote-propagation and RWX assertions while running the same suites.
           COZY_E2E_STORAGE_CLASS: local
           SELECTED_APPS: ${{ steps.select.outputs.apps }}
-          FULL_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
+          FULL_E2E: ${{ needs.plan.outputs.full_e2e }}
         run: |
           # Only the full-e2e label can get here with an empty selection: when
           # `select` runs, an empty result sets skip=true and this step never
@@ -1619,6 +1732,7 @@ jobs:
       && !contains(github.event.pull_request.labels.*.name, 'release')
       && needs.finalize.result == 'success'
       && needs.plan.outputs.worker_upgrade == 'required'
+      && needs.plan.outputs.e2e != 'deferred'
     env:
       COZY_WORKER_UPGRADE_MODE: required
       COZY_WORKER_UPGRADE_SCENARIO: ${{ matrix.scenario }}
@@ -1870,10 +1984,16 @@ jobs:
     # reaches it from a label the workflow discards: those run in their own
     # concurrency group (see the key at the top of this file) precisely so they
     # cannot cancel a live run.
-    if: ${{ !cancelled() && !github.event.pull_request.head.repo.fork && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'release') }}
+    #
+    # The last term hands the status to `e2e-prequeue` when the suite is not
+    # the gate for this run. The two jobs' terms are exact complements, so one
+    # of them concludes the status for every run and never both.
+    if: ${{ !cancelled() && !github.event.pull_request.head.repo.fork && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'e2e' || github.event.label.name == 'release') && (needs.plan.result != 'success' || needs.plan.outputs.e2e == 'gate') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # To read when this run was created, for the retry window below.
+      actions: read
       statuses: write
     steps:
       - name: Report "E2E Tests" commit status
@@ -1885,11 +2005,22 @@ jobs:
           CANDIDATE_RESULT: ${{ needs.verify-release-candidate.result }}
           IS_RELEASE: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
           IS_FULL_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ env.STATUS_SHA }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # A merge group whose first attempt failed is re-run once, by
+          # merge-queue.yaml, when the attempt ended within this many minutes
+          # of the run being created. The queue drops a pull request whose
+          # required status has not concluded inside its status check timeout,
+          # at most 360 minutes, and a second attempt that cannot finish
+          # inside it only holds the queue for a result nobody will read: a
+          # full suite takes about four hours. So the window is what is left
+          # of 360 once a build and a full suite are set aside, which admits
+          # the failures a re-run can still answer for, a build, a unit test,
+          # an install or an early suite.
+          RETRY_WINDOW_MINUTES: "75"
         with:
           script: |
-            const { PLAN_RESULT, CODE, E2E_RESULT, CANDIDATE_RESULT, IS_RELEASE, IS_FULL_E2E, HEAD_SHA, RUN_URL } = process.env;
+            const { PLAN_RESULT, CODE, E2E_RESULT, CANDIDATE_RESULT, IS_RELEASE, IS_FULL_E2E, HEAD_SHA, RUN_URL, RETRY_WINDOW_MINUTES } = process.env;
             let state, description;
             if (PLAN_RESULT !== 'success') {
               state = 'failure';
@@ -1917,6 +2048,37 @@ jobs:
               state = 'failure';
               description = `in-tree e2e did not pass (result: ${E2E_RESULT})`;
             }
+            // One automatic re-run of a failed merge group. The queue removes a
+            // pull request the moment its required status fails, so a failure
+            // that is going to be retried must not be published: the status
+            // stays `pending`, and merge-queue.yaml, which runs once this run
+            // has completed, re-runs the failed jobs when it finds it so. The
+            // second attempt reaches this step with run_attempt 2 and publishes
+            // whatever it got. If nothing re-runs the jobs, the status never
+            // concludes and the queue's own timeout drops the pull request,
+            // which is the outcome a failure would have had.
+            //
+            // The retry is the deliberate exception to "no retries on
+            // deterministic steps" (docs/agents/e2e-testing.md §1): a red
+            // merge group puts the pull request back in front of a person and
+            // rebuilds every group queued behind it, so one flake costs the
+            // queue several suites. It is one re-run, of a whole attempt, and
+            // the failed attempt stays in the run's history.
+            if (context.eventName === 'merge_group' && state === 'failure' && process.env.GITHUB_RUN_ATTEMPT === '1') {
+              let elapsed = Infinity;
+              try {
+                const run = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId });
+                elapsed = (Date.now() - Date.parse(run.data.created_at)) / 60000;
+              } catch (err) {
+                core.warning(`could not read when this run was created (${err}) — not retrying`);
+              }
+              if (elapsed <= Number(RETRY_WINDOW_MINUTES)) {
+                state = 'pending';
+                description = `attempt 1 failed (${description}) — re-running once`.slice(0, 140);
+              } else {
+                core.info(`attempt 1 ended ${Math.round(elapsed)} min after the run was created, past the ${RETRY_WINDOW_MINUTES} min retry window`);
+              }
+            }
             try {
               await github.rest.repos.createCommitStatus({
                 owner: context.repo.owner,
@@ -1932,6 +2094,79 @@ jobs:
               // publish it, fail loudly and fail-closed: setFailed keeps the job
               // red and the required status unreported ("Expected"), so the PR
               // stays non-mergeable.
+              core.setFailed(`Failed to report E2E Tests status: ${err}`);
+              return;
+            }
+            core.info(`E2E Tests → ${state}: ${description}`);
+
+  # Concludes "E2E Tests" for a pull request the suite does not gate: its base
+  # branch has a merge queue, and the queue runs the suite on the merge group
+  # (`plan`, step `mode`). The status still has to conclude here, because a
+  # pull request enters the queue only once its required checks have passed.
+  #
+  # It reports what this run did establish: that the unit and controller
+  # tests pass and the images build. That is the cheap part of what the status
+  # stood for when the suite ran here, and keeping it in front of the queue is
+  # what keeps the queue for the suite: a pull request that fails to build
+  # would fail its merge group too, twenty minutes in, and take the groups
+  # queued behind it down for a rebuild.
+  #
+  # With the `e2e` or `full-e2e` label the suite runs on the pull request as
+  # well, as the `E2E (in-tree)` job. This job does not wait for it and does
+  # not read it: a run somebody asked for must not be able to keep the pull
+  # request out of the queue that tests it anyway.
+  #
+  # Runs if and only if `e2e-report` does not; see the guard there.
+  e2e-prequeue:
+    name: "Report pre-queue status"
+    needs: ["plan", "finalize"]
+    if: ${{ !cancelled() && !github.event.pull_request.head.repo.fork && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'e2e' || github.event.label.name == 'release') && !(needs.plan.result != 'success' || needs.plan.outputs.e2e == 'gate') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Report "E2E Tests" commit status
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CODE: ${{ needs.plan.outputs.code }}
+          E2E: ${{ needs.plan.outputs.e2e }}
+          FINALIZE_RESULT: ${{ needs.finalize.result }}
+          HEAD_SHA: ${{ env.STATUS_SHA }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const { CODE, E2E, FINALIZE_RESULT, HEAD_SHA, RUN_URL } = process.env;
+            const where = E2E === 'optional'
+              ? 'e2e gates in the merge queue (the run on this pull request is informational)'
+              : 'e2e runs in the merge queue';
+            let state, description;
+            if (CODE !== 'true') {
+              state = 'success';
+              description = 'no code changed (docs, metadata or CI-only tools) — e2e not required';
+            } else if (FINALIZE_RESULT === 'success') {
+              state = 'success';
+              description = `build and unit tests passed — ${where}`;
+            } else {
+              // finalize needs the unit tests and every build, so anything but
+              // success here is one of them failing or being skipped behind a
+              // failure.
+              state = 'failure';
+              description = `build or unit tests did not pass (finalize: ${FINALIZE_RESULT})`;
+            }
+            try {
+              await github.rest.repos.createCommitStatus({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                sha: HEAD_SHA,
+                state,
+                context: 'E2E Tests',
+                description,
+                target_url: RUN_URL,
+              });
+            } catch (err) {
+              // Fail closed, as e2e-report does: an unreported required status
+              // stays "Expected" and the pull request cannot be queued.
               core.setFailed(`Failed to report E2E Tests status: ${err}`);
               return;
             }
