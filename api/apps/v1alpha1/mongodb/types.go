@@ -80,6 +80,9 @@ type Backup struct {
 	// Skip TLS verification for the S3 endpoint (self-signed, e.g. in-cluster seaweedfs). Ignored when useSystemBucket is true (the platform backupStorage knob applies instead).
 	// +kubebuilder:default:=false
 	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
+	// CPU and memory for the backup agent (pbm-agent) in each MongoDB pod, applied the same way as `resources`. When omitted, the agent gets requests of 100m CPU and 256Mi memory and limits of 1 CPU and 1Gi memory. pbm-agent restores half as many collections at once as the node has CPUs, so a large database on a node with many cores can need more than 1Gi.
+	// +kubebuilder:default:={}
+	Resources Resources `json:"resources,omitempty"`
 	// Number of backups to keep, the newest ones. It counts backups, not days, so "30" and the older form "30d" both keep the 30 newest backups, which with an hourly schedule is about 30 hours. "0" keeps every backup. Ignored when useSystemBucket is true (no engine-side retention on that flow).
 	// +kubebuilder:default:="30d"
 	RetentionPolicy string `json:"retentionPolicy,omitempty"`

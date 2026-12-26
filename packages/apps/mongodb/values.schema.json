@@ -292,6 +292,39 @@
           "type": "boolean",
           "default": false
         },
+        "resources": {
+          "description": "CPU and memory for the backup agent (pbm-agent) in each MongoDB pod, applied the same way as `resources`. When omitted, the agent gets requests of 100m CPU and 256Mi memory and limits of 1 CPU and 1Gi memory. pbm-agent restores half as many collections at once as the node has CPUs, so a large database on a node with many cores can need more than 1Gi.",
+          "type": "object",
+          "default": {},
+          "properties": {
+            "cpu": {
+              "description": "CPU available to each replica.",
+              "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "x-kubernetes-int-or-string": true
+            },
+            "memory": {
+              "description": "Memory (RAM) available to each replica.",
+              "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "x-kubernetes-int-or-string": true
+            }
+          }
+        },
         "retentionPolicy": {
           "description": "Number of backups to keep, the newest ones. It counts backups, not days, so \"30\" and the older form \"30d\" both keep the 30 newest backups, which with an hourly schedule is about 30 hours. \"0\" keeps every backup. Ignored when useSystemBucket is true (no engine-side retention on that flow).",
           "type": "string",
