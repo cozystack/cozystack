@@ -165,8 +165,8 @@ func TestDatabaseExternalTLSPolicy_Binding(t *testing.T) {
 	if !slices.Equal(rule.Operations, ops) {
 		t.Errorf("operations = %v, want %v", rule.Operations, ops)
 	}
-	if !slices.Equal(rule.Resources, []string{"redises"}) {
-		t.Errorf("resources = %v, want [redises]", rule.Resources)
+	if !slices.Equal(rule.Resources, []string{"redises", "valkeys"}) {
+		t.Errorf("resources = %v, want [redises valkeys]", rule.Resources)
 	}
 }
 
@@ -189,102 +189,108 @@ func TestDatabaseExternalTLSPolicy_Decisions(t *testing.T) {
 		// the change on a running instance regardless.
 		turnsTLSOn bool
 	}{
-		{name: "redis external with TLS on", new: spec{"external": true, "tls": tlsOn}},
-		{name: "redis with no spec fields", new: spec{}},
-		{name: "redis with no spec at all", new: nil},
-		{name: "redis internal without TLS", new: spec{"external": false}},
-		{name: "redis internal with TLS off", new: spec{"tls": tlsOff}},
-		{name: "redis external with tls unset", new: spec{"external": true}, denied: true},
-		{name: "redis external with an empty tls map", new: spec{"external": true, "tls": map[string]any{}}, denied: true},
-		{name: "redis external with a null tls map", new: spec{"external": true, "tls": nil}, denied: true},
-		{name: "redis external with TLS explicitly off", new: spec{"external": true, "tls": tlsOff}, denied: true},
+		{name: "external with TLS on", new: spec{"external": true, "tls": tlsOn}},
+		{name: "with no spec fields", new: spec{}},
+		{name: "with no spec at all", new: nil},
+		{name: "internal without TLS", new: spec{"external": false}},
+		{name: "internal with TLS off", new: spec{"tls": tlsOff}},
+		{name: "external with tls unset", new: spec{"external": true}, denied: true},
+		{name: "external with an empty tls map", new: spec{"external": true, "tls": map[string]any{}}, denied: true},
+		{name: "external with a null tls map", new: spec{"external": true, "tls": nil}, denied: true},
+		{name: "external with TLS explicitly off", new: spec{"external": true, "tls": tlsOff}, denied: true},
 		// A spec's tls.enabled is a request, not the instance's state: the API
 		// accepts a flip that the operator's RedisFailover schema refuses. So an
 		// update may never turn external access on, whatever tls.enabled says.
-		{name: "redis update exposing a release without TLS", old: spec{}, new: spec{"external": true}, denied: true},
-		{name: "redis update exposing a release while turning TLS on", old: spec{}, new: spec{"external": true, "tls": tlsOn}, denied: true},
+		{name: "update exposing a release without TLS", old: spec{}, new: spec{"external": true}, denied: true},
+		{name: "update exposing a release while turning TLS on", old: spec{}, new: spec{"external": true, "tls": tlsOn}, denied: true},
 		// The second step of: flip tls.enabled on an internal plaintext
 		// instance (accepted, refused by the operator), expose it, then remove
 		// tls.enabled again. Refusing this step is what closes the sequence.
-		{name: "redis update exposing a release whose spec claims TLS", old: spec{"tls": tlsOn}, new: spec{"external": true, "tls": tlsOn}, denied: true},
-		{name: "redis update restoring external access after withdrawing it", old: spec{"external": false, "tls": tlsOn}, new: spec{"external": true, "tls": tlsOn}, denied: true},
+		{name: "update exposing a release whose spec claims TLS", old: spec{"tls": tlsOn}, new: spec{"external": true, "tls": tlsOn}, denied: true},
+		{name: "update restoring external access after withdrawing it", old: spec{"external": false, "tls": tlsOn}, new: spec{"external": true, "tls": tlsOn}, denied: true},
 		// Releases created before the policy keep working: an edit to an
 		// instance that is already external is not a new exposure.
-		{name: "redis update of a release already plaintext and external", old: spec{"external": true}, new: spec{"external": true, "replicas": int64(3)}},
-		{name: "redis update of an external release with TLS on", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true, "tls": tlsOn, "replicas": int64(3)}},
+		{name: "update of a release already plaintext and external", old: spec{"external": true}, new: spec{"external": true, "replicas": int64(3)}},
+		{name: "update of an external release with TLS on", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true, "tls": tlsOn, "replicas": int64(3)}},
 		// Until the first reconcile creates the RedisFailover, nothing but this
 		// policy stops TLS from being dropped from a release admitted as
 		// external with TLS, so tls.enabled is frozen while external stays on.
-		{name: "redis update dropping TLS from an external release", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true}, denied: true},
-		{name: "redis update turning TLS off on an external release", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true, "tls": tlsOff}, denied: true},
-		{name: "redis update turning TLS on for a plaintext external release", old: spec{"external": true}, new: spec{"external": true, "tls": tlsOn}, denied: true, turnsTLSOn: true},
-		{name: "redis update spelling out TLS off on a plaintext external release", old: spec{"external": true}, new: spec{"external": true, "tls": tlsOff}},
+		{name: "update dropping TLS from an external release", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true}, denied: true},
+		{name: "update turning TLS off on an external release", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true, "tls": tlsOff}, denied: true},
+		{name: "update turning TLS on for a plaintext external release", old: spec{"external": true}, new: spec{"external": true, "tls": tlsOn}, denied: true, turnsTLSOn: true},
+		{name: "update spelling out TLS off on a plaintext external release", old: spec{"external": true}, new: spec{"external": true, "tls": tlsOff}},
 		// Withdrawing external access releases the freeze, which is how a tenant
 		// unblocks an instance whose tls.enabled was flipped before the policy.
-		{name: "redis update withdrawing external access", old: spec{"external": true}, new: spec{"external": false}},
-		{name: "redis update withdrawing external access and dropping TLS", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": false}},
+		{name: "update withdrawing external access", old: spec{"external": true}, new: spec{"external": false}},
+		{name: "update withdrawing external access and dropping TLS", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": false}},
 		{name: "cluster admin dropping TLS from an external release", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true}, groups: []string{"system:masters"}},
 		{name: "cozy-system service account dropping TLS from an external release", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true}, groups: []string{"system:serviceaccounts:cozy-system"}},
 		// The trusted-caller exemption belongs to the freeze alone: an
-		// administrator cannot create or expose a plaintext Redis either.
+		// administrator cannot create or expose a plaintext database either.
 		{name: "cluster admin creating an external release without TLS", new: spec{"external": true}, groups: []string{"system:masters"}, denied: true},
 		{name: "cluster admin exposing an existing release", old: spec{"tls": tlsOn}, new: spec{"external": true, "tls": tlsOn}, groups: []string{"system:masters"}, denied: true},
 		{name: "tenant namespace service account dropping TLS from an external release", old: spec{"external": true, "tls": tlsOn}, new: spec{"external": true}, groups: []string{"system:serviceaccounts:tenant-test"}, denied: true},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gvk := schema.GroupVersionKind{Group: "apps.cozystack.io", Version: "v1alpha1", Kind: "Redis"}
-			gvr := schema.GroupVersionResource{Group: "apps.cozystack.io", Version: "v1alpha1", Resource: "redises"}
-			obj := func(s spec) *unstructured.Unstructured {
-				u := &unstructured.Unstructured{Object: map[string]any{
-					"apiVersion": gvk.GroupVersion().String(),
-					"kind":       gvk.Kind,
-					"metadata":   map[string]any{"name": "db", "namespace": "tenant-test"},
-				}}
-				if s != nil {
-					u.Object["spec"] = runtime.DeepCopyJSON(s)
-				}
-				return u
-			}
+	for _, engine := range []struct{ kind, resource string }{
+		{kind: "Redis", resource: "redises"},
+		{kind: "Valkey", resource: "valkeys"},
+	} {
+		gvk := schema.GroupVersionKind{Group: "apps.cozystack.io", Version: "v1alpha1", Kind: engine.kind}
+		gvr := schema.GroupVersionResource{Group: "apps.cozystack.io", Version: "v1alpha1", Resource: engine.resource}
 
-			var oldObj runtime.Object
-			op := admission.Create
-			if tc.old != nil {
-				oldObj = obj(tc.old)
-				op = admission.Update
-			}
-			newObj := obj(tc.new)
-			attrs := admission.NewAttributesRecord(newObj, oldObj, gvk, "tenant-test", "db", gvr, "", op, nil, false, &user.DefaultInfo{Name: "tenant-user", Groups: tc.groups})
-			versioned := &admission.VersionedAttributes{Attributes: attrs, VersionedObject: admission.NewLazyObject(newObj), VersionedOldObject: admission.NewLazyObject(oldObj), VersionedKind: gvk}
+		for _, tc := range cases {
+			t.Run(engine.kind+" "+tc.name, func(t *testing.T) {
+				obj := func(s spec) *unstructured.Unstructured {
+					u := &unstructured.Unstructured{Object: map[string]any{
+						"apiVersion": gvk.GroupVersion().String(),
+						"kind":       gvk.Kind,
+						"metadata":   map[string]any{"name": "db", "namespace": "tenant-test"},
+					}}
+					if s != nil {
+						u.Object["spec"] = runtime.DeepCopyJSON(s)
+					}
+					return u
+				}
 
-			result := validator.Validate(context.Background(), gvr, versioned, nil, nil, celconfig.RuntimeCELCostBudget, nil)
-			var denials []validating.PolicyDecision
-			for _, d := range result.Decisions {
-				if d.Evaluation == validating.EvalError {
-					t.Fatalf("evaluation error: %s", d.Message)
+				var oldObj runtime.Object
+				op := admission.Create
+				if tc.old != nil {
+					oldObj = obj(tc.old)
+					op = admission.Update
 				}
-				if d.Action == validating.ActionDeny {
-					denials = append(denials, d)
+				newObj := obj(tc.new)
+				attrs := admission.NewAttributesRecord(newObj, oldObj, gvk, "tenant-test", "db", gvr, "", op, nil, false, &user.DefaultInfo{Name: "tenant-user", Groups: tc.groups})
+				versioned := &admission.VersionedAttributes{Attributes: attrs, VersionedObject: admission.NewLazyObject(newObj), VersionedOldObject: admission.NewLazyObject(oldObj), VersionedKind: gvk}
+
+				result := validator.Validate(context.Background(), gvr, versioned, nil, nil, celconfig.RuntimeCELCostBudget, nil)
+				var denials []validating.PolicyDecision
+				for _, d := range result.Decisions {
+					if d.Evaluation == validating.EvalError {
+						t.Fatalf("evaluation error: %s", d.Message)
+					}
+					if d.Action == validating.ActionDeny {
+						denials = append(denials, d)
+					}
 				}
-			}
-			if got := len(denials) > 0; got != tc.denied {
-				t.Fatalf("denied = %v, want %v (decisions %+v)", got, tc.denied, result.Decisions)
-			}
-			// On an existing instance TLS cannot change, so the UPDATE messages
-			// must not offer turning it on.
-			for _, d := range denials {
-				want := "Set tls.enabled: true"
-				if op == admission.Update {
-					want = "create a new instance with tls.enabled: true"
+				if got := len(denials) > 0; got != tc.denied {
+					t.Fatalf("denied = %v, want %v (decisions %+v)", got, tc.denied, result.Decisions)
 				}
-				if !strings.Contains(d.Message, "Redis db") || !strings.Contains(d.Message, want) {
-					t.Errorf("denial message must name the release and a remedy that works (%q), got %q", want, d.Message)
+				// On an existing instance TLS cannot change, so the UPDATE messages
+				// must not offer turning it on.
+				for _, d := range denials {
+					want := "Set tls.enabled: true"
+					if op == admission.Update {
+						want = "create a new instance with tls.enabled: true"
+					}
+					if !strings.Contains(d.Message, gvk.Kind+" db") || !strings.Contains(d.Message, want) {
+						t.Errorf("denial message must name the release and a remedy that works (%q), got %q", want, d.Message)
+					}
+					if tc.turnsTLSOn && strings.Contains(d.Message, "Set external: false") {
+						t.Errorf("turning TLS on must not be offered the external: false remedy, got %q", d.Message)
+					}
 				}
-				if tc.turnsTLSOn && strings.Contains(d.Message, "Set external: false") {
-					t.Errorf("turning TLS on must not be offered the external: false remedy, got %q", d.Message)
-				}
-			}
-		})
+			})
+		}
 	}
 }
