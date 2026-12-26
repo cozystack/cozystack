@@ -1,0 +1,3 @@
+profiles:
+  # maxmemory: a gigabyte-sized maxmemory must fit in 90% of the pod's memory request
+  - resources: {cpu: 1, memory: 4Gi}

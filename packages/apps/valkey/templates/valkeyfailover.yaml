@@ -116,8 +116,61 @@ spec:
       - loglevel notice
       {{- if not .Values.size }}
       - appendonly no
+      {{- end }}
+      {{- /* The operator applies these lines with CONFIG SET on every reconcile and never
+             resets a line that disappears, so each one is always rendered with an explicit
+             value: switching back to the default must reach the running pods too. The
+             schedule is the one the operator writes to redis.conf (save 900 1, save 300 10),
+             so an instance created before this setting keeps its snapshots as they were. */}}
+      {{- if and .Values.size .Values.snapshots }}
+      - save 900 1 300 10
+      {{- else }}
       - save ""
       {{- end }}
+      {{- /* Without a volume /data is an emptyDir that counts towards the ephemeral-storage
+             limit of the pod (2Gi in every preset). A replica that writes a larger RDB there
+             during a full sync is evicted, and its replacement starts the same sync again.
+             A replacement has no data yet, so it loads straight from the socket. One that
+             has data keeps it until the new copy is complete, so the disk still takes that. */}}
+      - repl-diskless-load {{ ternary "disabled" "on-empty-db" (not (empty .Values.size)) }}
+      {{- $maxmemory := 0 }}
+      {{- $replicaBuffer := "268435456 67108864 60" }}
+      {{- if not (kindIs "invalid" .Values.maxmemory) }}
+      {{-   $maxmemoryBytes := include "cozy-lib.resources.toFloat" (.Values.maxmemory | toString) | float64 }}
+      {{- /* Checked before the int64 cast, which would truncate a sub-byte quantity such
+             as 512m (0.512 bytes) or -512m to 0, and Valkey reads 0 as no limit. */}}
+      {{-   if lt $maxmemoryBytes 0.0 }}
+      {{-     fail (printf "maxmemory (%v) must not be negative" .Values.maxmemory) }}
+      {{-   end }}
+      {{-   if ne (floor $maxmemoryBytes) $maxmemoryBytes }}
+      {{-     fail (printf "maxmemory (%v) must be a whole number of bytes, e.g. 512Mi rather than 512m (millibytes)" .Values.maxmemory) }}
+      {{-   end }}
+      {{-   $maxmemory = $maxmemoryBytes | int64 }}
+      {{-   $valkeyResources := include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | fromYaml }}
+      {{-   $memoryRequest := include "cozy-lib.resources.toFloat" (dig "requests" "memory" "0" $valkeyResources | toString) | float64 }}
+      {{-   $memoryLimit := include "cozy-lib.resources.toFloat" (dig "limits" "memory" "0" $valkeyResources | toString) | float64 }}
+      {{- /* The operator compares maxmemory with 90% of the pod's memory request
+             (reservedPodMemoryPercent) and silently skips the line when it is larger.
+             The tenant sets the limit. The request is lower only where the cluster
+             overcommits memory, which the tenant neither sees nor controls, so there a
+             value that fits the limit is lowered to what the operator applies. */}}
+      {{-   $allowed := mulf $memoryLimit 0.9 | int64 }}
+      {{-   if gt $maxmemory $allowed }}
+      {{-     fail (printf "maxmemory (%v, %d bytes) must be at most 90%% of the memory of a Valkey pod (%d bytes)" .Values.maxmemory $maxmemory $allowed) }}
+      {{-   end }}
+      {{-   $maxmemory = min $maxmemory (mulf $memoryRequest 0.9 | int64) }}
+      {{- /* Writes made while a replica loads a full copy wait for it in the memory of the
+             master, outside maxmemory. The Valkey default lets them take 256Mi, more than
+             a small pod has, so a bounded instance bounds them too: past the limit the
+             replica starts over instead of the master being killed. */}}
+      {{-   $buffer := mulf $memoryRequest 0.1 | int64 }}
+      {{-   $replicaBuffer = printf "%d %d 60" $buffer $buffer }}
+      {{- end }}
+      - client-output-buffer-limit replica {{ $replicaBuffer }}
+      {{- /* The operator sends these in list order, and lowering maxmemory below the
+             dataset evicts at once, so the policy has to be in place first. */}}
+      - maxmemory-policy {{ .Values.maxmemoryPolicy | default "noeviction" }}
+      - maxmemory {{ $maxmemory }}
   {{- if .Values.authEnabled }}
   {{- /* The account Secret of the default CredentialTemplate (credentials.yaml),
          which cozystack-controller keeps and the credentials API rewrites on a
