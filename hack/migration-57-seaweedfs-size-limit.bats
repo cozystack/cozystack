@@ -73,14 +73,12 @@ ALPINE=$(sed -n 's/^FROM \(alpine:[^ ]*\).*$/\1/p' \
 TESTIMG="cozystack-migration57-test:$(printf '%s' "$ALPINE" | sed 's/[^a-zA-Z0-9]/-/g')"
 
 # run_in_image <command...> -- run a command in the test image against the fake
-# kubectl, with $WORK mounted at /work.
+# kubectl, with $WORK copied to /work and back.
 run_in_image() {
   _run_in_image_rc=0
-  docker run --rm --network none \
+  docker_run_copied "$MIG_DIR:/migrations:ro" "$FAKEBIN:/fakebin:ro" "$WORK:/work" -- \
+    --network none \
     --user "$(id -u):$(id -g)" \
-    -v "$MIG_DIR:/migrations:ro" \
-    -v "$FAKEBIN:/fakebin:ro" \
-    -v "$WORK:/work" \
     -e PATH=/fakebin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -e FAKE_CMDLOG=/work/cmdlog \
     -e NAMESPACE="${NAMESPACE-}" \

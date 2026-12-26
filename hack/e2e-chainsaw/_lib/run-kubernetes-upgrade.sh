@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# rm, mkdir and cut take short options because the BSD versions macOS ships
+# reject the long ones, and the unit tests run this file there.
 
 cozy_worker_upgrade_required() {
   [ "${COZY_WORKER_UPGRADE_MODE:-off}" = required ]
@@ -97,7 +99,7 @@ cozy_worker_upgrade_timeout() (
   _cozy_timeout_cleanup() {
     # Stop admission before reading registrations, including children starting
     # while the outer timeout is already terminating its own group.
-    if [ "$owner" -eq 1 ]; then rm --force "$scope/state"; fi
+    if [ "$owner" -eq 1 ]; then rm -f "$scope/state"; fi
     if [ -n "$monitor" ] && [ "$waited" -eq 0 ]; then
       builtin kill -TERM "$monitor" 2>/dev/null || true
     fi
@@ -116,11 +118,11 @@ cozy_worker_upgrade_timeout() (
         [ "$pid" -gt 1 ] || continue
         case "$inherited" in *" $pid "*) continue ;; esac
         builtin kill -KILL -- "-$pid" 2>/dev/null || true
-        [ "$pass" -eq 1 ] || rm --force "$group"
+        [ "$pass" -eq 1 ] || rm -f "$group"
       done
     done
     if [ "$owner" -eq 1 ]; then
-      rm --force "$scope/state" "$scope/bin/timeout"
+      rm -f "$scope/state" "$scope/bin/timeout"
       rmdir "$scope/groups" "$scope/bin" "$scope" 2>/dev/null || true
     fi
   }
@@ -128,7 +130,7 @@ cozy_worker_upgrade_timeout() (
   trap 'exit 143' TERM
   trap 'exit 130' INT
   if [ "$owner" -eq 1 ]; then
-    mkdir --parents "$scope/bin" "$scope/groups" || return 1
+    mkdir -p "$scope/bin" "$scope/groups" || return 1
     printf '%s\n' running > "$scope/state" || return 1
     cat > "$scope/bin/timeout" <<'SCOPE_TIMEOUT' || return 1
 #!/usr/bin/env bash
@@ -136,7 +138,7 @@ child=''
 _scope_timeout_cleanup() {
   if [ -n "$child" ]; then
     builtin kill -KILL -- "-$child" 2>/dev/null || true
-    rm --force "$_COZY_TIMEOUT_SCOPE/groups/$child"
+    rm -f "$_COZY_TIMEOUT_SCOPE/groups/$child"
   fi
 }
 trap _scope_timeout_cleanup EXIT
@@ -405,7 +407,7 @@ cozy_worker_upgrade_snapshot() (
   set -euo pipefail
   local parent=$1 output=$2 phase=${3:-} kind object name template hash nodes node read
   local deadline=$(( $(date +%s) + _cozy_worker_upgrade_snapshot_secs ))
-  mkdir --parents "$output/parent" "$output/md0" "$output/custom" "$output-observations" || exit 1
+  mkdir -p "$output/parent" "$output/md0" "$output/custom" "$output-observations" || exit 1
   local selector="cluster.x-k8s.io/deployment-name in (kubernetes-${parent}-md0,kubernetes-${parent}-custom)"
   for kind in machinedeployments machinesets machines virtualmachines virtualmachineinstances; do
     local list_resource=$kind spec=.spec
@@ -808,7 +810,7 @@ cozy_worker_upgrade_candidate_ready() {
 # hook's suffix, cut to 63 characters as the chart cuts it.
 cozy_worker_upgrade_hook_job() {
   local name
-  name=$(printf '%s-workerclass-migration' "$1" | cut --characters=1-63) || return 1
+  name=$(printf '%s-workerclass-migration' "$1" | cut -c 1-63) || return 1
   printf '%s\n' "${name%-}"
 }
 
@@ -889,7 +891,7 @@ cozy_worker_upgrade_migrated() {
 # The stage a bounded operation is in, so a run stopped by its bound names
 # the wait it was in rather than ending on a bare exit status.
 cozy_worker_upgrade_stage() {
-  mkdir --parents _out/cozyreport/snapshots/worker-upgrade || return 1
+  mkdir -p _out/cozyreport/snapshots/worker-upgrade || return 1
   printf '%s\n' "$1" > _out/cozyreport/snapshots/worker-upgrade/apply-stage || return 1
   echo "» worker upgrade: $1" >&2
 }

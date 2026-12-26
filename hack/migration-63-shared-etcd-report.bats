@@ -7,6 +7,10 @@
 # The harness (docker, jq baked onto the migrations base image, the explicit
 # `return` in run_migration) is the one hack/migration-55-fluxcd-orphan.bats
 # describes; see there for why each piece is load-bearing.
+#
+# rm, mkdir and id take short options because the BSD versions macOS ships
+# reject the long ones: -r recursive, -f force, -p create parents, -u user ID,
+# -g group ID.
 # -----------------------------------------------------------------------------
 
 load test_helper
@@ -19,17 +23,15 @@ TESTIMG="cozystack-migration63-test:$(printf '%s' "$ALPINE" | sed 's/[^a-zA-Z0-9
 WORKROOT="${TMPDIR:-/tmp}/cozy-migration-63-$$"
 
 cozy_cleanup() {
-  rm --recursive --force "$WORKROOT"
+  rm -rf "$WORKROOT"
   return 0
 }
 
 run_migration() {
   _run_migration_rc=0
-  docker run --rm --network none \
-    --user "$(id --user):$(id --group)" \
-    --volume "$MIG_DIR:/migrations:ro" \
-    --volume "$FIXTURES:/fakebin:ro" \
-    --volume "$WORK:/work" \
+  docker_run_copied "$MIG_DIR:/migrations:ro" "$FIXTURES:/fakebin:ro" "$WORK:/work" -- \
+    --network none \
+    --user "$(id -u):$(id -g)" \
     --env PATH=/fakebin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     --env FAKE_CMDLOG=/work/cmdlog \
     --env FAKE_STATE=/work/state \
@@ -50,9 +52,9 @@ prep() {
 FROM $ALPINE
 RUN apk add --no-cache coreutils jq
 DOCKERFILE
-  mkdir --parents "$WORKROOT"
+  mkdir -p "$WORKROOT"
   WORK=$(mktemp --directory "$WORKROOT/XXXXXX")
-  mkdir --parents "$WORK/state"
+  mkdir -p "$WORK/state"
   cp "$FIXTURES/kcps.json" "$FIXTURES/datastores.json" "$WORK/state/"
   FAKE_CMDLOG="$WORK/cmdlog"
   : > "$FAKE_CMDLOG"
@@ -78,7 +80,7 @@ DOCKERFILE
   # Report only: the sole write is the version stamp.
   if grep --extended-regexp "KUBECTL (patch|delete|annotate|label|create|replace|edit)" "$FAKE_CMDLOG"; then echo "FAIL: the migration wrote something" >&2; false; fi
   grep --quiet --line-regexp --fixed-strings "STAMP 64" "$FAKE_CMDLOG"
-  rm --recursive --force "$WORK"
+  rm -rf "$WORK"
 }
 
 @test "says so when no cluster remains on a shared etcd" {
@@ -90,7 +92,7 @@ DOCKERFILE
   [ "$rc" -eq 0 ]
   grep --quiet --fixed-strings "none remains on a shared DataStore" "$WORK/out"
   grep --quiet --line-regexp --fixed-strings "STAMP 64" "$FAKE_CMDLOG"
-  rm --recursive --force "$WORK"
+  rm -rf "$WORK"
 }
 
 @test "a cluster without Kamaji only stamps the version" {
@@ -102,7 +104,7 @@ DOCKERFILE
   [ "$rc" -eq 0 ]
   if grep --quiet --extended-regexp "get (kamajicontrolplanes|datastores)" "$FAKE_CMDLOG"; then echo "FAIL: listed control planes without the CRD" >&2; false; fi
   grep --quiet --line-regexp --fixed-strings "STAMP 64" "$FAKE_CMDLOG"
-  rm --recursive --force "$WORK"
+  rm -rf "$WORK"
 }
 
 @test "a failing control-plane list aborts before stamping" {
@@ -113,5 +115,5 @@ DOCKERFILE
   cat "$WORK/out"; cat "$FAKE_CMDLOG"
   [ "$rc" -ne 0 ]
   if grep --quiet --fixed-strings "STAMP" "$FAKE_CMDLOG"; then echo "FAIL: stamped after a failed list" >&2; false; fi
-  rm --recursive --force "$WORK"
+  rm -rf "$WORK"
 }

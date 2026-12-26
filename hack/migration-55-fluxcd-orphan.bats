@@ -75,9 +75,9 @@ TESTIMG="cozystack-migration55-test:$(printf '%s' "$ALPINE" | sed 's/[^a-zA-Z0-9
 #
 # By path, not `sh <file>`: that is what makes the shebang, and therefore the
 # interpreter, part of what is under test. The fake kubectl goes on PATH inside
-# the container and $WORK is bind-mounted, so $FAKE_CMDLOG is the same file the
-# assertions read back on the host. --network none because nothing here may reach
-# a real cluster; --user keeps $WORK removable by the test afterwards.
+# the container, and $WORK is copied in and back out, so $FAKE_CMDLOG holds what
+# the script wrote when the assertions read it on the host. --network none
+# because nothing here may reach a real cluster.
 #
 # The explicit `return` is load-bearing: cozytest.sh's awk generator rewrites
 # every bare `}` in column 0 into `return 0` + `}`, so a helper that falls off
@@ -85,11 +85,9 @@ TESTIMG="cozystack-migration55-test:$(printf '%s' "$ALPINE" | sed 's/[^a-zA-Z0-9
 # below would pass vacuously. Capture the status and return it by hand.
 run_migration() {
   _run_migration_rc=0
-  docker run --rm --network none \
+  docker_run_copied "$MIG_DIR:/migrations:ro" "$FAKEBIN:/fakebin:ro" "$WORK:/work" -- \
+    --network none \
     --user "$(id -u):$(id -g)" \
-    -v "$MIG_DIR:/migrations:ro" \
-    -v "$FAKEBIN:/fakebin:ro" \
-    -v "$WORK:/work" \
     -e PATH=/fakebin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -e FAKE_CMDLOG=/work/cmdlog \
     -e NAMESPACE="${NAMESPACE-}" \

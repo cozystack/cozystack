@@ -261,7 +261,9 @@ failed=0
 for pair in $IMAGE_REF_GZIP_COPIES; do
   archive=${pair%%=*}
   plain=${pair#*=}
-  pkg=$(printf '%s\n' "$plain" | cut --delimiter=/ --fields=1,2)
+  # cut takes -d and -f because BSD cut, the one macOS ships, rejects
+  # --delimiter and --fields.
+  pkg=$(printf '%s\n' "$plain" | cut -d / -f 1,2)
   skip_file "packages/$plain" && continue
   if [ ! -f "packages/$plain" ] && [ ! -f "packages/$archive" ]; then continue; fi
   if [ ! -f "$MAINPKGS/$plain" ] && [ ! -f "$MAINPKGS/$archive" ]; then
@@ -358,7 +360,7 @@ for new in $(image_ref_files "$MAINPKGS"); do
     # images/*.tag or a declared templates/ file would otherwise read as
     # "<pkg>/images" or "<pkg>/templates", which is not something anyone can
     # go and look at.
-    drift_files="$drift_files $(printf '%s\n' "${cur#packages/}" | cut --delimiter=/ --fields=1,2)"
+    drift_files="$drift_files $(printf '%s\n' "${cur#packages/}" | cut -d / -f 1,2)"
     continue
   fi
 
@@ -380,7 +382,7 @@ for pair in $IMAGE_REF_GZIP_COPIES; do
     echo "image payload source overlay failed: $plain" >&2
     exit 1
   fi
-  pkg=$(printf '%s\n' "$plain" | cut --delimiter=/ --fields=1,2)
+  pkg=$(printf '%s\n' "$plain" | cut -d / -f 1,2)
   for tag in "$MAINPKGS/$pkg"/images/*.tag; do
     [ -f "$tag" ] || continue
     cur="packages/${tag#"$MAINPKGS"/}"
