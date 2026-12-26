@@ -46,18 +46,54 @@ const (
 	ManagerNameKey   = "apps.cozystack.io/application.name"
 )
 
-// getResourceSelectors returns the appropriate ApplicationDefinitionResources for a given GroupKind
-func (h *LineageControllerWebhook) getResourceSelectors(gk schema.GroupKind, crd *cozyv1alpha1.ApplicationDefinition) *cozyv1alpha1.ApplicationDefinitionResources {
+// getResourceSelectors returns the selectors that the definition of app holds for
+// gk, or nil when definitions hold none for it.
+func (h *LineageControllerWebhook) getResourceSelectors(ctx context.Context, gk schema.GroupKind, app appRef) (*cozyv1alpha1.ApplicationDefinitionResources, error) {
+	var selectors func(*cozyv1alpha1.ApplicationDefinitionSpec) *cozyv1alpha1.ApplicationDefinitionResources
 	switch {
 	case gk.Group == "" && gk.Kind == "Secret":
-		return &crd.Spec.Secrets
+		selectors = func(s *cozyv1alpha1.ApplicationDefinitionSpec) *cozyv1alpha1.ApplicationDefinitionResources {
+			return &s.Secrets
+		}
 	case gk.Group == "" && gk.Kind == "Service":
-		return &crd.Spec.Services
+		selectors = func(s *cozyv1alpha1.ApplicationDefinitionSpec) *cozyv1alpha1.ApplicationDefinitionResources {
+			return &s.Services
+		}
 	case gk.Group == "networking.k8s.io" && gk.Kind == "Ingress":
-		return &crd.Spec.Ingresses
+		selectors = func(s *cozyv1alpha1.ApplicationDefinitionSpec) *cozyv1alpha1.ApplicationDefinitionResources {
+			return &s.Ingresses
+		}
 	default:
-		return nil
+		return nil, nil
 	}
+	def, err := h.applicationDefinition(ctx, app)
+	if err != nil {
+		return nil, err
+	}
+	return selectors(&def.Spec), nil
+}
+
+// applicationDefinition falls back to the client when Reconcile has not stored
+// the definition of app yet, which is the case from the moment the webhook
+// serves until the first Reconcile. A definition it cannot find is an error and
+// not an empty set of selectors: the resulting "false" would stay on the object,
+// since one that carries the lineage labels is not evaluated again.
+//
+// The configuration read here is not stored: it could overwrite a newer one
+// stored by a concurrent Reconcile.
+func (h *LineageControllerWebhook) applicationDefinition(ctx context.Context, app appRef) (*cozyv1alpha1.ApplicationDefinition, error) {
+	if def := h.config.Load().(*runtimeConfig).appCRDMap[app]; def != nil {
+		return def, nil
+	}
+	cfg, err := h.readConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading ApplicationDefinitions: %w", err)
+	}
+	def := cfg.appCRDMap[app]
+	if def == nil {
+		return nil, fmt.Errorf("no ApplicationDefinition found for %s.%s", app.kind, app.group)
+	}
+	return def, nil
 }
 
 // SetupWithManager registers the handler with the webhook server.
@@ -204,9 +240,10 @@ func (h *LineageControllerWebhook) computeLabels(ctx context.Context, obj *unstr
 		"name":      owner.GetName(),
 		"namespace": obj.GetNamespace(),
 	}
-	cfg := h.config.Load().(*runtimeConfig)
-	crd := cfg.appCRDMap[appRef{gv.Group, owner.GetKind()}]
-	resourceSelectors := h.getResourceSelectors(obj.GroupVersionKind().GroupKind(), crd)
+	resourceSelectors, err := h.getResourceSelectors(ctx, obj.GroupVersionKind().GroupKind(), appRef{gv.Group, owner.GetKind()})
+	if err != nil {
+		return nil, err
+	}
 
 	selected := matchResourceToExcludeInclude(ctx, obj.GetName(), templateLabels, obj.GetLabels(), resourceSelectors)
 	// On CREATE the object may narrow the verdict and never widen it: a

@@ -18,11 +18,20 @@ func (c *LineageControllerWebhook) SetupWithManagerAsController(mgr ctrl.Manager
 }
 
 func (c *LineageControllerWebhook) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	cfg, err := c.readConfig(ctx)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed reading ApplicationDefinitions")
+		return ctrl.Result{}, err
+	}
+	c.config.Store(cfg)
+	return ctrl.Result{}, nil
+}
+
+func (c *LineageControllerWebhook) readConfig(ctx context.Context) (*runtimeConfig, error) {
 	l := log.FromContext(ctx)
 	crds := &cozyv1alpha1.ApplicationDefinitionList{}
 	if err := c.List(ctx, crds); err != nil {
-		l.Error(err, "failed reading ApplicationDefinitions")
-		return ctrl.Result{}, err
+		return nil, err
 	}
 	cfg := &runtimeConfig{
 		appCRDMap: make(map[appRef]*cozyv1alpha1.ApplicationDefinition),
@@ -44,6 +53,5 @@ func (c *LineageControllerWebhook) Reconcile(ctx context.Context, req ctrl.Reque
 		newRef := crd
 		cfg.appCRDMap[appRef] = &newRef
 	}
-	c.config.Store(cfg)
-	return ctrl.Result{}, nil
+	return cfg, nil
 }
