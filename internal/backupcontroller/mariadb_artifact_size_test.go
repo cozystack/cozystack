@@ -649,13 +649,13 @@ func TestCreateMariaDBBackupArtifact_StrategyEditedMidBackup(t *testing.T) {
 func TestCreateMariaDBBackupArtifact_ExistingBackupSkipsProbe(t *testing.T) {
 	apps := mariadbapp.GroupName
 	job := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-retry"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-retry", UID: "uid"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef: corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "src", APIGroup: &apps},
 		},
 	}
 	existing := &backupsv1alpha1.Backup{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-retry"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-retry", Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "uid"}},
 		Status:     backupsv1alpha1.BackupStatus{Artifact: &backupsv1alpha1.BackupArtifact{URI: "s3://bkt/src/op-bk", SizeBytes: 99}},
 	}
 	l := &fakeS3Lister{}
@@ -705,12 +705,12 @@ func TestCreateMariaDBBackupArtifact_TransientRetryReadStillCreates(t *testing.T
 func TestCreateMariaDBBackupArtifact_AlreadyExistsRefetchReadsPastTheCache(t *testing.T) {
 	apps := mariadbapp.GroupName
 	job := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-race"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-race", UID: "uid"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef: corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "src", APIGroup: &apps},
 		},
 	}
-	backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-race"}}
+	backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-race", Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "uid"}}}
 	store := newMariaDBStrategyTestClient(t, job, backup)
 	r := &BackupJobReconciler{Client: staleCache(t, store), APIReader: notFoundOnce(t, store), Scheme: store.Scheme()}
 	got, err := r.createMariaDBBackupArtifact(context.Background(), job, &ResolvedBackupConfig{}, &mariadbtypes.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "op"}}, &strategyv1alpha1.MariaDBTemplate{})

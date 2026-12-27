@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -235,6 +236,19 @@ func (r *BackupJobReconciler) reconcileMariaDB(ctx context.Context, j *backupsv1
 		}
 		mdbBackup = &runs[0]
 	} else {
+		own, err := r.findMariaDBBackupForJob(ctx, j)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if own == nil {
+			refusal, err := r.checkBackupNameFree(ctx, j)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if refusal != nil {
+				return r.refuseTakenName(ctx, j, refusal)
+			}
+		}
 		mdbBackup, err = r.ensureMariaDBBackup(ctx, j, rendered)
 		if err != nil {
 			return r.failMariaDBBackupJob(ctx, j, fmt.Sprintf("failed to ensure k8s.mariadb.com/Backup: %v", err))
@@ -243,6 +257,7 @@ func (r *BackupJobReconciler) reconcileMariaDB(ctx context.Context, j *backupsv1
 
 	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning {
 		j.Status.Phase = backupsv1alpha1.BackupJobPhaseRunning
+		clearPredecessorWait(&j.Status.Conditions)
 		if err := r.Status().Update(ctx, j); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -325,7 +340,9 @@ func (r *BackupJobReconciler) giveUpOnMariaDBBackup(ctx context.Context, j *back
 }
 
 // mariadbRunsOf lists the operator Backups of a BackupJob past the cache,
-// which can miss one created a moment ago.
+// which can miss one created a moment ago. The labels hold only the name, and an
+// earlier BackupJob of that name leaves its operator Backups behind, so the UID
+// decides.
 func (r *BackupJobReconciler) mariadbRunsOf(ctx context.Context, j *backupsv1alpha1.BackupJob) ([]mariadbtypes.Backup, error) {
 	runs := &mariadbtypes.BackupList{}
 	if err := r.apiReader().List(ctx, runs, client.InNamespace(j.Namespace), client.MatchingLabels{
@@ -339,7 +356,9 @@ func (r *BackupJobReconciler) mariadbRunsOf(ctx context.Context, j *backupsv1alp
 		}
 		return nil, fmt.Errorf("list k8s.mariadb.com/Backups of BackupJob %s: %w", j.Name, err)
 	}
-	return runs.Items, nil
+	return slices.DeleteFunc(runs.Items, func(run mariadbtypes.Backup) bool {
+		return !startedAtOnceBy(&run, cnpgOwningJobUIDAnnotation, j)
+	}), nil
 }
 
 // dropFailedMariaDBRunDumps deletes what a run uploaded into its own folder.
@@ -519,10 +538,10 @@ func (r *BackupJobReconciler) ensureMariaDBBackup(ctx context.Context, j *backup
 		return nil, err
 	}
 
-	var annotations map[string]string
+	annotations := map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)}
 	if mariadbGetsOwnFolder(rendered) {
 		storage.S3.Prefix = mariadbOperatorS3Prefix(storage.S3.Prefix) + string(j.UID)
-		annotations = map[string]string{mariadbOwnFolderAnnotation: string(j.UID)}
+		annotations[mariadbOwnFolderAnnotation] = string(j.UID)
 	}
 
 	obj := &mariadbtypes.Backup{
@@ -576,28 +595,22 @@ func mariadbGetsOwnFolder(rendered *strategyv1alpha1.MariaDBTemplate) bool {
 // duplicates exists so an operator triaging "wrong Backup got reused" has a
 // log line to grep for instead of staring at silent reuse.
 func (r *BackupJobReconciler) findMariaDBBackupForJob(ctx context.Context, j *backupsv1alpha1.BackupJob) (*mariadbtypes.Backup, error) {
-	list := &mariadbtypes.BackupList{}
-	if err := r.apiReader().List(ctx, list,
-		client.InNamespace(j.Namespace),
-		client.MatchingLabels{
-			backupsv1alpha1.OwningJobNameLabel:      j.Name,
-			backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
-		},
-	); err != nil {
+	runs, err := r.mariadbRunsOf(ctx, j)
+	if err != nil {
 		return nil, err
 	}
-	if len(list.Items) == 0 {
+	if len(runs) == 0 {
 		return nil, nil
 	}
-	if len(list.Items) > 1 {
-		names := make([]string, 0, len(list.Items))
-		for i := range list.Items {
-			names = append(names, list.Items[i].Name)
+	if len(runs) > 1 {
+		names := make([]string, 0, len(runs))
+		for i := range runs {
+			names = append(names, runs[i].Name)
 		}
 		getLogger(ctx).Debug("multiple k8s.mariadb.com/Backup CRs match BackupJob OwningJob labels; reusing first",
 			"backupjob", j.Name, "namespace", j.Namespace, "matches", names, "picked", names[0])
 	}
-	return &list.Items[0], nil
+	return &runs[0], nil
 }
 
 // mariadbRunTemplate returns rendered with the storage run was created
@@ -658,6 +671,9 @@ func (r *BackupJobReconciler) createMariaDBBackupArtifact(
 ) (*backupsv1alpha1.Backup, error) {
 	existing, probe := r.existingBackup(ctx, j.Namespace, j.Name)
 	if existing != nil {
+		if err := backupOfAnotherRun(existing, j); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	takenAt := metav1.Now()
@@ -706,8 +722,9 @@ func (r *BackupJobReconciler) createMariaDBBackupArtifact(
 	}
 	backup := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      j.Name,
-			Namespace: j.Namespace,
+			Name:        j.Name,
+			Namespace:   j.Namespace,
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)},
 		},
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: j.Spec.ApplicationRef,
@@ -727,6 +744,9 @@ func (r *BackupJobReconciler) createMariaDBBackupArtifact(
 		existing := &backupsv1alpha1.Backup{}
 		if getErr := r.apiReader().Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backup.Name}, existing); getErr != nil {
 			return nil, fmt.Errorf("%w: %v", errBackupNotReadBack, getErr)
+		}
+		if err := backupOfAnotherRun(existing, j); err != nil {
+			return nil, err
 		}
 		return existing, nil
 	}
