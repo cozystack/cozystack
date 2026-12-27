@@ -1506,6 +1506,37 @@ func TestCleanupMongoDBBackup(t *testing.T) {
 		}
 	})
 
+	// The operator fails a backup it cannot reach the cluster of, and leaves
+	// the files of a failed one.
+	t.Run("waits for a cluster being deleted", func(t *testing.T) {
+		op := opBackup(true)
+		op.Spec.ClusterName = "mongodb-db"
+		now := metav1.Now()
+		cluster := &psmdbtypes.PerconaServerMongoDB{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "tenant", Name: "mongodb-db", DeletionTimestamp: &now, Finalizers: []string{"percona.com/delete-psmdb-pvc"},
+		}}
+		c := newMongoDBStrategyTestClient(t, op, cluster, liveNamespace)
+		r := &BackupReconciler{Client: c}
+		res, err := r.cleanupMongoDBBackup(context.Background(), newBackup(nil))
+		if err != nil || res.RequeueAfter == 0 {
+			t.Fatalf("got res=%+v err=%v, want a requeue", res, err)
+		}
+		if !getOp(t, c).DeletionTimestamp.IsZero() {
+			t.Fatal("the operator CR is deleted while its cluster is going away")
+		}
+
+		cluster.Finalizers = nil
+		if err := c.Update(context.Background(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.cleanupMongoDBBackup(context.Background(), newBackup(nil)); err != nil {
+			t.Fatal(err)
+		}
+		if getOp(t, c).DeletionTimestamp.IsZero() {
+			t.Error("the operator CR is not deleted once its cluster is gone")
+		}
+	})
+
 	t.Run("owned archive deletes the operator CR and waits", func(t *testing.T) {
 		c := newMongoDBStrategyTestClient(t, opBackup(true), liveNamespace)
 		r := &BackupReconciler{Client: c}
