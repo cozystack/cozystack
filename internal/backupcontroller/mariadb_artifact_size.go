@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -287,16 +290,51 @@ func neighbourMariaDBRuns(ctx context.Context, reader client.Reader, b *mariadbt
 		if s3 == nil || s3.Bucket != b.Spec.Storage.S3.Bucket || mariadbOperatorS3Prefix(s3.Prefix) != mariadbOperatorS3Prefix(b.Spec.Storage.S3.Prefix) {
 			continue
 		}
-		cond := apimeta.FindStatusCondition(other.Status.Conditions, mariadbtypes.ConditionTypeComplete)
-		if cond == nil || cond.Status != metav1.ConditionTrue {
+		outcome, end, err := mariadbRunOutcome(ctx, reader, other)
+		if err != nil {
+			return nil, err
+		}
+		if outcome == "" {
 			if withUnfinished {
 				runs = append(runs, newMariaDBRun(other, other.CreationTimestamp.Time, mariadbUnfinishedRunEnd))
 			}
 			continue
 		}
-		runs = append(runs, newMariaDBRun(other, other.CreationTimestamp.Time, cond.LastTransitionTime.Time))
+		runs = append(runs, newMariaDBRun(other, other.CreationTimestamp.Time, end))
 	}
 	return runs, nil
+}
+
+// mariadbRunOutcome returns the reason a run finished with, JobComplete or
+// JobFailed, and when, or "" for one that has not. Once its MariaDB is gone,
+// mariadb-operator puts a finished run back to Complete=False the next time it
+// reconciles it, so the Job of the run, which has its name, is asked then.
+func mariadbRunOutcome(ctx context.Context, reader client.Reader, b *mariadbtypes.Backup) (string, time.Time, error) {
+	if cond := apimeta.FindStatusCondition(b.Status.Conditions, mariadbtypes.ConditionTypeComplete); cond != nil && cond.Status == metav1.ConditionTrue {
+		return cond.Reason, cond.LastTransitionTime.Time, nil
+	}
+	job := &batchv1.Job{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(b), job); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", time.Time{}, nil
+		}
+		return "", time.Time{}, fmt.Errorf("read Job %s/%s: %w", b.Namespace, b.Name, err)
+	}
+	if !metav1.IsControlledBy(job, b) {
+		return "", time.Time{}, nil
+	}
+	for _, cond := range job.Status.Conditions {
+		if cond.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch cond.Type {
+		case batchv1.JobComplete:
+			return mariadbtypes.ConditionReasonJobComplete, cond.LastTransitionTime.Time, nil
+		case batchv1.JobFailed:
+			return mariadbtypes.ConditionReasonJobFailed, cond.LastTransitionTime.Time, nil
+		}
+	}
+	return "", time.Time{}, nil
 }
 
 // mariadbS3Connection resolves the Secrets and TLS settings of the operator

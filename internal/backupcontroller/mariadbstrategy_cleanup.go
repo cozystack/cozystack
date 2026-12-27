@@ -100,16 +100,23 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	prefix := mariadbOperatorS3Prefix(s3.Prefix)
 	location := fmt.Sprintf("s3://%s/%s", s3.Bucket, prefix)
 
-	// A failed Job is Complete=True too, with reason JobFailed, and wrote no
-	// dump: whatever its window holds is another run's.
-	if cond := apimeta.FindStatusCondition(op.Status.Conditions, mariadbtypes.ConditionTypeComplete); cond == nil ||
-		cond.Status != metav1.ConditionTrue || cond.Reason != mariadbtypes.ConditionReasonJobComplete {
-		return r.releaseMariaDBCleanup(ctx, backup, location,
-			fmt.Sprintf("k8s.mariadb.com/Backup %s did not complete successfully, so no dump is its own", opName)), nil
+	ownFolder := op.Annotations[mariadbOwnFolderAnnotation] == "true"
+
+	// A failed run wrote no dump: whatever its window holds is another run's.
+	// Nothing in its own folder is.
+	if !ownFolder {
+		outcome, _, err := mariadbRunOutcome(ctx, r.apiReader(), op)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if outcome != mariadbtypes.ConditionReasonJobComplete {
+			return r.releaseMariaDBCleanup(ctx, backup, location,
+				fmt.Sprintf("k8s.mariadb.com/Backup %s did not complete successfully, so no dump is its own", opName)), nil
+		}
 	}
 
 	name := backup.Spec.DriverMetadata[mariadbDumpFileKey]
-	if name != "" {
+	if name != "" && !ownFolder {
 		if _, ok := parseMariaDBLogicalBackupFile(name); !ok {
 			return r.releaseMariaDBCleanup(ctx, backup, location,
 				fmt.Sprintf("driverMetadata %s=%q is not the name of a mariadb-operator dump", mariadbDumpFileKey, name)), nil
@@ -124,7 +131,7 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	s3ctx, cancel := context.WithTimeout(ctx, mariadbDumpCleanupTimeout)
 	defer cancel()
 	store := r.objectStore()
-	if op.Annotations[mariadbOwnFolderAnnotation] == "true" {
+	if ownFolder {
 		removed, err := removeMariaDBFolder(s3ctx, store, conn, s3)
 		if err != nil {
 			return r.retryMariaDBCleanup(ctx, backup, location, err)
