@@ -153,12 +153,12 @@ jobs:
           # hack/pr-changed-paths.sh lists a stacked pull request's changes
           # against its fork point from main, so the images of the pull requests
           # below it are built too. When it cannot, nothing below may trust the
-          # lists: every image is built, every gated test runs and every package
-          # keeps its committed refs.
+          # lists: every image is built, every gated test runs and the overlay
+          # treats every package as edited.
           full=false
           if ! hack/pr-changed-paths.sh --renames "$BASE_REF" /tmp/changed.txt \
             || ! hack/pr-changed-paths.sh "$BASE_REF" /tmp/changed_norenames.txt; then
-            echo "::warning title=build-list::could not list the changed paths against the base; building every image and keeping every package's committed refs"
+            echo "::warning title=build-list::could not list the changed paths against the base; building every image and treating every package as edited"
             full=true
             : > /tmp/changed.txt
             : > /tmp/changed_norenames.txt
@@ -229,10 +229,11 @@ jobs:
           echo "Worker upgrade: $worker_upgrade"
           echo "worker_upgrade=$worker_upgrade" >> "$GITHUB_OUTPUT"
           # Package dirs the PR edited (packages/<area>/<name>). Their committed
-          # refs are the PR's intent and must survive the current-main overlay —
-          # otherwise an upstream image bump in a non-build-unit package would be
-          # silently reverted in e2e/the installer artifact (see
-          # hack/overlay-main-images.sh). Whitespace-separated, no trailing slash.
+          # refs are the PR's intent, so the current-main overlay skips them, with
+          # the one exception hack/overlay-main-images.sh names — otherwise an
+          # upstream image bump in a non-build-unit package would be silently
+          # reverted in e2e/the installer artifact. Whitespace-separated, no
+          # trailing slash.
           if [ "$full" = true ]; then
             touched="$(find packages -mindepth 2 -maxdepth 2 -type d | sort | tr '\n' ' ')"
           else
@@ -968,7 +969,8 @@ jobs:
           hack/overlay-main-images.sh _out/mainpkgs "$rebuilt" "$PR_TOUCHED"
         env:
           # The set of packages THIS PR rebuilt; their pr-<N>-<sha> refs are
-          # authoritative, so overlay-main-images.sh skips them. Computed by the
+          # authoritative, so overlay-main-images.sh skips them, with the one
+          # exception its header names. Computed by the
           # plan job from the Makefile (a JSON array of package dirs), not from
           # untrusted PR input — passed via env per workflow-injection hygiene.
           BUILD_MATRIX: ${{ needs.plan.outputs.matrix }}
@@ -981,8 +983,9 @@ jobs:
           # Packages THIS PR edited (changed-file dirs from the plan job's git
           # diff). Their committed refs are the PR's intent — an upstream image
           # bump in a non-build-unit package would otherwise be silently reverted
-          # by the overlay — so overlay-main-images.sh preserves them. Also
-          # env-passed, derived from the diff, not from untrusted PR input.
+          # by the overlay — so overlay-main-images.sh skips them, with the same
+          # exception. Also env-passed, derived from the diff, not from untrusted
+          # PR input.
           PR_TOUCHED: ${{ needs.plan.outputs.touched }}
       # buildkitd-config routes docker.io base-image pulls through mirror.gcr.io
       # (hack/buildkitd.toml) so the installer build dodges Docker Hub's
