@@ -56,7 +56,7 @@ spec:
                zero would read it as octal, and a value past int64 overflows
                to 0 as well: both are refused, with headroom below 2^63. */}}
         {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "metrics-export-max-series" "logs-default-limit" "logs-max-limit" }}
-        {{- $others := list "request-timeout" "rate-limit-per-user" "metrics-max-range" "metrics-max-timeout" "logs-default-range" "logs-max-range" }}
+        {{- $durations := list "request-timeout" "metrics-max-range" "metrics-max-timeout" "logs-default-range" "logs-max-range" }}
         {{- $limits := .Values.observabilityProxy.limits | default dict }}
         {{- range $flag := keys $limits | sortAlpha }}
         {{- $value := index $limits $flag }}
@@ -74,7 +74,17 @@ spec:
         {{- fail (printf "observabilityProxy.limits: %s must be a whole number, got %v" $flag $value) }}
         {{- end }}
         - {{ printf "--%s=%d" $flag (int64 $value) | quote }}
-        {{- else if has $flag $others }}
+        {{- else if has $flag $durations }}
+        {{- /* The proxy exits at startup on a duration without a unit or a
+               negative one, so both fail here. */}}
+        {{- if not (regexMatch "^\\+?(0|(([0-9]+\\.?[0-9]*|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$" (toString $value)) }}
+        {{- fail (printf "observabilityProxy.limits: %s must be a duration with a unit, such as 60s, or 0, got %q" $flag (toString $value)) }}
+        {{- end }}
+        - {{ printf "--%s=%v" $flag $value | quote }}
+        {{- else if eq $flag "rate-limit-per-user" }}
+        {{- if not (regexMatch "^\\+?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?$" (toString $value)) }}
+        {{- fail (printf "observabilityProxy.limits: %s must be a number, 0 or more, got %v" $flag $value) }}
+        {{- end }}
         - {{ printf "--%s=%v" $flag $value | quote }}
         {{- else }}
         {{- fail (printf "observabilityProxy.limits: unknown limit %q" $flag) }}

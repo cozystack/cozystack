@@ -1,0 +1,63 @@
+suite: MariaDB entrypoint TLS shim wiring
+
+# The scripts' behaviour is pinned by hack/mariadb-entrypoint-tls-shim.bats;
+# this suite pins how the chart hands them to the container.
+
+templates:
+  - templates/mariadb.yaml
+
+tests:
+  - it: starts the container through the bootstrap with the shim in its environment
+    release:
+      name: mariadb-test
+      namespace: tenant-test
+    asserts:
+      - equal:
+          path: spec.command[0]
+          value: bash
+      - equal:
+          path: spec.command[1]
+          value: -c
+      - matchRegex:
+          path: spec.command[2]
+          pattern: 'exec docker-entrypoint\.sh "\$@"\n$'
+      - equal:
+          path: spec.command[3]
+          value: entrypoint-tls-bootstrap
+      - lengthEqual:
+          path: spec.command
+          count: 4
+      - notExists:
+          path: spec.args
+      # Both ends of the shim text, so a rendering change that truncates or
+      # re-escapes it fails here rather than in the pod.
+      - matchRegex:
+          path: spec.env[?(@.name == "COZYSTACK_ENTRYPOINT_TLS_SHIM")].value
+          pattern: '^#!/bin/sh\n(.|\n)*\nexec "\$real" "\$@"$'
+
+  # mariadb-operator's webhook rejects any change to spec.volumes and
+  # spec.volumeMounts of an existing MariaDB, so adding either would fail the
+  # upgrade of every instance already deployed.
+  - it: adds no volumes the operator would refuse to change on an existing instance
+    release:
+      name: mariadb-test
+      namespace: tenant-test
+    asserts:
+      - notExists:
+          path: spec.volumes
+      - notExists:
+          path: spec.volumeMounts
+
+  - it: wires the bootstrap into replicated instances too
+    release:
+      name: mariadb-test
+      namespace: tenant-test
+    set:
+      replicas: 3
+    asserts:
+      - equal:
+          path: spec.command[3]
+          value: entrypoint-tls-bootstrap
+      - matchRegex:
+          path: spec.env[?(@.name == "COZYSTACK_ENTRYPOINT_TLS_SHIM")].value
+          pattern: "^#!/bin/sh\n"

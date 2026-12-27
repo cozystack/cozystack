@@ -99,13 +99,19 @@ autoscaling.serverAddress, or else the platform's shortterm vmselect in
 tenant-root. Only that store is sure to hold both series the query joins,
 cnpg_backends_total and kube-state-metrics' kube_pod_labels, whether or not
 the tenant runs its own Monitoring; the query's namespace matcher scopes it
-to the tenant.
+to the tenant. Where the platform runs no stack in tenant-root, a ScaledObject
+that already exists keeps the store it had, the one the namespace's monitoring
+label names (scaledobject.yaml refuses a new one there).
 */}}
 {{- define "postgres.autoscaling.serverAddress" -}}
 {{- with .Values.autoscaling.serverAddress -}}
 {{- . -}}
 {{- else -}}
-http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
+{{- $ns := "tenant-root" -}}
+{{- if eq (index (.Values._cluster | default dict) "monitoring-enabled" | default "" | toString) "false" -}}
+{{- $ns = include "cozy-lib.ns-monitoring" . | trim | default $ns -}}
+{{- end -}}
+{{- printf "http://vmselect-shortterm.%s.svc:8481/select/0/prometheus" $ns -}}
 {{- end -}}
 {{- end -}}
 

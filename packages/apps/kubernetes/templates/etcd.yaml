@@ -22,6 +22,11 @@
 {{- if ne $liveVPC $vpc }}
 {{- fail (printf "network.name can only be set when the cluster is created: the etcd of %s is in VPC %q and this render would move it to %q" $.Release.Name $liveVPC $vpc) }}
 {{- end }}
+{{- $liveGroups := dig "spec" "additionalMetadata" "annotations" "sdn.cozystack.io/security-groups" "" . }}
+{{- $securityGroups := include "kubernetes.securityGroups" $ }}
+{{- if ne $liveGroups $securityGroups }}
+{{- fail (printf "network.securityGroups can only be set when the cluster is created: the etcd of %s is attached to %q and this render would attach it to %q" $.Release.Name $liveGroups $securityGroups) }}
+{{- end }}
 {{- end }}
 {{- $values := dict
       "version" (include "cozy-lib.etcd.defaultVersion" .)
@@ -38,6 +43,9 @@
 {{- $etcdMetadata := dict "labels" (dict "cozystack.io/service" "kubernetes-etcd") }}
 {{- with include "kubernetes.vpc" . }}
 {{- $_ := set $etcdMetadata "annotations" (dict "sdn.cozystack.io/vpc" .) }}
+{{- with include "kubernetes.securityGroups" $ }}
+{{- $_ := set $etcdMetadata.annotations "sdn.cozystack.io/security-groups" . }}
+{{- end }}
 {{- end }}
 {{ include "cozy-lib.etcd.cluster" (merge $etcdMetadata $etcd) }}
 ---

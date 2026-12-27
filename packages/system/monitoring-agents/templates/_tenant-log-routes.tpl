@@ -111,3 +111,11 @@ Retry_Limit {{ $buffer.retryLimit }}
 {{- end -}}
 {{- mul (int64 $number) (int64 (get $scale $suffix)) -}}
 {{- end -}}
+
+{{- /* Non-empty when the vmagent has a destination: VMAgent refuses an empty
+       remoteWrite, so a release with nowhere to write runs no vmagent. */ -}}
+{{- define "monitoring-agents.vmagent.writes" -}}
+{{- if or .Values.vmagent.remoteWrite.urls .Values.vmagent.extraRemoteWrite (and .Values.global.tenantRouting (include "monitoring-agents.tenantLogRoutes" . | fromJson)) -}}
+true
+{{- end -}}
+{{- end -}}

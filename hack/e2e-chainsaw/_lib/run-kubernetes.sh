@@ -22,7 +22,7 @@ cozy_e2e_storage_class() {
 # talos except that its workers import their disk from the in-sandbox Talos OS
 # image cache at $1.
 talos_image_cache_class() {
-  local defaults=packages/apps/kubernetes-nodes/files/worker-defaults.json
+  local defaults=packages/system/kubernetes-worker-classes/files/worker-defaults.json
   printf 'apiVersion: cozystack.io/v1alpha1\nkind: WorkerClass\nmetadata:\n  name: e2e-talos-image-cache\nspec:\n  bootstrapProvider: talos\n  bootstrapConfig:\n'
   printf '    version: %s\n' "$(jq --raw-output '.talos.version' "$defaults")"
   printf '    schematicID: %s\n' "$(jq --raw-output '.talos.schematicID' "$defaults")"
@@ -375,9 +375,11 @@ cozy_assert_monitoring_agents_removal() {
 
   previous_generation=$(kubectl --kubeconfig "${management_kc}" --context "${management_context}" \
     --namespace tenant-test get helmrelease "${release}" --output jsonpath='{.metadata.generation}') || return 1
+  # tenant-test runs no monitoring store, so the agents get a destination of
+  # their own: without one the release renders no VMAgent to tear down.
   kubectl --kubeconfig "${management_kc}" --context "${management_context}" --namespace tenant-test \
     patch kuberneteses.apps.cozystack.io "${test_name}" \
-    --type=merge --patch '{"spec":{"addons":{"monitoringAgents":{"enabled":true}}}}' || return 1
+    --type=merge --patch '{"spec":{"addons":{"monitoringAgents":{"enabled":true,"valuesOverride":{"vmagent":{"extraRemoteWrite":[{"url":"http://example.invalid/api/v1/write"}]}}}}}}' || return 1
   cozy_wait_helmrelease_upgrade tenant-test "${release}" "${previous_generation}" 600 \
     --kubeconfig "${management_kc}" --context "${management_context}" || return 1
   # The combined release carries a 10m install timeout.

@@ -185,7 +185,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "sum(\n    ceil(\n        sum by(removed_release, resource, group, version) (\n            sum by(removed_release, resource, group, version) \n            (apiserver_requested_deprecated_apis{removed_release=\"$k8s\"}) \n            *\n            on(group,version,resource,subresource)\n            group_right() (increase(apiserver_request_total[1h]))\n        )\n    )\n) or vector(0)\n+ \nsum(\n    sum by (api_version, kind, helm_release_name, helm_release_namespace)\n    (resource_versions_compatibility{k8s_version=~\"$k8s\"})\n) or vector(0)\n> 0",
+          "expr": "sum(\n    ceil(\n        sum by(removed_release, resource, group, version) (\n            sum by(removed_release, resource, group, version) \n            (apiserver_requested_deprecated_apis{job=\"kube-apiserver\", removed_release=\"$k8s\"}) \n            *\n            on(group,version,resource,subresource)\n            group_right() (increase(apiserver_request_total{job=\"kube-apiserver\"}[1h]))\n        )\n    )\n) or vector(0)\n+ \nsum(\n    sum by (api_version, kind, helm_release_name, helm_release_namespace)\n    (resource_versions_compatibility{k8s_version=~\"$k8s\"})\n) or vector(0)\n> 0",
           "instant": true,
           "range": false,
           "refId": "A"
@@ -324,7 +324,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "ceil(\n    sum by(removed_release, resource, group, version)(\n        sum by(removed_release, resource, group, version) \n        (apiserver_requested_deprecated_apis{removed_release=~\"$k8s\"}) \n        * \n        on(group,version,resource,subresource)\n        group_right() (increase(apiserver_request_total[3h]))\n    )\n) > 0",
+          "expr": "ceil(\n    sum by(removed_release, resource, group, version)(\n        sum by(removed_release, resource, group, version) \n        (apiserver_requested_deprecated_apis{job=\"kube-apiserver\", removed_release=~\"$k8s\"}) \n        * \n        on(group,version,resource,subresource)\n        group_right() (increase(apiserver_request_total{job=\"kube-apiserver\"}[3h]))\n    )\n) > 0",
           "format": "table",
           "instant": true,
           "range": false,
@@ -574,7 +574,7 @@
           "type": "prometheus",
           "uid": "$ds_prometheus"
         },
-        "definition": "label_values(apiserver_requested_deprecated_apis, removed_release)",
+        "definition": "label_values(apiserver_requested_deprecated_apis{job=\"kube-apiserver\"}, removed_release)",
         "hide": 0,
         "includeAll": false,
         "label": "Desired K8s version",
@@ -582,7 +582,7 @@
         "name": "k8s",
         "options": [],
         "query": {
-          "query": "label_values(apiserver_requested_deprecated_apis, removed_release)",
+          "query": "label_values(apiserver_requested_deprecated_apis{job=\"kube-apiserver\"}, removed_release)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,

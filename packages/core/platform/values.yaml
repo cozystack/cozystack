@@ -87,7 +87,7 @@ migrations:
   # refuses to advance past a migration file missing from the image (exit 1), so
   # a stale pin fails loudly rather than silently skipping the etcd adoption.
   image: ghcr.io/cozystack/cozystack/platform-migrations:v1.6.0@sha256:6777042e3e9c6bad76e7d96fb64baa115061975f39061cb3ede84e21d0e2213f
-  targetVersion: 72
+  targetVersion: 73
   # Adopt legacy etcd clusters onto the v1alpha2 operator WITHOUT the mandatory
   # pre-adoption safety snapshot (migration 50). Leave false unless migration 50
   # has actually refused to proceed and you accept the risk: adoption rewires
@@ -897,6 +897,9 @@ monitoring:
   # (default false; the standard install enables it out-of-band). The default
   # here is true only to preserve the historical always-create behaviour;
   # operators MUST set it to match their actual Tenant/root spec.monitoring.
+  # It also picks the store the platform reads SeaweedFS bucket sizes and the
+  # Postgres autoscaling metrics from: tenant-root's when true. Left true
+  # without monitoring in the root tenant, bucket sizes stop updating.
   rootEnabled: true
   # The rate, in bytes per second counted uncompressed and before the
   # collector samples, at which each tenant using shared-central tracing may
@@ -927,10 +930,12 @@ monitoring:
   #   platformSeries);
   # - Fluent Bit keeps a copy of platform component logs (platformLogs) in
   #   tenant-root;
-  # - the observability proxy is not covered: it reads metrics from
-  #   tenant-root, so it finds only platformSeries of these namespaces.
+  # - the observability proxy reads the metrics of these namespaces from the
+  #   stores of the tenant the same label names. Series written to
+  #   tenant-root before the switch stay there until its retention ends and
+  #   the proxy no longer finds them.
   # Off, the series of tenants with their own stack reach only tenant-root,
-  # which keeps every series of them.
+  # which keeps every series of them, and the proxy reads them there.
   # Either way, tenant-root no longer keeps the logs and metrics of a tenant
   # without Monitoring of its own whose nearest Monitoring is tenant-root's:
   # only their platformLogs and platformSeries stay there. A tenant that

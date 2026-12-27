@@ -74,7 +74,7 @@ alerta:
   enabled: true
   # Alerta respun on a patched base (images/alerta); `make image` replaces this
   # upstream default with the cozystack build.
-  image: docker.io/alerta/alerta-web:9.1.0@sha256:693845fb8a95a483c8c9d560786f661f5b6198e5ea0baa6ddf368a7e53c94f39
+  image: docker.io/alerta/alerta-web:9.3.0@sha256:837e52b53141b9dbdd676ea74002e4849de9ccb2c2987ca6b204eedf19cee90f
   storage: 10Gi
   storageClassName: ""
   resources:
@@ -169,12 +169,12 @@ oidc:
     ## `enabled: false`, so an inline map without an explicit
     ## `enabled: "true"` is inert — remember to set it.
     ##
-    ## The chart merges TWO chart-forced settings on top of this map so
-    ## the users-Job contract holds:
-    ##   * `skip_org_role_sync: "true"` (login never overwrites the
-    ##     Job's org-role assignments);
-    ##   * `oauth_allow_insecure_email_lookup: "true"` (OIDC identity
-    ##     binds to the pre-provisioned local account by email).
+    ## The chart forces TWO settings so the users-Job contract holds:
+    ##   * `skip_org_role_sync: "true"`, merged on top of this map (login
+    ##     never overwrites the Job's org-role assignments);
+    ##   * `oauth_allow_insecure_email_lookup: "true"`, set in Grafana's
+    ##     `[auth]` section (OIDC identity binds to the pre-provisioned
+    ##     local account by email).
     ## These two keys cannot be overridden — set them explicitly here
     ## and the chart still wins. `role_attribute_path` would be dead
     ## config; the Job manages roles.

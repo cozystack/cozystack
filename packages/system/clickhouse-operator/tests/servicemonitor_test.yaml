@@ -1,0 +1,30 @@
+suite: clickhouse-operator ServiceMonitor
+templates:
+  - charts/altinity-clickhouse-operator/templates/servicemonitor.yaml
+
+release:
+  name: clickhouse-operator
+  namespace: cozy-clickhouse-operator
+
+tests:
+  # The proxy's application root finds the exporter's series by exported_pod.
+  - it: derives exported_pod from the host's Service name
+    asserts:
+      - equal:
+          path: spec.endpoints[0].port
+          value: clickhouse-metrics
+      - equal:
+          path: spec.endpoints[0].metricRelabelings
+          value:
+            - sourceLabels: [hostname]
+              regex: '(chi-[^.]+)\..+'
+              targetLabel: exported_pod
+              replacement: $1-0
+
+  - it: leaves the operator's own metrics alone
+    asserts:
+      - equal:
+          path: spec.endpoints[1].port
+          value: operator-metrics
+      - notExists:
+          path: spec.endpoints[1].metricRelabelings

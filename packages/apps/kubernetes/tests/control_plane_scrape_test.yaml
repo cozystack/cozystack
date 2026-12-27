@@ -48,6 +48,12 @@ tests:
           path: spec.secretName
           value: kubernetes-alpha-monitoring-client
       - equal:
+          path: spec.duration
+          value: 48h
+      - equal:
+          path: spec.renewBefore
+          value: 24h
+      - equal:
           path: spec.issuerRef.name
           value: kubernetes-alpha-ca
 

@@ -26,7 +26,9 @@ observabilityProxy:
     # Off, every namespace is read from the root tenant's stores. Either
     # way a tenant namespace with no store of its own, and none to fall
     # back to below the root tenant, is answered 409 "project has no
-    # telemetry store". Turn it on only where the cluster vmagent routes
+    # telemetry store", unless every selector of the request names a
+    # kubevirt_vmi_* series: the root tenant's stores keep those of every
+    # tenant's VMs. Turn it on only where the cluster vmagent routes
     # tenant series to those stores. Series written to the root tenant's
     # stores before that stay there and are no longer read for a tenant that
     # has its own. Every tenant's stores must carry the names and short-term
@@ -47,7 +49,10 @@ observabilityProxy:
   # Durations need a unit (60s, not 60). The proxy exits at startup when
   # metrics-max-timeout is not below request-timeout (unless that is 0),
   # logs-default-limit is above logs-max-limit, or logs-default-range is
-  # above logs-max-range, so change both of a pair together.
+  # above logs-max-range, so change both of a pair together. The Ingress
+  # ends a request that sends no bytes for 6 minutes, whatever
+  # request-timeout is; a response that keeps sending is bound by
+  # request-timeout only.
   limits: {}
   resources:
     requests:

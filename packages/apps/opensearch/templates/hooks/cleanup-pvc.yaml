@@ -1,3 +1,7 @@
+{{- /* The configured wildcard Secret belongs to the platform, even when its
+       name is one of these. */}}
+{{- $wildcard := index (.Values._cluster | default dict) "wildcard-secret-name" | default "" }}
+{{- $secrets := without (list (printf "%s.http-ca" .Release.Name) (printf "%s-http-server" .Release.Name) (printf "%s-dashboards-server" .Release.Name)) $wildcard }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -52,12 +56,26 @@ spec:
             - -c
             - |
               set -u
+              failed=0
               echo "Deleting orphaned PVCs for {{ .Release.Name }}..."
               if ! kubectl delete pvc -n {{ .Release.Namespace }} -l opster.io/opensearch-cluster={{ .Release.Name }} --ignore-not-found --wait=false; then
                 echo "ERROR: failed to delete PVCs matching opster.io/opensearch-cluster={{ .Release.Name }} in {{ .Release.Namespace }}; orphaned PVCs may remain" >&2
+                failed=1
+              fi
+              # cert-manager runs without --enable-certificate-owner-ref, so the
+              # Secrets of the Certificates in certmanager.yaml, the CA private
+              # key among them, outlive the release. They are listed whatever
+              # tls.issuer and dashboards.enabled say now, since an earlier
+              # revision may have issued them.
+              echo "Deleting orphaned TLS Secrets for {{ .Release.Name }}..."
+              if ! kubectl delete secret --namespace {{ .Release.Namespace }} --ignore-not-found {{ join " " $secrets }}; then
+                echo "ERROR: failed to delete TLS Secrets of {{ .Release.Name }} in {{ .Release.Namespace }} ({{ join " " $secrets }}); their private keys may remain" >&2
+                failed=1
+              fi
+              if [ "$failed" -ne 0 ]; then
                 exit 1
               fi
-              echo "PVC deletion requested for {{ .Release.Name }}; the claims are released once their pods have stopped."
+              echo "TLS Secrets deleted and PVC deletion requested for {{ .Release.Name }}; the claims are released once their pods have stopped."
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -90,6 +108,13 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "delete"]
+    resourceNames:
+{{- range $secrets }}
+      - {{ . }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

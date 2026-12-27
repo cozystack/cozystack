@@ -83,6 +83,10 @@ func nameBranch(scope, label string, names []string) string {
 // the scrape class stamps the exporter's own lineage. Every branch carries
 // the namespace scope, so their OR stays inside it.
 //
+// An exporter that names the pod some other way needs a relabeling to
+// exported_pod, as the ClickHouse operator's has; without one its series
+// stay on the namespace root.
+//
 // Within the namespace this narrows, it does not isolate: the identity and
 // the pod and PVC lists come from lineage labels that the lineage webhook
 // keeps as set on an object it finds no owner for, and the pod and PVC

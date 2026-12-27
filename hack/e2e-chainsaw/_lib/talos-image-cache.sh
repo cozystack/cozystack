@@ -33,14 +33,14 @@ TALOS_IMAGE_CACHE_PROBE_NS="${TALOS_IMAGE_CACHE_PROBE_NS:-tenant-test}"
 TALOS_IMAGE_CACHE_PROBE_POD="${TALOS_IMAGE_CACHE_PROBE_POD:-talos-image-cache-probe}"
 
 # talos_image_cache_seeds: the <schematicID>/<version> pairs the mirror seeds,
-# space-separated. The candidate's
-# packages/apps/kubernetes-nodes/files/worker-defaults.json always;
+# space-separated. The candidate's platform class talos, from
+# packages/system/kubernetes-worker-classes/files/worker-defaults.json, always;
 # in a required worker upgrade also the pinned baseline's kubernetes and
 # kubernetes-nodes charts, where they name one, because the custom pool boots
 # the baseline's image through the same mirror, and the mirror answers 404 for
 # an image it was not seeded with. Fails when the candidate pair cannot be read.
 talos_image_cache_seeds() {
-  _ticc_seeds=$(_talos_image_cache_pair packages/apps/kubernetes-nodes/files/worker-defaults.json) || return 1
+  _ticc_seeds=$(_talos_image_cache_pair packages/system/kubernetes-worker-classes/files/worker-defaults.json) || return 1
   if [ "${COZY_WORKER_UPGRADE_MODE:-off}" = required ]; then
     for _ticc_values in _out/worker-upgrade-baseline/packages/apps/kubernetes/values.yaml _out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml; do
       _ticc_pair=$(_talos_image_cache_pair "$_ticc_values") || continue

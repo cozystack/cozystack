@@ -10,9 +10,8 @@ if [ "$command" = deadline ]; then
 fi
 if [ "$command" = defaults ]; then
   # defaults SCENARIO BASELINE_VALUES writes a worker upgrade run's candidate
-  # into this tree: both copies of the Talos defaults, which
-  # check-worker-image-catalog-defaults.bats keeps equal, become the baseline
-  # pool chart's, moved in the moved run.
+  # into this tree: both copies of the Talos defaults become the baseline pool
+  # chart's, moved in the moved run.
   talos=$(yq --exit-status --output-format=json '.talos | select(tag == "!!map")' "${3:?expected the baseline kubernetes-nodes values}")
   case "$bundle" in
     equal) ;;

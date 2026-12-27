@@ -34,7 +34,7 @@ tests:
       - notExists:
           path: metadata.annotations["workerclasses.cozystack.io/class"]
 
-  - it: records for a pool on the chart defaults the spec the platform class talos has
+  - it: records the spec of a pool on the chart defaults
     documentSelector: {path: kind, value: MachineDeployment}
     asserts:
       - matchRegex:

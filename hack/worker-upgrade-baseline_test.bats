@@ -249,7 +249,8 @@ fixture_prepare() {
   git -C "$repo" tag v9.9.6
   fixture_bundle "$(git -C "$repo" rev-parse HEAD)" v9.9.6 > "$tmp/bundle"
   (cd "$repo" && bash "$root/hack/worker-upgrade-inputs.sh" prepare "$tmp/bundle" _out/worker-upgrade-baseline)
-  printf '{"talos":{"schematicID":"candidate","version":"v1.14.0"}}\n' > "$repo/packages/apps/kubernetes-nodes/files/worker-defaults.json"
+  mkdir -p "$repo/packages/system/kubernetes-worker-classes/files"
+  printf '{"talos":{"schematicID":"candidate","version":"v1.14.0"}}\n' > "$repo/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
   rc=0; output=$(cd "$repo" && COZY_WORKER_UPGRADE_MODE=required sh -c '. "$1"; talos_image_cache_seeds' _ "$root/hack/e2e-chainsaw/_lib/talos-image-cache.sh") || rc=$?
   [ "$rc" -eq 0 ]
   [ "$output" = "candidate/v1.14.0 parent/v1.13.5 nodes/v1.13.6" ]

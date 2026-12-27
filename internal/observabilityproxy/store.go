@@ -35,7 +35,8 @@ const monitoringLabel = "namespace.cozystack.io/monitoring"
 
 // ErrNoStore is the answer for a tenant namespace whose logs and metrics no
 // store of its tenant holds. The root tenant's stores keep only the copies
-// the platform reads, so they are not read in its stead.
+// the platform reads, so they are not read in its stead, except for the
+// series of the namespace's VMs (vmScope).
 var ErrNoStore = errors.New("project has no telemetry store")
 
 // StoreResolver maps a namespace to the tenant namespace whose stores hold
@@ -54,12 +55,13 @@ func NewStoreResolver(namespaces corev1listers.NamespaceLister, synced func() bo
 }
 
 // Resolve answers ErrNoStore for a tenant namespace with no store of its
-// own and no ancestor below the root tenant that has one. It answers the root
-// tenant for the root tenant's own namespace, for a namespace without the
-// label (the platform's), and for a namespace that no longer exists,
-// because its label went with it. Lines it wrote while routed to another
-// tenant's store are not found there; reading them needs routing history
-// the proxy does not keep.
+// own and no ancestor below the root tenant that has one; what of it may
+// still be read from the root tenant's stores is up to the caller. It
+// answers the root tenant for the root tenant's own namespace, for a
+// namespace without the label (the platform's), and for a namespace that
+// no longer exists, because its label went with it. Lines it wrote while
+// routed to another tenant's store are not found there; reading them needs
+// routing history the proxy does not keep.
 func (r *StoreResolver) Resolve(namespace string) (string, error) {
 	// Before the first list every namespace looks gone, which would send
 	// a labeled one to the root store; readiness alone does not stop a

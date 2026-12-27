@@ -7,8 +7,9 @@
 # the class's bootstrapConfig reaches only the installer written into the worker
 # machineconfig. The chart compares the two only through the talos-<version> tag
 # this script adds, so the template is built here from the Talos version and
-# schematic in packages/apps/kubernetes-nodes/files/worker-defaults.json, and
-# the script ends by printing a WorkerClass that names both.
+# schematic of the platform class talos, in
+# packages/system/kubernetes-worker-classes/files/worker-defaults.json, and the
+# script ends by printing a WorkerClass that names both.
 #
 # Two images that look right are not:
 # - the platform release's nocloud-amd64.raw.xz is the bare-metal node image.
@@ -18,7 +19,7 @@
 # - the openstack image the kubevirt substrate imports ignores the nocloud ISO
 #   capmox hands the bootstrap data over on, and the worker never joins.
 #
-# The chart's default schematic carries qemu-guest-agent, whose service waits
+# The default schematic carries qemu-guest-agent, whose service waits
 # the same way for the agent's virtio port. Proxmox adds that port only to a VM
 # with the agent enabled, so the template is created with it on.
 #
@@ -35,8 +36,8 @@
 #   COZY_TALOS_INSTALLER_REPOSITORY
 #     default to talos.version, talos.schematicID, talos.imageFactoryURL and
 #     talos.installerRepository of
-#     packages/apps/kubernetes-nodes/files/worker-defaults.json. A WorkerClass
-#     with other values needs a template built with them.
+#     packages/system/kubernetes-worker-classes/files/worker-defaults.json. A
+#     WorkerClass with other values needs a template built with them.
 #   COZY_TEMPLATE_TAGS       comma-separated, default
 #                            cozystack,talos,talos-<version>,schematic-<8 chars>
 #   COZY_TEMPLATE_DISK_SIZE  default 20G. capmox clones the disk at the size the
@@ -53,7 +54,7 @@
 #   COZY_PVE_SSH_KEY         default ~/.ssh/id_ed25519
 set -eu
 
-VALUES="$(cd "$(dirname "$0")/.." && pwd)/packages/apps/kubernetes-nodes/files/worker-defaults.json"
+VALUES="$(cd "$(dirname "$0")/.." && pwd)/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
 
 die() { printf 'proxmox-talos-template: %s\n' "$*" >&2; exit 1; }
 

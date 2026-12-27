@@ -201,6 +201,12 @@ assert_output_graph_error() {
     assert_contains_package "$drop" cozystack.backupstrategy-controller
 }
 
+@test "clickhouse keeps the address substrate its attachment draws from" {
+    output=$(hack/select-install.sh clickhouse)
+    assert_contains_package "$output" cozystack.address-controller
+    assert_contains_package "$output" cozystack.metallb-iad
+}
+
 @test "gateway keeps the pod admission webhook used by its churn test" {
     output=$(hack/select-install.sh gateway)
     assert_contains_package "$output" cozystack.kubeovn-webhook

@@ -781,10 +781,16 @@ func restoreJobOf(name, backupName string, phase backupsv1alpha1.RestoreJobPhase
 	}
 }
 
-// operatorRestoreOf is a k8s.mariadb.com/Restore reading the dump of the
-// operator Backup backupRef, with the given Complete condition.
+// restoreTargetDB is the MariaDB every operatorRestoreOf restores into.
+const restoreTargetDB = "mariadb-db"
+
+// operatorRestoreOf is a k8s.mariadb.com/Restore a RestoreJob created, into
+// restoreTargetDB, reading the dump of the operator Backup backupRef, with the
+// given Complete condition.
 func operatorRestoreOf(name, backupRef string, complete *metav1.Condition) *mariadbtypes.Restore {
-	restore := &mariadbtypes.Restore{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: name}}
+	restore := &mariadbtypes.Restore{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: name,
+		Labels: map[string]string{backupsv1alpha1.OwningJobNameLabel: "rj", backupsv1alpha1.OwningJobNamespaceLabel: "tenant"}}}
+	restore.Spec.MariaDBRef.Name = restoreTargetDB
 	if backupRef != "" {
 		restore.Spec.BackupRef = &mariadbtypes.BackupReference{Name: backupRef}
 	}
@@ -792,6 +798,10 @@ func operatorRestoreOf(name, backupRef string, complete *metav1.Condition) *mari
 		restore.Status.Conditions = []metav1.Condition{*complete}
 	}
 	return restore
+}
+
+func operatorMariaDB(namespace, name string) *mariadbtypes.MariaDB {
+	return &mariadbtypes.MariaDB{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 }
 
 func restoreComplete(status metav1.ConditionStatus, reason string) *metav1.Condition {
@@ -812,7 +822,7 @@ func TestCleanupMariaDBBackup_WaitsForAnOperatorRestoreOfItsDump(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bucket := &fakeS3Bucket{}
 			r, rec := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace(),
-				restoreJobOf("rj", "bk", backupsv1alpha1.RestoreJobPhaseFailed), operatorRestoreOf("rj-abcde", "op-bk", cond))
+				restoreJobOf("rj", "bk", backupsv1alpha1.RestoreJobPhaseFailed), operatorRestoreOf("rj-abcde", "op-bk", cond), operatorMariaDB("tenant", restoreTargetDB))
 			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
 			if err != nil || !requeues(res) || len(bucket.removed) != 0 || !operatorBackupExists(t, r.Client) {
 				t.Fatalf("got res=%+v err=%v removed=%v, want the Backup held while the operator Restore runs", res, err, bucket.removed)
@@ -831,7 +841,8 @@ func TestCleanupMariaDBBackup_WaitsForAnOperatorRestoreOfItsDump(t *testing.T) {
 	for name, restore := range released {
 		t.Run(name, func(t *testing.T) {
 			bucket := &fakeS3Bucket{}
-			r, _ := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace(), restore)
+			r, _ := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace(),
+				restore, operatorMariaDB("tenant", restoreTargetDB))
 			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
 			if err != nil || requeues(res) || len(bucket.removed) != 1 {
 				t.Fatalf("got res=%+v err=%v removed=%v, want the dump deleted", res, err, bucket.removed)
@@ -841,7 +852,7 @@ func TestCleanupMariaDBBackup_WaitsForAnOperatorRestoreOfItsDump(t *testing.T) {
 	t.Run("one the cache has not seen yet", func(t *testing.T) {
 		bucket := &fakeS3Bucket{}
 		r, _ := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace())
-		r.APIReader = newMariaDBStrategyTestClient(t, operatorRestoreOf("rj-abcde", "op-bk", nil))
+		r.APIReader = newMariaDBStrategyTestClient(t, operatorRestoreOf("rj-abcde", "op-bk", nil), operatorMariaDB("tenant", restoreTargetDB))
 		res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
 		if err != nil || !requeues(res) || len(bucket.removed) != 0 {
 			t.Fatalf("got res=%+v err=%v removed=%v, want the Backup held", res, err, bucket.removed)
@@ -862,6 +873,176 @@ func TestCleanupMariaDBBackup_WaitsForAnOperatorRestoreOfItsDump(t *testing.T) {
 			t.Fatalf("err=%v removed=%v, want the error returned and nothing deleted", err, bucket.removed)
 		}
 	})
+}
+
+// A Restore whose MariaDB is gone stays Complete=False for good, so waiting
+// for it would hold the Backup forever. Its Job can still be running, and it
+// resumes when a MariaDB of that name is created again, then restoring the
+// nearest other dump if its own is gone. So it is deleted, and the dump only
+// after it.
+func TestCleanupMariaDBBackup_DeletesAnOperatorRestoreWhoseMariaDBIsGone(t *testing.T) {
+	restoreKey := client.ObjectKey{Namespace: "tenant", Name: "rj-abcde"}
+	gone := map[string]*metav1.Condition{
+		"marked MariaDB not found": {Type: mariadbtypes.ConditionTypeComplete, Status: metav1.ConditionFalse, Reason: "Failed",
+			Message: "MariaDB not found", LastTransitionTime: metav1.Now()},
+		"not yet reconciled":   nil,
+		"running when it went": restoreComplete(metav1.ConditionFalse, mariadbtypes.ConditionReasonJobRunning),
+	}
+	for name, cond := range gone {
+		t.Run(name, func(t *testing.T) {
+			// The API server keeps an object deleted in the foreground, with
+			// this finalizer, until its dependents are gone.
+			restore := operatorRestoreOf(restoreKey.Name, "op-bk", cond)
+			restore.Finalizers = []string{metav1.FinalizerDeleteDependents}
+			var policies []metav1.DeletionPropagation
+			c := interceptor.NewClient(newMariaDBStrategyTestClient(t, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace(),
+				restore, operatorMariaDB("tenant", "another-db")).(client.WithWatch), interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*mariadbtypes.Restore); ok {
+						applied := (&client.DeleteOptions{}).ApplyOptions(opts)
+						if applied.PropagationPolicy == nil {
+							t.Fatal("Restore deleted with no propagation policy")
+						}
+						policies = append(policies, *applied.PropagationPolicy)
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			bucket := &fakeS3Bucket{}
+			r, rec := cleanupReconcilerWithClient(c, bucket)
+			for _, pass := range []string{"deleting the Restore", "waiting for its Job"} {
+				res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+				if err != nil || !requeues(res) || len(bucket.removed) != 0 || !operatorBackupExists(t, r.Client) {
+					t.Fatalf("%s: got res=%+v err=%v removed=%v, want the Backup held and nothing of it deleted", pass, res, err, bucket.removed)
+				}
+				if events := drainEvents(rec); !hasEvent(events, "Normal ArtifactCleanupWaiting") || !strings.Contains(strings.Join(events, "\n"), "k8s.mariadb.com/Restore rj-abcde") ||
+					!strings.Contains(strings.Join(events, "\n"), mariadbSkipArtifactCleanupAnnotation) {
+					t.Errorf("%s: events = %v, want a Normal ArtifactCleanupWaiting naming the Restore and the skip annotation", pass, events)
+				}
+			}
+			if len(policies) != 1 || policies[0] != metav1.DeletePropagationForeground {
+				t.Fatalf("Restore deletes = %v, want one, in the foreground", policies)
+			}
+			live := &mariadbtypes.Restore{}
+			if err := c.Get(context.Background(), restoreKey, live); err != nil {
+				t.Fatal(err)
+			}
+			live.Finalizers = nil
+			if err := c.Update(context.Background(), live); err != nil {
+				t.Fatal(err)
+			}
+			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+			if err != nil || requeues(res) || len(bucket.removed) != 1 || operatorBackupExists(t, r.Client) {
+				t.Fatalf("got res=%+v err=%v removed=%v, want the dump and the operator Backup deleted once the Restore is gone", res, err, bucket.removed)
+			}
+		})
+	}
+
+	fromAnotherNamespace := operatorRestoreOf(restoreKey.Name, "op-bk", nil)
+	fromAnotherNamespace.Spec.MariaDBRef.Namespace = "elsewhere"
+	notOurs := operatorRestoreOf(restoreKey.Name, "op-bk", nil)
+	notOurs.Labels = nil
+	for name, tc := range map[string]struct {
+		restore *mariadbtypes.Restore
+		mariadb *mariadbtypes.MariaDB
+		deleted bool
+	}{
+		// mariadb-operator resolves mariaDbRef.namespace when it is set.
+		"kept: MariaDB in the namespace its ref names":               {fromAnotherNamespace, operatorMariaDB("elsewhere", restoreTargetDB), false},
+		"deleted: MariaDB only in a namespace its ref does not name": {fromAnotherNamespace, operatorMariaDB("tenant", restoreTargetDB), true},
+		"kept: not created by a RestoreJob":                          {notOurs, operatorMariaDB("tenant", "another-db"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bucket := &fakeS3Bucket{}
+			r, _ := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace(), tc.restore.DeepCopy(), tc.mariadb)
+			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+			if err != nil || !requeues(res) || len(bucket.removed) != 0 {
+				t.Fatalf("got res=%+v err=%v removed=%v, want the Backup held", res, err, bucket.removed)
+			}
+			if err := r.Get(context.Background(), restoreKey, &mariadbtypes.Restore{}); apierrors.IsNotFound(err) != tc.deleted {
+				t.Fatalf("get Restore: %v, want deleted=%v", err, tc.deleted)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		mariadb  string
+		wantLeft int
+	}{
+		"all of several are deleted":         {"another-db", 0},
+		"none is deleted while another runs": {"live-db", 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			last := operatorRestoreOf("rj-c", "op-bk", nil)
+			last.Spec.MariaDBRef.Name = "live-db"
+			bucket := &fakeS3Bucket{}
+			r, _ := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace(),
+				operatorRestoreOf("rj-a", "op-bk", nil), operatorRestoreOf("rj-b", "op-bk", nil), last, operatorMariaDB("tenant", tc.mariadb))
+			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+			if err != nil || !requeues(res) || len(bucket.removed) != 0 {
+				t.Fatalf("got res=%+v err=%v removed=%v, want the Backup held", res, err, bucket.removed)
+			}
+			left := &mariadbtypes.RestoreList{}
+			if err := r.List(context.Background(), left); err != nil {
+				t.Fatal(err)
+			}
+			if len(left.Items) != tc.wantLeft {
+				t.Fatalf("%d Restores left, want %d", len(left.Items), tc.wantLeft)
+			}
+		})
+	}
+	t.Run("one already gone by the delete is no error", func(t *testing.T) {
+		bucket := &fakeS3Bucket{}
+		r, _ := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace())
+		r.APIReader = newMariaDBStrategyTestClient(t, operatorRestoreOf(restoreKey.Name, "op-bk", nil))
+		res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+		if err != nil || !requeues(res) || len(bucket.removed) != 0 {
+			t.Fatalf("got res=%+v err=%v removed=%v, want the Backup held", res, err, bucket.removed)
+		}
+	})
+	t.Run("a MariaDB the cache has not seen yet keeps it", func(t *testing.T) {
+		bucket := &fakeS3Bucket{}
+		restore := operatorRestoreOf(restoreKey.Name, "op-bk", nil)
+		r, _ := cleanupReconciler(t, bucket, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"), tenantNamespace(), restore.DeepCopy())
+		r.APIReader = newMariaDBStrategyTestClient(t, restore, operatorMariaDB("tenant", restoreTargetDB))
+		res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+		if err != nil || !requeues(res) || len(bucket.removed) != 0 {
+			t.Fatalf("got res=%+v err=%v removed=%v, want the Backup held", res, err, bucket.removed)
+		}
+		if err := r.Get(context.Background(), restoreKey, &mariadbtypes.Restore{}); err != nil {
+			t.Fatalf("get Restore: %v, want it kept", err)
+		}
+	})
+	failed := errors.New("etcdserver: request timed out")
+	for name, funcs := range map[string]interceptor.Funcs{
+		"a failed read of the MariaDB deletes nothing": {
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*mariadbtypes.MariaDB); ok {
+					return failed
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		},
+		"a failed delete of the Restore keeps the dump": {
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*mariadbtypes.Restore); ok {
+					return failed
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bucket := &fakeS3Bucket{}
+			r, _ := cleanupReconcilerWithClient(interceptor.NewClient(newMariaDBStrategyTestClient(t, cleanupOperatorBackup(t), s3CredsSecret("tenant", "creds"),
+				tenantNamespace(), operatorRestoreOf(restoreKey.Name, "op-bk", nil)).(client.WithWatch), funcs), bucket)
+			if _, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName)); !errors.Is(err, failed) || len(bucket.removed) != 0 || !operatorBackupExists(t, r.Client) {
+				t.Fatalf("err=%v removed=%v, want the error returned and nothing deleted", err, bucket.removed)
+			}
+			if err := r.Get(context.Background(), restoreKey, &mariadbtypes.Restore{}); err != nil {
+				t.Fatalf("get Restore: %v, want it kept", err)
+			}
+		})
+	}
 }
 
 func TestCleanupMariaDBBackup_WaitsForARestoreFromIt(t *testing.T) {
