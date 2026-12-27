@@ -110,36 +110,48 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 		return r.releaseCNPGArchive(ctx, backup, name, archive.String(), "it is not in the platform bucket, or the platform credentials cannot be read")
 	}
 
-	// In a namespace that is going away nothing is left to restore, and
-	// holding the Backup would hold the namespace: its base backup goes, and
-	// the folder is left to the sweeper.
+	record := func() error {
+		return r.createCNPGArchiveRecord(ctx, archive, backup.Namespace, cluster,
+			func() (string, error) { return string(conn.CAPEM), nil })
+	}
+
+	// Holding the Backup would hold a namespace that is going away. What reads
+	// it may be in another namespace, so the data is left to the sweeper.
 	terminating, err := r.namespaceTerminating(ctx, backup.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	var user string
+	var user, busy string
 	usage, err := r.readCNPGArchiveUsage(ctx)
 	switch {
 	case err != nil && !terminating:
 		return ctrl.Result{}, err
 	case err != nil:
-		user = err.Error()
+		busy = "something that could not be read (" + err.Error() + ")"
 	default:
-		busy := usage.reader(archive, backup.Namespace)
+		busy = usage.reader(archive, backup.Namespace)
 		if busy == "" {
 			busy = usage.backupJob(backup.Namespace, backup.Spec.ApplicationRef.Kind, backup.Spec.ApplicationRef.Name)
 		}
-		if busy != "" && !terminating {
-			if r.Recorder != nil {
-				r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
-					"%s may still need this Backup; its data is deleted after that. Annotate the Backup %s=true to release it now and leave the data",
-					busy, cnpgSkipArtifactCleanupAnnotation)
-			}
-			return ctrl.Result{RequeueAfter: cnpgCleanupRetryInterval}, nil
+		user = usage.user(archive, backup.Namespace, backup)
+	}
+	if busy != "" && terminating {
+		if err := record(); err != nil {
+			return ctrl.Result{}, err
 		}
-		if user = usage.user(archive, backup.Namespace, backup); user == "" {
-			user = busy
+		if r.ArchiveRecordsNamespace == "" || !cnpgOneTimeServerName.MatchString(archive.serverName) {
+			return r.releaseCNPGArchive(ctx, backup, name, archive.String(), "the namespace is terminating while "+busy+" may read it")
 		}
+		logger.Info("leaving the data of a Postgres Backup to the sweeper", "backup", backup.Name, "location", archive.String(), "usedBy", busy)
+		return ctrl.Result{}, r.deleteCNPGBackup(ctx, backup, name)
+	}
+	if busy != "" {
+		if r.Recorder != nil {
+			r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
+				"%s may still need this Backup; its data is deleted after that. Annotate the Backup %s=true to release it now and leave the data",
+				busy, cnpgSkipArtifactCleanupAnnotation)
+		}
+		return ctrl.Result{RequeueAfter: cnpgCleanupRetryInterval}, nil
 	}
 	if user == "" && !cnpgOneTimeServerName.MatchString(archive.serverName) {
 		user = "any later application of the same name"
@@ -156,15 +168,19 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 
 	prefix := archive.prefix()
 	if user != "" {
-		if err := r.createCNPGArchiveRecord(ctx, archive, backup.Namespace, cluster,
-			func() (string, error) { return string(conn.CAPEM), nil }); err != nil {
+		if err := record(); err != nil {
 			return ctrl.Result{}, err
 		}
 		op := &cnpgtypes.Backup{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: name}, op); err != nil {
 			if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
-				// The retention policy deletes it together with its base backup.
-				logger.Info("the cnpg.io/Backup of a Postgres Backup is gone, and its base backup with it", "backup", backup.Name, "folderUsedBy", user)
+				// The retention policy deletes it together with its base
+				// backup, but so can an administrator without it.
+				if r.ArchiveRecordsNamespace == "" || !cnpgOneTimeServerName.MatchString(archive.serverName) {
+					return r.releaseCNPGArchive(ctx, backup, name, archive.String(),
+						fmt.Sprintf("cnpg.io/Backup %s, which names its base backup, is gone, and %s uses the folder", name, user))
+				}
+				logger.Info("the cnpg.io/Backup of a Postgres Backup is gone; what it left goes with the folder", "backup", backup.Name, "folderUsedBy", user)
 				return ctrl.Result{}, nil
 			}
 			return ctrl.Result{}, err

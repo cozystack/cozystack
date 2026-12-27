@@ -276,6 +276,35 @@ func TestCNPGArchiveSweeper_StorageMovedKeepsTheRecord(t *testing.T) {
 	}
 }
 
+// The folder comes into use between the look at the start of a pass and the
+// delete.
+func TestCNPGArchiveSweeper_LooksAgainBeforeTheDelete(t *testing.T) {
+	cluster, store := pgArchiving(pgServer)
+	e := newSweepEnv(t, cluster, store, pgCA())
+	e.sweep(0)
+	e.delete(cluster)
+	e.sweep(0)
+	good, looks := e.s.Backups.Client, 0
+	e.s.Backups.Client = interceptor.NewClient(good.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := l.(*cnpgtypes.ClusterList); ok {
+				if looks++; looks == 2 {
+					back := pgCluster("Setting up primary", pgServer, "")
+					if err := good.Create(ctx, back); err != nil {
+						return err
+					}
+				}
+			}
+			return c.List(ctx, l, opts...)
+		},
+	})
+	e.sweep(time.Hour)
+	if looks != 2 {
+		t.Fatalf("%d looks, want 2", looks)
+	}
+	e.wantKeys(pgKeys())
+}
+
 func TestCNPGArchiveSweeper_StorageDownKeepsTheRecord(t *testing.T) {
 	cluster, store := pgArchiving(pgServer)
 	e := newSweepEnv(t, cluster, store, pgCA())

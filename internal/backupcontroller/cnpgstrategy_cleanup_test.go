@@ -4,6 +4,7 @@ package backupcontroller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,11 +12,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
@@ -147,19 +150,20 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		return b
 	}
 	cases := []struct {
-		name   string
-		backup *backupsv1alpha1.Backup
-		objs   []client.Object
-		noOp   bool
-		noCred bool
-		dying  bool
-		keys   []string
-		kept   bool
-		moved  bool
-		fail   error
-		want   []string
-		held   bool
-		event  string
+		name    string
+		backup  *backupsv1alpha1.Backup
+		objs    []client.Object
+		noOp    bool
+		noCred  bool
+		dying   bool
+		missing string
+		keys    []string
+		kept    bool
+		moved   bool
+		fail    error
+		want    []string
+		held    bool
+		event   string
 	}{
 		{name: "last backup of a deleted application: the whole folder goes", want: folderGone},
 		{name: "last backup without its operator Backup", noOp: true, want: folderGone},
@@ -224,7 +228,20 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "no server name", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a server name that is a path", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "../other" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a serverName a later application can reuse keeps the folder", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), keys: []string{"tenant/app/plain/base/20261227T010000/data.tar.gz", "tenant/app/plain/wals/1.gz"}, want: []string{"tenant/app/plain/wals/1.gz"}},
-		{name: "a restore in a namespace going away does not hold it", dying: true, objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: baseGone},
+		{name: "a restore in a namespace going away does not hold it", dying: true, objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys()},
+		{name: "a recovery in another namespace, in a namespace going away", dying: true, objs: []client.Object{func() client.Object {
+			c := pgRecovering("Setting up primary")
+			c.Namespace = "elsewhere"
+			return c
+		}()}, want: pgKeys()},
+		{name: "the same under a serverName the sweeper leaves", dying: true, backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "a recovery whose source the chart dropped holds it", objs: []client.Object{func() client.Object {
+			c := pgRecovering("Setting up primary")
+			c.Spec.Bootstrap.Recovery.Source, c.Spec.ExternalClusters = "", nil
+			return c
+		}()}, want: pgKeys(), held: true},
+		{name: "a kind that is not served keeps the WAL", missing: "PostgresList", want: baseGone},
+		{name: "no operator Backup under a serverName the sweeper leaves", noOp: true, backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "skip annotation", backup: edit(func(b *backupsv1alpha1.Backup) {
 			b.Annotations = map[string]string{cnpgSkipArtifactCleanupAnnotation: "true"}
 		}), want: pgKeys()},
@@ -257,6 +274,16 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			}
 
 			r.ArchiveRecordsNamespace = "cozy-backup-controller"
+			if tc.missing != "" {
+				r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+						if strings.HasSuffix(fmt.Sprintf("%T", l), "."+tc.missing) {
+							return &apimeta.NoKindMatchError{}
+						}
+						return c.List(ctx, l, opts...)
+					},
+				})
+			}
 			if tc.keys != nil {
 				folder.keys = tc.keys
 			}
@@ -312,6 +339,7 @@ func TestReconcileCNPGRestore_BackupBeingDeleted(t *testing.T) {
 		purged  bool
 	}{
 		"RestoreJob created after the deletion began":  {created: time.Minute},
+		"RestoreJob created in the same second":        {},
 		"RestoreJob created before the deletion began": {created: -time.Minute, purged: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -335,7 +363,10 @@ func TestReconcileCNPGRestore_BackupBeingDeleted(t *testing.T) {
 				t.Fatal(err)
 			}
 			rj := pgRestore("")
-			rj.CreationTimestamp = metav1.NewTime(time.Now().Add(tc.created))
+			if err := c.Get(ctx, client.ObjectKeyFromObject(bk), bk); err != nil {
+				t.Fatal(err)
+			}
+			rj.CreationTimestamp = metav1.NewTime(bk.DeletionTimestamp.Add(tc.created))
 			if err := c.Create(ctx, rj); err != nil {
 				t.Fatal(err)
 			}

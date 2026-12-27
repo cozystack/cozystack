@@ -114,6 +114,11 @@ func (u *cnpgArchiveUsage) reader(archive cnpgArchive, namespace string) string 
 			continue
 		}
 		recovering := fmt.Sprintf("cnpg.io/Cluster %s/%s, which is recovering,", c.Namespace, c.Name)
+		// The chart drops the source once bootstrap.enabled is off, while the
+		// recovery goes on. Then it can be any folder of the namespace.
+		if c.Spec.Bootstrap.Recovery.Source == "" && c.Namespace == namespace {
+			return recovering
+		}
 		// The chart names the source after its serverName.
 		if c.Spec.Bootstrap.Recovery.Source == archive.serverName {
 			return recovering
