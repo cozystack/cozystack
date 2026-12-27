@@ -467,3 +467,10 @@ func TestKubernetesRestoreIgnoresRestoreOfEarlierRun(t *testing.T) {
 		t.Fatal("this run's own completed Restore was not recognised")
 	}
 }
+
+// testOwner makes a driver object one of the given BackupJob or RestoreJob.
+func testOwner(kind string, owner client.Object) []metav1.OwnerReference {
+	return []metav1.OwnerReference{{
+		APIVersion: backupsv1alpha1.GroupVersion.String(), Kind: kind, Name: owner.GetName(), UID: owner.GetUID(), Controller: new(true),
+	}}
+}

@@ -16,4 +16,4 @@ spec:
   backupClassName: cozy-default
 ```
 
-The controller resolves it to `cozy-default-redis`, projects `cozy-backups-creds`, and runs a Job that discovers the current master via sentinel, dumps its RDB, and uploads it to `s3://<bucket>/<namespace>/redis-test/dump.rdb`. When `status.phase` is `Succeeded`, `status.backupRef.name` names the `Backup` artifact the restore flow consumes. `02-create-backupjob.sh` automates this.
+The controller resolves it to `cozy-default-redis`, projects `cozy-backups-creds`, and runs a Job that discovers the current master via sentinel, dumps its RDB, and uploads it to `s3://<bucket>/<namespace>/redis-test/<backupjob-name>-<uid>.rdb`. When `status.phase` is `Succeeded`, `status.backupRef.name` names the `Backup` artifact the restore flow consumes. `02-create-backupjob.sh` automates this.

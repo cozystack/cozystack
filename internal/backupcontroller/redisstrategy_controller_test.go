@@ -223,7 +223,7 @@ func TestReconcileRedis_CreatesBatchJob(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -264,7 +264,7 @@ func TestReconcileRedis_CreatesBatchJob(t *testing.T) {
 	args := k8sJob.Spec.Template.Spec.Containers[0].Args
 	// --key pins that the per-BackupJob object key reaches the rendered Job;
 	// without it a Plan's history would collapse onto one object.
-	want := []string{"--app=cache", "--mode=backup", "--bucket=redis-bucket", "--replicas=3", "--key=tenant-test/cache/test-bj.rdb", "--prefix=redis-"}
+	want := []string{"--app=cache", "--mode=backup", "--bucket=redis-bucket", "--replicas=3", "--key=tenant-test/cache/test-bj-uid-test-bj.rdb", "--prefix=redis-"}
 	for i, w := range want {
 		if i >= len(args) || args[i] != w {
 			t.Errorf("rendered args[%d]: want %q, got %q", i, w, args)
@@ -282,7 +282,7 @@ func TestReconcileRedis_CompletesAndCreatesBackup(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	now := metav1.Now()
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -291,7 +291,7 @@ func TestReconcileRedis_CompletesAndCreatesBackup(t *testing.T) {
 	}
 	completedK8sJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobNameForBackupJob(backupJob),
+			Name: jobNameForBackupJob(backupJob), OwnerReferences: testOwner("BackupJob", backupJob),
 			Namespace: backupJob.Namespace,
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      backupJob.Name,
@@ -357,7 +357,7 @@ func TestReconcileRedis_ReadinessNotRegatedAfterJobExists(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	stale := metav1.NewTime(time.Now().Add(-(redisDefaultBackupDeadline + time.Minute)))
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -366,7 +366,7 @@ func TestReconcileRedis_ReadinessNotRegatedAfterJobExists(t *testing.T) {
 	}
 	completedK8sJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobNameForBackupJob(backupJob),
+			Name: jobNameForBackupJob(backupJob), OwnerReferences: testOwner("BackupJob", backupJob),
 			Namespace: backupJob.Namespace,
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      backupJob.Name,
@@ -400,8 +400,14 @@ func TestReconcileRedis_ReadinessNotRegatedAfterJobExists(t *testing.T) {
 // a restore reads back the object recorded on ITS Backup rather than whatever
 // last landed at a shared path.
 func TestRedisObjectKey_UniquePerBackupAndRoundTrips(t *testing.T) {
-	monday := redisObjectKey("tenant-test", "cache", "cache-plan-0001")
-	tuesday := redisObjectKey("tenant-test", "cache", "cache-plan-0002")
+	redisRun := func(name string) *backupsv1alpha1.BackupJob {
+		return &backupsv1alpha1.BackupJob{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-test", Name: name, UID: "uid"},
+			Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: newRedisAppRef("cache")},
+		}
+	}
+	monday := redisObjectKey(redisRun("cache-plan-0001"))
+	tuesday := redisObjectKey(redisRun("cache-plan-0002"))
 	if monday == tuesday {
 		t.Fatalf("distinct BackupJobs must mint distinct objects, both got %q", monday)
 	}
@@ -434,7 +440,7 @@ func TestReconcileRedis_FailsOnJobFailed(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	now := metav1.Now()
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -443,7 +449,7 @@ func TestReconcileRedis_FailsOnJobFailed(t *testing.T) {
 	}
 	failedK8sJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobNameForBackupJob(backupJob),
+			Name: jobNameForBackupJob(backupJob), OwnerReferences: testOwner("BackupJob", backupJob),
 			Namespace: backupJob.Namespace,
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      backupJob.Name,
@@ -479,7 +485,7 @@ func TestReconcileRedis_FailsOnWrongKind(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	badGroup := backupsv1alpha1.DefaultApplicationAPIGroup
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  corev1.TypedLocalObjectReference{APIGroup: &badGroup, Kind: "Postgres", Name: "cache"},
 			BackupClassName: "cozy-default",
@@ -517,7 +523,7 @@ func TestReconcileRedis_RequeuesWhenAppNotReady(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	now := metav1.Now()
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -564,7 +570,7 @@ func TestReconcileRedis_RequeuesOnMissingStrategy(t *testing.T) {
 	app := newRedisApp("cache", "tenant-test")
 	now := metav1.Now()
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -600,7 +606,7 @@ func TestReconcileRedis_FailsOnUnmappableKind(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	now := metav1.Now()
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -672,7 +678,7 @@ func TestReconcileRedisRestore_CreatesBatchJobInTargetNamespace(t *testing.T) {
 		},
 	}
 	restoreJob := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-rj", Name: "test-rj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef: corev1.LocalObjectReference{Name: backup.Name},
 			TargetApplicationRef: &corev1.TypedLocalObjectReference{
@@ -733,13 +739,13 @@ func TestReconcileRedisRestore_CompletesSucceeds(t *testing.T) {
 		},
 	}
 	restoreJob := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-rj", Name: "test-rj", Namespace: "tenant-test"},
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup.Name}},
 		Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &now, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
 	}
 	completedK8sJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobNameForRestoreJob(restoreJob),
+			Name: jobNameForRestoreJob(restoreJob), OwnerReferences: testOwner("RestoreJob", restoreJob),
 			Namespace: restoreJob.Namespace,
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      restoreJob.Name,
@@ -785,7 +791,7 @@ func TestReconcileRedisRestore_FailsOnUnmappableTargetKind(t *testing.T) {
 		},
 	}
 	restoreJob := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-rj", Name: "test-rj", Namespace: "tenant-test"},
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup.Name}},
 		Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &now, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
 	}
@@ -820,7 +826,7 @@ func TestReconcileRedis_ValkeyRendersValkeyPrefix(t *testing.T) {
 	app := newRedisAppOfKind("Valkey", "cache", "tenant-test")
 	strategy := newRedisStrategy("redis-strategy")
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRefOfKind("Valkey", "cache"),
 			BackupClassName: "cozy-default",
@@ -872,7 +878,7 @@ func TestReconcileRedisRestore_RejectsCrossKindTarget(t *testing.T) {
 	}
 	target := newRedisAppRefOfKind("Valkey", "cache-copy")
 	restoreJob := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-rj", Name: "test-rj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef:            corev1.LocalObjectReference{Name: backup.Name},
 			TargetApplicationRef: &target,

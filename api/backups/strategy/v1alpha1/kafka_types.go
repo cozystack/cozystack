@@ -64,9 +64,13 @@ type KafkaSpec struct {
 	//     namespace (the TARGET on restore).
 	//   - `.Mode` — `"backup"`, `"restore"`, or `"cleanup"` (delete the object
 	//     of a removed Backup), identifying the run.
-	//   - `.BackupName` — the per-run identity: the BackupJob name on backup,
-	//     the source Backup name on restore. Use it to scope the object key so
-	//     distinct backups of one application do not overwrite each other.
+	//   - `.BackupName` — the per-run identity: the BackupJob name with its UID
+	//     appended. Restore and cleanup get the one the backup ran with. A
+	//     Backup made before the UID was added gives its own name. Use it to
+	//     scope the object key so distinct backups of one application do not
+	//     overwrite each other.
+	//   - `.ArtifactURI` — artifactURITemplate as rendered for the backup; on
+	//     restore and cleanup, the URI recorded on the Backup.
 	//   - `.Parameters` — the resolved BackupClass strategy parameters.
 	//   - `.Backup` — only on restore: `.Backup.Name`, `.Backup.Namespace` and
 	//     `.Backup.ApplicationRef` describing the source backup.

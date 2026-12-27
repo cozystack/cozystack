@@ -171,10 +171,21 @@ func redisStrategyParameters(b *backupsv1alpha1.Backup) map[string]string {
 }
 
 // redisObjectKey mints the object-storage key for one backup. Including the
-// BackupJob name (unique per Plan tick) makes every backup a distinct object, so
-// a later run cannot overwrite an earlier recovery point.
-func redisObjectKey(namespace, appName, backupName string) string {
-	return fmt.Sprintf("%s/%s/%s.rdb", namespace, appName, backupName)
+// name of the BackupJob and its UID makes every backup a distinct object, so a
+// later run cannot overwrite an earlier recovery point, not even a run of a
+// BackupJob created again under the same name.
+func redisObjectKey(j *backupsv1alpha1.BackupJob) string {
+	return fmt.Sprintf("%s/%s/%s-%s.rdb", j.Namespace, j.Spec.ApplicationRef.Name, j.Name, j.UID)
+}
+
+// redisJobObjectKey returns the key the backup Job writes. A Job that does not
+// record it was created before an upgrade of the controller, when the key had
+// no UID.
+func redisJobObjectKey(job *batchv1.Job, j *backupsv1alpha1.BackupJob) string {
+	if key := recordedObjectKey(job); key != "" {
+		return key
+	}
+	return fmt.Sprintf("%s/%s/%s.rdb", j.Namespace, j.Spec.ApplicationRef.Name, j.Name)
 }
 
 // redisRestoreObjectKey resolves which object a restore must read: the key
@@ -334,7 +345,15 @@ func (r *BackupJobReconciler) reconcileRedis(ctx context.Context, j *backupsv1al
 		return ctrl.Result{}, err
 	}
 
-	objectKey := redisObjectKey(j.Namespace, j.Spec.ApplicationRef.Name, j.Name)
+	refusal, err := r.refuseUsedName(ctx, j)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if refusal != nil {
+		return r.refuseTakenName(ctx, j, refusal)
+	}
+
+	objectKey := redisObjectKey(j)
 	rendered, err := renderRedisTemplate(
 		strategy.Spec.Template,
 		app,
@@ -349,6 +368,7 @@ func (r *BackupJobReconciler) reconcileRedis(ctx context.Context, j *backupsv1al
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Redis strategy: %v", err))
 	}
+	recordObjectKey(rendered, objectKey)
 
 	batchJob, err := r.ensureRedisJob(ctx, j, j.Namespace, jobNameForBackupJob(j),
 		redisModeBackup,
@@ -358,8 +378,16 @@ func (r *BackupJobReconciler) reconcileRedis(ctx context.Context, j *backupsv1al
 		},
 		rendered,
 	)
+	if errors.Is(err, errAltinityPredecessorJob) {
+		return r.waitForPredecessorJob(ctx, j, err)
+	}
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to ensure batch/v1.Job: %v", err))
+	}
+	if clearPredecessorWait(&j.Status.Conditions) {
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	switch jobConditionState(batchJob) {
@@ -367,9 +395,9 @@ func (r *BackupJobReconciler) reconcileRedis(ctx context.Context, j *backupsv1al
 		if j.Status.BackupRef != nil {
 			return ctrl.Result{}, nil
 		}
-		artifact, err := r.createRedisBackupArtifact(ctx, j, resolved, objectKey, &batchJob.Spec.Template.Spec)
+		artifact, err := r.createRedisBackupArtifact(ctx, j, resolved, redisJobObjectKey(batchJob, j), &batchJob.Spec.Template.Spec)
 		if err != nil {
-			return r.failBackupArtifact(ctx, j, err)
+			return r.failBackupArtifact(ctx, j, nameLeftObject(err, redisJobObjectKey(batchJob, j)))
 		}
 		now := metav1.Now()
 		j.Status.BackupRef = &corev1.LocalObjectReference{Name: artifact.Name}
@@ -458,7 +486,7 @@ func (r *BackupJobReconciler) ensureRedisJob(
 ) (*batchv1.Job, error) {
 	labels := map[string]string{redisLabelMode: mode}
 	maps.Copy(labels, ownerLabels)
-	return ensureBackupBatchJob(ctx, r.Client, r.Scheme, owner, namespace, name, labels, rendered)
+	return ensureRunBatchJob(ctx, r.Client, r.Scheme, owner, namespace, name, labels, rendered)
 }
 
 // createRedisBackupArtifact materialises a Cozystack Backup carrying the
@@ -476,6 +504,9 @@ func (r *BackupJobReconciler) createRedisBackupArtifact(
 ) (*backupsv1alpha1.Backup, error) {
 	existing, probe := r.existingBackup(ctx, j.Namespace, j.Name)
 	if existing != nil {
+		if err := backupOfAnotherRun(existing, j); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	driverMD := map[string]string{redisObjectMetaKey: objectKey}
@@ -485,8 +516,9 @@ func (r *BackupJobReconciler) createRedisBackupArtifact(
 
 	backup := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      j.Name,
-			Namespace: j.Namespace,
+			Name:        j.Name,
+			Namespace:   j.Namespace,
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)},
 		},
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: j.Spec.ApplicationRef,
@@ -521,6 +553,9 @@ func (r *BackupJobReconciler) createRedisBackupArtifact(
 		existing := &backupsv1alpha1.Backup{}
 		if getErr := r.apiReader().Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backup.Name}, existing); getErr != nil {
 			return nil, fmt.Errorf("%w: %v", errBackupNotReadBack, getErr)
+		}
+		if err := backupOfAnotherRun(existing, j); err != nil {
+			return nil, err
 		}
 		return existing, nil
 	}
@@ -695,8 +730,16 @@ func (r *RestoreJobReconciler) reconcileRedisRestore(ctx context.Context, restor
 		},
 		rendered,
 	)
+	if errors.Is(err, errAltinityPredecessorJob) {
+		return r.waitForPredecessorJob(ctx, restoreJob, err)
+	}
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to ensure batch/v1.Job: %v", err))
+	}
+	if clearPredecessorWait(&restoreJob.Status.Conditions) {
+		if err := r.Status().Update(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	switch jobConditionState(batchJob) {
@@ -739,7 +782,7 @@ func (r *RestoreJobReconciler) ensureRedisRestoreJob(
 ) (*batchv1.Job, error) {
 	labels := map[string]string{redisLabelMode: mode}
 	maps.Copy(labels, ownerLabels)
-	return ensureBackupBatchJob(ctx, r.Client, r.Scheme, owner, namespace, name, labels, rendered)
+	return ensureRunBatchJob(ctx, r.Client, r.Scheme, owner, namespace, name, labels, rendered)
 }
 
 // ---------------------------------------------------------------------------
