@@ -4997,3 +4997,145 @@ func TestReconcileMongoDBRestore_ReplayLatchIsSavedBeforeTheHealthCheck(t *testi
 		t.Fatalf("a retry must keep the latched transition time %v, got %+v", aged, again)
 	}
 }
+
+// The replay of an in-place restore brings back the users and passwords of the
+// backup, so the job is not done until the operator has applied the current
+// passwords again and the chart has dropped the users it no longer declares.
+func TestReconcileMongoDBRestore_InPlaceKeepsCurrentUsers(t *testing.T) {
+	ctx := context.Background()
+	cluster := mongodbNameForApp("mongodb-target")
+	hash := psmdbPasswordHashAnnotation(cluster, "app")
+
+	setup := func(t *testing.T, hr *unstructured.Unstructured) *mongodbGateHarness {
+		t.Helper()
+		h := newMongoDBGateHarness(t, psmdbtypes.StateReady, "", nil)
+		scheme := runtime.NewScheme()
+		scheme.AddKnownTypeWithName(helmReleaseGVR.GroupVersion().WithKind("HelmRelease"), &unstructured.Unstructured{})
+		scheme.AddKnownTypeWithName(helmReleaseGVR.GroupVersion().WithKind("HelmReleaseList"), &unstructured.UnstructuredList{})
+		objs := []runtime.Object{}
+		if hr != nil {
+			objs = append(objs, hr)
+		}
+		h.r.Interface = dynamicfake.NewSimpleDynamicClient(scheme, objs...)
+
+		psmdb := &psmdbtypes.PerconaServerMongoDB{}
+		if err := h.c.Get(ctx, client.ObjectKey{Namespace: "tenant", Name: cluster}, psmdb); err != nil {
+			t.Fatal(err)
+		}
+		psmdb.Spec.Users = []psmdbtypes.PerconaServerMongoDBUser{{
+			Name: "app", PasswordSecretRef: &psmdbtypes.PerconaServerMongoDBUserSecretRef{Name: "app-account"},
+		}}
+		if err := h.c.Update(ctx, psmdb); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "tenant", Name: "app-account", Annotations: map[string]string{hash: "applied", "keep": "me"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile(t)
+		h.completeHealthCheck(t)
+		return h
+	}
+	release := func(suspend bool) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": helmReleaseGVR.GroupVersion().String(), "kind": "HelmRelease",
+			"metadata": map[string]any{"namespace": "tenant", "name": cluster},
+			"spec":     map[string]any{"suspend": suspend},
+			"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
+		}}
+	}
+	account := func(t *testing.T, h *mongodbGateHarness) *corev1.Secret {
+		t.Helper()
+		secret := &corev1.Secret{}
+		if err := h.c.Get(ctx, client.ObjectKey{Namespace: "tenant", Name: "app-account"}, secret); err != nil {
+			t.Fatal(err)
+		}
+		return secret
+	}
+	applyPassword := func(t *testing.T, h *mongodbGateHarness) {
+		t.Helper()
+		secret := account(t, h)
+		secret.Annotations[hash] = "applied"
+		if err := h.c.Update(ctx, secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireRunning := func(t *testing.T, h *mongodbGateHarness, want string) {
+		t.Helper()
+		_, got := h.reconcile(t)
+		cond := apimeta.FindStatusCondition(got.Status.Conditions, "Ready")
+		if got.Status.CompletedAt != nil || cond == nil || !strings.Contains(cond.Message, want) {
+			t.Fatalf("expected a running job that says %q, got phase %q, Ready %+v", want, got.Status.Phase, cond)
+		}
+	}
+	requireSucceeded := func(t *testing.T, h *mongodbGateHarness) {
+		t.Helper()
+		if _, got := h.reconcile(t); got.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+			t.Fatalf("expected Succeeded, got %q, %+v", got.Status.Phase, got.Status.Conditions)
+		}
+	}
+
+	t.Run("waits for the passwords and for the upgrade", func(t *testing.T) {
+		h := setup(t, release(false))
+		requireRunning(t, h, "putting back the current users")
+		secret := account(t, h)
+		if _, noted := secret.Annotations[hash]; noted || secret.Annotations["keep"] != "me" {
+			t.Fatalf("only the password hash must go, got %v", secret.Annotations)
+		}
+		requireRunning(t, h, "has not applied the password of user app")
+
+		applyPassword(t, h)
+		requireRunning(t, h, "has not finished the upgrade")
+		if account(t, h).Annotations[hash] == "" {
+			t.Fatal("the hash must be taken off once, not on every pass")
+		}
+
+		releases := h.r.Resource(helmReleaseGVR).Namespace("tenant")
+		hr, err := releases.Get(ctx, cluster, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := hr.GetAnnotations()["reconcile.fluxcd.io/forceAt"]
+		if stamp == "" || stamp != hr.GetAnnotations()["reconcile.fluxcd.io/requestedAt"] {
+			t.Fatalf("the release must be forced, got annotations %v", hr.GetAnnotations())
+		}
+		_ = unstructured.SetNestedField(hr.Object, stamp, "status", "lastHandledForceAt")
+		_ = unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"type": "Ready", "status": "Unknown"}}, "status", "conditions")
+		if hr, err = releases.Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		requireRunning(t, h, "has not finished the upgrade")
+
+		_ = unstructured.SetNestedSlice(hr.Object, []any{map[string]any{"type": "Ready", "status": "True"}}, "status", "conditions")
+		if _, err := releases.Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		requireSucceeded(t, h)
+	})
+
+	t.Run("a suspended release does not hold the job, and the job says what stays", func(t *testing.T) {
+		h := setup(t, release(true))
+		requireRunning(t, h, "putting back the current users")
+		applyPassword(t, h)
+		requireSucceeded(t, h)
+		cond := apimeta.FindStatusCondition(h.job(t).Status.Conditions, "Ready")
+		if !strings.Contains(cond.Message, "stays until the next upgrade") {
+			t.Errorf("unexpected message %q", cond.Message)
+		}
+	})
+
+	t.Run("fails when the passwords are never applied", func(t *testing.T) {
+		h := setup(t, nil)
+		requireRunning(t, h, "putting back the current users")
+		rj := h.job(t)
+		apimeta.FindStatusCondition(rj.Status.Conditions, psmdbRestoreCondAccess).LastTransitionTime = metav1.NewTime(time.Now().Add(-psmdbRestoreAccessDeadline - time.Minute))
+		if err := h.c.Status().Update(ctx, rj); err != nil {
+			t.Fatal(err)
+		}
+		_, got := h.reconcile(t)
+		if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(got.Status.Message, "those of the backup may work") {
+			t.Fatalf("expected Failed, got %q %q", got.Status.Phase, got.Status.Message)
+		}
+	})
+}
