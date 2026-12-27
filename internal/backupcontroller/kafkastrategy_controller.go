@@ -55,6 +55,10 @@ const (
 	kafkaScopeKey   = "strategy.backups.cozystack.io/scope"
 	kafkaScopeValue = "topic-metadata"
 
+	// The .BackupName a backup ran with, so restore and cleanup render the same
+	// one. A Backup without it was made when that was the name of the BackupJob.
+	kafkaRunNameKey = "kafka.strategy.backups.cozystack.io/backup-name"
+
 	kafkaStrategyPollInterval = 5 * time.Second
 
 	// Default wall-clock bound, used for two things: the Ready-precondition wait
@@ -144,6 +148,14 @@ func kafkaStrategyParameters(b *backupsv1alpha1.Backup) map[string]string {
 		out[paramKey] = v
 	}
 	return out
+}
+
+// kafkaRunName is the .BackupName the backup ran with.
+func kafkaRunName(b *backupsv1alpha1.Backup) string {
+	if name := b.Spec.DriverMetadata[kafkaRunNameKey]; name != "" {
+		return name
+	}
+	return b.Name
 }
 
 // kafkaRunDeadline resolves the wall-clock bound for a run from its parameters,
@@ -346,6 +358,14 @@ func (r *BackupJobReconciler) reconcileKafka(ctx context.Context, j *backupsv1al
 		return ctrl.Result{}, err
 	}
 
+	refusal, err := r.refuseUsedName(ctx, j)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if refusal != nil {
+		return r.refuseTakenName(ctx, j, refusal)
+	}
+
 	// The artifact URI is the single source of truth for where the export is
 	// stored: render it once, inject it into the Job (which writes exactly that
 	// object), and record the same value on the Backup so restore/cleanup act on
@@ -353,16 +373,22 @@ func (r *BackupJobReconciler) reconcileKafka(ctx context.Context, j *backupsv1al
 	if strategy.Spec.ArtifactURITemplate == "" {
 		return r.markBackupJobFailed(ctx, j, "Kafka strategy has no spec.artifactURITemplate; nothing records where the export is stored")
 	}
-	artifactURI, err := renderKafkaArtifactURI(strategy.Spec.ArtifactURITemplate,
-		kafkaRenderContext(app, appName, j.Namespace, kafkaStrategyModeBackup, j.Name, "", clientImage, resolved.Parameters, nil))
+	// The UID keeps apart the exports of two BackupJobs that used one name.
+	runName := j.Name + "-" + string(j.UID)
+	uriFor := func(runName string) (string, error) {
+		return renderKafkaArtifactURI(strategy.Spec.ArtifactURITemplate,
+			kafkaRenderContext(app, appName, j.Namespace, kafkaStrategyModeBackup, runName, "", clientImage, resolved.Parameters, nil))
+	}
+	artifactURI, err := uriFor(runName)
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to render Kafka strategy artifact URI: %v", err))
 	}
-	ctxMap := kafkaRenderContext(app, appName, j.Namespace, kafkaStrategyModeBackup, j.Name, artifactURI, clientImage, resolved.Parameters, nil)
+	ctxMap := kafkaRenderContext(app, appName, j.Namespace, kafkaStrategyModeBackup, runName, artifactURI, clientImage, resolved.Parameters, nil)
 	rendered, err := renderKafkaTemplate(strategy.Spec.Template, ctxMap)
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Kafka strategy: %v", err))
 	}
+	recordObjectKey(rendered, artifactURI)
 
 	batchJob, err := r.ensureKafkaJob(ctx, j, j.Namespace, jobNameForBackupJob(j),
 		kafkaStrategyModeBackup, deadline,
@@ -372,8 +398,16 @@ func (r *BackupJobReconciler) reconcileKafka(ctx context.Context, j *backupsv1al
 		},
 		rendered,
 	)
+	if errors.Is(err, errAltinityPredecessorJob) {
+		return r.waitForPredecessorJob(ctx, j, err)
+	}
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to ensure batch/v1.Job: %v", err))
+	}
+	if clearPredecessorWait(&j.Status.Conditions) {
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	switch jobConditionState(batchJob) {
@@ -381,8 +415,18 @@ func (r *BackupJobReconciler) reconcileKafka(ctx context.Context, j *backupsv1al
 		if j.Status.BackupRef != nil {
 			return ctrl.Result{}, nil
 		}
-		artifact, err := r.createKafkaBackupArtifact(ctx, j, resolved, artifactURI, clientImage)
+		if recorded := recordedObjectKey(batchJob); recorded != "" {
+			artifactURI = recorded
+		} else {
+			// Created before an upgrade of the controller, when the name had no UID.
+			runName = j.Name
+			if artifactURI, err = uriFor(runName); err != nil {
+				return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to render Kafka strategy artifact URI: %v", err))
+			}
+		}
+		artifact, err := r.createKafkaBackupArtifact(ctx, j, resolved, runName, artifactURI, clientImage)
 		if err != nil {
+			err = nameLeftObject(err, artifactURI)
 			return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to create Backup artifact: %v", err))
 		}
 		now := metav1.Now()
@@ -446,7 +490,7 @@ func (r *BackupJobReconciler) ensureKafkaJob(
 	existing := &batchv1.Job{}
 	err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, existing)
 	if err == nil {
-		return existing, nil
+		return existing, checkAltinityJobController(r.Scheme, existing, owner)
 	}
 	if !apierrors.IsNotFound(err) {
 		return nil, err
@@ -469,7 +513,7 @@ func (r *BackupJobReconciler) ensureKafkaJob(
 			if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, existing); err != nil {
 				return nil, err
 			}
-			return existing, nil
+			return existing, checkAltinityJobController(r.Scheme, existing, owner)
 		}
 		return nil, err
 	}
@@ -480,9 +524,9 @@ func (r *BackupJobReconciler) createKafkaBackupArtifact(
 	ctx context.Context,
 	j *backupsv1alpha1.BackupJob,
 	resolved *ResolvedBackupConfig,
-	artifactURI, clientImage string,
+	runName, artifactURI, clientImage string,
 ) (*backupsv1alpha1.Backup, error) {
-	driverMD := map[string]string{kafkaScopeKey: kafkaScopeValue}
+	driverMD := map[string]string{kafkaScopeKey: kafkaScopeValue, kafkaRunNameKey: runName}
 	for k, v := range resolved.Parameters {
 		driverMD[kafkaStrategyParamPrefix+k] = v
 	}
@@ -494,8 +538,9 @@ func (r *BackupJobReconciler) createKafkaBackupArtifact(
 
 	backup := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      j.Name,
-			Namespace: j.Namespace,
+			Name:        j.Name,
+			Namespace:   j.Namespace,
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)},
 		},
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: j.Spec.ApplicationRef,
@@ -532,6 +577,9 @@ func (r *BackupJobReconciler) createKafkaBackupArtifact(
 				backup.Namespace, backup.Name,
 				existing.Spec.ApplicationRef.Kind, existing.Spec.ApplicationRef.Name,
 				backup.Spec.ApplicationRef.Kind, backup.Spec.ApplicationRef.Name)
+		}
+		if err := backupOfAnotherRun(existing, j); err != nil {
+			return nil, err
 		}
 		return existing, nil
 	}
@@ -666,7 +714,7 @@ func (r *RestoreJobReconciler) reconcileKafkaRestore(ctx context.Context, restor
 	// reconstruction, so a later change to the key layout cannot make older backups
 	// unrestorable.
 	artifactURI := backup.Status.Artifact.URI
-	ctxMap := kafkaRenderContext(app, targetAppName, targetNamespace, kafkaStrategyModeRestore, backup.Name, artifactURI, clientImage, kafkaStrategyParameters(backup), backup)
+	ctxMap := kafkaRenderContext(app, targetAppName, targetNamespace, kafkaStrategyModeRestore, kafkaRunName(backup), artifactURI, clientImage, kafkaStrategyParameters(backup), backup)
 	rendered, err := renderKafkaTemplate(strategy.Spec.Template, ctxMap)
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to template Kafka strategy: %v", err))
@@ -680,8 +728,16 @@ func (r *RestoreJobReconciler) reconcileKafkaRestore(ctx context.Context, restor
 		},
 		rendered,
 	)
+	if errors.Is(err, errAltinityPredecessorJob) {
+		return r.waitForPredecessorJob(ctx, restoreJob, err)
+	}
 	if err != nil {
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to ensure batch/v1.Job: %v", err))
+	}
+	if clearPredecessorWait(&restoreJob.Status.Conditions) {
+		if err := r.Status().Update(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	switch jobConditionState(batchJob) {
@@ -743,7 +799,7 @@ func (r *RestoreJobReconciler) ensureKafkaRestoreJob(
 	existing := &batchv1.Job{}
 	err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, existing)
 	if err == nil {
-		return existing, nil
+		return existing, checkAltinityJobController(r.Scheme, existing, owner)
 	}
 	if !apierrors.IsNotFound(err) {
 		return nil, err
@@ -762,7 +818,7 @@ func (r *RestoreJobReconciler) ensureKafkaRestoreJob(
 			if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, existing); err != nil {
 				return nil, err
 			}
-			return existing, nil
+			return existing, checkAltinityJobController(r.Scheme, existing, owner)
 		}
 		return nil, err
 	}
@@ -842,7 +898,7 @@ func (r *BackupReconciler) cleanupKafkaBackup(ctx context.Context, backup *backu
 		}
 		// The template reads only .Mode, .ArtifactURI and .ClientImage in cleanup
 		// mode (never .Application), so the source app being gone does not matter.
-		renderCtx := kafkaRenderContext(nil, backup.Spec.ApplicationRef.Name, backup.Namespace, kafkaStrategyModeCleanup, backup.Name, uri, clientImage, nil, nil)
+		renderCtx := kafkaRenderContext(nil, backup.Spec.ApplicationRef.Name, backup.Namespace, kafkaStrategyModeCleanup, kafkaRunName(backup), uri, clientImage, nil, nil)
 		rendered, rerr := renderKafkaTemplate(strategy.Spec.Template, renderCtx)
 		if rerr != nil {
 			return r.releaseKafkaCleanup(ctx, backup, uri, fmt.Sprintf("cleanup template render failed: %v", rerr)), nil

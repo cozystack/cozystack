@@ -124,7 +124,7 @@ func TestRenderKafkaArtifactURI(t *testing.T) {
 // rather than running a Job against it.
 func TestReconcileKafka_RejectsWrongKind(t *testing.T) {
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef: corev1.TypedLocalObjectReference{
 				APIGroup: new("apps.cozystack.io"), Kind: "Postgres", Name: "pg",
@@ -207,7 +207,7 @@ func kafkaAppRef(name string) corev1.TypedLocalObjectReference {
 func TestReconcileKafka_WaitsForNotReadyCluster(t *testing.T) {
 	now := metav1.Now()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		// Preset StartedAt so reconcile skips the first-pass bookkeeping requeue
 		// and reaches the readiness gate.
@@ -252,7 +252,7 @@ func TestReconcileKafka_WaitsForNotReadyCluster(t *testing.T) {
 func TestReconcileKafkaRestore_RejectsWrongTargetKind(t *testing.T) {
 	pgGroup := backupsv1alpha1.DefaultApplicationAPIGroup
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-rj", Namespace: "tenant", Name: "rj"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef:            corev1.LocalObjectReference{Name: "bk"},
 			TargetApplicationRef: &corev1.TypedLocalObjectReference{APIGroup: &pgGroup, Kind: "Postgres", Name: "pg"},
@@ -304,7 +304,7 @@ func TestReconcileKafkaRestore_ToCopy(t *testing.T) {
 		&corev1.TypedLocalObjectReference{APIGroup: new(backupsv1alpha1.DefaultApplicationAPIGroup), Kind: "Kafka", Name: "dst"})
 	backup := kafkaBackup("bk", "tenant") // source "src", artifact URI recorded
 	completed := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj-restore"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj-restore", OwnerReferences: testOwner("RestoreJob", rj)},
 		Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
 	}
 	_, r := newKafkaTestEnv(t, newKafkaApp("dst", "tenant"),
@@ -425,13 +425,13 @@ func TestCreateKafkaBackupArtifact_StampsScope(t *testing.T) {
 	r := &BackupJobReconciler{Client: c, Scheme: testScheme, Recorder: record.NewFakeRecorder(10)}
 
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src")},
 	}
 	resolved := &ResolvedBackupConfig{
 		StrategyRef: corev1.TypedLocalObjectReference{Kind: strategyv1alpha1.KafkaStrategyKind, Name: "cozy-default-kafka"},
 	}
-	backup, err := r.createKafkaBackupArtifact(context.Background(), bj, resolved, "s3://bkt/tenant/src/bj/kafka-metadata.txt", "quay.io/strimzi/kafka:test@sha256:deadbeef")
+	backup, err := r.createKafkaBackupArtifact(context.Background(), bj, resolved, "bj", "s3://bkt/tenant/src/bj/kafka-metadata.txt", "quay.io/strimzi/kafka:test@sha256:deadbeef")
 	if err != nil {
 		t.Fatalf("createKafkaBackupArtifact: %v", err)
 	}
@@ -463,13 +463,13 @@ func TestCreateKafkaBackupArtifact_RejectsDifferentApp(t *testing.T) {
 	r := &BackupJobReconciler{Client: c, Scheme: testScheme, Recorder: record.NewFakeRecorder(10)}
 
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src")},
 	}
 	resolved := &ResolvedBackupConfig{
 		StrategyRef: corev1.TypedLocalObjectReference{Kind: strategyv1alpha1.KafkaStrategyKind, Name: "cozy-default-kafka"},
 	}
-	if _, err := r.createKafkaBackupArtifact(context.Background(), bj, resolved, "s3://bkt/tenant/src/bj/kafka-metadata.txt", "quay.io/strimzi/kafka:test@sha256:deadbeef"); err == nil {
+	if _, err := r.createKafkaBackupArtifact(context.Background(), bj, resolved, "bj", "s3://bkt/tenant/src/bj/kafka-metadata.txt", "quay.io/strimzi/kafka:test@sha256:deadbeef"); err == nil {
 		t.Fatal("expected an error adopting a same-named Backup for a different application, got nil")
 	} else if !strings.Contains(err.Error(), "different application") {
 		t.Fatalf("error = %v, want it to mention a different application", err)
@@ -516,7 +516,7 @@ func TestCleanupOnDelete_Kafka_RoutesToKafkaCleanup(t *testing.T) {
 func TestReconcileKafka_FailsAfterReadinessDeadline(t *testing.T) {
 	old := metav1.NewTime(time.Now().Add(-(kafkaDefaultBackupDeadline + time.Minute)))
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		Status:     backupsv1alpha1.BackupJobStatus{StartedAt: &old, Phase: backupsv1alpha1.BackupJobPhaseRunning},
 	}
@@ -581,7 +581,7 @@ func TestKafkaRunDeadline(t *testing.T) {
 func TestReconcileKafka_BoundsRunWithActiveDeadline(t *testing.T) {
 	now := metav1.Now()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		Status:     backupsv1alpha1.BackupJobStatus{StartedAt: &now, Phase: backupsv1alpha1.BackupJobPhaseRunning},
 	}
@@ -609,7 +609,7 @@ func TestReconcileKafka_BoundsRunWithActiveDeadline(t *testing.T) {
 func TestReconcileKafka_BackupTimeoutParameterOverridesDeadline(t *testing.T) {
 	now := metav1.Now()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		Status:     backupsv1alpha1.BackupJobStatus{StartedAt: &now, Phase: backupsv1alpha1.BackupJobPhaseRunning},
 	}
@@ -635,12 +635,12 @@ func TestReconcileKafka_BackupTimeoutParameterOverridesDeadline(t *testing.T) {
 func TestReconcileKafka_FailsWhenJobFails(t *testing.T) {
 	now := metav1.Now()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		Status:     backupsv1alpha1.BackupJobStatus{StartedAt: &now, Phase: backupsv1alpha1.BackupJobPhaseRunning},
 	}
 	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-backup"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-backup", OwnerReferences: testOwner("BackupJob", bj)},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
 			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded", Message: "Job was active longer than specified deadline"},
 		}},
@@ -684,7 +684,7 @@ func (c podListErrClient) List(ctx context.Context, list client.ObjectList, opts
 func TestReconcileKafka_RequeuesTransientBrokerImageError(t *testing.T) {
 	now := metav1.Now()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		Status:     backupsv1alpha1.BackupJobStatus{StartedAt: &now, Phase: backupsv1alpha1.BackupJobPhaseRunning},
 	}
@@ -848,7 +848,7 @@ func TestReconcileKafka_ResolvesBrokerImage(t *testing.T) {
 	const brokerImage = "quay.io/strimzi/kafka:0.45.1-kafka-3.9.1@sha256:abc"
 	now := metav1.Now()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		Status:     backupsv1alpha1.BackupJobStatus{StartedAt: &now, Phase: backupsv1alpha1.BackupJobPhaseRunning},
 	}
@@ -880,7 +880,7 @@ func TestReconcileKafka_ResolvesBrokerImage(t *testing.T) {
 func TestReconcileKafka_FailsWhenNoBrokerImage(t *testing.T) {
 	now := metav1.Now()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj", Namespace: "tenant", Name: "bj"},
 		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: kafkaAppRef("src"), BackupClassName: "cozy-default"},
 		Status:     backupsv1alpha1.BackupJobStatus{StartedAt: &now, Phase: backupsv1alpha1.BackupJobPhaseRunning},
 	}

@@ -316,7 +316,7 @@ func TestRedisS3Trust(t *testing.T) {
 func TestCreateRedisBackupArtifact_Artifact(t *testing.T) {
 	apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
 	j := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj-1", Namespace: "tenant", Name: "bj-1"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: "Redis", Name: "cache"},
 		},
@@ -369,7 +369,7 @@ func TestCreateRedisBackupArtifact_Artifact(t *testing.T) {
 	})
 
 	t.Run("an existing Backup is returned without probing or creating", func(t *testing.T) {
-		existing := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1"}}
+		existing := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1", Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "uid-bj-1"}}}
 		l := &fakeS3Lister{statSize: 777}
 		r := redisReconciler(t, l, j, existing, projectedCredsSecret(nil))
 		creates := 0
@@ -412,7 +412,7 @@ func TestReconcileRedis_ArtifactUsesTheJobTrust(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	now := metav1.Now()
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -421,7 +421,7 @@ func TestReconcileRedis_ArtifactUsesTheJobTrust(t *testing.T) {
 	}
 	completedK8sJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobNameForBackupJob(backupJob),
+			Name: jobNameForBackupJob(backupJob), OwnerReferences: testOwner("BackupJob", backupJob),
 			Namespace: backupJob.Namespace,
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      backupJob.Name,
@@ -477,7 +477,7 @@ func TestReconcileRedis_ArtifactUsesTheJobTrust(t *testing.T) {
 func TestCreateRedisBackupArtifact_RetryCheck(t *testing.T) {
 	apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
 	j := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-bj-1", Namespace: "tenant", Name: "bj-1"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: "Redis", Name: "cache"},
 		},
@@ -515,7 +515,7 @@ func TestCreateRedisBackupArtifact_RetryCheck(t *testing.T) {
 	})
 
 	t.Run("no event when Create collides with a Backup another pass made", func(t *testing.T) {
-		backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1"}}
+		backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1", Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "uid-bj-1"}}}
 		store := newMariaDBStrategyTestClient(t, j, backup, projectedCredsSecret(nil))
 		r := redisReconciler(t, &fakeS3Lister{statErr: errors.New("NoSuchKey")})
 		r.Client, r.APIReader = staleCache(t, store), notFoundOnce(t, store)
@@ -530,7 +530,7 @@ func TestCreateRedisBackupArtifact_RetryCheck(t *testing.T) {
 	})
 
 	t.Run("a Create collision is resolved from the API server past the cache", func(t *testing.T) {
-		backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1"}}
+		backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1", Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "uid-bj-1"}}}
 		store := newMariaDBStrategyTestClient(t, j, backup, projectedCredsSecret(nil))
 		r := redisReconciler(t, &fakeS3Lister{statSize: 777})
 		r.Client, r.APIReader = staleCache(t, store), notFoundOnce(t, store)
@@ -541,7 +541,7 @@ func TestCreateRedisBackupArtifact_RetryCheck(t *testing.T) {
 	})
 
 	t.Run("an existing Backup that cannot be read back is retried", func(t *testing.T) {
-		backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1"}}
+		backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj-1", Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "uid-bj-1"}}}
 		store := newMariaDBStrategyTestClient(t, j, backup, projectedCredsSecret(nil))
 		r := redisReconciler(t, &fakeS3Lister{statSize: 777})
 		r.Client, r.APIReader = staleCache(t, store), failingReads(t, store)
@@ -584,7 +584,7 @@ func TestReconcileRedis_UnreadableBackupIsRetried(t *testing.T) {
 	strategy := newRedisStrategy("redis-strategy")
 	now := metav1.Now()
 	backupJob := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-bj", Namespace: "tenant-test"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-test-bj", Name: "test-bj", Namespace: "tenant-test"},
 		Spec: backupsv1alpha1.BackupJobSpec{
 			ApplicationRef:  newRedisAppRef("cache"),
 			BackupClassName: "cozy-default",
@@ -593,7 +593,7 @@ func TestReconcileRedis_UnreadableBackupIsRetried(t *testing.T) {
 	}
 	completedK8sJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobNameForBackupJob(backupJob),
+			Name: jobNameForBackupJob(backupJob), OwnerReferences: testOwner("BackupJob", backupJob),
 			Namespace: backupJob.Namespace,
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      backupJob.Name,
@@ -605,7 +605,7 @@ func TestReconcileRedis_UnreadableBackupIsRetried(t *testing.T) {
 			Conditions:     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}
-	existing := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-test", Name: "test-bj"}}
+	existing := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-test", Name: "test-bj", Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "uid-test-bj"}}}
 	resolved := newRedisResolved("redis-strategy", map[string]string{"bucketName": "redis-bucket"})
 
 	r, _ := newRedisTestEnv(t, app, clientfake.NewClientBuilder().WithObjects(backupJob, strategy, completedK8sJob, existing))

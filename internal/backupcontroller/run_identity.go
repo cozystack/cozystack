@@ -8,6 +8,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -75,6 +76,42 @@ func (r *BackupJobReconciler) checkBackupNameFree(ctx context.Context, j *backup
 		return nil, client.IgnoreNotFound(err)
 	}
 	return backupOfAnotherRun(existing, j), nil
+}
+
+// nameLeftObject adds to the refusal of a finished run the object it wrote: no
+// Backup names it, so nothing else would delete it.
+func nameLeftObject(err error, key string) error {
+	var taken *backupNameTakenError
+	if !errors.As(err, &taken) {
+		return err
+	}
+	return fmt.Errorf("%w; the archive of this run is left at %s", err, key)
+}
+
+// refuseUsedName is checkBackupNameFree for a driver whose run starts with its
+// batch Job: once the Job exists the run has passed the check.
+func (r *BackupJobReconciler) refuseUsedName(ctx context.Context, j *backupsv1alpha1.BackupJob) (refusal, err error) {
+	err = r.Get(ctx, types.NamespacedName{Namespace: j.Namespace, Name: jobNameForBackupJob(j)}, &batchv1.Job{})
+	if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	return r.checkBackupNameFree(ctx, j)
+}
+
+// recordObjectKey notes on the Pod template which object the Job writes, so the
+// Backup names that object even if the controller computes another key by the
+// time the Job completes.
+func recordObjectKey(rendered *corev1.PodTemplateSpec, key string) {
+	if rendered.Annotations == nil {
+		rendered.Annotations = map[string]string{}
+	}
+	rendered.Annotations[kubernetesObjectKeyAnnotation] = key
+}
+
+// recordedObjectKey returns what recordObjectKey noted, or "" for a Job made by
+// a controller that did not.
+func recordedObjectKey(job *batchv1.Job) string {
+	return job.Spec.Template.Annotations[kubernetesObjectKeyAnnotation]
 }
 
 // ensureRunBatchJob is ensureBackupBatchJob that refuses a Job of another owner.
