@@ -43,7 +43,7 @@ What to expect from a restore:
 
 - It only works into the application the backup was taken from, with the same number of replicas. The brokers have to be running when it starts.
 - The RabbitMQ version must be from the same `major.minor` series, and its patch release the same or later.
-- The new volumes are filled while the brokers still work. Then the brokers are stopped, get the new volumes and start again. The old volumes are deleted once every broker is ready with all its virtual hosts running. Everything written after the backup is lost.
+- The new volumes are filled while the brokers still work. Then the brokers are stopped, get the new volumes and start again. Clients are cut off for that time, a few minutes. The old volumes are deleted once every broker is ready with all its virtual hosts running. Everything written after the backup is lost.
 - Users, passwords and permissions stay as they are now, as with definitions.
 - A resize of the application waits until the restore ends.
 - If the brokers don't start on the new volumes, they get the old ones back and the `RestoreJob` fails. Deleting the `RestoreJob` before it ends does the same.
