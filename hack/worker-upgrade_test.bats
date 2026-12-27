@@ -675,7 +675,7 @@ scenario_check() {
   baseline=$tmp/_out/worker-upgrade-baseline/packages/apps/kubernetes-nodes/values.yaml
   for scenario in equal moved; do
     (cd "$tmp" && bash "$root/hack/worker-upgrade-inputs.sh" defaults "$scenario" "$baseline")
-    cmp "$tmp/packages/apps/kubernetes-nodes/files/worker-defaults.json" "$tmp/packages/system/kubernetes-worker-classes/files/worker-defaults.json"
+    [ "$(jq --compact-output .talos "$tmp/packages/apps/kubernetes-nodes/files/worker-defaults.json")" = "$(jq --compact-output .talos "$tmp/packages/system/kubernetes-worker-classes/files/worker-defaults.json")" ]
     [ "$(jq --compact-output 'del(.talos)' "$tmp/packages/apps/kubernetes-nodes/files/worker-defaults.json")" = "$(jq --compact-output 'del(.talos)' packages/apps/kubernetes-nodes/files/worker-defaults.json)" ]
     rc=0; output=$(scenario_check "$tmp" "$scenario") || rc=$?
     [ "$rc" -eq 0 ] || { printf '%s: %s\n' "$scenario" "$output"; false; }

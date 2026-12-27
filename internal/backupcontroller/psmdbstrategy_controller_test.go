@@ -582,6 +582,9 @@ func TestParseMongoDBRestoreOptionsAndPITR(t *testing.T) {
 		if restoreOptionsCarryRecoveryTimeKey(nil) {
 			t.Error("nil options must report no recoveryTime key")
 		}
+		if !restoreOptionsCarryRecoveryTimeKey(&runtime.RawExtension{Raw: []byte(`{"RecoveryTime":20260805}`)}) {
+			t.Error("the typed decode reads the key in any letter case, so must the detection")
+		}
 		if restoreOptionsCarryRecoveryTimeKey(&runtime.RawExtension{Raw: []byte(`{"restoreTimeoutSeconds":30}`)}) {
 			t.Error("a blob without recoveryTime must report no key (benign fall-back applies)")
 		}
@@ -2508,6 +2511,31 @@ func TestReconcileMongoDBRestore_RefusesPITROnSystemBucketBackup(t *testing.T) {
 	if cond == nil || !strings.Contains(cond.Message, "point-in-time recovery is not available") {
 		t.Errorf("expected a Ready condition explaining PITR is unavailable, got %+v", cond)
 	}
+
+	// Set after the operator has the restore, the option changes nothing in it.
+	running := newMongoDBRestoreJob("rj-running", "tenant")
+	running.Status, running.Spec.Options = restoreJob.Status, restoreJob.Spec.Options
+	operatorRestore := &psmdbtypes.PerconaServerMongoDBRestore{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "tenant", Name: "rj-running-abc",
+			Labels: map[string]string{
+				backupsv1alpha1.OwningJobNameLabel:      running.Name,
+				backupsv1alpha1.OwningJobNamespaceLabel: running.Namespace,
+			},
+		},
+		Spec: psmdbtypes.PerconaServerMongoDBRestoreSpec{ClusterName: mongodbNameForApp("app1")},
+	}
+	for _, obj := range []client.Object{running, operatorRestore} {
+		if err := c.Create(context.Background(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.reconcileMongoDBRestore(context.Background(), running, backup); err != nil {
+		t.Fatalf("reconcileMongoDBRestore: %v", err)
+	}
+	if running.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Errorf("a running restore must not fail on an option set after it started: %+v", running.Status.Conditions)
+	}
 }
 
 // The refusal keys on the snapshot flow flag, not on the credentialsSecret name:
@@ -3067,6 +3095,146 @@ func TestReconcileMongoDBRestore_ToCopyShapeAndReadinessAreNotRecheckedAfterHand
 	}
 }
 
+// Options broken before the hand-over fail the RestoreJob. Broken after it they
+// must not: the operator restores either way, and a failed job stops tracking
+// it. The cache may not have the operator restore yet, and then the job must
+// not create another one without the recoveryTime.
+func TestReconcileMongoDBRestore_BrokenRecoveryTimeFailsOnlyBeforeHandOver(t *testing.T) {
+	for _, options := range []string{
+		`{"recoveryTime":"2026-10-26T12:00:00Z","restoreTimeoutSeconds":"7200"}`,
+		`{"recoveryTime":"yesterday"}`,
+	} {
+		for _, tc := range []struct {
+			name       string
+			handedOver bool
+			jobUID     string
+			replayed   bool
+			staleCache bool
+			wantFailed bool
+		}{
+			{name: "before the hand-over", wantFailed: true},
+			{name: "only an earlier job of this name was handed over", handedOver: true, jobUID: "earlier-uid", wantFailed: true},
+			{name: "operator restore running", handedOver: true, jobUID: "rj-copy-uid"},
+			{name: "operator restore not in the cache yet", handedOver: true, jobUID: "rj-copy-uid", staleCache: true},
+			{name: "replayed and the operator restore is gone", replayed: true},
+		} {
+			t.Run(options+" "+tc.name, func(t *testing.T) {
+				backup, rj, objs := mongodbToCopyFixture(t, `{"demo":{}}`)
+				rj.UID = "rj-copy-uid"
+				rj.Spec.Options = &runtime.RawExtension{Raw: []byte(options)}
+				want := 0
+				if tc.replayed {
+					apimeta.SetStatusCondition(&rj.Status.Conditions, metav1.Condition{
+						Type: psmdbRestoreCondReplayed, Status: metav1.ConditionTrue, Reason: psmdbReasonFullReplayed,
+					})
+					for _, o := range objs {
+						if cluster, ok := o.(*psmdbtypes.PerconaServerMongoDB); ok {
+							cluster.Spec.Image = "percona/percona-server-mongodb:8.0.12-4"
+							cluster.Spec.Secrets = &psmdbtypes.PerconaServerMongoDBSecrets{SSL: cluster.Name + "-ssl"}
+						}
+					}
+				}
+				if tc.handedOver {
+					want = 1
+					objs = append(objs, &psmdbtypes.PerconaServerMongoDBRestore{
+						ObjectMeta: metav1.ObjectMeta{
+							Namespace: "tenant", Name: "rj-copy-abc",
+							Labels: map[string]string{
+								backupsv1alpha1.OwningJobNameLabel:      rj.Name,
+								backupsv1alpha1.OwningJobNamespaceLabel: rj.Namespace,
+							},
+							Annotations: map[string]string{psmdbRestoreJobUIDAnnotation: tc.jobUID},
+						},
+						Spec:   psmdbtypes.PerconaServerMongoDBRestoreSpec{ClusterName: mongodbNameForApp("mongodb-target")},
+						Status: psmdbtypes.PerconaServerMongoDBRestoreStatus{State: psmdbtypes.StateRunning},
+					})
+				}
+				c := newMongoDBStrategyTestClient(t, objs...)
+				r := &RestoreJobReconciler{Client: c, APIReader: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
+				if tc.staleCache {
+					r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+						List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+							if _, ok := list.(*psmdbtypes.PerconaServerMongoDBRestoreList); ok {
+								return nil
+							}
+							return cl.List(ctx, list, opts...)
+						},
+					})
+				}
+
+				if _, err := r.reconcileMongoDBRestore(context.Background(), rj.DeepCopy(), backup); err != nil {
+					t.Fatalf("reconcileMongoDBRestore: %v", err)
+				}
+				got := &backupsv1alpha1.RestoreJob{}
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(rj), got); err != nil {
+					t.Fatalf("get RestoreJob: %v", err)
+				}
+				if failed := got.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed; failed != tc.wantFailed {
+					t.Errorf("phase = %q (%s), want failed=%v", got.Status.Phase, got.Status.Message, tc.wantFailed)
+				}
+				if n := len(mongodbRestoresIn(t, c)); n != want {
+					t.Errorf("found %d operator restores, want %d", n, want)
+				}
+			})
+		}
+	}
+}
+
+// An operator restore outlives its RestoreJob, and the next RestoreJob may take
+// the same name. It must replay its own backup, not report the old replay.
+func TestReconcileMongoDBRestore_IgnoresRestoreOfEarlierJobWithSameName(t *testing.T) {
+	created := metav1.NewTime(time.Now().Truncate(time.Second))
+	for _, tc := range []struct {
+		name       string
+		uid        string
+		restoredAt time.Time
+		wantReused bool
+	}{
+		{name: "another job", uid: "earlier-uid", restoredAt: created.Add(time.Minute)},
+		{name: "this job, by a clock running behind", uid: "rj-copy-uid", restoredAt: created.Add(-time.Minute), wantReused: true},
+		{name: "no UID, older than this job", restoredAt: created.Add(-time.Minute)},
+		{name: "no UID, created during this job", restoredAt: created.Add(time.Minute), wantReused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backup, rj, objs := mongodbToCopyFixture(t, `{"demo":{}}`)
+			rj.UID, rj.CreationTimestamp = "rj-copy-uid", created
+			old := &psmdbtypes.PerconaServerMongoDBRestore{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "tenant", Name: "rj-copy-old", CreationTimestamp: metav1.NewTime(tc.restoredAt),
+					Labels: map[string]string{
+						backupsv1alpha1.OwningJobNameLabel:      rj.Name,
+						backupsv1alpha1.OwningJobNamespaceLabel: rj.Namespace,
+					},
+				},
+				Spec:   psmdbtypes.PerconaServerMongoDBRestoreSpec{ClusterName: mongodbNameForApp("mongodb-target")},
+				Status: psmdbtypes.PerconaServerMongoDBRestoreStatus{State: psmdbtypes.StateRunning},
+			}
+			if tc.uid != "" {
+				old.Annotations = map[string]string{psmdbRestoreJobUIDAnnotation: tc.uid}
+			}
+			c := newMongoDBStrategyTestClient(t, append(objs, old)...)
+			r := &RestoreJobReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
+
+			// The second pass must find what the first one created.
+			for range 2 {
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(rj), rj); err != nil {
+					t.Fatalf("get RestoreJob: %v", err)
+				}
+				if _, err := r.reconcileMongoDBRestore(context.Background(), rj, backup); err != nil {
+					t.Fatalf("reconcileMongoDBRestore: %v", err)
+				}
+			}
+			want := 2
+			if tc.wantReused {
+				want = 1
+			}
+			if n := len(mongodbRestoresIn(t, c)); n != want {
+				t.Errorf("found %d operator restores, want %d", n, want)
+			}
+		})
+	}
+}
+
 // mongodbGateHarness keeps a to-copy RestoreJob whose operator restore has
 // finished in a fake client, so a test can let one pass latch the replay, move
 // the clock on the stored job and run the next pass over it.
@@ -3420,6 +3588,52 @@ func TestReconcileMongoDBRestore_SucceedsOnlyOnceTheTargetIsReadyAgain(t *testin
 			t.Errorf("the wait must go on to Succeeded without the CR, got phase=%q", got.Status.Phase)
 		}
 	})
+
+	for name, deleted := range map[string]bool{
+		"with the operator restore in place": false,
+		"with the operator restore deleted":  true,
+	} {
+		t.Run("an edited target is not the one judged, "+name, func(t *testing.T) {
+			h := newMongoDBGateHarness(t, "error", "", selective)
+			replayedInto := &psmdbtypes.PerconaServerMongoDB{}
+			if err := h.c.Get(context.Background(), client.ObjectKey{Namespace: "tenant", Name: mongodbNameForApp("mongodb-target")}, replayedInto); err != nil {
+				t.Fatal(err)
+			}
+			other := replayedInto.DeepCopy()
+			other.Name, other.ResourceVersion = mongodbNameForApp("mongodb-other"), ""
+			other.Status.State = psmdbtypes.StateReady
+			if err := h.c.Create(context.Background(), other); err != nil {
+				t.Fatal(err)
+			}
+			rj := h.job(t)
+			rj.Spec.TargetApplicationRef.Name = "mongodb-other"
+			if err := h.c.Update(context.Background(), rj); err != nil {
+				t.Fatal(err)
+			}
+
+			h.reconcile(t)
+			if deleted {
+				for _, restore := range mongodbRestoresIn(t, h.c) {
+					if err := h.c.Delete(context.Background(), &restore); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			h.completeHealthCheck(t)
+			if _, got := h.reconcile(t); got.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded {
+				t.Fatalf("succeeded on a cluster the backup was not replayed into: %+v", got.Status.Conditions)
+			}
+			replayedInto.Status.State = psmdbtypes.StateReady
+			if err := h.c.Update(context.Background(), replayedInto); err != nil {
+				t.Fatal(err)
+			}
+			_, got := h.reconcile(t)
+			cond := apimeta.FindStatusCondition(got.Status.Conditions, "Ready")
+			if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded || cond == nil || !strings.Contains(cond.Message, replayedInto.Name) {
+				t.Errorf("want Succeeded naming %s, got phase=%q %+v", replayedInto.Name, got.Status.Phase, cond)
+			}
+		})
+	}
 }
 
 func TestMongoDBToCopySelective(t *testing.T) {

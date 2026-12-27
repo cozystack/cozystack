@@ -74,7 +74,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext.capabilities.drop
           content: ALL
 
-  - it: grants get/list/delete on persistentvolumeclaims and nothing else
+  - it: grants get/list/delete on persistentvolumeclaims and nothing else beyond its TLS Secrets
     documentSelector:
       path: kind
       value: Role
@@ -88,6 +88,13 @@ tests:
             - apiGroups: [""]
               resources: ["persistentvolumeclaims"]
               verbs: ["get", "list", "delete"]
+            - apiGroups: [""]
+              resources: ["secrets"]
+              verbs: ["get", "delete"]
+              resourceNames:
+                - os-test.http-ca
+                - os-test-http-server
+                - os-test-dashboards-server
 
   - it: binds the cleanup ServiceAccount to the cleanup Role
     documentSelector:

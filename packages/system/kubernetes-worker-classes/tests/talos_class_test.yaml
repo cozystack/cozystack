@@ -16,12 +16,20 @@ tests:
       - equal:
           path: spec.infrastructureProvider
           value: kubevirt
-      - isNotNullOrEmpty:
+      - exists:
           path: spec.bootstrapConfig.version
       - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.version
+      - exists:
           path: spec.bootstrapConfig.schematicID
       - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.schematicID
+      - exists:
           path: spec.bootstrapConfig.imageFactoryURL
+      - isNotNullOrEmpty:
+          path: spec.bootstrapConfig.imageFactoryURL
+      - exists:
+          path: spec.bootstrapConfig.installerRepository
       - isNotNullOrEmpty:
           path: spec.bootstrapConfig.installerRepository
       - notExists:
@@ -90,5 +98,7 @@ tests:
       platform.talos:
         version: null
     asserts:
+      - exists:
+          path: spec.bootstrapConfig.version
       - isNotNullOrEmpty:
           path: spec.bootstrapConfig.version
