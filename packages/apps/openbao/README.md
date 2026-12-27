@@ -7,7 +7,7 @@ It provides identity-based secrets and encryption management for cloud infrastru
 
 ## Auto-unseal
 
-By default OpenBAO uses Shamir key shares, so after every pod restart an operator has to unseal each replica by hand. Setting `seal.type: static` switches the instance to OpenBAO's [`seal "static"`](https://openbao.org/docs/configuration/seal/static/), which unseals the barrier from a 32-byte key read from a Secret in the tenant namespace. The chart never generates, stores or rotates the key. It only mounts the Secret you name.
+By default OpenBAO uses Shamir key shares, so after every pod restart an operator has to unseal each replica by hand. Setting `seal.type: static` switches the instance to OpenBAO's [`seal "static"`](https://openbao.org/docs/configuration/seal/static/), which unseals the barrier from a 32-byte key read from a Secret in the tenant namespace. Without [`bootstrap`](#bootstrap) the chart never generates the key, it only mounts the Secret you name. It never rotates the key.
 
 The choice is a trade-off. With `static` the key sits in a Secret in the same cluster as the data it unwraps, so the barrier is only as strong as access to Secrets in that namespace, to etcd and to backups. Shamir keeps the key material out of the cluster at the price of a manual unseal after every restart. Pick `static` when availability after a restart matters more than that boundary.
 
@@ -28,6 +28,8 @@ The choice is a trade-off. With `static` the key sits in a Secret in the same cl
    ```
 
    `keyId` is a permanent identifier for that key material. OpenBAO stores it with the data the key wraps and picks the key by it, so change `keyId` whenever you change the key.
+
+An instance created with [`bootstrap`](#bootstrap) has no recovery keys. Create them before the rotation, otherwise OpenBAO does not re-wrap the storage and the log lines of step 4 never appear.
 
 To rotate the key:
 
@@ -69,6 +71,40 @@ Migrating away from `static` needs the old stanza kept with `disabled = "true"` 
 
 Keep a copy of the key outside the cluster. A Raft snapshot or a data PVC is unreadable without it.
 
+## Bootstrap
+
+A new instance stays NotReady until someone runs `bao operator init` against its API. With `bootstrap.enabled: true` it initializes and unseals itself on the first start:
+
+```yaml
+seal:
+  type: static
+bootstrap:
+  enabled: true
+```
+
+The chart creates two Secrets. `openbao-<name>-seal` holds the seal key, unless `seal.secretName` names another one. `openbao-<name>-admin` holds the login of the user `admin` and is listed with the secrets of the application. The user has full access to the instance:
+
+```bash
+bao login -method=userpass username=admin
+```
+
+OpenBAO creates the user through its [`initialize` stanza](https://openbao.org/docs/configuration/self-init/) before the API starts to listen. The root token of that step is revoked and never leaves the server.
+
+- Only a new instance with `replicas: 1` and `external: false` can use it. The listener has no TLS, so the password must not leave the tenant network. The chart cannot check an `EndpointAttachment`, so do not publish the Service with one either.
+- The initialization runs once. If it is interrupted, the pod still becomes Ready after a restart, but the login fails with `invalid username or password`. The instance has no data at that point, so delete the application and create it again.
+- The Secret keeps the first password. A password changed in OpenBAO is not written back, so store the new one yourself.
+- Both Secrets stay in the namespace when the application is deleted, and a new application with the same name uses them again. A cluster administrator deletes them.
+- Back up both Secrets together with the data. Restored data needs the key that was in use at the time of the backup, so put the Secrets in place before the new instance starts. The login accepts the password that was valid at that time, which is the one in the Secret only if it was never changed.
+- To turn `bootstrap` off later, keep `seal` pointed at the key in use. If `seal.secretName` is empty, that is the generated key, so set `seal.secretName: openbao-<name>-seal` and `seal.keyId: bootstrap`. If it already names a Secret, leave `seal` as it is. The instance and the login do not change, and `bootstrap` cannot be turned on again.
+
+The instance starts without recovery keys. Create them before the first [rotation of the seal key](#auto-unseal) and store them outside the cluster:
+
+```bash
+bao write sys/rotate/recovery/init secret_shares=1 secret_threshold=1
+```
+
+Without recovery keys OpenBAO 2.5.1 does not re-wrap the storage with the new seal key. The rotation looks successful while both keys are configured, and the instance stays sealed with `unknown key id for data` once the previous one is dropped. The previous pair of a generated key is `openbao-<name>-seal` and `bootstrap`.
+
 ## Parameters
 
 ### Common parameters
@@ -94,15 +130,23 @@ Keep a copy of the key outside the cluster. A Raft snapshot or a data PVC is unr
 
 ### Seal
 
-| Name                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                | Type     | Value    |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------- |
-| `seal`                    | Seal configuration. The default is Shamir key shares. Set `type: static` for auto-unseal.                                                                                                                                                                                                                                                                                                                                  | `object` | `{}`     |
-| `seal.type`               | Seal type. `shamir` keeps the current behaviour, `static` enables auto-unseal from `secretName`.                                                                                                                                                                                                                                                                                                                           | `string` | `shamir` |
-| `seal.secretName`         | Existing Secret in the tenant namespace whose key `key` holds the base64 text of 32 random bytes (for example `openssl rand -base64 32`). A cluster administrator creates it, because tenant roles cannot create Secrets. Lowercase alphanumerics and hyphens, at most 52 characters, because the pod volume is named `userconfig-<name>` and a volume name is a DNS label. Required when `type` is `static`.              | `string` | `""`     |
-| `seal.keyId`              | Permanent identifier of the current key. OpenBAO stores it with the data the key wraps and picks the key by it, so change it whenever the key material changes. Lowercase alphanumerics, `-`, `.` and `_`, starting and ending with an alphanumeric, because the upstream chart evaluates the server config as a template and rewrites upper case placeholders such as `HOSTNAME` in it. Required when `type` is `static`. | `string` | `""`     |
-| `seal.previousSecretName` | Secret holding the previous key during an n-1 key rotation, with the same name constraints as `secretName`. Keep it until the pods have been replaced and the active node has logged `upgrading stored keys`, see the README.                                                                                                                                                                                              | `string` | `""`     |
-| `seal.previousKeyId`      | Identifier of the previous key, with the same character constraints as `keyId`. Required when `previousSecretName` is set.                                                                                                                                                                                                                                                                                                 | `string` | `""`     |
-| `seal.allowMigration`     | Acknowledge a seal migration. The chart refuses to change `type` on an existing instance unless this is `true`. Set it only while running `bao operator unseal -migrate`, then remove it.                                                                                                                                                                                                                                  | `bool`   | `false`  |
+| Name                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                  | Type     | Value    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------- |
+| `seal`                    | Seal configuration. The default is Shamir key shares. Set `type: static` for auto-unseal.                                                                                                                                                                                                                                                                                                                                                    | `object` | `{}`     |
+| `seal.type`               | Seal type. `shamir` keeps the current behaviour, `static` enables auto-unseal from `secretName`.                                                                                                                                                                                                                                                                                                                                             | `string` | `shamir` |
+| `seal.secretName`         | Existing Secret in the tenant namespace whose key `key` holds the base64 text of 32 random bytes (for example `openssl rand -base64 32`). A cluster administrator creates it, because tenant roles cannot create Secrets. Lowercase alphanumerics and hyphens, at most 52 characters, because the pod volume is named `userconfig-<name>` and a volume name is a DNS label. Required when `type` is `static` and `bootstrap.enabled` is off. | `string` | `""`     |
+| `seal.keyId`              | Permanent identifier of the current key. OpenBAO stores it with the data the key wraps and picks the key by it, so change it whenever the key material changes. Lowercase alphanumerics, `-`, `.` and `_`, starting and ending with an alphanumeric, because the upstream chart evaluates the server config as a template and rewrites upper case placeholders such as `HOSTNAME` in it. Required when `secretName` is set.                  | `string` | `""`     |
+| `seal.previousSecretName` | Secret holding the previous key during an n-1 key rotation, with the same name constraints as `secretName`. Keep it until the pods have been replaced and the active node has logged `upgrading stored keys`, see the README.                                                                                                                                                                                                                | `string` | `""`     |
+| `seal.previousKeyId`      | Identifier of the previous key, with the same character constraints as `keyId`. Required when `previousSecretName` is set.                                                                                                                                                                                                                                                                                                                   | `string` | `""`     |
+| `seal.allowMigration`     | Acknowledge a seal migration. The chart refuses to change `type` on an existing instance unless this is `true`. Set it only while running `bao operator unseal -migrate`, then remove it.                                                                                                                                                                                                                                                    | `bool`   | `false`  |
+
+
+### Bootstrap
+
+| Name                | Description                                                                                                                                                                                                 | Type     | Value   |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
+| `bootstrap`         | Self-initialization of a new instance.                                                                                                                                                                      | `object` | `{}`    |
+| `bootstrap.enabled` | Initialize the instance on its first start and put an admin login into the `openbao-<name>-admin` Secret. Needs `seal.type: static`, `replicas: 1` and `external: false`, and only works on a new instance. | `bool`   | `false` |
 
 
 ### Scheduling parameters

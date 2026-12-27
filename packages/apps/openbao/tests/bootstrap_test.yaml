@@ -1,0 +1,280 @@
+suite: bootstrap
+
+templates:
+  - templates/openbao.yaml
+
+release:
+  name: openbao-test
+  namespace: tenant-test
+
+set:
+  bootstrap:
+    enabled: true
+  seal:
+    type: static
+
+tests:
+  - it: "creates no Secrets and no initialize stanza by default"
+    set:
+      bootstrap:
+        enabled: false
+      seal:
+        type: shamir
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: HelmRelease
+      - notMatchRegex:
+          path: spec.values.openbao.server.standalone.config
+          pattern: initialize
+
+  - it: "generates the seal key and the admin login and keeps both on uninstall"
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-seal
+      # base64 of the base64 text of 32 bytes
+      - matchRegex:
+          path: data.key
+          pattern: '^[A-Za-z0-9+/]{59}=$'
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-seal
+      - equal:
+          path: metadata.labels["internal.cozystack.io/tenantresource"]
+          value: "false"
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-seal
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-admin
+      - equal:
+          path: data.username
+          value: YWRtaW4=
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-admin
+      - matchRegex:
+          path: data.password
+          pattern: '^[A-Za-z0-9+/]{43}=$'
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-admin
+
+  - it: "mounts both Secrets and reads the password from the file"
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - equal:
+          path: spec.values.openbao.server.extraVolumes
+          value:
+            - type: secret
+              name: openbao-test-seal
+            - type: secret
+              name: openbao-test-admin
+      - matchRegex:
+          path: spec.values.openbao.server.standalone.config
+          pattern: 'current_key_id = "bootstrap"\n\s+current_key = "file:///openbao/userconfig/openbao-test-seal/key"'
+      - matchRegex:
+          path: spec.values.openbao.server.standalone.config
+          pattern: 'path = "/openbao/userconfig/openbao-test-admin/password"'
+
+  - it: "revokes the root token in the last request"
+    documentSelector:
+      path: kind
+      value: HelmRelease
+    asserts:
+      - matchRegex:
+          path: spec.values.openbao.server.standalone.config
+          pattern: 'path = "auth/token/revoke-self"\n\s+\}\n\}'
+
+  - it: "uses the Secret named in seal.secretName instead of generating a key"
+    set:
+      seal:
+        secretName: openbao-unseal
+        keyId: key-1
+    asserts:
+      - hasDocuments:
+          count: 2
+      - matchRegex:
+          path: spec.values.openbao.server.standalone.config
+          pattern: 'current_key_id = "key-1"\n\s+current_key = "file:///openbao/userconfig/openbao-unseal/key"'
+        documentSelector:
+          path: kind
+          value: HelmRelease
+
+  - it: "keeps the generated values on later renders"
+    kubernetesProvider: &existing
+      scheme: &scheme
+        "v1/ConfigMap":
+          gvr:
+            version: "v1"
+            resource: "configmaps"
+          namespaced: true
+        "v1/Secret":
+          gvr:
+            version: "v1"
+            resource: "secrets"
+          namespaced: true
+      objects:
+        - &config
+          kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: openbao-test-config
+            namespace: tenant-test
+          data:
+            extraconfig-from-values.hcl: |-
+              seal "static" {
+                current_key_id = "bootstrap"
+                current_key = "file:///openbao/userconfig/openbao-test-seal/key"
+              }
+              initialize "admin" {
+              }
+        - &sealSecret
+          kind: Secret
+          apiVersion: v1
+          metadata:
+            name: openbao-test-seal
+            namespace: tenant-test
+          data:
+            key: c2VhbC1rZXk=
+        - &adminSecret
+          kind: Secret
+          apiVersion: v1
+          metadata:
+            name: openbao-test-admin
+            namespace: tenant-test
+          data:
+            username: YWRtaW4=
+            password: YWRtaW4tcGFzc3dvcmQ=
+    asserts:
+      - equal:
+          path: data.key
+          value: c2VhbC1rZXk=
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-seal
+      - equal:
+          path: data.password
+          value: YWRtaW4tcGFzc3dvcmQ=
+        documentSelector:
+          path: metadata.name
+          value: openbao-test-admin
+
+  - it: "refuses to replace a lost seal key"
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *config
+        - *adminSecret
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Secret "openbao-test-seal" with the seal key is missing'
+
+  - it: "refuses to replace a lost admin login"
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *config
+        - *sealSecret
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Secret "openbao-test-admin" with the admin login is missing'
+
+  - it: "refuses an instance created without bootstrap"
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: openbao-test-config
+            namespace: tenant-test
+          data:
+            extraconfig-from-values.hcl: |-
+              seal "static" {
+                current_key_id = "key-1"
+                current_key = "file:///openbao/userconfig/openbao-unseal/key"
+              }
+    set:
+      seal:
+        secretName: openbao-unseal
+        keyId: key-1
+    asserts:
+      - failedTemplate:
+          errorMessage: "bootstrap.enabled only works on a new instance, this one was created without it"
+
+  - it: "refuses the shamir seal"
+    set:
+      seal:
+        type: shamir
+    asserts:
+      - failedTemplate:
+          errorMessage: 'bootstrap.enabled requires seal.type "static", self-initialization needs auto-unseal'
+
+  - it: "refuses more than one replica"
+    set:
+      replicas: 3
+    asserts:
+      - failedTemplate:
+          errorMessage: "bootstrap.enabled requires replicas: 1"
+
+  - it: "refuses zero replicas"
+    set:
+      replicas: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: "bootstrap.enabled requires replicas: 1"
+
+  - it: "refuses external access"
+    set:
+      external: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "bootstrap.enabled cannot be combined with external: true"
+
+  - it: "refuses a key identifier for the generated key"
+    set:
+      seal:
+        keyId: key-1
+    asserts:
+      - failedTemplate:
+          errorPattern: "seal.keyId without seal.secretName has no effect"
+
+  - it: "refuses the admin Secret as the seal key"
+    set:
+      seal:
+        secretName: openbao-test-admin
+        keyId: key-1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'cannot be "openbao-test-admin"'
+
+  - it: "refuses the admin Secret as the previous seal key"
+    set:
+      seal:
+        previousSecretName: openbao-test-admin
+        previousKeyId: key-1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'cannot be "openbao-test-admin"'
+
+  - it: "refuses a release name that does not fit into the volume name"
+    release:
+      name: openbao-a123456789b123456789c123456789d12345678
+      namespace: tenant-test
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs a release name of at most 46 characters"

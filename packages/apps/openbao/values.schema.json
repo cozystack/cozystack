@@ -150,7 +150,7 @@
           "default": false
         },
         "keyId": {
-          "description": "Permanent identifier of the current key. OpenBAO stores it with the data the key wraps and picks the key by it, so change it whenever the key material changes. Lowercase alphanumerics, `-`, `.` and `_`, starting and ending with an alphanumeric, because the upstream chart evaluates the server config as a template and rewrites upper case placeholders such as `HOSTNAME` in it. Required when `type` is `static`.",
+          "description": "Permanent identifier of the current key. OpenBAO stores it with the data the key wraps and picks the key by it, so change it whenever the key material changes. Lowercase alphanumerics, `-`, `.` and `_`, starting and ending with an alphanumeric, because the upstream chart evaluates the server config as a template and rewrites upper case placeholders such as `HOSTNAME` in it. Required when `secretName` is set.",
           "type": "string",
           "default": "",
           "pattern": "^([a-z0-9]([-a-z0-9._]*[a-z0-9])?)?$"
@@ -169,7 +169,7 @@
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
         },
         "secretName": {
-          "description": "Existing Secret in the tenant namespace whose key `key` holds the base64 text of 32 random bytes (for example `openssl rand -base64 32`). A cluster administrator creates it, because tenant roles cannot create Secrets. Lowercase alphanumerics and hyphens, at most 52 characters, because the pod volume is named `userconfig-\u003cname\u003e` and a volume name is a DNS label. Required when `type` is `static`.",
+          "description": "Existing Secret in the tenant namespace whose key `key` holds the base64 text of 32 random bytes (for example `openssl rand -base64 32`). A cluster administrator creates it, because tenant roles cannot create Secrets. Lowercase alphanumerics and hyphens, at most 52 characters, because the pod volume is named `userconfig-\u003cname\u003e` and a volume name is a DNS label. Required when `type` is `static` and `bootstrap.enabled` is off.",
           "type": "string",
           "default": "",
           "maxLength": 52,
@@ -183,6 +183,21 @@
             "shamir",
             "static"
           ]
+        }
+      }
+    },
+    "bootstrap": {
+      "description": "Self-initialization of a new instance.",
+      "type": "object",
+      "default": {},
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "Initialize the instance on its first start and put an admin login into the `openbao-\u003cname\u003e-admin` Secret. Needs `seal.type: static`, `replicas: 1` and `external: false`, and only works on a new instance.",
+          "type": "boolean",
+          "default": false
         }
       }
     },
