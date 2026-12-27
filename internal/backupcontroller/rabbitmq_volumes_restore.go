@@ -58,9 +58,6 @@ const (
 	rabbitmqStartTimeout = 20 * time.Minute
 	// rabbitmqRollbackTimeout covers one stop and one start.
 	rabbitmqRollbackTimeout = rabbitmqStopTimeout + rabbitmqStartTimeout
-	// rabbitmqLabelTimeout is how long a rollback waits for brokers, some of
-	// which may be broken, to learn that they can stop without the others.
-	rabbitmqLabelTimeout = 3 * time.Minute
 )
 
 // rabbitmqVolumeSwap is what exchanging the volume of a broker, and exchanging
@@ -526,6 +523,13 @@ func (r *RestoreJobReconciler) bindVolume(ctx context.Context, ns string, swap r
 	err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: swap.Claim}, claim)
 	switch {
 	case apierrors.IsNotFound(err):
+		// Before the claim exists: a volume that still names the claim deleted
+		// here makes Kubernetes put the binding off.
+		if err := r.updateVolume(ctx, ns, swap, volume, func(pv *corev1.PersistentVolume) {
+			pv.Spec.ClaimRef = &corev1.ObjectReference{APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: ns, Name: swap.Claim}
+		}); err != nil {
+			return false, err
+		}
 		claim = &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: swap.Claim, Labels: swap.Labels, OwnerReferences: swap.Owners},
 			Spec:       *swap.Spec.DeepCopy(),
@@ -651,14 +655,6 @@ func (r *RestoreJobReconciler) rollbackRabbitmqVolumes(ctx context.Context, rj *
 		return ctrl.Result{}, err
 	}
 	if !own {
-		// Some of the brokers may have started on the new volumes, and each would
-		// wait in its preStop hook for those that did not. Those do not answer
-		// here either, so the wait is short.
-		if rabbitmqReplicas(sts) > 0 {
-			if err := r.skipRabbitmqPreStop(ctx, ns, st.Cluster, n); err != nil && time.Since(st.Since.Time) < rabbitmqLabelTimeout {
-				return r.requeueRabbitmqRestoreWaiting(ctx, rj, "RollingBack", fmt.Sprintf("preparing the brokers to stop (%v): %s", err, st.Failure))
-			}
-		}
 		stopped, err := r.scaleRabbitmq(ctx, ns, st.Cluster, 0, n)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -667,6 +663,8 @@ func (r *RestoreJobReconciler) rollbackRabbitmqVolumes(ctx context.Context, rj *
 			if _, err = r.bindRabbitmqVolumes(ctx, rj, st, oldRabbitmqVolume); err != nil {
 				return ctrl.Result{}, err
 			}
+		} else if err := r.quitRabbitmqBrokers(ctx, ns, sts, n); err != nil {
+			return ctrl.Result{}, err
 		}
 		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "RollingBack", "putting back the volumes from before the restore: "+st.Failure)
 	}
@@ -687,6 +685,27 @@ func (r *RestoreJobReconciler) rollbackRabbitmqVolumes(ctx context.Context, rj *
 	}
 	st.Failure += ". The brokers have their data from before the restore again"
 	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepDone)
+}
+
+// quitRabbitmqBrokers makes brokers that are being stopped exit at once. One
+// that waits for the others, in its preStop hook or while it starts, would keep
+// its Pod for a week. Only for brokers whose data is thrown away.
+func (r *RestoreJobReconciler) quitRabbitmqBrokers(ctx context.Context, ns string, sts *appsv1.StatefulSet, n int) error {
+	return inParallel(ctx, n, func(ctx context.Context, i int) error {
+		pod := &corev1.Pod{}
+		if err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: rabbitmqPod(sts, i)}, pod); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		// Otherwise its container would be started again.
+		if pod.DeletionTimestamp == nil {
+			return nil
+		}
+		// Older builds of the image run the broker under a shell, as process 1.
+		if _, err := r.execPod.output(ctx, ns, pod.Name, nil, "sh", "-c", "kill -QUIT 1; kill -QUIT -1"); err != nil {
+			getLogger(ctx).Debug("the broker does not take the signal", "pod", pod.Name, "error", err)
+		}
+		return nil
+	})
 }
 
 // giveUpRabbitmqRollback fails a RestoreJob that cannot put the old volumes
@@ -787,6 +806,11 @@ func (r *RestoreJobReconciler) freeRabbitmqVolumes(ctx context.Context, rj *back
 		for _, ref := range []rabbitmqVolumeRef{swap.Old, swap.New} {
 			if err := r.updateVolume(ctx, rj.Namespace, swap, ref.Volume, func(pv *corev1.PersistentVolume) {
 				pv.Spec.PersistentVolumeReclaimPolicy = ref.Policy
+				// bindVolume clears the UID. Without one the volume would wait for
+				// the next claim of that name, and give it this data.
+				if pv.Spec.ClaimRef.UID == "" {
+					pv.Spec.ClaimRef.UID = rj.UID
+				}
 			}); err != nil && !apierrors.IsNotFound(err) {
 				return err
 			}

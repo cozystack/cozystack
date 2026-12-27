@@ -64,6 +64,8 @@ func (f *fakeBrokers) exec(ctx context.Context, _, pod string, stdin io.Reader, 
 		return f.call(ctx, "mark", pod)
 	case slices.Contains(command, "check_virtual_hosts"):
 		return f.call(ctx, "vhosts", pod)
+	case line == "sh -c kill -QUIT 1; kill -QUIT -1":
+		return f.call(ctx, "quit", pod)
 	case strings.Contains(line, " eval "):
 		return f.call(ctx, "arm", pod)
 	case line == "cat "+rabbitmqSkipPreStopFile:
@@ -477,6 +479,10 @@ func playCluster(t *testing.T, c client.Client, start bool) {
 		} else {
 			must(err)
 		}
+		if pv.Spec.ClaimRef.UID == "" {
+			pv.Spec.ClaimRef.UID = claim.UID
+			must(c.Update(ctx, pv))
+		}
 		if pv.Spec.ClaimRef.UID == claim.UID && claim.Status.Phase != corev1.ClaimBound {
 			claim.Status.Phase = corev1.ClaimBound
 			must(c.Status().Update(ctx, claim))
@@ -486,7 +492,8 @@ func playCluster(t *testing.T, c client.Client, start bool) {
 	must(c.List(ctx, volumes))
 	for i := range volumes.Items {
 		pv := &volumes.Items[i]
-		if !alive[pv.Spec.ClaimRef.UID] && pv.Spec.PersistentVolumeReclaimPolicy == corev1.PersistentVolumeReclaimDelete {
+		// Without a UID the volume is kept for a claim of that name.
+		if pv.Spec.ClaimRef.UID != "" && !alive[pv.Spec.ClaimRef.UID] && pv.Spec.PersistentVolumeReclaimPolicy == corev1.PersistentVolumeReclaimDelete {
 			must(c.Delete(ctx, pv))
 		}
 	}
@@ -552,7 +559,16 @@ func newRmqRestore(t *testing.T, n int, change func(client.Object)) *rmqRestore 
 		}
 	}
 	_, x.r = newRabbitmqTestEnv(t, newRabbitmqApp(rmqApp, rmqNS), clientfake.NewClientBuilder().
-		WithStatusSubresource(&corev1.PersistentVolumeClaim{}, &appsv1.StatefulSet{}).WithObjects(objs...))
+		WithStatusSubresource(&corev1.PersistentVolumeClaim{}, &appsv1.StatefulSet{}).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if claim, ok := obj.(*corev1.PersistentVolumeClaim); ok && claim.Spec.VolumeName != "" {
+				pv := &corev1.PersistentVolume{}
+				if err := c.Get(ctx, types.NamespacedName{Name: claim.Spec.VolumeName}, pv); err == nil && pv.Spec.ClaimRef.UID != "" {
+					t.Errorf("volume %s names another claim, so Kubernetes puts off binding it to %s", pv.Name, claim.Name)
+				}
+			}
+			return c.Create(ctx, obj, opts...)
+		}}))
 	x.brokers = &fakeBrokers{definitions: rmqDefinitionsNow, markers: map[string]string{}}
 	for i := range n {
 		x.brokers.markers[fmt.Sprintf("%s-server-%d", rmqCluster, i)] = fmt.Sprintf("uid-b/%d", i)
@@ -714,6 +730,15 @@ func (x *rmqRestore) works(prefix string) {
 	cluster := &rabbitmqtypes.RabbitmqCluster{}
 	if err := x.r.Get(ctx, types.NamespacedName{Namespace: rmqNS, Name: rmqCluster}, cluster); err != nil || cluster.Labels[rabbitmqPauseLabel] != "" {
 		x.Errorf("the operator is still paused: %v (%v)", cluster.Labels, err)
+	}
+	pods := &corev1.PodList{}
+	if err := x.r.List(ctx, pods); err != nil {
+		x.Fatal(err)
+	}
+	for _, pod := range pods.Items {
+		if pod.Labels[rabbitmqSkipPreStopLabel] != "" {
+			x.Errorf("%s may still stop without the others", pod.Name)
+		}
 	}
 	if st := x.state(); st.Step != "" {
 		x.Errorf("the state is left at step %q", st.Step)
@@ -958,10 +983,11 @@ func TestReconcileRabbitmqRestore_VolumesFilledClaimHangs(t *testing.T) {
 	x.works("new")
 }
 
-// Two of three brokers start on the restored volumes. In its preStop hook each
-// of them would wait for the third one, up to a week.
+// A broker that waits for the others does not stop by itself: in its preStop
+// hook, or because the signal came while it was starting.
 func TestReconcileRabbitmqRestore_VolumesRollbackStopsBrokers(t *testing.T) {
-	for name, answers := range map[string]bool{"the running brokers see the label": true, "a broker does not answer": false} {
+	ctx := context.Background()
+	for name, fail := range map[string]error{"it takes the signal": nil, "it is between two starts": errors.New("container not found")} {
 		t.Run(name, func(t *testing.T) {
 			x := newRmqRestore(t, 3, nil)
 			x.starts = false
@@ -969,24 +995,44 @@ func TestReconcileRabbitmqRestore_VolumesRollbackStopsBrokers(t *testing.T) {
 			x.tick()
 			playCluster(t, x.r.Client, false)
 			x.age()
-			x.brokers.unlabelled = !answers
-			if err := x.reconcile(); err != nil || x.state().Step != rabbitmqStepRollback {
-				t.Fatalf("step = %q (%v)", x.state().Step, err)
+			pods := &corev1.PodList{}
+			if err := x.r.List(ctx, pods); err != nil || len(pods.Items) != 3 {
+				t.Fatalf("%d brokers (%v)", len(pods.Items), err)
 			}
-			if err := x.reconcile(); err != nil {
-				t.Fatal(err)
+			for i := range pods.Items {
+				pods.Items[i].Finalizers = []string{"test/hangs"}
+				if err := x.r.Update(ctx, &pods.Items[i]); err != nil {
+					t.Fatal(err)
+				}
 			}
-			pod := &corev1.Pod{}
-			if err := x.r.Get(context.Background(), types.NamespacedName{Namespace: rmqNS, Name: rabbitmqPod(x.sts(), 0)}, pod); err != nil || pod.Labels[rabbitmqSkipPreStopLabel] != "true" {
-				t.Errorf("a running broker has labels %v (%v)", pod.Labels, err)
+			x.brokers.calls, x.brokers.fail = nil, map[string]error{"quit": fail}
+			reconcile := func() {
+				t.Helper()
+				if err := x.reconcile(); err != nil || x.state().Step != rabbitmqStepRollback {
+					t.Fatalf("step = %q (%v)", x.state().Step, err)
+				}
 			}
-			if stopping := rabbitmqReplicas(x.sts()) == 0; stopping != answers {
-				t.Errorf("stopping = %t", stopping)
+			reconcile() // the start is late
+			reconcile() // to none
+			reconcile()
+			if len(x.brokers.calls) != 0 {
+				t.Errorf("calls = %v for brokers whose containers would start again", x.brokers.calls)
 			}
-			if !answers {
-				st := x.state()
-				st.Since = metav1.NewTime(time.Now().Add(-rabbitmqLabelTimeout))
-				if err := x.r.saveRabbitmqRestoreState(context.Background(), x.rj, st); err != nil {
+			playCluster(t, x.r.Client, false)
+			reconcile()
+			if want := []string{"quit", "quit", "quit"}; !slices.Equal(x.brokers.calls, want) {
+				t.Errorf("calls = %v, want %v", x.brokers.calls, want)
+			}
+			for i := range pods.Items {
+				claim := &corev1.PersistentVolumeClaim{}
+				if err := x.r.Get(ctx, types.NamespacedName{Namespace: rmqNS, Name: fmt.Sprintf("persistence-%s-server-%d", rmqCluster, i)}, claim); err != nil || !strings.HasPrefix(claim.Spec.VolumeName, "new") {
+					t.Errorf("a volume is exchanged under a running broker: %s (%v)", claim.Spec.VolumeName, err)
+				}
+				if err := x.r.Get(ctx, client.ObjectKeyFromObject(&pods.Items[i]), &pods.Items[i]); err != nil {
+					t.Fatal(err)
+				}
+				pods.Items[i].Finalizers = nil
+				if err := x.r.Update(ctx, &pods.Items[i]); err != nil {
 					t.Fatal(err)
 				}
 			}
