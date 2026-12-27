@@ -40,6 +40,9 @@ type ConfigSpec struct {
 	// GatewayClass for this tenant's own Gateway. Empty uses the platform default (`gateway.className`). Only the classes the operator lists in the platform's `gateway.tenantSelectableClasses`, plus that default, may be named here — anything else fails this tenant's own gateway release and reaches no other tenant. Read only when this tenant owns a Gateway; an inheriting tenant uses its ancestor's. Whether a class terminates TLS itself or at its provider's edge is declared once per class on the platform, not here.
 	// +kubebuilder:default:=""
 	GatewayClass string `json:"gatewayClass,omitempty"`
+	// Listener TLS options for this tenant's own Gateway, copied into `tls.options` of its TLS-terminate listeners. Keys must be Gateway API annotation keys (`domain/name`); they and their values belong to the GatewayClass implementation. When set, replaces the platform's `gateway.tlsOptions` for this tenant. Read only when this tenant owns a Gateway.
+	// +kubebuilder:default:={}
+	TlsOptions map[string]string `json:"tlsOptions,omitempty"`
 	// Deploy own SeaweedFS.
 	// +kubebuilder:default:=false
 	Seaweedfs bool `json:"seaweedfs"`
@@ -57,4 +60,13 @@ type ConfigSpec struct {
 	// Define resource quotas for the tenant.
 	// +kubebuilder:default:={}
 	ResourceQuotas map[string]resource.Quantity `json:"resourceQuotas,omitempty"`
+	// GPU settings of the tenant.
+	// +kubebuilder:default:={}
+	Gpu GPU `json:"gpu"`
+}
+
+type GPU struct {
+	// Entitle the tenant to vGPU classes. Takes effect only when the parent tenant is entitled too; the root tenant takes its value from the platform's `gpu.vgpu`.
+	// +kubebuilder:default:=false
+	Vgpu bool `json:"vgpu,omitempty"`
 }

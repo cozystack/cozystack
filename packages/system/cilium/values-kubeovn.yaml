@@ -17,6 +17,11 @@ cilium:
   enableIdentityMark: false
   forceDeviceDetection: true
   devices: "ovn0 genev_sys_6081"
+  # Deliver marked DNS proxy redirects to the host stack before kube-ovn's OVS
+  # bridge consumes them; otherwise toFQDNs policies cannot learn DNS mappings.
+  extraEnv:
+    - name: CILIUM_CNI_CHAINING_PROXY_DEVICE
+      value: ovn0
   # Chained behind kube-ovn, Cilium allocates no pod addresses, but the agent
   # still takes its router IP (cilium_host) and the per-node Gateway API Ingress
   # IP from its own allocation CIDR. In ipam.mode kubernetes that CIDR is

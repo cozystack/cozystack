@@ -216,6 +216,26 @@ spec:
       {{- end }}
     {{- end }}
   {{- end }}
+  {{- /* The tenant's own map replaces the platform one. The platform keys
+         belong to the default class's implementation, so another class does
+         not inherit them. */}}
+  {{- $tlsOptions := .Values.tlsOptions }}
+  {{- if and (not $tlsOptions) (eq $className $defaultClass) }}
+    {{- with index .Values._cluster "gateway-tls-options" }}
+      {{- $tlsOptions = fromJson . }}
+    {{- end }}
+  {{- end }}
+  {{- if and (ne $tlsTermination "edge") $tlsOptions }}
+  tlsOptions:
+    {{- range $k, $v := $tlsOptions }}
+    {{- /* Gateway API AnnotationKey form. A key is written as a YAML key, so
+           anything outside it could reshape the document. */}}
+    {{- if not (and (le (len $k) 253) (regexMatch "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]/)?([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9]$" $k)) }}
+      {{- fail (printf "packages/extra/gateway: tlsOptions key %q is not a Gateway API annotation key (domain/name)" $k) }}
+    {{- end }}
+    {{ $k | quote }}: {{ $v | quote }}
+    {{- end }}
+  {{- end }}
   {{- with $passthrough }}
   tlsPassthroughServices:
     {{- range . }}

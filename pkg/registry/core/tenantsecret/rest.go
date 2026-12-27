@@ -479,19 +479,32 @@ func (r *REST) Watch(ctx context.Context, opts *metainternal.ListOptions) (watch
 	}
 
 	initialEventsEnd := registry.InitialEventsEndBookmarkRequested(opts)
+	sendInitialEvents := opts.SendInitialEvents != nil && *opts.SendInitialEvents
+
+	rawOpts := &metav1.ListOptions{
+		Watch:           true,
+		ResourceVersion: opts.ResourceVersion,
+		// Backing bookmarks are forwarded to the client, so ask for them only
+		// when the client did; a WatchList client always does, which keeps
+		// the terminating bookmark's trigger.
+		AllowWatchBookmarks: opts.AllowWatchBookmarks,
+	}
+	// A watch-list resumed from a resourceVersion must replay what the client
+	// already had: without SendInitialEvents the backing API server streams
+	// only the changes after that version, and the initial-events-end bookmark
+	// would then mark an incomplete state as complete. Forwarded only for a
+	// watch-list request, which carries the ResourceVersionMatch the backing
+	// server requires with it; a plain watch the apiserver defaulted has none.
+	if initialEventsEnd {
+		rawOpts.SendInitialEvents = opts.SendInitialEvents
+		rawOpts.ResourceVersionMatch = opts.ResourceVersionMatch
+	}
 
 	secList := &corev1.SecretList{}
 	base, err := r.w.Watch(ctx, secList, &client.ListOptions{
 		Namespace:     ns,
 		LabelSelector: ls,
-		Raw: &metav1.ListOptions{
-			Watch:           true,
-			ResourceVersion: opts.ResourceVersion,
-			// Backing bookmarks are forwarded to the client, so ask for them only
-			// when the client did; a WatchList client always does, which keeps
-			// the terminating bookmark's trigger.
-			AllowWatchBookmarks: opts.AllowWatchBookmarks,
-		},
+		Raw:           rawOpts,
 	})
 	if err != nil {
 		return nil, err
@@ -566,9 +579,12 @@ func (r *REST) Watch(ctx context.Context, opts *metainternal.ListOptions) (watch
 
 			tenant := secretToTenant(sec)
 
-			// Skip ADDED events based on resourceVersion comparison
-			// Only skip when client provided resourceVersion (they already have objects from List)
-			if ev.Type == watch.Added && startingRV > 0 {
+			// Skip ADDED events a client resuming a plain watch from a
+			// resourceVersion already has. Never during a sendInitialEvents
+			// replay: the initial-events-end bookmark tells a watch-list client
+			// the state it holds is complete, so an object left out reads as
+			// deleted and the garbage collector removes its dependents.
+			if !sendInitialEvents && ev.Type == watch.Added && startingRV > 0 {
 				objRV, parseErr := strconv.ParseUint(tenant.ResourceVersion, 10, 64)
 				// Skip objects client already has (objRV <= startingRV)
 				if parseErr == nil && objRV <= startingRV {

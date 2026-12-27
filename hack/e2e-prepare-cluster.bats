@@ -21,8 +21,14 @@
 }
 
 @test "Clean previous VMs" {
- kill $(cat srv1/qemu.pid srv2/qemu.pid srv3/qemu.pid 2>/dev/null) 2>/dev/null || true
- rm -rf srv1 srv2 srv3
+  kill $(cat srv1/qemu.pid srv2/qemu.pid srv3/qemu.pid 2>/dev/null) 2>/dev/null || true
+  for name in allowed denied; do
+    pidfile="/tmp/cozystack-e2e-fqdn/${name}.pid"
+    if [ -f "${pidfile}" ]; then
+      kill -- "-$(cat "${pidfile}")" 2>/dev/null || true
+    fi
+  done
+  rm -rf srv1 srv2 srv3 /tmp/cozystack-e2e-fqdn
 }
 
 @test "Prepare networking and masquerading" {
@@ -34,6 +40,27 @@
   # Masquerading rule – idempotent (delete first, then add)
   iptables -t nat -D POSTROUTING -s 192.168.123.0/24 ! -d 192.168.123.0/24 -j MASQUERADE 2>/dev/null || true
   iptables -t nat -A POSTROUTING -s 192.168.123.0/24 ! -d 192.168.123.0/24 -j MASQUERADE
+}
+
+@test "Serve controlled external FQDN endpoints" {
+  # The sandbox owns these addresses outside the cluster's Node and Pod identity
+  # space. Separate process groups keep repeated preparation able to clean up
+  # servers whose descriptors must not hold the test runner's output pipe open.
+  for endpoint in allowed:192.168.123.251 denied:192.168.123.252; do
+    name=${endpoint%%:*}
+    ip=${endpoint#*:}
+    root="/tmp/cozystack-e2e-fqdn/${name}"
+    mkdir -p "${root}"
+    printf 'OK\n' >"${root}/index.html"
+    ip address add "${ip}/32" dev cozy-br0
+    setsid python3 -m http.server 80 --bind "${ip}" --directory "${root}" </dev/null >"${root}/server.log" 2>&1 &
+    printf '%s\n' "$!" >"/tmp/cozystack-e2e-fqdn/${name}.pid"
+  done
+
+  # Listener startup is the only operation retried here; policy checks run once.
+  for ip in 192.168.123.251 192.168.123.252; do
+    curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 --output /dev/null "http://${ip}/"
+  done
 }
 
 @test "Prepare cloud‑init drive for VMs" {

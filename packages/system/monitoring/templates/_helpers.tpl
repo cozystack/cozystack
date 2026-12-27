@@ -337,3 +337,22 @@
 {{- define "monitoring.alertmanager.replicas" -}}
 3
 {{- end -}}
+
+{{- /*
+  The key Alertmanager posts to Alerta with. The alerta Secret holds it and
+  the Alertmanager config embeds it, in two templates. A fresh key is drawn
+  once per render and kept on .Values, which every template of a render
+  shares, so both see the same one.
+*/}}
+{{- define "monitoring.alerta.apiKey" -}}
+{{- if not (hasKey .Values "_alertaApiKey") -}}
+{{-   $key := randAlphaNum 32 -}}
+{{-   with lookup "v1" "Secret" .Release.Namespace "alerta" -}}
+{{-     with index .data "alerta-api-key" -}}
+{{-       $key = b64dec . -}}
+{{-     end -}}
+{{-   end -}}
+{{-   $_ := set .Values "_alertaApiKey" $key -}}
+{{- end -}}
+{{- .Values._alertaApiKey -}}
+{{- end -}}

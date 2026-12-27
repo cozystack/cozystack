@@ -224,3 +224,15 @@ func TestScaleResourceList(t *testing.T) {
 	same := ScaleResourceList(rl(map[string]string{"cpu": "10"}), 100)
 	quantityEqual(t, same, "cpu", "10")
 }
+
+// TestComputePools_CarveOutPerKey: a grandchild's cpu is carved out of the
+// nearest ancestor that declares cpu, past a parent that declares only memory.
+func TestComputePools_CarveOutPerKey(t *testing.T) {
+	pools := ComputePools([]Tenant{
+		{Namespace: "tenant-foo", Declared: rl(map[string]string{"cpu": "10"})},
+		{Namespace: "tenant-foo-bar", Declared: rl(map[string]string{"memory": "1Gi"})},
+		{Namespace: "tenant-foo-bar-baz", Declared: rl(map[string]string{"cpu": "4", "memory": "512Mi"})},
+	})
+	quantityEqual(t, pools["tenant-foo"].Available, "cpu", "6")
+	quantityEqual(t, pools["tenant-foo-bar"].Available, "memory", "512Mi")
+}

@@ -36,7 +36,7 @@ step_block() {
   [ -n "$block" ]
 
   printf '%s\n' "$block" | code_lines | grep -qF 'pulls?state=open&per_page=100'
-  printf '%s\n' "$block" | code_lines | grep -qF '.user.login == "cozystack-ci[bot]"'
+  printf '%s\n' "$block" | code_lines | grep -qF 'select(.user.login == "cozystack-release[bot]" or .user.login == "cozystack-ci[bot]")'
   printf '%s\n' "$block" | code_lines | grep -qF '.head.repo.full_name == $repo'
   printf '%s\n' "$block" | code_lines | grep -qF 'any(.labels[]?; .name == "release")'
   printf '%s\n' "$block" | code_lines | grep -qF '/^[\047"]|[\047"][[:space:]]*$/'

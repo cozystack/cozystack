@@ -161,3 +161,28 @@ tests:
           path: stringData["values.yaml"]
           pattern: '(?m)^\s*gateway-unserved-classes:\s*""'
 
+
+  - it: writes no gateway-tls-options key by default
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'gateway-tls-options'
+
+  - it: carries gateway.tlsOptions as JSON
+    set:
+      gateway:
+        tlsOptions:
+          example.com/a: "b,c"
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*gateway-tls-options:\s*"\{\\"example.com/a\\":\\"b,c\\"\}"'
+
+  - it: refuses a non-string gateway.tlsOptions value
+    set:
+      gateway:
+        tlsOptions:
+          example.com/a: 1.3
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be a string"

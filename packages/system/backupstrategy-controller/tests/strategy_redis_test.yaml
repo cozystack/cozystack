@@ -93,6 +93,18 @@ tests:
             name: S3_INSECURE_SKIP_VERIFY
             value: "true"
 
+  # The Pod script compares the string with "true", so a forwarded "True"
+  # would keep verifying while the Velero BSL skips it.
+  - it: "insecureSkipTLSVerify spelled \"True\" reaches the Pod as \"true\""
+    set:
+      backupStorage.insecureSkipTLSVerify: "True"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_INSECURE_SKIP_VERIFY
+            value: "true"
+
   - it: "reads the password from the account Secret of the app's default account"
     asserts:
       # The app's chart no longer renders <app>-auth: the password lives in the

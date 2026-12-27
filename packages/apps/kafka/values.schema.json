@@ -65,11 +65,13 @@
           },
           "partitions": {
             "description": "Number of partitions.",
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "replicas": {
-            "description": "Number of replicas.",
-            "type": "integer"
+            "description": "Number of replicas. At most `kafka.replicas`, the number of brokers that can hold one.",
+            "type": "integer",
+            "minimum": 1
           }
         }
       }
@@ -102,7 +104,8 @@
         "replicas": {
           "description": "Number of Kafka replicas.",
           "type": "integer",
-          "default": 3
+          "default": 3,
+          "minimum": 1
         },
         "resources": {
           "description": "Explicit CPU and memory configuration. When omitted, the preset defined in `resourcesPreset` is applied.",

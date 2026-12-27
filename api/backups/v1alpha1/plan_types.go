@@ -31,6 +31,35 @@ const (
 // Condtions
 const (
 	PlanConditionError = "Error"
+
+	// PlanConditionReady is False, with the reason of RunHeld, while RunHeld
+	// is True; with PlanReasonRunNotCreated when a due run could not be
+	// created; and when the schedule does not parse or has no tick to come.
+	PlanConditionReady = "Ready"
+
+	// PlanConditionRunHeld is True, under concurrencyPolicy Forbid, while a
+	// BackupJob the Plan created and that has not finished holds the Plan's
+	// runs: a due run waits for it, or one was skipped behind it. It is
+	// removed once that BackupJob finishes, is deleted or reaches the 24 hour
+	// hold ceiling, or a later run starts.
+	PlanConditionRunHeld = "RunHeld"
+
+	// PlanReasonPreviousRunActive is the RunHeld reason while a due run is
+	// held within its starting deadline.
+	PlanReasonPreviousRunActive = "PreviousRunActive"
+
+	// PlanReasonRunSkipped is the RunHeld reason once a held run passed its
+	// starting deadline unstarted, and the reason of the Warning events that
+	// report skipped runs.
+	PlanReasonRunSkipped = "RunSkipped"
+
+	// PlanReasonRunNotCreated is the Ready reason when a due run could not
+	// be created; it is retried until its starting deadline.
+	PlanReasonRunNotCreated = "RunNotCreated"
+
+	// PlanReasonNoScheduledRun is the Ready reason while the schedule parses
+	// but has no tick to come.
+	PlanReasonNoScheduledRun = "NoScheduledRun"
 )
 
 // The field indexing on applicationRef will be needed later to display per-app backup resources.
@@ -76,7 +105,29 @@ type PlanSpec struct {
 
 	// Schedule specifies when backup copies are created.
 	Schedule PlanSchedule `json:"schedule"`
+
+	// ConcurrencyPolicy says what happens to a due run while a BackupJob
+	// this Plan created has not finished. Allow starts it anyway. Forbid
+	// holds it, starts it late if no run of the Plan is unfinished by its
+	// starting deadline, 300 seconds after the tick, and skips it otherwise;
+	// a BackupJob 24 hours old or older no longer holds the Plan. Defaults
+	// to Allow.
+	// +optional
+	// +kubebuilder:default=Allow
+	ConcurrencyPolicy PlanConcurrencyPolicy `json:"concurrencyPolicy,omitempty"`
 }
+
+// PlanConcurrencyPolicy is how a Plan treats a due run while one of its runs
+// has not finished.
+// +kubebuilder:validation:Enum=Allow;Forbid
+type PlanConcurrencyPolicy string
+
+const (
+	// PlanConcurrencyAllow starts a due run beside unfinished ones.
+	PlanConcurrencyAllow PlanConcurrencyPolicy = "Allow"
+	// PlanConcurrencyForbid holds a due run behind an unfinished one.
+	PlanConcurrencyForbid PlanConcurrencyPolicy = "Forbid"
+)
 
 // PlanSchedule specifies when backup copies are created.
 type PlanSchedule struct {
@@ -94,4 +145,12 @@ type PlanSchedule struct {
 
 type PlanStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// LastScheduleTime is the time up to which the controller has settled
+	// the ticks of spec.schedule: every tick at or before it was started,
+	// superseded by a later tick of its starting window, or skipped and
+	// reported. It is a tick, or the start of the starting window when the
+	// controller had no earlier tick to settle.
+	// +optional
+	LastScheduleTime *metav1.Time `json:"lastScheduleTime,omitempty"`
 }

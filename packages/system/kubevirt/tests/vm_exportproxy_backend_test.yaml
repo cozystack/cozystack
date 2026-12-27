@@ -34,5 +34,8 @@ tests:
     template: templates/vm-exportproxy-tlsroute.yaml
     asserts:
       - equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - equal:
           path: spec.rules[0].backendRefs[0].name
           value: virt-exportproxy

@@ -109,6 +109,7 @@ spec:
     app.kubernetes.io/name: vlinsert
   version: {{ $.Chart.Version }}
 {{- end }}
+{{- if .Values.grafana.enabled }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
@@ -136,6 +137,8 @@ spec:
     cnpg.io/cluster: grafana-db
     cnpg.io/podRole: instance
   version: {{ $.Chart.Version }}
+{{- end }}
+{{- if .Values.alerta.enabled }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
@@ -164,6 +167,7 @@ spec:
     app: alerta
     release: alerta
   version: {{ $.Chart.Version }}
+{{- end }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor

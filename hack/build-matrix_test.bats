@@ -99,16 +99,16 @@ load test_helper
 
 @test "the CI-only tools do not force the full matrix" {
   tmp=$(mktemp)
-  # No image builds cmd/backport-batch or cmd/api-gate, so they select nothing
+  # No image builds cmd/api-gate, so it selects nothing
   # and leave the rest of the diff to its own rules.
-  printf '%s\n' cmd/backport-batch/report_test.go cmd/api-gate/main.go > "$tmp"
+  printf '%s\n' cmd/api-gate/main.go > "$tmp"
   out=$(hack/build-matrix.sh "$tmp")
   [ "$out" = '[]' ]
-  printf '%s\n' cmd/backport-batch/main.go packages/apps/mariadb/Makefile > "$tmp"
+  printf '%s\n' cmd/api-gate/main.go packages/apps/mariadb/Makefile > "$tmp"
   out=$(hack/build-matrix.sh "$tmp")
   [ "$out" = '["packages/apps/mariadb"]' ]
   # Every other cmd/ directory is a shipped binary and still rebuilds all.
-  printf '%s\n' cmd/backport-batch/main.go cmd/cozystack-api/main.go > "$tmp"
+  printf '%s\n' cmd/api-gate/main.go cmd/cozystack-api/main.go > "$tmp"
   out=$(hack/build-matrix.sh "$tmp")
   [ "$out" = "$(hack/build-matrix.sh)" ]
   rm -f "$tmp"
@@ -172,6 +172,14 @@ load test_helper
   rm -f "$tmp"
 }
 
+@test "a change to the image digest check forces the full matrix" {
+  tmp=$(mktemp)
+  echo "hack/build-digest.sh" > "$tmp"
+  out=$(hack/build-matrix.sh "$tmp")
+  echo "$out" | grep -q '"packages/system/capi-providers-bootstrap"'
+  rm -f "$tmp"
+}
+
 @test "go.mod change forces the full matrix" {
   tmp=$(mktemp)
   echo "go.mod" > "$tmp"
@@ -213,11 +221,12 @@ load test_helper
     [ -f "$d/Makefile" ]
   done
   # Count matches the `make -C packages/... image` lines in Makefile, minus the
-  # two units handled outside the parallel matrix (talos, installer).
+  # units handled outside the parallel matrix (talos, installer, the Kairos
+  # worker disks of kubernetes-nodes).
   expected=$(sed -n '/^build:/,/^[^[:space:]]/p' Makefile \
     | grep -oE 'make -C packages/[A-Za-z0-9._/-]+ image' \
     | sed -E 's/^make -C (packages[^ ]+) image$/\1/' \
-    | grep -vxcE 'packages/core/(talos|installer)')
+    | grep -vxcE 'packages/core/(talos|installer)|packages/apps/kubernetes-nodes')
   actual=$(echo "$out" | jq 'length')
   [ "$expected" -eq "$actual" ]
 }

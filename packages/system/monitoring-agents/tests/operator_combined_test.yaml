@@ -1,0 +1,91 @@
+suite: optional guest operator shares the monitoring release
+release:
+  name: monitoring
+  namespace: cozy-monitoring
+templates:
+  - charts/victoria-metrics-operator/templates/server.yaml
+  - charts/victoria-metrics-operator/templates/service.yaml
+  - charts/victoria-metrics-operator/templates/webhook.yaml
+  - charts/victoria-metrics-operator/templates/cleanup.yaml
+  - charts/victoria-metrics-operator/templates/crd.yaml
+tests:
+  - it: places the guest operator and matching service in the dedicated namespace
+    set:
+      victoria-metrics-operator.enabled: true
+    template: charts/victoria-metrics-operator/templates/server.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: victoria-metrics-operator
+      - equal:
+          path: metadata.namespace
+          value: cozy-victoria-metrics-operator
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: victoria-metrics-operator
+            app.kubernetes.io/instance: monitoring
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/instance"]
+          value: monitoring
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/name"]
+          value: victoria-metrics-operator
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VM_DISABLESELFSERVICESCRAPECREATION
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VM_ENABLEDPROMETHEUSCONVERTEROWNERREFERENCES
+            value: "true"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VM_ENABLEDPROMETHEUSCONVERTER_SERVICESCRAPE
+            value: "false"
+      - equal:
+          path: metadata.namespace
+          value: cozy-victoria-metrics-operator
+        template: charts/victoria-metrics-operator/templates/service.yaml
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: victoria-metrics-operator
+            app.kubernetes.io/instance: monitoring
+        template: charts/victoria-metrics-operator/templates/service.yaml
+  - it: keeps validation enabled and fail closed against the guest service
+    set:
+      victoria-metrics-operator.enabled: true
+    template: charts/victoria-metrics-operator/templates/webhook.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingWebhookConfiguration
+    asserts:
+      - isKind:
+          of: ValidatingWebhookConfiguration
+      - equal:
+          path: metadata.name
+          value: victoria-metrics-operator-admission
+      - equal:
+          path: webhooks[0].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[0].clientConfig.service
+          value:
+            name: victoria-metrics-operator
+            namespace: cozy-victoria-metrics-operator
+            path: /validate-operator-victoriametrics-com-v1-vlagent
+            port: 9443
+  - it: uses native CRDs rather than templated ownership and never enables broad cleanup
+    set:
+      victoria-metrics-operator.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: charts/victoria-metrics-operator/templates/crd.yaml
+      - hasDocuments:
+          count: 0
+        template: charts/victoria-metrics-operator/templates/cleanup.yaml

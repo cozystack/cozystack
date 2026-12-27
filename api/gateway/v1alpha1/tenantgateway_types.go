@@ -387,6 +387,19 @@ type TenantGatewaySpec struct {
 	// +kubebuilder:validation:MaxItems=62
 	TLSPassthroughListeners []TLSPassthroughListener `json:"tlsPassthroughListeners,omitempty"`
 
+	// TLSOptions is copied verbatim into spec.listeners[].tls.options of
+	// every TLS-terminate listener the Gateway renders. Passthrough
+	// listeners do not get it: the Gateway does not terminate TLS there, so
+	// termination options have nothing to apply to. The keys and values
+	// belong to the GatewayClass implementation and are documented by it;
+	// the operator takes them from there. Unset by default, so nothing
+	// changes for existing Gateways. Not rendered when CertMode=edge, where
+	// no TLS listener exists.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	// +kubebuilder:validation:XValidation:rule="self.all(k, size(self[k]) <= 4096)",message="tlsOptions values are limited to 4096 characters"
+	TLSOptions map[string]string `json:"tlsOptions,omitempty"`
+
 	// GatewayClassName names the GatewayClass to attach the rendered
 	// Gateway to. Default cilium.
 	// +kubebuilder:default=cilium

@@ -915,3 +915,18 @@ func TestSpecCELAcceptsEmptyPassthroughListeners(t *testing.T) {
 		}
 	}
 }
+
+// The Gateway CRD caps each tls.options value at 4096 characters. A longer one
+// admitted here would have every later Gateway update rejected.
+func TestSpecCELCapsTLSOptionValueLength(t *testing.T) {
+	a := specValidator(t)
+	for length, want := range map[int]bool{0: false, 4096: false, 4097: true} {
+		spec := map[string]any{
+			"apex":       "foo.example.com",
+			"tlsOptions": map[string]any{"example.com/a": strings.Repeat("x", length)},
+		}
+		if got := a.rejects(t, spec); got != want {
+			t.Errorf("value of %d characters: rejected = %v, want %v", length, got, want)
+		}
+	}
+}

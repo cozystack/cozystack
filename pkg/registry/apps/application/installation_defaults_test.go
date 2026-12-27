@@ -389,11 +389,11 @@ func TestInstallationDefaultsBeforeQuotas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.Create(context.Background(), childApplication(t, "child", "tenant-root-parent", nil), nil, &metav1.CreateOptions{})
+	_, err = r.Create(context.Background(), childApplication(t, "child", "tenant-parent", nil), nil, &metav1.CreateOptions{})
 	if !apierrors.IsInvalid(err) {
 		t.Fatalf("quota from defaults must be rejected: %v", err)
 	}
-	if err := r.c.Get(context.Background(), client.ObjectKey{Namespace: "tenant-root-parent", Name: "tenant-child"}, &helmv2.HelmRelease{}); !apierrors.IsNotFound(err) {
+	if err := r.c.Get(context.Background(), client.ObjectKey{Namespace: "tenant-parent", Name: "tenant-child"}, &helmv2.HelmRelease{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("unexpected write: %v", err)
 	}
 }

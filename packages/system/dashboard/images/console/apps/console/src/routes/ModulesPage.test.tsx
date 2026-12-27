@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeAll } from "vitest"
-import { screen } from "@testing-library/react"
+import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
+  K8sApiError,
   K8sClient,
   type K8sList,
   type APIGroupList,
@@ -196,5 +197,28 @@ describe("ModulesPage tenant tree with module chips", () => {
     )
 
     expect(await screen.findByTitle("Etcd runs in kvaps")).toBeInTheDocument()
+  })
+
+  it("explains why module status is missing when the TenantModule list fails", async () => {
+    const forbidden =
+      'tenantmodules.core.cozystack.io is forbidden: User "system:serviceaccount:tenant-root:tenant-root" cannot list resource "tenantmodules" in API group "core.cozystack.io" at the cluster scope'
+    const client = makeClient()
+    const listFixture = vi.mocked(client.list).getMockImplementation()!
+    vi.mocked(client.list).mockImplementation(async (group, version, plural, ...rest) => {
+      if (plural === "tenantmodules") throw new K8sApiError(403, { message: forbidden })
+      return listFixture(group, version, plural, ...rest)
+    })
+    renderWithK8sProvider(
+      <TenantProvider>
+        <ModulesPage />
+      </TenantProvider>,
+      { client, initialRoute: "/admin/modules" },
+    )
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Module status is unavailable: ${forbidden}`,
+    )
+    const chip = await screen.findByTitle("Monitoring runs in root")
+    expect(within(chip).queryByText("Unknown")).not.toBeInTheDocument()
   })
 })

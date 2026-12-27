@@ -1,0 +1,19 @@
+suite: the cozyplane-generic networking variant
+templates:
+  - templates/sources.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  - it: installs cozyplane after its CRDs and without the Talos values
+    documentSelector:
+      path: metadata.name
+      value: cozystack.networking
+    asserts:
+      - contains:
+          path: spec.variants[?(@.name == "cozyplane-generic")].dependsOn
+          content: cozystack.cozyplane-cilium-crds
+      # values-talos.yaml points cozyplane and kpr at KubePrism, which only
+      # Talos runs.
+      - notExists:
+          path: spec.variants[?(@.name == "cozyplane-generic")].components[*].valuesFiles

@@ -19,7 +19,35 @@ package v1alpha1
 import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
+
+// GPUUsage identifies the GPU offer admitted for one pod.
+type GPUUsage struct {
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	ClassName string `json:"className"`
+
+	// ClassUID is the admitted identity, not the current catalog object's UID.
+	// +required
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MinLength=1
+	ClassUID types.UID `json:"classUID"`
+
+	// +required
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1024
+	Count int32 `json:"count"`
+
+	// ResourceName is the backend name at admission.
+	// +required
+	// +kubebuilder:validation:MinLength=3
+	// +kubebuilder:validation:MaxLength=308
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`
+	ResourceName string `json:"resourceName"`
+}
 
 // WorkloadStatus defines the observed state of Workload
 type WorkloadStatus struct {
@@ -35,6 +63,13 @@ type WorkloadStatus struct {
 	// Resources specifies the compute resources allocated to this workload
 	// +required
 	Resources map[string]resource.Quantity `json:"resources"`
+
+	// GPUUsage retains the admitted identity of each class in this pod's resources.
+	// +optional
+	// +listType=map
+	// +listMapKey=className
+	// +kubebuilder:validation:MaxItems=1024
+	GPUUsage []GPUUsage `json:"gpuUsage,omitempty"`
 
 	// Operational indicates if all pods of the workload are ready
 	// +optional

@@ -1,0 +1,12 @@
+# The backport policy's data, read by backport-batch (cozystack/release-tools)
+# from main; docs/release/backports.md describes each key. One `key: value` per
+# line, read line by line, so a key listed twice fails rather than the last one
+# winning. A pull request that changes this file runs `backport-batch policy`
+# on it.
+#
+# release-X.Y: YYYY-MM-DD, the day the line started under this policy
+release-1.6: 2026-10-26
+# batch-only: YYYY-MM-DD, the day from which only the batch's picks show what a line carries
+batch-only: 2026-10-26
+# released-lines: N, how many of the newest lines with a stable release the batch runs for
+released-lines: 2

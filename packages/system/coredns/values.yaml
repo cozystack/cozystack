@@ -3,6 +3,21 @@ coredns:
     repository: registry.k8s.io/coredns/coredns
     tag: v1.12.4
   replicaCount: 2
+  # Preferred, not required: a one-node cluster must still run both replicas.
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                k8s-app: kube-dns
+            topologyKey: kubernetes.io/hostname
+  # A drain can evict both replicas at once, and DNS is down until a replacement
+  # is Ready. No podDisruptionBudget instead: with nowhere to run the evicted
+  # replica, as on a one-node cluster, it blocks the drain for good.
+  readinessProbe:
+    initialDelaySeconds: 0
   k8sAppLabelOverride: kube-dns
   service:
     name: kube-dns

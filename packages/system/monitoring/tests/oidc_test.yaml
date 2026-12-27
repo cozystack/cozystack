@@ -292,7 +292,7 @@ tests:
       # Insecure-email-lookup is required to attach the OIDC identity to
       # the pre-provisioned local account.
       - equal:
-          path: spec.config["auth.generic_oauth"].oauth_allow_insecure_email_lookup
+          path: spec.config.auth.oauth_allow_insecure_email_lookup
           value: "true"
       # allow_sign_up=false is the isolation lever — without it,
       # Grafana's default (allow_sign_up=true) combined with
@@ -323,7 +323,7 @@ tests:
       - notExists:
           path: spec.config["auth.generic_oauth"].skip_org_role_sync
       - notExists:
-          path: spec.config["auth.generic_oauth"].oauth_allow_insecure_email_lookup
+          path: spec.config.auth.oauth_allow_insecure_email_lookup
       - notExists:
           path: spec.config["auth.generic_oauth"].allow_sign_up
       # Tenant-membership gate stays regardless of users-map state.
@@ -568,7 +568,7 @@ tests:
           path: spec.config["auth.generic_oauth"].skip_org_role_sync
           value: "true"
       - equal:
-          path: spec.config["auth.generic_oauth"].oauth_allow_insecure_email_lookup
+          path: spec.config.auth.oauth_allow_insecure_email_lookup
           value: "true"
       - equal:
           path: spec.config["auth.generic_oauth"].allow_sign_up
@@ -594,7 +594,7 @@ tests:
       - notExists:
           path: spec.config["auth.generic_oauth"].skip_org_role_sync
       - notExists:
-          path: spec.config["auth.generic_oauth"].oauth_allow_insecure_email_lookup
+          path: spec.config.auth.oauth_allow_insecure_email_lookup
       - notExists:
           path: spec.config["auth.generic_oauth"].allow_sign_up
 
@@ -617,7 +617,7 @@ tests:
           path: spec.config["auth.generic_oauth"].skip_org_role_sync
           value: "true"
       - equal:
-          path: spec.config["auth.generic_oauth"].oauth_allow_insecure_email_lookup
+          path: spec.config.auth.oauth_allow_insecure_email_lookup
           value: "true"
       - equal:
           path: spec.config["auth.generic_oauth"].allow_sign_up

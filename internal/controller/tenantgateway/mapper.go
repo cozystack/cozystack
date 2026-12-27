@@ -25,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	gatewayv1alpha1 "github.com/cozystack/cozystack/api/gateway/v1alpha1"
 )
@@ -51,7 +50,7 @@ func (r *Reconciler) mapRouteToTenantGateways(ctx context.Context, obj client.Ob
 	case *gatewayv1.HTTPRoute:
 		parentRefs = route.Spec.ParentRefs
 		routeNs = route.Namespace
-	case *gatewayv1alpha2.TLSRoute:
+	case *gatewayv1.TLSRoute:
 		parentRefs = route.Spec.ParentRefs
 		routeNs = route.Namespace
 	default:

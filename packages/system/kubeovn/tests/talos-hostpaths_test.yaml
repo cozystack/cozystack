@@ -1,0 +1,34 @@
+suite: no hostPath under /etc/origin
+
+# A Talos root filesystem is read-only, so a hostPath under /etc/origin, where
+# the kube-ovn defaults put OVS, OVN and IPsec state, fails the pod at create
+# time with "mkdir /etc/origin: read-only file system". The package values move
+# them under /var/lib; a new upstream mount of one of those directories has to
+# be covered there too.
+
+templates:
+  - charts/kube-ovn/templates/*.yaml
+
+release:
+  name: kubeovn
+  namespace: cozy-kubeovn
+
+tests:
+  - it: keeps every hostPath off /etc/origin with IPsec off
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes[?(@.hostPath.path =~ /^\/etc\/origin/)]
+
+  - it: keeps every hostPath off /etc/origin with IPsec on
+    set:
+      kube-ovn.func.ENABLE_OVN_IPSEC: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes[?(@.hostPath.path =~ /^\/etc\/origin/)]
+
+  - it: keeps every hostPath off /etc/origin with the hybrid DPDK DaemonSet
+    set:
+      kube-ovn.HYBRID_DPDK: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes[?(@.hostPath.path =~ /^\/etc\/origin/)]

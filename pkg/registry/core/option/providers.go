@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,11 +22,9 @@ import (
 	"k8s.io/klog/v2"
 
 	migrationv1alpha1 "github.com/cozystack/cozystack/api/migration/v1alpha1"
+	"github.com/cozystack/cozystack/internal/gpu"
 	corev1alpha1 "github.com/cozystack/cozystack/pkg/apis/core/v1alpha1"
 )
-
-// kubevirtNamespace is where the singleton KubeVirt CR lives.
-const kubevirtNamespace = "cozy-kubevirt"
 
 // publicImagesNamespace and imagePVCPrefix locate the default VM image catalog.
 const (
@@ -60,6 +59,7 @@ var (
 	gvrImportSource = schema.GroupVersionResource{Group: "forklift.cozystack.io", Version: "v1alpha1", Resource: "vmimportsources"}
 	gvrConfigMaps   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
 	gvrAppDefs      = schema.GroupVersionResource{Group: "cozystack.io", Version: "v1alpha1", Resource: "applicationdefinitions"}
+	gvrWorkerClass  = schema.GroupVersionResource{Group: "cozystack.io", Version: "v1alpha1", Resource: "workerclasses"}
 )
 
 const defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-class"
@@ -68,6 +68,7 @@ const defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-cla
 func DefaultProviders(dyn dynamic.Interface) map[string]providerFunc {
 	return map[string]providerFunc{
 		"gpu":             gpuProvider(dyn),
+		"gpuclass":        GPUClassProvider(dyn, nil),
 		"instancetype":    nameListProvider(dyn, gvrInstancetype),
 		"instanceprofile": nameListProvider(dyn, gvrPreference),
 		"network":         nameListNamespacedProvider(dyn, gvrNADs),
@@ -79,6 +80,7 @@ func DefaultProviders(dyn dynamic.Interface) map[string]providerFunc {
 		"plan":            nameListNamespacedProvider(dyn, gvrPlans),
 		"backup":          nameListNamespacedProvider(dyn, gvrBackups),
 		"appkind":         appKindProvider(dyn),
+		"workerclass":     workerClassProvider(dyn),
 		// Source connections a VMImportTask can reference. Namespaced, so a
 		// tenant only ever sees their own.
 		"vmimportsource": nameListNamespacedProvider(dyn, gvrImportSource),
@@ -150,6 +152,21 @@ func importVMProvider(dyn dynamic.Interface) paramProviderFunc {
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].Label < items[j].Label })
 		return items, nil
+	}
+}
+
+// workerClassProvider lists the WorkerClasses a pool can name. A legacy-
+// class holds the settings of one pool from before WorkerClass, which may
+// include another tenant's registry mirrors or CA, so it is never offered.
+func workerClassProvider(dyn dynamic.Interface) providerFunc {
+	return func(ctx context.Context, _ string) ([]corev1alpha1.OptionItem, error) {
+		list, err := dyn.Resource(gvrWorkerClass).List(ctx, listOpts())
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(itemsFromNames(list), func(item corev1alpha1.OptionItem) bool {
+			return strings.HasPrefix(item.Value, "legacy-")
+		}), nil
 	}
 }
 
@@ -260,14 +277,17 @@ func nameListNamespacedProvider(dyn dynamic.Interface, gvr schema.GroupVersionRe
 // the nodes actually advertise as allocatable.
 func gpuProvider(dyn dynamic.Interface) providerFunc {
 	return func(ctx context.Context, _ string) ([]corev1alpha1.OptionItem, error) {
-		kvList, err := dyn.Resource(gvrKubevirts).Namespace(kubevirtNamespace).List(ctx, listOpts())
+		kvList, err := dyn.Resource(gvrKubevirts).Namespace(gpu.KubeVirtNamespace).List(ctx, listOpts())
 		if err != nil {
 			return nil, fmt.Errorf("list kubevirts: %w", err)
 		}
 		if len(kvList.Items) == 0 {
 			return nil, nil
 		}
-		whitelist := permittedResourceNames(&kvList.Items[0])
+		whitelist, err := gpu.PermittedResourceNames(&kvList.Items[0])
+		if err != nil {
+			return nil, err
+		}
 		if len(whitelist) == 0 {
 			return nil, nil
 		}
@@ -311,25 +331,6 @@ func gpuProvider(dyn dynamic.Interface) providerFunc {
 		sortItems(items)
 		return items, nil
 	}
-}
-
-// permittedResourceNames pulls resourceNames from pciHostDevices and
-// mediatedDevices of a KubeVirt CR.
-func permittedResourceNames(kv *unstructured.Unstructured) map[string]struct{} {
-	out := map[string]struct{}{}
-	for _, group := range []string{"pciHostDevices", "mediatedDevices"} {
-		devices, _, _ := unstructured.NestedSlice(kv.Object, "spec", "configuration", "permittedHostDevices", group)
-		for _, d := range devices {
-			dm, ok := d.(map[string]any)
-			if !ok {
-				continue
-			}
-			if name, ok := dm["resourceName"].(string); ok && name != "" {
-				out[name] = struct{}{}
-			}
-		}
-	}
-	return out
 }
 
 // imageProvider lists the default image PVCs in cozy-public and strips the

@@ -39,6 +39,14 @@
       "type": "string",
       "default": ""
     },
+    "tlsOptions": {
+      "description": "Listener TLS options for this tenant's own Gateway, copied into `tls.options` of its TLS-terminate listeners. Keys must be Gateway API annotation keys (`domain/name`); they and their values belong to the GatewayClass implementation. When set, replaces the platform's `gateway.tlsOptions` for this tenant. Read only when this tenant owns a Gateway.",
+      "type": "object",
+      "default": {},
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "seaweedfs": {
       "description": "Deploy own SeaweedFS.",
       "type": "boolean",
@@ -79,6 +87,18 @@
           }
         ],
         "x-kubernetes-int-or-string": true
+      }
+    },
+    "gpu": {
+      "description": "GPU settings of the tenant.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "vgpu": {
+          "description": "Entitle the tenant to vGPU classes. Takes effect only when the parent tenant is entitled too; the root tenant takes its value from the platform's `gpu.vgpu`.",
+          "type": "boolean",
+          "default": false
+        }
       }
     }
   }

@@ -1,3 +1,7 @@
+{{- /* The configured wildcard Secret belongs to the platform, even when its
+       name is one of these. */}}
+{{- $wildcard := index (.Values._cluster | default dict) "wildcard-secret-name" | default "" }}
+{{- $secrets := without (list (printf "%s-ca" .Release.Name) (printf "%s-tls" .Release.Name)) $wildcard }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -113,11 +117,20 @@ spec:
                 fail "failed to list PVCs in {{ .Release.Namespace }}; cannot tell whether data PVCs of {{ .Release.Name }} remain"
               fi
 
+              # cert-manager runs without --enable-certificate-owner-ref, so the
+              # Secrets of the Certificates in certmanager.yaml, the CA private
+              # key among them, outlive the release. They are listed whatever
+              # tls.enabled says now, since an earlier revision may have issued
+              # them.
+              echo "Deleting orphaned TLS Secrets for release {{ .Release.Name }}..."
+              kubectl delete secret --namespace {{ .Release.Namespace }} --ignore-not-found {{ join " " $secrets }} \
+                || fail "failed to delete TLS Secrets of {{ .Release.Name }} in {{ .Release.Namespace }} ({{ join " " $secrets }}); their private keys may remain"
+
               if [ "$failures" -ne 0 ]; then
-                echo "PVC cleanup FAILED for {{ .Release.Name }}: $failures operation(s) did not complete; see the errors above." >&2
+                echo "Cleanup FAILED for {{ .Release.Name }}: $failures operation(s) did not complete; see the errors above." >&2
                 exit 1
               fi
-              echo "PVC cleanup complete."
+              echo "Cleanup complete."
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -150,6 +163,13 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "delete"]
+    resourceNames:
+{{- range $secrets }}
+      - {{ . }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

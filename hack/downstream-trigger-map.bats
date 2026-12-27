@@ -126,7 +126,7 @@ map_section() {
   # lane is keyed on any path outside the CI-only tools, not on `code` alone.
   # Pin that the output means exactly that and that Bats gets installed for it.
   plan_run=$(yq -r '.jobs.plan.steps[] | select(.id == "p") | .run' "$WORKFLOW")
-  printf '%s\n' "$plan_run" | grep -qF "if [ \"\$full\" = true ] || grep -qvE '^cmd/(backport-batch|api-gate)/' /tmp/changed_norenames.txt; then"
+  printf '%s\n' "$plan_run" | grep -qF "if [ \"\$full\" = true ] || grep -qvE '^cmd/api-gate/' /tmp/changed_norenames.txt; then"
   printf '%s\n' "$plan_run" | grep -qF 'code=true'
   [ "$(yq -r '.jobs.plan.outputs.docs' "$WORKFLOW")" = '${{ steps.p.outputs.docs }}' ]
   toolchain_if=$(yq -r '.jobs.checks.steps[] | select(.name == "Set up test toolchain") | .if' "$WORKFLOW")

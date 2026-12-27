@@ -187,6 +187,7 @@ var loginTmpl = template.Must(template.New("login").Parse(`
 		}
 		input {
 			width: 100%;
+			box-sizing: border-box;
 			padding: 0.8rem;
 			margin-bottom: 1rem;
 			border: 1px solid #ccc;

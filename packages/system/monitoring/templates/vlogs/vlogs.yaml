@@ -9,6 +9,27 @@
 {{- fail "monitoring: logsStorages must define at least one entry; an empty list renders no VLCluster and fluent-bit silently drops logs to a non-existent vlinsert-generic (issue #3181)" }}
 {{- end }}
 {{- range .Values.logsStorages }}
+{{- $store := .name }}
+{{- $diskCap := "" }}
+{{- with .retentionDiskUsage }}
+{{-   $diskCap = include "cozy-lib.resources.toFloat" (toString .) | float64 | int64 }}
+{{-   if le $diskCap 0 }}
+{{-     fail (printf "monitoring: logsStorages[%s].retentionDiskUsage %q is not a positive size; give a Kubernetes quantity such as 8Gi" $store (toString .)) }}
+{{-   end }}
+{{- end }}
+{{- $diskPercent := 0 }}
+{{- with .retentionDiskUsagePercent }}
+{{-   $diskPercent = int . }}
+{{- /* VictoriaLogs drops a day once the stored logs exceed this share of the
+       whole filesystem, and goes read-only with 10 MB left, so at 100 it would
+       fill up without ever dropping one. */}}
+{{-   if or (lt $diskPercent 1) (gt $diskPercent 95) }}
+{{-     fail (printf "monitoring: logsStorages[%s].retentionDiskUsagePercent %v is not a percentage from 1 to 95" $store .) }}
+{{-   end }}
+{{-   if $diskCap }}
+{{-     fail (printf "monitoring: logsStorages[%s] sets both retentionDiskUsage and retentionDiskUsagePercent; VictoriaLogs does not start with both limits, so keep one" $store) }}
+{{-   end }}
+{{- end }}
 ---
 apiVersion: operator.victoriametrics.com/v1
 kind: VLCluster
@@ -30,6 +51,13 @@ spec:
     resources: {}
   vlstorage:
     retentionPeriod: {{ .retentionPeriod | quote }}
+    {{- with $diskCap }}
+    retentionMaxDiskSpaceUsageBytes: {{ . | quote }}
+    {{- end }}
+    {{- with $diskPercent }}
+    extraArgs:
+      retention.maxDiskUsagePercent: {{ . | quote }}
+    {{- end }}
     replicaCount: 2
     {{- include "monitoring.topologySpreadConstraints" (list $ "vlstorage" .name "DoNotSchedule") | nindent 4 }}
     resources: {}

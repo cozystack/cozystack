@@ -1,0 +1,46 @@
+{{- /* Checks the bootstrapConfig of every class whose bootstrap provider is
+       kairos, on create and on every edit. Its only key is the repository of
+       the worker disks: the pool chart appends the tag it carries for a
+       pool's Kubernetes minor, so the repository names no tag or digest. The
+       pool chart checks it again at render. The size limit also keeps an
+       evaluation within its CEL cost budget. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-workerclass-kairos
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["cozystack.io"]
+      apiVersions: ["v1alpha1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["workerclasses"]
+  matchConditions:
+  - name: kairos
+    expression: object.spec.bootstrapProvider == "kairos"
+  variables:
+  - name: config
+    expression: "has(object.spec.bootstrapConfig) ? object.spec.bootstrapConfig : {}"
+  - name: class
+    expression: "'WorkerClass ' + object.metadata.name + ': '"
+  validations:
+  - expression: variables.config.all(k, k == 'imageRepository')
+    messageExpression: variables.class + 'the kairos bootstrapConfig takes only imageRepository'
+  - expression: "'imageRepository' in variables.config && type(variables.config.imageRepository) == string"
+    messageExpression: variables.class + 'the kairos bootstrapConfig requires imageRepository as a string'
+  - expression: >-
+      !('imageRepository' in variables.config) || type(variables.config.imageRepository) != string ||
+      (variables.config.imageRepository.size() <= 255 &&
+       variables.config.imageRepository.matches('^([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?(/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)+$'))
+    messageExpression: >-
+      variables.class + 'imageRepository must be an image repository without a tag or digest, such as
+      registry.example.org/kairos, at most 255 characters long'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-workerclass-kairos
+spec:
+  policyName: cozystack-workerclass-kairos
+  validationActions: [Deny]

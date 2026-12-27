@@ -22,6 +22,18 @@ tests:
           path: spec.template.spec.containers[0].args
           content: "--k8s-api-server-urls=https://localhost:7445"
 
+  # kpr serves the cluster DNS ClusterIP, so an apiserver host name the
+  # platform hands it on isp-full-generic resolves only through the node's
+  # resolvers.
+  - it: resolves names through the node's resolvers
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - equal:
+          path: spec.template.spec.dnsPolicy
+          value: Default
+
   - it: uses the in-cluster config when no endpoint is set
     documentSelector:
       path: kind

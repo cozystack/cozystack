@@ -14,7 +14,7 @@
 # tests read chart READMEs (internal/controller/fluxplunger/hook_contract_test.go
 # checks packages/system/flux-plunger/README.md), and those run only when this
 # prints `true`. The Bats lane of the `checks` job runs for every path except
-# the CI-only tools in this list (cmd/backport-batch, cmd/api-gate), so non-code
+# the CI-only tool in this list (cmd/api-gate), so non-code
 # files still get their contract tests; they only skip build and e2e.
 # The push `paths` filters in build-main.yaml, build-release.yaml and codeql.yml
 # mirror this classifier (CodeQL's pull_request trigger has none: it is
@@ -26,7 +26,7 @@ if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ ! -r "$1" ]; then
   exit 2
 fi
 
-non_code_pattern='^(docs/|cmd/backport-batch/|cmd/api-gate/|img/|\.gemini/|\.github/ISSUE_TEMPLATE/|\.github/(CODEOWNERS|PULL_REQUEST_TEMPLATE\.md|labels\.yml|renovate\.json)$|\.coderabbit\.yaml$|security-insights\.yml$|LICENSE$)'
+non_code_pattern='^(docs/|cmd/api-gate/|img/|\.gemini/|\.github/ISSUE_TEMPLATE/|\.github/(CODEOWNERS|PULL_REQUEST_TEMPLATE\.md|backport-policy\.yaml|labels\.yml|renovate\.json)$|\.coderabbit\.yaml$|security-insights\.yml$|LICENSE$)'
 
 # ENVIRON, not -v: -v would expand the backslash escapes in the pattern.
 pattern="$non_code_pattern" awk '

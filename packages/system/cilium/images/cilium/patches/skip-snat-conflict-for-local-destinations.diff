@@ -18,8 +18,8 @@ Nothing detects that: `make update` and the image build fail only when a
 hunk stops applying, and a fix that lands upstream in another place leaves
 this one applying cleanly as a second, redundant early return.
 
---- a/lib/nodeport_egress.h
-+++ b/lib/nodeport_egress.h
+--- a/bpf/lib/nodeport_egress.h
++++ b/bpf/lib/nodeport_egress.h
 @@ -46,6 +46,10 @@
  	 * already reserved.
  	 */

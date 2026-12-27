@@ -444,6 +444,50 @@ write_backup_object() {
   MODE=cleanup DELETE_CODE=404 S3_ENDPOINT="https://s3.example.org" bash "$SCRIPT"
 }
 
+# ---- private-CA / skip-verify S3 transport (endpointCASecretName) ----------
+# The driver selects the curl TLS flag from a mounted CA and the skip-verify
+# opt-in. S3_CA_DIR overrides the /etc/s3-ca mount point the Job uses so the
+# probe can read a stub bundle; the cleanup path is the shortest route to the
+# S3 curl, whose argv the stub records.
+
+@test "a mounted private CA makes the S3 request pass --cacert, not -k" {
+  init_stubs
+  cadir="$STATE/s3-ca"; mkdir -p "$cadir"; printf 'ca\n' > "$cadir/ca.crt"
+  MODE=cleanup DELETE_CODE=204 S3_ENDPOINT="https://s3.example.org" S3_CA_DIR="$cadir" bash "$SCRIPT"
+  grep -qF -- "--cacert $cadir/ca.crt" "$STATE/curl_args"
+  if grep -qE -- '(^| )-k( |$)' "$STATE/curl_args"; then echo "FAIL: -k sent while a CA is mounted" >&2; false; fi
+}
+
+@test "insecureSkipTLSVerify sends -k only on its explicit opt-in" {
+  init_stubs
+  cadir="$STATE/empty-ca"; mkdir -p "$cadir"
+  MODE=cleanup DELETE_CODE=204 S3_ENDPOINT="https://s3.example.org" S3_CA_DIR="$cadir" S3_INSECURE_SKIP_VERIFY=true bash "$SCRIPT"
+  grep -qE -- '(^| )-k( |$)' "$STATE/curl_args"
+}
+
+@test "a Secret carrying only tls.crt is used as the CA" {
+  init_stubs
+  cadir="$STATE/s3-ca"; mkdir -p "$cadir"; printf 'ca\n' > "$cadir/tls.crt"
+  MODE=cleanup DELETE_CODE=204 S3_ENDPOINT="https://s3.example.org" S3_CA_DIR="$cadir" bash "$SCRIPT"
+  grep -qF -- "--cacert $cadir/tls.crt" "$STATE/curl_args"
+}
+
+@test "a mounted CA wins over insecureSkipTLSVerify" {
+  init_stubs
+  cadir="$STATE/s3-ca"; mkdir -p "$cadir"; printf 'ca\n' > "$cadir/ca.crt"
+  MODE=cleanup DELETE_CODE=204 S3_ENDPOINT="https://s3.example.org" S3_CA_DIR="$cadir" S3_INSECURE_SKIP_VERIFY=true bash "$SCRIPT"
+  grep -qF -- "--cacert $cadir/ca.crt" "$STATE/curl_args"
+  if grep -qE -- '(^| )-k( |$)' "$STATE/curl_args"; then echo "FAIL: -k sent while a CA is mounted" >&2; false; fi
+}
+
+@test "verification is on by default: neither -k nor --cacert" {
+  init_stubs
+  cadir="$STATE/empty-ca"; mkdir -p "$cadir"
+  MODE=cleanup DELETE_CODE=204 S3_ENDPOINT="https://s3.example.org" S3_CA_DIR="$cadir" bash "$SCRIPT"
+  if grep -qE -- '(^| )-k( |$)' "$STATE/curl_args"; then echo "FAIL: -k sent by default" >&2; false; fi
+  if grep -qF -- '--cacert' "$STATE/curl_args"; then echo "FAIL: --cacert sent with no CA mounted" >&2; false; fi
+}
+
 # ---- fail-closed guards (each reddens when its guard is removed) -----------
 
 @test "unknown MODE fails closed instead of running the restore branch" {

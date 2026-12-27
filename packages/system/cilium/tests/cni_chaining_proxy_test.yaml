@@ -1,0 +1,94 @@
+suite: kube-ovn delivers DNS proxy redirects to the host
+
+# Cluster-local DNS redirected by a toFQDNs policy must reach Cilium's host-side
+# TPROXY listener when Cilium is chained behind kube-ovn. The agent option is
+# specific to that chaining topology; the other variants already deliver these
+# redirects without it.
+release:
+  name: cilium
+  namespace: cozy-cilium
+tests:
+  - it: the kubeovn-cilium variant sets the chaining proxy device
+    template: charts/cilium/templates/cilium-agent/daemonset.yaml
+    values:
+      - ../values-talos.yaml
+      - ../values-kubeovn.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CILIUM_CNI_CHAINING_PROXY_DEVICE
+            value: ovn0
+
+  - it: the kubeovn-cilium-generic variant sets the chaining proxy device
+    template: charts/cilium/templates/cilium-agent/daemonset.yaml
+    values:
+      - ../values-apparmor.yaml
+      - ../values-kubeovn.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CILIUM_CNI_CHAINING_PROXY_DEVICE
+            value: ovn0
+
+  - it: the cilium variant does not set the chaining proxy device
+    template: charts/cilium/templates/cilium-agent/daemonset.yaml
+    values:
+      - ../values-talos.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CILIUM_CNI_CHAINING_PROXY_DEVICE
+            value: ovn0
+
+  - it: the cilium-kilo variant does not set the chaining proxy device
+    template: charts/cilium/templates/cilium-agent/daemonset.yaml
+    values:
+      - ../values-talos.yaml
+      - ../values-kilo.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CILIUM_CNI_CHAINING_PROXY_DEVICE
+            value: ovn0
+
+  - it: the cilium-generic variant does not set the chaining proxy device
+    template: charts/cilium/templates/cilium-agent/daemonset.yaml
+    values:
+      - ../values-apparmor.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CILIUM_CNI_CHAINING_PROXY_DEVICE
+            value: ovn0
+
+  - it: chart defaults used by guest clusters do not set the chaining proxy device
+    template: charts/cilium/templates/cilium-agent/daemonset.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CILIUM_CNI_CHAINING_PROXY_DEVICE
+            value: ovn0

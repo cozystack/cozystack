@@ -1,0 +1,107 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.4
+    helm.sh/resource-policy: keep
+  name: workerclasses.cozystack.io
+spec:
+  group: cozystack.io
+  names:
+    kind: WorkerClass
+    listKind: WorkerClassList
+    plural: workerclasses
+    singular: workerclass
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.bootstrapProvider
+      name: Bootstrap
+      type: string
+    - jsonPath: .spec.infrastructureProvider
+      name: Infrastructure
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: WorkerClass is the OS profile of the tenant worker pools that
+          name it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              WorkerClassSpec names the providers of a tenant worker pool and carries
+              each provider's configuration in that provider's own format. The CRD
+              checks no configuration: every provider ships an admission policy for
+              its own. The GPU modes are no provider's configuration: the application
+              API reads them, so the CRD checks them.
+            properties:
+              bootstrapConfig:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              bootstrapProvider:
+                description: |-
+                  BootstrapProvider joins a worker to its tenant control plane, such as
+                  talos.
+                minLength: 1
+                type: string
+              gpu:
+                description: |-
+                  GPU lists the GPU modes the class's worker disk carries a driver for.
+                  A class without it carries none.
+                properties:
+                  modes:
+                    description: |-
+                      Modes lists the GPU modes the class's worker disk carries a driver
+                      for.
+                    items:
+                      description: GPUMode is how a class's GPUs reach a VM.
+                      enum:
+                      - passthrough
+                      - vgpu
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - modes
+                type: object
+              infrastructureConfig:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              infrastructureProvider:
+                description: |-
+                  InfrastructureProvider is the substrate the class serves, with the
+                  values a pool's substrate takes, such as kubevirt or proxmox.
+                minLength: 1
+                type: string
+            required:
+            - bootstrapProvider
+            - infrastructureProvider
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

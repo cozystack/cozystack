@@ -1,0 +1,65 @@
+# CoreDNS serves headless Service addresses straight from EndpointSlices. These
+# selector-less Services and targetRef-free slices therefore provide controlled
+# DNS answers without ClusterIP NAT or a Cilium endpoint identity. The addresses
+# belong to the two Compose HTTP fixtures in hack/e2e-compose.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sg-fqdn-allowed-e2e
+spec:
+  clusterIP: None
+  ports:
+  - name: http
+    port: 80
+    protocol: TCP
+    targetPort: 80
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: sg-fqdn-allowed-e2e
+  labels:
+    kubernetes.io/service-name: sg-fqdn-allowed-e2e
+addressType: IPv4
+endpoints:
+- addresses:
+  - 192.168.123.251
+  conditions:
+    ready: true
+    serving: true
+    terminating: false
+ports:
+- name: http
+  port: 80
+  protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sg-fqdn-denied-e2e
+spec:
+  clusterIP: None
+  ports:
+  - name: http
+    port: 80
+    protocol: TCP
+    targetPort: 80
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: sg-fqdn-denied-e2e
+  labels:
+    kubernetes.io/service-name: sg-fqdn-denied-e2e
+addressType: IPv4
+endpoints:
+- addresses:
+  - 192.168.123.252
+  conditions:
+    ready: true
+    serving: true
+    terminating: false
+ports:
+- name: http
+  port: 80
+  protocol: TCP

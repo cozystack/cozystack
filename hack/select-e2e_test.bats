@@ -139,6 +139,35 @@ assert_full_suite() {
     rm -rf "$tmp"
 }
 
+@test "a GPU change selects gpuclass only through the APIs it creates" {
+    # The suite creates VMInstance and KubernetesNodes, so those applications
+    # own it. gpu-operator and vm-disk-application are runtime sources of the
+    # suite, not owners, so a change to them or to CDI or hami must not select it.
+    tmp=$(mktemp -d)
+    cp -r packages/core/platform/sources "$tmp/sources"
+    for path in packages/apps/kubernetes-nodes/values.yaml packages/apps/vm-instance/values.yaml; do
+        echo "$path" > "$tmp/diff"
+        output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
+        if ! printf '%s\n' "$output" | tr ' ' '\n' | grep -Fxq gpuclass; then
+            echo "$path does not select gpuclass: $output" >&2
+            return 1
+        fi
+    done
+    echo "packages/apps/vm-instance/values.yaml" > "$tmp/diff"
+    output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
+    [ "$output" = "gpuclass vminstance" ]
+    for path in packages/system/gpu-operator/values.yaml packages/system/hami/values.yaml packages/system/kubevirt-cdi/values.yaml; do
+        echo "$path" > "$tmp/diff"
+        output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
+        [ -n "$output" ]
+        if printf '%s\n' "$output" | tr ' ' '\n' | grep -Fxq gpuclass; then
+            echo "$path selects gpuclass: $output" >&2
+            return 1
+        fi
+    done
+    rm -rf "$tmp"
+}
+
 @test "a CNI change selects every suite the graph can reach" {
     # Named for what it measures rather than for the full suite it once claimed.
     # `packages/system/cilium` is owned by cozystack.networking and resolves
@@ -205,11 +234,11 @@ assert_full_suite() {
 @test "the CI-only tools select nothing and do not escalate the rest" {
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
-    printf '%s\n' cmd/backport-batch/report_test.go cmd/api-gate/main.go > "$tmp/diff"
+    printf '%s\n' cmd/api-gate/main.go > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     [ -z "$output" ]
     # Beside a package, the package alone decides the selection.
-    printf '%s\n' cmd/backport-batch/main.go packages/apps/postgres/values.yaml > "$tmp/diff"
+    printf '%s\n' cmd/api-gate/main.go packages/apps/postgres/values.yaml > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     assert_selection "a CI-only tool must not widen a package selection" "$output" "postgres"
     # Any other cmd/ directory is a shipped binary and still escalates.
@@ -739,7 +768,8 @@ assert_full_suite() {
         packages/tests/cozy-lib-tests/templates/tests/quota.yaml \
         packages/system/.gitattributes \
         packages/system/backup-controller/definitions/.gitattributes \
-        packages/system/backupstrategy-controller/definitions/.gitattributes > "$tmp/diff"
+        packages/system/backupstrategy-controller/definitions/.gitattributes \
+        packages/system/cozystack-controller/definitions/.gitattributes > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     [ -z "$output" ]
     # The .gitattributes rule is an ENUMERATION and must stay one. The
@@ -1102,30 +1132,30 @@ assert_full_suite() {
     rm -rf "$tmp"
 }
 
-@test "a kubernetes-nodes pool chart change selects computeplane and both kubernetes suites" {
+@test "a kubernetes-nodes pool chart change selects native, module and GPU budget suites" {
     # apps/kubernetes-nodes belongs to kubernetes-nodes-application and to
     # computeplane-application. The kubernetes suites create KubernetesNodes
-    # natively and computeplane renders pools through its module, so a pool
-    # chart change has to reach all three, not only the source that happens
-    # to have a suite of its own name.
+    # natively and computeplane renders pools through its module, and gpuclass
+    # creates KubernetesNodes to check worker-pool GPU budgets, so a pool chart
+    # change has to reach all four.
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
     echo "packages/apps/kubernetes-nodes/values.yaml" > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     assert_selection "a pool chart change must exercise native and module pools" \
-        "$output" "computeplane kubernetes-latest kubernetes-previous"
+        "$output" "computeplane gpuclass kubernetes-latest kubernetes-previous"
     rm -rf "$tmp"
 }
 
-@test "a kubernetes-nodes-rd change selects computeplane and both kubernetes suites" {
+@test "a kubernetes-nodes-rd change selects native, module and GPU budget suites" {
     # kubernetes-nodes-rd ships only in kubernetes-nodes-application, which
-    # maps to the same three suites as the pool chart it registers.
+    # maps to the same suites as the pool chart it registers.
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
     echo "packages/system/kubernetes-nodes-rd/cozyrds/kubernetes-nodes.yaml" > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     assert_selection "a kubernetes-nodes-rd change must exercise native and module pools" \
-        "$output" "computeplane kubernetes-latest kubernetes-previous"
+        "$output" "computeplane gpuclass kubernetes-latest kubernetes-previous"
     rm -rf "$tmp"
 }
 
