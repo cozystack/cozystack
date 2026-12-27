@@ -30,10 +30,6 @@ const (
 	cnpgArchiveRecordNamespace   = "clusterNamespace"
 	cnpgArchiveRecordCluster     = "clusterName"
 
-	// cnpgArchiveUnusedSinceAnnotation carries when a sweep first found the
-	// folder unused; any use seen later removes it.
-	cnpgArchiveUnusedSinceAnnotation = "backups.cozystack.io/unused-since"
-
 	defaultCNPGArchiveSweepPeriod = 5 * time.Minute
 	// cnpgArchiveUnusedGrace is how long a folder must stay unused before it
 	// is deleted. It covers what a single look can miss, such as a Cluster
@@ -61,7 +57,12 @@ type CNPGArchiveSweeper struct {
 	Backups *BackupReconciler
 	Period  time.Duration
 
-	now func() time.Time
+	// unusedSince is when each record's folder was first found unused, with no
+	// use and no failed look since. It is kept in memory on purpose: after a
+	// restart, or with a record brought back from an old copy, the grace starts
+	// again.
+	unusedSince map[string]time.Time
+	now         func() time.Time
 }
 
 var (
@@ -95,7 +96,13 @@ func (s *CNPGArchiveSweeper) Start(ctx context.Context) error {
 	}
 }
 
-func (s *CNPGArchiveSweeper) sweep(ctx context.Context) error {
+func (s *CNPGArchiveSweeper) sweep(ctx context.Context) (err error) {
+	// A pass that could not look at everything proves nothing about any folder.
+	defer func() {
+		if err != nil {
+			s.unusedSince = nil
+		}
+	}()
 	r := s.Backups
 	conn, bucket, err := r.platformS3Connection(ctx)
 	if err != nil {
@@ -133,36 +140,27 @@ func (s *CNPGArchiveSweeper) sweepRecord(ctx context.Context, conn s3Connection,
 	}
 
 	user, err := r.cnpgArchiveUser(ctx, &backupsv1alpha1.Backup{}, archive)
-	if err != nil {
-		return err
-	}
-	if user == "" {
+	if err == nil && user == "" {
 		// A running BackupJob may be about to attach the archiver.
-		if user, err = r.unfinishedBackupJob(ctx, record.Data[cnpgArchiveRecordNamespace]); err != nil {
-			return err
-		}
+		user, err = r.unfinishedBackupJob(ctx, record.Data[cnpgArchiveRecordNamespace])
+	}
+	if err != nil || user != "" {
+		delete(s.unusedSince, record.Name)
+		return err
 	}
 	now := time.Now()
 	if s.now != nil {
 		now = s.now()
 	}
-	since, parseErr := time.Parse(time.RFC3339, record.Annotations[cnpgArchiveUnusedSinceAnnotation])
-	switch {
-	case user != "":
-		if _, ok := record.Annotations[cnpgArchiveUnusedSinceAnnotation]; !ok {
-			return nil
+	since, ok := s.unusedSince[record.Name]
+	if !ok {
+		if s.unusedSince == nil {
+			s.unusedSince = map[string]time.Time{}
 		}
-		base := record.DeepCopy()
-		delete(record.Annotations, cnpgArchiveUnusedSinceAnnotation)
-		return r.Patch(ctx, record, client.MergeFrom(base))
-	case parseErr != nil:
-		base := record.DeepCopy()
-		if record.Annotations == nil {
-			record.Annotations = map[string]string{}
-		}
-		record.Annotations[cnpgArchiveUnusedSinceAnnotation] = now.UTC().Format(time.RFC3339)
-		return r.Patch(ctx, record, client.MergeFrom(base))
-	case now.Sub(since) < cnpgArchiveUnusedGrace:
+		s.unusedSince[record.Name] = now
+		return nil
+	}
+	if now.Sub(since) < cnpgArchiveUnusedGrace {
 		return nil
 	}
 
@@ -175,6 +173,7 @@ func (s *CNPGArchiveSweeper) sweepRecord(ctx context.Context, conn s3Connection,
 	}
 	getLogger(ctx).Info("deleted an unused Postgres archive", "location", archive.String(), "objects", deleted,
 		"clusterNamespace", record.Data[cnpgArchiveRecordNamespace], "clusterName", record.Data[cnpgArchiveRecordCluster])
+	delete(s.unusedSince, record.Name)
 	return client.IgnoreNotFound(r.Delete(ctx, record))
 }
 

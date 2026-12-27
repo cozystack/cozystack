@@ -17,6 +17,7 @@ import (
 	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
+	"github.com/cozystack/cozystack/internal/backupcontroller/postgresapp"
 )
 
 // fakeS3Folder serves keys by prefix and forgets the ones removed.
@@ -109,6 +110,13 @@ func pgRestore(phase backupsv1alpha1.RestoreJobPhase) *backupsv1alpha1.RestoreJo
 	}
 }
 
+func pgRestoringApp(from string) *postgresapp.Postgres {
+	app := &postgresapp.Postgres{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "app"}}
+	app.Spec.Bootstrap.Enabled = true
+	app.Spec.Bootstrap.OldName, app.Spec.Bootstrap.ServerName = from, from
+	return app
+}
+
 func pgBackupJob(phase backupsv1alpha1.BackupJobPhase) *backupsv1alpha1.BackupJob {
 	return &backupsv1alpha1.BackupJob{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
@@ -157,6 +165,9 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "a running restore holds the Backup", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
 		{name: "a failed restore still recovering holds it", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed), pgCluster("Setting up primary", "", "x")}, want: pgKeys(), held: true},
 		{name: "a failed restore of a deleted application does not", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed)}, want: folderGone},
+		{name: "an unfinished restore without its RestoreJob and its Cluster holds it", objs: []client.Object{pgRestoringApp(pgServer)}, want: pgKeys(), held: true},
+		{name: "a restore from another folder does not", objs: []client.Object{pgRestoringApp("other")}, want: folderGone},
+		{name: "a bootstrap left on by hand does not", objs: []client.Object{pgRestoringApp(pgServer), pgCluster(cnpgClusterHealthyPhase, "", "")}, want: folderGone},
 		{name: "a running BackupJob holds it", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning)}, want: pgKeys(), held: true},
 		{name: "a finished BackupJob does not", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseSucceeded)}, want: folderGone},
 		{name: "storage error holds it", fail: errors.New("denied"), want: pgKeys(), held: true, event: "Warning ArtifactCleanupFailed"},

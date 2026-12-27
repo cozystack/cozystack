@@ -18,6 +18,7 @@ import (
 
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
+	"github.com/cozystack/cozystack/internal/backupcontroller/postgresapp"
 )
 
 const (
@@ -241,6 +242,10 @@ func (r *BackupReconciler) cnpgArchiveReader(ctx context.Context, backup *backup
 		}
 	}
 
+	if app, err := r.postgresRestoringFrom(ctx, backup.Spec.DriverMetadata[cnpgServerNameKey]); err != nil || app != "" {
+		return app, err
+	}
+
 	jobs := &backupsv1alpha1.BackupJobList{}
 	if err := r.apiReader().List(ctx, jobs, client.InNamespace(backup.Namespace)); err != nil {
 		return "", fmt.Errorf("list BackupJobs: %w", err)
@@ -252,6 +257,35 @@ func (r *BackupReconciler) cnpgArchiveReader(ctx context.Context, backup *backup
 		}
 		if job.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded && job.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {
 			return "BackupJob " + job.Name, nil
+		}
+	}
+	return "", nil
+}
+
+// postgresRestoringFrom names a Postgres whose recovery from serverName has
+// not finished, or "" when there is none. It is read from the application, so
+// it holds while the old Cluster is deleted and the new one is not there yet,
+// however long that takes, and after the RestoreJob failed or was deleted.
+// The driver clears bootstrap.enabled once the restore is done; a bootstrap
+// set by hand stays on, so a healthy Cluster counts as done too.
+func (r *BackupReconciler) postgresRestoringFrom(ctx context.Context, serverName string) (string, error) {
+	apps := &postgresapp.PostgresList{}
+	if err := r.apiReader().List(ctx, apps); err != nil {
+		return "", fmt.Errorf("list Postgres applications: %w", err)
+	}
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		b := app.Spec.Bootstrap
+		if !b.Enabled || (b.ServerName != serverName && b.OldName != serverName) {
+			continue
+		}
+		cluster := &cnpgtypes.Cluster{}
+		key := types.NamespacedName{Namespace: app.Namespace, Name: cnpgClusterNameForApp(app.Name)}
+		if err := r.apiReader().Get(ctx, key, cluster); err != nil && !apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("get cnpg.io/Cluster %s: %w", key, err)
+		}
+		if cluster.Status.Phase != cnpgClusterHealthyPhase {
+			return fmt.Sprintf("Postgres %s/%s, which is being restored,", app.Namespace, app.Name), nil
 		}
 	}
 	return "", nil
@@ -285,7 +319,7 @@ func (r *BackupReconciler) cnpgArchiveUser(ctx context.Context, backup *backupsv
 	clusters := &cnpgtypes.ClusterList{}
 	if err := r.apiReader().List(ctx, clusters); err != nil {
 		if apimeta.IsNoMatchError(err) {
-			return "", nil
+			return "an unknown Cluster, since the CNPG CRDs are missing", nil
 		}
 		return "", fmt.Errorf("list cnpg.io/Clusters: %w", err)
 	}
@@ -294,7 +328,7 @@ func (r *BackupReconciler) cnpgArchiveUser(ctx context.Context, backup *backupsv
 			return fmt.Sprintf("cnpg.io/Cluster %s/%s", clusters.Items[i].Namespace, clusters.Items[i].Name), nil
 		}
 	}
-	return "", nil
+	return r.postgresRestoringFrom(ctx, archive.serverName)
 }
 
 func cnpgClusterArchivesAs(cluster *cnpgtypes.Cluster, serverName string) bool {

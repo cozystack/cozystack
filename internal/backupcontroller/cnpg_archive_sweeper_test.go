@@ -4,7 +4,9 @@ package backupcontroller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
 )
@@ -146,6 +149,85 @@ func TestCNPGArchiveSweeper_UseRestartsTheGrace(t *testing.T) {
 	e.wantKeys(pgKeys())
 	e.sweep(cnpgArchiveUnusedGrace)
 	e.wantKeys([]string{pgNeighbour})
+}
+
+// An in-place restore keeps the Cluster away for longer than the grace, and
+// the user deletes the Backup and the RestoreJob meanwhile.
+func TestCNPGArchiveSweeper_LongRestoreKeepsTheFolder(t *testing.T) {
+	cluster, store := pgArchiving(pgServer)
+	app := pgRestoringApp(pgServer)
+	e := newSweepEnv(t, cluster, store, pgCA(), app)
+	e.sweep(0)
+	e.delete(cluster)
+	e.sweep(0)
+	e.sweep(24 * time.Hour)
+	e.wantKeys(pgKeys())
+	e.delete(app)
+	e.sweep(0)
+	e.sweep(cnpgArchiveUnusedGrace)
+	e.wantKeys([]string{pgNeighbour})
+}
+
+func TestCNPGArchiveSweeper_FailedLookRestartsTheGrace(t *testing.T) {
+	for _, kind := range []string{"BackupList", "ClusterList", "PostgresList", "BackupJobList"} {
+		t.Run(kind, func(t *testing.T) {
+			cluster, store := pgArchiving(pgServer)
+			e := newSweepEnv(t, cluster, store, pgCA())
+			e.sweep(0)
+			e.delete(cluster)
+			e.sweep(0)
+			good := e.s.Backups.Client
+			e.s.Backups.Client = interceptor.NewClient(good.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+					if strings.HasSuffix(fmt.Sprintf("%T", l), "."+kind) {
+						return errors.New("not now")
+					}
+					return c.List(ctx, l, opts...)
+				},
+			})
+			e.now = e.now.Add(time.Hour)
+			_ = e.s.sweep(context.Background())
+			e.wantKeys(pgKeys())
+			e.s.Backups.Client = good
+			e.sweep(0)
+			e.wantKeys(pgKeys())
+			e.sweep(cnpgArchiveUnusedGrace)
+			e.wantKeys([]string{pgNeighbour})
+		})
+	}
+}
+
+// A record lost, or brought back from an old copy, or a new leader: the
+// grace starts again, and a lost record leaves the files where they are.
+func TestCNPGArchiveSweeper_RestartAndLostRecords(t *testing.T) {
+	cluster, store := pgArchiving(pgServer)
+	e := newSweepEnv(t, cluster, store, pgCA())
+	e.sweep(0)
+	e.delete(cluster)
+	e.sweep(0)
+	e.s = &CNPGArchiveSweeper{now: e.s.now, Backups: e.s.Backups}
+	e.sweep(24 * time.Hour)
+	e.wantKeys(pgKeys())
+
+	old := e.records()[0]
+	e.delete(&old)
+	e.sweep(24 * time.Hour)
+	e.sweep(24 * time.Hour)
+	e.wantKeys(pgKeys())
+
+	old.ResourceVersion = ""
+	if err := e.c.Create(context.Background(), &old); err != nil {
+		t.Fatal(err)
+	}
+	// Taken into use again after the copy was made.
+	live, liveStore := pgArchiving(pgServer)
+	live.ResourceVersion, liveStore.ResourceVersion = "", ""
+	if err := e.c.Create(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	e.sweep(24 * time.Hour)
+	e.sweep(24 * time.Hour)
+	e.wantKeys(pgKeys())
 }
 
 func TestCNPGArchiveSweeper_StorageDownKeepsTheRecord(t *testing.T) {
