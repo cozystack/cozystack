@@ -20,7 +20,7 @@ tests:
           content:
             apiGroups: [""]
             resources: ["configmaps"]
-            verbs: ["get", "list", "create", "delete"]
+            verbs: ["get", "list", "create", "update", "delete"]
   - it: "the controller knows that namespace"
     template: templates/deployment.yaml
     asserts:

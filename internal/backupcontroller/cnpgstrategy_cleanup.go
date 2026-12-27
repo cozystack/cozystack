@@ -14,11 +14,9 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
-	"github.com/cozystack/cozystack/internal/backupcontroller/postgresapp"
 )
 
 const (
@@ -89,13 +87,20 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 		logger.Debug("no cnpg.io backup name in driverMetadata, nothing to clean up", "backup", backup.Name)
 		return ctrl.Result{}, nil
 	}
+	archive, archiveErr := cnpgArchiveOf(backup)
+	cluster := cnpgClusterNameForApp(backup.Spec.ApplicationRef.Name)
 	if backup.Annotations[cnpgSkipArtifactCleanupAnnotation] == "true" {
+		// Told to the sweeper and to the cleanup of the other Backups too:
+		// they would delete the folder with what was to be left in it.
+		if archiveErr == nil {
+			if err := r.keepCNPGArchive(ctx, archive, backup.Namespace, cluster); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{}, r.deleteCNPGBackup(ctx, backup, name)
 	}
-
-	archive, err := cnpgArchiveOf(backup)
-	if err != nil {
-		return r.releaseCNPGArchive(ctx, backup, name, "the archive", err.Error())
+	if archiveErr != nil {
+		return r.releaseCNPGArchive(ctx, backup, name, "the archive", archiveErr.Error())
 	}
 	conn, onPlatform, err := r.cnpgPlatformConnection(ctx, backup, archive)
 	if err != nil {
@@ -105,46 +110,63 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 		return r.releaseCNPGArchive(ctx, backup, name, archive.String(), "it is not in the platform bucket, or the platform credentials cannot be read")
 	}
 
-	busy, err := r.cnpgArchiveReader(ctx, backup)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	terminating := false
-	if busy != "" {
-		if terminating, err = r.namespaceTerminating(ctx, backup.Namespace); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
 	// In a namespace that is going away nothing is left to restore, and
-	// holding the Backup would hold the namespace.
-	if busy != "" && !terminating {
-		if r.Recorder != nil {
-			r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
-				"%s may still need this Backup; its data is deleted after that. Annotate the Backup %s=true to release it now and leave the data",
-				busy, cnpgSkipArtifactCleanupAnnotation)
-		}
-		return ctrl.Result{RequeueAfter: cnpgCleanupRetryInterval}, nil
-	}
-
-	user, err := r.cnpgArchiveUser(ctx, backup, archive)
+	// holding the Backup would hold the namespace: its base backup goes, and
+	// the folder is left to the sweeper.
+	terminating, err := r.namespaceTerminating(ctx, backup.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if user == "" && terminating {
-		user = busy
+	var user string
+	usage, err := r.readCNPGArchiveUsage(ctx)
+	switch {
+	case err != nil && !terminating:
+		return ctrl.Result{}, err
+	case err != nil:
+		user = err.Error()
+	default:
+		busy := usage.reader(archive, backup.Namespace)
+		if busy == "" {
+			busy = usage.backupJob(backup.Namespace, backup.Spec.ApplicationRef.Kind, backup.Spec.ApplicationRef.Name)
+		}
+		if busy != "" && !terminating {
+			if r.Recorder != nil {
+				r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
+					"%s may still need this Backup; its data is deleted after that. Annotate the Backup %s=true to release it now and leave the data",
+					busy, cnpgSkipArtifactCleanupAnnotation)
+			}
+			return ctrl.Result{RequeueAfter: cnpgCleanupRetryInterval}, nil
+		}
+		if user = usage.user(archive, backup.Namespace, backup); user == "" {
+			user = busy
+		}
 	}
 	if user == "" && !cnpgOneTimeServerName.MatchString(archive.serverName) {
 		user = "any later application of the same name"
 	}
+	if user == "" {
+		kept, err := r.cnpgArchiveKept(ctx, archive)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if kept {
+			user = "a Backup deleted with " + cnpgSkipArtifactCleanupAnnotation
+		}
+	}
+
 	prefix := archive.prefix()
 	if user != "" {
-		// The folder is removed once the Cluster is gone (CNPGArchiveSweeper).
-		if err := r.createCNPGArchiveRecord(ctx, archive, backup.Namespace, cnpgClusterNameForApp(backup.Spec.ApplicationRef.Name),
+		if err := r.createCNPGArchiveRecord(ctx, archive, backup.Namespace, cluster,
 			func() (string, error) { return string(conn.CAPEM), nil }); err != nil {
 			return ctrl.Result{}, err
 		}
 		op := &cnpgtypes.Backup{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: name}, op); err != nil && !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err) {
+		if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: name}, op); err != nil {
+			if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
+				// The retention policy deletes it together with its base backup.
+				logger.Info("the cnpg.io/Backup of a Postgres Backup is gone, and its base backup with it", "backup", backup.Name, "folderUsedBy", user)
+				return ctrl.Result{}, nil
+			}
 			return ctrl.Result{}, err
 		}
 		id := op.Status.BackupID
@@ -155,13 +177,27 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 		prefix = barmanBaseBackupPrefix(archive.path, archive.serverName, id)
 	}
 
+	location := fmt.Sprintf("s3://%s/%s", archive.bucket, prefix)
 	deleted, err := r.deleteCNPGObjects(ctx, conn, archive.bucket, prefix)
 	if err != nil {
-		return r.retryCNPGArchive(ctx, backup, name, fmt.Sprintf("s3://%s/%s", archive.bucket, prefix), err)
+		if deleted > 0 && errors.Is(err, context.DeadlineExceeded) {
+			logger.Info("deleting a large Postgres archive in parts", "backup", backup.Name, "location", location, "objects", deleted)
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return r.retryCNPGArchive(ctx, backup, name, location, err)
 	}
-	logger.Info("deleted the archive of a Postgres Backup", "backup", backup.Name,
-		"location", fmt.Sprintf("s3://%s/%s", archive.bucket, prefix), "objects", deleted, "folderUsedBy", user)
+	if deleted == 0 && cnpgStorageMoved(archive, conn) {
+		return r.releaseCNPGArchive(ctx, backup, name, location,
+			fmt.Sprintf("it was written to %s, and the platform bucket at %s does not have it", archive.endpoint, conn.Endpoint))
+	}
+	logger.Info("deleted the archive of a Postgres Backup", "backup", backup.Name, "location", location, "objects", deleted, "folderUsedBy", user)
 	return ctrl.Result{}, r.deleteCNPGBackup(ctx, backup, name)
+}
+
+// cnpgStorageMoved reports whether the platform reaches its bucket at another
+// address than the archive was written to.
+func cnpgStorageMoved(archive cnpgArchive, conn s3Connection) bool {
+	return archive.endpoint != "" && archive.endpoint != conn.Endpoint
 }
 
 // cnpgPlatformConnection returns the platform's connection to its bucket,
@@ -201,153 +237,6 @@ func (r *BackupReconciler) cnpgPlatformConnection(ctx context.Context, backup *b
 		conn.CAPEM, conn.CAOnly = []byte(pem), true
 	}
 	return conn, true, nil
-}
-
-// cnpgArchiveReader names what may still read this Backup or write next to
-// it, or "" when nothing does: a RestoreJob that has not finished, the
-// Cluster of one that failed while its recovery goes on, and a BackupJob of
-// the same application, which attaches the archiver before it leaves a
-// Backup to be found by.
-func (r *BackupReconciler) cnpgArchiveReader(ctx context.Context, backup *backupsv1alpha1.Backup) (string, error) {
-	restores := &backupsv1alpha1.RestoreJobList{}
-	if err := r.apiReader().List(ctx, restores, client.InNamespace(backup.Namespace)); err != nil {
-		return "", fmt.Errorf("list RestoreJobs: %w", err)
-	}
-	for i := range restores.Items {
-		rj := &restores.Items[i]
-		if rj.Spec.BackupRef.Name != backup.Name {
-			continue
-		}
-		switch rj.Status.Phase {
-		case backupsv1alpha1.RestoreJobPhaseSucceeded:
-			continue
-		case backupsv1alpha1.RestoreJobPhaseFailed:
-		default:
-			return "RestoreJob " + rj.Name, nil
-		}
-		app := backup.Spec.ApplicationRef.Name
-		if rj.Spec.TargetApplicationRef != nil && rj.Spec.TargetApplicationRef.Name != "" {
-			app = rj.Spec.TargetApplicationRef.Name
-		}
-		cluster := &cnpgtypes.Cluster{}
-		key := types.NamespacedName{Namespace: backup.Namespace, Name: cnpgClusterNameForApp(app)}
-		if err := r.apiReader().Get(ctx, key, cluster); err != nil {
-			if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
-				continue
-			}
-			return "", fmt.Errorf("get cnpg.io/Cluster %s: %w", key, err)
-		}
-		if cluster.Status.Phase != cnpgClusterHealthyPhase {
-			return "cnpg.io/Cluster " + cluster.Name + ", which RestoreJob " + rj.Name + " left unfinished,", nil
-		}
-	}
-
-	if app, err := r.postgresRestoringFrom(ctx, backup.Spec.DriverMetadata[cnpgServerNameKey]); err != nil || app != "" {
-		return app, err
-	}
-
-	jobs := &backupsv1alpha1.BackupJobList{}
-	if err := r.apiReader().List(ctx, jobs, client.InNamespace(backup.Namespace)); err != nil {
-		return "", fmt.Errorf("list BackupJobs: %w", err)
-	}
-	for i := range jobs.Items {
-		job := &jobs.Items[i]
-		if job.Spec.ApplicationRef.Name != backup.Spec.ApplicationRef.Name || job.Spec.ApplicationRef.Kind != backup.Spec.ApplicationRef.Kind {
-			continue
-		}
-		if job.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded && job.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {
-			return "BackupJob " + job.Name, nil
-		}
-	}
-	return "", nil
-}
-
-// postgresRestoringFrom names a Postgres whose recovery from serverName has
-// not finished, or "" when there is none. It is read from the application, so
-// it holds while the old Cluster is deleted and the new one is not there yet,
-// however long that takes, and after the RestoreJob failed or was deleted.
-// The driver clears bootstrap.enabled once the restore is done; a bootstrap
-// set by hand stays on, so a healthy Cluster counts as done too.
-func (r *BackupReconciler) postgresRestoringFrom(ctx context.Context, serverName string) (string, error) {
-	apps := &postgresapp.PostgresList{}
-	if err := r.apiReader().List(ctx, apps); err != nil {
-		return "", fmt.Errorf("list Postgres applications: %w", err)
-	}
-	for i := range apps.Items {
-		app := &apps.Items[i]
-		b := app.Spec.Bootstrap
-		if !b.Enabled || (b.ServerName != serverName && b.OldName != serverName) {
-			continue
-		}
-		cluster := &cnpgtypes.Cluster{}
-		key := types.NamespacedName{Namespace: app.Namespace, Name: cnpgClusterNameForApp(app.Name)}
-		if err := r.apiReader().Get(ctx, key, cluster); err != nil && !apierrors.IsNotFound(err) {
-			return "", fmt.Errorf("get cnpg.io/Cluster %s: %w", key, err)
-		}
-		if cluster.Status.Phase != cnpgClusterHealthyPhase {
-			return fmt.Sprintf("Postgres %s/%s, which is being restored,", app.Namespace, app.Name), nil
-		}
-	}
-	return "", nil
-}
-
-// cnpgArchiveUser names another Backup in the archive's folder or a Cluster
-// that archives into it, or "" when there is neither. Clusters are matched by
-// serverName alone, in every namespace: where a Cluster writes to is in its
-// ObjectStore, and leaving a folder is cheaper than deleting a live one.
-func (r *BackupReconciler) cnpgArchiveUser(ctx context.Context, backup *backupsv1alpha1.Backup, archive cnpgArchive) (string, error) {
-	backups := &backupsv1alpha1.BackupList{}
-	if err := r.apiReader().List(ctx, backups); err != nil {
-		return "", fmt.Errorf("list Backups: %w", err)
-	}
-	for i := range backups.Items {
-		other := &backups.Items[i]
-		if other.Namespace == backup.Namespace && other.Name == backup.Name {
-			continue
-		}
-		md := other.Spec.DriverMetadata
-		if md[cnpgServerNameKey] != archive.serverName {
-			continue
-		}
-		// The endpoint is left out: the platform may have moved it since.
-		if a, err := cnpgArchiveOf(other); err == nil && (a.bucket != archive.bucket || a.path != archive.path) {
-			continue
-		}
-		return fmt.Sprintf("Backup %s/%s", other.Namespace, other.Name), nil
-	}
-
-	clusters := &cnpgtypes.ClusterList{}
-	if err := r.apiReader().List(ctx, clusters); err != nil {
-		if apimeta.IsNoMatchError(err) {
-			return "an unknown Cluster, since the CNPG CRDs are missing", nil
-		}
-		return "", fmt.Errorf("list cnpg.io/Clusters: %w", err)
-	}
-	for i := range clusters.Items {
-		if cnpgClusterArchivesAs(&clusters.Items[i], archive.serverName) {
-			return fmt.Sprintf("cnpg.io/Cluster %s/%s", clusters.Items[i].Namespace, clusters.Items[i].Name), nil
-		}
-	}
-	return r.postgresRestoringFrom(ctx, archive.serverName)
-}
-
-func cnpgClusterArchivesAs(cluster *cnpgtypes.Cluster, serverName string) bool {
-	if cluster.Annotations[cnpgRestoredServerNameAnnotation] == serverName {
-		return true
-	}
-	named := func(s string) bool {
-		if s == "" {
-			s = cluster.Name
-		}
-		return s == serverName
-	}
-	for _, p := range cluster.Spec.Plugins {
-		if p.Name == cnpgtypes.PluginName && named(p.Parameters[barmanServerNameParam]) {
-			return true
-		}
-	}
-	b := cluster.Spec.Backup
-	return b != nil && b.BarmanObjectStore != nil && named(b.BarmanObjectStore.ServerName)
 }
 
 func (r *BackupReconciler) deleteCNPGObjects(ctx context.Context, conn s3Connection, bucket, prefix string) (int, error) {

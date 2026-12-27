@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
 )
 
@@ -228,6 +229,51 @@ func TestCNPGArchiveSweeper_RestartAndLostRecords(t *testing.T) {
 	e.sweep(24 * time.Hour)
 	e.sweep(24 * time.Hour)
 	e.wantKeys(pgKeys())
+}
+
+// A Backup deleted with skip-artifact-cleanup leaves its data, whoever would
+// have deleted the folder: the sweeper, also after it recorded the Cluster
+// again, or the cleanup of another Backup.
+func TestCNPGArchiveSweeper_SkipKeepsTheFolder(t *testing.T) {
+	cluster, store := pgArchiving(pgServer)
+	skipped := pgCleanupBackup("bk")
+	skipped.Finalizers = nil
+	skipped.Annotations = map[string]string{cnpgSkipArtifactCleanupAnnotation: "true"}
+	e := newSweepEnv(t, cluster, store, pgCA(), skipped)
+	e.sweep(0)
+	if _, err := e.s.Backups.cleanupCNPGBackup(context.Background(), skipped); err != nil {
+		t.Fatal(err)
+	}
+	e.delete(skipped)
+	e.sweep(0)
+	e.delete(cluster)
+	e.sweep(0)
+	e.sweep(24 * time.Hour)
+	e.wantKeys(pgKeys())
+}
+
+func TestCNPGArchiveSweeper_WaitsForABackupJob(t *testing.T) {
+	cluster, store := pgArchiving(pgServer)
+	e := newSweepEnv(t, cluster, store, pgCA(), pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning))
+	e.sweep(0)
+	e.delete(cluster)
+	e.sweep(0)
+	e.sweep(24 * time.Hour)
+	e.wantKeys(pgKeys())
+}
+
+func TestCNPGArchiveSweeper_StorageMovedKeepsTheRecord(t *testing.T) {
+	cluster, store := pgArchiving(pgServer)
+	store.Spec.Configuration.EndpointURL = "https://s3.old.example"
+	e := newSweepEnv(t, cluster, store, pgCA())
+	e.sweep(0)
+	e.delete(cluster)
+	e.folder.keys = nil
+	e.sweep(0)
+	e.sweep(cnpgArchiveUnusedGrace)
+	if n := len(e.records()); n != 1 {
+		t.Fatalf("%d records, want the folder still listed: its files are at the old endpoint", n)
+	}
 }
 
 func TestCNPGArchiveSweeper_StorageDownKeepsTheRecord(t *testing.T) {

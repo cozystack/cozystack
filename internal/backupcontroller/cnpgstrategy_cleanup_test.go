@@ -7,11 +7,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
@@ -74,7 +77,7 @@ func pgCleanupBackup(name string) *backupsv1alpha1.Backup {
 				cnpgBackupNameKey:      "op-" + name,
 				cnpgServerNameKey:      pgServer,
 				cnpgDestinationPathKey: "s3://bkt/tenant/app/",
-				cnpgEndpointURLKey:     "https://s3.old.example",
+				cnpgEndpointURLKey:     "https://s3.old.example/",
 				cnpgS3SecretRefKey:     platformCredsConfig("").TargetSecretName,
 			},
 		},
@@ -110,6 +113,16 @@ func pgRestore(phase backupsv1alpha1.RestoreJobPhase) *backupsv1alpha1.RestoreJo
 	}
 }
 
+// pgRecovering is a Cluster a restore started from the folder.
+func pgRecovering(phase string) *cnpgtypes.Cluster {
+	c := pgCluster(phase, "", "x")
+	c.Spec.Bootstrap = &cnpgtypes.BootstrapConfiguration{Recovery: &cnpgtypes.RecoverySource{Source: "old"}}
+	c.Spec.ExternalClusters = []cnpgtypes.ExternalCluster{{Name: "old", Plugin: &cnpgtypes.PluginConfiguration{
+		Name: cnpgtypes.PluginName, Parameters: map[string]string{barmanServerNameParam: pgServer},
+	}}}
+	return c
+}
+
 func pgRestoringApp(from string) *postgresapp.Postgres {
 	app := &postgresapp.Postgres{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "app"}}
 	app.Spec.Bootstrap.Enabled = true
@@ -140,6 +153,9 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		noOp   bool
 		noCred bool
 		dying  bool
+		keys   []string
+		kept   bool
+		moved  bool
 		fail   error
 		want   []string
 		held   bool
@@ -161,11 +177,40 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "a Cluster archiving into the folder keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, pgServer, "")}, want: baseGone},
 		{name: "a restored Cluster that will archive there keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "", pgServer)}, want: baseGone},
 		{name: "a restored Cluster archiving elsewhere does not", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")}, want: folderGone},
-		{name: "folder in use and the base backup unknown: nothing goes", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "folder in use, the base backup pruned by retention", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys()},
 		{name: "a running restore holds the Backup", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
-		{name: "a failed restore still recovering holds it", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed), pgCluster("Setting up primary", "", "x")}, want: pgKeys(), held: true},
+		{name: "a failed restore still recovering holds it", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed), pgRecovering("Setting up primary")}, want: pgKeys(), held: true},
 		{name: "a failed restore of a deleted application does not", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed)}, want: folderGone},
 		{name: "an unfinished restore without its RestoreJob and its Cluster holds it", objs: []client.Object{pgRestoringApp(pgServer)}, want: pgKeys(), held: true},
+		{name: "a recovering Cluster with nothing else left holds it", objs: []client.Object{pgRecovering("Setting up primary")}, want: pgKeys(), held: true},
+		{name: "a recovered Cluster does not", objs: []client.Object{pgRecovering(cnpgClusterHealthyPhase)}, want: folderGone},
+		{name: "the healthy Cluster from before the restore is not its result", objs: []client.Object{func() client.Object {
+			a := pgRestoringApp(pgServer)
+			a.Spec.Bootstrap.NewServerName = "new"
+			return a
+		}(), pgCluster(cnpgClusterHealthyPhase, "elsewhere", "")}, want: pgKeys(), held: true},
+		{name: "a restore from a neighbour in the folder holds it", objs: []client.Object{pgCleanupBackup("other"), func() client.Object {
+			rj := pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)
+			rj.Spec.BackupRef.Name = "other"
+			return rj
+		}()}, want: pgKeys(), held: true},
+		{name: "a restore from a Backup that is gone holds it", objs: []client.Object{func() client.Object {
+			rj := pgRestore("")
+			rj.Spec.BackupRef.Name = "gone"
+			return rj
+		}()}, want: pgKeys(), held: true},
+		{name: "a Backup of the folder in another namespace keeps the WAL", objs: []client.Object{func() client.Object {
+			b := pgCleanupBackup("other")
+			b.Namespace = "elsewhere"
+			return b
+		}()}, want: baseGone},
+		{name: "a Cluster of the folder in another namespace keeps the WAL", objs: []client.Object{func() client.Object {
+			c := pgCluster(cnpgClusterHealthyPhase, pgServer, "")
+			c.Namespace = "elsewhere"
+			return c
+		}()}, want: baseGone},
+		{name: "a folder marked as kept keeps the WAL", kept: true, want: baseGone},
+		{name: "storage moved without the data", moved: true, want: []string{}, event: "Warning ArtifactNotDeleted"},
 		{name: "a restore from another folder does not", objs: []client.Object{pgRestoringApp("other")}, want: folderGone},
 		{name: "a bootstrap left on by hand does not", objs: []client.Object{pgRestoringApp(pgServer), pgCluster(cnpgClusterHealthyPhase, "", "")}, want: folderGone},
 		{name: "a running BackupJob holds it", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning)}, want: pgKeys(), held: true},
@@ -178,7 +223,7 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "no platform credentials", noCred: true, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "no server name", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a server name that is a path", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "../other" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
-		{name: "a serverName a later application can reuse keeps the folder", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), want: pgKeys()},
+		{name: "a serverName a later application can reuse keeps the folder", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), keys: []string{"tenant/app/plain/base/20261227T010000/data.tar.gz", "tenant/app/plain/wals/1.gz"}, want: []string{"tenant/app/plain/wals/1.gz"}},
 		{name: "a restore in a namespace going away does not hold it", dying: true, objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: baseGone},
 		{name: "skip annotation", backup: edit(func(b *backupsv1alpha1.Backup) {
 			b.Annotations = map[string]string{cnpgSkipArtifactCleanupAnnotation: "true"}
@@ -211,6 +256,23 @@ func TestCleanupCNPGBackup(t *testing.T) {
 				newS3ObjectRemover: func(s3Connection) (s3ObjectRemover, error) { return folder, nil },
 			}
 
+			r.ArchiveRecordsNamespace = "cozy-backup-controller"
+			if tc.keys != nil {
+				folder.keys = tc.keys
+			}
+			if tc.moved {
+				folder.keys = []string{}
+			}
+			if tc.kept {
+				a, err := cnpgArchiveOf(backup)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.keepCNPGArchive(context.Background(), a, "tenant", "postgres-app"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
 			res, err := r.cleanupCNPGBackup(context.Background(), backup)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -237,6 +299,61 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			}
 			if tc.event == "" && hasEvent(events, "Warning") {
 				t.Fatalf("unexpected warning: %q", events)
+			}
+		})
+	}
+}
+
+// A Backup that began to be deleted before the RestoreJob was created has
+// lost its data already, or is about to; one deleted later waits for the job.
+func TestReconcileCNPGRestore_BackupBeingDeleted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		created time.Duration
+		purged  bool
+	}{
+		"RestoreJob created after the deletion began":  {created: time.Minute},
+		"RestoreJob created before the deletion began": {created: -time.Minute, purged: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
+			snap, err := marshalCNPGBackupSnapshot(newPostgresApp("app", "tenant"), nil, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bk := pgCleanupBackup("bk")
+			bk.Spec.ApplicationRef = corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: "app"}
+			bk.Status.UnderlyingResources = snap
+			op := pgOperatorBackup("20261227T010000")
+			op.Status.EndWal = "000000010000000000000004"
+			live := pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")
+			live.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+			strategy := &strategyv1alpha1.CNPG{ObjectMeta: metav1.ObjectMeta{Name: "cozy-default-cnpg"}}
+			strategy.Spec.Template.BarmanObjectStore.DestinationPath = "s3://bkt/tenant/app/"
+			c := newCNPGStrategyTestClient(t, bk, op, live, strategy, newPostgresApp("app", "tenant"))
+			if err := c.Delete(ctx, bk); err != nil {
+				t.Fatal(err)
+			}
+			rj := pgRestore("")
+			rj.CreationTimestamp = metav1.NewTime(time.Now().Add(tc.created))
+			if err := c.Create(ctx, rj); err != nil {
+				t.Fatal(err)
+			}
+			r := &RestoreJobReconciler{Client: c, Scheme: c.Scheme(), Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(50)}
+			for range 6 {
+				if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rj)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = c.Get(ctx, client.ObjectKeyFromObject(live), &cnpgtypes.Cluster{})
+			if purged := apierrors.IsNotFound(err); purged != tc.purged {
+				t.Fatalf("Cluster purged = %v, want %v (get: %v)", purged, tc.purged, err)
+			}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(rj), rj); err != nil {
+				t.Fatal(err)
+			}
+			if failed := rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed; failed == tc.purged {
+				t.Fatalf("RestoreJob phase %q, message %q", rj.Status.Phase, rj.Status.Message)
 			}
 		})
 	}

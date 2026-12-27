@@ -26,9 +26,12 @@ const (
 	// Keys of an archive record.
 	cnpgArchiveRecordDestination = "destinationPath"
 	cnpgArchiveRecordServerName  = "serverName"
+	cnpgArchiveRecordEndpoint    = "endpoint"
 	cnpgArchiveRecordCA          = "endpointCA"
 	cnpgArchiveRecordNamespace   = "clusterNamespace"
 	cnpgArchiveRecordCluster     = "clusterName"
+	// cnpgArchiveRecordKeep, set to "true", leaves the folder for good.
+	cnpgArchiveRecordKeep = "keep"
 
 	defaultCNPGArchiveSweepPeriod = 5 * time.Minute
 	// cnpgArchiveUnusedGrace is how long a folder must stay unused before it
@@ -62,7 +65,10 @@ type CNPGArchiveSweeper struct {
 	// restart, or with a record brought back from an old copy, the grace starts
 	// again.
 	unusedSince map[string]time.Time
-	now         func() time.Time
+	// reported holds the records whose folder is out of reach, to log each
+	// once rather than on every pass.
+	reported map[string]bool
+	now      func() time.Time
 }
 
 var (
@@ -108,8 +114,14 @@ func (s *CNPGArchiveSweeper) sweep(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("read the platform backup credentials: %w", err)
 	}
-	if err := r.recordCNPGArchives(ctx, bucket); err != nil {
+	usage, err := r.readCNPGArchiveUsage(ctx)
+	if err != nil {
 		return err
+	}
+	for _, cluster := range usage.clusters {
+		if err := r.recordCNPGArchive(ctx, cluster, bucket); err != nil {
+			getLogger(ctx).Info("cannot record a Postgres archive; retrying on the next tick", "error", err)
+		}
 	}
 	records := &corev1.ConfigMapList{}
 	if err := r.apiReader().List(ctx, records, client.InNamespace(r.ArchiveRecordsNamespace), client.HasLabels{cnpgArchiveRecordLabel}); err != nil {
@@ -117,7 +129,7 @@ func (s *CNPGArchiveSweeper) sweep(ctx context.Context) (err error) {
 	}
 	for i := range records.Items {
 		record := &records.Items[i]
-		if err := s.sweepRecord(ctx, conn, bucket, record); err != nil {
+		if err := s.sweepRecord(ctx, usage, conn, bucket, record); err != nil {
 			getLogger(ctx).Info("cannot delete an unused Postgres archive; retrying on the next tick",
 				"record", record.Name, "destination", record.Data[cnpgArchiveRecordDestination],
 				"serverName", record.Data[cnpgArchiveRecordServerName], "error", err)
@@ -126,27 +138,33 @@ func (s *CNPGArchiveSweeper) sweep(ctx context.Context) (err error) {
 	return nil
 }
 
-func (s *CNPGArchiveSweeper) sweepRecord(ctx context.Context, conn s3Connection, bucket string, record *corev1.ConfigMap) error {
+func (s *CNPGArchiveSweeper) sweepRecord(ctx context.Context, usage *cnpgArchiveUsage, conn s3Connection, bucket string, record *corev1.ConfigMap) error {
 	r := s.Backups
+	if record.Data[cnpgArchiveRecordKeep] == "true" {
+		return nil
+	}
 	archive, err := cnpgArchiveOf(&backupsv1alpha1.Backup{Spec: backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{
 		cnpgDestinationPathKey: record.Data[cnpgArchiveRecordDestination],
 		cnpgServerNameKey:      record.Data[cnpgArchiveRecordServerName],
+		cnpgEndpointURLKey:     record.Data[cnpgArchiveRecordEndpoint],
 	}}})
 	if err != nil {
 		return err
 	}
-	if record.Name != cnpgArchiveRecordName(archive) || archive.bucket != bucket || !cnpgOneTimeServerName.MatchString(archive.serverName) {
+	if record.Name != cnpgArchiveRecordName(archive) || !cnpgOneTimeServerName.MatchString(archive.serverName) {
 		return fmt.Errorf("%s is not a folder this controller may delete", archive)
 	}
-
-	user, err := r.cnpgArchiveUser(ctx, &backupsv1alpha1.Backup{}, archive)
-	if err == nil && user == "" {
-		// A running BackupJob may be about to attach the archiver.
-		user, err = r.unfinishedBackupJob(ctx, record.Data[cnpgArchiveRecordNamespace])
+	namespace := record.Data[cnpgArchiveRecordNamespace]
+	inUse := func(u *cnpgArchiveUsage) bool {
+		return u.user(archive, namespace, nil) != "" || u.backupJob(namespace, "", "") != ""
 	}
-	if err != nil || user != "" {
+	if inUse(usage) {
 		delete(s.unusedSince, record.Name)
-		return err
+		return nil
+	}
+	if archive.bucket != bucket {
+		s.reportOnce(ctx, record, "the platform bucket is another one now")
+		return nil
 	}
 	now := time.Now()
 	if s.now != nil {
@@ -164,12 +182,21 @@ func (s *CNPGArchiveSweeper) sweepRecord(ctx context.Context, conn s3Connection,
 		return nil
 	}
 
+	// The deletes of this pass can take minutes, so look again right before.
+	if usage, err = r.readCNPGArchiveUsage(ctx); err != nil || inUse(usage) {
+		delete(s.unusedSince, record.Name)
+		return err
+	}
 	if ca := record.Data[cnpgArchiveRecordCA]; ca != "" && conn.Secure {
 		conn.CAPEM, conn.CAOnly = []byte(ca), true
 	}
 	deleted, err := r.deleteCNPGObjects(ctx, conn, archive.bucket, archive.prefix())
 	if err != nil {
-		return err
+		return fmt.Errorf("after %d objects: %w", deleted, err)
+	}
+	if deleted == 0 && cnpgStorageMoved(archive, conn) {
+		s.reportOnce(ctx, record, "it was written to another endpoint, and the platform bucket does not have it")
+		return nil
 	}
 	getLogger(ctx).Info("deleted an unused Postgres archive", "location", archive.String(), "objects", deleted,
 		"clusterNamespace", record.Data[cnpgArchiveRecordNamespace], "clusterName", record.Data[cnpgArchiveRecordCluster])
@@ -177,25 +204,22 @@ func (s *CNPGArchiveSweeper) sweepRecord(ctx context.Context, conn s3Connection,
 	return client.IgnoreNotFound(r.Delete(ctx, record))
 }
 
-// recordCNPGArchives records the platform-bucket folder of every Cluster this
-// driver attached the archiver to, including those attached by an earlier
-// version.
-func (r *BackupReconciler) recordCNPGArchives(ctx context.Context, bucket string) error {
-	clusters := &cnpgtypes.ClusterList{}
-	if err := r.apiReader().List(ctx, clusters); err != nil {
-		if apimeta.IsNoMatchError(err) {
-			return nil
-		}
-		return fmt.Errorf("list cnpg.io/Clusters: %w", err)
+func (s *CNPGArchiveSweeper) reportOnce(ctx context.Context, record *corev1.ConfigMap, reason string) {
+	if s.reported[record.Name] {
+		return
 	}
-	for i := range clusters.Items {
-		if err := r.recordCNPGArchive(ctx, &clusters.Items[i], bucket); err != nil {
-			getLogger(ctx).Info("cannot record a Postgres archive; retrying on the next tick", "error", err)
-		}
+	if s.reported == nil {
+		s.reported = map[string]bool{}
 	}
-	return nil
+	s.reported[record.Name] = true
+	getLogger(ctx).Info("an unused Postgres archive is left where it is", "record", record.Name, "reason", reason,
+		"destination", record.Data[cnpgArchiveRecordDestination], "serverName", record.Data[cnpgArchiveRecordServerName],
+		"endpoint", record.Data[cnpgArchiveRecordEndpoint])
 }
 
+// recordCNPGArchive records the folder a Cluster archives into, when this
+// driver attached the archiver to it, in this version or an earlier one, and
+// the folder is in the platform bucket.
 func (r *BackupReconciler) recordCNPGArchive(ctx context.Context, cluster *cnpgtypes.Cluster, bucket string) error {
 	serverName := currentBarmanServerName(cluster)
 	if !cnpgOneTimeServerName.MatchString(serverName) {
@@ -218,7 +242,7 @@ func (r *BackupReconciler) recordCNPGArchive(ctx context.Context, cluster *cnpgt
 		return nil
 	}
 	archive, err := cnpgArchiveOf(&backupsv1alpha1.Backup{Spec: backupsv1alpha1.BackupSpec{DriverMetadata: map[string]string{
-		cnpgDestinationPathKey: cfg.DestinationPath, cnpgServerNameKey: serverName,
+		cnpgDestinationPathKey: cfg.DestinationPath, cnpgServerNameKey: serverName, cnpgEndpointURLKey: cfg.EndpointURL,
 	}}})
 	if err != nil || archive.bucket != bucket {
 		return nil
@@ -235,31 +259,15 @@ func (r *BackupReconciler) recordCNPGArchive(ctx context.Context, cluster *cnpgt
 // createCNPGArchiveRecord lists a folder for the sweeper, once. It does
 // nothing when the sweeper is off or may not delete the folder.
 func (r *BackupReconciler) createCNPGArchiveRecord(ctx context.Context, archive cnpgArchive, namespace, cluster string, endpointCA func() (string, error)) error {
-	if r.ArchiveRecordsNamespace == "" || !cnpgOneTimeServerName.MatchString(archive.serverName) {
-		return nil
-	}
-	name := cnpgArchiveRecordName(archive)
-	err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: r.ArchiveRecordsNamespace, Name: name}, &corev1.ConfigMap{})
-	if !apierrors.IsNotFound(err) {
+	existing, err := r.cnpgArchiveRecord(ctx, archive)
+	if err != nil || existing != nil || r.ArchiveRecordsNamespace == "" || !cnpgOneTimeServerName.MatchString(archive.serverName) {
 		return err
 	}
 	ca, err := endpointCA()
 	if err != nil {
 		return fmt.Errorf("read the endpoint CA of %s/%s: %w", namespace, cluster, err)
 	}
-	record := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: r.ArchiveRecordsNamespace,
-			Name:      name,
-			Labels:    map[string]string{cnpgArchiveRecordLabel: "true"},
-		},
-		Data: map[string]string{
-			cnpgArchiveRecordDestination: "s3://" + archive.bucket + "/" + archive.path,
-			cnpgArchiveRecordServerName:  archive.serverName,
-			cnpgArchiveRecordNamespace:   namespace,
-			cnpgArchiveRecordCluster:     cluster,
-		},
-	}
+	record := r.newCNPGArchiveRecord(archive, namespace, cluster)
 	if ca != "" {
 		record.Data[cnpgArchiveRecordCA] = ca
 	}
@@ -269,17 +277,67 @@ func (r *BackupReconciler) createCNPGArchiveRecord(ctx context.Context, archive 
 	return nil
 }
 
-func (r *BackupReconciler) unfinishedBackupJob(ctx context.Context, namespace string) (string, error) {
-	jobs := &backupsv1alpha1.BackupJobList{}
-	if err := r.apiReader().List(ctx, jobs, client.InNamespace(namespace)); err != nil {
-		return "", fmt.Errorf("list BackupJobs: %w", err)
+// keepCNPGArchive marks a folder so that nothing here deletes it whole.
+func (r *BackupReconciler) keepCNPGArchive(ctx context.Context, archive cnpgArchive, namespace, cluster string) error {
+	if r.ArchiveRecordsNamespace == "" {
+		return nil
 	}
-	for i := range jobs.Items {
-		if p := jobs.Items[i].Status.Phase; p != backupsv1alpha1.BackupJobPhaseSucceeded && p != backupsv1alpha1.BackupJobPhaseFailed {
-			return "BackupJob " + jobs.Items[i].Name, nil
+	record, err := r.cnpgArchiveRecord(ctx, archive)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		record = r.newCNPGArchiveRecord(archive, namespace, cluster)
+		record.Data[cnpgArchiveRecordKeep] = "true"
+		err = r.Create(ctx, record)
+	} else {
+		if record.Data == nil {
+			record.Data = map[string]string{}
 		}
+		record.Data[cnpgArchiveRecordKeep] = "true"
+		err = r.Update(ctx, record)
 	}
-	return "", nil
+	if err != nil {
+		return fmt.Errorf("mark the archive of %s/%s as kept: %w", namespace, cluster, err)
+	}
+	return nil
+}
+
+func (r *BackupReconciler) cnpgArchiveKept(ctx context.Context, archive cnpgArchive) (bool, error) {
+	record, err := r.cnpgArchiveRecord(ctx, archive)
+	return record != nil && record.Data[cnpgArchiveRecordKeep] == "true", err
+}
+
+func (r *BackupReconciler) cnpgArchiveRecord(ctx context.Context, archive cnpgArchive) (*corev1.ConfigMap, error) {
+	if r.ArchiveRecordsNamespace == "" {
+		return nil, nil
+	}
+	record := &corev1.ConfigMap{}
+	err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: r.ArchiveRecordsNamespace, Name: cnpgArchiveRecordName(archive)}, record)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get the record of %s: %w", archive, err)
+	}
+	return record, nil
+}
+
+func (r *BackupReconciler) newCNPGArchiveRecord(archive cnpgArchive, namespace, cluster string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: r.ArchiveRecordsNamespace,
+			Name:      cnpgArchiveRecordName(archive),
+			Labels:    map[string]string{cnpgArchiveRecordLabel: "true"},
+		},
+		Data: map[string]string{
+			cnpgArchiveRecordDestination: "s3://" + archive.bucket + "/" + archive.path,
+			cnpgArchiveRecordServerName:  archive.serverName,
+			cnpgArchiveRecordEndpoint:    archive.endpoint,
+			cnpgArchiveRecordNamespace:   namespace,
+			cnpgArchiveRecordCluster:     cluster,
+		},
+	}
 }
 
 func cnpgArchiveRecordName(archive cnpgArchive) string {
