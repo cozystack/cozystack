@@ -140,6 +140,12 @@ func spec(lb map[string]interface{}) map[string]interface{} {
 	return s
 }
 
+func withEndpoint(endpoint, lb map[string]interface{}) map[string]interface{} {
+	s := spec(lb)
+	s["endpoint"] = endpoint
+	return s
+}
+
 func TestCreateAdmission(t *testing.T) {
 	a := specValidator(t)
 	tests := []struct {
@@ -163,6 +169,12 @@ func TestCreateAdmission(t *testing.T) {
 		{name: "unknown method", spec: spec(map[string]interface{}{"method": "Magic"}), wantReject: true},
 		{name: "unknown family", spec: spec(map[string]interface{}{"family": "IPv5"}), wantReject: true},
 		{name: "port out of range", spec: spec(map[string]interface{}{"ports": []interface{}{int64(70000)}}), wantReject: true},
+		{name: "no endpoint member", spec: withEndpoint(map[string]interface{}{}, map[string]interface{}{"method": "WholeIP"}), wantReject: true},
+		{name: "serviceName and portClaimRef together", spec: withEndpoint(map[string]interface{}{"serviceName": "vm-instance-box", "portClaimRef": map[string]interface{}{"name": "box"}}, map[string]interface{}{"method": "WholeIP"}), wantReject: true},
+		{name: "portClaimRef with WholeIP", spec: withEndpoint(map[string]interface{}{"portClaimRef": map[string]interface{}{"name": "box"}}, map[string]interface{}{"method": "WholeIP"})},
+		{name: "portClaimRef without method", spec: withEndpoint(map[string]interface{}{"portClaimRef": map[string]interface{}{"name": "box"}}, map[string]interface{}{}), wantReject: true},
+		{name: "portClaimRef with PortList", spec: withEndpoint(map[string]interface{}{"portClaimRef": map[string]interface{}{"name": "box"}}, map[string]interface{}{"method": "PortList", "ports": []interface{}{int64(22)}}), wantReject: true},
+		{name: "portClaimRef with an empty name", spec: withEndpoint(map[string]interface{}{"portClaimRef": map[string]interface{}{"name": ""}}, map[string]interface{}{"method": "WholeIP"}), wantReject: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -207,6 +219,11 @@ func TestUpdateAdmission(t *testing.T) {
 			s["endpoint"].(map[string]interface{})["serviceName"] = "postgres-mydb-rw"
 		})},
 		{name: "member removed", new: mutate(func(s map[string]interface{}) { delete(s, "loadBalancer") }), wantReject: true},
+		{name: "endpoint moves to a PortClaim", new: mutate(func(s map[string]interface{}) {
+			s["endpoint"] = map[string]interface{}{"portClaimRef": map[string]interface{}{"name": "box"}}
+			lb(s)["method"] = "WholeIP"
+			delete(lb(s), "ports")
+		})},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

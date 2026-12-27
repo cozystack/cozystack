@@ -256,14 +256,94 @@ alone, so changing one is no reason for new templates.
 {{- end -}}
 
 {{/*
+For a pool whose MachineDeployment an earlier chart rendered: "true" when the
+workers of its live templates are not what the values of .root ask for. That is
+another CPU, memory, instance type or GPUs than in the machine template .ref,
+other kubelet reservations or eviction thresholds than in the bootstrap template
+.bootstrapRef, or taints and kubelet-registered labels, which no such chart
+knew. A template that is gone or is of another kind or shape counts as the same,
+since new templates roll the pool. Values are compared, not their spelling.
+*/}}
+{{- define "kubernetes-nodes.capacityDiffers" -}}
+{{- $values := .root.Values -}}
+{{- $isProxmox := eq ($values.substrate | default "kubevirt" | toString) "proxmox" -}}
+{{- $kind := ternary "ProxmoxMachineTemplate" "KubevirtMachineTemplate" $isProxmox -}}
+{{- $live := dig "spec" "template" "spec" dict (lookup "infrastructure.cluster.x-k8s.io/v1alpha1" $kind .root.Release.Namespace (get .ref "name") | default dict) -}}
+{{- $resources := $values.resources | default dict -}}
+{{- $want := dict -}}
+{{- $have := dict -}}
+{{- if and $isProxmox (hasKey $live "numCores") (hasKey $live "memoryMiB") $resources.cpu $resources.memory -}}
+{{- $want = dict "cpu" (ceil (divf (include "kubernetes.cpuToMillicores" $resources.cpu | float64) 1000.0)) "memory" (ceil (divf (include "cozy-lib.resources.toFloat" $resources.memory | float64) 1048576.0)) -}}
+{{- $have = dict "cpu" (float64 $live.numCores) "memory" (float64 $live.memoryMiB) -}}
+{{- else if not $isProxmox -}}
+{{- $vm := dig "virtualMachineTemplate" "spec" dict $live -}}
+{{- $domain := dig "template" "spec" "domain" dict $vm -}}
+{{- if $domain -}}
+{{- $gpus := include "cozy-lib.gpu.entries" (list $values.gpus $values._cluster) | fromJson -}}
+{{- $want = dict "cpu" 0.0 "memory" 0.0 "instanceType" "" "gpus" $gpus.names "classes" $gpus.classes -}}
+{{- with $resources.cpu -}}{{- $_ := set $want "cpu" (float64 (printf "v: %v" . | fromYaml).v) -}}{{- end -}}
+{{- /* The template emits the value unquoted, so digits alone are read as YAML. */ -}}
+{{- with $resources.memory -}}{{- $_ := set $want "memory" (include "cozy-lib.resources.toFloat" (toString (printf "v: %v" . | fromYaml).v) | float64) -}}{{- end -}}
+{{- if not (and $resources.cpu $resources.memory) -}}{{- $_ := set $want "instanceType" ($values.instanceType | default "" | toString) -}}{{- end -}}
+{{- $names := list -}}
+{{- range dig "devices" "gpus" list $domain -}}{{- $names = append $names (toString .deviceName) -}}{{- end -}}
+{{- $have = dict "cpu" (float64 (dig "cpu" "cores" 0 $domain)) "memory" 0.0 "instanceType" (dig "instancetype" "name" "" $vm) "gpus" $names -}}
+{{- with dig "memory" "guest" "" $domain -}}{{- $_ := set $have "memory" (include "cozy-lib.resources.toFloat" . | float64) -}}{{- end -}}
+{{- $_ := set $have "classes" (dig "template" "metadata" "annotations" "cozystack.io/gpus" "[]" $vm | fromJsonArray) -}}
+{{- end -}}
+{{- end -}}
+{{- $added := not (empty $values.taints) -}}
+{{- range $key, $_ := $values.labels | default dict -}}
+{{- if not (include "kubernetes-nodes.syncedLabel" $key) -}}{{- $added = true -}}{{- end -}}
+{{- end -}}
+{{- if or $added (ne (toJson $want) (toJson $have)) (include "kubernetes-nodes.reservationsDiffer" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The kubelet part of kubernetes-nodes.capacityDiffers: "true" when a reservation
+or a memory eviction threshold differs from the one in the live
+TalosConfigTemplate .bootstrapRef. One the pool does not set and the chart
+derives from the instance type is left out: the instance type is a cluster
+object that can be resized, which is no change of the pool.
+*/}}
+{{- define "kubernetes-nodes.reservationsDiffer" -}}
+{{- $live := lookup "bootstrap.cluster.x-k8s.io/v1alpha3" "TalosConfigTemplate" .root.Release.Namespace (get .bootstrapRef "name") | default dict -}}
+{{- $config := dig "machine" "kubelet" "extraConfig" dict (dig "spec" "template" "spec" "data" "" $live | fromYaml) -}}
+{{- $want := include "kubernetes-nodes.kubeletReservations" (dict "root" .root "group" .root.Values) | fromYaml -}}
+{{- $set := .root.Values.kubelet | default dict -}}
+{{- $resources := .root.Values.resources | default dict -}}
+{{- range $entry := list
+      (list "systemReservedCpu" "systemReserved" "cpu")
+      (list "kubeReservedCpu" "kubeReserved" "cpu")
+      (list "systemReservedMemory" "systemReserved" "memory")
+      (list "kubeReservedMemory" "kubeReserved" "memory")
+      (list "evictionHardMemory" "evictionHard" "memory.available")
+      (list "evictionSoftMemory" "evictionSoft" "memory.available") -}}
+{{- $field := index $entry 0 -}}
+{{- $asked := get $want $field | toString -}}
+{{- $has := dig (index $entry 1) (index $entry 2) "" $config | toString -}}
+{{- $derived := and (not (get $set $field)) (hasSuffix "Reserved" (index $entry 1)) (not (get $resources (index $entry 2))) -}}
+{{- if and $has (not $derived) -}}
+{{- $same := eq $asked $has -}}
+{{- if not (or $same (hasSuffix "%" $asked) (hasSuffix "%" $has)) -}}
+{{- $same = eq (include "cozy-lib.resources.toFloat" $asked | float64) (include "cozy-lib.resources.toFloat" $has | float64) -}}
+{{- end -}}
+{{- if not $same -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Whether the pool keeps the bootstrap and machine templates its live
 MachineDeployment references, as JSON with the revision and input digest to
 record. It gets new ones when it has no MachineDeployment, when its writer
 asks with another templateRevision, when a template input changes, its own
 value or the chart default of one it does not set, and when it moves from
 one class to another. A MachineDeployment an earlier chart rendered records
-nothing; the pool keeps its templates and records what it has now. Kept, the
-state carries the live references and Kubernetes release.
+nothing; the pool keeps its templates and records what it has now, unless
+kubernetes-nodes.capacityDiffers: the digest recorded would then hide that change
+from every later render. Kept, the state carries the live references and
+Kubernetes release.
 */}}
 {{- define "kubernetes-nodes.templateState" -}}
 {{- $md := lookup "cluster.x-k8s.io/v1beta1" "MachineDeployment" .Release.Namespace (printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .)) | default dict -}}
@@ -280,7 +360,11 @@ state carries the live references and Kubernetes release.
 {{- $recordedClass := get $annotations "workerclasses.cozystack.io/class" | toString -}}
 {{- $recordsNothing := not (or (hasKey $annotations "workerclasses.cozystack.io/template-revision") (hasKey $annotations "workerclasses.cozystack.io/input-digest")) -}}
 {{- $asks := or (ne $recordedRevision $revision) (ne $recordedDigest $state.digest) (and $recordedClass $class (ne $recordedClass $class)) -}}
-{{- if or $recordsNothing (not $asks) -}}
+{{- $keep := not $asks -}}
+{{- if $recordsNothing -}}
+{{- $keep = not (include "kubernetes-nodes.capacityDiffers" (dict "root" . "ref" (dig "infrastructureRef" dict $refs) "bootstrapRef" (dig "bootstrap" "configRef" dict $refs))) -}}
+{{- end -}}
+{{- if $keep -}}
 {{- $_ := set $state "keep" true -}}
 {{- $_ := set $state "bootstrapTemplate" $bootstrap -}}
 {{- $_ := set $state "infrastructureTemplate" $infrastructure -}}
@@ -303,7 +387,7 @@ settings and only the keys of a module or image source the chart uses, so the
 provider policies see no key the chart ignores. A setting they refuse, such
 as a mirror with a key they do not know, is recorded as stored. Optional keys
 are left out when empty, the form the worker classes package renders its
-talos class in, so a pool on the chart defaults records that class's spec.
+talos class in.
 Empty for a pool with a class. Call after kubernetes-nodes.workerContext.
 */}}
 {{- define "kubernetes-nodes.classSpec" -}}
@@ -671,6 +755,7 @@ window. Each Talos minor supports a bounded window of Kubernetes minors; running
 a kubelet outside it produces a silently broken Talos+kubelet combination that no
 HelmRelease condition can detect, so the render is where it has to be caught.
 Source: https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix
+and https://docs.siderolabs.com/talos/v1.15/getting-started/support-matrix
 
 A named template rather than an inline block because the pool resolves TWO Talos
 versions and both reach a worker. `talos.version` is the pool default, and
@@ -739,7 +824,7 @@ error message, kubernetes-nodes.classPrefix).
 {{- $img := .osImage | default dict -}}
 {{- if and (hasKey $img "builtin") (hasKey $img "factory") -}}
 {{-   $field := ternary "infrastructureConfig.osImage" "osImage" (ne .classPrefix "") -}}
-{{-   fail (printf "%snodeGroup %q: set only one of %s.builtin or %s.factory" .classPrefix .groupName $field $field) -}}
+{{-   fail (printf "%snodeGroup %q: set only one of %s.builtin or %s.factory%s" .classPrefix .groupName $field $field (ternary "" ". Name a WorkerClass that sets one of them." (ne .classPrefix ""))) -}}
 {{- end -}}
 {{- /* hasKey, not truthiness: builtin/factory may be present but empty ({} means
        "clone / import with the pool's talos.* defaults"), and Go templates treat

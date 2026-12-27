@@ -9,8 +9,11 @@ spec:
     rules:
     # A tenant's metrics store goes read-only once its volumes are full, and
     # VictoriaMetrics has no size-based retention to make room, so the volume
-    # has to grow (or the retention shrink) well before then. Logs stores drop
-    # their oldest days on their own and are not covered.
+    # has to grow (or the retention shrink) well before then. Logs stores are
+    # not covered: one with a disk cap (retentionDiskUsage or
+    # retentionDiskUsagePercent) drops its oldest days, and one without, the
+    # default, is reported by VictoriaLogsStorageReadOnly only once it is full
+    # and read-only.
     - alert: MonitoringMetricsStoreFillingUp
       annotations:
         description: The metrics store volume {{ $labels.persistentvolumeclaim }} in Namespace {{ $labels.namespace }} is {{ $value | humanizePercentage }} full. The store stops accepting samples when it is full; grow the volume or shorten the retention.

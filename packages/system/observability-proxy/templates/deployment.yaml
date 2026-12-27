@@ -47,6 +47,7 @@ spec:
         - --metrics-shortterm-retention={{ .Values.observabilityProxy.metrics.shorttermRetention }}
         - --metrics-app-lookback={{ .Values.observabilityProxy.metrics.appLookback }}
         - --metrics-platform-namespace-prefix={{ .Values.observabilityProxy.metrics.platformNamespacePrefix }}
+        - --metrics-tenant-stores={{ or .Values.observabilityProxy.metrics.tenantStores (eq (index (.Values._cluster | default dict) "monitoring-tenant-routing" | default "" | toString) "true") }}
         {{- /* Values hold numbers as floats, which render a large integer
                in exponent form that the proxy's integer flags refuse. int64
                turns anything it cannot parse into 0, which switches several
@@ -54,8 +55,8 @@ spec:
                that far. A string is parsed with base prefixes, so a leading
                zero would read it as octal, and a value past int64 overflows
                to 0 as well: both are refused, with headroom below 2^63. */}}
-        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "logs-default-limit" "logs-max-limit" }}
-        {{- $others := list "request-timeout" "rate-limit-per-user" "metrics-max-range" "metrics-max-timeout" "logs-default-range" "logs-max-range" }}
+        {{- $integers := list "max-concurrent-per-user" "rate-limit-burst" "max-tails-per-user" "max-tails" "metrics-max-points" "metrics-export-max-series" "logs-default-limit" "logs-max-limit" }}
+        {{- $durations := list "request-timeout" "metrics-max-range" "metrics-max-timeout" "logs-default-range" "logs-max-range" }}
         {{- $limits := .Values.observabilityProxy.limits | default dict }}
         {{- range $flag := keys $limits | sortAlpha }}
         {{- $value := index $limits $flag }}
@@ -73,7 +74,17 @@ spec:
         {{- fail (printf "observabilityProxy.limits: %s must be a whole number, got %v" $flag $value) }}
         {{- end }}
         - {{ printf "--%s=%d" $flag (int64 $value) | quote }}
-        {{- else if has $flag $others }}
+        {{- else if has $flag $durations }}
+        {{- /* The proxy exits at startup on a duration without a unit or a
+               negative one, so both fail here. */}}
+        {{- if not (regexMatch "^\\+?(0|(([0-9]+\\.?[0-9]*|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$" (toString $value)) }}
+        {{- fail (printf "observabilityProxy.limits: %s must be a duration with a unit, such as 60s, or 0, got %q" $flag (toString $value)) }}
+        {{- end }}
+        - {{ printf "--%s=%v" $flag $value | quote }}
+        {{- else if eq $flag "rate-limit-per-user" }}
+        {{- if not (regexMatch "^\\+?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?$" (toString $value)) }}
+        {{- fail (printf "observabilityProxy.limits: %s must be a number, 0 or more, got %v" $flag $value) }}
+        {{- end }}
         - {{ printf "--%s=%v" $flag $value | quote }}
         {{- else }}
         {{- fail (printf "observabilityProxy.limits: unknown limit %q" $flag) }}

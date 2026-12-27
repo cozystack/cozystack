@@ -48,6 +48,11 @@ func TestInstallationDefaultsAcceptedEntriesMergeIntoValidSpecs(t *testing.T) {
 		grandchildBranch = `{"type":"object","properties":{"outer":{"type":"object","properties":{"m":{"type":"object","additionalProperties":{"type":"string"}}}}},"allOf":[{"properties":{"outer":{"properties":{"m":{"required":["a"]}}}}}]}`
 		partialInBranch  = `{"type":"object","properties":{"nested":{"type":"object","properties":{"name":{"type":"string"},"enabled":{"type":"boolean"}}}},"allOf":[{"allOf":[{"properties":{"nested":{"required":["name"]}}}]}]}`
 		partialGrandkid  = `{"type":"object","properties":{"outer":{"type":"object","properties":{"inner":{"type":"object","properties":{"name":{"type":"string"},"enabled":{"type":"boolean"}}}}}},"allOf":[{"properties":{"outer":{"properties":{"inner":{"required":["name"]}}}}}]}`
+		typedObjBranch   = `{"type":"object","properties":{"options":{"type":"object","additionalProperties":{"type":"string"}}},"allOf":[{"properties":{"options":{"type":"object","minProperties":1}}}]}`
+		untypedBranch    = `{"type":"object","properties":{"options":{"type":"object","additionalProperties":{"type":"string"}}},"anyOf":[{"properties":{"options":{"properties":{"a":{"minLength":1}}}}}]}`
+		requiredOneOf    = `{"type":"object","additionalProperties":{"type":"string"},"allOf":[{"properties":{"a":{"type":"string"},"b":{"type":"string"}},"oneOf":[{"required":["a"]},{"required":["b"]}]}]}`
+		objectOneOf      = `{"type":"object","properties":{"n":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}}}},"allOf":[{"properties":{"n":{"oneOf":[{"type":"object","required":["a"],"properties":{"a":{"type":"string"}}},{"type":"object","required":["b"],"properties":{"b":{"type":"string"}}}]}}}]}`
+		untypedOneOf     = `{"type":"object","properties":{"n":{"properties":{"a":{"type":"string"},"b":{"type":"string"}}}},"allOf":[{"properties":{"n":{"oneOf":[{"type":"object","required":["a"],"properties":{"a":{"type":"string"}}},{"type":"object","required":["b"],"properties":{"b":{"type":"string"}}}]}}}]}`
 	)
 	for _, tc := range []struct {
 		name, schema, entry, user string
@@ -62,11 +67,17 @@ func TestInstallationDefaultsAcceptedEntriesMergeIntoValidSpecs(t *testing.T) {
 		{"dictionary inside a dictionary value", valueBranch, `{"m":{"k":{"c":{}}}}`, `{}`, false},
 		{"union, incomplete object", union, `{"u":{}}`, `{}`, false},
 		{"union, complete object", union, `{"u":{"a":"x"}}`, `{}`, true},
+		{"union, object with an unknown key", union, `{"u":{"a":"x","typo":"y"}}`, `{}`, false},
 		{"partial object the user completes", partialBranches, `{"n":{"a":"x"}}`, `{"n":{"b":"y"}}`, true},
 		{"dictionary, constraint in a branch of a branch", branchInBranch, `{"m":{}}`, `{}`, false},
 		{"dictionary of a nested object, constraint set one level up", grandchildBranch, `{"outer":{"m":{}}}`, `{}`, false},
 		{"partial object the user completes, constraint in a branch of a branch", partialInBranch, `{"nested":{"enabled":true}}`, `{"nested":{"name":"x"}}`, true},
 		{"partial object the user completes, constraint set one level up", partialGrandkid, `{"outer":{"inner":{"enabled":true}}}`, `{"outer":{"inner":{"name":"x"}}}`, true},
+		{"dictionary, object branch", typedObjBranch, `{"options":{"a":"x"}}`, `{}`, true},
+		{"dictionary, untyped object branch with properties", untypedBranch, `{"options":{"a":"x","b":"y"}}`, `{}`, true},
+		{"dictionary, branch with a oneOf of required lists", requiredOneOf, `{"a":"x"}`, `{}`, true},
+		{"partial object, branch with a oneOf of object alternatives", objectOneOf, `{"n":{"a":"x"}}`, `{}`, true},
+		{"untyped partial object, branch with a oneOf of object alternatives", untypedOneOf, `{"n":{"a":"x"}}`, `{}`, true},
 		{"array row, incomplete", rowsBranch, `{"rows":[{}]}`, `{}`, false},
 		{"array row, complete", rowsBranch, `{"rows":[{"name":"a"}]}`, `{}`, true},
 	} {

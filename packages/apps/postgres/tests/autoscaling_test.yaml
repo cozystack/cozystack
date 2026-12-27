@@ -659,6 +659,8 @@ tests:
     set:
       _cluster:
         monitoring-enabled: "false"
+      _namespace:
+        monitoring: tenant-acme
       autoscaling:
         enabled: true
         minReplicas: 2
@@ -669,7 +671,7 @@ tests:
     asserts:
       - equal:
           path: spec.triggers[0].metadata.serverAddress
-          value: http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
+          value: http://vmselect-shortterm.tenant-acme.svc:8481/select/0/prometheus
 
   - it: takes an explicit address where tenant-root runs no platform monitoring
     templates:

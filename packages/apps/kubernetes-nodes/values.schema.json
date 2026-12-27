@@ -23,6 +23,13 @@
           "type": "string",
           "maxLength": 63,
           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "securityGroups": {
+          "description": "Names of the cozyplane SecurityGroups, in that VirtualPrivateCloud, that the pool's worker VMs are attached to; cozyplane takes at most 16. Use the parent Kubernetes cluster's `network.securityGroups`, so that the workers and the control plane admit each other. Requires `name`. Like `name`, changing it rolls every worker VM of the pool.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -287,10 +294,12 @@
       "default": "30m"
     },
     "version": {
-      "description": "Kubernetes major.minor version the pool joins. Must not be ahead of the parent cluster's minor (workers may not lead the apiserver); it may lag behind during a rolling upgrade -- bump the parent Kubernetes CR first, then each pool. The render fails when it is ahead. On a Talos pool, its pairing with the Talos release of the pool's WorkerClass (its `version`, or the version its `osImage` names) is checked against the chart's Talos\u003c-\u003eKubernetes support matrix: for a Talos minor the matrix lists, a Kubernetes minor outside that minor's list is refused; a Talos minor the matrix does not list is not checked. On a Kairos WorkerClass the workers boot the disk the chart carries for this minor and run the Kubernetes release on it; Kairos workers start at v1.35.",
+      "description": "Kubernetes major.minor version the pool joins. Must not be ahead of the parent cluster's minor (workers may not lead the apiserver); it may lag behind during a rolling upgrade -- bump the parent Kubernetes CR first, then each pool. The render fails when it is ahead. On a Talos pool that gets new templates, its pairing with the Talos release of the pool's WorkerClass (its `version`, or the version its `osImage` names) is checked against the chart's Talos\u003c-\u003eKubernetes support matrix: for a Talos minor the matrix lists, a Kubernetes minor outside that minor's list is refused; a Talos minor the matrix does not list is not checked. The platform class `talos` carries Talos v1.15 by default, so a pool on v1.31 or v1.32 needs another WorkerClass. On a Kairos WorkerClass the workers boot the disk the chart carries for this minor and run the Kubernetes release on it; Kairos workers start at v1.35.",
       "type": "string",
       "default": "v1.35",
       "enum": [
+        "v1.37",
+        "v1.36",
         "v1.35",
         "v1.34",
         "v1.33",
@@ -314,7 +323,7 @@
       }
     },
     "templateRevision": {
-      "description": "Asks for new bootstrap and machine templates for an existing pool. The chart renders new templates for a pool only when it has none yet, when a value they are rendered from changes, the pool's own or the chart default of one it does not set, when the pool moves from one class to another, or when this field changes; otherwise the pool keeps the templates it has, and its workers stay as they are. Any new value asks: send one to apply an edit of the pool's class, a class named on a pool that had none, or a newer Talos or Kubernetes patch release. The exception is the first render of a pool an earlier chart rendered: it keeps the pool's templates whatever this field holds and records the value, so a request needs another new value after that render. Absent and empty are the same value. New templates roll the pool if they differ from the ones it has.",
+      "description": "Asks for new bootstrap and machine templates for an existing pool. The chart renders new templates for a pool only when it has none yet, when a value they are rendered from changes, the pool's own or the chart default of one it does not set, when the pool moves from one class to another, or when this field changes; otherwise the pool keeps the templates it has, and its workers stay as they are. Any new value asks: send one to apply an edit of the pool's class, a class named on a pool that had none, or a newer Talos or Kubernetes patch release. The exception is the first render of a pool an earlier chart rendered: unless the pool's CPU, memory, instance type, GPUs, kubelet reservations or eviction thresholds differ from what its templates have or the pool sets taints or labels the kubelet registers, it keeps the pool's templates whatever this field holds and records the value, so a request needs another new value after that render. A reservation the pool does not set and the chart derives from the instance type does not count there. Absent and empty are the same value. New templates roll the pool if they differ from the ones it has.",
       "type": "string"
     },
     "substrate": {

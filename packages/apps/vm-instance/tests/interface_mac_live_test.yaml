@@ -1,0 +1,139 @@
+suite: an interface claim that exists keeps the MAC it has
+
+# A new claim asks for a MAC the chart computes, so that network-data can
+# match the interface before cozyplane has bound anything. A claim's spec
+# cannot change, and the MAC a running guest has must not: a claim that
+# exists is rendered back as it is, and the claim of a VM that predates
+# PortClaims asks for none, because cozyplane binds that VM's Port to it and
+# a requested MAC would replace the Port's.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/portclaim.yaml
+  - templates/secret-network-config.yaml
+capabilities:
+  apiVersions:
+    - sdn.cozystack.io/v1alpha1/VPC
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  netplanDhcp: true
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+  primaryNetwork:
+    name: front
+    extraAddresses:
+      - name: web
+        ip: 10.10.0.7
+  networks:
+    - name: back
+    - name: storage
+kubernetesProvider:
+  scheme:
+    "sdn.cozystack.io/v1alpha1/PortClaim":
+      gvr:
+        group: sdn.cozystack.io
+        version: v1alpha1
+        resource: portclaims
+      namespaced: true
+    "kubevirt.io/v1/VirtualMachine":
+      gvr:
+        group: kubevirt.io
+        version: v1
+        resource: virtualmachines
+      namespaced: true
+  objects:
+    # The VM exists and its own claim does not: it predates PortClaims.
+    - apiVersion: kubevirt.io/v1
+      kind: VirtualMachine
+      metadata:
+        name: test-vm
+        namespace: tenant-test
+    # Created without a MAC; cozyplane gave it one.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm.back
+        namespace: tenant-test
+        labels:
+          app.kubernetes.io/instance: test-vm
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-back
+      status:
+        ip: 10.20.0.4
+        mac: 0a:11:22:33:44:55
+    # Created with a MAC of its own.
+    - apiVersion: sdn.cozystack.io/v1alpha1
+      kind: PortClaim
+      metadata:
+        name: test-vm.storage
+        namespace: tenant-test
+        labels:
+          app.kubernetes.io/instance: test-vm
+      spec:
+        vpcRef:
+          namespace: tenant-test
+          name: virtualprivatecloud-storage
+        mac: 02:aa:bb:cc:dd:ee
+tests:
+  - it: asks for no MAC on the claim of a VM that predates PortClaims
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm
+    asserts:
+      - notExists:
+          path: spec.mac
+
+  - it: adds no MAC to a claim created without one
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm.back
+    asserts:
+      - notExists:
+          path: spec.mac
+
+  - it: renders back the MAC a claim was created with
+    template: templates/portclaim.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-vm.storage
+    asserts:
+      - equal:
+          path: spec.mac
+          value: 02:aa:bb:cc:dd:ee
+
+  # Until cozyplane has bound the adopted claim its MAC is not known, and the
+  # interface is left to DHCP alone.
+  - it: writes no address stanza for an interface whose MAC only cozyplane knows
+    template: templates/secret-network-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: stringData.networkdata
+          pattern: cozy-addr
+
+  - it: matches an interface by the MAC cozyplane gave its claim
+    template: templates/secret-network-config.yaml
+    set:
+      primaryNetwork:
+        name: front
+        extraAddresses: []
+      networks:
+        - name: back
+          extraAddresses:
+            - name: db
+              ip: 10.20.0.8
+    asserts:
+      - matchRegex:
+          path: stringData.networkdata
+          pattern: 'macaddress: "0a:11:22:33:44:55"'

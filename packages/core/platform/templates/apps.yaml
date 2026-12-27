@@ -316,6 +316,10 @@ stringData:
       {{- if eq (include "cozystack.platform.gpu.vmEnabled" .) "true" }}
       gpu-vm-enabled: "true"
       {{- end }}
+      {{- /* Only written when on, as tracing-central-tenant-bytes-per-second below. */}}
+      {{- if dig "tenantRouting" false (.Values.monitoring | default dict) }}
+      monitoring-tenant-routing: "true"
+      {{- end }}
       {{- /* The rate each shared-central tracing tenant's collector holds it
              to. Only written when set: every release in every tenant reads
              this Secret, and a key appearing would upgrade all of them. */}}

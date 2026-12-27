@@ -171,4 +171,4 @@ tests:
     template: templates/nodegroup.yaml
     asserts:
       - failedTemplate:
-          errorPattern: "substrate proxmox does not take osImage"
+          errorPattern: "substrate proxmox does not take osImage.* Name a WorkerClass that serves proxmox"

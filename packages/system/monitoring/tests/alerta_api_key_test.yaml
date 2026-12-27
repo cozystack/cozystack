@@ -54,3 +54,32 @@ tests:
       - matchRegex:
           path: stringData["alertmanager.yaml"]
           pattern: "api/webhooks/prometheus\\?api-key=kept0123456789abcdefghijklmnopqrs'"
+
+  # On a fresh install there is no Secret to read, so each template would draw
+  # a random key of its own were the first one not kept for the render.
+  - it: writes the key of this render to the alerta Secret on a fresh install
+    template: templates/alerta/alerta.yaml
+    kubernetesProvider:
+      objects: []
+    set:
+      _alertaApiKey: sharedkey
+    documentSelector:
+      path: data.alerta-api-key
+      value: c2hhcmVka2V5
+    asserts:
+      - isKind:
+          of: Secret
+
+  - it: posts with the key of this render on a fresh install
+    template: templates/alertmanager/alertmanager.yaml
+    kubernetesProvider:
+      objects: []
+    set:
+      _alertaApiKey: sharedkey
+    documentSelector:
+      path: kind
+      value: Secret
+    asserts:
+      - matchRegex:
+          path: stringData["alertmanager.yaml"]
+          pattern: "api/webhooks/prometheus\\?api-key=sharedkey'"

@@ -197,6 +197,8 @@ func TestServerApplicationMetricsScope(t *testing.T) {
 		wantIdentityBranch,
 		`{namespace="tenant-a",pod=~"^(db-main-0|db\\.main-1)$"}`,
 		`{namespace="tenant-a",persistentvolumeclaim=~"^(data-db-main-0)$"}`,
+		`{namespace=~"cozy-.*",exported_namespace="tenant-a",exported_pod=~"^(db-main-0|db\\.main-1)$"}`,
+		`{namespace=~"cozy-.*",exported_namespace="tenant-a",persistentvolumeclaim=~"^(data-db-main-0)$"}`,
 	}
 	if main.path != "/api/v1/query_range" || !slices.Equal(main.form["extra_filters[]"], wantBranches) {
 		t.Fatalf("query %s extra_filters[] = %q, want %q", main.path, main.form["extra_filters[]"], wantBranches)
@@ -209,8 +211,42 @@ func TestServerApplicationMetricsScope(t *testing.T) {
 	}
 }
 
+// An export on an application root is scoped like a query: the series
+// count that guards its cap and the export itself both carry the
+// application's branches, so the cap counts the application's series and
+// the export returns nothing else.
+func TestServerApplicationExportScope(t *testing.T) {
+	export := exportUpstream(1, 1)
+	upstream := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/label/") {
+			appMetricsUpstream(nil, nil, http.StatusOK)(w, r)
+			return
+		}
+		export(w, r)
+	}
+	h := newPolicyHarness(t, Config{}, upstream, appPolicy, nil)
+	path := appRoot + "db.main/metrics/api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour))
+	if got := h.status(http.MethodGet, path, "good"); got != http.StatusOK {
+		t.Fatalf("status = %d, want 200", got)
+	}
+	var scoped []string
+	for _, r := range h.requests() {
+		if strings.HasPrefix(r.path, "/api/v1/label/") {
+			continue
+		}
+		if !slices.Equal(r.form["extra_filters[]"], []string{wantIdentityBranch}) {
+			t.Errorf("%s extra_filters[] = %q, want the application scope", r.path, r.form["extra_filters[]"])
+		}
+		scoped = append(scoped, r.path)
+	}
+	if !slices.Equal(scoped, []string{"/api/v1/series", "/api/v1/export"}) {
+		t.Fatalf("store saw %q, want the series count and the export", scoped)
+	}
+}
+
 func TestServerApplicationMetricsBranches(t *testing.T) {
 	podBranch := `{namespace="tenant-a",pod=~"^(p)$"}`
+	exportedPodBranch := `{namespace=~"cozy-.*",exported_namespace="tenant-a",exported_pod=~"^(p)$"}`
 	tests := []struct {
 		name       string
 		pods, pvcs []string
@@ -232,11 +268,11 @@ func TestServerApplicationMetricsBranches(t *testing.T) {
 			path: "api/v1/query?query=up", wantCode: http.StatusUnprocessableEntity},
 		{name: "pvcs over the cap", pods: []string{"p"}, pvcs: []string{"v", "w"}, cfg: Config{Metrics: MetricsConfig{App: AppScopeLimits{Lookback: time.Hour, MaxPods: 1, MaxPVCs: 1}}},
 			path: "api/v1/query?query=up", wantCode: http.StatusUnprocessableEntity},
-		{name: "labels get the branches as match[]", pods: []string{"p"}, path: "api/v1/labels", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch}},
+		{name: "labels get the branches as match[]", pods: []string{"p"}, path: "api/v1/labels", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch, exportedPodBranch}},
 		{name: "series needs match[]", path: "api/v1/series", wantCode: http.StatusBadRequest},
 		// An empty name would make pod=~"^(|p)$", which matches every
 		// series without a pod label.
-		{name: "empty pod name dropped", pods: []string{"", "p"}, path: "api/v1/query?query=up", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch}},
+		{name: "empty pod name dropped", pods: []string{"", "p"}, path: "api/v1/query?query=up", wantCode: http.StatusOK, want: []string{wantIdentityBranch, podBranch, exportedPodBranch}},
 		{name: "only empty pod names", pods: []string{""}, path: "api/v1/query?query=up", wantCode: http.StatusOK, want: []string{wantIdentityBranch}},
 		{name: "lookup status error", podBody: `{"status":"error","data":["p"]}`, path: "api/v1/query?query=up", wantCode: http.StatusBadGateway},
 		{name: "truncated lookup answer", podBody: `{"status":"success","data":["p"`, path: "api/v1/query?query=up", wantCode: http.StatusBadGateway},
@@ -296,6 +332,7 @@ func TestServerApplicationNarrowedGrant(t *testing.T) {
 		"metrics/api/v1/series?match[]=up",
 		"metrics/api/v1/labels",
 		"metrics/api/v1/label/pod/values",
+		"metrics/api/v1/export?match[]=up&start=" + unix(testNow.Add(-time.Hour)),
 		"log/select/logsql/query",
 		"log/select/logsql/hits",
 		"log/select/logsql/stats_query_range?query=" + url.QueryEscape("* | stats count()"),

@@ -37,7 +37,7 @@ Integers may be left unquoted; the chart writes them out in decimal. Quote other
 
 ## One release per cluster
 
-Install one release per cluster. Every release serves the `robotlb` class and, with `ROBOTLB_HANDLE_UNCLASSED` left on, Services without a class, and all of them put the same `robotlb/finalizer` on a Service, so two releases would act on the same Services even with different `ROBOTLB_LB_CLASS` values.
+Install one release per cluster. Every release serves the `robotlb` class and, with `ROBOTLB_HANDLE_UNCLASSED` left on, Services without a class, and all of them put the same `robotlb/finalizer` on a Service, so two releases would act on the same Services even with different `ROBOTLB_LB_CLASS` values. Different `ROBOTLB_SERVICE_PROXY_NAME` values do not separate them either: each release would release the Services of the other and delete their balancers.
 
 ## Managed certificates
 
@@ -51,7 +51,33 @@ With `leaderElection.enabled` true, the controller holds a lease in the release 
 
 Either way the chart sets `ROBOTLB_LEADER_ELECTION_ID` to the release's full name, which the controller takes as the name of its lease.
 
-A release installed with Helm 4 is upgraded with server-side apply, which keeps the rolling update values the API server filled in. If its Deployment used `RollingUpdate` without its own `maxSurge` and `maxUnavailable`, for example in a release of another chart, the first upgrade to this chart with leader election off fails with `spec.strategy.rollingUpdate: Forbidden`. Run that upgrade with `--server-side=false`; Helm applies later upgrades of the release the same way.
+Helm 4 installs a new release with server-side apply by default, and upgrades a release with the apply method it used before ([Helm overview](https://helm.sh/docs/overview/)); `--server-side=true` or `--server-side=false` overrides that. If a Deployment used `RollingUpdate` without its own `maxSurge` and `maxUnavailable`, for example in a release of another chart, the API server filled in its `rollingUpdate` values. A server-side upgrade to this chart with leader election off can then fail with `spec.strategy.rollingUpdate: Forbidden`, and the Deployment stays as it was.
+
+For a Helm release, this prints the method its next upgrade uses by default, `ssa` for server-side apply or `csa` for client-side apply. A revision that Helm 3 wrote records no method and counts as `csa`:
+
+```bash
+helm get metadata <release> --namespace <namespace> --output json | jq --raw-output '.applyMethod // "csa"'
+```
+
+This prints the field managers that own the Deployment's `rollingUpdate` values:
+
+```bash
+kubectl get deployment <deployment> --namespace <namespace> --output json --show-managed-fields \
+  | jq --raw-output '.metadata.managedFields[]? | select(.fieldsV1."f:spec"."f:strategy"."f:rollingUpdate") | "\(.manager) \(.operation)"'
+```
+
+If the Deployment's `spec.strategy` has `rollingUpdate` values and this prints nothing, a server-side upgrade to this chart with leader election off fails, whichever tool runs it; a client-side upgrade does not hit the `rollingUpdate` error.
+
+One way past the error is to run that upgrade with `--server-side=false`; Helm applies later upgrades of the release the same way. In a Flux HelmRelease, `spec.upgrade.serverSideApply: disabled` is the counterpart of that flag ([HelmRelease API](https://fluxcd.io/flux/components/helm/api/v2/)).
+
+The other way keeps server-side apply and works whatever runs the upgrade: before it, set the strategy to `Recreate` without `rollingUpdate`. The patch does not restart the pods.
+
+```bash
+kubectl patch deployment <deployment> --namespace <namespace> --type json \
+  --patch '[{"op":"replace","path":"/spec/strategy","value":{"type":"Recreate"}}]'
+```
+
+The patch makes `kubectl-patch` a co-owner of `.spec.strategy.type`. A later server-side `helm upgrade` that turns `leaderElection.enabled` on then fails with a conflict on that field; run that one upgrade with `--force-conflicts`, and the upgrades after it need no flag.
 
 ## Metrics
 

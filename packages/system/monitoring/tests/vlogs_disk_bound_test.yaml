@@ -124,13 +124,28 @@ tests:
       - failedTemplate:
           errorPattern: "sets both retentionDiskUsage and retentionDiskUsagePercent"
 
-  - it: refuses a share above 100
+  # The store goes read-only before it holds 100% of its volume, so a share
+  # that high would never drop a day.
+  - it: refuses a share the store cannot reach before it is full
     set:
       logsStorages:
         - name: generic
           retentionPeriod: "1"
           storage: 10Gi
-          retentionDiskUsagePercent: 120
+          retentionDiskUsagePercent: 100
     asserts:
       - failedTemplate:
-          errorPattern: "is not a percentage from 1 to 100"
+          errorPattern: "retentionDiskUsagePercent 100 is not a percentage from 1 to 95"
+
+  - it: accepts the highest share
+    set:
+      logsStorages:
+        - name: generic
+          retentionPeriod: "1"
+          storage: 10Gi
+          retentionDiskUsagePercent: 95
+    asserts:
+      - equal:
+          path: spec.vlstorage.extraArgs
+          value:
+            retention.maxDiskUsagePercent: "95"

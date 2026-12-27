@@ -165,11 +165,13 @@ rules:
   resources: ["jobs"]
   verbs: ["get", "list", "watch", "create", "delete"]
 # MariaDB strategy: read the operator-side MariaDB CR to surface "not yet
-# rendered" preconditions, create one-shot k8s.mariadb.com/Backup CRs on
+# rendered" preconditions and to tell whether a Restore holding a Backup's
+# cleanup can still run, create one-shot k8s.mariadb.com/Backup CRs on
 # the BackupJob path, and create k8s.mariadb.com/Restore CRs on the
 # RestoreJob path. A Backup is deleted once the dump it wrote is, when its
 # Cozystack Backup is deleted, or when its BackupJob gives up on it before
-# it completes; a Restore is never deleted.
+# it completes; a Restore is deleted when its MariaDB is gone and the Backup
+# it reads is being deleted.
 - apiGroups: ["k8s.mariadb.com"]
   resources: ["mariadbs"]
   verbs: ["get", "list", "watch"]
@@ -178,7 +180,7 @@ rules:
   verbs: ["get", "list", "watch", "create", "delete"]
 - apiGroups: ["k8s.mariadb.com"]
   resources: ["restores"]
-  verbs: ["get", "list", "watch", "create"]
+  verbs: ["get", "list", "watch", "create", "delete"]
 # MongoDB strategy: read the operator-side PerconaServerMongoDB CR to gate on
 # the backup preconditions, create one-shot PerconaServerMongoDBBackup CRs on the
 # BackupJob path, and create PerconaServerMongoDBRestore CRs on the RestoreJob

@@ -75,7 +75,7 @@ tests:
     set:
       templateRevision: "1"
     asserts:
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e326aa}
       - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "1"}
       - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
@@ -137,7 +137,7 @@ tests:
                 infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
                 version: v1.35.0
     asserts:
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e326aa}
       - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "2"}
       - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
@@ -155,6 +155,33 @@ tests:
       - equal: {path: spec.template.spec.version, value: v1.35.0}
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "1"}
       - equal: {path: 'metadata.annotations["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"]', value: "5"}
+
+  - it: keeps the templates of a pool that already had its taints and labels the kubelet registers
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      templateRevision: "1"
+      labels: {team: a}
+      taints: [{key: dedicated, value: gpu, effect: NoSchedule}]
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 17f4f0a7b1124dadee99e80f3875d5884224caa8499f944a26d5a3229f0fb59a
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', value: 17f4f0a7b1124dadee99e80f3875d5884224caa8499f944a26d5a3229f0fb59a}
 
   - it: keeps the templates, the Kubernetes release and the live machine template when the chart renders the templates differently
     set:
@@ -326,7 +353,7 @@ tests:
                 infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
                 version: v1.35.0
     asserts:
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-4da137}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-e326aa}
 
   - it: keeps the templates when the class is removed from a pool
     documentSelector: {path: kind, value: MachineDeployment}
@@ -430,3 +457,58 @@ tests:
     asserts:
       - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-82f711}
       - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-93493b}
+
+  - it: keeps rendering a pool on the class talos that keeps its templates once the class moves to a Talos release that does not support its version
+    documentSelector: {path: kind, value: MachineDeployment}
+    set:
+      version: "v1.32"
+      templateRevision: "1"
+      workerClassName: talos
+      talos: null
+    kubernetesProvider:
+      objects:
+        - &talos-v115
+          kind: WorkerClass
+          apiVersion: cozystack.io/v1alpha1
+          metadata: {name: talos}
+          spec:
+            bootstrapProvider: talos
+            bootstrapConfig:
+              version: v1.15.0
+              schematicID: abc123
+              imageFactoryURL: https://factory.example.com
+              installerRepository: registry.example.com/installer
+            infrastructureProvider: kubevirt
+        - &v132
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.32.13
+    asserts:
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+
+  - it: refuses that pool once it asks for new templates
+    set:
+      version: "v1.32"
+      templateRevision: "2"
+      workerClassName: talos
+      talos: null
+    kubernetesProvider:
+      objects:
+        - *talos-v115
+        - <<: *v132
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: recorded
+    asserts:
+      - failedTemplate:
+          errorPattern: 'Kubernetes v1\.32 is not supported by Talos v1\.15\.0\..*WorkerClass "talos" has v1\.15\.0\.'

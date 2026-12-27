@@ -320,9 +320,9 @@
             "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
           },
           "retentionDiskUsagePercent": {
-            "description": "Optional disk-usage cap as a share of the volume, from 1 to 100 (for example 80), for a store that should not have to be resized together with a byte cap: once the volume is that full, the oldest days are dropped even inside retentionPeriod. Unset, there is no such cap. Setting it on a store whose volume is already fuller drops the excess oldest days as soon as vlstorage restarts. Cannot be combined with retentionDiskUsage. VictoriaLogs always keeps the last two days.",
+            "description": "Optional disk-usage cap as a share of the volume, from 1 to 95 (for example 80), for a store that should not have to be resized together with a byte cap: once the volume is that full, the oldest days are dropped even inside retentionPeriod. Unset, there is no such cap. Setting it on a store whose volume is already fuller drops the excess oldest days as soon as vlstorage restarts. Cannot be combined with retentionDiskUsage. VictoriaLogs always keeps the last two days.",
             "type": "integer",
-            "maximum": 100,
+            "maximum": 95,
             "minimum": 1
           },
           "retentionPeriod": {
