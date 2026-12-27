@@ -35,3 +35,15 @@ tests:
           content:
             name: KUBERNETES_SERVICE_HOST
           any: true
+
+  # The platform hands the agent an apiserver host name on isp-full-generic,
+  # which resolves only through the node's resolvers: the cluster DNS needs a
+  # service proxy that is not up yet.
+  - it: resolves names through the node's resolvers
+    documentSelector:
+      path: kind
+      value: DaemonSet
+    asserts:
+      - equal:
+          path: spec.template.spec.dnsPolicy
+          value: Default

@@ -1108,6 +1108,34 @@ spec:
                                 description: Bucket is the destination bucket.
                                 minLength: 1
                                 type: string
+                              caSecretRef:
+                                description: |-
+                                  CASecretRef selects a PEM CA bundle, in a Secret in the cluster's
+                                  namespace, that is trusted in addition to the system roots when verifying
+                                  the endpoint's certificate. Use it for an endpoint behind a private CA.
+                                  The Secret must exist: optional is refused.
+                                properties:
+                                  key:
+                                    description: The key of the secret to select from.  Must
+                                      be a valid secret key.
+                                    type: string
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty. Instances of this type with an empty value here are
+                                      almost certainly wrong.
+                                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                    type: string
+                                  optional:
+                                    description: Specify whether the Secret or its
+                                      key must be defined
+                                    type: boolean
+                                required:
+                                - key
+                                type: object
+                                x-kubernetes-map-type: atomic
                               credentialsSecretRef:
                                 description: |-
                                   CredentialsSecretRef references a Secret in the cluster's namespace
@@ -1135,6 +1163,11 @@ spec:
                                   ForcePathStyle selects path-style addressing (bucket in the path
                                   rather than the host). MinIO/Ceph typically require true.
                                 type: boolean
+                              insecureSkipTLSVerify:
+                                description: |-
+                                  InsecureSkipTLSVerify turns off verification of the endpoint's
+                                  certificate. Prefer CASecretRef; the two cannot be combined.
+                                type: boolean
                               key:
                                 description: |-
                                   Key is an optional object-key prefix within the bucket. The operator
@@ -1149,6 +1182,19 @@ spec:
                             - credentialsSecretRef
                             - endpoint
                             type: object
+                            x-kubernetes-validations:
+                            - message: s3.caSecretRef and s3.insecureSkipTLSVerify
+                                are mutually exclusive
+                              rule: '!(has(self.caSecretRef) && has(self.insecureSkipTLSVerify)
+                                && self.insecureSkipTLSVerify)'
+                            - message: s3.caSecretRef needs both name and key
+                              rule: '!has(self.caSecretRef) || (has(self.caSecretRef.name)
+                                && size(self.caSecretRef.name) > 0 && size(self.caSecretRef.key)
+                                > 0)'
+                            - message: 's3.caSecretRef cannot be optional: without
+                                the bundle the agent cannot verify the endpoint'
+                              rule: '!has(self.caSecretRef) || !has(self.caSecretRef.optional)
+                                || !self.caSecretRef.optional'
                         type: object
                         x-kubernetes-validations:
                         - message: exactly one of destination.s3 or destination.pvc
@@ -1603,6 +1649,52 @@ spec:
                         must be set
                       rule: has(self.secretRef) != has(self.certManager)
                 type: object
+              tolerations:
+                description: |-
+                  Tolerations lets member Pods schedule onto tainted nodes (for example
+                  a dedicated platform node pool). Passed straight through to each
+                  member Pod's spec.tolerations. Tolerations only permit scheduling onto
+                  tainted nodes; pair them with affinity to steer members there.
+
+                  Updates take effect on newly-created members (scale-up, replacement);
+                  the operator does not roll existing Pods to apply a change in place.
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists and Equal. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict). Zero and
+                        negative values will be treated as 0 (evict immediately) by the system.
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                type: array
               topologySpreadConstraints:
                 description: |-
                   TopologySpreadConstraints controls how member Pods are spread across
@@ -1784,7 +1876,7 @@ spec:
                   type: object
                 type: array
               version:
-                description: Version is the desired etcd version (e.g. "3.6.11").
+                description: Version is the desired etcd version (e.g. "3.6.17").
                 pattern: ^\d+\.\d+\.\d+$
                 type: string
             required:
@@ -3084,6 +3176,47 @@ spec:
                           the field is being added from nil.
                         type: string
                     type: object
+                  tolerations:
+                    description: |-
+                      Tolerations is the locked target tolerations for member Pods.
+                      Latched with the rest of the target spec.
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists and Equal. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
                   topologySpreadConstraints:
                     description: |-
                       TopologySpreadConstraints is the locked target spread configuration

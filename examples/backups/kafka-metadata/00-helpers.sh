@@ -49,13 +49,13 @@ export PLAN_NAME="${PLAN_NAME:-kafka-meta-src-daily}"
 # the copied CA below. CI sets this; a real cluster can leave it unset.
 export S3_ENDPOINT="${S3_ENDPOINT:-}"
 # Self-signed seaweedfs CA: run-all.sh discovers it and copies ca.crt into
-# CA_SECRET, which the demo strategy Pod mounts and points CURL_CA_BUNDLE at.
-# Set S3_CA_SECRET="" to skip on a publicly-trusted endpoint.
+# CA_SECRET, which the demo strategy mounts as its s3-ca volume at /etc/s3-ca,
+# where the driver script looks for a CA. Set S3_CA_SECRET="" to skip on a
+# publicly-trusted endpoint.
 export CA_SECRET="${CA_SECRET:-kafka-backup-ca}"
 export S3_CA_SECRET="${S3_CA_SECRET:-seaweedfs-ca-cert}"
 export S3_CA_NAMESPACE="${S3_CA_NAMESPACE:-tenant-root}"
 export S3_CA_KEY="${S3_CA_KEY:-ca.crt}"
-export CA_MOUNT_DIR="${CA_MOUNT_DIR:-/etc/ssl/kafka-backup-ca}"
 # The Cozystack chart names the Strimzi cluster kafka-<app>; its plaintext
 # bootstrap Service is kafka-<app>-kafka-bootstrap:9092.
 # KAFKA_IMAGE runs the long-lived CLI Pod the seed/verify helpers exec into (see
@@ -108,27 +108,28 @@ copy_s3_ca() {
 
 # provision_demo_strategy derives the demo Kafka strategy from the shipped
 # cozy-default-kafka (single source of truth for the driver script), overriding
-# S3_ENDPOINT and, when $2==1, mounting CA_SECRET + pointing CURL_CA_BUNDLE at
-# it. Then applies the demo BackupClass. Args: <endpoint> <ca_present 0|1>.
+# S3_ENDPOINT and, when $2==1, pointing its s3-ca volume at CA_SECRET. The
+# shipped strategy already has that volume when backupStorage.endpointCASecretName
+# is set, so the copy replaces it rather than adding a second one with the same
+# name. Then applies the demo BackupClass. Args: <endpoint> <ca_present 0|1>.
 provision_demo_strategy() {
     local endpoint="$1" ca_present="$2"
     kubectl get kafka.strategy.backups.cozystack.io cozy-default-kafka -o json \
       | jq \
           --arg ep "$endpoint" --arg name "$STRATEGY_NAME" \
-          --arg caDir "$CA_MOUNT_DIR" --arg caPath "${CA_MOUNT_DIR}/ca.crt" \
           --arg caSecret "$CA_SECRET" --argjson ca "$ca_present" '
         .metadata = {name: $name}
         | del(.status)
-        | .spec.template.spec.containers[0].env = (
+        | .spec.template.spec.containers[0].env =
             ((.spec.template.spec.containers[0].env // [])
               | map(if .name == "S3_ENDPOINT" then {name: "S3_ENDPOINT", value: $ep} else . end))
-            + (if $ca == 1 then [{name: "CURL_CA_BUNDLE", value: $caPath}] else [] end))
         | if $ca == 1 then
             .spec.template.spec.containers[0].volumeMounts =
-              ((.spec.template.spec.containers[0].volumeMounts // [])
-                + [{name: "s3-ca", mountPath: $caDir, readOnly: true}])
+              ([(.spec.template.spec.containers[0].volumeMounts // [])[] | select(.name != "s3-ca")]
+                + [{name: "s3-ca", mountPath: "/etc/s3-ca", readOnly: true}])
             | .spec.template.spec.volumes =
-              ((.spec.template.spec.volumes // []) + [{name: "s3-ca", secret: {secretName: $caSecret}}])
+              ([(.spec.template.spec.volumes // [])[] | select(.name != "s3-ca")]
+                + [{name: "s3-ca", secret: {secretName: $caSecret}}])
           else . end
       ' | kubectl apply -f - >&2
     kubectl apply -f "$SCRIPT_DIR/03-backupclass.yaml" >&2

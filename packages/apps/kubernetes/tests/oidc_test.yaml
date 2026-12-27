@@ -2704,7 +2704,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'if \[ -s "\$BINDINGS/crbs\.yaml" \]; then\n\s+kubectl --kubeconfig "\$KUBECONFIG_TENANT" apply --filename "\$BINDINGS/crbs\.yaml"\n\s*fi'
+          pattern: 'if \[ -s "\$BINDINGS/crbs\.yaml" \]; then\n\s+/tenant-bin/kubectl --kubeconfig "\$KUBECONFIG_TENANT" apply --filename "\$BINDINGS/crbs\.yaml"\n\s*fi'
         documentIndex: 3
 
   - it: a release with no users renders an empty bindings ConfigMap

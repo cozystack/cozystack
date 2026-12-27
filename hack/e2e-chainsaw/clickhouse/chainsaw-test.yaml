@@ -91,6 +91,140 @@ spec:
           status:
             replicas: 1
 ---
+# External access. `external: true` alone has to give a release whose server
+# presents a certificate the tenant can verify with the ca.crt it is handed,
+# on a load balancer that publishes no plaintext port.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: clickhouse-tls
+spec:
+  catch:
+  - events: {}
+  - describe:
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: clickhouse-secure
+  - describe:
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+  - describe:
+      apiVersion: internal.cozystack.io/v1alpha1
+      kind: TenantProjection
+  # An address pool with nothing left in it leaves the attachment Pending, and
+  # its conditions say so.
+  - describe:
+      apiVersion: local.sdn.cozystack.io/v1alpha1
+      kind: EndpointAttachment
+      name: clickhouse-secure
+  - podLogs:
+      selector: app.kubernetes.io/instance=clickhouse-secure
+      tail: 50
+  steps:
+  - name: create-clickhouse
+    try:
+    - apply:
+        file: clickhouse-tls.yaml
+
+  - name: wait-helmrelease-ready
+    try:
+    # Same 11m as clickhouse-test above.
+    - assert:
+        timeout: 11m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: clickhouse-secure
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+
+  - name: wait-statefulset-ready
+    try:
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: chi-clickhouse-secure-clickhouse-0-0
+          status:
+            readyReplicas: 1
+
+  - name: attach-address
+    try:
+    - apply:
+        file: clickhouse-tls-attachment.yaml
+    - assert:
+        timeout: 4m
+        resource:
+          apiVersion: local.sdn.cozystack.io/v1alpha1
+          kind: EndpointAttachment
+          metadata:
+            name: clickhouse-secure
+          status:
+            phase: Attached
+    - assert:
+        timeout: 1m
+        resource:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            labels:
+              cozystack.io/endpoint-attachment: clickhouse-secure
+          spec:
+            type: LoadBalancer
+            (ports[*].port): [8443, 9440]
+
+  - name: verify-trust-anchor
+    try:
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: clickhouse-secure.tenant-ca
+            labels:
+              internal.cozystack.io/tenant-ca: "true"
+              internal.cozystack.io/tenantresource: "true"
+    # Reads the anchor the way a tenant does and verifies the live server with
+    # it, chain and name, on the attached address. The name is the one a client
+    # outside the cluster uses. Each kubectl call is bounded so that it, and not
+    # the op timeout, is what fails.
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          anchor=$(timeout 30 kubectl --namespace "$NAMESPACE" get tenantsecret clickhouse-secure.tenant-ca \
+            --output jsonpath='{.data.ca\.crt}' | base64 --decode)
+          if ! grep -q 'BEGIN CERTIFICATE' <<<"$anchor"; then
+            echo "the trust anchor is not served through core.cozystack.io/tenantsecrets" >&2
+            exit 1
+          fi
+          ip=$(timeout 30 kubectl --namespace "$NAMESPACE" get endpointattachments.local.sdn.cozystack.io clickhouse-secure \
+            --output jsonpath='{.status.addresses[0]}')
+          host=$(timeout 30 kubectl get namespace "$NAMESPACE" \
+            --output jsonpath='{.metadata.labels.namespace\.cozystack\.io/host}')
+          if [ -z "$ip" ] || [ -z "$host" ]; then
+            echo "no attached address ('$ip') or tenant host ('$host')" >&2
+            exit 1
+          fi
+          for port in 8443 9440; do
+            if ! out=$(timeout 30 kubectl --namespace "$NAMESPACE" exec --stdin \
+              chi-clickhouse-secure-clickhouse-0-0-0 --container clickhouse -- \
+              bash -c 'cat > /tmp/ca.crt; timeout 15 openssl s_client -connect "$1:$2" -CAfile /tmp/ca.crt \
+                -verify_return_error -servername "$3" -verify_hostname "$3" </dev/null 2>&1' _ \
+              "$ip" "$port" "clickhouse-secure.$host" <<<"$anchor"); then
+              echo "port $port does not present a certificate the anchor verifies: $out" >&2
+              exit 1
+            fi
+          done
+        check:
+          ($error == null): true
+---
 # ClickHouse Altinity backup/restore E2E — the three backup Tests below sit in
 # this suite alongside the plain `clickhouse` Test above. Chainsaw port of the
 # intended hack/e2e-apps/backup-clickhouse.bats (cozystack#2600), shaped like the

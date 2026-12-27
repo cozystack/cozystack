@@ -1,0 +1,24 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.gpu-host-layer
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-packages
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    dependsOn:
+    - cozystack.gpu-operator
+    components:
+    - name: gpu-host-layer
+      path: system/gpu-host-layer
+      valuesFiles:
+      - values.yaml
+      install:
+        privileged: true
+        namespace: cozy-gpu-host-layer
+        releaseName: gpu-host-layer

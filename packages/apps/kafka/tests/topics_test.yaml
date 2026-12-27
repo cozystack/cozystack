@@ -299,3 +299,18 @@ tests:
           path: spec.config["segment.bytes"]
           value: 1073741824
         documentIndex: 1
+
+  - it: refuses a topic with more replicas than the cluster has brokers
+    release:
+      name: test-kafka
+      namespace: tenant-test
+    set:
+      kafka:
+        replicas: 1
+      topics:
+        - name: orders
+          partitions: 1
+          replicas: 3
+    asserts:
+      - failedTemplate:
+          errorPattern: 'topic "orders" has 3 replicas but the cluster has 1 brokers'
