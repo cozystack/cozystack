@@ -368,6 +368,7 @@ tests:
         enabled: true
         oldName: pg-test
         targetImmediate: true
+        targetTLI: "2"
         backupID: "20260921T062713"
     asserts:
       - equal:
@@ -375,6 +376,7 @@ tests:
           value:
             backupID: "20260921T062713"
             targetImmediate: true
+            targetTLI: "2"
 
   - it: "bootstrap recovery with targetImmediate and no backupID: render fails fast"
     template: templates/db.yaml

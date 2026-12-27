@@ -238,7 +238,7 @@ spec:
   bootstrap:
     recovery:
       source: {{ .Values.bootstrap.oldName | quote }}
-      {{- if or .Values.bootstrap.recoveryTime .Values.bootstrap.backupID }}
+      {{- if or .Values.bootstrap.recoveryTime .Values.bootstrap.backupID .Values.bootstrap.targetTLI }}
       recoveryTarget:
         {{- with .Values.bootstrap.backupID }}
         backupID: {{ . | quote }}
@@ -248,6 +248,9 @@ spec:
         {{- end }}
         {{- if .Values.bootstrap.targetImmediate }}
         targetImmediate: true
+        {{- end }}
+        {{- with .Values.bootstrap.targetTLI }}
+        targetTLI: {{ . | quote }}
         {{- end }}
       {{- end }}
   externalClusters:

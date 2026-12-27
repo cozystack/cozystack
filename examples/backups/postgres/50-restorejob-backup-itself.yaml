@@ -1,0 +1,21 @@
+# Restore what the backup itself holds, to a copy.
+#
+# Without options a restore starts from the backup and replays the archived WAL
+# to its end, so changes made after the backup come back too. With
+# spec.options.targetImmediate the recovery stops as soon as the backup is
+# consistent: pg-target gets the database as it was when the backup ended.
+# It cannot be combined with recoveryTime.
+---
+apiVersion: backups.cozystack.io/v1alpha1
+kind: RestoreJob
+metadata:
+  name: pg-src-to-pg-target-backup-itself
+spec:
+  backupRef:
+    name: pg-src-adhoc
+  targetApplicationRef:
+    apiGroup: apps.cozystack.io
+    kind: Postgres
+    name: pg-target
+  options:
+    targetImmediate: true

@@ -2028,20 +2028,23 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 	}
 
 	options, err := parseCNPGRestoreOptions(restoreJob.Spec.Options)
+	// Live read: the cached app can predate this restore's own patch.
+	live := &postgresapp.Postgres{}
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(targetApp), live); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Once this restore began to replace the target, the point the app carries
+	// is the one to finish with: the options can be edited and the cnpg.io
+	// Backup can go meanwhile, and failing now would leave the HelmRelease
+	// suspended and the Cluster gone.
+	begun := live.Spec.Bootstrap.NewServerName == restoredServerName(cnpgClusterNameForApp(target.AppName), restoreJob.UID)
+	if begun {
+		targetApp = live
+		options.RecoveryTime = live.Spec.Bootstrap.RecoveryTime
+		options.TargetImmediate = live.Spec.Bootstrap.TargetImmediate
+	}
 	if err != nil {
-		// Live read: the cached app can predate this restore's own patch.
-		live := &postgresapp.Postgres{}
-		if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(targetApp), live); err != nil {
-			return ctrl.Result{}, err
-		}
-		if live.Spec.Bootstrap.NewServerName == restoredServerName(cnpgClusterNameForApp(target.AppName), restoreJob.UID) {
-			// The options were edited after this restore began to replace the
-			// target. Failing now would leave the HelmRelease suspended and the
-			// Cluster gone, so finish with the point the app already carries.
-			targetApp = live
-			options.RecoveryTime = live.Spec.Bootstrap.RecoveryTime
-			options.TargetImmediate = live.Spec.Bootstrap.TargetImmediate
-		} else if restoreOptionsCarryKey(restoreJob.Spec.Options, "targetImmediate") {
+		if !begun && restoreOptionsCarryKey(restoreJob.Spec.Options, "targetImmediate") {
 			// Same as for recoveryTime below: the defaults would replay the
 			// WAL to its end over the backup the tenant asked for.
 			if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
@@ -2049,7 +2052,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			}
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
 				"restoreJob.spec.options carries targetImmediate but is malformed (%v); refusing to restore to the latest archived WAL instead of the backup itself", err))
-		} else if restoreOptionsCarryRecoveryTimeKey(restoreJob.Spec.Options) {
+		} else if !begun && restoreOptionsCarryRecoveryTimeKey(restoreJob.Spec.Options) {
 			// Defaults have no recoveryTime, so falling back would replay the
 			// WAL to its end instead of stopping at the requested point. A
 			// previous pass may have suspended the HelmRelease and stopped
@@ -2143,7 +2146,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		return ctrl.Result{}, err
 	}
 	purgedCondition := apimeta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondTargetPurged)
-	if options.TargetImmediate && options.RecoveryTime != "" && targetApp.Spec.Bootstrap.NewServerName != restoredServerName(clusterName, restoreJob.UID) {
+	if options.TargetImmediate && options.RecoveryTime != "" {
 		if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -2311,7 +2314,13 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				"cnpg.io/Backup %s/%s no longer exists, so its base backup has likely been removed by retention; the barman-cloud plugin picks the base backup from the catalog",
 				backup.Namespace, backup.Spec.DriverMetadata[cnpgBackupNameKey])
 		}
-		backupID := cnpgRestoreBackupID(sourceCNPGBackup, options.RecoveryTime)
+		backupID, targetTLI := cnpgRestoreBackupID(sourceCNPGBackup, options.RecoveryTime), ""
+		if options.TargetImmediate {
+			targetTLI = cnpgBackupTimeline(sourceCNPGBackup)
+		}
+		if begun {
+			backupID, targetTLI = targetApp.Spec.Bootstrap.BackupID, targetApp.Spec.Bootstrap.TargetTLI
+		}
 		if backupID == "" && options.TargetImmediate {
 			// Without the id the plugin starts from the newest backup in the
 			// catalog, so the restore would bring back another backup.
@@ -2363,7 +2372,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			logger.Info("restored WAL-archive serverName collided with the recovery source",
 				"cluster", clusterName, "serverName", newServerName)
 		}
-		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, options.TargetImmediate, sourceCredentials, sourceEndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
+		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, options.TargetImmediate, targetTLI, sourceCredentials, sourceEndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
 			// Resume HR before terminal failure so an operator deleting
 			// the failed RestoreJob does not leave the HR stuck.
 			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false, restoreJob.UID)
@@ -2671,6 +2680,7 @@ func (r *RestoreJobReconciler) patchPostgresAppForRestore(
 	app *postgresapp.Postgres,
 	sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID string,
 	targetImmediate bool,
+	targetTLI string,
 	credsRef *strategyv1alpha1.S3CredentialsTemplate,
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
@@ -2680,6 +2690,7 @@ func (r *RestoreJobReconciler) patchPostgresAppForRestore(
 	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID, credsRef, caRef, sourceDatabases, sourceUsers, sourceImageName)
 	// Set or cleared on every restore, like the rest of the recovery target.
 	patched.Spec.Bootstrap.TargetImmediate = targetImmediate
+	patched.Spec.Bootstrap.TargetTLI = targetTLI
 	return r.Patch(ctx, patched, client.MergeFrom(app), client.FieldOwner(cnpgFieldManager))
 }
 
@@ -3191,6 +3202,23 @@ func postgresAppMajorVersion(version string) int {
 		return 0
 	}
 	return v
+}
+
+// cnpgBackupTimeline returns the timeline a base backup was taken on, or an
+// empty string if it is not known. PostgreSQL recovers along the newest
+// timeline in the archive by default. An archive that a restored cluster wrote
+// to as well has one that forks off before the backup, and a recovery along it
+// fails.
+func cnpgBackupTimeline(source *cnpgtypes.Backup) string {
+	// A WAL file name starts with the timeline in eight hexadecimal digits.
+	if source == nil || len(source.Status.BeginWal) != 24 {
+		return ""
+	}
+	tli, err := strconv.ParseUint(source.Status.BeginWal[:8], 16, 32)
+	if err != nil || tli == 0 {
+		return ""
+	}
+	return strconv.FormatUint(tli, 10)
 }
 
 // cnpgRestoreBackupID decides whether a restore pins the base backup it

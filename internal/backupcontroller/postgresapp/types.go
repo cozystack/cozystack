@@ -90,6 +90,7 @@ type Bootstrap struct {
 	// No omitempty, as for UseSystemBucket: a restore must be able to set
 	// back to false what an earlier one set.
 	TargetImmediate bool   `json:"targetImmediate"`
+	TargetTLI       string `json:"targetTLI,omitempty"`
 	SourceImageName string `json:"sourceImageName,omitempty"`
 }
 

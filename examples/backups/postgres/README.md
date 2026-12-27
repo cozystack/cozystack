@@ -15,6 +15,7 @@ The numbered manifests are the documented flow; a human can read and apply them 
 - `30-postgres-target.yaml` + `40-restorejob-to-copy.yaml` — restore into a fresh copy, leaving the source running.
 - `35-restorejob-in-place.yaml` — the destructive in-place restore variant.
 - `45-restorejob-pitr.yaml` — point-in-time recovery: restore into the copy as of a specific `spec.options.recoveryTime` (RFC3339).
+- `50-restorejob-backup-itself.yaml` — restore into the copy exactly what the backup holds, without the changes made after it (`spec.options.targetImmediate`). `run-all.sh` does not apply it.
 
 ## Placeholders and derived Secrets
 
