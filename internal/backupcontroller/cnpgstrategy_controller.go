@@ -2040,6 +2040,15 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			// Cluster gone, so finish with the point the app already carries.
 			targetApp = live
 			options.RecoveryTime = live.Spec.Bootstrap.RecoveryTime
+			options.TargetImmediate = live.Spec.Bootstrap.TargetImmediate
+		} else if restoreOptionsCarryKey(restoreJob.Spec.Options, "targetImmediate") {
+			// Same as for recoveryTime below: the defaults would replay the
+			// WAL to its end over the backup the tenant asked for.
+			if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+				"restoreJob.spec.options carries targetImmediate but is malformed (%v); refusing to restore to the latest archived WAL instead of the backup itself", err))
 		} else if restoreOptionsCarryRecoveryTimeKey(restoreJob.Spec.Options) {
 			// Defaults have no recoveryTime, so falling back would replay the
 			// WAL to its end instead of stopping at the requested point. A
@@ -2134,6 +2143,13 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		return ctrl.Result{}, err
 	}
 	purgedCondition := apimeta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondTargetPurged)
+	if options.TargetImmediate && options.RecoveryTime != "" && targetApp.Spec.Bootstrap.NewServerName != restoredServerName(clusterName, restoreJob.UID) {
+		if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.markRestoreJobFailed(ctx, restoreJob,
+			"restoreJob.spec.options sets both recoveryTime and targetImmediate; use one of them")
+	}
 	// Only skip the destructive purge for a recovery Cluster THIS restore just
 	// produced. A recovery Cluster rendered for any other restore still holds
 	// that restore's data, so it must be purged - otherwise a repeat in-place
@@ -2296,6 +2312,16 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				backup.Namespace, backup.Spec.DriverMetadata[cnpgBackupNameKey])
 		}
 		backupID := cnpgRestoreBackupID(sourceCNPGBackup, options.RecoveryTime)
+		if backupID == "" && options.TargetImmediate {
+			// Without the id the plugin starts from the newest backup in the
+			// catalog, so the restore would bring back another backup.
+			if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+				"spec.options.targetImmediate asks for the contents of Backup %s/%s, but its base backup cannot be identified: cnpg.io/Backup %s is gone or records no backupId; the target was left untouched",
+				backup.Namespace, backup.Name, backup.Spec.DriverMetadata[cnpgBackupNameKey]))
+		}
 		if backupID == "" {
 			logger.Info("restore does not pin its base backup; the barman-cloud plugin picks one from the catalog",
 				"backup", backup.Name, "recoveryTime", options.RecoveryTime)
@@ -2337,7 +2363,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			logger.Info("restored WAL-archive serverName collided with the recovery source",
 				"cluster", clusterName, "serverName", newServerName)
 		}
-		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, sourceCredentials, sourceEndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
+		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, options.TargetImmediate, sourceCredentials, sourceEndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
 			// Resume HR before terminal failure so an operator deleting
 			// the failed RestoreJob does not leave the HR stuck.
 			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false, restoreJob.UID)
@@ -2644,6 +2670,7 @@ func (r *RestoreJobReconciler) patchPostgresAppForRestore(
 	ctx context.Context,
 	app *postgresapp.Postgres,
 	sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID string,
+	targetImmediate bool,
 	credsRef *strategyv1alpha1.S3CredentialsTemplate,
 	caRef *strategyv1alpha1.EndpointCARef,
 	sourceDatabases map[string]postgresapp.Database,
@@ -2651,6 +2678,8 @@ func (r *RestoreJobReconciler) patchPostgresAppForRestore(
 	sourceImageName string,
 ) error {
 	patched := buildPostgresAppRestorePatch(app, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, recoveryTime, backupID, credsRef, caRef, sourceDatabases, sourceUsers, sourceImageName)
+	// Set or cleared on every restore, like the rest of the recovery target.
+	patched.Spec.Bootstrap.TargetImmediate = targetImmediate
 	return r.Patch(ctx, patched, client.MergeFrom(app), client.FieldOwner(cnpgFieldManager))
 }
 
@@ -3616,6 +3645,13 @@ type CNPGRestoreOptions struct {
 	// recover to the end of the latest WAL in the archive (chart default).
 	// +optional
 	RecoveryTime string `json:"recoveryTime,omitempty"`
+
+	// TargetImmediate restores the contents of the Backup itself: recovery
+	// stops as soon as the base backup is consistent, and changes made after
+	// it are left out. It cannot be combined with RecoveryTime. The chart
+	// maps it onto CNPG's bootstrap.recovery.recoveryTarget.targetImmediate.
+	// +optional
+	TargetImmediate bool `json:"targetImmediate,omitempty"`
 
 	// RestoreTimeoutSeconds caps the time the driver waits for the target
 	// Cluster to reach the healthy phase before it marks the RestoreJob

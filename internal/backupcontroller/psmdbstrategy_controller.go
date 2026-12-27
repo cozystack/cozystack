@@ -2386,6 +2386,11 @@ func parseMongoDBRestoreOptions(opts *runtime.RawExtension) (MongoDBRestoreOptio
 // JSON object at all returns false — there is no recoveryTime to honour, so the
 // permissive fall-back applies.
 func restoreOptionsCarryRecoveryTimeKey(opts *runtime.RawExtension) bool {
+	return restoreOptionsCarryKey(opts, "recoveryTime")
+}
+
+// restoreOptionsCarryKey is restoreOptionsCarryRecoveryTimeKey for any key.
+func restoreOptionsCarryKey(opts *runtime.RawExtension, name string) bool {
 	if opts == nil || len(opts.Raw) == 0 {
 		return false
 	}
@@ -2395,7 +2400,7 @@ func restoreOptionsCarryRecoveryTimeKey(opts *runtime.RawExtension) bool {
 	}
 	for key := range obj {
 		// encoding/json matches field names in any letter case.
-		if strings.EqualFold(key, "recoveryTime") {
+		if strings.EqualFold(key, name) {
 			return true
 		}
 	}

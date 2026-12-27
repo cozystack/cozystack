@@ -531,6 +531,11 @@
           "description": "Image of the cluster the backup was taken from. A restore of a backup taken on one of the bare Debian bullseye tags the chart used before standard-trixie comes back on that image (see `allowCollationChange`); any other value is ignored. The CNPG backup driver sets this on restore and clears it with `enabled`.",
           "type": "string",
           "default": ""
+        },
+        "targetImmediate": {
+          "description": "Stop the recovery as soon as the base backup is consistent, so the cluster holds what the backup holds and nothing written after it. Needs `backupID` and cannot be combined with `recoveryTime`. The CNPG backup driver sets this on restore.",
+          "type": "boolean",
+          "default": false
         }
       }
     }

@@ -231,6 +231,9 @@ spec:
   {{- if and .Values.bootstrap.enabled (not .Values.backup.useSystemBucket) (not $credCfg.name) (not $hasInlineCreds) }}
   {{- fail "postgres: bootstrap.enabled=true requires S3 credentials: set backup.s3AccessKey+backup.s3SecretKey, backup.s3CredentialsSecret.name, or backup.useSystemBucket=true (with a backups.cozystack.io/RestoreJob)." }}
   {{- end }}
+  {{- if and .Values.bootstrap.enabled .Values.bootstrap.targetImmediate (or .Values.bootstrap.recoveryTime (not .Values.bootstrap.backupID)) }}
+  {{- fail "postgres: bootstrap.targetImmediate=true restores the contents of one base backup: set bootstrap.backupID and leave bootstrap.recoveryTime empty." }}
+  {{- end }}
   {{- if .Values.bootstrap.enabled }}
   bootstrap:
     recovery:
@@ -242,6 +245,9 @@ spec:
         {{- end }}
         {{- with .Values.bootstrap.recoveryTime }}
         targetTime: {{ . | quote }}
+        {{- end }}
+        {{- if .Values.bootstrap.targetImmediate }}
+        targetImmediate: true
         {{- end }}
       {{- end }}
   externalClusters:
