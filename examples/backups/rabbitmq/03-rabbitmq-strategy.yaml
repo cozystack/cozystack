@@ -159,11 +159,28 @@ spec:
                 echo "uploaded ${ARTIFACT_URI}"
               else
                 echo "importing RabbitMQ definitions into ${RABBITMQ_HOST} from ${ARTIFACT_URI}"
-                echo "note: import is additive (POST /api/definitions merges); it does not delete objects created after the backup"
+                echo "note: import is additive (POST /api/definitions merges); it does not delete objects created after the backup and does not change users"
                 s3 -o /tmp/definitions.json "${obj_url}"
+                # Users, passwords and access to a vhost that exists belong to the
+                # broker being restored into, so the backup does not change them. A
+                # vhost the restore brings back gets its permissions back too, for
+                # the users the broker has now.
+                for kind in users vhosts; do
+                  curl -fsS -u "${RABBITMQ_USER}:${RABBITMQ_PASSWORD}" \
+                    "http://${RABBITMQ_HOST}:15672/api/${kind}?columns=name" -o "/tmp/${kind}.json"
+                done
+                jq --slurpfile users /tmp/users.json --slurpfile vhosts /tmp/vhosts.json '
+                  ($users[0] | map(.name)) as $users
+                  | ($vhosts[0] | map(.name)) as $vhosts
+                  | def restored: map(select(
+                      (.user | IN($users[])) and (.vhost | IN($vhosts[]) | not)));
+                  del(.users)
+                  | .permissions |= ((. // []) | restored)
+                  | .topic_permissions |= ((. // []) | restored)
+                ' /tmp/definitions.json > /tmp/import.json
                 curl -fsS -u "${RABBITMQ_USER}:${RABBITMQ_PASSWORD}" \
                   -H "content-type: application/json" \
-                  -X POST "${api}" --data-binary @/tmp/definitions.json
+                  -X POST "${api}" --data-binary @/tmp/import.json
                 echo "import complete"
               fi
           resources:

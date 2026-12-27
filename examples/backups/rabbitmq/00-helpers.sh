@@ -111,3 +111,19 @@ rabbitmq_has_sentinel() {
     fi
     printf '%s\n' "$out" | grep -qxF "$token"
 }
+
+# True (0) when the broker accepts the login. Args: <cr> <user> <password>
+rabbitmq_can_login() {
+    rabbitmqctl_exec "$1" authenticate_user "$2" "$3" >/dev/null 2>&1
+}
+
+# True (0) when the user exists; a failed exec aborts, as in
+# rabbitmq_has_sentinel. Args: <cr> <user>
+rabbitmq_has_user() {
+    local cr="$1" user="$2" out
+    if ! out=$(rabbitmqctl_exec "$cr" list_users --silent 2>/dev/null); then
+        log_error "rabbitmqctl list_users failed on $cr; cannot determine whether $user exists"
+        exit 1
+    fi
+    printf '%s\n' "$out" | cut -f1 | grep -qxF "$user"
+}

@@ -154,6 +154,10 @@ rabbitmq_has_sentinel "$RABBITMQ_SRC_CR" "$SENTINEL" \
     || { log_error "sentinel vhost did not seed on the source"; exit 1; }
 log_success "sentinel present on the source"
 
+log_step "Creating two users: the password of one changes after the backup, the other is removed"
+rabbitmqctl_exec "$RABBITMQ_SRC_CR" add_user sentinel-kept before-backup >/dev/null
+rabbitmqctl_exec "$RABBITMQ_SRC_CR" add_user sentinel-removed before-backup >/dev/null
+
 # --- Backup ------------------------------------------------------------------
 log_step "Creating ad-hoc BackupJob (backupClassName=$BACKUPCLASS_NAME)"
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/10-backupjob-adhoc.yaml"
@@ -179,6 +183,8 @@ rabbitmqctl_exec "$RABBITMQ_SRC_CR" delete_vhost "$SENTINEL" >/dev/null
 rabbitmq_has_sentinel "$RABBITMQ_SRC_CR" "$SENTINEL" \
     && { log_error "sentinel vhost still present after delete_vhost"; exit 1; }
 log_substep "sentinel dropped from the source"
+rabbitmqctl_exec "$RABBITMQ_SRC_CR" change_password sentinel-kept after-backup >/dev/null
+rabbitmqctl_exec "$RABBITMQ_SRC_CR" delete_user sentinel-removed >/dev/null
 
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/25-restorejob-in-place.yaml"
 wait_for_field restorejobs.backups.cozystack.io "$RESTOREJOB_INPLACE_NAME" \
@@ -186,6 +192,11 @@ wait_for_field restorejobs.backups.cozystack.io "$RESTOREJOB_INPLACE_NAME" \
 rabbitmq_has_sentinel "$RABBITMQ_SRC_CR" "$SENTINEL" \
     || { log_error "in-place restore did not bring back the sentinel vhost"; exit 1; }
 log_success "in-place restore round-tripped the sentinel"
+rabbitmq_can_login "$RABBITMQ_SRC_CR" sentinel-kept after-backup \
+    || { log_error "in-place restore replaced a password changed after the backup"; exit 1; }
+rabbitmq_has_user "$RABBITMQ_SRC_CR" sentinel-removed \
+    && { log_error "in-place restore brought back a user removed after the backup"; exit 1; }
+log_success "in-place restore kept the current users and passwords"
 
 # --- Restore-to-copy ---------------------------------------------------------
 log_step "Provisioning target RabbitMQ '$RABBITMQ_TARGET_NAME' and restoring the source's definitions into it"
@@ -202,6 +213,10 @@ rabbitmq_has_sentinel "$RABBITMQ_TARGET_CR" "$SENTINEL" \
     || { log_error "to-copy restore did not put the sentinel on the target"; exit 1; }
 rabbitmq_has_sentinel "$RABBITMQ_SRC_CR" "$SENTINEL" \
     || { log_error "source lost the sentinel during to-copy restore (source must stay untouched)"; exit 1; }
+for user in sentinel-kept sentinel-removed; do
+    rabbitmq_has_user "$RABBITMQ_TARGET_CR" "$user" \
+        && { log_error "to-copy restore put the source's user $user on the target"; exit 1; }
+done
 log_success "to-copy restore placed the sentinel on the target, source untouched"
 
 print_header "Demo complete — definitions round-tripped through object storage"

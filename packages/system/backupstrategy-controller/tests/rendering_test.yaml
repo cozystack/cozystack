@@ -335,6 +335,23 @@ tests:
             value: "true"
         template: templates/strategy-rabbitmq-default.yaml
 
+  # The users of the broker being restored into stay as they are, so the import
+  # must send the filtered export, never the stored one.
+  - it: "the rabbitmq restore imports no users"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+    template: templates/strategy-rabbitmq-default.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'del\(\.users\)'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '-X POST "\$\{api\}" --data-binary @/tmp/import\.json'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--data-binary @/tmp/definitions\.json'
+
   # An override that nulls the knob deletes it from the merged values; it must
   # read as off, not as an empty env value or a null boolean.
   - it: "a nulled insecureSkipTLSVerify reads as false"
