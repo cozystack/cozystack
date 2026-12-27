@@ -100,7 +100,7 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	prefix := mariadbOperatorS3Prefix(s3.Prefix)
 	location := fmt.Sprintf("s3://%s/%s", s3.Bucket, prefix)
 
-	ownFolder := op.Annotations[mariadbOwnFolderAnnotation] == "true"
+	ownFolder := isOwnMariaDBFolder(op.Annotations[mariadbOwnFolderAnnotation], s3.Prefix)
 
 	// A failed run wrote no dump: whatever its window holds is another run's.
 	// Nothing in its own folder is.
@@ -227,7 +227,8 @@ func (r *BackupReconciler) deleteMariaDBOperatorBackup(ctx context.Context, op *
 func (r *BackupReconciler) cleanupOrphanedMariaDBDump(ctx context.Context, backup *backupsv1alpha1.Backup, opName string) (ctrl.Result, error) {
 	gone := fmt.Sprintf("k8s.mariadb.com/Backup %s is gone", opName)
 	name := backup.Spec.DriverMetadata[mariadbDumpFileKey]
-	ownFolder := backup.Spec.DriverMetadata[mariadbOwnFolderAnnotation] == "true"
+	storage, err := mariadbSnapshotStorage(backup)
+	ownFolder := err == nil && storage.S3 != nil && isOwnMariaDBFolder(backup.Spec.DriverMetadata[mariadbOwnFolderAnnotation], storage.S3.Prefix)
 	if name == "" && !ownFolder {
 		return r.releaseMariaDBCleanup(ctx, backup, "the dump", gone+" and the Backup records no dump, so none can be attributed to it"), nil
 	}
@@ -235,7 +236,6 @@ func (r *BackupReconciler) cleanupOrphanedMariaDBDump(ctx context.Context, backu
 		return r.releaseMariaDBCleanup(ctx, backup, "the dump",
 			fmt.Sprintf("driverMetadata %s=%q is not the name of a mariadb-operator dump", mariadbDumpFileKey, name)), nil
 	}
-	storage, err := mariadbSnapshotStorage(backup)
 	if err != nil {
 		return r.releaseMariaDBCleanup(ctx, backup, "the dump", fmt.Sprintf("%s and its storage cannot be read from the Backup: %v", gone, err)), nil
 	}

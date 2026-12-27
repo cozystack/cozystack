@@ -347,7 +347,7 @@ func (r *BackupJobReconciler) mariadbRunsOf(ctx context.Context, j *backupsv1alp
 // is made of it, so nothing else would delete the dumps. A failure is only
 // logged: it must not keep the BackupJob from failing.
 func (r *BackupJobReconciler) dropFailedMariaDBRunDumps(ctx context.Context, j *backupsv1alpha1.BackupJob, run *mariadbtypes.Backup) {
-	if run.Annotations[mariadbOwnFolderAnnotation] != "true" {
+	if s3 := run.Spec.Storage.S3; s3 == nil || !isOwnMariaDBFolder(run.Annotations[mariadbOwnFolderAnnotation], s3.Prefix) {
 		return
 	}
 	// A run can look unfinished after its Backup was made, once its MariaDB
@@ -522,7 +522,7 @@ func (r *BackupJobReconciler) ensureMariaDBBackup(ctx context.Context, j *backup
 	var annotations map[string]string
 	if mariadbGetsOwnFolder(rendered) {
 		storage.S3.Prefix = mariadbOperatorS3Prefix(storage.S3.Prefix) + string(j.UID)
-		annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+		annotations = map[string]string{mariadbOwnFolderAnnotation: string(j.UID)}
 	}
 
 	obj := &mariadbtypes.Backup{
@@ -672,8 +672,8 @@ func (r *BackupJobReconciler) createMariaDBBackupArtifact(
 	if uri := mariadbBackupURI(rendered, mdbBackup); uri != "" {
 		driverMD[mariadbStorageURIKey] = uri
 	}
-	if mdbBackup.Annotations[mariadbOwnFolderAnnotation] == "true" {
-		driverMD[mariadbOwnFolderAnnotation] = "true"
+	if folder := mdbBackup.Annotations[mariadbOwnFolderAnnotation]; folder != "" {
+		driverMD[mariadbOwnFolderAnnotation] = folder
 	}
 
 	underlyingResources, err := marshalMariaDBBackupSnapshot(rendered, resolved.Parameters)

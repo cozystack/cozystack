@@ -1716,7 +1716,7 @@ func TestCleanupMariaDBBackup_OwnFolderGoesWhole(t *testing.T) {
 	t.Run("with its operator Backup", func(t *testing.T) {
 		for _, recorded := range []string{cleanupDumpName, ""} {
 			op := cleanupOperatorBackup(t)
-			op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+			op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
 			op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
 			bucket := &fakeS3Bucket{objects: objects}
 			r, _ := cleanupReconciler(t, bucket, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
@@ -1735,7 +1735,7 @@ func TestCleanupMariaDBBackup_OwnFolderGoesWhole(t *testing.T) {
 
 	t.Run("a failed delete keeps the operator Backup and retries", func(t *testing.T) {
 		op := cleanupOperatorBackup(t)
-		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
 		op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
 		bucket := &fakeS3Bucket{objects: objects, removeErr: errors.New("SlowDown")}
 		r, _ := cleanupReconciler(t, bucket, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
@@ -1745,9 +1745,40 @@ func TestCleanupMariaDBBackup_OwnFolderGoesWhole(t *testing.T) {
 		}
 	})
 
+	t.Run("without its operator Backup", func(t *testing.T) {
+		for _, tc := range []struct {
+			prefix string
+			want   []string
+		}{
+			{prefix: "tenant/db/uid-a", want: want},
+			// Never the shared folder, which holds the dumps of other Backups.
+			{prefix: "tenant/db", want: []string{"bkt/tenant/db/" + cleanupDumpName}},
+		} {
+			s3 := cleanupStorage()
+			s3.Prefix = tc.prefix
+			listed := objects
+			if tc.prefix == "tenant/db" {
+				listed = []s3ObjectInfo{{Key: "tenant/db/" + cleanupDumpName}, {Key: "tenant/db/backup.2026-10-20T10:00:00Z.gzip.sql"}}
+			}
+			bucket := &fakeS3Bucket{objects: listed}
+			r, _ := cleanupReconciler(t, bucket, tenantNamespace(), platformCredsSecret("bkt", "s3.new.example"))
+			r.CredentialsConfig = platformCredsConfig("https://s3.new.example")
+			backup := orphanedCleanupBackup(t, s3, cleanupDumpName)
+			backup.Spec.DriverMetadata[mariadbOwnFolderAnnotation] = "uid-a"
+			res, err := r.cleanupMariaDBBackup(context.Background(), backup)
+			if err != nil || requeues(res) {
+				t.Fatalf("%s: res %+v, err %v", tc.prefix, res, err)
+			}
+			if !slices.Equal(bucket.removed, tc.want) {
+				t.Errorf("%s: removed %v, want %v", tc.prefix, bucket.removed, tc.want)
+			}
+		}
+	})
+
 	t.Run("an empty folder is reported", func(t *testing.T) {
 		op := cleanupOperatorBackup(t)
-		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
+		op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
 		r, rec := cleanupReconciler(t, &fakeS3Bucket{}, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
 		if _, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName)); err != nil {
 			t.Fatal(err)
@@ -1786,7 +1817,7 @@ func TestFailMariaDBBackupJob_OwnFolder(t *testing.T) {
 			op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
 			op.Labels = map[string]string{backupsv1alpha1.OwningJobNameLabel: "bj", backupsv1alpha1.OwningJobNamespaceLabel: "tenant"}
 			if !tc.shared {
-				op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+				op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
 			}
 			job := &backupsv1alpha1.BackupJob{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"}}
 			objs := []client.Object{op, job, s3CredsSecret("tenant", "creds")}
@@ -1861,8 +1892,11 @@ func TestCleanupMariaDBBackup_DeletesTheDumpAfterItsMariaDBIsGone(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			op := run("op-bk", cleanupCreated)
+			dump := dump
 			if tc.ownFolder {
-				op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+				op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+				dump.Key = "tenant/db/uid-a/" + cleanupDumpName
+				op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
 			}
 			objs := []client.Object{op, s3CredsSecret("tenant", "creds"), tenantNamespace()}
 			if tc.job != "" {

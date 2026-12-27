@@ -28,8 +28,15 @@ const mariadbSizeProbeClockSkew = time.Minute
 // run writes under. Runs created before that share the prefix of their
 // application and are told apart by time.
 // The Backup made of the run carries it in driverMetadata, since the operator
-// Backup can be gone before it.
+// Backup can be gone before it. The value is the name of the folder.
 const mariadbOwnFolderAnnotation = "backups.cozystack.io/own-folder"
+
+// isOwnMariaDBFolder reports whether prefix is the folder that folder, a value
+// of mariadbOwnFolderAnnotation, names. All dumps of such a folder are deleted
+// at once, so a value that does not match the prefix counts as none.
+func isOwnMariaDBFolder(folder, prefix string) bool {
+	return folder != "" && strings.HasSuffix("/"+mariadbOperatorS3Prefix(prefix), "/"+folder+"/")
+}
 
 // mariadbDumpListingGrace is how long a completed run may go without its dump
 // in the listing of the bucket.
@@ -90,7 +97,7 @@ func findMariaDBDumpWith(ctx context.Context, lister s3ObjectLister, reader clie
 	if s3 == nil {
 		return mariadbDump{}, errors.New("the operator Backup does not store to S3")
 	}
-	ownFolder := mdbBackup.Annotations[mariadbOwnFolderAnnotation] == "true"
+	ownFolder := isOwnMariaDBFolder(mdbBackup.Annotations[mariadbOwnFolderAnnotation], s3.Prefix)
 	var others []mariadbRun
 	if !ownFolder {
 		var err error

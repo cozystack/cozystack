@@ -856,6 +856,9 @@ func TestMariaDBBackup_OwnFolder(t *testing.T) {
 			if got, want := op.Spec.Storage.S3.Prefix, "tenant/db/uid-"+name; got != want {
 				t.Errorf("prefix = %q, want %q", got, want)
 			}
+			if !isOwnMariaDBFolder(op.Annotations[mariadbOwnFolderAnnotation], op.Spec.Storage.S3.Prefix) {
+				t.Errorf("annotations %v do not name the folder %q", op.Annotations, op.Spec.Storage.S3.Prefix)
+			}
 			if got := mariadbRunTemplate(rendered, op).Storage.S3.Prefix; got != op.Spec.Storage.S3.Prefix {
 				t.Errorf("the Backup would record prefix %q, the dump is under %q", got, op.Spec.Storage.S3.Prefix)
 			}
@@ -895,7 +898,7 @@ func TestMariaDBBackup_OwnFolder(t *testing.T) {
 		s3 := newRenderedMariaDBTemplate().Storage.S3
 		s3.Prefix = "tenant/db/uid-a"
 		op := operatorBackupStoringTo(t, s3, created)
-		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
 		first := dumpKey("tenant/db/uid-a/", created.Add(time.Hour), "gzip")
 		retried := dumpKey("tenant/db/uid-a/", created.Add(2*time.Hour), "gzip")
 		l := &fakeS3Lister{objects: []s3ObjectInfo{{Key: retried, Size: 2}, {Key: first, Size: 1}}}
