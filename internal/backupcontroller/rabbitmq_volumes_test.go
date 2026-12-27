@@ -1243,6 +1243,93 @@ func TestReconcileRabbitmqRestore_VolumesOneAtATime(t *testing.T) {
 	x.works("old")
 }
 
+// A RestoreJob whose finalizer was removed by hand leaves the brokers as they
+// were at that moment. The next one puts that right and goes on.
+func TestReconcileRabbitmqRestore_VolumesFinalizerRemoved(t *testing.T) {
+	ctx := context.Background()
+	for _, step := range []string{rabbitmqStepStop, rabbitmqStepSwap, rabbitmqStepStart, rabbitmqStepRollback, rabbitmqStepFinish} {
+		t.Run(step, func(t *testing.T) {
+			x := newRmqRestore(t, 3, nil)
+			if step == rabbitmqStepRollback {
+				x.brokers.markers = nil
+			}
+			x.until(step)
+			x.rj.Finalizers = nil
+			if err := x.r.Update(ctx, x.rj); err != nil {
+				t.Fatal(err)
+			}
+			if err := x.r.Delete(ctx, x.rj); err != nil {
+				t.Fatal(err)
+			}
+			x.rj = rabbitmqRunningRestoreJob("r2", rmqApp)
+			x.rj.Namespace, x.rj.UID, x.rj.Finalizers = rmqNS, "uid-2", []string{restoreJobFinalizer}
+			if err := x.r.Create(ctx, x.rj); err != nil {
+				t.Fatal(err)
+			}
+
+			for i, done := 0, false; !done; i++ {
+				if i == 60 {
+					t.Fatal("the first restore does not end")
+				}
+				var err error
+				if done, err = x.r.undoOrphanedRabbitmqRestore(ctx, x.rj, rmqCluster); err != nil {
+					t.Fatal(err)
+				}
+				playCluster(t, x.r.Client, true)
+			}
+			if step == rabbitmqStepFinish {
+				x.works("new")
+				return
+			}
+			x.works("old")
+
+			x.brokers.markers = newRmqRestore(t, 3, nil).brokers.markers
+			x.run()
+			if x.rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+				t.Fatalf("%s: %s", x.rj.Status.Phase, x.rj.Status.Message)
+			}
+			x.works("new")
+		})
+	}
+}
+
+// The next RestoreJob does so before it asks for ready brokers.
+func TestReconcileRabbitmqRestore_VolumesFinalizerRemovedBrokersStopped(t *testing.T) {
+	ctx := context.Background()
+	x := newRmqRestore(t, 3, nil)
+	x.until(rabbitmqStepSwap)
+	left := x.state()
+	x.rj.Finalizers = nil
+	if err := x.r.Update(ctx, x.rj); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.r.Delete(ctx, x.rj); err != nil {
+		t.Fatal(err)
+	}
+	cluster := &rabbitmqtypes.RabbitmqCluster{}
+	key := types.NamespacedName{Namespace: rmqNS, Name: rmqCluster}
+	if err := x.r.Get(ctx, key, cluster); err != nil {
+		t.Fatal(err)
+	}
+	for i := range cluster.Status.Conditions {
+		cluster.Status.Conditions[i].Status = metav1.ConditionFalse
+	}
+	if err := x.r.Update(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	// The same name does not make it the same RestoreJob.
+	x.rj = rabbitmqRunningRestoreJob(x.rj.Name, rmqApp)
+	x.rj.Namespace, x.rj.UID, x.rj.Finalizers = rmqNS, "uid-2", []string{restoreJobFinalizer}
+	if err := x.r.Create(ctx, x.rj); err != nil {
+		t.Fatal(err)
+	}
+	x.tick()
+	x.tick()
+	if st, err := x.r.storedRabbitmqRestore(ctx, rmqNS, rmqCluster); err != nil || st == nil || st.Step == left.Step {
+		t.Errorf("the first restore is not being undone: %+v (%v), %s", st, err, x.rj.Status.Message)
+	}
+}
+
 // A state whose work is done is not in the way, even if it was not deleted.
 func TestReconcileRabbitmqRestore_VolumesDoneStateLeft(t *testing.T) {
 	x := newRmqRestore(t, 1, nil)

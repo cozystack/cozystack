@@ -41,6 +41,8 @@ type rabbitmqRestoreState struct {
 	Users *rabbitmqAccess `json:"users,omitempty"`
 
 	resourceVersion string
+	// owner is the UID of RestoreJob.
+	owner types.UID
 }
 
 // rabbitmqStateKeyOf names the state after the cluster, so a cluster has one at
@@ -50,7 +52,7 @@ func (r *RestoreJobReconciler) rabbitmqStateKeyOf(namespace, cluster string) typ
 }
 
 func parseRabbitmqRestoreState(secret *corev1.Secret) (*rabbitmqRestoreState, error) {
-	st := &rabbitmqRestoreState{resourceVersion: secret.ResourceVersion}
+	st := &rabbitmqRestoreState{resourceVersion: secret.ResourceVersion, owner: types.UID(secret.Labels[rabbitmqStateLabel])}
 	if err := json.Unmarshal(secret.Data[rabbitmqStateKey], st); err != nil {
 		return nil, fmt.Errorf("read Secret %s/%s: %w", secret.Namespace, secret.Name, err)
 	}

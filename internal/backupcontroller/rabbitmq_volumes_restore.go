@@ -170,6 +170,31 @@ func (r *RestoreJobReconciler) undoRabbitmqRestore(ctx context.Context, rj *back
 	return false, err
 }
 
+// undoOrphanedRabbitmqRestore ends the restore of a RestoreJob that is gone
+// without having been undone: its finalizer was removed by hand. It reports true
+// once the cluster is in no such restore.
+func (r *RestoreJobReconciler) undoOrphanedRabbitmqRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob, cluster string) (bool, error) {
+	if r.StateNamespace == "" {
+		return true, nil
+	}
+	st, err := r.storedRabbitmqRestore(ctx, rj.Namespace, cluster)
+	if err != nil || st == nil || st.owner == rj.UID {
+		return err == nil, err
+	}
+	owner := &backupsv1alpha1.RestoreJob{}
+	err = r.apiReader().Get(ctx, types.NamespacedName{Namespace: rj.Namespace, Name: st.RestoreJob}, owner)
+	if err == nil && owner.UID == st.owner {
+		return true, nil
+	}
+	if client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	now := metav1.Now()
+	return r.undoRabbitmqRestore(ctx, &backupsv1alpha1.RestoreJob{ObjectMeta: metav1.ObjectMeta{
+		Namespace: rj.Namespace, Name: st.RestoreJob, UID: st.owner, DeletionTimestamp: &now,
+	}})
+}
+
 // fillRabbitmqVolumes makes a new volume for each broker and fills it from the
 // artifact while the brokers go on working.
 func (r *RestoreJobReconciler) fillRabbitmqVolumes(

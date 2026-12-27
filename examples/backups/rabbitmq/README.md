@@ -48,7 +48,7 @@ What to expect from a restore:
 - A resize of the application waits until the restore ends.
 - If the brokers don't start on the new volumes, they get the old ones back and the `RestoreJob` fails. Deleting the `RestoreJob` before it ends does the same.
 
-Don't remove the finalizer of a `RestoreJob` by hand. Without it nobody finishes the restore, and the brokers can stay stopped. The progress is kept in the `rabbitmq-restore.<namespace>.rabbitmq-<application>` Secret in the namespace of the controller.
+Don't remove the finalizer of a `RestoreJob` by hand. Without it nobody finishes the restore, and the brokers can stay stopped until the next `RestoreJob` for this application, which first puts that right. The progress is kept in the `rabbitmq-restore.<namespace>.rabbitmq-<application>` Secret in the namespace of the controller.
 
 ## Flow
 

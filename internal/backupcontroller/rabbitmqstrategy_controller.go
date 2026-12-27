@@ -663,6 +663,13 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 		return ctrl.Result{}, err
 	}
 
+	// Before the check below: it is this that may keep the brokers stopped.
+	if done, err := r.undoOrphanedRabbitmqRestore(ctx, restoreJob, rabbitmqClusterName(targetAppName)); err != nil {
+		return ctrl.Result{}, err
+	} else if !done {
+		return r.requeueRabbitmqRestoreWaiting(ctx, restoreJob, "RollingBack", "a RestoreJob removed before it finished left the application on hold; putting that right first")
+	}
+
 	// Precondition: the TARGET broker must be ready to accept a definitions
 	// import. Same gate as backup, on the restore target's cluster.
 	cluster := &rabbitmqtypes.RabbitmqCluster{}
@@ -744,8 +751,11 @@ func (r *RestoreJobReconciler) requeueRabbitmqRestoreWaiting(ctx context.Context
 		Reason:  reason,
 		Message: message,
 	})
-	if err := r.Status().Update(ctx, restoreJob); err != nil {
-		return ctrl.Result{}, err
+	// undoOrphanedRabbitmqRestore stands in for one that is gone.
+	if restoreJob.ResourceVersion != "" {
+		if err := r.Status().Update(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	return ctrl.Result{RequeueAfter: rabbitmqPollInterval}, nil
 }
