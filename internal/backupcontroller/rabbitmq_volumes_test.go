@@ -62,6 +62,8 @@ func (f *fakeBrokers) exec(ctx context.Context, _, pod string, stdin io.Reader, 
 		return f.session(ctx, pod, stdin, stdout)
 	case strings.Contains(line, rabbitmqMarkScript):
 		return f.call(ctx, "mark", pod)
+	case slices.Contains(command, "check_virtual_hosts"):
+		return f.call(ctx, "vhosts", pod)
 	case strings.Contains(line, " eval "):
 		return f.call(ctx, "arm", pod)
 	case line == "cat "+rabbitmqSkipPreStopFile:
@@ -727,6 +729,9 @@ func TestReconcileRabbitmqRestore_Volumes(t *testing.T) {
 	}{
 		{name: "restored", change: func(*rmqRestore) {}, steps: "stop swap start finish done"},
 		{name: "a broker started on an empty volume", change: func(x *rmqRestore) { x.brokers.markers = nil }, steps: "stop swap start rollback done", failure: "does not hold the backup"},
+		{name: "a virtual host does not start", change: func(x *rmqRestore) {
+			x.brokers.fail = map[string]error{"vhosts": errors.New("exit code 69")}
+		}, steps: "stop swap start rollback done", failure: "exit code 69"},
 		{name: "the brokers do not start", change: func(x *rmqRestore) { x.starts = false }, steps: "stop swap start rollback done", failure: "waiting for the brokers to start on the restored volumes"},
 		{name: "the brokers would wait for each other to stop", change: func(x *rmqRestore) { x.brokers.unlabelled = true }, steps: "stop rollback done", failure: "being prepared to stop"},
 	} {
@@ -742,7 +747,7 @@ func TestReconcileRabbitmqRestore_Volumes(t *testing.T) {
 				if slices.Contains([]string{rabbitmqStepSwap, rabbitmqStepStart}, step) && svc.Spec.Selector[rabbitmqRestoringSelector] == "" {
 					t.Fatalf("at step %q clients can reach the brokers", step)
 				}
-				if step == rabbitmqStepStart && !x.starts || step == rabbitmqStepStop && x.brokers.unlabelled {
+				if step == rabbitmqStepStart && (!x.starts || x.brokers.fail != nil && rabbitmqReplicas(x.sts()) > 0) || step == rabbitmqStepStop && x.brokers.unlabelled {
 					x.age()
 				}
 				if !x.tick() {
@@ -1213,8 +1218,7 @@ func TestReconcileRabbitmqRestore_VolumesOneAtATime(t *testing.T) {
 	if err := x.r.Status().Update(ctx, x.rj); err != nil {
 		t.Fatal(err)
 	}
-	// Someone started the brokers by hand.
-	if err := x.r.Patch(ctx, x.sts(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":3}}`))); err != nil {
+	if err := x.r.Patch(ctx, x.sts(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":0}}`))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1237,6 +1241,19 @@ func TestReconcileRabbitmqRestore_VolumesOneAtATime(t *testing.T) {
 	}
 	x.run()
 	x.works("old")
+}
+
+// A state whose work is done is not in the way, even if it was not deleted.
+func TestReconcileRabbitmqRestore_VolumesDoneStateLeft(t *testing.T) {
+	x := newRmqRestore(t, 1, nil)
+	other := x.rj.DeepCopy()
+	other.UID, other.Name = "uid-0", "r0"
+	left := &rabbitmqRestoreState{RestoreJob: "r0", Namespace: rmqNS, Cluster: rmqCluster, Step: rabbitmqStepDone}
+	if err := x.r.saveRabbitmqRestoreState(context.Background(), other, left); err != nil {
+		t.Fatal(err)
+	}
+	x.run()
+	x.works("new")
 }
 
 // A cluster made anew under the same name is not the one being restored.

@@ -189,9 +189,6 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 		return ctrl.Result{}, err
 	}
 	n := rabbitmqReplicas(sts)
-	if want := backup.Spec.DriverMetadata[rabbitmqMetaReplicas]; strconv.Itoa(n) != want {
-		return r.markRestoreJobFailed(ctx, rj, fmt.Sprintf("the backup holds %s brokers and the application has %d; set the same number of replicas and restore again. Nothing was changed", want, n))
-	}
 	if r.StateNamespace == "" {
 		return r.markRestoreJobFailed(ctx, rj, "the backup controller does not know its own namespace and has nowhere to keep the progress of the restore. Nothing was changed")
 	}
@@ -203,6 +200,9 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 		}
 	} else if other != nil {
 		return r.failRabbitmqFill(ctx, rj, n, fmt.Sprintf("RestoreJob %s did not finish with this application; delete it and restore again", other.RestoreJob))
+	}
+	if want := backup.Spec.DriverMetadata[rabbitmqMetaReplicas]; strconv.Itoa(n) != want {
+		return r.markRestoreJobFailed(ctx, rj, fmt.Sprintf("the backup holds %s brokers and the application has %d; set the same number of replicas and restore again. Nothing was changed", want, n))
 	}
 	if err := rabbitmqCanOpen(rabbitmqImage(sts), backup.Spec.DriverMetadata[rabbitmqMetaImage]); err != nil {
 		return r.markRestoreJobFailed(ctx, rj, err.Error()+". Nothing was changed")
@@ -559,18 +559,29 @@ func (r *RestoreJobReconciler) startRestoredRabbitmq(ctx context.Context, rj *ba
 		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "StartingBrokers", "waiting for the brokers to start on the restored volumes")
 	}
 
+	pod := func(i int) string { return fmt.Sprintf("%s-server-%d", st.Cluster, i) }
 	for i := range n {
-		pod := fmt.Sprintf("%s-server-%d", st.Cluster, i)
-		marker, err := r.execPod.output(ctx, ns, pod, nil, "cat", rabbitmqDataDir+"/"+rabbitmqMarkerFile)
-		if err == nil && strings.TrimSpace(marker) != rabbitmqNodeMarker(st.Marker, i) {
-			return r.failRabbitmqSwap(ctx, rj, st, fmt.Sprintf("%s started on a volume that does not hold the backup", pod))
-		}
-		if err == nil && i == 0 {
-			err = r.restoreRabbitmqUsers(ctx, ns, pod, st.Users)
-		}
+		marker, err := r.execPod.output(ctx, ns, pod(i), nil, "cat", rabbitmqDataDir+"/"+rabbitmqMarkerFile)
 		if err != nil {
-			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "SettingUsers", fmt.Sprintf("cannot check and set up the restored broker %s yet: %v", pod, err))
+			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "CheckingBrokers", fmt.Sprintf("cannot check the restored volume of %s yet: %v", pod(i), err))
 		}
+		if strings.TrimSpace(marker) != rabbitmqNodeMarker(st.Marker, i) {
+			return r.failRabbitmqSwap(ctx, rj, st, pod(i)+" started on a volume that does not hold the backup")
+		}
+	}
+	// A broker is ready even if it could not start a virtual host, and its queues
+	// with it.
+	err = inParallel(ctx, n, func(ctx context.Context, i int) error {
+		if out, err := r.execPod.output(ctx, ns, pod(i), nil, "rabbitmq-diagnostics", "-q", "check_virtual_hosts"); err != nil {
+			return fmt.Errorf("%s: %w %s", pod(i), err, strings.TrimSpace(out))
+		}
+		return nil
+	})
+	if err != nil {
+		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "CheckingBrokers", fmt.Sprintf("a virtual host does not run on the restored volumes: %v", err))
+	}
+	if err := r.restoreRabbitmqUsers(ctx, ns, pod(0), st.Users); err != nil {
+		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "SettingUsers", fmt.Sprintf("cannot put back the users yet: %v", err))
 	}
 	inUse, err := r.rabbitmqVolumesInUse(ctx, ns, st, newRabbitmqVolume)
 	if err != nil {
@@ -657,6 +668,7 @@ func (r *RestoreJobReconciler) rollbackRabbitmqVolumes(ctx context.Context, rj *
 // back. The brokers stay stopped, since they would come up empty, and the state
 // is kept, so deleting the RestoreJob goes on with the rollback.
 func (r *RestoreJobReconciler) giveUpRabbitmqRollback(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState, reason string) (ctrl.Result, error) {
+	getLogger(ctx).Info("RabbitMQ rollback is late", "restoreJob", rj.Name, "reason", reason)
 	own, err := r.rabbitmqVolumesInUse(ctx, rj.Namespace, st, oldRabbitmqVolume)
 	if err != nil || own || !rj.DeletionTimestamp.IsZero() {
 		return ctrl.Result{RequeueAfter: rabbitmqPollInterval}, err
