@@ -73,6 +73,11 @@ tests:
       - equal:
           path: spec.cluster.name
           value: pg-test
+      # Only the primary closes the last WAL file of a backup, and the backup
+      # cannot be restored without it.
+      - equal:
+          path: spec.target
+          value: primary
       # The ScheduledBackup must delegate to the barman-cloud plugin, not the
       # deprecated native barmanObjectStore method (removed in CNPG 1.29).
       - equal:

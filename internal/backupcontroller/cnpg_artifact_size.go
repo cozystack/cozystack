@@ -35,7 +35,7 @@ func (r *BackupJobReconciler) cnpgArtifactSizeBytes(
 		logger.Info("cannot measure CNPG backup size", "backupID", backupID, "error", err)
 		return 0
 	}
-	conn, err := r.cnpgS3Connection(ctx, namespace, store)
+	conn, err := r.objectStore().cnpgS3Connection(ctx, namespace, store)
 	if err != nil {
 		logger.Info("cannot resolve S3 credentials to measure CNPG backup size", "backupID", backupID, "error", err)
 		return 0
@@ -61,7 +61,7 @@ func (r *BackupJobReconciler) cnpgArtifactSizeBytes(
 	return total
 }
 
-func (r *BackupJobReconciler) cnpgS3Connection(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate) (s3Connection, error) {
+func (s objectStore) cnpgS3Connection(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate) (s3Connection, error) {
 	var conn s3Connection
 	if store.S3Credentials == nil {
 		return conn, errors.New("barmanObjectStore has no s3Credentials")
@@ -90,10 +90,10 @@ func (r *BackupJobReconciler) cnpgS3Connection(ctx context.Context, namespace st
 		secretKeyKey = defaultS3SecretAccessKeyKey
 	}
 	var err error
-	if conn.AccessKey, err = r.secretValue(ctx, namespace, creds.SecretRef.Name, accessKeyKey); err != nil {
+	if conn.AccessKey, err = s.secretValue(ctx, namespace, creds.SecretRef.Name, accessKeyKey); err != nil {
 		return conn, err
 	}
-	if conn.SecretKey, err = r.secretValue(ctx, namespace, creds.SecretRef.Name, secretKeyKey); err != nil {
+	if conn.SecretKey, err = s.secretValue(ctx, namespace, creds.SecretRef.Name, secretKeyKey); err != nil {
 		return conn, err
 	}
 	if ca := store.EndpointCA; ca != nil && ca.SecretRef.Name != "" && conn.Secure {
@@ -101,7 +101,7 @@ func (r *BackupJobReconciler) cnpgS3Connection(ctx context.Context, namespace st
 		if key == "" {
 			key = defaultEndpointCAKey
 		}
-		pem, err := r.secretValue(ctx, namespace, ca.SecretRef.Name, key)
+		pem, err := s.secretValue(ctx, namespace, ca.SecretRef.Name, key)
 		if err != nil {
 			return conn, err
 		}

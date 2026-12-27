@@ -1234,126 +1234,54 @@ func TestRecoveryBootstrapClusterState_TerminatingCluster(t *testing.T) {
 	})
 }
 
-// TestCNPGBackupWALArchived locks in the gate that defers the destructive
-// in-place purge until the underlying cnpg.io/Backup is in a state that
-// guarantees its closing WAL is in object storage. CNPG only flips
-// Backup.status.phase=completed (and writes endWal) after barman-cloud-
-// backup has confirmed the upload, so checking the two together is what
-// the gate uses; an earlier version of this gate compared
-// Cluster.status.lastArchivedWAL to Backup.status.endWal but
-// lastArchivedWAL is not present on CNPG 1.27.x cluster status, and the
-// gate silently treated the missing field as the empty string and never
-// cleared.
+// The restore deletes the Cluster only when the last WAL file of the backup is
+// in the bucket. The status of the cnpg.io/Backup is not enough: it carries
+// endWal while the file is still on the volume that is about to go.
 func TestCNPGBackupWALArchived(t *testing.T) {
-	const (
-		ns       = "tenant"
-		cluster  = "postgres-pg-src"
-		backupID = "pg-src-adhoc"
-		endWal   = "000000010000000000000004"
-	)
-	mkPlatformBackup := func() *backupsv1alpha1.Backup {
-		return &backupsv1alpha1.Backup{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: backupID},
-			Spec: backupsv1alpha1.BackupSpec{
-				DriverMetadata: map[string]string{
-					cnpgBackupNameKey:  backupID,
-					cnpgClusterNameKey: cluster,
-				},
-			},
-		}
+	const endWal = "000000010000000000000004"
+	key := "tenant/pg/srv/wals/0000000100000000/" + endWal
+	for name, tc := range map[string]struct {
+		phase, end string
+		recorded   string
+		noBackup   bool
+		noName     bool
+		keys       []string
+		listErr    error
+		want       bool
+	}{
+		"stored":                             {phase: "completed", end: endWal, keys: []string{key + ".gz"}, want: true},
+		"stored uncompressed":                {phase: "completed", end: endWal, keys: []string{key}, want: true},
+		"not stored":                         {phase: "completed", end: endWal},
+		"only the label and a partial file":  {phase: "completed", end: endWal, keys: []string{key + ".00000028.backup.gz", key + ".partial"}},
+		"bucket unreadable":                  {phase: "completed", end: endWal, listErr: errors.New("connection refused")},
+		"no endWal":                          {phase: "completed", keys: []string{key}},
+		"still running":                      {phase: "running"},
+		"failed":                             {phase: "failed", end: endWal, keys: []string{key}},
+		"no backup name":                     {phase: "completed", end: endWal, noName: true, keys: []string{key}},
+		"deleted by retention, stored":       {noBackup: true, recorded: endWal, keys: []string{key + ".gz"}, want: true},
+		"deleted by retention, not stored":   {noBackup: true, recorded: endWal},
+		"deleted by retention, not recorded": {noBackup: true, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs := []client.Object{s3CredsSecret("tenant", "creds")}
+			if !tc.noBackup {
+				objs = append(objs, &cnpgtypes.Backup{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "b"},
+					Status:     cnpgtypes.BackupStatus{Phase: tc.phase, EndWal: tc.end},
+				})
+			}
+			backup := &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "b"}}
+			backup.Spec.DriverMetadata = map[string]string{cnpgBackupNameKey: "b", cnpgServerNameKey: "srv", cnpgEndWALKey: tc.recorded}
+			if tc.noName {
+				delete(backup.Spec.DriverMetadata, cnpgBackupNameKey)
+			}
+			r := &RestoreJobReconciler{Client: newCNPGStrategyTestClient(t, objs...), newS3ObjectLister: archiveOf(tc.listErr, tc.keys...)}
+			got, msg, err := r.cnpgBackupWALArchived(context.Background(), backup, newSizedBarmanObjectStore())
+			if err != nil || got != tc.want || msg == "" {
+				t.Errorf("got %v, %q, %v; want %v", got, msg, err, tc.want)
+			}
+		})
 	}
-	mkCNPGBackup := func(phase, end string) *cnpgtypes.Backup {
-		return &cnpgtypes.Backup{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: backupID},
-			Spec:       cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: cluster}},
-			Status:     cnpgtypes.BackupStatus{Phase: phase, EndWal: end},
-		}
-	}
-
-	t.Run("blocks while underlying cnpg.io/Backup is still running", func(t *testing.T) {
-		c := newCNPGStrategyTestClient(t, mkCNPGBackup("running", ""))
-		r := &RestoreJobReconciler{Client: c}
-		ready, msg, err := r.cnpgBackupWALArchived(context.Background(), mkPlatformBackup())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if ready {
-			t.Fatalf("expected not-ready, got ready (%s)", msg)
-		}
-		if msg == "" {
-			t.Errorf("expected human-readable message, got empty")
-		}
-	})
-
-	t.Run("blocks when underlying cnpg.io/Backup is in a failure state", func(t *testing.T) {
-		// Failure state must NOT clear the gate even when endWal somehow has
-		// a value - the failure could mean barman is mid-retry and the
-		// closing WAL upload never landed.
-		c := newCNPGStrategyTestClient(t, mkCNPGBackup("failed", endWal))
-		r := &RestoreJobReconciler{Client: c}
-		ready, _, err := r.cnpgBackupWALArchived(context.Background(), mkPlatformBackup())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if ready {
-			t.Fatalf("expected not-ready for phase=failed")
-		}
-	})
-
-	t.Run("clears when phase=completed and endWal is set", func(t *testing.T) {
-		c := newCNPGStrategyTestClient(t, mkCNPGBackup(cnpgBackupPhaseComplete, endWal))
-		r := &RestoreJobReconciler{Client: c}
-		ready, _, err := r.cnpgBackupWALArchived(context.Background(), mkPlatformBackup())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !ready {
-			t.Fatalf("expected ready when phase=completed and endWal is set")
-		}
-	})
-
-	t.Run("blocks when phase=completed but endWal is still empty", func(t *testing.T) {
-		// Defensive: if a future CNPG version flips phase to completed
-		// before persisting endWal (or a buggy build does), we want the
-		// gate to stay closed rather than proceeding to a destructive
-		// purge against a backup whose closing WAL we cannot prove is
-		// in object storage.
-		c := newCNPGStrategyTestClient(t, mkCNPGBackup(cnpgBackupPhaseComplete, ""))
-		r := &RestoreJobReconciler{Client: c}
-		ready, _, err := r.cnpgBackupWALArchived(context.Background(), mkPlatformBackup())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if ready {
-			t.Fatalf("expected not-ready when endWal is empty")
-		}
-	})
-
-	t.Run("conservative on missing cnpg.io/Backup (treat as ready, retention case)", func(t *testing.T) {
-		c := newCNPGStrategyTestClient(t)
-		r := &RestoreJobReconciler{Client: c}
-		ready, _, err := r.cnpgBackupWALArchived(context.Background(), mkPlatformBackup())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !ready {
-			t.Fatalf("expected ready when underlying cnpg.io/Backup is gone (retention)")
-		}
-	})
-
-	t.Run("blocks when driverMetadata is missing the backup name", func(t *testing.T) {
-		c := newCNPGStrategyTestClient(t)
-		r := &RestoreJobReconciler{Client: c}
-		platform := mkPlatformBackup()
-		delete(platform.Spec.DriverMetadata, cnpgBackupNameKey)
-		ready, _, err := r.cnpgBackupWALArchived(context.Background(), platform)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if ready {
-			t.Fatalf("expected not-ready when driverMetadata is missing the backup name")
-		}
-	})
 }
 
 // TestSetCNPGRestoreHRSuspended locks in the toggle helper used by the
@@ -1871,7 +1799,7 @@ func TestReconcileCNPG_RecordsTheLiveClusterFlavor(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 				Spec: strategyv1alpha1.CNPGSpec{
 					Template: strategyv1alpha1.CNPGTemplate{
-						BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+						BarmanObjectStore: archiveTemplate("s3://bucket/"),
 					},
 				},
 			}
@@ -1887,10 +1815,10 @@ func TestReconcileCNPG_RecordsTheLiveClusterFlavor(t *testing.T) {
 					backupsv1alpha1.OwningJobNamespaceLabel: job.Namespace,
 				}, Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "job-uid"}},
 				Spec:   cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: clusterName}},
-				Status: cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete},
+				Status: cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete, EndWal: "000000010000000000000003"},
 			}
 			c := newCNPGStrategyTestClient(t, job, strategy, app, cluster, cnpgBackup)
-			r := &BackupJobReconciler{Client: c, Interface: cnpgDynamicFor(t, cluster)}
+			r := &BackupJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: cnpgDynamicFor(t, cluster)}
 			resolved := &ResolvedBackupConfig{
 				StrategyRef: corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: strategy.Name},
 			}
@@ -2040,7 +1968,7 @@ func TestApplyClusterPluginBackup_PreservesLiveServerName(t *testing.T) {
 				cluster.Annotations = map[string]string{cnpgRestoredServerNameAnnotation: tc.restored}
 			}
 			c := newCNPGStrategyTestClient(t, cluster)
-			r := &BackupJobReconciler{Client: c, Interface: cnpgDynamicFor(t, cluster)}
+			r := &BackupJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: cnpgDynamicFor(t, cluster)}
 			tmpl := &strategyv1alpha1.CNPGTemplate{
 				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/x/"},
 			}
@@ -2135,7 +2063,7 @@ func TestReconcileCNPG_RecreatedAppArchivesUnderAFreshPrefix(t *testing.T) {
 		cluster.Spec.Plugins = plugins
 
 		c := newCNPGStrategyTestClient(t, job, strategy, app, cluster)
-		r := &BackupJobReconciler{Client: c, Interface: cnpgDynamicFor(t, cluster)}
+		r := &BackupJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: cnpgDynamicFor(t, cluster)}
 		resolved := &ResolvedBackupConfig{StrategyRef: corev1.TypedLocalObjectReference{
 			APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: strategy.Name,
 		}}
@@ -2206,7 +2134,7 @@ func TestApplyClusterPluginBackup_PatchesExistingCluster(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "postgres-app", UID: "cluster-uid-123"},
 	}
 	c := newCNPGStrategyTestClient(t, cluster)
-	r := &BackupJobReconciler{Client: c, Interface: cnpgDynamicFor(t, cluster)}
+	r := &BackupJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: cnpgDynamicFor(t, cluster)}
 	tmpl := &strategyv1alpha1.CNPGTemplate{
 		BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{
 			DestinationPath: "s3://bucket/x/",
@@ -2488,7 +2416,7 @@ func TestReconcileCNPG_BackupPhaseOutcome(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 				Spec: strategyv1alpha1.CNPGSpec{
 					Template: strategyv1alpha1.CNPGTemplate{
-						BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+						BarmanObjectStore: archiveTemplate("s3://bucket/"),
 					},
 				},
 			}
@@ -2501,10 +2429,10 @@ func TestReconcileCNPG_BackupPhaseOutcome(t *testing.T) {
 					backupsv1alpha1.OwningJobNamespaceLabel: job.Namespace,
 				}, Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "job-uid"}},
 				Spec:   cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: clusterName}},
-				Status: cnpgtypes.BackupStatus{Phase: tc.phase, Error: tc.errText},
+				Status: cnpgtypes.BackupStatus{Phase: tc.phase, Error: tc.errText, EndWal: "000000010000000000000003"},
 			}
 			c := newCNPGStrategyTestClient(t, job, strategy, newPostgresApp(appName, ns), cluster, cnpgBackup)
-			r := &BackupJobReconciler{Client: c, Interface: cnpgDynamicFor(t, cluster)}
+			r := &BackupJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: cnpgDynamicFor(t, cluster)}
 			resolved := &ResolvedBackupConfig{
 				StrategyRef: corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: strategy.Name},
 			}
@@ -2599,7 +2527,7 @@ func newAttachedObjectStoreFixture(t *testing.T, startedAt time.Time, liveDestin
 		newRolloutInstancePod(time.Now().Add(-time.Hour)))
 	store := &cnpgtypes.ObjectStore{
 		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: rolloutCluster},
-		Spec:       cnpgtypes.ObjectStoreSpec{Configuration: cnpgtypes.BarmanObjectStoreConfiguration{DestinationPath: liveDestination}},
+		Spec:       cnpgtypes.ObjectStoreSpec{Configuration: *buildBarmanObjectStore(archiveTemplate(liveDestination), "")},
 	}
 	if err := f.c.Create(context.Background(), store); err != nil {
 		t.Fatalf("seed ObjectStore: %v", err)
@@ -2635,7 +2563,7 @@ func (f *cnpgRolloutFixture) seedCNPGBackup(name, owner, cluster, phase string) 
 	b := &cnpgtypes.Backup{
 		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: name, Labels: backupLabels, CreationTimestamp: metav1.NewTime(time.Now())},
 		Spec:       cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: cluster}},
-		Status:     cnpgtypes.BackupStatus{Phase: phase},
+		Status:     cnpgtypes.BackupStatus{Phase: phase, EndWal: "000000010000000000000003"},
 	}
 	if err := f.c.Create(context.Background(), b); err != nil {
 		f.t.Fatalf("seed cnpg.io/Backup %s: %v", name, err)
@@ -3293,7 +3221,7 @@ func (f *cnpgRolloutFixture) addJobWithDestination(name, destination string) fun
 	strategy := &strategyv1alpha1.CNPG{
 		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy-" + name},
 		Spec: strategyv1alpha1.CNPGSpec{Template: strategyv1alpha1.CNPGTemplate{
-			BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: destination},
+			BarmanObjectStore: archiveTemplate(destination),
 		}},
 	}
 	if err := f.c.Create(ctx, strategy); err != nil {
@@ -3455,7 +3383,7 @@ func TestReconcileCNPG_UnchangedWriteClaimsTheDestinationForTheRollout(t *testin
 	store := &cnpgtypes.ObjectStore{
 		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: rolloutCluster,
 			Annotations: map[string]string{cnpgDestinationWrittenByAnnotation: "bj-old"}},
-		Spec: cnpgtypes.ObjectStoreSpec{Configuration: cnpgtypes.BarmanObjectStoreConfiguration{DestinationPath: "s3://bucket/"}},
+		Spec: cnpgtypes.ObjectStoreSpec{Configuration: *buildBarmanObjectStore(archiveTemplate("s3://bucket/"), "")},
 	}
 	if err := f.c.Create(context.Background(), store); err != nil {
 		t.Fatalf("seed ObjectStore: %v", err)
@@ -3518,7 +3446,7 @@ func TestReconcileCNPG_ClaimOfAJobWithEarlierJobsBackupHolds(t *testing.T) {
 			},
 		},
 		Spec:   cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: rolloutCluster}},
-		Status: cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete},
+		Status: cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete, EndWal: "000000010000000000000003"},
 	}
 	if err := f.c.Create(context.Background(), b); err != nil {
 		t.Fatalf("seed leftover cnpg.io/Backup: %v", err)
@@ -4513,7 +4441,7 @@ func newCNPGRolloutFixture(t *testing.T, j *backupsv1alpha1.BackupJob, cluster *
 	strategy := &strategyv1alpha1.CNPG{
 		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 		Spec: strategyv1alpha1.CNPGSpec{Template: strategyv1alpha1.CNPGTemplate{
-			BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+			BarmanObjectStore: archiveTemplate("s3://bucket/"),
 		}},
 	}
 	objs := []client.Object{j, strategy, newPostgresApp(rolloutApp, rolloutNS), cluster}
@@ -4524,7 +4452,7 @@ func newCNPGRolloutFixture(t *testing.T, j *backupsv1alpha1.BackupJob, cluster *
 	return &cnpgRolloutFixture{
 		t: t,
 		c: c,
-		r: &BackupJobReconciler{Client: c, Interface: cnpgDynamicFor(t, cluster)},
+		r: &BackupJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: cnpgDynamicFor(t, cluster)},
 		resolved: &ResolvedBackupConfig{StrategyRef: corev1.TypedLocalObjectReference{
 			APIGroup: &strategyGroup,
 			Kind:     strategyv1alpha1.CNPGStrategyKind,
@@ -5081,7 +5009,7 @@ func TestReconcileCNPGRestore_RepeatInPlacePurgesStaleRecoveryCluster(t *testing
 		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 		Spec: strategyv1alpha1.CNPGSpec{
 			Template: strategyv1alpha1.CNPGTemplate{
-				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+				BarmanObjectStore: archiveTemplate("s3://bucket/"),
 			},
 		},
 	}
@@ -5122,7 +5050,7 @@ func TestReconcileCNPGRestore_RepeatInPlacePurgesStaleRecoveryCluster(t *testing
 		stale := metav1.NewTime(startedAt.Add(-time.Hour))
 		c := newCNPGStrategyTestClient(t, backup, mkRestoreJob(), strategy, cnpgBackup,
 			newPostgresApp(appName, ns), mkRecoveryCluster(stale), mkClusterPVC())
-		r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+		r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 		rj := &backupsv1alpha1.RestoreJob{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -5156,7 +5084,7 @@ func TestReconcileCNPGRestore_RepeatInPlacePurgesStaleRecoveryCluster(t *testing
 		app.Spec.Bootstrap.NewServerName = restoredServerName(clusterName, rjSeed.UID)
 		c := newCNPGStrategyTestClient(t, backup, rjSeed, strategy, cnpgBackup,
 			app, mkRecoveryCluster(fresh))
-		r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+		r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 		rj := &backupsv1alpha1.RestoreJob{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -5190,7 +5118,7 @@ func TestReconcileCNPGRestore_RepeatInPlacePurgesStaleRecoveryCluster(t *testing
 		app.Spec.Bootstrap.OldName = "manual-source"
 		c := newCNPGStrategyTestClient(t, backup, mkRestoreJob(), strategy, cnpgBackup,
 			app, mkRecoveryCluster(fresh), mkClusterPVC())
-		r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+		r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 		rj := &backupsv1alpha1.RestoreJob{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -5212,7 +5140,7 @@ func TestReconcileCNPGRestore_RepeatInPlacePurgesStaleRecoveryCluster(t *testing
 		other.Annotations = map[string]string{cnpgRestoredServerNameAnnotation: clusterName + "-restore-0123456789abcdef"}
 		c := newCNPGStrategyTestClient(t, backup, mkRestoreJob(), strategy, cnpgBackup,
 			newPostgresApp(appName, ns), other, mkClusterPVC())
-		r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+		r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 		rj := &backupsv1alpha1.RestoreJob{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -5236,7 +5164,7 @@ func TestReconcileCNPGRestore_RepeatInPlacePurgesStaleRecoveryCluster(t *testing
 		stale := metav1.NewTime(startedAt.Add(-time.Hour))
 		c := newCNPGStrategyTestClient(t, backup, mkRestoreJob(), strategy, cnpgBackup,
 			newPostgresApp(appName, ns), mkRecoveryCluster(stale), mkClusterPVC())
-		r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+		r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 		rj := &backupsv1alpha1.RestoreJob{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -5326,7 +5254,7 @@ func TestReconcileCNPGRestore_MalformedOptionsWithRecoveryTime(t *testing.T) {
 	strategy := &strategyv1alpha1.CNPG{
 		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 		Spec: strategyv1alpha1.CNPGSpec{Template: strategyv1alpha1.CNPGTemplate{
-			BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+			BarmanObjectStore: archiveTemplate("s3://bucket/"),
 		}},
 	}
 	cnpgBackup := &cnpgtypes.Backup{
@@ -5368,7 +5296,7 @@ func TestReconcileCNPGRestore_MalformedOptionsWithRecoveryTime(t *testing.T) {
 				app.Spec.Bootstrap.RecoveryTime = tc.startedFor
 			}
 			c := newCNPGStrategyTestClient(t, backup, rj, strategy, cnpgBackup, app, liveCluster)
-			r := &RestoreJobReconciler{Client: c, APIReader: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+			r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, APIReader: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 			if tc.staleApp {
 				r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -5452,7 +5380,7 @@ func TestReconcileCNPGRestore_MalformedOptionsWithRecoveryTime(t *testing.T) {
 			}
 			_ = unstructured.SetNestedField(hr.Object, !tc.stoppedPass && !tc.helmBusy, "spec", "suspend")
 			dyn := dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t), hr)
-			r := &RestoreJobReconciler{Client: c, Interface: dyn, Recorder: record.NewFakeRecorder(10)}
+			r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dyn, Recorder: record.NewFakeRecorder(10)}
 			suspended := func() bool {
 				t.Helper()
 				got, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, hr.GetName(), metav1.GetOptions{})
@@ -5576,7 +5504,7 @@ func TestReconcileCNPGRestore_RefusesCrossFlavorRestore(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 		Spec: strategyv1alpha1.CNPGSpec{
 			Template: strategyv1alpha1.CNPGTemplate{
-				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+				BarmanObjectStore: archiveTemplate("s3://bucket/"),
 			},
 		},
 	}
@@ -5636,7 +5564,7 @@ func TestReconcileCNPGRestore_RefusesCrossFlavorRestore(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: clusterName + "-1", Labels: map[string]string{cnpgClusterLabel: clusterName}},
 			}
 			c := newCNPGStrategyTestClient(t, backup, restoreJob, strategy, cnpgBackup, target, liveCluster, pvc)
-			r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+			r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 			rj := &backupsv1alpha1.RestoreJob{}
 			if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -5764,7 +5692,7 @@ func TestReconcileCNPGRestore_HealthyClusterSucceeds(t *testing.T) {
 
 	c := newCNPGStrategyTestClient(t, backup, restoreJob, strategy, newPostgresApp(appName, ns), healthyCluster)
 	rec := record.NewFakeRecorder(10)
-	r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: rec}
+	r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: rec}
 
 	// A healthy recovery now converges in two reconciles: the first latches
 	// RecoveryConverged durably and requeues, the second disables bootstrap and
@@ -5874,7 +5802,7 @@ func TestReconcileCNPGRestore_HealthyDisablesBootstrap(t *testing.T) {
 	}
 
 	c := newCNPGStrategyTestClient(t, backup, restoreJob, strategy, app, healthyCluster)
-	r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+	r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 	got := reconcileCNPGRestoreToTerminal(t, ctx, r, c, backup, ns, "rj")
 	if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
@@ -5981,7 +5909,7 @@ func TestReconcileCNPGRestore_BootstrapDisableFailsPastDeadline(t *testing.T) {
 			},
 		}).
 		Build()
-	r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+	r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 	rj := &backupsv1alpha1.RestoreJob{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -6093,7 +6021,7 @@ func TestReconcileCNPGRestore_BootstrapDisableTransientErrorRequeues(t *testing.
 		}).
 		Build()
 	rec := record.NewFakeRecorder(10)
-	r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: rec}
+	r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: rec}
 
 	rj := &backupsv1alpha1.RestoreJob{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -6222,7 +6150,7 @@ func TestReconcileCNPGRestore_BootstrapDisableShortTimeoutHonorsGraceFloor(t *te
 			},
 		}).
 		Build()
-	r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+	r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 	rj := &backupsv1alpha1.RestoreJob{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
@@ -6539,6 +6467,7 @@ func newCNPGStrategyTestClient(t *testing.T, objs ...client.Object) client.Clien
 	return clientfake.NewClientBuilder().
 		WithScheme(s).
 		WithObjects(objs...).
+		WithObjects(archiveSecrets(objs)...).
 		WithStatusSubresource(&backupsv1alpha1.BackupJob{}, &backupsv1alpha1.RestoreJob{}, &backupsv1alpha1.Backup{}).
 		WithIndex(&corev1.Event{}, cnpgEventInvolvedUIDField, func(o client.Object) []string {
 			return []string{string(o.(*corev1.Event).InvolvedObject.UID)}
@@ -6728,7 +6657,7 @@ func TestReconcileCNPGRestore_PinsTheRequestedBackup(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 		Spec: strategyv1alpha1.CNPGSpec{
 			Template: strategyv1alpha1.CNPGTemplate{
-				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+				BarmanObjectStore: archiveTemplate("s3://bucket/"),
 			},
 		},
 	}
@@ -6763,7 +6692,7 @@ func TestReconcileCNPGRestore_PinsTheRequestedBackup(t *testing.T) {
 		}
 		c := newCNPGStrategyTestClient(t, objs...)
 		recorder := record.NewFakeRecorder(10)
-		r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: recorder}
+		r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: recorder}
 		rj := &backupsv1alpha1.RestoreJob{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, rj); err != nil {
 			t.Fatalf("get seeded RestoreJob: %v", err)
@@ -6874,7 +6803,7 @@ func TestReconcileCNPGRestore_RefusesCrossMajorRestore(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 		Spec: strategyv1alpha1.CNPGSpec{
 			Template: strategyv1alpha1.CNPGTemplate{
-				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+				BarmanObjectStore: archiveTemplate("s3://bucket/"),
 			},
 		},
 	}
@@ -6963,6 +6892,7 @@ func TestReconcileCNPGRestore_RefusesCrossMajorRestore(t *testing.T) {
 			c := clientfake.NewClientBuilder().
 				WithScheme(s).
 				WithObjects(objs...).
+				WithObjects(archiveSecrets(objs)...).
 				WithStatusSubresource(&backupsv1alpha1.BackupJob{}, &backupsv1alpha1.RestoreJob{}, &backupsv1alpha1.Backup{}).
 				WithInterceptorFuncs(interceptor.Funcs{
 					Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -6971,7 +6901,7 @@ func TestReconcileCNPGRestore_RefusesCrossMajorRestore(t *testing.T) {
 					},
 				}).
 				Build()
-			r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+			r := &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
 
 			live := &backupsv1alpha1.RestoreJob{}
 			if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, live); err != nil {
@@ -7055,7 +6985,7 @@ func (f *cnpgRolloutFixture) completeOwnBackup(edit func(b *cnpgtypes.Backup)) {
 		if edit != nil {
 			edit(b)
 		}
-		b.Status.Phase = cnpgBackupPhaseComplete
+		b.Status.Phase, b.Status.EndWal = cnpgBackupPhaseComplete, "000000010000000000000003"
 		if err := f.c.Update(context.Background(), b); err != nil {
 			f.t.Fatalf("complete cnpg.io/Backup: %v", err)
 		}
@@ -7099,6 +7029,7 @@ func TestReconcileCNPG_ArtifactNamesTheDestinationItsBackupWasCreatedWith(t *tes
 		t.Fatalf("%s on the created cnpg.io/Backup = %q, want %q", cnpgWrittenDestinationAnnotation, got, want)
 	}
 
+	f.create(s3CredsSecret(rolloutNS, "creds-one"))
 	f.setStrategyDestination("s3://edited/", "https://s3.two", "creds-two")
 	j.Annotations = map[string]string{cnpgWrittenDestinationAnnotation: `{"destinationPath":"s3://tenant/","endpointURL":"https://tenant","s3SecretRef":"creds-one"}`}
 	if err := f.c.Update(context.Background(), j); err != nil {
@@ -7126,7 +7057,7 @@ func TestReconcileCNPG_ArtifactNamesTheDestinationItsBackupWasCreatedWith(t *tes
 func TestReconcileCNPG_ArtifactNamesTheServerNameItsBackupWasCreatedWith(t *testing.T) {
 	f := newAttachedObjectStoreFixture(t, time.Now(), "s3://bucket/")
 	_, backups := f.pass()
-	want := `{"destinationPath":"s3://bucket/","serverName":"` + rolloutCluster + `","access":{}}`
+	want := `{"destinationPath":"s3://bucket/","s3SecretRef":"` + archiveSecret + `","serverName":"` + rolloutCluster + `","access":{}}`
 	if len(backups) != 1 || backups[0].Annotations[cnpgWrittenDestinationAnnotation] != want {
 		t.Fatalf("cnpg.io/Backups after the first pass = %+v, want one recording %s", backups, want)
 	}
@@ -7150,7 +7081,7 @@ func TestReconcileCNPG_ArtifactOfARecordWithoutServerName(t *testing.T) {
 	f.pass()
 	f.observeCNPG(newRolloutCluster(cnpgClusterHealthyPhase, buildBarmanPlugin(rolloutCluster, "live-server")))
 	f.completeOwnBackup(func(b *cnpgtypes.Backup) {
-		b.Annotations[cnpgWrittenDestinationAnnotation] = `{"destinationPath":"s3://bucket/"}`
+		b.Annotations[cnpgWrittenDestinationAnnotation] = `{"destinationPath":"s3://bucket/","s3SecretRef":"` + archiveSecret + `"}`
 	})
 	j, _ := f.pass()
 	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded {
@@ -7161,21 +7092,32 @@ func TestReconcileCNPG_ArtifactOfARecordWithoutServerName(t *testing.T) {
 	}
 }
 
-// A strategy without credentials records none, and the artifact names none.
+// A strategy without credentials records none. The archive cannot be read
+// then, so the job must not report the backup as good.
 func TestReconcileCNPG_ArtifactOfARecordWithoutCredentials(t *testing.T) {
 	f := newAttachedObjectStoreFixture(t, time.Now(), "s3://bucket/")
-	if _, backups := f.pass(); len(backups) != 1 || backups[0].Annotations[cnpgWrittenDestinationAnnotation] != `{"destinationPath":"s3://bucket/","serverName":"`+rolloutCluster+`","access":{}}` {
-		t.Fatalf("cnpg.io/Backups after the first pass = %+v, want one recording only s3://bucket/", backups)
+	strategy := &strategyv1alpha1.CNPG{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Name: "cnpg-strategy"}, strategy); err != nil {
+		t.Fatal(err)
 	}
-	f.setStrategyDestination("s3://edited/", "https://s3.two", "creds-two")
+	strategy.Spec.Template.BarmanObjectStore.S3Credentials = nil
+	if err := f.c.Update(context.Background(), strategy); err != nil {
+		t.Fatal(err)
+	}
+	store := f.liveObjectStore()
+	store.Spec.Configuration.S3Credentials = nil
+	if err := f.c.Update(context.Background(), store); err != nil {
+		t.Fatal(err)
+	}
+	if _, backups := f.pass(); len(backups) != 1 || backups[0].Annotations[cnpgWrittenDestinationAnnotation] != `{"destinationPath":"s3://bucket/","serverName":"`+rolloutCluster+`","access":{}}` {
+		t.Fatalf("cnpg.io/Backups = %+v, want one recording only s3://bucket/", backups)
+	}
+	f.setStrategyDestination("s3://edited/", "https://s3.two", archiveSecret)
 	f.completeOwnBackup(nil)
 	j, _ := f.pass()
-	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded {
-		t.Fatalf("phase = %q (%s), want Succeeded", j.Status.Phase, j.Status.Message)
-	}
-	md := f.artifact().Spec.DriverMetadata
-	if _, ok := md[cnpgS3SecretRefKey]; ok || md[cnpgDestinationPathKey] != "s3://bucket/" || md[cnpgEndpointURLKey] != "" {
-		t.Fatalf("artifact driver metadata = %v, want s3://bucket/ with no endpoint and no credentials", md)
+	cond := apimeta.FindStatusCondition(j.Status.Conditions, backupCondClosingWALArchived)
+	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseSucceeded || cond == nil || !strings.Contains(cond.Message, "no s3Credentials") {
+		t.Fatalf("phase = %q, %s = %+v; want a job waiting for an archive it can read", j.Status.Phase, backupCondClosingWALArchived, cond)
 	}
 }
 
@@ -7574,7 +7516,7 @@ func TestReconcileCNPGRestore_WaitsForTheTargetsFirstInstall(t *testing.T) {
 		strategy := &strategyv1alpha1.CNPG{
 			ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
 			Spec: strategyv1alpha1.CNPGSpec{Template: strategyv1alpha1.CNPGTemplate{
-				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://bucket/"},
+				BarmanObjectStore: archiveTemplate("s3://bucket/"),
 			}},
 		}
 		cnpgBackup := &cnpgtypes.Backup{
@@ -7602,7 +7544,7 @@ func TestReconcileCNPGRestore_WaitsForTheTargetsFirstInstall(t *testing.T) {
 		hr := newTestHelmRelease(ns, hrName)
 		setHelmReleaseState(hr, metav1.ConditionUnknown, "Progressing", "Running 'install' action with timeout of 10m0s", "pending-install")
 		dyn := dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t), hr)
-		return &RestoreJobReconciler{Client: c, Interface: dyn, Recorder: record.NewFakeRecorder(20)}, c, dyn, backup
+		return &RestoreJobReconciler{Client: c, newS3ObjectLister: fullArchive, Interface: dyn, Recorder: record.NewFakeRecorder(20)}, c, dyn, backup
 	}
 	pass := func(t *testing.T, r *RestoreJobReconciler, c client.Client, backup *backupsv1alpha1.Backup) (ctrl.Result, *backupsv1alpha1.RestoreJob) {
 		t.Helper()
@@ -7643,6 +7585,28 @@ func TestReconcileCNPGRestore_WaitsForTheTargetsFirstInstall(t *testing.T) {
 			t.Fatalf("target app patched for recovery while its install runs")
 		}
 	}
+
+	// Without the last WAL file the recovery cannot finish, so the data of the
+	// target is not touched, however long the file has been missing.
+	t.Run("a backup without its last WAL file leaves the target untouched", func(t *testing.T) {
+		r, c, dyn, backup := setup(t, time.Now())
+		r.newS3ObjectLister = archiveOf(nil)
+		_, rj := pass(t, r, c, backup)
+		targetUntouched(t, c, dyn)
+		cond := apimeta.FindStatusCondition(rj.Status.Conditions, restoreCondWALArchiveReady)
+		if cond == nil || cond.Status != metav1.ConditionFalse {
+			t.Fatalf("%s = %+v, want False", restoreCondWALArchiveReady, cond)
+		}
+		cond.LastTransitionTime = metav1.NewTime(time.Now().Add(-cnpgWALArchiveDeadline - time.Minute))
+		if err := c.Status().Update(ctx, rj); err != nil {
+			t.Fatal(err)
+		}
+		_, rj = pass(t, r, c, backup)
+		targetUntouched(t, c, dyn)
+		if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "000000010000000000000003") {
+			t.Fatalf("phase = %q (%s), want Failed naming the WAL file", rj.Status.Phase, rj.Status.Message)
+		}
+	})
 
 	t.Run("waits while the install runs, then restores", func(t *testing.T) {
 		r, c, dyn, backup := setup(t, time.Now())
