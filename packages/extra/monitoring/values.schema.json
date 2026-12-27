@@ -868,9 +868,6 @@
           "type": "object",
           "default": {
             "cluster": "cozystack"
-          },
-          "additionalProperties": {
-            "type": "string"
           }
         },
         "remoteWrite": {
