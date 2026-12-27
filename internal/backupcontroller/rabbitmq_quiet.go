@@ -57,8 +57,16 @@ func newPodExecutor(cfg *rest.Config, clientset kubernetes.Interface) podExecuto
 	}
 }
 
-// output runs a command and returns what it wrote to its standard output.
+// rabbitmqCommandTimeout bounds one command in a broker. rabbitmqctl alone takes
+// up to half a minute to start in a broker with little CPU.
+const rabbitmqCommandTimeout = time.Minute
+
+// output runs a command and returns what it wrote to its standard output. One
+// that hangs would hold up the jobs of every other application, so its time is
+// limited.
 func (e podExecutor) output(ctx context.Context, namespace, pod string, stdin io.Reader, command ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, rabbitmqCommandTimeout)
+	defer cancel()
 	var stdout bytes.Buffer
 	err := e(ctx, namespace, pod, stdin, &stdout, command...)
 	return stdout.String(), err

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -28,14 +29,14 @@ import (
 
 const (
 	rabbitmqMetaPrefix = "rabbitmq.strategy.backups.cozystack.io/"
-	// rabbitmqVolumesStepAnnotation records on a BackupJob or RestoreJob how far
-	// its driver got.
-	rabbitmqVolumesStepAnnotation = rabbitmqMetaPrefix + "volumes-step"
+	// rabbitmqVolumesCondition records on a BackupJob how far its driver got; its
+	// reason is one of the steps below.
+	rabbitmqVolumesCondition = "VolumesSnapshotted"
 	// rabbitmqStepPause is set before clients are disconnected. A reconcile that
 	// finds it follows a driver that died in the pause.
-	rabbitmqStepPause = "pause"
+	rabbitmqStepPause = "ClientsPaused"
 	// rabbitmqStepStore means the snapshots are cut and clients are back.
-	rabbitmqStepStore = "store"
+	rabbitmqStepStore = "SnapshotsCut"
 
 	// Recorded on a Backup of volumes, and what a restore of it relies on.
 	rabbitmqMetaReplicas = rabbitmqMetaPrefix + "volumes-replicas"
@@ -197,7 +198,7 @@ func (r *BackupJobReconciler) storeRabbitmqVolumes(
 	ctx context.Context, j *backupsv1alpha1.BackupJob, resolved *ResolvedBackupConfig,
 	strategy *strategyv1alpha1.Rabbitmq, app map[string]any, artifactURI string,
 ) (ctrl.Result, error) {
-	if j.Annotations[rabbitmqVolumesStepAnnotation] == rabbitmqStepPause {
+	if rabbitmqVolumesStep(j) == rabbitmqStepPause {
 		return r.failRabbitmqVolumes(ctx, j, "", nil, "the backup controller was restarted while the snapshots were being cut; clients were let in, run the backup again")
 	}
 
@@ -232,6 +233,9 @@ func (r *BackupJobReconciler) storeRabbitmqVolumes(
 
 		renderCtx := rabbitmqRenderContext(app, j.Spec.ApplicationRef.Name, j.Namespace, rabbitmqModeBackup, j.Name, artifactURI, resolved.Parameters, nil)
 		job, err := r.ensureRabbitmqVolumeStoreJob(ctx, j, strategy, sts, renderCtx, n)
+		if isTransientAPIError(err) {
+			return ctrl.Result{}, err
+		}
 		if err != nil {
 			return r.failRabbitmqVolumes(ctx, j, artifactURI, podSpec, fmt.Sprintf("cannot store the volume of broker %d: %v", n, err))
 		}
@@ -254,6 +258,9 @@ func (r *BackupJobReconciler) storeRabbitmqVolumes(
 	}
 
 	artifact, err := r.createRabbitmqVolumesBackup(ctx, j, resolved, sts, artifactURI, podSpec, n, takenAt)
+	if errors.Is(err, errBackupNameTaken) {
+		return r.failRabbitmqVolumes(ctx, j, artifactURI, podSpec, err.Error())
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -477,8 +484,29 @@ func (r *BackupJobReconciler) deleteRabbitmqVolumesObjects(ctx context.Context, 
 	return nil
 }
 
+func rabbitmqVolumesStep(j *backupsv1alpha1.BackupJob) string {
+	if c := apimeta.FindStatusCondition(j.Status.Conditions, rabbitmqVolumesCondition); c != nil {
+		return c.Reason
+	}
+	return ""
+}
+
 func (r *BackupJobReconciler) setRabbitmqVolumesStep(ctx context.Context, j *backupsv1alpha1.BackupJob, step string) error {
-	base := j.DeepCopy()
-	metav1.SetMetaDataAnnotation(&j.ObjectMeta, rabbitmqVolumesStepAnnotation, step)
-	return r.Patch(ctx, j, client.MergeFrom(base))
+	c := metav1.Condition{
+		Type: rabbitmqVolumesCondition, Status: metav1.ConditionFalse, Reason: step,
+		Message: "clients are disconnected while the volumes are snapshotted",
+	}
+	if step == rabbitmqStepStore {
+		c.Status, c.Message = metav1.ConditionTrue, "the volumes are snapshotted and clients are let in"
+	}
+	apimeta.SetStatusCondition(&j.Status.Conditions, c)
+	return r.Status().Update(ctx, j)
+}
+
+// isTransientAPIError tells an error of the API server that may pass from one
+// that will not.
+func isTransientAPIError(err error) bool {
+	var network net.Error
+	return apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsTooManyRequests(err) ||
+		apierrors.IsInternalError(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsConflict(err) || errors.As(err, &network)
 }

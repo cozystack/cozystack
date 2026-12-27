@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,18 +30,16 @@ import (
 	"github.com/cozystack/cozystack/internal/backupcontroller/rabbitmqtypes"
 )
 
-// The steps of a restore of volumes, in order. Until rabbitmqStepStop nothing
-// of the running cluster is touched. The step is recorded before its work
-// starts, and every step can be run again.
+// The steps of a restore of volumes, in order. Before rabbitmqStepStop there is
+// no state, and nothing of the running cluster is touched. The step is recorded
+// before its work starts, and every step can be run again.
 const (
 	rabbitmqStepStop     = "stop"
 	rabbitmqStepSwap     = "swap"
 	rabbitmqStepStart    = "start"
 	rabbitmqStepFinish   = "finish"
 	rabbitmqStepRollback = "rollback"
-
-	// rabbitmqVolumesPlanAnnotation holds a rabbitmqVolumesPlan.
-	rabbitmqVolumesPlanAnnotation = rabbitmqMetaPrefix + "volumes-plan"
+	rabbitmqStepDone     = "done"
 
 	// rabbitmqPauseLabel stops the cluster operator from undoing the scale-down.
 	rabbitmqPauseLabel = "rabbitmq.com/pauseReconciliation"
@@ -49,20 +48,23 @@ const (
 	// passwords of the backup.
 	rabbitmqRestoringSelector = "backups.cozystack.io/restoring"
 
-	rabbitmqUsersKey = "definitions.json"
+	// rabbitmqSkipPreStopLabel is how the cluster operator stops a whole cluster.
+	// Otherwise a broker does not stop while its queues would lose their
+	// majority, and the last ones wait for days for those already gone.
+	rabbitmqSkipPreStopLabel = "skipPreStopChecks"
+	rabbitmqSkipPreStopFile  = "/etc/pod-info/skipPreStopChecks"
 
 	rabbitmqStopTimeout  = 10 * time.Minute
 	rabbitmqStartTimeout = 20 * time.Minute
+	// rabbitmqRollbackTimeout covers one stop and one start.
+	rabbitmqRollbackTimeout = rabbitmqStopTimeout + rabbitmqStartTimeout
+	// rabbitmqLabelTimeout is how long a rollback waits for brokers, some of
+	// which may be broken, to learn that they can stop without the others.
+	rabbitmqLabelTimeout = 3 * time.Minute
 )
 
-// rabbitmqVolumesPlan is what exchanging the volumes, and exchanging them back,
-// needs to know once the claims are gone.
-type rabbitmqVolumesPlan struct {
-	Since   metav1.Time          `json:"since"`
-	Failure string               `json:"failure,omitempty"`
-	Volumes []rabbitmqVolumeSwap `json:"volumes"`
-}
-
+// rabbitmqVolumeSwap is what exchanging the volume of a broker, and exchanging
+// it back, needs to know once the claims are gone.
 type rabbitmqVolumeSwap struct {
 	Claim  string                           `json:"claim"`
 	Labels map[string]string                `json:"labels,omitempty"`
@@ -70,6 +72,8 @@ type rabbitmqVolumeSwap struct {
 	Spec   corev1.PersistentVolumeClaimSpec `json:"spec"`
 	Old    rabbitmqVolumeRef                `json:"old"`
 	New    rabbitmqVolumeRef                `json:"new"`
+	// Filled is the claim the new volume was filled through.
+	Filled string `json:"filled"`
 }
 
 type rabbitmqVolumeRef struct {
@@ -77,38 +81,93 @@ type rabbitmqVolumeRef struct {
 	Policy corev1.PersistentVolumeReclaimPolicy `json:"policy"`
 }
 
+func oldRabbitmqVolume(s rabbitmqVolumeSwap) string { return s.Old.Volume }
+func newRabbitmqVolume(s rabbitmqVolumeSwap) string { return s.New.Volume }
+
 func rabbitmqBackupHasVolumes(backup *backupsv1alpha1.Backup) bool {
 	return backup.Spec.DriverMetadata[rabbitmqMetaMarker] != ""
 }
 
-func (r *RestoreJobReconciler) reconcileRabbitmqVolumesRestore(
-	ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup,
-	strategy *strategyv1alpha1.Rabbitmq, app map[string]any, target string,
-) (ctrl.Result, error) {
-	cluster := rabbitmqClusterName(target)
-	step := rj.Annotations[rabbitmqVolumesStepAnnotation]
-	if step == "" {
-		return r.fillRabbitmqVolumes(ctx, rj, backup, strategy, app, target)
+// continueRabbitmqRestore goes on with an exchange of volumes that has begun.
+// Whatever happens to the Backup or the application then, the brokers are to be
+// started again.
+func (r *RestoreJobReconciler) continueRabbitmqRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (begun bool, _ ctrl.Result, _ error) {
+	st, err := r.rabbitmqRestoreState(ctx, rj)
+	if err != nil || st == nil {
+		return false, ctrl.Result{}, err
 	}
-
-	plan := &rabbitmqVolumesPlan{}
-	if err := json.Unmarshal([]byte(rj.Annotations[rabbitmqVolumesPlanAnnotation]), plan); err != nil {
-		return ctrl.Result{}, fmt.Errorf("read the plan of RestoreJob %s/%s: %w", rj.Namespace, rj.Name, err)
+	if st.Step != rabbitmqStepDone {
+		gone, err := r.rabbitmqClusterGone(ctx, rj.Namespace, st)
+		if err != nil {
+			return true, ctrl.Result{}, err
+		}
+		if gone {
+			res, err := r.abandonRabbitmqVolumes(ctx, rj, st)
+			return true, res, err
+		}
 	}
+	var (
+		res   ctrl.Result
+		step  = st.Step
+		limit time.Duration
+	)
 	switch step {
 	case rabbitmqStepStop:
-		return r.stopRabbitmqForSwap(ctx, rj, plan, cluster)
+		limit = rabbitmqStopTimeout
+		res, err = r.stopRabbitmqForSwap(ctx, rj, st)
 	case rabbitmqStepSwap:
-		return r.swapRabbitmqVolumes(ctx, rj, plan)
+		limit = rabbitmqStopTimeout
+		res, err = r.swapRabbitmqVolumes(ctx, rj, st)
 	case rabbitmqStepStart:
-		return r.startRestoredRabbitmq(ctx, rj, backup, plan, cluster)
+		limit = rabbitmqStartTimeout
+		res, err = r.startRestoredRabbitmq(ctx, rj, st)
 	case rabbitmqStepFinish:
-		return r.finishRabbitmqVolumesRestore(ctx, rj, plan, cluster)
+		res, err = r.finishRabbitmqVolumesRestore(ctx, rj, st)
 	case rabbitmqStepRollback:
-		return r.rollbackRabbitmqVolumes(ctx, rj, plan, cluster)
+		limit = rabbitmqRollbackTimeout
+		res, err = r.rollbackRabbitmqVolumes(ctx, rj, st)
+	case rabbitmqStepDone:
+		res, err = r.reportRabbitmqRestore(ctx, rj, st)
 	default:
-		return ctrl.Result{}, fmt.Errorf("RestoreJob %s/%s is at an unknown step %q", rj.Namespace, rj.Name, step)
+		err = fmt.Errorf("RestoreJob %s/%s is at an unknown step %q", rj.Namespace, rj.Name, step)
 	}
+	// As long as the brokers may be down a step has a limit, whether it waits or
+	// fails. Finish has none: it does not depend on the brokers.
+	if limit == 0 || st.Step != step || time.Since(st.Since.Time) <= limit {
+		return true, res, err
+	}
+	reason := ""
+	if err != nil {
+		reason = err.Error()
+	} else if waiting := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready"); waiting != nil {
+		reason = waiting.Message
+	}
+	reason = fmt.Sprintf("no progress within %s: %s", limit, reason)
+	if step == rabbitmqStepRollback {
+		res, err = r.giveUpRabbitmqRollback(ctx, rj, st, reason)
+	} else {
+		res, err = r.failRabbitmqSwap(ctx, rj, st, reason)
+	}
+	return true, res, err
+}
+
+// undoRabbitmqRestore is for a RestoreJob that is being deleted. It reports
+// true once the brokers run on their own volumes, or on those of the backup if
+// they were already accepted.
+func (r *RestoreJobReconciler) undoRabbitmqRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (bool, error) {
+	st, err := r.rabbitmqRestoreState(ctx, rj)
+	if err != nil || st == nil {
+		return err == nil, err
+	}
+	switch st.Step {
+	case rabbitmqStepDone:
+		return true, r.dropRabbitmqRestoreState(ctx, st)
+	case rabbitmqStepStop, rabbitmqStepSwap, rabbitmqStepStart:
+		_, err = r.failRabbitmqSwap(ctx, rj, st, "the RestoreJob was deleted before it finished")
+	default:
+		_, _, err = r.continueRabbitmqRestore(ctx, rj)
+	}
+	return false, err
 }
 
 // fillRabbitmqVolumes makes a new volume for each broker and fills it from the
@@ -125,15 +184,33 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	cluster := &rabbitmqtypes.RabbitmqCluster{}
+	if err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: rabbitmqClusterName(target)}, cluster); err != nil {
+		return ctrl.Result{}, err
+	}
 	n := rabbitmqReplicas(sts)
 	if want := backup.Spec.DriverMetadata[rabbitmqMetaReplicas]; strconv.Itoa(n) != want {
 		return r.markRestoreJobFailed(ctx, rj, fmt.Sprintf("the backup holds %s brokers and the application has %d; set the same number of replicas and restore again. Nothing was changed", want, n))
 	}
-	if want, have := backup.Spec.DriverMetadata[rabbitmqMetaImage], rabbitmqImage(sts); have != want {
-		return r.markRestoreJobFailed(ctx, rj, fmt.Sprintf("the backup was taken from %s and the application runs %s; set the same version and restore again. Nothing was changed", want, have))
+	if r.StateNamespace == "" {
+		return r.markRestoreJobFailed(ctx, rj, "the backup controller does not know its own namespace and has nowhere to keep the progress of the restore. Nothing was changed")
+	}
+	if other, err := r.storedRabbitmqRestore(ctx, ns, cluster.Name); err != nil {
+		return ctrl.Result{}, err
+	} else if other != nil && other.Step == rabbitmqStepDone {
+		if err := r.dropRabbitmqRestoreState(ctx, other); err != nil {
+			return ctrl.Result{}, err
+		}
+	} else if other != nil {
+		return r.failRabbitmqFill(ctx, rj, n, fmt.Sprintf("RestoreJob %s did not finish with this application; delete it and restore again", other.RestoreJob))
+	}
+	if err := rabbitmqCanOpen(rabbitmqImage(sts), backup.Spec.DriverMetadata[rabbitmqMetaImage]); err != nil {
+		return r.markRestoreJobFailed(ctx, rj, err.Error()+". Nothing was changed")
 	}
 
-	plan := &rabbitmqVolumesPlan{}
+	st := &rabbitmqRestoreState{
+		RestoreJob: rj.Name, Namespace: ns, Cluster: cluster.Name, ClusterUID: cluster.UID, Marker: backup.Spec.DriverMetadata[rabbitmqMetaMarker],
+	}
 	done := 0
 	for i := range n {
 		claim := &corev1.PersistentVolumeClaim{}
@@ -141,6 +218,9 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 			return ctrl.Result{}, err
 		}
 		filled, err := r.ensureRabbitmqVolumeFillJob(ctx, rj, backup, strategy, app, sts, claim, target, i)
+		if isTransientAPIError(err) {
+			return ctrl.Result{}, err
+		}
 		if err != nil {
 			return r.failRabbitmqFill(ctx, rj, n, fmt.Sprintf("cannot fill the new volume of broker %d: %v", i, err))
 		}
@@ -153,7 +233,7 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			plan.Volumes = append(plan.Volumes, *swap)
+			st.Volumes = append(st.Volumes, *swap)
 		}
 	}
 	if done < n {
@@ -162,7 +242,40 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 		}
 		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "FillingVolumes", fmt.Sprintf("the brokers are still running; %d of %d new volumes are filled", done, n))
 	}
-	return r.setRabbitmqRestoreStep(ctx, rj, rabbitmqStepStop, plan)
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepStop)
+}
+
+// rabbitmqVersion finds the version in the tag of an image, as in
+// "registry/rabbitmq:4.2.4-management".
+var rabbitmqVersion = regexp.MustCompile(`:v?(\d+)\.(\d+)\.(\d+)[^/:]*$`)
+
+// rabbitmqCanOpen returns an error if brokers of image have cannot open a data
+// directory written by brokers of image wrote. Within a series a later patch
+// release can. RabbitMQ does not support going back, and moving between series
+// needs feature flags to be enabled first.
+func rabbitmqCanOpen(have, wrote string) error {
+	parse := func(image string) []int {
+		image, _, _ = strings.Cut(image, "@")
+		var v []int
+		for _, part := range rabbitmqVersion.FindStringSubmatch(image) {
+			if n, err := strconv.Atoi(part); err == nil {
+				v = append(v, n)
+			}
+		}
+		return v
+	}
+	h, w := parse(have), parse(wrote)
+	switch {
+	case have == wrote && have != "":
+		return nil
+	case len(h) != 3 || len(w) != 3:
+		return fmt.Errorf("the backup was taken from %q and the application runs %q; they have to be the same", wrote, have)
+	case h[0] != w[0] || h[1] != w[1]:
+		return fmt.Errorf("the backup was taken from RabbitMQ %d.%d and the application runs %d.%d; set the version of the backup and restore again", w[0], w[1], h[0], h[1])
+	case h[2] < w[2]:
+		return fmt.Errorf("the backup was taken from RabbitMQ %d.%d.%d and the application runs the earlier %d.%d.%d, which cannot open its data", w[0], w[1], w[2], h[0], h[1], h[2])
+	}
+	return nil
 }
 
 func (r *RestoreJobReconciler) failRabbitmqFill(ctx context.Context, rj *backupsv1alpha1.RestoreJob, n int, message string) (ctrl.Result, error) {
@@ -240,13 +353,20 @@ func (r *RestoreJobReconciler) planRabbitmqVolume(ctx context.Context, claim *co
 	if err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: claim.Namespace, Name: filledClaim}, filled); err != nil {
 		return nil, err
 	}
-	swap := &rabbitmqVolumeSwap{Claim: claim.Name, Labels: claim.Labels, Owners: claim.OwnerReferences, Spec: *claim.Spec.DeepCopy()}
+	swap := &rabbitmqVolumeSwap{Claim: claim.Name, Filled: filledClaim, Labels: claim.Labels, Owners: claim.OwnerReferences, Spec: *claim.Spec.DeepCopy()}
 	swap.Spec.DataSource, swap.Spec.DataSourceRef = nil, nil
 	for i, ref := range []*rabbitmqVolumeRef{&swap.Old, &swap.New} {
-		name := []string{claim.Spec.VolumeName, filled.Spec.VolumeName}[i]
+		owner := []*corev1.PersistentVolumeClaim{claim, filled}[i]
+		name := owner.Spec.VolumeName
 		pv := &corev1.PersistentVolume{}
 		if err := r.apiReader().Get(ctx, types.NamespacedName{Name: name}, pv); err != nil {
 			return nil, fmt.Errorf("get PersistentVolume %q: %w", name, err)
+		}
+		if err := ownRabbitmqVolume(pv, claim.Namespace, *swap); err != nil {
+			return nil, err
+		}
+		if pv.Spec.ClaimRef.UID != owner.UID {
+			return nil, fmt.Errorf("PersistentVolume %s is not bound to claim %s/%s", name, owner.Namespace, owner.Name)
 		}
 		*ref = rabbitmqVolumeRef{Volume: name, Policy: pv.Spec.PersistentVolumeReclaimPolicy}
 	}
@@ -255,83 +375,118 @@ func (r *RestoreJobReconciler) planRabbitmqVolume(ctx context.Context, claim *co
 
 // stopRabbitmqForSwap takes the cluster from its controllers, records its
 // users, and stops the brokers.
-func (r *RestoreJobReconciler) stopRabbitmqForSwap(ctx context.Context, rj *backupsv1alpha1.RestoreJob, plan *rabbitmqVolumesPlan, cluster string) (ctrl.Result, error) {
-	ns := rj.Namespace
-	if err := r.setCNPGRestoreHRSuspended(ctx, ns, cluster, true, rj.UID); err != nil {
+func (r *RestoreJobReconciler) stopRabbitmqForSwap(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) (ctrl.Result, error) {
+	ns, n := rj.Namespace, len(st.Volumes)
+	if err := r.setCNPGRestoreHRSuspended(ctx, ns, st.Cluster, true, rj.UID); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.pauseRabbitmqOperator(ctx, ns, cluster, true); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.detachRabbitmqService(ctx, ns, cluster, true); err != nil {
+	if err := r.pauseRabbitmqOperator(ctx, ns, st.Cluster, true); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	users := &corev1.Secret{}
-	err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: rabbitmqUsersSecret(rj)}, users)
-	if apierrors.IsNotFound(err) {
-		definitions, eerr := r.execPod.output(ctx, ns, cluster+"-server-0", nil, "rabbitmqctl", "-q", "export_definitions", "-")
-		if eerr != nil {
-			if time.Since(plan.Since.Time) < rabbitmqStopTimeout {
-				return r.requeueRabbitmqRestoreWaiting(ctx, rj, "ReadingUsers", fmt.Sprintf("cannot read the current users yet: %v", eerr))
-			}
-			return r.failRabbitmqSwap(ctx, rj, plan, fmt.Sprintf("cannot read the current users of the broker: %v", eerr))
+	if st.Users == nil {
+		// The label takes up to a minute to reach the brokers, so clients are
+		// still served meanwhile.
+		if err := r.skipRabbitmqPreStop(ctx, ns, st.Cluster, n); err != nil {
+			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "PreparingStop", fmt.Sprintf("the brokers are still running and are being prepared to stop: %v", err))
 		}
-		err = r.saveRabbitmqUsers(ctx, rj, definitions)
-	}
-	if err != nil {
-		return ctrl.Result{}, err
+		if err := r.detachRabbitmqService(ctx, ns, st.Cluster, true); err != nil {
+			return ctrl.Result{}, err
+		}
+		access, err := r.readRabbitmqAccess(ctx, ns, st.Cluster+"-server-0")
+		if err == nil && len(access.Users) == 0 {
+			err = errors.New("the broker reports none")
+		}
+		if err != nil {
+			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "ReadingUsers", fmt.Sprintf("cannot read the current users yet: %v", err))
+		}
+		st.Users = access
+		if err := r.saveRabbitmqRestoreState(ctx, rj, st); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
-	stopped, err := r.scaleRabbitmq(ctx, ns, cluster, 0, len(plan.Volumes))
+	stopped, err := r.scaleRabbitmq(ctx, ns, st.Cluster, 0, n)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !stopped {
-		if time.Since(plan.Since.Time) > rabbitmqStopTimeout {
-			return r.failRabbitmqSwap(ctx, rj, plan, fmt.Sprintf("the brokers did not stop within %s", rabbitmqStopTimeout))
-		}
 		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "StoppingBrokers", "waiting for the brokers to stop")
 	}
-	return r.setRabbitmqRestoreStep(ctx, rj, rabbitmqStepSwap, plan)
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepSwap)
 }
 
-func (r *RestoreJobReconciler) swapRabbitmqVolumes(ctx context.Context, rj *backupsv1alpha1.RestoreJob, plan *rabbitmqVolumesPlan) (ctrl.Result, error) {
-	bound, err := r.bindRabbitmqVolumes(ctx, rj, plan, func(s rabbitmqVolumeSwap) string { return s.New.Volume })
+// skipRabbitmqPreStop returns nil once every broker knows that it may stop
+// without the others.
+func (r *RestoreJobReconciler) skipRabbitmqPreStop(ctx context.Context, ns, cluster string, n int) error {
+	if err := r.labelRabbitmqPods(ctx, ns, cluster, n, `"true"`); err != nil {
+		return err
+	}
+	return inParallel(ctx, n, func(ctx context.Context, i int) error {
+		pod := fmt.Sprintf("%s-server-%d", cluster, i)
+		value, err := r.execPod.output(ctx, ns, pod, nil, "cat", rabbitmqSkipPreStopFile)
+		if err == nil && strings.TrimSpace(value) != "true" {
+			err = errors.New("it does not see its label yet")
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", pod, err)
+		}
+		return nil
+	})
+}
+
+func (r *RestoreJobReconciler) labelRabbitmqPods(ctx context.Context, ns, cluster string, n int, value string) error {
+	for i := range n {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("%s-server-%d", cluster, i)}}
+		patch := fmt.Appendf(nil, `{"metadata":{"labels":{%q:%s}}}`, rabbitmqSkipPreStopLabel, value)
+		if err := r.Patch(ctx, pod, client.RawPatch(types.MergePatchType, patch)); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *RestoreJobReconciler) swapRabbitmqVolumes(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) (ctrl.Result, error) {
+	bound, err := r.bindRabbitmqVolumes(ctx, rj, st, newRabbitmqVolume)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !bound {
-		if time.Since(plan.Since.Time) > rabbitmqStopTimeout {
-			return r.failRabbitmqSwap(ctx, rj, plan, fmt.Sprintf("the new volumes were not attached within %s", rabbitmqStopTimeout))
-		}
 		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "ExchangingVolumes", "waiting for the new volumes to be bound")
 	}
-	return r.setRabbitmqRestoreStep(ctx, rj, rabbitmqStepStart, plan)
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepStart)
 }
 
 // bindRabbitmqVolumes gives every broker's claim the volume pick returns, and
 // reports whether all of them are bound to it. Volumes are set to Retain
 // first, so none is deleted with its claim.
 func (r *RestoreJobReconciler) bindRabbitmqVolumes(
-	ctx context.Context, rj *backupsv1alpha1.RestoreJob, plan *rabbitmqVolumesPlan, pick func(rabbitmqVolumeSwap) string,
+	ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState, pick func(rabbitmqVolumeSwap) string,
 ) (bool, error) {
-	for _, swap := range plan.Volumes {
+	for _, swap := range st.Volumes {
 		for _, volume := range []string{swap.Old.Volume, swap.New.Volume} {
-			if err := r.updateVolume(ctx, volume, func(pv *corev1.PersistentVolume) {
+			if err := r.updateVolume(ctx, rj.Namespace, swap, volume, func(pv *corev1.PersistentVolume) {
 				pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
-			}); err != nil {
+			}); err != nil && (volume == pick(swap) || !apierrors.IsNotFound(err)) {
 				return false, err
 			}
 		}
 	}
 	// The claims the volumes were filled through; their Jobs hold them.
-	if err := r.deleteRabbitmqFill(ctx, rj, len(plan.Volumes)); err != nil {
+	if err := r.deleteRabbitmqFill(ctx, rj, len(st.Volumes)); err != nil {
 		return false, err
 	}
 
 	all := true
-	for _, swap := range plan.Volumes {
+	for _, swap := range st.Volumes {
+		err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: rj.Namespace, Name: swap.Filled}, &corev1.PersistentVolumeClaim{})
+		if client.IgnoreNotFound(err) != nil {
+			return false, err
+		}
+		if err == nil {
+			all = false
+			continue
+		}
 		bound, err := r.bindVolume(ctx, rj.Namespace, swap, pick(swap))
 		if err != nil {
 			return false, err
@@ -348,7 +503,7 @@ func (r *RestoreJobReconciler) bindVolume(ctx context.Context, ns string, swap r
 	case apierrors.IsNotFound(err):
 		claim = &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: swap.Claim, Labels: swap.Labels, OwnerReferences: swap.Owners},
-			Spec:       swap.Spec,
+			Spec:       *swap.Spec.DeepCopy(),
 		}
 		claim.Spec.VolumeName = volume
 		if err := r.Create(ctx, claim); err != nil {
@@ -356,16 +511,16 @@ func (r *RestoreJobReconciler) bindVolume(ctx context.Context, ns string, swap r
 		}
 	case err != nil:
 		return false, err
-	case claim.Spec.VolumeName != volume:
-		return false, client.IgnoreNotFound(r.Delete(ctx, claim))
 	case claim.DeletionTimestamp != nil:
 		return false, nil
+	case claim.Spec.VolumeName != volume:
+		return false, client.IgnoreNotFound(r.Delete(ctx, claim))
 	}
 	if claim.Status.Phase == corev1.ClaimBound {
 		return true, nil
 	}
-	return false, r.updateVolume(ctx, volume, func(pv *corev1.PersistentVolume) {
-		if pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.UID != claim.UID {
+	return false, r.updateVolume(ctx, ns, swap, volume, func(pv *corev1.PersistentVolume) {
+		if pv.Spec.ClaimRef.UID != claim.UID {
 			pv.Spec.ClaimRef = &corev1.ObjectReference{
 				APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: ns, Name: claim.Name, UID: claim.UID,
 			}
@@ -373,11 +528,15 @@ func (r *RestoreJobReconciler) bindVolume(ctx context.Context, ns string, swap r
 	})
 }
 
-func (r *RestoreJobReconciler) updateVolume(ctx context.Context, name string, change func(*corev1.PersistentVolume)) error {
+// updateVolume changes a volume of swap, and no other.
+func (r *RestoreJobReconciler) updateVolume(ctx context.Context, ns string, swap rabbitmqVolumeSwap, name string, change func(*corev1.PersistentVolume)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		pv := &corev1.PersistentVolume{}
 		if err := r.apiReader().Get(ctx, types.NamespacedName{Name: name}, pv); err != nil {
 			return fmt.Errorf("get PersistentVolume %s: %w", name, err)
+		}
+		if err := ownRabbitmqVolume(pv, ns, swap); err != nil {
+			return err
 		}
 		before := pv.DeepCopy()
 		change(pv)
@@ -390,44 +549,146 @@ func (r *RestoreJobReconciler) updateVolume(ctx context.Context, name string, ch
 
 // startRestoredRabbitmq starts the brokers on the new volumes and puts back the
 // users the application had before the restore.
-func (r *RestoreJobReconciler) startRestoredRabbitmq(
-	ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, plan *rabbitmqVolumesPlan, cluster string,
-) (ctrl.Result, error) {
-	ns, n := rj.Namespace, len(plan.Volumes)
-	ready, err := r.scaleRabbitmq(ctx, ns, cluster, n, n)
+func (r *RestoreJobReconciler) startRestoredRabbitmq(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) (ctrl.Result, error) {
+	ns, n := rj.Namespace, len(st.Volumes)
+	ready, err := r.scaleRabbitmq(ctx, ns, st.Cluster, n, n)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	late := time.Since(plan.Since.Time) > rabbitmqStartTimeout
 	if !ready {
-		if late {
-			return r.failRabbitmqSwap(ctx, rj, plan, fmt.Sprintf("the brokers did not start on the restored volumes within %s", rabbitmqStartTimeout))
-		}
 		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "StartingBrokers", "waiting for the brokers to start on the restored volumes")
 	}
 
 	for i := range n {
-		pod := fmt.Sprintf("%s-server-%d", cluster, i)
+		pod := fmt.Sprintf("%s-server-%d", st.Cluster, i)
 		marker, err := r.execPod.output(ctx, ns, pod, nil, "cat", rabbitmqDataDir+"/"+rabbitmqMarkerFile)
-		if err == nil && strings.TrimSpace(marker) != rabbitmqNodeMarker(backup.Spec.DriverMetadata[rabbitmqMetaMarker], i) {
-			return r.failRabbitmqSwap(ctx, rj, plan, fmt.Sprintf("%s started on a volume that does not hold the backup", pod))
+		if err == nil && strings.TrimSpace(marker) != rabbitmqNodeMarker(st.Marker, i) {
+			return r.failRabbitmqSwap(ctx, rj, st, fmt.Sprintf("%s started on a volume that does not hold the backup", pod))
 		}
 		if err == nil && i == 0 {
-			err = r.restoreRabbitmqUsers(ctx, rj, pod)
+			err = r.restoreRabbitmqUsers(ctx, ns, pod, st.Users)
 		}
 		if err != nil {
-			if late {
-				return r.failRabbitmqSwap(ctx, rj, plan, fmt.Sprintf("cannot check and set up the restored broker %s: %v", pod, err))
-			}
-			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "SettingUsers", err.Error())
+			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "SettingUsers", fmt.Sprintf("cannot check and set up the restored broker %s yet: %v", pod, err))
 		}
 	}
-	return r.setRabbitmqRestoreStep(ctx, rj, rabbitmqStepFinish, plan)
+	inUse, err := r.rabbitmqVolumesInUse(ctx, ns, st, newRabbitmqVolume)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !inUse {
+		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "CheckingVolumes", "a broker does not have its restored volume")
+	}
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepFinish)
 }
 
-func (r *RestoreJobReconciler) finishRabbitmqVolumesRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob, plan *rabbitmqVolumesPlan, cluster string) (ctrl.Result, error) {
-	if err := r.returnRabbitmq(ctx, rj, plan, cluster); err != nil {
+// finishRabbitmqVolumesRestore ends a restore whose brokers were all seen ready
+// on the restored volumes, with their messages and users. The volumes from
+// before it go, and clients are let in.
+func (r *RestoreJobReconciler) finishRabbitmqVolumesRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) (ctrl.Result, error) {
+	if err := r.freeRabbitmqVolumes(ctx, rj, st); err != nil {
 		return ctrl.Result{}, err
+	}
+	// Last: from here on the number of brokers is not the driver's concern.
+	if err := r.returnRabbitmq(ctx, rj, st); err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepDone)
+}
+
+// failRabbitmqSwap starts the rollback, the one way back from any step that
+// comes before finish. The RestoreJob fails once the brokers have their own
+// volumes again.
+func (r *RestoreJobReconciler) failRabbitmqSwap(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState, reason string) (ctrl.Result, error) {
+	st.Failure = reason
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepRollback)
+}
+
+func (r *RestoreJobReconciler) rollbackRabbitmqVolumes(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) (ctrl.Result, error) {
+	ns, n := rj.Namespace, len(st.Volumes)
+	own, err := r.rabbitmqVolumesInUse(ctx, ns, st, oldRabbitmqVolume)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	sts, err := rabbitmqStatefulSet(ctx, r.apiReader(), ns, st.Cluster)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !own {
+		// Some of the brokers may have started on the new volumes, and each would
+		// wait in its preStop hook for those that did not. Those do not answer
+		// here either, so the wait is short.
+		if rabbitmqReplicas(sts) > 0 {
+			if err := r.skipRabbitmqPreStop(ctx, ns, st.Cluster, n); err != nil && time.Since(st.Since.Time) < rabbitmqLabelTimeout {
+				return r.requeueRabbitmqRestoreWaiting(ctx, rj, "RollingBack", fmt.Sprintf("preparing the brokers to stop (%v): %s", err, st.Failure))
+			}
+		}
+		stopped, err := r.scaleRabbitmq(ctx, ns, st.Cluster, 0, n)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if stopped {
+			if _, err = r.bindRabbitmqVolumes(ctx, rj, st, oldRabbitmqVolume); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return r.requeueRabbitmqRestoreWaiting(ctx, rj, "RollingBack", "putting back the volumes from before the restore: "+st.Failure)
+	}
+
+	// They worked on these volumes before, so their start is not waited for: it
+	// is up to the operator again. If they were not stopped, the number is not
+	// touched, it may be a new one.
+	if rabbitmqReplicas(sts) == 0 {
+		if _, err := r.scaleRabbitmq(ctx, ns, st.Cluster, n, n); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if err := r.freeRabbitmqVolumes(ctx, rj, st); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.returnRabbitmq(ctx, rj, st); err != nil {
+		return ctrl.Result{}, err
+	}
+	st.Failure += ". The brokers have their data from before the restore again"
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepDone)
+}
+
+// giveUpRabbitmqRollback fails a RestoreJob that cannot put the old volumes
+// back. The brokers stay stopped, since they would come up empty, and the state
+// is kept, so deleting the RestoreJob goes on with the rollback.
+func (r *RestoreJobReconciler) giveUpRabbitmqRollback(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState, reason string) (ctrl.Result, error) {
+	own, err := r.rabbitmqVolumesInUse(ctx, rj.Namespace, st, oldRabbitmqVolume)
+	if err != nil || own || !rj.DeletionTimestamp.IsZero() {
+		return ctrl.Result{RequeueAfter: rabbitmqPollInterval}, err
+	}
+	if !strings.Contains(reason, st.Failure) {
+		reason += ": " + st.Failure
+	}
+	return r.markRestoreJobFailed(ctx, rj, "the brokers are stopped and their volumes from before the restore could not be put back: "+reason+
+		". The data on them is kept; delete this RestoreJob to have them put back")
+}
+
+// abandonRabbitmqVolumes is for an application deleted during its restore. Its
+// volumes go the way they would have gone without it.
+func (r *RestoreJobReconciler) abandonRabbitmqVolumes(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) (ctrl.Result, error) {
+	if err := r.resumeCNPGRestoreOwnSuspend(ctx, rj.Namespace, st.Cluster, rj.UID); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.freeRabbitmqVolumes(ctx, rj, st); err != nil {
+		return ctrl.Result{}, err
+	}
+	st.Failure = "the application was deleted during the restore"
+	return r.setRabbitmqRestoreStep(ctx, rj, st, rabbitmqStepDone)
+}
+
+// reportRabbitmqRestore records the outcome, and only then forgets the state:
+// without it an unfinished RestoreJob would start over.
+func (r *RestoreJobReconciler) reportRabbitmqRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) (ctrl.Result, error) {
+	if st.Failure != "" {
+		if res, err := r.markRestoreJobFailed(ctx, rj, st.Failure); err != nil {
+			return res, err
+		}
+		return ctrl.Result{}, r.dropRabbitmqRestoreState(ctx, st)
 	}
 	now := metav1.Now()
 	rj.Status.CompletedAt = &now
@@ -436,72 +697,58 @@ func (r *RestoreJobReconciler) finishRabbitmqVolumesRestore(ctx context.Context,
 		Type: "Ready", Status: metav1.ConditionTrue, Reason: "RestoreCompleted",
 		Message: "RabbitMQ runs on the volumes of the backup, with its users from before the restore",
 	})
-	return ctrl.Result{}, r.Status().Update(ctx, rj)
-}
-
-// failRabbitmqSwap starts the rollback. The RestoreJob fails once the brokers
-// are back on their own volumes.
-func (r *RestoreJobReconciler) failRabbitmqSwap(ctx context.Context, rj *backupsv1alpha1.RestoreJob, plan *rabbitmqVolumesPlan, reason string) (ctrl.Result, error) {
-	plan.Failure = reason
-	return r.setRabbitmqRestoreStep(ctx, rj, rabbitmqStepRollback, plan)
-}
-
-func (r *RestoreJobReconciler) rollbackRabbitmqVolumes(ctx context.Context, rj *backupsv1alpha1.RestoreJob, plan *rabbitmqVolumesPlan, cluster string) (ctrl.Result, error) {
-	ns, n := rj.Namespace, len(plan.Volumes)
-	swapped := false
-	for _, swap := range plan.Volumes {
-		claim := &corev1.PersistentVolumeClaim{}
-		err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: swap.Claim}, claim)
-		if client.IgnoreNotFound(err) != nil {
-			return ctrl.Result{}, err
-		}
-		swapped = swapped || err != nil || claim.Spec.VolumeName != swap.Old.Volume || claim.Status.Phase != corev1.ClaimBound
-	}
-	if swapped {
-		stopped, err := r.scaleRabbitmq(ctx, ns, cluster, 0, n)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		bound := false
-		if stopped {
-			if bound, err = r.bindRabbitmqVolumes(ctx, rj, plan, func(s rabbitmqVolumeSwap) string { return s.Old.Volume }); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		if !bound {
-			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "RollingBack", "putting back the volumes from before the restore: "+plan.Failure)
-		}
-	}
-	if _, err := r.scaleRabbitmq(ctx, ns, cluster, n, n); err != nil {
+	if err := r.Status().Update(ctx, rj); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.returnRabbitmq(ctx, rj, plan, cluster); err != nil {
-		return ctrl.Result{}, err
-	}
-	return r.markRestoreJobFailed(ctx, rj, plan.Failure+". The brokers were started again on the data from before the restore")
+	return ctrl.Result{}, r.dropRabbitmqRestoreState(ctx, st)
 }
 
-// returnRabbitmq gives the cluster back to its controllers and deletes the
-// volumes it does not run on.
-func (r *RestoreJobReconciler) returnRabbitmq(ctx context.Context, rj *backupsv1alpha1.RestoreJob, plan *rabbitmqVolumesPlan, cluster string) error {
+// returnRabbitmq gives the cluster back to its controllers and its clients.
+func (r *RestoreJobReconciler) returnRabbitmq(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) error {
 	ns := rj.Namespace
-	if err := r.detachRabbitmqService(ctx, ns, cluster, false); err != nil {
+	if err := r.labelRabbitmqPods(ctx, ns, st.Cluster, len(st.Volumes), "null"); err != nil {
 		return err
 	}
-	if err := r.pauseRabbitmqOperator(ctx, ns, cluster, false); err != nil {
+	if err := r.detachRabbitmqService(ctx, ns, st.Cluster, false); client.IgnoreNotFound(err) != nil {
 		return err
 	}
-	if err := r.resumeCNPGRestoreOwnSuspend(ctx, ns, cluster, rj.UID); err != nil {
+	if err := r.pauseRabbitmqOperator(ctx, ns, st.Cluster, false); err != nil {
 		return err
 	}
-	if err := r.deleteRabbitmqFill(ctx, rj, len(plan.Volumes)); err != nil {
+	return r.resumeCNPGRestoreOwnSuspend(ctx, ns, st.Cluster, rj.UID)
+}
+
+// rabbitmqVolumesInUse reports whether every broker's claim is bound to the
+// volume pick returns, and stays so.
+func (r *RestoreJobReconciler) rabbitmqVolumesInUse(ctx context.Context, ns string, st *rabbitmqRestoreState, pick func(rabbitmqVolumeSwap) string) (bool, error) {
+	for _, swap := range st.Volumes {
+		claim := &corev1.PersistentVolumeClaim{}
+		if err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: swap.Claim}, claim); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if claim.DeletionTimestamp != nil || claim.Spec.VolumeName != pick(swap) || claim.Status.Phase != corev1.ClaimBound {
+			return false, nil
+		}
+		pv := &corev1.PersistentVolume{}
+		if err := r.apiReader().Get(ctx, types.NamespacedName{Name: pick(swap)}, pv); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.UID != claim.UID {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// freeRabbitmqVolumes returns the volumes their reclaim policies, which deletes
+// those no claim is bound to.
+func (r *RestoreJobReconciler) freeRabbitmqVolumes(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState) error {
+	if err := r.deleteRabbitmqFill(ctx, rj, len(st.Volumes)); err != nil {
 		return err
 	}
-	for _, swap := range plan.Volumes {
+	for _, swap := range st.Volumes {
 		for _, ref := range []rabbitmqVolumeRef{swap.Old, swap.New} {
-			// A released volume goes as soon as its policy is Delete again, and
-			// one whose claim is alive keeps its data.
-			if err := r.updateVolume(ctx, ref.Volume, func(pv *corev1.PersistentVolume) {
+			if err := r.updateVolume(ctx, rj.Namespace, swap, ref.Volume, func(pv *corev1.PersistentVolume) {
 				pv.Spec.PersistentVolumeReclaimPolicy = ref.Policy
 			}); err != nil && !apierrors.IsNotFound(err) {
 				return err
@@ -551,19 +798,10 @@ func (r *RestoreJobReconciler) detachRabbitmqService(ctx context.Context, ns, cl
 	return r.Patch(ctx, s, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"selector":{%q:%s}}}`, rabbitmqRestoringSelector, value)))
 }
 
-func (r *RestoreJobReconciler) setRabbitmqRestoreStep(ctx context.Context, rj *backupsv1alpha1.RestoreJob, step string, plan *rabbitmqVolumesPlan) (ctrl.Result, error) {
-	plan.Since = metav1.Now()
-	raw, err := json.Marshal(plan)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	base := rj.DeepCopy()
-	metav1.SetMetaDataAnnotation(&rj.ObjectMeta, rabbitmqVolumesStepAnnotation, step)
-	metav1.SetMetaDataAnnotation(&rj.ObjectMeta, rabbitmqVolumesPlanAnnotation, string(raw))
-	if err := r.Patch(ctx, rj, client.MergeFrom(base)); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{RequeueAfter: time.Second}, nil
+func (r *RestoreJobReconciler) setRabbitmqRestoreStep(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState, step string) (ctrl.Result, error) {
+	getLogger(ctx).Info("RabbitMQ restore goes on", "restoreJob", rj.Name, "step", step, "failure", st.Failure)
+	st.Step, st.Since = step, metav1.Now()
+	return ctrl.Result{RequeueAfter: time.Second}, r.saveRabbitmqRestoreState(ctx, rj, st)
 }
 
 // ---------------------------------------------------------------------------
@@ -574,91 +812,89 @@ func (r *RestoreJobReconciler) setRabbitmqRestoreStep(ctx context.Context, rj *b
 // what. Entries keep the fields this driver does not know.
 type rabbitmqAccess struct {
 	Users            []map[string]any `json:"users"`
+	Vhosts           []map[string]any `json:"vhosts,omitempty"`
 	Permissions      []map[string]any `json:"permissions"`
 	TopicPermissions []map[string]any `json:"topic_permissions"`
 }
 
-func rabbitmqUsersSecret(rj *backupsv1alpha1.RestoreJob) string {
-	return "rabbitmq-users-" + string(rj.UID)
-}
-
-func (r *RestoreJobReconciler) saveRabbitmqUsers(ctx context.Context, rj *backupsv1alpha1.RestoreJob, definitions string) error {
+func (r *RestoreJobReconciler) readRabbitmqAccess(ctx context.Context, ns, pod string) (*rabbitmqAccess, error) {
+	definitions, err := r.execPod.output(ctx, ns, pod, nil, "rabbitmqctl", "-q", "export_definitions", "-")
+	if err != nil {
+		return nil, err
+	}
 	access := &rabbitmqAccess{}
 	if err := json.Unmarshal([]byte(definitions), access); err != nil {
-		return fmt.Errorf("read the broker's definitions: %w", err)
+		return nil, fmt.Errorf("read the broker's definitions: %w", err)
 	}
-	if len(access.Users) == 0 {
-		return errors.New("the broker reports no users")
-	}
-	raw, err := json.Marshal(access)
-	if err != nil {
-		return err
-	}
-	// Goes with the RestoreJob. It holds password hashes, as the broker's own
-	// volume does.
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: rj.Namespace, Name: rabbitmqUsersSecret(rj)},
-		Data:       map[string][]byte{rabbitmqUsersKey: raw},
-	}
-	if err := controllerutil.SetControllerReference(rj, secret, r.Scheme); err != nil {
-		return err
-	}
-	return r.Create(ctx, secret)
+	return access, nil
 }
 
 // restoreRabbitmqUsers makes the users of the restored broker those the
-// application had before the restore: a password changed or a user deleted
-// since the backup stays so. Permissions come from the backup, except those of
-// users it does not know.
-func (r *RestoreJobReconciler) restoreRabbitmqUsers(ctx context.Context, rj *backupsv1alpha1.RestoreJob, pod string) error {
-	secret := &corev1.Secret{}
-	if err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: rj.Namespace, Name: rabbitmqUsersSecret(rj)}, secret); err != nil {
-		return err
-	}
-	current := &rabbitmqAccess{}
-	if err := json.Unmarshal(secret.Data[rabbitmqUsersKey], current); err != nil {
-		return err
-	}
-	exported, err := r.execPod.output(ctx, rj.Namespace, pod, nil, "rabbitmqctl", "-q", "export_definitions", "-")
+// application had before the restore: a password changed, a user deleted or a
+// permission revoked since the backup stays so. In a vhost that only the backup
+// has, permissions are those of the backup.
+func (r *RestoreJobReconciler) restoreRabbitmqUsers(ctx context.Context, ns, pod string, current *rabbitmqAccess) error {
+	restored, err := r.readRabbitmqAccess(ctx, ns, pod)
 	if err != nil {
-		return fmt.Errorf("read the restored definitions: %w", err)
+		return err
 	}
-	restored := &struct {
-		rabbitmqAccess
-		Vhosts []map[string]any `json:"vhosts"`
-	}{}
-	if err := json.Unmarshal([]byte(exported), restored); err != nil {
-		return fmt.Errorf("read the restored definitions: %w", err)
+	ctl := func(args ...string) error {
+		_, err := r.execPod.output(ctx, ns, pod, nil, append([]string{"rabbitmqctl", "-q"}, args...)...)
+		return err
 	}
-
-	keep, known, vhosts := fieldValues(current.Users, "name"), fieldValues(restored.Users, "name"), fieldValues(restored.Vhosts, "name")
-	for _, user := range known {
-		if slices.Contains(keep, user) {
+	users, vhosts := fieldValues(current.Users, "name"), fieldValues(current.Vhosts, "name")
+	for _, user := range fieldValues(restored.Users, "name") {
+		if slices.Contains(users, user) {
 			continue
 		}
-		if _, err := r.execPod.output(ctx, rj.Namespace, pod, nil, "rabbitmqctl", "-q", "delete_user", "--", user); err != nil {
+		if err := ctl("delete_user", "--", user); err != nil {
 			return fmt.Errorf("delete user %q, which the application no longer has: %w", user, err)
 		}
 	}
-	missing := func(entries []map[string]any) []map[string]any {
+	for _, kind := range []struct {
+		clear         string
+		had, restored []map[string]any
+	}{
+		{"clear_permissions", current.Permissions, restored.Permissions},
+		{"clear_topic_permissions", current.TopicPermissions, restored.TopicPermissions},
+	} {
+		for _, p := range kind.restored {
+			user, _ := p["user"].(string)
+			vhost, _ := p["vhost"].(string)
+			same := func(h map[string]any) bool {
+				return h["user"] == p["user"] && h["vhost"] == p["vhost"] && h["exchange"] == p["exchange"]
+			}
+			if !slices.Contains(users, user) || !slices.Contains(vhosts, vhost) || slices.ContainsFunc(kind.had, same) {
+				continue
+			}
+			args := []string{kind.clear, "-p", vhost, "--", user}
+			if exchange, ok := p["exchange"].(string); ok {
+				args = append(args, exchange)
+			}
+			if err := ctl(args...); err != nil {
+				return fmt.Errorf("take from user %q a permission in vhost %q it no longer has: %w", user, vhost, err)
+			}
+		}
+	}
+
+	known := fieldValues(restored.Vhosts, "name")
+	inKnownVhosts := func(entries []map[string]any) []map[string]any {
 		out := []map[string]any{}
 		for _, e := range entries {
-			user, _ := e["user"].(string)
-			vhost, _ := e["vhost"].(string)
-			if !slices.Contains(known, user) && slices.Contains(vhosts, vhost) {
+			if vhost, _ := e["vhost"].(string); slices.Contains(known, vhost) {
 				out = append(out, e)
 			}
 		}
 		return out
 	}
 	raw, err := json.Marshal(rabbitmqAccess{
-		Users: current.Users, Permissions: missing(current.Permissions), TopicPermissions: missing(current.TopicPermissions),
+		Users: current.Users, Permissions: inKnownVhosts(current.Permissions), TopicPermissions: inKnownVhosts(current.TopicPermissions),
 	})
 	if err != nil {
 		return err
 	}
 	// Without a file name it waits for more input after the end of stdin.
-	if _, err := r.execPod.output(ctx, rj.Namespace, pod, strings.NewReader(string(raw)), "rabbitmqctl", "-q", "import_definitions", "/dev/stdin"); err != nil {
+	if _, err := r.execPod.output(ctx, ns, pod, strings.NewReader(string(raw)), "rabbitmqctl", "-q", "import_definitions", "/dev/stdin"); err != nil {
 		return fmt.Errorf("set the current users: %w", err)
 	}
 	return nil
