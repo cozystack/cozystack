@@ -768,6 +768,94 @@ func TestReconcileRedisRestore_CompletesSucceeds(t *testing.T) {
 	}
 }
 
+// The Failed condition of the Job only counts retries. What the script says
+// about the cause, such as a target that is too small, has to reach the tenant.
+func TestReconcileRedisRestore_FailureCarriesTheTextOfTheScript(t *testing.T) {
+	now := metav1.Now()
+	earlier := metav1.NewTime(now.Add(-time.Minute))
+	pod := func(name string, ended metav1.Time, message string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenant-test"},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, FinishedAt: ended, Message: message}},
+			}}},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		pods []*corev1.Pod
+		want string
+	}{
+		"the last attempt": {pods: []*corev1.Pod{pod("b", now, "too small\n"), pod("a", earlier, "timeout")}, want: "too small"},
+		"only an earlier attempt has a text": {
+			pods: []*corev1.Pod{pod("a", earlier, "too small"), pod("b", now, "")}, want: "BackoffLimitExceeded",
+		},
+		"no text": {pods: []*corev1.Pod{pod("a", now, "")}, want: "BackoffLimitExceeded"},
+		"no pods": {want: "BackoffLimitExceeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backup := &backupsv1alpha1.Backup{
+				ObjectMeta: metav1.ObjectMeta{Name: "redis-backup", Namespace: "tenant-test"},
+				Spec: backupsv1alpha1.BackupSpec{
+					ApplicationRef: newRedisAppRef("cache"),
+					StrategyRef: corev1.TypedLocalObjectReference{
+						APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+						Kind:     strategyv1alpha1.RedisStrategyKind,
+						Name:     "redis-strategy",
+					},
+					TakenAt: now,
+				},
+			}
+			restoreJob := &backupsv1alpha1.RestoreJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test", UID: "uid-rj"},
+				Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup.Name}},
+				Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &now, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
+			}
+			failed := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      jobNameForRestoreJob(restoreJob),
+					Namespace: restoreJob.Namespace,
+					Labels: map[string]string{
+						backupsv1alpha1.OwningJobNameLabel:      restoreJob.Name,
+						backupsv1alpha1.OwningJobNamespaceLabel: restoreJob.Namespace,
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						*metav1.NewControllerRef(restoreJob, backupsv1alpha1.GroupVersion.WithKind("RestoreJob")),
+					},
+				},
+				Status: batchv1.JobStatus{
+					Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded"}},
+				},
+			}
+
+			objects := []client.Object{newRedisStrategy("redis-strategy"), backup, restoreJob, failed}
+			for _, p := range tc.pods {
+				p.Labels = map[string]string{batchv1.JobNameLabel: failed.Name}
+				objects = append(objects, p)
+			}
+			// The pod of another Job must not lend its text.
+			other := pod("other", now, "not this one")
+			other.Labels = map[string]string{batchv1.JobNameLabel: "another"}
+			objects = append(objects, other)
+
+			_, rr := newRedisTestEnv(t, newRedisApp("cache", "tenant-test"), clientfake.NewClientBuilder().WithObjects(objects...))
+			ctx := context.Background()
+
+			if _, err := rr.reconcileRedisRestore(ctx, restoreJob, backup); err != nil {
+				t.Fatalf("reconcileRedisRestore() error = %v", err)
+			}
+
+			updated := &backupsv1alpha1.RestoreJob{}
+			if err := rr.Get(ctx, client.ObjectKeyFromObject(restoreJob), updated); err != nil {
+				t.Fatalf("get restorejob: %v", err)
+			}
+			if updated.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || updated.Status.Message != tc.want {
+				t.Errorf("RestoreJob is %s: %q, want Failed: %q", updated.Status.Phase, updated.Status.Message, tc.want)
+			}
+		})
+	}
+}
+
 func TestReconcileRedisRestore_FailsOnUnmappableTargetKind(t *testing.T) {
 	targetApp := newRedisApp("cache", "tenant-test")
 	strategy := newRedisStrategy("redis-strategy")

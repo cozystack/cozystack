@@ -20,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
@@ -716,7 +717,10 @@ func (r *RestoreJobReconciler) reconcileRedisRestore(ctx context.Context, restor
 		return ctrl.Result{}, nil
 
 	case batchv1.JobFailed:
-		message := jobFailureMessage(batchJob)
+		message := r.redisRestoreFailure(ctx, batchJob)
+		if message == "" {
+			message = jobFailureMessage(batchJob)
+		}
 		if message == "" {
 			message = "redis restore Job reported Failed"
 		}
@@ -725,6 +729,29 @@ func (r *RestoreJobReconciler) reconcileRedisRestore(ctx context.Context, restor
 	default:
 		return ctrl.Result{RequeueAfter: redisPollInterval}, nil
 	}
+}
+
+// redisRestoreFailure returns what the last attempt of the restore script left
+// as its termination message. The Failed condition of the Job only counts retries, while the script
+// says what to do, such as restoring into a larger instance. Empty when that
+// attempt left nothing or its Pod is gone or unreadable: the restore has failed
+// either way.
+func (r *RestoreJobReconciler) redisRestoreFailure(ctx context.Context, job *batchv1.Job) string {
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
+		log.FromContext(ctx).Error(err, "cannot list the pods of a failed redis restore Job", "job", job.Name)
+		return ""
+	}
+	message := ""
+	var last metav1.Time
+	for i := range pods.Items {
+		for _, status := range pods.Items[i].Status.ContainerStatuses {
+			if ended := status.State.Terminated; ended != nil && !ended.FinishedAt.Before(&last) {
+				message, last = strings.TrimSpace(ended.Message), ended.FinishedAt
+			}
+		}
+	}
+	return message
 }
 
 // ensureRedisRestoreJob is the RestoreJob-side mirror of ensureRedisJob. The Job

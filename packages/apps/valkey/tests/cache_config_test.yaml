@@ -1,0 +1,224 @@
+suite: Valkey cache tuning (maxmemory, eviction, snapshots)
+
+# The operator applies customConfig with CONFIG SET and never resets a line
+# that disappears, so every directive here is rendered with an explicit value
+# even at its default: reverting a setting has to reach the running pods.
+
+release:
+  name: my-valkey
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cluster.local
+  _namespace:
+    host: example.com
+
+templates:
+  - templates/valkeyfailover.yaml
+
+tests:
+  - it: "renders the Valkey defaults explicitly"
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: save 900 1 300 10
+      - contains:
+          path: spec.redis.customConfig
+          content: maxmemory 0
+      - contains:
+          path: spec.redis.customConfig
+          content: maxmemory-policy noeviction
+      - notContains:
+          path: spec.redis.customConfig
+          content: appendonly no
+
+  - it: "disables snapshots while keeping the volume"
+    set:
+      snapshots: false
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: save ""
+      - notContains:
+          path: spec.redis.customConfig
+          content: save 900 1 300 10
+      - equal:
+          path: spec.redis.storage.persistentVolumeClaim.spec.resources.requests.storage
+          value: 1Gi
+
+  - it: "keeps snapshots off without a volume even when enabled"
+    set:
+      size: null
+      snapshots: true
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: save ""
+      - contains:
+          path: spec.redis.customConfig
+          content: appendonly no
+      - notExists:
+          path: spec.redis.storage
+
+  - it: "loads a full sync from disk when there is a volume"
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: repl-diskless-load disabled
+
+  # A new replica without a volume would write the RDB to an emptyDir and be
+  # evicted once it passes the ephemeral-storage limit, over and over.
+  - it: "keeps a full sync off the disk without a volume"
+    set:
+      size: null
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: repl-diskless-load on-empty-db
+
+  - it: "renders maxmemory in bytes with the chosen policy"
+    set:
+      resourcesPreset: t1.large
+      maxmemory: 1Gi
+      maxmemoryPolicy: allkeys-lru
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: maxmemory 1073741824
+      - contains:
+          path: spec.redis.customConfig
+          content: maxmemory-policy allkeys-lru
+
+  - it: "sizes the maxmemory ceiling from explicit resources"
+    set:
+      resources:
+        memory: 1Gi
+      maxmemory: 900Mi
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: maxmemory 943718400
+
+  # The tenant cannot see that the cluster overcommits memory, so a value that
+  # fits the memory of the pod must render there too.
+  - it: "lowers maxmemory to what the operator applies when memory is overcommitted"
+    set:
+      _cluster:
+        cluster-domain: cluster.local
+        memory-allocation-ratio: "4"
+      resources:
+        memory: 1Gi
+      maxmemory: 400Mi
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: maxmemory 241591910
+
+  - it: "refuses maxmemory above 90% of the memory when memory is overcommitted"
+    set:
+      _cluster:
+        cluster-domain: cluster.local
+        memory-allocation-ratio: "4"
+      resources:
+        memory: 1Gi
+      maxmemory: 1000Mi
+    asserts:
+      - failedTemplate:
+          errorPattern: must be at most 90% of the memory of a Valkey pod
+
+  # The operator compares maxmemory with 90% of the pod's memory request and
+  # silently skips a larger line, which would leave Valkey unbounded.
+  - it: "refuses maxmemory above 90% of the memory"
+    set:
+      resources:
+        memory: 1Gi
+      maxmemory: 1000Mi
+    asserts:
+      - failedTemplate:
+          errorPattern: must be at most 90% of the memory of a Valkey pod
+
+  - it: "refuses a negative maxmemory"
+    set:
+      maxmemory: -1Mi
+    asserts:
+      - failedTemplate:
+          errorPattern: must not be negative
+
+  # A sub-byte quantity would truncate to maxmemory 0, which Valkey reads as no
+  # limit, so the bound the tenant asked for would silently disappear.
+  - it: "refuses a maxmemory that is not a whole number of bytes"
+    set:
+      maxmemory: 512m
+    asserts:
+      - failedTemplate:
+          errorPattern: must be a whole number of bytes
+
+  - it: "refuses a negative sub-byte maxmemory"
+    set:
+      maxmemory: -512m
+    asserts:
+      - failedTemplate:
+          errorPattern: must not be negative
+
+  - it: "bounds the writes waiting for a replica together with the data"
+    set:
+      resources:
+        memory: 1Gi
+      maxmemory: 400Mi
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: client-output-buffer-limit replica 107374182 107374182 60
+
+  - it: "resets the replica buffer to the Valkey default without maxmemory"
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: client-output-buffer-limit replica 268435456 67108864 60
+
+  - it: "applies the eviction policy before the memory bound"
+    set:
+      resourcesPreset: t1.large
+      maxmemory: 1Gi
+      maxmemoryPolicy: allkeys-lru
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - equal:
+          path: spec.redis.customConfig[5]
+          value: maxmemory-policy allkeys-lru
+      - equal:
+          path: spec.redis.customConfig[6]
+          value: maxmemory 1073741824

@@ -115,6 +115,24 @@ tls: {}
 ## @param {bool} authEnabled - Require a password. The password of the `default` user is issued through the credentials API, and issuing a new one takes effect without restarting anything. Replication, the Sentinels and the metrics exporter use an internal account of their own; backups use the `default` password.
 authEnabled: true
 
+## @param {quantity} [maxmemory] - Valkey `maxmemory`: the dataset size at which Valkey applies `maxmemoryPolicy`. Unset by default, which renders `maxmemory 0` (no limit, the Valkey default), so a value set by hand with `CONFIG SET` is reset on the next reconcile. Must be at most 90% of the memory of each Valkey pod (from `resources` or `resourcesPreset`), a larger value is refused. On a cluster that overcommits memory (`memoryAllocationRatio`) the value is lowered to 90% of the memory request, the most the operator applies. 90% is the operator's limit, not a safe value: writing a snapshot or sending a full copy to a replica needs memory on top of the dataset, up to its size again under heavy writes. Under heavy writes keep it at about 40% of the memory. With `maxmemory` set, the writes that wait for a replica during a full copy are bounded to 10% of the memory request: while writes come faster than the replica takes them, it starts the copy over, and there is no replica to fail over to.
+
+## @enum {string} MaxmemoryPolicy - Values accepted by the Valkey `maxmemory-policy` directive.
+## @value noeviction
+## @value allkeys-lru
+## @value allkeys-lfu
+## @value allkeys-random
+## @value volatile-lru
+## @value volatile-lfu
+## @value volatile-random
+## @value volatile-ttl
+
+## @param {MaxmemoryPolicy} maxmemoryPolicy="noeviction" - Valkey `maxmemory-policy`: what Valkey does once `maxmemory` is reached. `noeviction` refuses writes; `allkeys-lru` evicts the least recently used keys, which suits an instance used purely as a cache. Has no effect while `maxmemory` is unset.
+maxmemoryPolicy: "noeviction"
+
+## @param {bool} snapshots - Write RDB snapshots to the persistent volume (the Valkey `save` directive: after 15 minutes if at least one key changed, after 5 minutes if at least 10 did). Set to `false` for an instance used purely as a cache: `save ""` is rendered and the volume is kept, so no further scheduled snapshot is written while replicas still have room for the full-sync RDB they write to disk. An RDB file already on the volume is not removed, and Valkey loads it on restart, so turning snapshots off does not by itself empty the dataset. Always off when `size` is empty. Without a volume a replica that already has data still writes a full-sync RDB to ephemeral storage, 2Gi at most, so a cache with a larger dataset needs `size` with room for it and `snapshots: false`.
+snapshots: true
+
 ## @param {string} schedulingClass - Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.
 ## @maxLength 63
 schedulingClass: ""

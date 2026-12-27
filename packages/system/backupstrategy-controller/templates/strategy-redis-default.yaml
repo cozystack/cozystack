@@ -262,6 +262,19 @@ spec:
                 fi
               }
 
+              {{- /*
+              field prints one field of an INFO section. refuse ends the run and
+              leaves its text as the termination message of the Pod, which the
+              driver puts on the RestoreJob: the tenant does not have to find the
+              log.
+              */}}
+              field() { tr -d '\r' | awk -F: -v name="$1" '$1 == name { print $2 }'; }
+              refuse() {
+                echo "$1" >&2
+                if [ -w /dev/termination-log ]; then echo "$1" > /dev/termination-log; fi
+                exit 1
+              }
+
               # Explicit modes only — an unrecognised MODE must NOT fall into the
               # destructive restore branch (FLUSHALL + replay into the master).
               if [ "${MODE}" = "backup" ]; then
@@ -330,11 +343,49 @@ spec:
                   echo "throwaway redis produced no base AOF to replay (rewrite did not finish)" >&2
                   exit 1
                 fi
+                {{- /*
+                A target with maxmemory evicts keys or refuses writes once the
+                copy fills it, so a copy that is too large would be restored in
+                part. Compare before FLUSHALL, while the target still has its
+                data. For Redis the measure is what the copy takes in the loader,
+                without the start-up memory of the loader. Valkey stores keys in
+                another way than the loader, which is a Redis, so for Valkey it is
+                the memory of the source at the time of the backup, which the RDB
+                records. That includes the source's own buffers, so a full instance
+                is a few bytes over: a tenth on top keeps it restorable into its
+                own size. What slips through is caught after the replay.
+                */}}
+                limit=$(tgt INFO memory | field maxmemory)
+                limit=${limit:-0}
+                memory=$(redis-cli -p 6399 INFO memory)
+                used=$(echo "${memory}" | field used_memory)
+                startup=$(echo "${memory}" | field used_memory_startup)
+                need=$(( ${used:-0} - ${startup:-0} ))
+                fits=${limit}
+                case "${SENTINEL}" in
+                  rfs-valkey-*)
+                    recorded=$(redis-check-rdb /tmp/dump.rdb | sed -n "s/.*used-mem = '\([0-9]*\)'.*/\1/p" || true)
+                    if [ -n "${recorded}" ]; then
+                      need=${recorded}
+                      fits=$(( limit + limit / 10 ))
+                    fi
+                    ;;
+                esac
+                if [ "${limit}" -gt 0 ] && [ "${need}" -gt "${fits}" ]; then
+                  refuse "the backup takes $(( need / 1048576 ))Mi of memory and the target keeps at most $(( limit / 1048576 ))Mi (maxmemory): nothing was changed, restore into a larger instance"
+                fi
                 # FLUSHALL first so an in-place restore is a replacement, not a
                 # merge onto stale keys; the SELECTs in the stream then land each
                 # source database back on its own index.
                 tgt FLUSHALL
-                tgt --pipe < "${REPLAY}"
+                evicted=$(tgt INFO stats | field evicted_keys)
+                if ! tgt --pipe < "${REPLAY}"; then
+                  refuse "the target did not take all keys of the backup, its data is incomplete: if it is out of memory, restore into a larger instance"
+                fi
+                evicted=$(( $(tgt INFO stats | field evicted_keys) - ${evicted:-0} ))
+                if [ "${evicted}" -ne 0 ]; then
+                  refuse "the target evicted ${evicted} keys during the restore because it reached maxmemory, its data is incomplete: restore into a larger instance"
+                fi
                 redis-cli -p 6399 SHUTDOWN NOSAVE >/dev/null 2>&1 || true
                 echo "restore complete into ${MHOST}:${MPORT}"
               else

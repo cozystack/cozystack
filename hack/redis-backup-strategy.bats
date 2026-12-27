@@ -71,6 +71,13 @@ make_stubs() {
 echo "\$*" >> "$rclog"
 case "\$*" in
   *"get-master-addr-by-name"*) printf '127.0.0.1\n6379\n' ;;
+  # The restored copy takes 60 MiB in the loader; \$TARGET_MAXMEMORY and
+  # \$TARGET_EVICTED are what the restore target answers.
+  *"-p 6399 INFO memory"*) printf 'used_memory:63914560\r\nused_memory_startup:1000000\r\n' ;;
+  *"INFO memory"*) printf 'maxmemory:%s\r\nmaxmemory_human:x\r\n' "\${TARGET_MAXMEMORY:-0}" ;;
+  *"INFO stats"*)
+    if grep -q -- '--pipe' "$rclog"; then printf 'evicted_keys:%s\r\n' "\${TARGET_EVICTED:-7}"; else printf 'evicted_keys:7\r\n'; fi ;;
+  *"--pipe"*) cat > /dev/null; exit "\${TARGET_PIPE_STATUS:-0}" ;;
   *"INFO persistence"*) printf 'aof_rewrite_in_progress:0\naof_last_bgrewrite_status:ok\n' ;;
 esac
 exit 0
@@ -86,7 +93,13 @@ STUB
 #!/bin/sh
 exit 0
 STUB
-  chmod 0755 "$bin/redis-cli" "$bin/curl" "$bin/redis-server"
+  cat > "$bin/redis-check-rdb" <<'STUB'
+#!/bin/sh
+echo "[offset 0] Checking RDB file $1"
+[ -z "${RDB_USED_MEM:-}" ] || echo "[offset 76] AUX FIELD used-mem = '${RDB_USED_MEM}'"
+echo "[offset 99] \\o/ RDB looks OK! \\o/"
+STUB
+  chmod 0755 "$bin/redis-cli" "$bin/curl" "$bin/redis-server" "$bin/redis-check-rdb"
 }
 
 s3_env() {
@@ -146,6 +159,97 @@ s3_env() {
   grep -q -- '-h rfs-valkey-myapp -p 26379' "$tmp/rc.log"
   grep -q -- '-X PUT' "$tmp/curl.log"
   if grep -q 'rfs-redis-' "$tmp/rc.log"; then echo "FAIL: a Valkey backup must not query the redis sentinel"; false; fi
+}
+
+# Render a restore into $1 and give the loader a base AOF to replay. $2 is the
+# chart prefix, valkey- by default.
+render_restore() {
+  make_stubs "$1/bin" "$1/rc.log" "$1/curl.log"
+  render_script "$1/s.sh" restore myapp "tenant-x/myapp/bkp-42.rdb" "$1/sb" "${2:-valkey-}"
+  mkdir -p "$1/sb/restore/appendonlydir"
+  echo "SELECT 0" > "$1/sb/restore/appendonlydir/appendonly.aof.1.base.aof"
+  echo rdb > "$1/sb/dump.rdb"
+  s3_env
+}
+
+@test "a copy that fits the target is replayed after FLUSHALL" {
+  tmp=$(mktemp -d)
+  render_restore "$tmp"
+  TARGET_MAXMEMORY=67108864 PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1
+  grep -q 'FLUSHALL' "$tmp/rc.log"
+  grep -q -- '--pipe' "$tmp/rc.log"
+  grep -q 'restore complete' "$tmp/out"
+}
+
+@test "a target without maxmemory takes a copy of any size" {
+  tmp=$(mktemp -d)
+  render_restore "$tmp"
+  PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1
+  grep -q 'restore complete' "$tmp/out"
+}
+
+@test "a copy larger than maxmemory fails before the target is flushed" {
+  tmp=$(mktemp -d)
+  render_restore "$tmp"
+  if TARGET_MAXMEMORY=52428800 PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1; then
+    echo "FAIL: a copy that cannot fit must fail the restore"
+    false
+  fi
+  grep -q 'takes 60Mi of memory and the target keeps at most 50Mi' "$tmp/out"
+  if grep -q 'FLUSHALL' "$tmp/rc.log"; then echo "FAIL: the target lost its data to a copy that cannot fit"; false; fi
+  [ -s "$tmp/rc.log" ]
+}
+
+# The loader is a Redis and needs another amount of memory than Valkey for the
+# same keys, more or less depending on the version, so it must not decide.
+@test "a Valkey copy is measured by the memory its source had" {
+  tmp=$(mktemp -d)
+  render_restore "$tmp"
+  # 60 MiB in the loader, 50 MiB and a few bytes at the source, limit 50 MiB.
+  RDB_USED_MEM=52429900 TARGET_MAXMEMORY=52428800 PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1
+  grep -q 'restore complete' "$tmp/out"
+
+  render_restore "$tmp"
+  rm "$tmp/rc.log"
+  if RDB_USED_MEM=83886080 TARGET_MAXMEMORY=67108864 PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1; then
+    echo "FAIL: the source had more memory than the target keeps"
+    false
+  fi
+  grep -q 'takes 80Mi of memory and the target keeps at most 64Mi' "$tmp/out"
+  if grep -q 'FLUSHALL' "$tmp/rc.log"; then echo "FAIL: the target lost its data"; false; fi
+  [ -s "$tmp/rc.log" ]
+}
+
+@test "a Redis copy is measured in the loader" {
+  tmp=$(mktemp -d)
+  render_restore "$tmp" redis-
+  if RDB_USED_MEM=1000 TARGET_MAXMEMORY=52428800 PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1; then
+    echo "FAIL: a copy that cannot fit must fail the restore"
+    false
+  fi
+  grep -q 'takes 60Mi' "$tmp/out"
+}
+
+@test "keys evicted during the replay fail the restore" {
+  tmp=$(mktemp -d)
+  render_restore "$tmp"
+  if TARGET_MAXMEMORY=67108864 TARGET_EVICTED=19 PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1; then
+    echo "FAIL: a restore that lost keys must not report success"
+    false
+  fi
+  grep -q 'evicted 12 keys' "$tmp/out"
+  if grep -q 'restore complete' "$tmp/out"; then echo "FAIL: reported complete"; false; fi
+  [ -s "$tmp/out" ]
+}
+
+@test "writes refused during the replay fail the restore with a cause" {
+  tmp=$(mktemp -d)
+  render_restore "$tmp"
+  if TARGET_MAXMEMORY=67108864 TARGET_PIPE_STATUS=1 PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" > "$tmp/out" 2>&1; then
+    echo "FAIL: refused writes must fail the restore"
+    false
+  fi
+  grep -q 'did not take all keys' "$tmp/out"
 }
 
 @test "an unrecognised mode exits non-zero without touching the master" {
