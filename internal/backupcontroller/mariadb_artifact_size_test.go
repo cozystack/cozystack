@@ -865,6 +865,19 @@ func TestMariaDBBackup_OwnFolder(t *testing.T) {
 		}
 	})
 
+	// mariadb-operator deletes the dumps older than 30 days that it lists, not
+	// recursively, under the prefix of the run it executes.
+	t.Run("a run cannot prune the dumps of existing backups", func(t *testing.T) {
+		op, err := reconcilerWithLister(t, &fakeS3Lister{}).ensureMariaDBBackup(ctx, job("new"), rendered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := dumpKey("tenant/db/", time.Now().Add(-60*24*time.Hour), "gzip")
+		if prefix := mariadbOperatorS3Prefix(op.Spec.Storage.S3.Prefix); strings.HasPrefix(old, prefix) {
+			t.Errorf("the run lists %q, where the live dump %q is", prefix, old)
+		}
+	})
+
 	t.Run("maxRetention keeps the shared prefix it prunes", func(t *testing.T) {
 		withRetention := *rendered
 		withRetention.MaxRetention = &metav1.Duration{Duration: 24 * time.Hour}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1699,4 +1700,69 @@ func TestCleanupMariaDBBackup_GoneOperatorBackupReleasesWhatItCannotReach(t *tes
 			}
 		})
 	}
+}
+
+// A backup pod that failed after its upload and was run again leaves a second
+// dump in the folder of the run. Nothing else would delete it.
+func TestCleanupMariaDBBackup_OwnFolderGoesWhole(t *testing.T) {
+	const folder = "tenant/db/uid-a/"
+	retried := folder + "backup." + cleanupCreated.Add(2*time.Minute).Format(time.RFC3339) + ".gzip.sql"
+	objects := []s3ObjectInfo{{Key: folder + cleanupDumpName}, {Key: retried}, {Key: folder + "notes.txt"}}
+	want := []string{"bkt/" + folder + cleanupDumpName, "bkt/" + retried}
+
+	t.Run("with its operator Backup", func(t *testing.T) {
+		for _, recorded := range []string{cleanupDumpName, ""} {
+			op := cleanupOperatorBackup(t)
+			op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+			op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+			bucket := &fakeS3Bucket{objects: objects}
+			r, _ := cleanupReconciler(t, bucket, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
+			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(recorded))
+			if err != nil || requeues(res) {
+				t.Fatalf("recorded %q: res %+v, err %v", recorded, res, err)
+			}
+			if !slices.Equal(bucket.removed, want) {
+				t.Errorf("recorded %q: removed %v, want %v", recorded, bucket.removed, want)
+			}
+			if operatorBackupExists(t, r.Client) {
+				t.Errorf("recorded %q: the operator Backup is left", recorded)
+			}
+		}
+	})
+
+	t.Run("a failed delete keeps the operator Backup and retries", func(t *testing.T) {
+		op := cleanupOperatorBackup(t)
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+		op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+		bucket := &fakeS3Bucket{objects: objects, removeErr: errors.New("SlowDown")}
+		r, _ := cleanupReconciler(t, bucket, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
+		res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+		if err != nil || !requeues(res) || !operatorBackupExists(t, r.Client) {
+			t.Fatalf("res %+v, err %v, operator Backup exists %v; want a retry", res, err, operatorBackupExists(t, r.Client))
+		}
+	})
+
+	t.Run("a failed run leaves nothing behind", func(t *testing.T) {
+		op := cleanupOperatorBackup(t)
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+		op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+		op.Labels = map[string]string{backupsv1alpha1.OwningJobNameLabel: "bj", backupsv1alpha1.OwningJobNamespaceLabel: "tenant"}
+		shared := cleanupOperatorBackup(t)
+		shared.Name = "op-shared"
+		shared.Labels = op.Labels
+		job := &backupsv1alpha1.BackupJob{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"}}
+		bucket := &fakeS3Bucket{objects: objects}
+		c := newMariaDBStrategyTestClient(t, op, shared, job, s3CredsSecret("tenant", "creds"))
+		r := &BackupJobReconciler{
+			Client: c, Scheme: c.Scheme(),
+			newS3ObjectLister:  func(s3Connection) (s3ObjectLister, error) { return bucket, nil },
+			newS3ObjectRemover: func(s3Connection) (s3ObjectRemover, error) { return bucket, nil },
+		}
+		if _, err := r.failMariaDBBackupJob(context.Background(), job, "failed"); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(bucket.removed, want) {
+			t.Errorf("removed %v, want only the folder of the run, %v", bucket.removed, want)
+		}
+	})
 }

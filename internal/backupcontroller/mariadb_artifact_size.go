@@ -24,7 +24,13 @@ const mariadbSizeProbeClockSkew = time.Minute
 // mariadbOwnFolderAnnotation marks an operator Backup whose S3 prefix no other
 // run writes under. Runs created before that share the prefix of their
 // application and are told apart by time.
+// The Backup made of the run carries it in driverMetadata, since the operator
+// Backup can be gone before it.
 const mariadbOwnFolderAnnotation = "backups.cozystack.io/own-folder"
+
+// mariadbDumpListingGrace is how long a completed run may go without its dump
+// in the listing of the bucket.
+const mariadbDumpListingGrace = 2 * time.Minute
 
 var (
 	errMariaDBDumpNotFound  = errors.New("no dump in the bucket belongs to the operator Backup")
@@ -118,6 +124,35 @@ func newestMariaDBDump(objects []s3ObjectInfo, prefix string) (mariadbDump, erro
 		return mariadbDump{}, errMariaDBDumpNotFound
 	}
 	return newest, nil
+}
+
+// removeMariaDBFolder deletes every dump in the folder of one run and returns
+// how many there were.
+func removeMariaDBFolder(ctx context.Context, store objectStore, conn s3Connection, s3 *mariadbtypes.S3Storage) (int, error) {
+	lister, err := store.lister(conn)
+	if err != nil {
+		return 0, fmt.Errorf("build S3 client: %w", err)
+	}
+	remover, err := store.remover(conn)
+	if err != nil {
+		return 0, fmt.Errorf("build S3 client: %w", err)
+	}
+	prefix := mariadbOperatorS3Prefix(s3.Prefix)
+	objects, err := lister.ListObjects(ctx, s3.Bucket, prefix, false)
+	if err != nil {
+		return 0, fmt.Errorf("list s3://%s/%s: %w", s3.Bucket, prefix, err)
+	}
+	removed := 0
+	for _, obj := range objects {
+		if _, ok := parseMariaDBLogicalBackupFile(strings.TrimPrefix(obj.Key, prefix)); !ok {
+			continue
+		}
+		if err := remover.RemoveObject(ctx, s3.Bucket, obj.Key); err != nil {
+			return removed, fmt.Errorf("delete s3://%s/%s: %w", s3.Bucket, obj.Key, err)
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // mariadbDumpExists reports whether the dump file name is still in the

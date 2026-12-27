@@ -266,6 +266,10 @@ func (r *BackupJobReconciler) reconcileMariaDB(ctx context.Context, j *backupsv1
 			return ctrl.Result{}, nil
 		}
 		artifact, err := r.createMariaDBBackupArtifact(ctx, j, resolved, mdbBackup, mariadbRunTemplate(rendered, mdbBackup))
+		if errors.Is(err, errMariaDBDumpNotFound) && time.Since(cond.LastTransitionTime.Time) < mariadbDumpListingGrace {
+			// A listing can trail the upload.
+			return ctrl.Result{RequeueAfter: mariadbPollInterval}, nil
+		}
 		if err != nil {
 			return r.failBackupArtifact(ctx, j, err)
 		}
@@ -338,6 +342,25 @@ func (r *BackupJobReconciler) mariadbRunsOf(ctx context.Context, j *backupsv1alp
 	return runs.Items, nil
 }
 
+// dropFailedMariaDBRunDumps deletes what a failed run uploaded into its own
+// folder. No Backup is made of the run, so nothing else would delete it. A
+// failure is only logged: it must not keep the BackupJob from failing.
+func (r *BackupJobReconciler) dropFailedMariaDBRunDumps(ctx context.Context, run *mariadbtypes.Backup) {
+	if run.Annotations[mariadbOwnFolderAnnotation] != "true" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, mariadbDumpCleanupTimeout)
+	defer cancel()
+	store := r.objectStore()
+	conn, err := mariadbS3Connection(ctx, store, run.Namespace, run.Spec.Storage.S3)
+	if err == nil {
+		_, err = removeMariaDBFolder(ctx, store, conn, run.Spec.Storage.S3)
+	}
+	if err != nil {
+		getLogger(ctx).Info("cannot delete the dumps of a failed MariaDB backup", "backup", run.Name, "error", err)
+	}
+}
+
 // failMariaDBBackupJob fails a BackupJob that has started, after deleting
 // each of its operator Backups that has not completed. No Backup is made of
 // such a run, so nothing else would ever delete it, and while it stands
@@ -354,6 +377,7 @@ func (r *BackupJobReconciler) failMariaDBBackupJob(ctx context.Context, j *backu
 	var deleted []string
 	for i := range runs {
 		run := &runs[i]
+		r.dropFailedMariaDBRunDumps(ctx, run)
 		if apimeta.IsStatusConditionTrue(run.Status.Conditions, mariadbtypes.ConditionTypeComplete) {
 			continue
 		}
@@ -522,9 +546,10 @@ func (r *BackupJobReconciler) ensureMariaDBBackup(ctx context.Context, j *backup
 
 // mariadbGetsOwnFolder reports whether a run writes into a folder of its own
 // under the prefix of the strategy, so that its dump cannot be mistaken for
-// the dump of another run. With maxRetention the runs keep sharing the prefix:
-// mariadb-operator prunes the old dumps it finds under the prefix of the run,
-// and would find none.
+// the dump of another run, nor pruned by it: mariadb-operator deletes the dumps
+// under the prefix of a run that are older than maxRetention, 30 days unless
+// set, and left the Backups of those dumps Ready. A strategy that sets
+// maxRetention asks for that pruning, so its runs keep sharing the prefix.
 func mariadbGetsOwnFolder(rendered *strategyv1alpha1.MariaDBTemplate) bool {
 	return rendered.Storage.S3 != nil && (rendered.MaxRetention == nil || rendered.MaxRetention.Duration == 0)
 }
@@ -636,6 +661,9 @@ func (r *BackupJobReconciler) createMariaDBBackupArtifact(
 	if uri := mariadbBackupURI(rendered, mdbBackup); uri != "" {
 		driverMD[mariadbStorageURIKey] = uri
 	}
+	if mdbBackup.Annotations[mariadbOwnFolderAnnotation] == "true" {
+		driverMD[mariadbOwnFolderAnnotation] = "true"
+	}
 
 	underlyingResources, err := marshalMariaDBBackupSnapshot(rendered, resolved.Parameters)
 	if err != nil {
@@ -657,7 +685,7 @@ func (r *BackupJobReconciler) createMariaDBBackupArtifact(
 			switch {
 			case errors.Is(err, errMariaDBDumpNotFound), errors.Is(err, errMariaDBDumpAmbiguous):
 				// A restore would refuse this Backup, so it must not be Ready.
-				return nil, fmt.Errorf("the backup cannot be restored: %w; take a new one", err)
+				return nil, fmt.Errorf("the dump of this backup cannot be identified: %w; take a new backup", err)
 			case err == nil:
 				status.Artifact.SizeBytes = dump.Size
 				driverMD[mariadbDumpFileKey] = dump.Name
