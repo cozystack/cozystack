@@ -274,6 +274,15 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if existing == nil {
+		refusal, err := r.checkBackupNameFree(ctx, j)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if refusal != nil {
+			return r.refuseTakenName(ctx, j, refusal)
+		}
+	}
 
 	strategy := &strategyv1alpha1.MongoDB{}
 	if err := r.Get(ctx, client.ObjectKey{Name: resolved.StrategyRef.Name}, strategy); err != nil {
@@ -546,6 +555,7 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 
 	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning {
 		j.Status.Phase = backupsv1alpha1.BackupJobPhaseRunning
+		clearPredecessorWait(&j.Status.Conditions)
 		if err := r.Status().Update(ctx, j); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -560,6 +570,10 @@ func (r *BackupJobReconciler) reconcileMongoDB(ctx context.Context, j *backupsv1
 			return ctrl.Result{}, nil
 		}
 		artifact, err := r.createMongoDBBackupArtifact(ctx, j, resolved, mdbBackup, rendered, storageName, flowSystemBucket)
+		var taken *backupNameTakenError
+		if errors.As(err, &taken) {
+			return r.markBackupJobFailed(ctx, j, fmt.Sprintf("%v; the archive of this run is left with PerconaServerMongoDBBackup %s", err, mdbBackup.Name))
+		}
 		if err != nil {
 			// The archive is already written; the Backup object is the only thing
 			// that can ever reach it again. A transient Create failure (etcd
@@ -1234,6 +1248,7 @@ func (r *BackupJobReconciler) ensureMongoDBBackup(ctx context.Context, j *backup
 				backupsv1alpha1.OwningJobNameLabel:      j.Name,
 				backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
 			},
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)},
 		},
 		Spec: psmdbtypes.PerconaServerMongoDBBackupSpec{
 			ClusterName:     clusterName,
@@ -1283,6 +1298,9 @@ func (r *BackupJobReconciler) findMongoDBBackupForJob(ctx context.Context, j *ba
 	); err != nil {
 		return nil, err
 	}
+	// The labels hold only the name, and an earlier BackupJob of that name leaves
+	// its CR behind, so the UID decides.
+	//
 	// Skip CRs already being deleted. The storage-race retry deletes an errored
 	// CR so a fresh one resolves against a caught-up cache, but the release-lock
 	// finalizer keeps it briefly Terminating; treating that lingering CR as the
@@ -1291,7 +1309,7 @@ func (r *BackupJobReconciler) findMongoDBBackupForJob(ctx context.Context, j *ba
 	// Terminating one.
 	live := make([]*psmdbtypes.PerconaServerMongoDBBackup, 0, len(list.Items))
 	for i := range list.Items {
-		if list.Items[i].DeletionTimestamp.IsZero() {
+		if list.Items[i].DeletionTimestamp.IsZero() && startedAtOnceBy(&list.Items[i], cnpgOwningJobUIDAnnotation, j) {
 			live = append(live, &list.Items[i])
 		}
 	}
@@ -1351,8 +1369,9 @@ func (r *BackupJobReconciler) createMongoDBBackupArtifact(
 
 	backup := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      j.Name,
-			Namespace: j.Namespace,
+			Name:        j.Name,
+			Namespace:   j.Namespace,
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)},
 		},
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: j.Spec.ApplicationRef,
@@ -1372,6 +1391,9 @@ func (r *BackupJobReconciler) createMongoDBBackupArtifact(
 		existing := &backupsv1alpha1.Backup{}
 		if getErr := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backup.Name}, existing); getErr != nil {
 			return nil, getErr
+		}
+		if err := backupOfAnotherRun(existing, j); err != nil {
+			return nil, err
 		}
 		return existing, nil
 	}
