@@ -16,6 +16,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -326,14 +327,14 @@ func TestFindMariaDBRestoreForJob_FindsTheCreatedRestore(t *testing.T) {
 		t.Fatalf("seed RestoreJob: %v", err)
 	}
 
-	if none, err := r.findMariaDBRestoreForJob(context.Background(), rj); err != nil || none != nil {
+	if none, _, err := r.findMariaDBRestoreForJob(context.Background(), rj, "mariadb-target"); err != nil || none != nil {
 		t.Fatalf("findMariaDBRestoreForJob before create = %v, %v; want none", none, err)
 	}
 	created, err := r.createMariaDBRestore(context.Background(), rj, "src-backup", "mariadb-target", "2026-10-21T10:00:05Z")
 	if err != nil {
 		t.Fatalf("createMariaDBRestore: %v", err)
 	}
-	found, err := r.findMariaDBRestoreForJob(context.Background(), rj)
+	found, _, err := r.findMariaDBRestoreForJob(context.Background(), rj, "mariadb-target")
 	if err != nil || found == nil || found.Name != created.Name {
 		t.Fatalf("findMariaDBRestoreForJob = %v, %v; want the Restore just created", found, err)
 	}
@@ -1160,7 +1161,7 @@ func TestReconcileMariaDBRestore_CompleteConditionOutcome(t *testing.T) {
 				},
 			}
 			seed := &backupsv1alpha1.RestoreJob{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj", UID: "uid-rj"},
 				Spec: backupsv1alpha1.RestoreJobSpec{
 					BackupRef:            corev1.LocalObjectReference{Name: cozyBackup.Name},
 					TargetApplicationRef: &corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "target", APIGroup: &apps},
@@ -1175,6 +1176,7 @@ func TestReconcileMariaDBRestore_CompleteConditionOutcome(t *testing.T) {
 						backupsv1alpha1.OwningJobNameLabel:      seed.Name,
 						backupsv1alpha1.OwningJobNamespaceLabel: seed.Namespace,
 					},
+					Annotations: map[string]string{psmdbRestoreJobUIDAnnotation: string(seed.UID)},
 				},
 				Status: mariadbtypes.RestoreStatus{Conditions: mariadbCompleteConditions(tc.noCondition, tc.status, tc.reason, tc.message)},
 			}
@@ -1212,6 +1214,103 @@ func TestReconcileMariaDBRestore_CompleteConditionOutcome(t *testing.T) {
 				}
 				if res.RequeueAfter == 0 {
 					t.Errorf("expected a requeue while the run is in progress, got %+v", res)
+				}
+			}
+		})
+	}
+}
+
+// A RestoreJob created again under a used name must restore, whatever the
+// operator Restore of the earlier one says.
+func TestReconcileMariaDBRestore_RestoreOfEarlierRun(t *testing.T) {
+	apps := mariadbapp.GroupName
+	created := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	complete := []metav1.Condition{{Type: mariadbtypes.ConditionTypeComplete, Status: metav1.ConditionTrue, Reason: mariadbtypes.ConditionReasonJobComplete}}
+	failed := []metav1.Condition{{Type: mariadbtypes.ConditionTypeComplete, Status: metav1.ConditionFalse, Reason: mariadbtypes.ConditionReasonJobFailed}}
+
+	for _, tc := range []struct {
+		name       string
+		uid        string
+		age        time.Duration
+		target     string
+		targetNS   string
+		conditions []metav1.Condition
+		wantPhase  backupsv1alpha1.RestoreJobPhase
+		wantNew    bool
+		wantReason string
+	}{
+		{name: "completed, stamped", uid: "first", age: time.Hour, conditions: complete, wantPhase: backupsv1alpha1.RestoreJobPhaseRunning, wantNew: true},
+		{name: "completed, not stamped", age: time.Hour, conditions: complete, wantPhase: backupsv1alpha1.RestoreJobPhaseRunning, wantNew: true},
+		{name: "failed", uid: "first", age: time.Hour, conditions: failed, wantPhase: backupsv1alpha1.RestoreJobPhaseRunning, wantNew: true},
+		{name: "still running", uid: "first", age: time.Hour, wantPhase: backupsv1alpha1.RestoreJobPhaseFailed, wantReason: ConditionReasonConcurrentRestore},
+		{name: "still running into another database", uid: "first", age: time.Hour, target: "gone", wantPhase: backupsv1alpha1.RestoreJobPhaseRunning, wantNew: true},
+		{name: "still running into a namesake elsewhere", uid: "first", age: time.Hour, targetNS: "other", wantPhase: backupsv1alpha1.RestoreJobPhaseRunning, wantNew: true},
+		// Started by an older controller, usually within the second of the RestoreJob.
+		{name: "own, not stamped, completed", conditions: complete, wantPhase: backupsv1alpha1.RestoreJobPhaseSucceeded},
+		{name: "own, not stamped, still running", wantPhase: backupsv1alpha1.RestoreJobPhaseRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cozyBackup := &backupsv1alpha1.Backup{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "src-cozy-bk"},
+				Spec: backupsv1alpha1.BackupSpec{
+					ApplicationRef: corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "src", APIGroup: &apps},
+					DriverMetadata: map[string]string{mariadbBackupNameKey: "src-op-bk"},
+				},
+			}
+			seed := &backupsv1alpha1.RestoreJob{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj", UID: "second", CreationTimestamp: created},
+				Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: cozyBackup.Name}},
+				Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: mariadbOutcomeStartedAt(false), Phase: backupsv1alpha1.RestoreJobPhaseRunning},
+			}
+			into := tc.target
+			if into == "" {
+				into = "src"
+			}
+			earlier := &mariadbtypes.Restore{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "tenant", Name: "op", CreationTimestamp: metav1.NewTime(created.Add(-tc.age)),
+					Labels: map[string]string{backupsv1alpha1.OwningJobNameLabel: "rj", backupsv1alpha1.OwningJobNamespaceLabel: "tenant"},
+				},
+				Spec:   mariadbtypes.RestoreSpec{MariaDBRef: mariadbtypes.MariaDBObjectRef{Name: mariadbNameForApp(into), Namespace: tc.targetNS}},
+				Status: mariadbtypes.RestoreStatus{Conditions: tc.conditions},
+			}
+			if tc.uid != "" {
+				earlier.Annotations = map[string]string{psmdbRestoreJobUIDAnnotation: tc.uid}
+			}
+			c := newMariaDBStrategyTestClient(t, cozyBackup, seed, earlier,
+				&mariadbtypes.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "src-op-bk"}},
+				&mariadbtypes.MariaDB{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: mariadbNameForApp("src")}})
+			r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
+			rj := &backupsv1alpha1.RestoreJob{}
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(seed), rj); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.reconcileMariaDBRestore(context.Background(), rj, cozyBackup); err != nil {
+				t.Fatal(err)
+			}
+			stored := &backupsv1alpha1.RestoreJob{}
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(seed), stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.Status.Phase != tc.wantPhase {
+				t.Errorf("phase %q (%s), want %q", stored.Status.Phase, stored.Status.Message, tc.wantPhase)
+			}
+			list := &mariadbtypes.RestoreList{}
+			if err := c.List(context.Background(), list); err != nil {
+				t.Fatal(err)
+			}
+			fresh := 0
+			for i := range list.Items {
+				if list.Items[i].Annotations[psmdbRestoreJobUIDAnnotation] == "second" {
+					fresh++
+				}
+			}
+			if (fresh == 1) != tc.wantNew {
+				t.Errorf("%d Restores of this run, want new: %v; status %+v", fresh, tc.wantNew, stored.Status)
+			}
+			if tc.wantReason != "" {
+				if cond := apimeta.FindStatusCondition(stored.Status.Conditions, "Ready"); cond == nil || cond.Reason != tc.wantReason {
+					t.Errorf("Ready %+v, want reason %s", cond, tc.wantReason)
 				}
 			}
 		})
@@ -1267,7 +1366,7 @@ func newMariaDBBackupJob(name, namespace string) *backupsv1alpha1.BackupJob {
 
 func newMariaDBRestoreJob(name, namespace string) *backupsv1alpha1.RestoreJob {
 	return &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID("uid-" + name)},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef: corev1.LocalObjectReference{Name: "src-backup"},
 		},

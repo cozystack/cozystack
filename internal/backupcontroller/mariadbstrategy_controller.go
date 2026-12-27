@@ -813,7 +813,7 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 		return ctrl.Result{}, err
 	}
 
-	mdbRestore, err := r.findMariaDBRestoreForJob(ctx, restoreJob)
+	mdbRestore, predecessor, err := r.findMariaDBRestoreForJob(ctx, restoreJob, mariadbNameForApp(target.AppName))
 	if err != nil {
 		// Retried: failing the RestoreJob here could fail it under an
 		// operator Restore that is running.
@@ -822,6 +822,13 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 	// The dump is chosen once, as the operator Restore is created; one that
 	// already exists has made its choice.
 	if mdbRestore == nil {
+		// Its RestoreJob is gone, so restoreAhead does not see it, but it
+		// still writes the database.
+		if predecessor != nil {
+			return r.markRestoreJobFailedReason(ctx, restoreJob, ConditionReasonConcurrentRestore, fmt.Sprintf(
+				"k8s.mariadb.com/Restore %s/%s of an earlier RestoreJob of the same name is still running; wait for it to finish, then create a new RestoreJob",
+				predecessor.Namespace, predecessor.Name))
+		}
 		targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup, options)
 		var refused mariadbRestoreRefused
 		if errors.As(err, &refused) {
@@ -1022,7 +1029,12 @@ func (r *RestoreJobReconciler) awaitMariaDBDumpCheck(ctx context.Context, rj *ba
 // with the RestoreJob, if a previous reconcile already created one. It is
 // read uncached: one the cache has not caught up with would be created
 // again, or, once its Backup is being deleted, refused while it runs.
-func (r *RestoreJobReconciler) findMariaDBRestoreForJob(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (*mariadbtypes.Restore, error) {
+//
+// Nothing deletes a Restore together with its RestoreJob, so the labels also
+// match what an earlier RestoreJob of this name left. A finished one is ignored;
+// one that has not finished is returned as the predecessor if it restores into
+// the same database.
+func (r *RestoreJobReconciler) findMariaDBRestoreForJob(ctx context.Context, rj *backupsv1alpha1.RestoreJob, targetMDBName string) (own, predecessor *mariadbtypes.Restore, err error) {
 	list := &mariadbtypes.RestoreList{}
 	if err := r.apiReader().List(ctx, list,
 		client.InNamespace(rj.Namespace),
@@ -1031,12 +1043,25 @@ func (r *RestoreJobReconciler) findMariaDBRestoreForJob(ctx context.Context, rj 
 			backupsv1alpha1.OwningJobNamespaceLabel: rj.Namespace,
 		},
 	); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(list.Items) == 0 {
-		return nil, nil
+	for i := range list.Items {
+		item := &list.Items[i]
+		if startedAtOnceBy(item, psmdbRestoreJobUIDAnnotation, rj) {
+			return item, nil, nil
+		}
+		ref := item.Spec.MariaDBRef
+		if ref.Name == targetMDBName && (ref.Namespace == "" || ref.Namespace == rj.Namespace) && !mariadbRestoreFinished(item) {
+			predecessor = item
+		}
 	}
-	return &list.Items[0], nil
+	return nil, predecessor, nil
+}
+
+func mariadbRestoreFinished(restore *mariadbtypes.Restore) bool {
+	cond := apimeta.FindStatusCondition(restore.Status.Conditions, mariadbtypes.ConditionTypeComplete)
+	return cond != nil && (cond.Reason == mariadbtypes.ConditionReasonJobFailed ||
+		cond.Status == metav1.ConditionTrue && cond.Reason == mariadbtypes.ConditionReasonJobComplete)
 }
 
 // createMariaDBRestore creates the k8s.mariadb.com/Restore of the
@@ -1050,6 +1075,7 @@ func (r *RestoreJobReconciler) createMariaDBRestore(ctx context.Context, rj *bac
 				backupsv1alpha1.OwningJobNameLabel:      rj.Name,
 				backupsv1alpha1.OwningJobNamespaceLabel: rj.Namespace,
 			},
+			Annotations: map[string]string{psmdbRestoreJobUIDAnnotation: string(rj.UID)},
 		},
 		Spec: mariadbtypes.RestoreSpec{
 			MariaDBRef: mariadbtypes.MariaDBObjectRef{Name: targetMariaDBName},
