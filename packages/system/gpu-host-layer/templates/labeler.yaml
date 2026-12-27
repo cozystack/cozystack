@@ -49,6 +49,10 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
+  # A layout the labeler cannot read or parse is reported on its own pod.
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -63,6 +67,31 @@ subjects:
     name: gpu-host-labeler
     namespace: {{ .Release.Namespace }}
 ---
+# Events about a node live in the default namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cozy-gpu-host-labeler-events
+  namespace: default
+rules:
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cozy-gpu-host-labeler-events
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cozy-gpu-host-labeler-events
+subjects:
+  - kind: ServiceAccount
+    name: gpu-host-labeler
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -71,6 +100,12 @@ metadata:
     app.kubernetes.io/name: gpu-host-labeler
 spec:
   replicas: 2
+  # A labeler pod on a layout it cannot parse never turns ready, and the
+  # poller wait of helm-controller fails the Helm action as soon as the
+  # rollout passes this deadline instead of at the action's timeout, so the
+  # HelmRelease turns not ready and a corrected layout is retried in
+  # minutes. Five minutes leave room for a slow or retried image pull.
+  progressDeadlineSeconds: 300
   selector:
     matchLabels:
       app.kubernetes.io/name: gpu-host-labeler
@@ -79,7 +114,7 @@ spec:
       labels:
         app.kubernetes.io/name: gpu-host-labeler
       annotations:
-        # The labeler reads the layout once at start.
+        # The labeler loads the layout once at start.
         checksum/layout: {{ toYaml .Values.layout | sha256sum }}
     spec:
       serviceAccountName: gpu-host-labeler
@@ -93,6 +128,19 @@ spec:
           args:
             - --leader-elect
             - --layout-file=/etc/gpu-host-layer/layout.yaml
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

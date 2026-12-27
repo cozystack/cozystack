@@ -103,7 +103,7 @@ type Addons struct {
 	// Ingress-NGINX controller.
 	// +kubebuilder:default:={}
 	IngressNginx IngressNginxAddon `json:"ingressNginx"`
-	// Monitoring agents.
+	// Monitoring agents. They ship to the Monitoring of the cluster's own tenant or of its nearest ancestor below tenant-root. Without one they ship only to destinations added through `valuesOverride`, and with none of those they ship nothing.
 	// +kubebuilder:default:={}
 	MonitoringAgents MonitoringAgentsAddon `json:"monitoringAgents"`
 	// Hairpin-NAT fix for ingress-nginx with PROXY-protocol.
@@ -248,6 +248,8 @@ type Network struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	Name string `json:"name,omitempty"`
+	// Names of the cozyplane SecurityGroups, in that VirtualPrivateCloud, that the control plane and etcd pods are attached to; cozyplane takes at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists, so the groups have to admit what the cluster itself needs: its pods to each other, the API, konnectivity and trustd ports, and etcd from the management cluster's pod network. Set it when the cluster is created, together with `name`; it cannot be changed afterwards. Give each KubernetesNodes pool the same value.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 type OIDC struct {
@@ -415,5 +417,5 @@ type OIDCRole string
 // +kubebuilder:validation:Enum="t1.nano";"t1.micro";"t1.small";"t1.medium";"t1.large";"t1.xlarge";"t1.2xlarge";"t1.4xlarge";"c1.nano";"c1.micro";"c1.small";"c1.medium";"c1.large";"c1.xlarge";"c1.2xlarge";"c1.4xlarge";"s1.nano";"s1.micro";"s1.small";"s1.medium";"s1.large";"s1.xlarge";"s1.2xlarge";"s1.4xlarge";"u1.nano";"u1.micro";"u1.small";"u1.medium";"u1.large";"u1.xlarge";"u1.2xlarge";"u1.4xlarge";"m1.nano";"m1.micro";"m1.small";"m1.medium";"m1.large";"m1.xlarge";"m1.2xlarge";"m1.4xlarge";"nano";"micro";"small";"medium";"large";"xlarge";"2xlarge"
 type ResourcesPreset string
 
-// +kubebuilder:validation:Enum="v1.35";"v1.34";"v1.33";"v1.32";"v1.31"
+// +kubebuilder:validation:Enum="v1.37";"v1.36";"v1.35";"v1.34";"v1.33";"v1.32";"v1.31"
 type Version string

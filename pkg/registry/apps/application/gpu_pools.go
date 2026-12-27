@@ -263,6 +263,57 @@ func gpuOverBudget(requested int64, key, root string, limit, granted, used int64
 		gpuFigure(requested), remaining, key, root, limit, gpuFigure(granted), gpuFigure(used))
 }
 
+// GPURemainingBudget reads the pools of the keys the tenants on the chain of
+// a namespace declare once per listing, and returns what a VM in that
+// namespace can still take of a class: the least of what the pool roots of
+// the class key and of the total have left, never below zero.
+func GPURemainingBudget(reader client.Reader) func(context.Context, string, []string) (func(string) (int64, bool, error), error) {
+	return func(ctx context.Context, namespace string, _ []string) (func(string) (int64, bool, error), error) {
+		p, err := readGPUChain(ctx, reader, namespace)
+		if err != nil {
+			return nil, err
+		}
+		roots := p.rootsOf(namespace, p.declaredKeys())
+		if len(roots) > 0 {
+			if err := readGPUMembers(ctx, reader, p, client.ObjectKey{}, roots, "", nil); err != nil {
+				return nil, err
+			}
+		}
+		return func(class string) (int64, bool, error) {
+			var least int64
+			limited := false
+			for _, key := range []string{string(model.ClassQuotaKey(class)), gpu.QuotaKeyTotal} {
+				root, bounded := roots[key]
+				if !bounded {
+					continue
+				}
+				granted, used, err := p.taken(root, key, "", true)
+				if err != nil {
+					return 0, false, err
+				}
+				if left := p.declared[root][key] - granted - used; !limited || left < least {
+					least, limited = left, true
+				}
+			}
+			if !limited {
+				return 0, false, nil
+			}
+			return max(least, 0), true, nil
+		}, nil
+	}
+}
+
+// declaredKeys are the GPU budget keys the tenants read so far declare.
+func (p *gpuPools) declaredKeys() []string {
+	seen := map[string]struct{}{}
+	for _, declared := range p.declared {
+		for key := range declared {
+			seen[key] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
 func gpuRaw(hr *helmv2.HelmRelease) []byte {
 	if hr == nil || hr.Spec.Values == nil {
 		return nil

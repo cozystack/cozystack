@@ -106,3 +106,15 @@ tests:
       - eval_time: 60m
         groupname: victorialogs
         alertname: VictoriaLogsStorageAtDiskCap
+
+  - name: a logs store held at a share of its volume, at that limit
+    interval: 1m
+    input_series:
+      - series: 'vl_data_size_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", type="storage"}'
+        values: '7900000000x60'
+      - series: 'vl_max_disk_space_usage_bytes{job="vlstorage-generic", cluster="cozystack", namespace="tenant-a", pod="vlstorage-generic-0", path="/vlstorage-data", retention_cap="percent"}'
+        values: '8000000000x60'
+    alert_rule_test:
+      - eval_time: 60m
+        groupname: victorialogs
+        alertname: VictoriaLogsStorageAtDiskCap

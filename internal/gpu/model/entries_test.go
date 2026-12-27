@@ -19,6 +19,8 @@ package model
 import (
 	"reflect"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/util/sets"
 )
 
 func TestParseClassEntries(t *testing.T) {
@@ -61,5 +63,12 @@ func TestParseClassEntries(t *testing.T) {
 				t.Errorf("ParseClassEntries = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGPUResourceNames(t *testing.T) {
+	got := GPUResourceNames([]string{"amd.com/gpu", ""}, []Class{{ResourceName: h100Name}, {}}, []string{"nvidia.com/L40S"})
+	if want := []string{"amd.com/gpu", "nvidia.com/GH100_H100", "nvidia.com/L40S"}; !reflect.DeepEqual(sets.List(got), want) {
+		t.Errorf("GPUResourceNames = %v, want %v", sets.List(got), want)
 	}
 }

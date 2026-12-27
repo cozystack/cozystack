@@ -7,7 +7,7 @@ spec:
   externalMethod: PortList
   externalPorts:
   - 22
-  running: true
+  runStrategy: Always
   instanceType: "u1.medium"
   instanceProfile: ubuntu
   disks:

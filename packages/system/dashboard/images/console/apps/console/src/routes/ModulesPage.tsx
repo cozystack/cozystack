@@ -72,7 +72,7 @@ export function ModulesPage() {
 
   // Cluster-wide TenantModule registry — carries the instance name per
   // (namespace, kind) for chip navigation targets.
-  const { data: tmList } = useK8sList<K8sResource>(TENANT_MODULES_REF)
+  const { data: tmList, error: tmError } = useK8sList<K8sResource>(TENANT_MODULES_REF)
 
   const modules = useMemo(
     () =>
@@ -146,6 +146,14 @@ export function ModulesPage() {
         </p>
       </div>
 
+      {tmError && (
+        <Section className="mb-5">
+          <p role="alert" className="px-5 py-3 text-sm text-red-700">
+            Module status is unavailable: {tmError.message}
+          </p>
+        </Section>
+      )}
+
       {visibleRoots.length === 0 || modules.length === 0 ? (
         <Section>
           <p className="py-6 text-center text-sm text-slate-500">No modules.</p>
@@ -158,6 +166,7 @@ export function ModulesPage() {
               node={node}
               modules={modules}
               tms={tms}
+              statusUnavailable={Boolean(tmError)}
               visibleNs={visibleNs}
               collapsed={collapsed}
               onToggle={toggleCollapse}
@@ -249,6 +258,7 @@ function TenantSubtree({
   node,
   modules,
   tms,
+  statusUnavailable,
   visibleNs,
   collapsed,
   onToggle,
@@ -257,6 +267,7 @@ function TenantSubtree({
   node: TenantTreeNode
   modules: ApplicationDefinition[]
   tms: Map<string, K8sResource>
+  statusUnavailable: boolean
   visibleNs: Set<string>
   collapsed: Set<string>
   onToggle: (ns: string) => void
@@ -354,7 +365,7 @@ function TenantSubtree({
                     <StatusBadge tone={ready.status === "True" ? "ok" : "warn"}>
                       {ready.status === "True" ? "Ready" : (ready.reason ?? "NotReady")}
                     </StatusBadge>
-                  ) : (
+                  ) : statusUnavailable ? null : (
                     <StatusBadge tone="muted">Unknown</StatusBadge>
                   )}
                   {inherited && (
@@ -378,6 +389,7 @@ function TenantSubtree({
                     node={child}
                     modules={modules}
                     tms={tms}
+                    statusUnavailable={statusUnavailable}
                     visibleNs={visibleNs}
                     collapsed={collapsed}
                     onToggle={onToggle}

@@ -17,7 +17,7 @@ import (
 func createGPUVM(t *testing.T, tenants []client.Object, namespace, class, count string) string {
 	t.Helper()
 	writes := 0
-	r := gpuProducerREST(t, vmInstanceKind, &writes, tenants...)
+	r := gpuProducerREST(t, vmInstanceKind, &writes, append(tenants, gpuClass(class))...)
 	app := gpuApplication(namespace, "example", `{"gpus":[{"className":"`+class+`","count":`+count+`}]}`)
 	_, err := r.Create(request.WithNamespace(context.Background(), namespace), app, nil, &metav1.CreateOptions{})
 	switch {
@@ -93,7 +93,8 @@ func TestGPULoweredPoolLimitRefusesOnlyRaisingVMAndPoolWrites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			kind := cmp.Or(tc.kind, vmInstanceKind)
 			r := gpuProducerREST(t, kind, new(int), root,
-				gpuRelease(rootTenantNamespace, "vm-instance-other", vmInstanceKind, `{"gpus":[{"className":"a","count":2}]}`))
+				gpuRelease(rootTenantNamespace, "vm-instance-other", vmInstanceKind, `{"gpus":[{"className":"a","count":2}]}`),
+				gpuClass("a"))
 			errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", tc.next), []byte(tc.old))
 			if err != nil || (len(errs) > 0) != tc.refused {
 				t.Fatalf("errs=%v err=%v, want refused=%v", errs, err, tc.refused)

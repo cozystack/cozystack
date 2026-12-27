@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -46,13 +45,7 @@ func TestGPUOwnSourceChangeRechecksTheWholeAttempt(t *testing.T) {
 					own := gpuRelease(rootTenantNamespace, prefix+"example", kind, gpuUpdateValues(kind, 2))
 					own.UID, own.ResourceVersion = "original", "7"
 					creates := 0
-					r := gpuProducerREST(t, kind, &creates, root, own)
-					if kind == kubernetesNodesKind {
-						class := &cozyv1alpha1.GPUClass{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: cozyv1alpha1.GPUClassSpec{Mode: cozyv1alpha1.GPUModePassthrough}}
-						if err := r.w.Create(context.Background(), class); err != nil {
-							t.Fatal(err)
-						}
-					}
+					r := gpuProducerREST(t, kind, &creates, root, own, gpuClass("a"))
 					fresh := false
 					writes, callbacks, admissions := 0, 0, 0
 					freshUID := change == "UID at the same version"
@@ -180,7 +173,7 @@ func TestGPUUpdateDoesNotRetryASourceFailure(t *testing.T) {
 			own := gpuRelease(rootTenantNamespace, "vm-instance-example", vmInstanceKind, `{"gpus":[{"className":"a","count":2}]}`)
 			own.UID, own.ResourceVersion = "original", "7"
 			creates := 0
-			r := gpuProducerREST(t, vmInstanceKind, &creates, root, own)
+			r := gpuProducerREST(t, vmInstanceKind, &creates, root, own, gpuClass("a"))
 			writes, callbacks := 0, 0
 			wrapped := interceptor.NewClient(r.w, interceptor.Funcs{
 				List: func(ctx context.Context, c client.WithWatch, obj client.ObjectList, opts ...client.ListOption) error {
@@ -252,7 +245,7 @@ func TestGPUUpdateKeepsStoredNameWithClassName(t *testing.T) {
 	} {
 		for _, kind := range []string{vmInstanceKind, kubernetesNodesKind} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
-				r := gpuProducerREST(t, kind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "1"}))
+				r := gpuProducerREST(t, kind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "1"}), gpuClass("foo"))
 				errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", tc.next), []byte(stored))
 				if refused := err != nil || len(errs) > 0; refused != tc.refused {
 					t.Fatalf("errs=%v err=%v, want refused=%v", errs, err, tc.refused)
@@ -316,7 +309,7 @@ func TestGPUCheckSkipsLegacyRawNeighbours(t *testing.T) {
 					gpuRelease("tenant-a", "vm-instance-legacy", vmInstanceKind, tc.neighbour),
 				}
 				creates := 0
-				r := gpuProducerREST(t, kind, &creates, objects...)
+				r := gpuProducerREST(t, kind, &creates, append(objects, gpuClass("a"))...)
 				app := gpuApplication("tenant-b", "example", `{"gpus":[{"className":"a","count":1}]}`)
 				namespace := "tenant-b"
 				if kind == "Tenant" {
@@ -350,7 +343,8 @@ func TestGPUWriteThatRaisesNoKeyIgnoresAnUnreadableRelease(t *testing.T) {
 				tenantHelmRelease(t, "a", rootTenantNamespace, map[string]string{"gpuclass.cozystack.io/devices": "2"}),
 				tenantHelmRelease(t, "b", rootTenantNamespace, nil),
 				gpuRelease("tenant-a", "vm-instance-broken", vmInstanceKind, `{"gpus":[{"className":"a","count":"x"}]}`),
-				gpuRelease("tenant-b", "vm-instance-broken", vmInstanceKind, `{"gpus":[{"className":"a","count":"x"}]}`))
+				gpuRelease("tenant-b", "vm-instance-broken", vmInstanceKind, `{"gpus":[{"className":"a","count":"x"}]}`),
+				gpuClass("a"), gpuClass("b"))
 			var oldValues []byte
 			if !tc.create {
 				oldValues = []byte(old)
@@ -408,7 +402,8 @@ func TestGPUBudgetUnavailableNamesTheUnreadableRelease(t *testing.T) {
 	}()
 	r := gpuProducerREST(t, vmInstanceKind, new(int),
 		tenantHelmRelease(t, "a", rootTenantNamespace, map[string]string{"gpuclass.cozystack.io/devices": "2"}),
-		gpuRelease("tenant-a", "vm-instance-broken", vmInstanceKind, `{"gpus":[{"className":"a","count":"x"}]}`))
+		gpuRelease("tenant-a", "vm-instance-broken", vmInstanceKind, `{"gpus":[{"className":"a","count":"x"}]}`),
+		gpuClass("a"))
 	_, err := r.Create(request.WithNamespace(context.Background(), "tenant-a"), gpuApplication("tenant-a", "example", `{"gpus":[{"className":"a"}]}`), nil, &metav1.CreateOptions{})
 	if !apierrors.IsInternalError(err) || strings.Contains(err.Error(), "vm-instance-broken") {
 		t.Fatalf("err = %v, want a 500 that names no other release", err)
@@ -432,7 +427,7 @@ func TestGPUBudgetUnavailableLogsTheListError(t *testing.T) {
 	}()
 	r := gpuProducerREST(t, vmInstanceKind, new(int),
 		tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}),
-		tenantHelmRelease(t, "a", rootTenantNamespace, nil))
+		tenantHelmRelease(t, "a", rootTenantNamespace, nil), gpuClass("a"))
 	r.w = interceptor.NewClient(r.w, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		if _, ok := list.(*helmv2.HelmReleaseList); ok {
 			return errors.New("etcdserver: request timed out")

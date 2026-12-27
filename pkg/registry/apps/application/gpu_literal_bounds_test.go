@@ -46,7 +46,7 @@ func TestGPUCoordinateLiteralOfAnyLengthIsRefusedBeforeParsing(t *testing.T) {
 		{"minReplicas", kubernetesNodesKind, `{"minReplicas":` + longLiteral() + `,"maxReplicas":2,"gpus":[{"className":"a"}]}`, "spec.minReplicas"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := gpuProducerREST(t, tc.kind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}))
+			r := gpuProducerREST(t, tc.kind, new(int), gpuClass("a"), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}))
 			expectQuick(t, tc.name, func() {
 				list, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", tc.values), nil)
 				if err != nil || len(list) == 0 || !strings.HasPrefix(list[0].Field, tc.field) {
@@ -64,7 +64,7 @@ func TestGPUCoordinateLiteralOfAnyLengthIsRefusedBeforeParsing(t *testing.T) {
 func TestGPUOversizedStoredValueOfAnotherPoolDoesNotAffectAWrite(t *testing.T) {
 	huge := gpuRelease("tenant-other", "vm-instance-huge", vmInstanceKind, `{"gpus":[{"className":"a","count":`+longLiteral()+`}]}`)
 	hugeBudget := tenantHelmRelease(t, "hugebudget", rootTenantNamespace, map[string]string{classBKey: longLiteral()})
-	r := gpuProducerREST(t, vmInstanceKind, new(int),
+	r := gpuProducerREST(t, vmInstanceKind, new(int), gpuClass("a"),
 		tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "8"}),
 		// other is a pool root of its own for the total.
 		tenantHelmRelease(t, "other", rootTenantNamespace, map[string]string{totalGPU: "2"}),
@@ -91,7 +91,7 @@ func TestGPUOversizedStoredValueInThePoolIsUnreadable(t *testing.T) {
 			if name == "budget" {
 				objects = append(objects, gpuRelease("tenant-huge", "vm-instance-held", vmInstanceKind, `{"gpus":[{"className":"a","count":7}]}`))
 			}
-			r := gpuProducerREST(t, vmInstanceKind, new(int), objects...)
+			r := gpuProducerREST(t, vmInstanceKind, new(int), append(objects, gpuClass("a"))...)
 			expectQuick(t, "write", func() {
 				count := "1"
 				if name == "budget" {
@@ -116,7 +116,7 @@ func TestGPUOversizedStoredValueInThePoolIsUnreadable(t *testing.T) {
 func TestGPUWriteNoBudgetBoundsDoesNotListReleases(t *testing.T) {
 	for _, kind := range []string{vmInstanceKind, kubernetesNodesKind, "Tenant"} {
 		t.Run(kind, func(t *testing.T) {
-			r := gpuProducerREST(t, kind, new(int),
+			r := gpuProducerREST(t, kind, new(int), gpuClass("a"),
 				tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{classBKey: "1"}),
 				tenantHelmRelease(t, "mine", rootTenantNamespace, nil))
 			lists := 0
@@ -141,7 +141,7 @@ func TestGPUWriteNoBudgetBoundsDoesNotListReleases(t *testing.T) {
 
 // A tenant of the chain that cannot be read is an unavailable source.
 func TestGPUChainReadFailureIsSanitized(t *testing.T) {
-	r := gpuProducerREST(t, vmInstanceKind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}))
+	r := gpuProducerREST(t, vmInstanceKind, new(int), gpuClass("a"), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}))
 	r.w = interceptor.NewClient(r.w, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		if _, ok := obj.(*helmv2.HelmRelease); ok {
 			return errors.New("private backing source identifier")
@@ -158,7 +158,7 @@ func TestGPUChainReadFailureIsSanitized(t *testing.T) {
 // is not.
 func TestGPUCoordinateLiteralBoundary(t *testing.T) {
 	digits := func(n int) string { return "1" + strings.Repeat("0", n-1) }
-	r := gpuProducerREST(t, kubernetesNodesKind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}))
+	r := gpuProducerREST(t, kubernetesNodesKind, new(int), gpuClass("a"), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}))
 	for _, tc := range []struct {
 		length  int
 		wantMsg string
@@ -191,7 +191,7 @@ func TestTenantReleaseKey(t *testing.T) {
 func TestGPUChainIgnoresAReleaseThatIsNoTenant(t *testing.T) {
 	foreign := tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "0"})
 	foreign.Labels = nil
-	r := gpuProducerREST(t, vmInstanceKind, new(int), foreign)
+	r := gpuProducerREST(t, vmInstanceKind, new(int), gpuClass("a"), foreign)
 	errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "example", `{"gpus":[{"className":"a"}]}`), nil)
 	if err != nil || len(errs) > 0 {
 		t.Fatalf("errs=%v err=%v, want the budget of a foreign release not to apply", errs, err)
@@ -211,7 +211,7 @@ func TestGPUPoolListReadsOnlyWhatTheCheckNeeds(t *testing.T) {
 		_ = fs.Set("logtostderr", "true")
 	}()
 	broken := tenantHelmRelease(t, "broken", rootTenantNamespace, map[string]string{totalGPU: "x"})
-	r := gpuProducerREST(t, vmInstanceKind, new(int),
+	r := gpuProducerREST(t, vmInstanceKind, new(int), gpuClass("a"),
 		tenantHelmRelease(t, "root", rootTenantNamespace, nil),
 		tenantHelmRelease(t, "mine", rootTenantNamespace, map[string]string{totalGPU: "2"}),
 		broken)

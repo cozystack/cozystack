@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/cozystack/cozystack/internal/gpu"
@@ -85,4 +86,22 @@ func ParseClassEntries(raw string) ([]ClassEntry, error) {
 		out = append(out, ClassEntry{ClassName: className, Count: int32(count)})
 	}
 	return out, nil
+}
+
+// GPUResourceNames is the set of GPU resource names: the hoster's list,
+// the classes' resource names and the GPU names of the KubeVirt
+// permittedHostDevices table. None of them replaces another.
+func GPUResourceNames(hoster []string, classes []Class, table []string) sets.Set[string] {
+	out := sets.New[string]()
+	for _, n := range hoster {
+		out.Insert(n)
+	}
+	for _, c := range classes {
+		out.Insert(string(c.ResourceName))
+	}
+	for _, n := range table {
+		out.Insert(n)
+	}
+	out.Delete("")
+	return out
 }

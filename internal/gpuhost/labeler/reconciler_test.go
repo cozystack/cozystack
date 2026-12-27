@@ -4,6 +4,7 @@ package labeler
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -12,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -219,5 +221,86 @@ func TestReconcileDoesNotOverwriteLabelsItHasNotSeen(t *testing.T) {
 	}
 	if got := n.Labels[gpuhost.LayoutPendingLabel]; got != bootA {
 		t.Errorf("pending = %q, want the reboot wait %q kept", got, bootA)
+	}
+}
+
+func reconcileRecorded(t *testing.T, objs ...client.Object) []string {
+	t.Helper()
+	c := fake.NewClientBuilder().
+		WithScheme(clientgoscheme.Scheme).
+		WithObjects(objs...).
+		WithIndex(&corev1.Pod{}, nodeNameField, podNodeName).
+		Build()
+	rec := events.NewFakeRecorder(10)
+	r := &Reconciler{Client: c, Layout: testLayout, Recorder: rec}
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "node1"}}); err != nil {
+		t.Fatal(err)
+	}
+	close(rec.Events)
+	var events []string
+	for e := range rec.Events {
+		events = append(events, e)
+	}
+	return events
+}
+
+func TestReconcileRecordsAChangeThatWaitsForGPUVMs(t *testing.T) {
+	events := reconcileRecorded(t,
+		gpuNode("node1", map[string]string{"pool": "vgpu", gpuhost.WorkloadLabel: gpuhost.WorkloadVGPU, l40s: "NVIDIA_L40S-12C"}),
+		gpuLauncher("node1"),
+	)
+	if len(events) != 1 || !strings.HasPrefix(events[0], "Warning LayoutChangeWaitsForGPUVMs ") {
+		t.Fatalf("events = %q, want one LayoutChangeWaitsForGPUVMs warning", events)
+	}
+	// Nodes stop offering a profile the layout dropped as their changes finish,
+	// so advising a plain move leaves a VM on such a profile nowhere to start.
+	for _, want := range []string{"Stop the GPU VMs", "no layout entry names", "to one the new layout offers"} {
+		if !strings.Contains(events[0], want) {
+			t.Errorf("event %q does not say %q", events[0], want)
+		}
+	}
+	if strings.Contains(events[0], "Move or stop") {
+		t.Errorf("event %q still advises moving the VMs anywhere", events[0])
+	}
+}
+
+func TestReconcileRecordsAChangeThatWaitsForAReboot(t *testing.T) {
+	events := reconcileRecorded(t,
+		gpuNode("node1", map[string]string{gpuhost.WorkloadLabel: gpuhost.WorkloadVGPU, l40s: "NVIDIA_L40S-12C"}),
+	)
+	if len(events) != 1 || !strings.HasPrefix(events[0], "Warning LayoutChangeWaitsForReboot ") {
+		t.Errorf("events = %q, want one LayoutChangeWaitsForReboot warning", events)
+	}
+}
+
+func TestReconcileRecordsNothingForAChangeThatApplies(t *testing.T) {
+	if events := reconcileRecorded(t, gpuNode("node1", map[string]string{"pool": "vgpu"})); len(events) != 0 {
+		t.Errorf("events = %q for a change that applies at once", events)
+	}
+}
+
+// The labeler expects a conflict whenever its cache lags its own last patch,
+// so a wait it could not write must not be announced.
+func TestReconcileRecordsNoWaitItCouldNotWrite(t *testing.T) {
+	c := fake.NewClientBuilder().
+		WithScheme(clientgoscheme.Scheme).
+		WithObjects(
+			gpuNode("node1", map[string]string{"pool": "vgpu", gpuhost.WorkloadLabel: gpuhost.WorkloadVGPU, l40s: "NVIDIA_L40S-12C"}),
+			gpuLauncher("node1"),
+		).
+		WithIndex(&corev1.Pod{}, nodeNameField, podNodeName).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return apierrors.NewConflict(corev1.Resource("nodes"), "node1", nil)
+			},
+		}).
+		Build()
+	rec := events.NewFakeRecorder(10)
+	r := &Reconciler{Client: c, Layout: testLayout, Recorder: rec}
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "node1"}}); !apierrors.IsConflict(err) {
+		t.Fatalf("reconcile returned %v, want the conflict", err)
+	}
+	if n := len(rec.Events); n != 0 {
+		t.Errorf("%d events for a pending label that was never written", n)
 	}
 }
