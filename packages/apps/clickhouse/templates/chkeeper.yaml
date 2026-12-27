@@ -68,6 +68,9 @@ spec:
           labels:
             app.kubernetes.io/instance: "{{ .Release.Name }}"
         spec:
+          {{- with include "clickhouse.storageClass" (list $ "ClickHouseKeeperInstallation" (include "clickhouse.keeperName" $) "default") }}
+          storageClassName: {{ . | quote }}
+          {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:

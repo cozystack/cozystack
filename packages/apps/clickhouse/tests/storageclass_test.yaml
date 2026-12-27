@@ -1,0 +1,236 @@
+suite: storage class of the volumes
+
+release:
+  name: ch-test
+  namespace: tenant-test
+
+set:
+  _cluster:
+    cluster-domain: cluster.local
+
+tests:
+  - it: "puts the data, log and Keeper volumes of a new release on storageClass"
+    set:
+      storageClass: fast
+    asserts:
+      - equal:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="data-volume-template")].spec.storageClassName
+          value: fast
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - equal:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="log-volume-template")].spec.storageClassName
+          value: fast
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - equal:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="default")].spec.storageClassName
+          value: fast
+        template: templates/chkeeper.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseKeeperInstallation
+
+  - it: "leaves the class to the cluster when storageClass is empty"
+    asserts:
+      - notExists:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="data-volume-template")].spec.storageClassName
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - notExists:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="log-volume-template")].spec.storageClassName
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - notExists:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="default")].spec.storageClassName
+        template: templates/chkeeper.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseKeeperInstallation
+
+  - it: "keeps the volumes of a release created while storageClass had no effect"
+    set:
+      storageClass: fast
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: clickhouse.altinity.com
+            version: v1
+            resource: clickhouseinstallations
+          namespaced: true
+        "clickhouse-keeper.altinity.com/v1/ClickHouseKeeperInstallation":
+          gvr:
+            group: clickhouse-keeper.altinity.com
+            version: v1
+            resource: clickhousekeeperinstallations
+          namespaced: true
+      objects:
+        - apiVersion: clickhouse.altinity.com/v1
+          kind: ClickHouseInstallation
+          metadata:
+            name: ch-test
+            namespace: tenant-test
+          spec:
+            templates:
+              volumeClaimTemplates:
+                - name: data-volume-template
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                - name: log-volume-template
+                  spec:
+                    accessModes: [ReadWriteOnce]
+        - apiVersion: clickhouse-keeper.altinity.com/v1
+          kind: ClickHouseKeeperInstallation
+          metadata:
+            name: ch-test-keeper
+            namespace: tenant-test
+          spec:
+            templates:
+              volumeClaimTemplates:
+                - name: default
+                  spec:
+                    accessModes: [ReadWriteOnce]
+    asserts:
+      - notExists:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="data-volume-template")].spec.storageClassName
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - notExists:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="log-volume-template")].spec.storageClassName
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - notExists:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="default")].spec.storageClassName
+        template: templates/chkeeper.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseKeeperInstallation
+
+  - it: "keeps the class of a release created with one"
+    set:
+      storageClass: fast
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: clickhouse.altinity.com
+            version: v1
+            resource: clickhouseinstallations
+          namespaced: true
+        "clickhouse-keeper.altinity.com/v1/ClickHouseKeeperInstallation":
+          gvr:
+            group: clickhouse-keeper.altinity.com
+            version: v1
+            resource: clickhousekeeperinstallations
+          namespaced: true
+      objects:
+        - apiVersion: clickhouse.altinity.com/v1
+          kind: ClickHouseInstallation
+          metadata:
+            name: ch-test
+            namespace: tenant-test
+          spec:
+            templates:
+              volumeClaimTemplates:
+                - name: data-volume-template
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: fast
+                - name: log-volume-template
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: fast
+        - apiVersion: clickhouse-keeper.altinity.com/v1
+          kind: ClickHouseKeeperInstallation
+          metadata:
+            name: ch-test-keeper
+            namespace: tenant-test
+          spec:
+            templates:
+              volumeClaimTemplates:
+                - name: default
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: fast
+    asserts:
+      - equal:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="data-volume-template")].spec.storageClassName
+          value: fast
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - equal:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="log-volume-template")].spec.storageClassName
+          value: fast
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - equal:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="default")].spec.storageClassName
+          value: fast
+        template: templates/chkeeper.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseKeeperInstallation
+
+  - it: "gives storageClass to a Keeper enabled on an existing release"
+    set:
+      storageClass: fast
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: clickhouse.altinity.com
+            version: v1
+            resource: clickhouseinstallations
+          namespaced: true
+        "clickhouse-keeper.altinity.com/v1/ClickHouseKeeperInstallation":
+          gvr:
+            group: clickhouse-keeper.altinity.com
+            version: v1
+            resource: clickhousekeeperinstallations
+          namespaced: true
+      objects:
+        - apiVersion: clickhouse.altinity.com/v1
+          kind: ClickHouseInstallation
+          metadata:
+            name: ch-test
+            namespace: tenant-test
+          spec:
+            templates:
+              volumeClaimTemplates:
+                - name: data-volume-template
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                - name: log-volume-template
+                  spec:
+                    accessModes: [ReadWriteOnce]
+    asserts:
+      - notExists:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="data-volume-template")].spec.storageClassName
+        template: templates/clickhouse.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+      - equal:
+          path: spec.templates.volumeClaimTemplates[?(@.name=="default")].spec.storageClassName
+          value: fast
+        template: templates/chkeeper.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseKeeperInstallation

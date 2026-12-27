@@ -145,6 +145,9 @@ spec:
           labels:
             app.kubernetes.io/instance: {{ .Release.Name }}
         spec:
+          {{- with include "clickhouse.storageClass" (list $ "ClickHouseInstallation" .Release.Name "data-volume-template") }}
+          storageClassName: {{ . | quote }}
+          {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:
@@ -155,6 +158,9 @@ spec:
           labels:
             app.kubernetes.io/instance: {{ .Release.Name }}
         spec:
+          {{- with include "clickhouse.storageClass" (list $ "ClickHouseInstallation" .Release.Name "log-volume-template") }}
+          storageClassName: {{ . | quote }}
+          {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:
