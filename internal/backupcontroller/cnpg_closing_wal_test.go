@@ -10,13 +10,17 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
+	"github.com/cozystack/cozystack/internal/backupcontroller/postgresapp"
 )
 
 // archive is a bucket that holds the given keys. everyWAL makes it answer for
@@ -206,5 +210,152 @@ func TestWaitForTargetCNPGBackups(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// closingWALRestore is an in-place restore of rolloutApp, ready to run.
+type closingWALRestore struct {
+	t      *testing.T
+	c      client.Client
+	r      *RestoreJobReconciler
+	backup *backupsv1alpha1.Backup
+}
+
+func newClosingWALRestore(t *testing.T, startedAt time.Time, edit func(app *postgresapp.Postgres), objs ...client.Object) *closingWALRestore {
+	t.Helper()
+	snap, err := marshalCNPGBackupSnapshot(newPostgresApp(rolloutApp, rolloutNS), nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appGroup, strategyGroup := backupsv1alpha1.DefaultApplicationAPIGroup, strategyv1alpha1.GroupVersion.Group
+	backup := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: "bk"},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: corev1.TypedLocalObjectReference{APIGroup: &appGroup, Kind: postgresAppKind, Name: rolloutApp},
+			StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &strategyGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: "cnpg-strategy"},
+			DriverMetadata: map[string]string{cnpgServerNameKey: "srv", cnpgDestinationPathKey: "s3://bucket/", cnpgBackupNameKey: "gone", cnpgEndWALKey: closingWAL},
+		},
+		Status: backupsv1alpha1.BackupStatus{UnderlyingResources: snap},
+	}
+	started := metav1.NewTime(startedAt)
+	rj := &backupsv1alpha1.RestoreJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: "rj", UID: "rj-uid"},
+		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
+		Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &started, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
+	}
+	app := newPostgresApp(rolloutApp, rolloutNS)
+	if edit != nil {
+		edit(app)
+	}
+	strategy := &strategyv1alpha1.CNPG{
+		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-strategy"},
+		Spec:       strategyv1alpha1.CNPGSpec{Template: strategyv1alpha1.CNPGTemplate{BarmanObjectStore: archiveTemplate("s3://bucket/")}},
+	}
+	cluster := newRolloutCluster(cnpgClusterHealthyPhase)
+	c := newCNPGStrategyTestClient(t, append([]client.Object{backup, rj, app, strategy, cluster}, objs...)...)
+	hr := newTestHelmRelease(rolloutNS, postgresAppPrefix+rolloutApp)
+	markHelmReleaseInstalled(hr)
+	return &closingWALRestore{t: t, c: c, backup: backup, r: &RestoreJobReconciler{
+		Client: c, newS3ObjectLister: fullArchive,
+		Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t), hr), Recorder: record.NewFakeRecorder(20),
+	}}
+}
+
+// pass runs one reconcile, after edit when given, and returns the RestoreJob
+// and whether the Cluster is still there.
+func (f *closingWALRestore) pass(edit func(rj *backupsv1alpha1.RestoreJob)) (*backupsv1alpha1.RestoreJob, bool) {
+	f.t.Helper()
+	ctx, key := context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "rj"}
+	rj := &backupsv1alpha1.RestoreJob{}
+	if err := f.c.Get(ctx, key, rj); err != nil {
+		f.t.Fatal(err)
+	}
+	if edit != nil {
+		edit(rj)
+		if err := f.c.Status().Update(ctx, rj); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if _, err := f.r.reconcileCNPGRestore(ctx, rj, f.backup); err != nil {
+		f.t.Fatalf("reconcileCNPGRestore: %v", err)
+	}
+	if err := f.c.Get(ctx, key, rj); err != nil {
+		f.t.Fatal(err)
+	}
+	err := f.c.Get(ctx, client.ObjectKey{Namespace: rolloutNS, Name: rolloutCluster}, &cnpgtypes.Cluster{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		f.t.Fatal(err)
+	}
+	return rj, err == nil
+}
+
+// The Cluster is not deleted under a backup that still needs it.
+func TestReconcileCNPGRestore_WaitsForABackupOfItsTarget(t *testing.T) {
+	job := newRolloutBackupJob(time.Now())
+	job.Status.Phase = backupsv1alpha1.BackupJobPhaseRunning
+	running := &cnpgtypes.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: rolloutNS, Name: "bj-cnpg",
+			Labels:      map[string]string{backupsv1alpha1.OwningJobNameLabel: "bj", backupsv1alpha1.OwningJobNamespaceLabel: rolloutNS, cnpgClusterLabel: rolloutCluster},
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: "job-uid"}},
+		Status: cnpgtypes.BackupStatus{Phase: "running"},
+	}
+	f := newClosingWALRestore(t, time.Now(), nil, job, running)
+	if rj, kept := f.pass(nil); !kept || rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Cluster kept = %v, phase = %q; want the restore to wait for the backup", kept, rj.Status.Phase)
+	}
+	_, kept := f.pass(func(rj *backupsv1alpha1.RestoreJob) {
+		apimeta.FindStatusCondition(rj.Status.Conditions, restoreCondTargetBackupsFinished).LastTransitionTime = metav1.NewTime(time.Now().Add(-cnpgClosingWALDeadline - time.Minute))
+	})
+	if kept {
+		t.Fatal("a backup that never ends still blocks the restore")
+	}
+}
+
+// Once the application carries the server name of this restore, the Cluster is
+// already being replaced. An archive that stops answering then must not leave
+// it half-deleted.
+func TestReconcileCNPGRestore_DoesNotStopOnceTheClusterIsBeingReplaced(t *testing.T) {
+	f := newClosingWALRestore(t, time.Now(), func(app *postgresapp.Postgres) {
+		app.Spec.Bootstrap.NewServerName = restoredServerName(rolloutCluster, "rj-uid")
+	})
+	f.r.newS3ObjectLister = archiveOf(errors.New("connection refused"))
+	if rj, kept := f.pass(nil); kept {
+		t.Fatalf("the Cluster was kept, conditions = %+v", rj.Status.Conditions)
+	}
+}
+
+// An archive the controller cannot address does not stop a restore that worked
+// before the check existed. One that does not answer does, before anything of
+// the target is deleted.
+func TestReconcileCNPGRestore_ArchiveThatCannotBeChecked(t *testing.T) {
+	f := newClosingWALRestore(t, time.Now(), nil)
+	f.backup.Spec.DriverMetadata[cnpgEndpointURLKey] = "https://s3.example/storage/v1"
+	rj, kept := f.pass(nil)
+	cond := apimeta.FindStatusCondition(rj.Status.Conditions, restoreCondWALArchiveReady)
+	if kept || cond == nil || cond.Status != metav1.ConditionUnknown || !strings.Contains(cond.Message, "has a path") {
+		t.Fatalf("Cluster kept = %v, condition = %+v; want the restore to go on and say the archive was not checked", kept, cond)
+	}
+
+	f = newClosingWALRestore(t, time.Now(), nil)
+	f.r.newS3ObjectLister = archiveOf(errors.New("connection refused"))
+	if rj, kept := f.pass(nil); !kept || !apimeta.IsStatusConditionFalse(rj.Status.Conditions, restoreCondWALArchiveReady) {
+		t.Fatalf("Cluster kept = %v, conditions = %+v; want the restore to wait", kept, rj.Status.Conditions)
+	}
+}
+
+// The waits before the purge do not take the time the recovery needs.
+func TestReconcileCNPGRestore_DeadlineCountsFromThePurge(t *testing.T) {
+	purged := func(ago time.Duration) func(rj *backupsv1alpha1.RestoreJob) {
+		return func(rj *backupsv1alpha1.RestoreJob) {
+			rj.Status.Conditions = []metav1.Condition{{Type: restoreCondTargetPurged, Status: metav1.ConditionTrue, Reason: "ClusterPurged", LastTransitionTime: metav1.NewTime(time.Now().Add(-ago))}}
+		}
+	}
+	deadline := CNPGRestoreOptions{}.effectiveRestoreDeadline()
+	f := newClosingWALRestore(t, time.Now().Add(-deadline-time.Minute), nil)
+	if rj, _ := f.pass(purged(time.Minute)); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase = %q (%s) a minute after the purge, want Running", rj.Status.Phase, rj.Status.Message)
+	}
+	if rj, _ := f.pass(purged(deadline + time.Minute)); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("phase = %q past the deadline, want Failed", rj.Status.Phase)
 	}
 }

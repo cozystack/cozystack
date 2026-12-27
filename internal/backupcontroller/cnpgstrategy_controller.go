@@ -2176,6 +2176,30 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				backup.Namespace, backup.Name, backupMajor, target.Namespace, target.AppName, targetMajor, targetApp.Spec.Version))
 		}
 
+		if !apiequality.Semantic.DeepEqual(sourceCredentials, rendered.BarmanObjectStore.S3Credentials) ||
+			!apiequality.Semantic.DeepEqual(sourceEndpointCA, rendered.BarmanObjectStore.EndpointCA) {
+			// The postgres chart renders a recovery only with a credentials
+			// Secret, so recorded access without one cannot restore.
+			missing := "it names no credentials Secret"
+			if sourceCredentials != nil && sourceCredentials.SecretRef.Name != "" {
+				missing, err = r.cnpgArchiveAccessMissing(ctx, target.Namespace, sourceCredentials, sourceEndpointCA)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			// The recorded access cannot work without its Secrets. The
+			// strategy's is what a restore used before the record existed, and
+			// credentials wider than one bucket can still read the old one.
+			// Both settings fall back together: once part of what was
+			// recorded is missing or unusable, the strategy's pair is the
+			// one known to belong together.
+			if missing != "" {
+				r.Recorder.Eventf(restoreJob, corev1.EventTypeWarning, "RecordedArchiveAccessUnavailable",
+					"the access Backup %s/%s was written with is unusable (%s); reaching its archive with the strategy's instead",
+					backup.Namespace, backup.Name, missing)
+				sourceCredentials, sourceEndpointCA = rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA
+			}
+		}
 		// The two waits below end before anything of the target is touched. Once
 		// the app carries this restore's server name the Cluster is already
 		// being replaced, and stopping there would leave it half-deleted.
@@ -2188,11 +2212,11 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			archive := rendered.BarmanObjectStore.DeepCopy()
 			archive.DestinationPath, archive.EndpointURL = sourceDestinationPath, sourceEndpointURL
 			archive.S3Credentials, archive.EndpointCA = sourceCredentials, sourceEndpointCA
-			walReady, walMessage, err := r.cnpgBackupWALArchived(ctx, backup, archive)
+			walState, walMessage, err := r.cnpgBackupWAL(ctx, backup, archive)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			if !walReady {
+			if walState == cnpgWALMissing {
 				apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
 					Type:    restoreCondWALArchiveReady,
 					Status:  metav1.ConditionFalse,
@@ -2213,12 +2237,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				}
 				return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
 			}
-			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
-				Type:    restoreCondWALArchiveReady,
-				Status:  metav1.ConditionTrue,
-				Reason:  "ArchiveCaughtUp",
-				Message: walMessage,
-			})
+			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, closingWALCondition(restoreCondWALArchiveReady, walState, walMessage))
 			finished, err := r.waitForTargetCNPGBackups(ctx, restoreJob, target.Namespace, clusterName)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -2299,30 +2318,6 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		if backupID == "" {
 			logger.Info("restore does not pin its base backup; the barman-cloud plugin picks one from the catalog",
 				"backup", backup.Name, "recoveryTime", options.RecoveryTime)
-		}
-		if !apiequality.Semantic.DeepEqual(sourceCredentials, rendered.BarmanObjectStore.S3Credentials) ||
-			!apiequality.Semantic.DeepEqual(sourceEndpointCA, rendered.BarmanObjectStore.EndpointCA) {
-			// The postgres chart renders a recovery only with a credentials
-			// Secret, so recorded access without one cannot restore.
-			missing := "it names no credentials Secret"
-			if sourceCredentials != nil && sourceCredentials.SecretRef.Name != "" {
-				missing, err = r.cnpgArchiveAccessMissing(ctx, target.Namespace, sourceCredentials, sourceEndpointCA)
-				if err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			// The recorded access cannot work without its Secrets. The
-			// strategy's is what a restore used before the record existed, and
-			// credentials wider than one bucket can still read the old one.
-			// Both settings fall back together: once part of what was
-			// recorded is missing or unusable, the strategy's pair is the
-			// one known to belong together.
-			if missing != "" {
-				r.Recorder.Eventf(restoreJob, corev1.EventTypeWarning, "RecordedArchiveAccessUnavailable",
-					"the access Backup %s/%s was written with is unusable (%s); reaching its archive with the strategy's instead",
-					backup.Namespace, backup.Name, missing)
-				sourceCredentials, sourceEndpointCA = rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA
-			}
 		}
 		hrName := postgresAppPrefix + target.AppName
 		if err := r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, true, restoreJob.UID); err != nil {
@@ -3075,18 +3070,17 @@ func (r *RestoreJobReconciler) cnpgClusterFullyGone(ctx context.Context, namespa
 	return len(pvcList.Items) == 0, nil
 }
 
-// cnpgBackupWALArchived reports whether the backup can be restored without its
-// source Cluster: its last WAL file is in the archive store points at. The
-// restore checks it before it deletes the Cluster, whose volumes hold the only
-// other copy.
+// cnpgBackupWAL looks for the last WAL file of the backup in the archive store
+// points at. The restore does it before it deletes the Cluster, whose volumes
+// may hold the only other copy.
 //
 // A cnpg.io/Backup that is gone, usually through retention, left that file's
 // name in the artifact. An artifact from a controller that did not record it
-// has nothing to check and passes: waiting would never end.
-func (r *RestoreJobReconciler) cnpgBackupWALArchived(ctx context.Context, backup *backupsv1alpha1.Backup, store *strategyv1alpha1.BarmanObjectStoreTemplate) (bool, string, error) {
+// has nothing to check and goes on: waiting would never end.
+func (r *RestoreJobReconciler) cnpgBackupWAL(ctx context.Context, backup *backupsv1alpha1.Backup, store *strategyv1alpha1.BarmanObjectStoreTemplate) (cnpgWALState, string, error) {
 	backupName := backup.Spec.DriverMetadata[cnpgBackupNameKey]
 	if backupName == "" {
-		return false, "Backup driverMetadata is missing cnpg.io/backup-name", nil
+		return cnpgWALMissing, "Backup driverMetadata is missing cnpg.io/backup-name", nil
 	}
 	cnpgBackup := &cnpgtypes.Backup{}
 	endWal := backup.Spec.DriverMetadata[cnpgEndWALKey]
@@ -3094,19 +3088,17 @@ func (r *RestoreJobReconciler) cnpgBackupWALArchived(ctx context.Context, backup
 	switch {
 	case apierrors.IsNotFound(err):
 		if endWal == "" {
-			return true, fmt.Sprintf("cnpg.io/Backup %s/%s no longer exists; skipping archive gate", backup.Namespace, backupName), nil
+			return cnpgWALNotChecked, fmt.Sprintf("cnpg.io/Backup %s/%s no longer exists and its last WAL file was not recorded; the archive was not checked", backup.Namespace, backupName), nil
 		}
 	case err != nil:
-		return false, "", err
+		return cnpgWALMissing, "", err
 	case cnpgBackup.Status.Phase != cnpgBackupPhaseComplete:
-		return false, fmt.Sprintf("waiting for cnpg.io/Backup %s/%s to complete (current phase=%q)", backup.Namespace, backupName, cnpgBackup.Status.Phase), nil
+		return cnpgWALMissing, fmt.Sprintf("waiting for cnpg.io/Backup %s/%s to complete (current phase=%q)", backup.Namespace, backupName, cnpgBackup.Status.Phase), nil
 	default:
 		endWal = cnpgBackup.Status.EndWal
 	}
-	if missing := r.objectStore().cnpgClosingWALMissing(ctx, backup.Namespace, store, backup.Spec.DriverMetadata[cnpgServerNameKey], endWal); missing != "" {
-		return false, missing, nil
-	}
-	return true, fmt.Sprintf("WAL file %s, the last one the backup needs, is in the archive", endWal), nil
+	state, message := r.objectStore().cnpgClosingWAL(ctx, backup.Namespace, store, backup.Spec.DriverMetadata[cnpgServerNameKey], endWal)
+	return state, message, nil
 }
 
 // cnpgSourceBackup returns the cnpg.io/Backup behind a Backup artifact, or

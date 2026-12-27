@@ -1237,7 +1237,7 @@ func TestRecoveryBootstrapClusterState_TerminatingCluster(t *testing.T) {
 // The restore deletes the Cluster only when the last WAL file of the backup is
 // in the bucket. The status of the cnpg.io/Backup is not enough: it carries
 // endWal while the file is still on the volume that is about to go.
-func TestCNPGBackupWALArchived(t *testing.T) {
+func TestCNPGBackupWAL(t *testing.T) {
 	const endWal = "000000010000000000000004"
 	key := "tenant/pg/srv/wals/0000000100000000/" + endWal
 	for name, tc := range map[string]struct {
@@ -1247,10 +1247,11 @@ func TestCNPGBackupWALArchived(t *testing.T) {
 		noName     bool
 		keys       []string
 		listErr    error
-		want       bool
+		endpoint   string
+		want       cnpgWALState
 	}{
-		"stored":                             {phase: "completed", end: endWal, keys: []string{key + ".gz"}, want: true},
-		"stored uncompressed":                {phase: "completed", end: endWal, keys: []string{key}, want: true},
+		"stored":                             {phase: "completed", end: endWal, keys: []string{key + ".gz"}, want: cnpgWALStored},
+		"stored uncompressed":                {phase: "completed", end: endWal, keys: []string{key}, want: cnpgWALStored},
 		"not stored":                         {phase: "completed", end: endWal},
 		"only the label and a partial file":  {phase: "completed", end: endWal, keys: []string{key + ".00000028.backup.gz", key + ".partial"}},
 		"bucket unreadable":                  {phase: "completed", end: endWal, listErr: errors.New("connection refused")},
@@ -1258,9 +1259,11 @@ func TestCNPGBackupWALArchived(t *testing.T) {
 		"still running":                      {phase: "running"},
 		"failed":                             {phase: "failed", end: endWal, keys: []string{key}},
 		"no backup name":                     {phase: "completed", end: endWal, noName: true, keys: []string{key}},
-		"deleted by retention, stored":       {noBackup: true, recorded: endWal, keys: []string{key + ".gz"}, want: true},
+		"deleted by retention, stored":       {noBackup: true, recorded: endWal, keys: []string{key + ".gz"}, want: cnpgWALStored},
 		"deleted by retention, not stored":   {noBackup: true, recorded: endWal},
-		"deleted by retention, not recorded": {noBackup: true, want: true},
+		"deleted by retention, not recorded": {noBackup: true, want: cnpgWALNotChecked},
+		"endpoint the client cannot address": {phase: "completed", end: endWal, endpoint: "https://s3.example/storage/v1", want: cnpgWALNotChecked},
+		"endpoint not addressable, running":  {phase: "running", endpoint: "https://s3.example/storage/v1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			objs := []client.Object{s3CredsSecret("tenant", "creds")}
@@ -1275,8 +1278,12 @@ func TestCNPGBackupWALArchived(t *testing.T) {
 			if tc.noName {
 				delete(backup.Spec.DriverMetadata, cnpgBackupNameKey)
 			}
+			store := newSizedBarmanObjectStore()
+			if tc.endpoint != "" {
+				store.EndpointURL = tc.endpoint
+			}
 			r := &RestoreJobReconciler{Client: newCNPGStrategyTestClient(t, objs...), newS3ObjectLister: archiveOf(tc.listErr, tc.keys...)}
-			got, msg, err := r.cnpgBackupWALArchived(context.Background(), backup, newSizedBarmanObjectStore())
+			got, msg, err := r.cnpgBackupWAL(context.Background(), backup, store)
 			if err != nil || got != tc.want || msg == "" {
 				t.Errorf("got %v, %q, %v; want %v", got, msg, err, tc.want)
 			}
@@ -7092,8 +7099,9 @@ func TestReconcileCNPG_ArtifactOfARecordWithoutServerName(t *testing.T) {
 	}
 }
 
-// A strategy without credentials records none. The archive cannot be read
-// then, so the job must not report the backup as good.
+// A strategy without credentials records none. CloudNativePG
+// finishes such a backup only with credentials from elsewhere, for instance a
+// role on the ObjectStore, and the job says that it could not check it.
 func TestReconcileCNPG_ArtifactOfARecordWithoutCredentials(t *testing.T) {
 	f := newAttachedObjectStoreFixture(t, time.Now(), "s3://bucket/")
 	strategy := &strategyv1alpha1.CNPG{}
@@ -7116,8 +7124,12 @@ func TestReconcileCNPG_ArtifactOfARecordWithoutCredentials(t *testing.T) {
 	f.completeOwnBackup(nil)
 	j, _ := f.pass()
 	cond := apimeta.FindStatusCondition(j.Status.Conditions, backupCondClosingWALArchived)
-	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseSucceeded || cond == nil || !strings.Contains(cond.Message, "no s3Credentials") {
-		t.Fatalf("phase = %q, %s = %+v; want a job waiting for an archive it can read", j.Status.Phase, backupCondClosingWALArchived, cond)
+	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded || cond == nil || cond.Status != metav1.ConditionUnknown || !strings.Contains(cond.Message, "no s3Credentials") {
+		t.Fatalf("phase = %q, %s = %+v; want Succeeded with the archive reported as not checked", j.Status.Phase, backupCondClosingWALArchived, cond)
+	}
+	md := f.artifact().Spec.DriverMetadata
+	if _, ok := md[cnpgS3SecretRefKey]; ok || md[cnpgDestinationPathKey] != "s3://bucket/" || md[cnpgEndpointURLKey] != "" {
+		t.Fatalf("artifact driver metadata = %v, want s3://bucket/ with no endpoint and no credentials", md)
 	}
 }
 

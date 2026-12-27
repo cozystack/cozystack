@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -248,7 +249,7 @@ func TestReconcileCNPGRestore_PatchesTheRecordedAccess(t *testing.T) {
 	secret := func(name string, keys ...string) *corev1.Secret {
 		data := map[string][]byte{}
 		for _, k := range keys {
-			data[k] = []byte("x")
+			data[k] = []byte(name + "/" + k)
 		}
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Data: data}
 	}
@@ -267,6 +268,8 @@ func TestReconcileCNPGRestore_PatchesTheRecordedAccess(t *testing.T) {
 		events []string
 		c      client.Client
 		dyn    dynamic.Interface
+		// conn is what the archive was read with.
+		conn s3Connection
 	}
 	restore := func(t *testing.T, md map[string]string, getErr error, objs ...client.Object) outcome {
 		t.Helper()
@@ -295,6 +298,16 @@ func TestReconcileCNPGRestore_PatchesTheRecordedAccess(t *testing.T) {
 			Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
 			Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &sa, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
 		}
+		done := &cnpgtypes.Backup{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cnpg-bk"},
+			Status:     cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete, EndWal: closingWAL},
+		}
+		objs = append(objs, done)
+		for _, s := range []*corev1.Secret{secret("creds-b", "id-b", "key-b"), secret("ca-b", "ca-b.crt")} {
+			if !slices.ContainsFunc(objs, func(o client.Object) bool { return o.GetName() == s.Name }) {
+				objs = append(objs, s)
+			}
+		}
 		c := newCNPGStrategyTestClient(t, append([]client.Object{backup, rj, strategy, newPostgresApp(appName, ns)}, objs...)...)
 		var cl client.Client = c
 		if getErr != nil {
@@ -316,6 +329,8 @@ func TestReconcileCNPGRestore_PatchesTheRecordedAccess(t *testing.T) {
 		markHelmReleaseInstalled(hr)
 		dyn := dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t), hr)
 		r := &RestoreJobReconciler{Client: cl, Interface: dyn, Recorder: recorder}
+		var conn s3Connection
+		r.newS3ObjectLister = func(c s3Connection) (s3ObjectLister, error) { conn = c; return fullArchive(c) }
 		live := &backupsv1alpha1.RestoreJob{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "rj"}, live); err != nil {
 			t.Fatalf("get seeded RestoreJob: %v", err)
@@ -332,7 +347,7 @@ func TestReconcileCNPGRestore_PatchesTheRecordedAccess(t *testing.T) {
 		for len(recorder.Events) > 0 {
 			events = append(events, <-recorder.Events)
 		}
-		return outcome{app: app, rj: live, err: reconcileErr, events: events, c: c, dyn: dyn}
+		return outcome{app: app, rj: live, err: reconcileErr, events: events, c: c, dyn: dyn, conn: conn}
 	}
 	recordedCreds := postgresapp.S3CredentialsSecret{Name: "creds-a", AccessKeyIDKey: "id-a", SecretAccessKeyKey: "key-a"}
 	recordedCA := postgresapp.EndpointCA{Name: "ca-a", Key: "ca-a.crt"}
@@ -384,6 +399,9 @@ func TestReconcileCNPGRestore_PatchesTheRecordedAccess(t *testing.T) {
 	t.Run("the recorded access is patched in", func(t *testing.T) {
 		o := restore(t, artifactDriverMetadata(t, archiveStoreA()), nil, recordedSecrets()...)
 		patched(t, o, recordedCreds, recordedCA)
+		if o.conn.AccessKey != "creds-a/id-a" {
+			t.Errorf("the archive was read with %q, want the recorded key", o.conn.AccessKey)
+		}
 		for _, ev := range o.events {
 			if strings.Contains(ev, "RecordedArchiveAccessUnavailable") {
 				t.Errorf("event %q, but the recorded access was used", ev)

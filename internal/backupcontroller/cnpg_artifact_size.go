@@ -61,22 +61,26 @@ func (r *BackupJobReconciler) cnpgArtifactSizeBytes(
 	return total
 }
 
+// errArchiveNotReadable marks an archive the controller has no way to read
+// whatever it retries, although barman-cloud in the database pod may reach it.
+var errArchiveNotReadable = errors.New("the controller cannot read the archive")
+
 func (s objectStore) cnpgS3Connection(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate) (s3Connection, error) {
 	var conn s3Connection
 	if store.S3Credentials == nil {
-		return conn, errors.New("barmanObjectStore has no s3Credentials")
+		return conn, fmt.Errorf("%w: the strategy names no s3Credentials", errArchiveNotReadable)
 	}
 	if store.EndpointURL == "" {
 		conn.Endpoint, conn.Secure = "s3.amazonaws.com", true
 	} else {
 		u, err := url.Parse(store.EndpointURL)
 		if err != nil || u.Host == "" {
-			return conn, fmt.Errorf("invalid endpointURL %q", store.EndpointURL)
+			return conn, fmt.Errorf("%w: invalid endpointURL %q", errArchiveNotReadable, store.EndpointURL)
 		}
 		// Dropping the path would probe the bucket at another location than
 		// the one barman writes to.
 		if strings.Trim(u.Path, "/") != "" {
-			return conn, fmt.Errorf("endpointURL %q has a path, which the S3 client cannot address", store.EndpointURL)
+			return conn, fmt.Errorf("%w: endpointURL %q has a path, which the S3 client cannot address", errArchiveNotReadable, store.EndpointURL)
 		}
 		conn.Endpoint, conn.Secure = u.Host, u.Scheme == "https"
 	}
@@ -117,7 +121,7 @@ func (s objectStore) cnpgS3Connection(ctx context.Context, namespace string, sto
 func parseBarmanS3DestinationPath(destinationPath string) (bucket, path string, err error) {
 	u, err := url.Parse(destinationPath)
 	if err != nil || u.Scheme != "s3" || u.Host == "" {
-		return "", "", fmt.Errorf("destinationPath %q is not an s3:// URL", destinationPath)
+		return "", "", fmt.Errorf("%w: destinationPath %q is not an s3:// URL", errArchiveNotReadable, destinationPath)
 	}
 	return u.Host, strings.Trim(u.Path, "/"), nil
 }
