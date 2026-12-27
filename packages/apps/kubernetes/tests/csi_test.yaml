@@ -364,3 +364,139 @@ tests:
             replicated:
               infraStorageClass: replicated
               default: true
+
+  - it: keeps the default class of another driver while it is missing from the infra cluster
+    release:
+      name: kubernetes-test
+      namespace: tenant-test
+    set:
+      storageClass: san
+    kubernetesProvider:
+      scheme:
+        storage.k8s.io/v1/StorageClass:
+          gvr:
+            group: storage.k8s.io
+            version: v1
+            resource: storageclasses
+          namespaced: false
+        helm.toolkit.fluxcd.io/v2/HelmRelease:
+          gvr:
+            group: helm.toolkit.fluxcd.io
+            version: v2
+            resource: helmreleases
+          namespaced: true
+      objects:
+      - apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: replicated
+        provisioner: linstor.csi.linbit.com
+      - apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: local
+        provisioner: linstor.csi.linbit.com
+        parameters:
+          linstor.csi.linbit.com/allowRemoteVolumeAccess: 'false'
+      - apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: other
+        provisioner: csi.example.com
+      - apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata:
+          name: kubernetes-test-csi
+          namespace: tenant-test
+        spec:
+          values:
+            storageClasses:
+              kubevirt:
+                infraStorageClass: san
+                default: false
+              replicated:
+                infraStorageClass: replicated
+                default: false
+              san:
+                infraStorageClass: san
+                default: true
+    asserts:
+    - equal:
+        path: spec.values.storageClasses
+        value:
+          kubevirt:
+            infraStorageClass: san
+            default: false
+          replicated:
+            infraStorageClass: replicated
+            default: false
+          san:
+            infraStorageClass: san
+            default: true
+  - it: does not take the kubevirt alias of an existing cluster for a chosen class
+    release:
+      name: kubernetes-test
+      namespace: tenant-test
+    set:
+      storageClass: kubevirt
+    kubernetesProvider:
+      scheme:
+        storage.k8s.io/v1/StorageClass:
+          gvr:
+            group: storage.k8s.io
+            version: v1
+            resource: storageclasses
+          namespaced: false
+        helm.toolkit.fluxcd.io/v2/HelmRelease:
+          gvr:
+            group: helm.toolkit.fluxcd.io
+            version: v2
+            resource: helmreleases
+          namespaced: true
+      objects:
+      - apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: replicated
+        provisioner: linstor.csi.linbit.com
+      - apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: local
+        provisioner: linstor.csi.linbit.com
+        parameters:
+          linstor.csi.linbit.com/allowRemoteVolumeAccess: 'false'
+      - apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: kubevirt
+        provisioner: csi.example.com
+      - apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: other
+        provisioner: csi.example.com
+      - apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata:
+          name: kubernetes-test-csi
+          namespace: tenant-test
+        spec:
+          values:
+            storageClasses:
+              kubevirt:
+                infraStorageClass: kubevirt
+                default: false
+              replicated:
+                infraStorageClass: replicated
+                default: true
+    asserts:
+    - equal:
+        path: spec.values.storageClasses
+        value:
+          kubevirt:
+            infraStorageClass: kubevirt
+            default: false
+          replicated:
+            infraStorageClass: replicated
+            default: true
