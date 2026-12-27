@@ -554,7 +554,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		apimeta.RemoveStatusCondition(&j.Status.Conditions, backupCondDestinationApplied)
 	}
 	if attachment.serverName != serverName {
-		logger.Info("preserving the live Cluster's barman serverName over the strategy template's",
+		logger.Info("using the Cluster's own barman serverName over the strategy template's",
 			"cluster", clusterName, "live", attachment.serverName, "strategy", serverName)
 		serverName = attachment.serverName
 	}
@@ -1108,6 +1108,9 @@ var cnpgClusterGVR = schema.GroupVersionResource{
 // It also returns the flavor of the image the live Cluster runs, read from
 // the same object.
 //
+// A Cluster bootstrapped by a restore, with no plugin attached yet, archives
+// under the serverName of that restore instead of the strategy's.
+//
 // With attach unset, a Cluster that has no barman-cloud plugin yet is left
 // untouched and only reported missing, so the caller can record that it is
 // about to roll the Cluster before it does.
@@ -1138,6 +1141,14 @@ func (r *BackupJobReconciler) applyClusterPluginBackup(ctx context.Context, name
 		attachment.serverName = live
 	} else {
 		attachment.missing = true
+		// A restored Cluster starts a new timeline, and every restore of the
+		// same backup gives it the same number. Under the strategy's name,
+		// which stays the same for the life of the application, it would
+		// overwrite the WAL of the previous one and break the backups taken
+		// there, so it archives under the name its restore gave it.
+		if mark := existing.Annotations[cnpgRestoredServerNameAnnotation]; mark != "" {
+			attachment.serverName = mark
+		}
 		if !attach {
 			return attachment, nil
 		}

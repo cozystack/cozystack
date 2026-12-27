@@ -82,8 +82,8 @@ type CNPGTemplate struct {
 	// prefix. When empty, the driver defaults it to the Cluster name suffixed
 	// with the application UID, so a recreated application never archives
 	// into its predecessor's prefix. A Cluster that already has the
-	// barman-cloud plugin attached keeps its serverName. Templating is
-	// supported.
+	// barman-cloud plugin attached keeps its serverName, and a restored one
+	// archives under a name of its own. Templating is supported.
 	// +optional
 	ServerName string `json:"serverName,omitempty"`
 }
