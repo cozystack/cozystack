@@ -807,7 +807,7 @@ func TestReconcileRedisRestore_FailureCarriesTheTextOfTheScript(t *testing.T) {
 				},
 			}
 			restoreJob := &backupsv1alpha1.RestoreJob{
-				ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test"},
+				ObjectMeta: metav1.ObjectMeta{Name: "test-rj", Namespace: "tenant-test", UID: "uid-rj"},
 				Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup.Name}},
 				Status:     backupsv1alpha1.RestoreJobStatus{StartedAt: &now, Phase: backupsv1alpha1.RestoreJobPhaseRunning},
 			}
@@ -818,6 +818,9 @@ func TestReconcileRedisRestore_FailureCarriesTheTextOfTheScript(t *testing.T) {
 					Labels: map[string]string{
 						backupsv1alpha1.OwningJobNameLabel:      restoreJob.Name,
 						backupsv1alpha1.OwningJobNamespaceLabel: restoreJob.Namespace,
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						*metav1.NewControllerRef(restoreJob, backupsv1alpha1.GroupVersion.WithKind("RestoreJob")),
 					},
 				},
 				Status: batchv1.JobStatus{
