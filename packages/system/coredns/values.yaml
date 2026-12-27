@@ -13,6 +13,11 @@ coredns:
               matchLabels:
                 k8s-app: kube-dns
             topologyKey: kubernetes.io/hostname
+  # A drain can evict both replicas at once, and DNS is down until a replacement
+  # is Ready. No podDisruptionBudget instead: with nowhere to run the evicted
+  # replica, as on a one-node cluster, it blocks the drain for good.
+  readinessProbe:
+    initialDelaySeconds: 0
   k8sAppLabelOverride: kube-dns
   service:
     name: kube-dns
