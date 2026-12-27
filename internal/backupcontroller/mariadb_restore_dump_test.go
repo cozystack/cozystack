@@ -69,7 +69,7 @@ func newMariaDBRestoreFixture(t *testing.T, driverMD map[string]string, lister *
 	}
 	started := metav1.Now()
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-rj", Namespace: "tenant", Name: "rj"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef:            corev1.LocalObjectReference{Name: backup.Name},
 			TargetApplicationRef: &corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "target", APIGroup: &apps},
@@ -246,7 +246,7 @@ func TestReconcileMariaDBRestore_RefusesABackupBeingDeleted(t *testing.T) {
 		}
 		live.ResourceVersion = ""
 		apiServer := newMariaDBStrategyTestClient(t, live, &mariadbtypes.Restore{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "tenant", Name: "rj-abcde",
+			Namespace: "tenant", Name: "rj-abcde", Annotations: map[string]string{psmdbRestoreJobUIDAnnotation: "uid-rj"},
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      "rj",
 				backupsv1alpha1.OwningJobNamespaceLabel: "tenant",
@@ -367,7 +367,7 @@ func TestReconcileMariaDBRestore_RecordedDump(t *testing.T) {
 	t.Run("an operator Restore created earlier is followed without a check", func(t *testing.T) {
 		l := &fakeS3Lister{err: errors.New("Access Denied.")}
 		existing := &mariadbtypes.Restore{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "tenant", Name: "rj-abcde",
+			Namespace: "tenant", Name: "rj-abcde", Annotations: map[string]string{psmdbRestoreJobUIDAnnotation: "uid-rj"},
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      "rj",
 				backupsv1alpha1.OwningJobNamespaceLabel: "tenant",
@@ -660,7 +660,7 @@ func TestReconcileMariaDBRestore_FailedBackupRun(t *testing.T) {
 
 	t.Run("an operator Restore created earlier is followed", func(t *testing.T) {
 		existing := &mariadbtypes.Restore{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "tenant", Name: "rj-abcde",
+			Namespace: "tenant", Name: "rj-abcde", Annotations: map[string]string{psmdbRestoreJobUIDAnnotation: "uid-rj"},
 			Labels: map[string]string{
 				backupsv1alpha1.OwningJobNameLabel:      "rj",
 				backupsv1alpha1.OwningJobNamespaceLabel: "tenant",
