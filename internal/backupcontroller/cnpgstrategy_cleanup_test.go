@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+package backupcontroller
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
+	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
+)
+
+// fakeS3Folder serves keys by prefix and forgets the ones removed.
+type fakeS3Folder struct {
+	keys      []string
+	removeErr error
+	conn      s3Connection
+}
+
+func (f *fakeS3Folder) ListObjects(_ context.Context, bucket, prefix string, recursive bool) ([]s3ObjectInfo, error) {
+	if bucket != "bkt" || !recursive {
+		return nil, errors.New("unexpected listing")
+	}
+	var out []s3ObjectInfo
+	for _, k := range f.keys {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, s3ObjectInfo{Key: k})
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeS3Folder) StatObject(context.Context, string, string) (int64, error) { return 0, nil }
+
+func (f *fakeS3Folder) RemoveObject(_ context.Context, _, key string) error {
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	f.keys = slices.DeleteFunc(f.keys, func(k string) bool { return k == key })
+	return nil
+}
+
+const (
+	pgFolder    = "tenant/app/srv/"
+	pgOwnBase   = pgFolder + "base/20261227T010000/"
+	pgOtherBase = pgFolder + "base/20261227T020000/"
+	pgWAL       = pgFolder + "wals/0000000100000000/000000010000000000000004.gz"
+	pgNeighbour = "tenant/app/srv-restore-1/base/20261227T010000/data.tar.gz"
+)
+
+func pgKeys() []string {
+	return []string{pgOwnBase + "data.tar.gz", pgOwnBase + "backup.info", pgOtherBase + "data.tar.gz", pgWAL, pgNeighbour}
+}
+
+func pgCleanupBackup(name string) *backupsv1alpha1.Backup {
+	apiGroup := strategyv1alpha1.GroupVersion.Group
+	return &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: name, Finalizers: []string{backupFinalizer}},
+		Spec: backupsv1alpha1.BackupSpec{
+			ApplicationRef: corev1.TypedLocalObjectReference{Kind: "Postgres", Name: "app"},
+			StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: "cozy-default-cnpg"},
+			DriverMetadata: map[string]string{
+				cnpgBackupNameKey:      "op-" + name,
+				cnpgServerNameKey:      "srv",
+				cnpgDestinationPathKey: "s3://bkt/tenant/app/",
+				cnpgEndpointURLKey:     "https://s3.old.example",
+				cnpgS3SecretRefKey:     platformCredsConfig("").TargetSecretName,
+			},
+		},
+	}
+}
+
+func pgOperatorBackup(id string) *cnpgtypes.Backup {
+	return &cnpgtypes.Backup{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "op-bk"},
+		Status:     cnpgtypes.BackupStatus{Phase: cnpgBackupPhaseComplete, BackupID: id},
+	}
+}
+
+func pgCluster(phase, serverName, restored string) *cnpgtypes.Cluster {
+	c := &cnpgtypes.Cluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "postgres-app"}}
+	c.Status.Phase = phase
+	if serverName != "" {
+		c.Spec.Plugins = []cnpgtypes.PluginConfiguration{{
+			Name: cnpgtypes.PluginName, Parameters: map[string]string{barmanServerNameParam: serverName},
+		}}
+	}
+	if restored != "" {
+		c.Annotations = map[string]string{cnpgRestoredServerNameAnnotation: restored}
+	}
+	return c
+}
+
+func pgRestore(phase backupsv1alpha1.RestoreJobPhase) *backupsv1alpha1.RestoreJob {
+	return &backupsv1alpha1.RestoreJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
+		Status:     backupsv1alpha1.RestoreJobStatus{Phase: phase},
+	}
+}
+
+func pgBackupJob(phase backupsv1alpha1.BackupJobPhase) *backupsv1alpha1.BackupJob {
+	return &backupsv1alpha1.BackupJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"},
+		Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{Kind: "Postgres", Name: "app"}},
+		Status:     backupsv1alpha1.BackupJobStatus{Phase: phase},
+	}
+}
+
+func TestCleanupCNPGBackup(t *testing.T) {
+	folderGone := []string{pgNeighbour}
+	baseGone := []string{pgOtherBase + "data.tar.gz", pgWAL, pgNeighbour}
+	edit := func(f func(*backupsv1alpha1.Backup)) *backupsv1alpha1.Backup {
+		b := pgCleanupBackup("bk")
+		f(b)
+		return b
+	}
+	cases := []struct {
+		name   string
+		backup *backupsv1alpha1.Backup
+		objs   []client.Object
+		noOp   bool
+		noCred bool
+		fail   error
+		want   []string
+		held   bool
+		event  string
+	}{
+		{name: "last backup of a deleted application: the whole folder goes", want: folderGone},
+		{name: "last backup without its operator Backup", noOp: true, want: folderGone},
+		{name: "another Backup in the folder keeps the WAL", objs: []client.Object{pgCleanupBackup("other")}, want: baseGone},
+		{name: "a Backup in another folder does not", objs: []client.Object{func() client.Object {
+			b := pgCleanupBackup("other")
+			b.Spec.DriverMetadata[cnpgServerNameKey] = "srv-restore-1"
+			return b
+		}()}, want: folderGone},
+		{name: "another Backup with an unreadable destination keeps it", objs: []client.Object{func() client.Object {
+			b := pgCleanupBackup("other")
+			b.Spec.DriverMetadata[cnpgDestinationPathKey] = ""
+			return b
+		}()}, want: baseGone},
+		{name: "a Cluster archiving into the folder keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv", "")}, want: baseGone},
+		{name: "a restored Cluster that will archive there keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "", "srv")}, want: baseGone},
+		{name: "a restored Cluster archiving elsewhere does not", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")}, want: folderGone},
+		{name: "folder in use and the base backup unknown: nothing goes", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "a running restore holds the Backup", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
+		{name: "a failed restore still recovering holds it", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed), pgCluster("Setting up primary", "", "x")}, want: pgKeys(), held: true},
+		{name: "a failed restore of a deleted application does not", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed)}, want: folderGone},
+		{name: "a running BackupJob holds it", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning)}, want: pgKeys(), held: true},
+		{name: "a finished BackupJob does not", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseSucceeded)}, want: folderGone},
+		{name: "storage error holds it", fail: errors.New("denied"), want: pgKeys(), held: true, event: "Warning ArtifactCleanupFailed"},
+		{name: "a tenant's own bucket is left alone", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgDestinationPathKey] = "s3://own/tenant/app/" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "a tenant's own credentials are left alone", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgS3SecretRefKey] = "own" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "no platform credentials", noCred: true, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "no server name", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "a server name that is a path", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "../other" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "skip annotation", backup: edit(func(b *backupsv1alpha1.Backup) {
+			b.Annotations = map[string]string{cnpgSkipArtifactCleanupAnnotation: "true"}
+		}), want: pgKeys()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backup := tc.backup
+			if backup == nil {
+				backup = pgCleanupBackup("bk")
+			}
+			objs := append([]client.Object{backup, tenantNamespace()}, tc.objs...)
+			if !tc.noOp {
+				objs = append(objs, pgOperatorBackup("20261227T010000"))
+			}
+			if !tc.noCred {
+				objs = append(objs, platformCredsSecret("bkt", "s3.new.example"))
+			}
+			c := newCNPGStrategyTestClient(t, objs...)
+			rec := record.NewFakeRecorder(5)
+			folder := &fakeS3Folder{keys: pgKeys(), removeErr: tc.fail}
+			r := &BackupReconciler{
+				Client: c, Scheme: c.Scheme(), Recorder: rec, CredentialsConfig: platformCredsConfig("https://s3.new.example"),
+				newS3ObjectLister:  func(conn s3Connection) (s3ObjectLister, error) { folder.conn = conn; return folder, nil },
+				newS3ObjectRemover: func(s3Connection) (s3ObjectRemover, error) { return folder, nil },
+			}
+
+			res, err := r.cleanupCNPGBackup(context.Background(), backup)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if requeues(res) != tc.held {
+				t.Fatalf("held = %v, want %v", requeues(res), tc.held)
+			}
+			if !slices.Equal(folder.keys, tc.want) {
+				t.Fatalf("objects left:\n%q\nwant:\n%q", folder.keys, tc.want)
+			}
+			if folder.conn.Endpoint != "" && folder.conn.Endpoint != "s3.new.example" {
+				t.Fatalf("deleted through %q, want the platform's current endpoint", folder.conn.Endpoint)
+			}
+			err = c.Get(context.Background(), client.ObjectKey{Namespace: "tenant", Name: "op-bk"}, &cnpgtypes.Backup{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				t.Fatalf("get operator Backup: %v", err)
+			}
+			if exists := err == nil; exists != (tc.held && !tc.noOp) {
+				t.Fatalf("operator Backup exists = %v while held = %v", exists, tc.held)
+			}
+			events := drainEvents(rec)
+			if tc.event != "" && !hasEvent(events, tc.event) {
+				t.Fatalf("events = %q, want %q", events, tc.event)
+			}
+			if tc.event == "" && hasEvent(events, "Warning") {
+				t.Fatalf("unexpected warning: %q", events)
+			}
+		})
+	}
+}
