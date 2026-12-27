@@ -37,11 +37,13 @@ What to expect from a backup:
 
 - Clients are disconnected for a short time while the brokers write everything to disk and their volumes are snapshotted. They can connect again before the upload starts. If the pause reaches its limit, the brokers open again and the `BackupJob` fails.
 - The storage class of the brokers has to support snapshots.
+- The definitions are exported right after the pause and stored next to the volumes. If that fails, the backup is still good, but only for the same application. The `Ready` condition of the `BackupJob` says so.
 - A message which was not acknowledged when the backup was taken is delivered again after a restore, even if a consumer has already processed it.
 
 What to expect from a restore:
 
-- It only works into the application the backup was taken from, with the same number of replicas. The brokers have to be running when it starts.
+- Messages come back only in the application the backup was taken from, with the same number of replicas. The brokers have to be running when it starts.
+- With `targetApplicationRef` set to another application, only the definitions are imported, the same way as from a backup of definitions. The `RestoreJob` says so in its `Ready` condition.
 - The RabbitMQ version must be from the same `major.minor` series, and its patch release the same or later.
 - The new volumes are filled while the brokers still work. Then the brokers are stopped, get the new volumes and start again. Clients are cut off for that time, a few minutes. The old volumes are deleted once every broker is ready with all its virtual hosts running. Everything written after the backup is lost.
 - Users, passwords and permissions stay as they are now, as with definitions.

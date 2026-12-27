@@ -68,26 +68,7 @@ spec:
           env:
             - name: MODE
               value: {{ printf "{{ .Mode }}" | quote }}
-            # The Cozystack RabbitMQ release name is prefixed with "rabbitmq-",
-            # so the operator's client Service and default-user Secret are
-            # rabbitmq-<app>. On restore .Release is the TARGET, so host and
-            # credentials point at the broker being restored into.
-            - name: RABBITMQ_HOST
-              value: {{ printf "rabbitmq-{{ .Release.Name }}.{{ .Release.Namespace }}.svc" | quote }}
-            # optional: the cleanup run (on Backup deletion) only touches S3 and
-            # may execute after the source broker - and this Secret - are gone.
-            - name: RABBITMQ_USER
-              valueFrom:
-                secretKeyRef:
-                  name: {{ printf "rabbitmq-{{ .Release.Name }}-default-user" | quote }}
-                  key: username
-                  optional: true
-            - name: RABBITMQ_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ printf "rabbitmq-{{ .Release.Name }}-default-user" | quote }}
-                  key: password
-                  optional: true
+            {{- include "backupstrategy-controller.rabbitmqBrokerEnv" . | nindent 12 }}
             # ARTIFACT_URI is the single source of truth for the object location:
             # the driver renders it from spec.artifactURITemplate, records it on
             # the Backup's status.artifact.uri, and injects it here. On restore
@@ -180,49 +161,18 @@ spec:
                 esac
               fi
 
-              api="http://${RABBITMQ_HOST}:15672/api/definitions"
+              {{- include "backupstrategy-controller.rabbitmqDefinitions" . | nindent 14 }}
 
-              # Precondition gates on the application being Ready; the
-              # management API can still be warming up. Wait for it before the
-              # export/import so a cold API is not read as a backup failure.
-              for _ in $(seq 1 60); do
-                if curl -fsS -u "${RABBITMQ_USER}:${RABBITMQ_PASSWORD}" --max-time 5 \
-                    "http://${RABBITMQ_HOST}:15672/api/overview" >/dev/null 2>&1; then
-                  break
-                fi
-                sleep 5
-              done
-
+              wait_for_broker
               if [ "${MODE}" = backup ]; then
                 echo "exporting RabbitMQ definitions from ${RABBITMQ_HOST} to ${ARTIFACT_URI}"
-                curl -fsS -u "${RABBITMQ_USER}:${RABBITMQ_PASSWORD}" "${api}" -o /tmp/definitions.json
+                export_definitions
                 s3 -X PUT --upload-file /tmp/definitions.json "${obj_url}"
                 echo "uploaded ${ARTIFACT_URI}"
               else
                 echo "importing RabbitMQ definitions into ${RABBITMQ_HOST} from ${ARTIFACT_URI}"
-                echo "note: import is additive (POST /api/definitions merges); it does not delete objects created after the backup and does not change users"
                 s3 -o /tmp/definitions.json "${obj_url}"
-                # Users, passwords and access to a vhost that exists belong to the
-                # broker being restored into, so the backup does not change them. A
-                # vhost the restore brings back gets its permissions back too, for
-                # the users the broker has now.
-                for kind in users vhosts; do
-                  curl -fsS -u "${RABBITMQ_USER}:${RABBITMQ_PASSWORD}" \
-                    "http://${RABBITMQ_HOST}:15672/api/${kind}?columns=name" -o "/tmp/${kind}.json"
-                done
-                jq --slurpfile users /tmp/users.json --slurpfile vhosts /tmp/vhosts.json '
-                  ($users[0] | map(.name)) as $users
-                  | ($vhosts[0] | map(.name)) as $vhosts
-                  | def restored: map(select(
-                      (.user | IN($users[])) and (.vhost | IN($vhosts[]) | not)));
-                  del(.users)
-                  | .permissions |= ((. // []) | restored)
-                  | .topic_permissions |= ((. // []) | restored)
-                ' /tmp/definitions.json > /tmp/import.json
-                curl -fsS -u "${RABBITMQ_USER}:${RABBITMQ_PASSWORD}" \
-                  -H "content-type: application/json" \
-                  -X POST "${api}" --data-binary @/tmp/import.json
-                echo "import complete"
+                import_definitions
               fi
           resources:
             requests:

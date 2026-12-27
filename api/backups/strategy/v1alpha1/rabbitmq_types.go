@@ -125,8 +125,12 @@ type RabbitmqSpec struct {
 //	          holds this backup from an empty one. Template must check it in
 //	          both modes.
 //
-// A restore goes only into the application the backup was taken from: a
-// broker's data is bound to the names of the cluster's nodes.
+// The volumes are restored only into the application the backup was taken from:
+// a broker's data is bound to the names of the cluster's nodes. For any other
+// application Template runs once, in "restore" mode without .Node and without a
+// volume, to import the definitions. It can do so if in "backup" mode it stored
+// them as definitions.json under ArtifactURI; a backup without that object is
+// refused for another application.
 type RabbitmqVolumes struct {
 	// VolumeSnapshotClassName is the VolumeSnapshotClass of the snapshots. The
 	// cluster's default class for the volumes' CSI driver is used if empty.

@@ -625,6 +625,14 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 		return r.markRestoreJobFailed(ctx, restoreJob, err.Error())
 	}
 
+	// The data of a broker only opens under the names of the nodes that wrote
+	// it, so another application gets the definitions of such a backup.
+	hasVolumes := rabbitmqBackupHasVolumes(backup)
+	otherTarget := targetAppName != backup.Spec.ApplicationRef.Name
+	if hasVolumes && otherTarget && !rabbitmqBackupHasDefinitions(backup) {
+		return r.markRestoreJobFailed(ctx, restoreJob, "this backup holds messages without the definitions and can only be restored into the application it was taken from; nothing was changed")
+	}
+
 	if restoreJob.Status.StartedAt == nil {
 		fresh := &backupsv1alpha1.RestoreJob{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: restoreJob.Namespace, Name: restoreJob.Name}, fresh); err != nil {
@@ -692,7 +700,7 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 		return r.requeueRabbitmqRestoreWaiting(ctx, restoreJob, "RabbitMQClusterNotReady", notReady)
 	}
 
-	if rabbitmqBackupHasVolumes(backup) {
+	if hasVolumes && !otherTarget {
 		return r.fillRabbitmqVolumes(ctx, restoreJob, backup, strategy, app, targetAppName)
 	}
 
@@ -716,6 +724,10 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 
 	switch jobConditionState(batchJob) {
 	case batchv1.JobComplete:
+		message := "RabbitMQ definitions restore Job completed"
+		if hasVolumes {
+			message += "; the messages are not restored, they only go into the application the backup was taken from"
+		}
 		now := metav1.Now()
 		restoreJob.Status.CompletedAt = &now
 		restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
@@ -723,7 +735,7 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 			Type:    "Ready",
 			Status:  metav1.ConditionTrue,
 			Reason:  "RestoreCompleted",
-			Message: "RabbitMQ definitions restore Job completed",
+			Message: message,
 		})
 		if err := r.Status().Update(ctx, restoreJob); err != nil {
 			return ctrl.Result{}, err

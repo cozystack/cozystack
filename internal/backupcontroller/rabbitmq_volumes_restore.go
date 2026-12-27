@@ -85,6 +85,10 @@ func rabbitmqBackupHasVolumes(backup *backupsv1alpha1.Backup) bool {
 	return backup.Spec.DriverMetadata[rabbitmqMetaMarker] != ""
 }
 
+func rabbitmqBackupHasDefinitions(backup *backupsv1alpha1.Backup) bool {
+	return backup.Spec.DriverMetadata[rabbitmqMetaDefinitions] == "true"
+}
+
 // continueRabbitmqRestore goes on with an exchange of volumes that has begun.
 // Whatever happens to the Backup or the application then, the brokers are to be
 // started again.
@@ -199,9 +203,6 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 	strategy *strategyv1alpha1.Rabbitmq, app map[string]any, target string,
 ) (ctrl.Result, error) {
 	ns := rj.Namespace
-	if target != backup.Spec.ApplicationRef.Name {
-		return r.markRestoreJobFailed(ctx, rj, "a RabbitMQ backup with messages can only be restored into the application it was taken from; nothing was changed")
-	}
 	sts, err := rabbitmqStatefulSet(ctx, r.apiReader(), ns, rabbitmqClusterName(target))
 	if err != nil {
 		return ctrl.Result{}, err

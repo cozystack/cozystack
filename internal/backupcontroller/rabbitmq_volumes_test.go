@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -1553,6 +1554,92 @@ func TestReconcileRabbitmq_NameTaken(t *testing.T) {
 	}
 }
 
+// The Backup says whether the definitions are stored too, and a list that
+// cannot be read counts as a no.
+func TestReconcileRabbitmq_VolumesDefinitions(t *testing.T) {
+	volume := s3ObjectInfo{Key: "mq/b1/volumes/uid-b/node-0.tar.zst", Size: 10}
+	for _, tc := range []struct {
+		name string
+		s3   fakeS3Lister
+		want bool
+		size int64
+	}{
+		{name: "stored", s3: fakeS3Lister{objects: []s3ObjectInfo{{Key: "mq/b1/volumes/uid-b/definitions.json", Size: 3}, volume}}, want: true, size: 13},
+		{name: "missing", s3: fakeS3Lister{objects: []s3ObjectInfo{volume}}, size: 10},
+		{name: "unknown", s3: fakeS3Lister{err: errors.New("no answer")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			j, creds := rmqBackupJob(), s3CredsSecret(rmqNS, "creds")
+			creds.Data["bucketName"], creds.Data["endpoint"] = []byte("bkt"), []byte("s3")
+			r, _ := newRabbitmqTestEnv(t, newRabbitmqApp(rmqApp, rmqNS), clientfake.NewClientBuilder().
+				WithInterceptorFuncs(cutOnCreate(true)).WithObjects(append(rmqObjects(1), j, rmqMessagesStrategy(), creds)...))
+			r.execPod = (&fakeBrokers{}).exec
+			r.CredentialsConfig.TargetSecretName = creds.Name
+			r.newS3ObjectLister = func(s3Connection) (s3ObjectLister, error) { return &tc.s3, nil }
+			for range 3 {
+				if err := r.Get(ctx, client.ObjectKeyFromObject(j), j); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.reconcileRabbitmq(ctx, j, newRabbitmqResolved("messages", nil)); err != nil {
+					t.Fatal(err)
+				}
+				finishJobs(t, r.Client, batchv1.JobComplete)
+			}
+			if j.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded || tc.s3.calls != map[bool]int{true: 2, false: 1}[tc.s3.err != nil] {
+				t.Fatalf("phase = %s: %s; %d lists", j.Status.Phase, j.Status.Message, tc.s3.calls)
+			}
+			b := &backupsv1alpha1.Backup{}
+			if err := r.Get(ctx, client.ObjectKeyFromObject(j), b); err != nil {
+				t.Fatal(err)
+			}
+			if got := rabbitmqBackupHasDefinitions(b); got != tc.want || b.Status.Artifact.SizeBytes != tc.size {
+				t.Errorf("definitions = %v, size = %d", got, b.Status.Artifact.SizeBytes)
+			}
+			ready := apimeta.FindStatusCondition(j.Status.Conditions, "Ready")
+			if got := !strings.Contains(ready.Message, "only be restored into the application"); got != tc.want {
+				t.Errorf("message = %q", ready.Message)
+			}
+		})
+	}
+}
+
+// Another application gets the definitions from a single Job, which has neither
+// a broker number nor a volume, and is not stopped.
+func TestReconcileRabbitmqRestore_VolumesIntoAnother(t *testing.T) {
+	ctx := context.Background()
+	rj := rabbitmqRunningRestoreJob("r1", rmqApp)
+	rj.Namespace, rj.UID = rmqNS, "uid-r"
+	b := rmqVolumesBackup(5)
+	b.Spec.ApplicationRef.Name = "other"
+	b.Spec.DriverMetadata[rabbitmqMetaDefinitions] = "true"
+	strategy := rmqMessagesStrategy()
+	strategy.Spec.Template.Spec.Containers[0].Args = []string{"--node={{ with .Node }}{{ . }}{{ end }}", "--uri={{ .ArtifactURI }}", "--mode={{ .Mode }}"}
+	_, r := newRabbitmqTestEnv(t, newRabbitmqApp(rmqApp, rmqNS), clientfake.NewClientBuilder().WithObjects(append(rmqObjects(3), rj, b, strategy)...))
+	brokers := &fakeBrokers{}
+	r.execPod = brokers.exec
+	for range 2 {
+		if _, err := r.reconcileRabbitmqRestore(ctx, rj, b); err != nil {
+			t.Fatal(err)
+		}
+		finishJobs(t, r.Client, batchv1.JobComplete)
+	}
+	jobs := &batchv1.JobList{}
+	if err := r.List(ctx, jobs); err != nil || len(jobs.Items) != 1 {
+		t.Fatalf("%d Jobs (%v), want 1", len(jobs.Items), err)
+	}
+	pod := jobs.Items[0].Spec.Template.Spec
+	if got := strings.Join(pod.Containers[0].Args, " "); got != "--node= --uri=s3://bkt/mq/b1/volumes --mode=restore" || len(pod.Volumes) != 0 {
+		t.Errorf("args = %q, volumes = %v", got, pod.Volumes)
+	}
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded || len(brokers.calls) != 0 {
+		t.Errorf("phase = %s: %s; commands %q", rj.Status.Phase, rj.Status.Message, brokers.order())
+	}
+	if ready := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready"); ready == nil || !strings.Contains(ready.Message, "the messages are not restored") {
+		t.Errorf("Ready = %+v", ready)
+	}
+}
+
 // A refusal, and a failure to fill the new volumes, must leave the brokers alone.
 func TestReconcileRabbitmqRestore_VolumesNothingTouched(t *testing.T) {
 	for _, tc := range []struct {
@@ -1562,7 +1649,7 @@ func TestReconcileRabbitmqRestore_VolumesNothingTouched(t *testing.T) {
 	}{
 		{name: "another number of brokers", change: func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[rabbitmqMetaReplicas] = "1" }, want: "holds 1 brokers and the application has 3"},
 		{name: "another version", change: func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[rabbitmqMetaImage] = "rabbitmq:4.2.5" }, want: "runs the earlier 4.2.4"},
-		{name: "another application", change: func(b *backupsv1alpha1.Backup) { b.Spec.ApplicationRef.Name = "other" }, want: "only be restored into the application"},
+		{name: "another application without the definitions", change: func(b *backupsv1alpha1.Backup) { b.Spec.ApplicationRef.Name = "other" }, want: "only be restored into the application"},
 		{name: "a volume is not filled", change: func(*backupsv1alpha1.Backup) {}, want: "cannot fill the new volume of broker 0: job says so. The brokers were not touched"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

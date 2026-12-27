@@ -373,14 +373,16 @@ tests:
   - it: "the rabbitmq restore imports no users"
     set:
       backupStorage.bucketNameOverride: test-bucket
-    template: templates/strategy-rabbitmq-default.yaml
+    templates:
+      - templates/strategy-rabbitmq-default.yaml
+      - templates/strategy-rabbitmq-messages.yaml
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: 'del\(\.users\)'
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: '-X POST "\$\{api\}" --data-binary @/tmp/import\.json'
+          pattern: '-X POST "\$\{broker_api\}/definitions" --data-binary @/tmp/import\.json'
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: '--data-binary @/tmp/definitions\.json'

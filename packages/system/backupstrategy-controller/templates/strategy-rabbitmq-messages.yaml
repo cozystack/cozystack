@@ -46,7 +46,9 @@ spec:
               value: {{ printf "{{ .Mode }}" | quote }}
             - name: ARTIFACT_URI
               value: {{ printf "{{ .ArtifactURI }}" | quote }}
-            # Not set in the cleanup mode, which deletes the whole prefix.
+            {{- include "backupstrategy-controller.rabbitmqBrokerEnv" . | nindent 12 }}
+            # Not set in the cleanup mode, which deletes the whole prefix, and
+            # when another application gets the definitions.
             - name: NODE
               value: {{ printf "{{ with .Node }}{{ . }}{{ end }}" | quote }}
             - name: MARKER
@@ -98,6 +100,8 @@ spec:
               fi
               prefix=":s3:${ARTIFACT_URI#s3://}"
               object="${prefix}/node-${NODE}.tar.zst"
+              definitions="${prefix}/definitions.json"
+              {{- include "backupstrategy-controller.rabbitmqDefinitions" . | nindent 14 }}
 
               # A volume made from a snapshot can come out empty without an error.
               check_marker() {
@@ -110,11 +114,27 @@ spec:
               case "${MODE}" in
                 backup)
                   check_marker
+                  # Before the volume, so that they are close to its content. The
+                  # backup is good without them: the driver sees that they are
+                  # missing and allows it only for the same application.
+                  if [ "${NODE}" = 0 ]; then
+                    if wait_for_broker && export_definitions && rclone copyto /tmp/definitions.json "${definitions}"; then
+                      echo "stored the definitions"
+                    else
+                      echo "could not store the definitions; the backup can only be restored into this application" >&2
+                    fi
+                  fi
                   cd /data
                   ls -A | grep -vx 'lost+found' | tar -c -T - | zstd -q -T1 | rclone rcat "${object}"
                   echo "stored the volume of broker ${NODE}"
                   ;;
                 restore)
+                  if [ -z "${NODE}" ]; then
+                    rclone copyto "${definitions}" /tmp/definitions.json
+                    wait_for_broker
+                    import_definitions
+                    exit 0
+                  fi
                   # What an attempt before this one left.
                   find /data -mindepth 1 -maxdepth 1 ! -name 'lost+found' -exec rm -rf {} +
                   rclone cat "${object}" | zstd -q -d | tar -x -p -C /data

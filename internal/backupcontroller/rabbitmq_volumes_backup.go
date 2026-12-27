@@ -42,6 +42,11 @@ const (
 	rabbitmqMetaReplicas = rabbitmqMetaPrefix + "volumes-replicas"
 	rabbitmqMetaImage    = rabbitmqMetaPrefix + "volumes-image"
 	rabbitmqMetaMarker   = rabbitmqMetaPrefix + "volumes-marker"
+	// rabbitmqMetaDefinitions is set when the definitions are stored next to the
+	// volumes: only then can another application be restored from the backup.
+	rabbitmqMetaDefinitions = rabbitmqMetaPrefix + "volumes-definitions"
+
+	rabbitmqDefinitionsObject = "/definitions.json"
 
 	rabbitmqDefaultPause = 30 * time.Second
 	// rabbitmqSnapshotPoll is short because clients wait for it.
@@ -267,13 +272,17 @@ func (r *BackupJobReconciler) storeRabbitmqVolumes(
 	if err := r.deleteRabbitmqVolumesObjects(ctx, j); err != nil {
 		return ctrl.Result{}, err
 	}
+	message := "RabbitMQ volumes are stored"
+	if !rabbitmqBackupHasDefinitions(artifact) {
+		message += "; the definitions are not, so this backup can only be restored into the application it was taken from"
+	}
 	now := metav1.Now()
 	j.Status.BackupRef = &corev1.LocalObjectReference{Name: artifact.Name}
 	j.Status.CompletedAt = &now
 	j.Status.Phase = backupsv1alpha1.BackupJobPhaseSucceeded
 	apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 		Type: "Ready", Status: metav1.ConditionTrue, Reason: "BackupCompleted",
-		Message: "RabbitMQ volumes are stored",
+		Message: message,
 	})
 	return ctrl.Result{}, r.Status().Update(ctx, j)
 }
@@ -387,27 +396,28 @@ func (r *BackupJobReconciler) createRabbitmqVolumesBackup(
 	ctx context.Context, j *backupsv1alpha1.BackupJob, resolved *ResolvedBackupConfig,
 	sts *appsv1.StatefulSet, artifactURI string, podSpec *corev1.PodSpec, n int, takenAt metav1.Time,
 ) (*backupsv1alpha1.Backup, error) {
-	return r.createRabbitmqBackup(ctx, j, resolved, &backupsv1alpha1.BackupArtifact{
-		URI: artifactURI, SizeBytes: r.rabbitmqVolumesSize(ctx, j.Namespace, artifactURI, podSpec),
-	}, takenAt, map[string]string{
+	metadata := map[string]string{
 		rabbitmqMetaReplicas: strconv.Itoa(n),
 		rabbitmqMetaImage:    rabbitmqImage(sts),
 		rabbitmqMetaMarker:   string(j.UID),
-	})
-}
-
-// rabbitmqVolumesSize returns the stored size, or 0 when it cannot be measured.
-func (r *BackupJobReconciler) rabbitmqVolumesSize(ctx context.Context, namespace, uri string, podSpec *corev1.PodSpec) int64 {
-	objects, _, err := r.rabbitmqVolumesObjects(ctx, namespace, uri, podSpec)
+	}
+	// Without the list the size is unknown and the definitions count as missing,
+	// for good: worth a second try.
+	objects, _, err := r.rabbitmqVolumesObjects(ctx, j.Namespace, artifactURI, podSpec)
 	if err != nil {
-		getLogger(ctx).Info("cannot measure the size of a RabbitMQ backup", "uri", uri, "error", err)
-		return 0
+		objects, _, err = r.rabbitmqVolumesObjects(ctx, j.Namespace, artifactURI, podSpec)
+	}
+	if err != nil {
+		getLogger(ctx).Info("cannot list what a RabbitMQ backup stored", "uri", artifactURI, "error", err)
 	}
 	var size int64
 	for _, o := range objects {
 		size += o.Size
+		if strings.HasSuffix(o.Key, rabbitmqDefinitionsObject) {
+			metadata[rabbitmqMetaDefinitions] = "true"
+		}
 	}
-	return size
+	return r.createRabbitmqBackup(ctx, j, resolved, &backupsv1alpha1.BackupArtifact{URI: artifactURI, SizeBytes: size}, takenAt, metadata)
 }
 
 func (r *BackupJobReconciler) rabbitmqVolumesObjects(ctx context.Context, namespace, uri string, podSpec *corev1.PodSpec) ([]s3ObjectInfo, s3Connection, error) {
