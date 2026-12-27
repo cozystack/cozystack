@@ -1248,6 +1248,7 @@ func TestCNPGBackupWAL(t *testing.T) {
 		keys       []string
 		listErr    error
 		endpoint   string
+		path       string
 		want       cnpgWALState
 	}{
 		"stored":                             {phase: "completed", end: endWal, keys: []string{key + ".gz"}, want: cnpgWALStored},
@@ -1263,6 +1264,7 @@ func TestCNPGBackupWAL(t *testing.T) {
 		"deleted by retention, not stored":   {noBackup: true, recorded: endWal},
 		"deleted by retention, not recorded": {noBackup: true, want: cnpgWALNotChecked},
 		"endpoint the client cannot address": {phase: "completed", end: endWal, endpoint: "https://s3.example/storage/v1", want: cnpgWALNotChecked},
+		"destination that is not S3":         {phase: "completed", end: endWal, path: "gs://bucket/pg", want: cnpgWALNotChecked},
 		"endpoint not addressable, running":  {phase: "running", endpoint: "https://s3.example/storage/v1"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1281,6 +1283,9 @@ func TestCNPGBackupWAL(t *testing.T) {
 			store := newSizedBarmanObjectStore()
 			if tc.endpoint != "" {
 				store.EndpointURL = tc.endpoint
+			}
+			if tc.path != "" {
+				store.DestinationPath = tc.path
 			}
 			r := &RestoreJobReconciler{Client: newCNPGStrategyTestClient(t, objs...), newS3ObjectLister: archiveOf(tc.listErr, tc.keys...)}
 			got, msg, err := r.cnpgBackupWAL(context.Background(), backup, store)
