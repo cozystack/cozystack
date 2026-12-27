@@ -1516,10 +1516,14 @@ func TestCleanupMongoDBBackup(t *testing.T) {
 			Namespace: "tenant", Name: "mongodb-db", DeletionTimestamp: &now, Finalizers: []string{"percona.com/delete-psmdb-pvc"},
 		}}
 		c := newMongoDBStrategyTestClient(t, op, cluster, liveNamespace)
-		r := &BackupReconciler{Client: c}
+		rec := record.NewFakeRecorder(5)
+		r := &BackupReconciler{Client: c, Recorder: rec}
 		res, err := r.cleanupMongoDBBackup(context.Background(), newBackup(nil))
 		if err != nil || res.RequeueAfter == 0 {
 			t.Fatalf("got res=%+v err=%v, want a requeue", res, err)
+		}
+		if events := drainEvents(rec); !hasEvent(events, "Normal ArtifactCleanupWaiting") {
+			t.Errorf("events = %v, want ArtifactCleanupWaiting", events)
 		}
 		if !getOp(t, c).DeletionTimestamp.IsZero() {
 			t.Fatal("the operator CR is deleted while its cluster is going away")
@@ -1534,6 +1538,20 @@ func TestCleanupMongoDBBackup(t *testing.T) {
 		}
 		if getOp(t, c).DeletionTimestamp.IsZero() {
 			t.Error("the operator CR is not deleted once its cluster is gone")
+		}
+	})
+
+	t.Run("a terminating namespace does not wait for the cluster", func(t *testing.T) {
+		op := opBackup(true)
+		op.Spec.ClusterName = "mongodb-db"
+		now := metav1.Now()
+		cluster := &psmdbtypes.PerconaServerMongoDB{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "tenant", Name: "mongodb-db", DeletionTimestamp: &now, Finalizers: []string{"percona.com/delete-psmdb-pvc"},
+		}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant", DeletionTimestamp: &now, Finalizers: []string{"kubernetes"}}}
+		r := &BackupReconciler{Client: newMongoDBStrategyTestClient(t, op, cluster, ns)}
+		if res, err := r.cleanupMongoDBBackup(context.Background(), newBackup(nil)); err != nil || res.RequeueAfter != 0 {
+			t.Fatalf("got res=%+v err=%v, want the Backup released", res, err)
 		}
 	})
 
