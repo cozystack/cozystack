@@ -233,12 +233,30 @@ rules:
   resources: ["etcdsnapshots"]
   verbs: ["get", "list", "watch", "create"]
 # Rabbitmq strategy: read the operator-side RabbitmqCluster CR to gate on
-# "all replicas ready" before exporting/importing definitions over the
-# management API. The driver only ever reads it - the actual work runs in a
-# batch/v1.Job (granted above), never by mutating the RabbitmqCluster.
+# "all replicas ready". The rest is for a backup with messages: the driver runs
+# commands in the brokers to keep clients out while it snapshots their volumes,
+# and a restore pauses the operator, stops the brokers and takes them off the
+# client Service while it exchanges the volumes. The strategy is chosen by the
+# platform admin and the target namespace varies, so the verbs are cluster-wide;
+# pods/exec is the widest of them.
 - apiGroups: ["rabbitmq.com"]
   resources: ["rabbitmqclusters"]
-  verbs: ["get", "list", "watch"]
+  verbs: ["get", "list", "watch", "patch"]
+- apiGroups: [""]
+  resources: ["pods/exec"]
+  verbs: ["create"]
+- apiGroups: ["snapshot.storage.k8s.io"]
+  resources: ["volumesnapshots"]
+  verbs: ["get", "create", "delete"]
+- apiGroups: ["snapshot.storage.k8s.io"]
+  resources: ["volumesnapshotcontents"]
+  verbs: ["get"]
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  verbs: ["get", "patch"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["patch"]
 # Kafka strategy: read the Strimzi Kafka cluster CR only, as a Ready
 # precondition before the metadata backup/restore Job runs. The driver never
 # mutates it; the export/import runs entirely in the batch/jobs granted above

@@ -11,6 +11,13 @@ backupStrategyController:
   # DO NOT hand-edit: `make image` stamps both.
   chBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.6.0"
   rabbitmqBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.6.0"
+  # A RabbitMQ backup with messages (BackupClass cozy-rabbitmq-messages) keeps
+  # clients out while the brokers' volumes are snapshotted.
+  # rabbitmqMaxPauseSeconds limits that time: a backup that does not fit fails.
+  # rabbitmqVolumeSnapshotClass is the VolumeSnapshotClass of the snapshots;
+  # empty means the default one of the volumes' CSI driver.
+  rabbitmqMaxPauseSeconds: 30
+  rabbitmqVolumeSnapshotClass: ""
   # redisBackupClientImage is rendered into the Redis strategy Pod. The
   # spotahome operator ships no backup CRD, so the strategy runs a one-shot Job
   # that dumps an RDB snapshot to S3 and, on restore, loads it into a throwaway

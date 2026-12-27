@@ -58,6 +58,9 @@ type RestoreJobReconciler struct {
 	// SetupWithManager.
 	APIReader client.Reader
 
+	// execPod runs a command in a RabbitMQ broker. Wired in SetupWithManager.
+	execPod podExecutor
+
 	// newS3ObjectLister overrides the S3 client used to check that a
 	// backup's object still exists; nil means a real minio client. Set by
 	// unit tests.
@@ -227,6 +230,7 @@ func (r *RestoreJobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Clientset, err = kubernetes.NewForConfig(cfg); err != nil {
 		return err
 	}
+	r.execPod = newPodExecutor(cfg, r.Clientset)
 	var h *http.Client
 	if h, err = rest.HTTPClientFor(cfg); err != nil {
 		return err

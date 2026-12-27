@@ -2,9 +2,9 @@
 
 // Package rabbitmqtypes declares the minimum subset of rabbitmq.com/v1beta1
 // RabbitmqCluster the backupstrategy controller reads. The RabbitMQ backup
-// driver never creates or patches operator CRs (it exports/imports definitions
-// over the management API from a Job), so this carries only the status the
-// driver gates on — whether every replica is ready — rather than pulling the
+// driver never creates operator CRs and patches nothing in them but a label (it
+// pauses the operator while it exchanges volumes), so this carries only the
+// status the driver gates on — whether every replica is ready — rather than pulling the
 // full rabbitmq-cluster-operator Go API. Reads are lenient, so the hand-written
 // partial is sufficient.
 //
@@ -46,7 +46,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 // +kubebuilder:object:root=true
 
 // RabbitmqCluster carries only the status the driver reads for its readiness
-// gate; the spec is intentionally omitted (the driver never writes the CR).
+// gate; the spec is intentionally omitted (the driver never writes it).
 type RabbitmqCluster struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

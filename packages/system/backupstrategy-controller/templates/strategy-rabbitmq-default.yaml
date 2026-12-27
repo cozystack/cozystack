@@ -16,8 +16,8 @@
   backup CR and RabbitMQ has no consistent online message export, so the
   strategy exports broker DEFINITIONS (vhosts, users, permissions, queues,
   exchanges, bindings, policies, parameters) via the management HTTP API
-  and stores them in the system bucket. Message payloads are out of scope -
-  a full-data backup is a Velero volume snapshot, not this strategy.
+  and stores them in the system bucket. Messages are backed
+  up by strategy-rabbitmq-messages.yaml.
 */}}
 {{- $bucketName := include "backupstrategy-controller.bucketName" . -}}
 {{- $crdEstablished := include "backupstrategy-controller.crdEstablished" (dict "root" . "crd" "rabbitmqs.strategy.backups.cozystack.io") -}}

@@ -1,0 +1,147 @@
+{{/*
+  Backup of RabbitMQ with its messages: the driver snapshots the brokers'
+  volumes while no client is connected, and this template moves the contents of
+  one volume to or from S3. See strategy-rabbitmq-default.yaml for the two
+  layers of templates.
+*/}}
+{{- $bucketName := include "backupstrategy-controller.bucketName" . -}}
+{{- $crdEstablished := include "backupstrategy-controller.crdEstablished" (dict "root" . "crd" "rabbitmqs.strategy.backups.cozystack.io") -}}
+{{- if and $bucketName $crdEstablished -}}
+apiVersion: strategy.backups.cozystack.io/v1alpha1
+kind: Rabbitmq
+metadata:
+  name: cozy-rabbitmq-messages
+  annotations:
+    backups.cozystack.io/endpoint: {{ include "backupstrategy-controller.endpoint" . | quote }}
+spec:
+  volumes:
+    volumeSnapshotClassName: {{ .Values.backupStrategyController.rabbitmqVolumeSnapshotClass | quote }}
+    maxPauseSeconds: {{ .Values.backupStrategyController.rabbitmqMaxPauseSeconds }}
+  # A prefix: every broker's volume is an object of its own under it.
+  artifactURITemplate: {{ printf "s3://%s/{{ .Release.Namespace }}/{{ .Release.Name }}/{{ .BackupName }}/volumes" $bucketName | quote }}
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- if .Values.backupStorage.endpointCASecretName }}
+      volumes:
+        # Optional for the reason given in strategy-rabbitmq-default.yaml.
+        - name: s3-ca
+          secret:
+            secretName: {{ .Values.backupStorage.endpointCASecretName | quote }}
+            optional: true
+      {{- end }}
+      containers:
+        - name: rabbitmq-backup
+          image: "{{ .Values.backupStrategyController.rabbitmqBackupClientImage }}"
+          imagePullPolicy: IfNotPresent
+          {{- if .Values.backupStorage.endpointCASecretName }}
+          volumeMounts:
+            - name: s3-ca
+              mountPath: /etc/s3-ca
+              readOnly: true
+          {{- end }}
+          env:
+            - name: MODE
+              value: {{ printf "{{ .Mode }}" | quote }}
+            - name: ARTIFACT_URI
+              value: {{ printf "{{ .ArtifactURI }}" | quote }}
+            # Not set in the cleanup mode, which deletes the whole prefix.
+            - name: NODE
+              value: {{ printf "{{ with .Node }}{{ . }}{{ end }}" | quote }}
+            - name: MARKER
+              value: {{ printf "{{ with .Marker }}{{ . }}{{ end }}" | quote }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: cozy-backups-creds
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cozy-backups-creds
+                  key: AWS_SECRET_ACCESS_KEY
+            - name: S3_ENDPOINT
+              value: {{ include "backupstrategy-controller.endpoint" . | quote }}
+            - name: S3_INSECURE_SKIP_VERIFY
+              value: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . | quote }}
+            - name: RCLONE_CONFIG
+              value: /dev/null
+            - name: RCLONE_S3_PROVIDER
+              value: Other
+            - name: RCLONE_S3_ENV_AUTH
+              value: "true"
+            - name: RCLONE_S3_REGION
+              value: {{ .Values.backupStorage.region | quote }}
+            - name: RCLONE_S3_FORCE_PATH_STYLE
+              value: {{ include "backupstrategy-controller.forcePathStyle" . | quote }}
+            - name: RCLONE_S3_NO_CHECK_BUCKET
+              value: "true"
+            # An upload has at most 10000 parts and its size is not known in
+            # advance, so the part size sets the limit: about 300 GiB compressed.
+            - name: RCLONE_S3_CHUNK_SIZE
+              value: 32Mi
+            - name: RCLONE_S3_UPLOAD_CONCURRENCY
+              value: "2"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu -o pipefail
+
+              case "${S3_ENDPOINT}" in
+                http://*|https://*) export RCLONE_S3_ENDPOINT="${S3_ENDPOINT}" ;;
+                *) export RCLONE_S3_ENDPOINT="https://${S3_ENDPOINT}" ;;
+              esac
+              if [ -f /etc/s3-ca/ca.crt ]; then export RCLONE_CA_CERT=/etc/s3-ca/ca.crt
+              elif [ -f /etc/s3-ca/tls.crt ]; then export RCLONE_CA_CERT=/etc/s3-ca/tls.crt
+              elif [ "${S3_INSECURE_SKIP_VERIFY}" = "true" ]; then export RCLONE_NO_CHECK_CERTIFICATE=true
+              fi
+              prefix=":s3:${ARTIFACT_URI#s3://}"
+              object="${prefix}/node-${NODE}.tar.zst"
+
+              # A volume made from a snapshot can come out empty without an error.
+              check_marker() {
+                if [ "$(cat /data/.cozystack-backup 2>/dev/null)" != "${MARKER}" ]; then
+                  echo "the volume does not hold the data of this backup" >&2
+                  exit 1
+                fi
+              }
+
+              case "${MODE}" in
+                backup)
+                  check_marker
+                  cd /data
+                  ls -A | grep -vx 'lost+found' | tar -c -T - | zstd -q -T1 | rclone rcat "${object}"
+                  echo "stored the volume of broker ${NODE}"
+                  ;;
+                restore)
+                  # What an attempt before this one left.
+                  find /data -mindepth 1 -maxdepth 1 ! -name 'lost+found' -exec rm -rf {} +
+                  rclone cat "${object}" | zstd -q -d | tar -x -p -C /data
+                  check_marker
+                  sync -f /data/.cozystack-backup
+                  echo "filled the volume of broker ${NODE}"
+                  ;;
+                cleanup)
+                  rc=0
+                  rclone purge "${prefix}" || rc=$?
+                  # 3: there is no such directory.
+                  [ "${rc}" -eq 0 ] || [ "${rc}" -eq 3 ]
+                  echo "deleted ${ARTIFACT_URI}"
+                  ;;
+                *) echo "unknown mode ${MODE}" >&2; exit 1 ;;
+              esac
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+{{- end -}}

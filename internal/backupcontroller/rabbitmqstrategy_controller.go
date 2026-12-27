@@ -267,6 +267,10 @@ func (r *BackupJobReconciler) reconcileRabbitmq(ctx context.Context, j *backupsv
 	} else {
 		notReady = rabbitmqNotReadyMessage(cluster)
 	}
+	// Once the snapshots are cut, storing them does not need the brokers.
+	if storing := strategy.Spec.Volumes != nil && j.Annotations[rabbitmqVolumesStepAnnotation] != ""; storing {
+		notReady = ""
+	}
 	if notReady != "" {
 		// Bounded: a broker that never reaches AllReplicasReady (PVC stuck
 		// Pending, OOMKilled, undersized preset) must fail the BackupJob rather
@@ -289,6 +293,15 @@ func (r *BackupJobReconciler) reconcileRabbitmq(ctx context.Context, j *backupsv
 		rabbitmqRenderContext(app, j.Spec.ApplicationRef.Name, j.Namespace, rabbitmqModeBackup, j.Name, "", resolved.Parameters, nil))
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to render Rabbitmq strategy artifact URI: %v", err))
+	}
+	if strategy.Spec.Volumes != nil {
+		if artifactURI == "" {
+			return r.markBackupJobFailed(ctx, j, "the Rabbitmq strategy backs up volumes and has no artifactURITemplate to store them at")
+		}
+		if j.Annotations[rabbitmqVolumesStepAnnotation] == "" {
+			return r.startRabbitmqVolumes(ctx, j, strategy.Spec.Volumes)
+		}
+		return r.storeRabbitmqVolumes(ctx, j, resolved, strategy, app, artifactURI)
 	}
 	renderCtx := rabbitmqRenderContext(app, j.Spec.ApplicationRef.Name, j.Namespace, rabbitmqModeBackup, j.Name, artifactURI, resolved.Parameters, nil)
 	rendered, err := renderRabbitmqTemplate(strategy.Spec.Template, renderCtx)
@@ -471,16 +484,31 @@ func (r *BackupJobReconciler) createRabbitmqBackupArtifact(
 	resolved *ResolvedBackupConfig,
 	artifactURI string,
 ) (*backupsv1alpha1.Backup, error) {
-	driverMD := map[string]string{}
+	var artifact *backupsv1alpha1.BackupArtifact
+	if artifactURI != "" {
+		artifact = &backupsv1alpha1.BackupArtifact{URI: artifactURI}
+	}
+	return r.createRabbitmqBackup(ctx, j, resolved, artifact, metav1.Now(), nil)
+}
+
+func (r *BackupJobReconciler) createRabbitmqBackup(
+	ctx context.Context,
+	j *backupsv1alpha1.BackupJob,
+	resolved *ResolvedBackupConfig,
+	artifact *backupsv1alpha1.BackupArtifact,
+	takenAt metav1.Time,
+	driverMD map[string]string,
+) (*backupsv1alpha1.Backup, error) {
+	if driverMD == nil {
+		driverMD = map[string]string{}
+	}
 	for k, v := range resolved.Parameters {
 		driverMD[rabbitmqParamPrefix+k] = v
 	}
 
 	status := backupsv1alpha1.BackupStatus{
-		Phase: backupsv1alpha1.BackupPhaseReady,
-	}
-	if artifactURI != "" {
-		status.Artifact = &backupsv1alpha1.BackupArtifact{URI: artifactURI}
+		Phase:    backupsv1alpha1.BackupPhaseReady,
+		Artifact: artifact,
 	}
 
 	backup := &backupsv1alpha1.Backup{
@@ -491,7 +519,7 @@ func (r *BackupJobReconciler) createRabbitmqBackupArtifact(
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: j.Spec.ApplicationRef,
 			StrategyRef:    resolved.StrategyRef,
-			TakenAt:        metav1.Now(),
+			TakenAt:        takenAt,
 			DriverMetadata: driverMD,
 		},
 		Status: status,
@@ -629,6 +657,10 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 	} else {
 		notReady = rabbitmqNotReadyMessage(cluster)
 	}
+	// Past its first step a restore of volumes has stopped the brokers itself.
+	if rabbitmqBackupHasVolumes(backup) && restoreJob.Annotations[rabbitmqVolumesStepAnnotation] != "" {
+		notReady = ""
+	}
 	if notReady != "" {
 		// Bounded, as on the backup path: a target broker that never becomes
 		// ready fails the RestoreJob rather than requeuing forever.
@@ -636,6 +668,10 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("target RabbitmqCluster did not become ready within %s: %s", rabbitmqBackupDeadline, notReady))
 		}
 		return r.requeueRabbitmqRestoreWaiting(ctx, restoreJob, "RabbitMQClusterNotReady", notReady)
+	}
+
+	if rabbitmqBackupHasVolumes(backup) {
+		return r.reconcileRabbitmqVolumesRestore(ctx, restoreJob, backup, strategy, app, targetAppName)
 	}
 
 	renderCtx := rabbitmqRenderContext(app, targetAppName, targetNamespace, rabbitmqModeRestore, backup.Name, artifactURI, rabbitmqBackupParameters(backup), backup)

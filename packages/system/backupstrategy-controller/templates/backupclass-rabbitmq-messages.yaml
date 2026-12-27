@@ -1,0 +1,19 @@
+{{/*
+  A class of its own, because taking such a backup disconnects the clients of
+  the broker: a tenant asks for that by naming this class, and cozy-default
+  keeps exporting definitions without a pause. Rendered unconditionally for the
+  reason given in backupclass-default.yaml.
+*/}}
+apiVersion: backups.cozystack.io/v1alpha1
+kind: BackupClass
+metadata:
+  name: cozy-rabbitmq-messages
+spec:
+  strategies:
+    - application:
+        apiGroup: apps.cozystack.io
+        kind: RabbitMQ
+      strategyRef:
+        apiGroup: strategy.backups.cozystack.io
+        kind: Rabbitmq
+        name: cozy-rabbitmq-messages
