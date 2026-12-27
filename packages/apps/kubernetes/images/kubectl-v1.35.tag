@@ -1,0 +1,1 @@
+docker.io/alpine/k8s:1.35.11@sha256:be3e72d367419349b77ac6bae2cbb3106f475db746a4b2abad80684d429bd9c2

@@ -127,6 +127,10 @@ type PlanSpec struct {
 
     // When backups should run.
     Schedule PlanSchedule `json:"schedule"`
+
+    // What happens to a due run while a run of this Plan is unfinished:
+    // Allow (the default) or Forbid, as for a CronJob.
+    ConcurrencyPolicy PlanConcurrencyPolicy `json:"concurrencyPolicy,omitempty"`
 }
 ```
 
@@ -156,15 +160,24 @@ type PlanSchedule struct {
 
 Core Plan controller:
 
-1. **Read schedule** from `spec.schedule` and compute the next fire time.
-2. When due:
+1. **Read schedule** from `spec.schedule` and `status.lastScheduleTime`, which the controller keeps as a `CronJob` keeps its own: every tick up to it is settled. A `Plan` without it, new or from before it existed, starts from the beginning of the current starting window, and a `Plan` whose spec changed since its conditions were set, judged by their `observedGeneration`, starts no earlier than that: ticks of an edited schedule before the window, and ticks that fell while the schedule did not parse, were never due. A tick of the new schedule still inside the window may start late, as with a `CronJob`, and a held tick it no longer yields is dropped without a report.
+2. **Decide every tick** after that up to now, in order:
 
-   * Create a `BackupJob` in the same namespace:
+   * A tick under whose run name a `BackupJob` exists, whoever created it, is started, and supersedes earlier held ticks. A tick with no run counts as superseded when a run of the `Plan` was created inside its starting window, so a start whose record was lost is not taken for a skip.
+   * A tick with no run that reached its starting deadline, 300 seconds after it, is skipped: a run held behind a `BackupJob` that never finished, one that could not be created, and one no pass reached in time. Before deciding a skip the controller lists the `BackupJob`s from the API server, so a run its cache has not seen is not reported as skipped.
+   * Of the ticks still inside their starting window, the newest starts unless a run holds them, and the older ones are superseded by it, as with a `CronJob`. Under `concurrencyPolicy: Forbid` a run holds them when it is a `BackupJob` the `Plan` controls that has not reached `Succeeded` or `Failed` and was created less than 24 hours ago, so a run its driver never ends costs at most a day of backups; before starting a run the controller lists the `BackupJob`s from the API server, so a run its cache has not seen yet still holds the tick. Under `Allow`, the default, nothing holds them. A held tick starts late if the controller observes nothing holding it before its deadline. A pass decides at most 10000 ticks; one that stops there, after a long outage or behind a report that keeps failing, still takes the ticks of the current starting window on their own, so neither holds back the due run.
 
-     * `spec.planRef.name = plan.Name`
-     * `spec.applicationRef = plan.spec.applicationRef` (normalized with default apiGroup if not specified)
-     * `spec.backupClassName = plan.spec.backupClassName`
-   * Set `ownerReferences` so the `BackupJob` is owned by the `Plan`.
+3. **Act**, before recording anything: create the started run, a `BackupJob` in the same namespace with a controller `ownerReference` to the `Plan` (only `BackupJob`s the `Plan` controls hold its schedule), and a Warning `RunSkipped` event about the `Plan` for the skips:
+
+   * `spec.planRef.name = plan.Name`
+   * `spec.applicationRef = plan.spec.applicationRef` (normalized with default apiGroup if not specified)
+   * `spec.backupClassName = plan.spec.backupClassName`
+
+   Skips behind one `BackupJob` share one event, named after the `Plan` and that `BackupJob`'s UID, so while the API server keeps it later skips and retries add no other; skips behind none that follow one another in a pass share one event named after the first of them. The skip names the `BackupJob` only if it was created before the tick's deadline. A run or an event that exists already counts as created, so a retry repeats nothing. One that cannot be created is retried within 30 seconds rather than under the controller's error backoff, which would outgrow the starting deadline; the reports after a failed one wait for it, since a retry may attribute their ticks differently. A report the API server refuses for good, as invalid or forbidden, is dropped.
+4. **Record** in one status update `lastScheduleTime`, moved past the ticks the pass settled: up to the first skip whose event could not be created, then the started tick if its run was created. The conditions go in the same update, each with the `observedGeneration` it was set for:
+
+   * `RunHeld`, under `Forbid`, is True with reason `PreviousRunActive`, naming the run that holds the due tick, while a tick is held, and with reason `RunSkipped` from a skip behind a `BackupJob` until that `BackupJob` finishes, is deleted, reaches 24 hours or a later run starts; it is removed otherwise.
+   * `Ready` is False with the reason of `RunHeld` while it is True, with `RunNotCreated` in a pass that fails to create the due run, with `InvalidSchedule` when the schedule does not parse, and with `NoScheduledRun` when it parses but has no tick to come; True with `Scheduled` otherwise.
 
 **Note:** The `BackupJob` controller resolves the `BackupClass` to determine the appropriate strategy and parameters, based on the `ApplicationRef`. The strategy template is processed with a context containing the `Application` object and `Parameters` from the `BackupClass`.
 

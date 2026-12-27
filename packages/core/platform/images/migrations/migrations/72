@@ -1,0 +1,340 @@
+#!/bin/bash
+# Migration 72 --> 73
+# Move the VPC of a cozyplane VM's pod interface from networks to
+# primaryNetwork.
+#
+# On the cozyplane networking variant the vm-instance chart used to put the
+# VM's pod interface in the VPC named by the first entry of networks (or of
+# the deprecated subnets, which it read when networks was empty). The chart
+# now takes that VPC from primaryNetwork, and networks lists only additional
+# interfaces, on both variants. This migration moves that first entry, whole
+# (name, ip and any other key), into primaryNetwork.
+#
+# When the values may move. The chart that reads them the old way and the
+# chart that reads them the new way each do harm with the other's values: the
+# old chart, given moved values, renders the VM on the default network and
+# deletes its PortClaim, and with it the VM's address. So the values of a
+# release move only after the new chart has rendered it, and nothing is
+# suspended to get there. The new chart refuses a VM whose PortClaim pins a VPC
+# that primaryNetwork does not name, changes nothing, and reports on the
+# release that the network has to move ("move network <name> from networks to
+# primaryNetwork", from virtual-machine.primaryNetworkGuard in the chart). The
+# old chart cannot produce that message, so it is the proof that the new chart
+# is the one rendering the release, and that the VM's claim is pinned to the
+# network about to be moved.
+#
+# This hook runs before the platform chart moves the packages source, so it
+# moves nothing itself. It creates the cozystack-vm-primary-network-migration-72
+# Job, directly and with a least-privilege ServiceAccount the Job owns, as
+# migration 69 does. The Job watches the releases that still have the old shape
+# and a claim pinned to their first network, and moves each one's values once
+# the release reports the refusal. Until then, and if the Job never gets to it,
+# the VM runs untouched, with its address, and its release says what to do.
+#
+# The release values are patched directly rather than through the apps API,
+# whose reads fill in the schema defaults. A patch tests the values it read,
+# so a concurrent edit fails it and the next poll reads the release again.
+#
+# Only on the cozyplane variant, told the way the chart tells it: the cluster
+# serves the VPC kind of sdn.cozystack.io/v1alpha1. On kube-ovn every entry of
+# networks has always been an additional interface, and nothing is touched.
+# A discovery error other than NotFound aborts, so an unavailable cozyplane API
+# server cannot pass for kube-ovn.
+#
+# The Job gives up after an hour without progress on the releases that are
+# left, and Kubernetes restarts it six times. A release it did not move, for
+# one that is suspended or fails for another reason first, keeps its VM as it
+# is. Move its network by hand as its message says, or run the Job's command
+# again, from a checkout, with kubectl and jq:
+#   KUBECTL_CONTEXT=<management cluster> bash 72 finish
+#
+# Rolling the platform back to a version before this migration. The chart of
+# those versions does not refuse moved values, it deletes the claim. So before
+# the rollback, while this version's chart is still installed, move the values
+# back:
+#   KUBECTL_CONTEXT=<management cluster> bash 72 revert
+# It deletes the Job, so that nothing moves them forward again, and puts
+# primaryNetwork back in front of networks. This version's chart then refuses
+# those releases, leaving the VMs as they are, until the old chart arrives and
+# renders them as before. Migrations do not run twice: after upgrading again,
+# run "bash 72 finish".
+#
+# Idempotent: a release whose primaryNetwork is set is not a candidate, and a
+# rerun of the hook replaces the Job. Fail-closed on any read error (exit 1
+# before the stamp), since migrations never re-run.
+#
+# If another migration 72 lands first, renumber this one and its Job, and bump
+# migrations.targetVersion; the collision surfaces as an add/add conflict on
+# rebase.
+
+set -euo pipefail
+
+# shellcheck source=lib/cozystack-version.sh
+. "$(dirname "$0")/lib/cozystack-version.sh"
+
+NAMESPACE="${NAMESPACE:-cozy-system}"
+MIGRATION=72
+JOB="cozystack-vm-primary-network-migration-${MIGRATION}"
+CHART_REF_NAME="cozystack-vm-instance-application-kubevirt-vm-instance"
+INLINE_CHART_NAME="vm-instance"
+
+# The finish and revert modes may run from a workstation, where the cluster is
+# named explicitly.
+if [ -n "${KUBECTL_CONTEXT:-}" ]; then
+  kubectl() { command kubectl --context "$KUBECTL_CONTEXT" "$@"; }
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# VMInstance releases are matched by the application label or by the chart
+# they install, since the label postdates some releases (see migration 56).
+# shellcheck disable=SC2016 # a jq program, expanded by jq
+RELEASES_JQ='
+  def blank: . == null or . == "" or . == [] or . == {};
+  def unset: blank or ((type == "object") and ([.[] | select(blank | not)] | length) == 0);
+  def vminstances:
+    .items[]
+    | select((.metadata.labels["apps.cozystack.io/application.kind"] // "") == "VMInstance"
+        or ((.metadata.name | startswith("vm-instance-"))
+            and ((.spec.chartRef.name == $chart) or (.spec.chart.spec.chart == $inline))))
+    | select((.spec.values | type) == "object");'
+
+# Reads the releases and the claims into $work. A VM's own claim is named
+# after its release.
+snapshot() {
+  kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces --output json > "$work/releases.json" &&
+    kubectl get portclaims.sdn.cozystack.io --all-namespaces --output json > "$work/claims.json"
+}
+
+# One JSON line per release that still has the old shape: primaryNetwork
+# unset, a named first entry in networks (or subnets), and the VM's claim
+# pinned to that entry's VPC. "refused" is true once the new chart has
+# reported it.
+candidates() {
+  jq -c --arg chart "$CHART_REF_NAME" --arg inline "$INLINE_CHART_NAME" \
+    --slurpfile claims "$work/claims.json" "$RELEASES_JQ"'
+    ($claims[0].items
+      | map({key: "\(.metadata.namespace)/\(.metadata.name)", value: (.spec.vpcRef.name // "")})
+      | from_entries) as $pinned
+    | vminstances
+    | .spec.values as $v
+    | select($v.primaryNetwork | unset)
+    | (if (($v.networks | type) == "array") and ($v.networks | length) > 0 then "networks"
+       elif (($v.subnets | type) == "array") and ($v.subnets | length) > 0 then "subnets"
+       else empty end) as $key
+    | $v[$key][0] as $entry
+    | select((($entry | type) == "object") and (($entry.name | type) == "string") and $entry.name != "")
+    | select($pinned["\(.metadata.namespace)/\(.metadata.name)"] == "virtualprivatecloud-\($entry.name)")
+    | {ns: .metadata.namespace, name: .metadata.name, key: $key, values: $v,
+       entry: $entry, rest: $v[$key][1:], suspended: (.spec.suspend == true),
+       refused: any(.status.conditions[]?;
+         .status == "False"
+         and ((.message // "") | contains("move network \($entry.name) from networks to primaryNetwork")))}
+  ' "$work/releases.json"
+}
+
+patch_values() {
+  kubectl patch helmreleases.helm.toolkit.fluxcd.io "$2" \
+    --namespace "$1" \
+    --type json \
+    --patch "$3" >/dev/null
+}
+
+# The Job: move the values of each candidate the new chart has refused.
+finish() {
+  timeout="${FINISH_TIMEOUT_SECONDS:-3600}"
+  poll="${FINISH_POLL_SECONDS:-15}"
+  deadline=$(( $(date +%s) + timeout ))
+  while :; do
+    pending=""
+    if snapshot; then
+      while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        id="$(printf '%s' "$row" | jq -r '.ns')/$(printf '%s' "$row" | jq -r '.name')"
+        if [ "$(printf '%s' "$row" | jq -r '.refused')" != "true" ]; then
+          if [ "$(printf '%s' "$row" | jq -r '.suspended')" = "true" ]; then
+            id="$id (suspended)"
+          fi
+          pending="${pending}${pending:+, }${id}"
+          continue
+        fi
+        patch=$(printf '%s' "$row" | jq -c '[
+          {op: "test", path: "/spec/values", value: .values},
+          {op: "add", path: "/spec/values/primaryNetwork", value: .entry},
+          {op: "replace", path: "/spec/values/\(.key)", value: .rest}
+        ]')
+        if patch_values "${id%%/*}" "${id#*/}" "$patch"; then
+          echo "moved network $(printf '%s' "$row" | jq -r '.entry.name') of VMInstance $id from $(printf '%s' "$row" | jq -r '.key') to primaryNetwork"
+          # Progress: the releases left get a full timeout of their own.
+          deadline=$(( $(date +%s) + timeout ))
+        else
+          pending="${pending}${pending:+, }${id}"
+        fi
+      done <<EOF
+$(candidates)
+EOF
+      if [ -z "$pending" ]; then
+        echo "no VMInstance is left with its pod interface's network in networks"
+        return 0
+      fi
+    else
+      pending="unknown: the releases or the claims could not be read"
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "not moved after ${timeout}s, the new chart has not refused them: ${pending}. Their VMs are untouched. Move the first entry of networks to primaryNetwork by hand, or run this again" >&2
+      return 1
+    fi
+    sleep "$poll"
+  done
+}
+
+# Before a platform rollback: put primaryNetwork back in front of networks, or
+# of subnets where the release still uses it.
+revert() {
+  kubectl delete job "$JOB" --namespace "$NAMESPACE" --ignore-not-found
+  snapshot
+  reverted=0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    ns=$(printf '%s' "$row" | jq -r '.ns')
+    name=$(printf '%s' "$row" | jq -r '.name')
+    patch=$(printf '%s' "$row" | jq -c '[
+      {op: "test", path: "/spec/values", value: .values},
+      {op: "add", path: "/spec/values/\(.key)", value: .list},
+      {op: "remove", path: "/spec/values/primaryNetwork"}
+    ]')
+    patch_values "$ns" "$name" "$patch"
+    reverted=$((reverted + 1))
+    echo "moved network $(printf '%s' "$row" | jq -r '.list[0].name') of VMInstance $ns/$name from primaryNetwork back to $(printf '%s' "$row" | jq -r '.key')"
+  done <<EOF
+$(jq -c --arg chart "$CHART_REF_NAME" --arg inline "$INLINE_CHART_NAME" "$RELEASES_JQ"'
+    vminstances
+    | .spec.values as $v
+    | select(($v.primaryNetwork | unset | not) and (($v.primaryNetwork | type) == "object"))
+    | (if ($v.networks | blank) and (($v.subnets | type) == "array") then "subnets" else "networks" end) as $key
+    | {ns: .metadata.namespace, name: .metadata.name, key: $key, values: $v,
+       list: ([$v.primaryNetwork] + ($v[$key] // []))}
+  ' "$work/releases.json")
+EOF
+  echo "==> Summary: reverted=$reverted. Roll the platform back now; after upgrading again, run: bash $MIGRATION finish"
+}
+
+# The chart's own test: .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC".
+if group=$(kubectl get --raw /apis/sdn.cozystack.io/v1alpha1 2>"$work/sdn.err"); then
+  cozyplane=$(printf '%s' "$group" | jq -r 'any(.resources[]?; .kind == "VPC")')
+elif grep -qF '(NotFound)' "$work/sdn.err"; then
+  cozyplane=false
+else
+  echo "ERROR: reading the sdn.cozystack.io API failed: $(cat "$work/sdn.err")" >&2
+  exit 1
+fi
+
+case "${1:-}" in
+  finish | revert)
+    if [ "$cozyplane" != "true" ]; then
+      echo "The cluster does not serve the cozyplane VPC API: nothing to do"
+      exit 0
+    fi
+    "$1"
+    exit 0
+    ;;
+esac
+
+if [ "$cozyplane" != "true" ]; then
+  echo "The cluster does not serve the cozyplane VPC API: networks already lists only additional interfaces"
+  stamp_cozystack_version 73
+  exit 0
+fi
+
+snapshot
+waiting=$(candidates | jq -r '"\(.ns)/\(.name)"')
+if [ -z "$waiting" ]; then
+  echo "No VMInstance has its pod interface's network in networks"
+  stamp_cozystack_version 73
+  exit 0
+fi
+echo "VMInstances to move to primaryNetwork once the new chart renders them:"
+printf '%s\n' "$waiting"
+
+# The Job runs the same image as this hook. Read it from this pod's own
+# container by name, as migration 69 does.
+image=$(kubectl get pod "$(hostname)" \
+  --namespace "$NAMESPACE" \
+  --output 'jsonpath={.spec.containers[?(@.name=="migration")].image}')
+if [ -z "$image" ]; then
+  echo "cannot read this pod's image to run the Job" >&2
+  exit 1
+fi
+
+# A Job left by an earlier run has an immutable pod template, and its
+# ServiceAccount may be owned by it; see migration 69.
+kubectl delete job "$JOB" --namespace "$NAMESPACE" --ignore-not-found
+kubectl delete serviceaccount "$JOB" --namespace "$NAMESPACE" --ignore-not-found
+
+kubectl apply --filename - <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ${JOB}
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: ["sdn.cozystack.io"]
+    resources: ["portclaims"]
+    verbs: ["list"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${JOB}
+  namespace: ${NAMESPACE}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ${JOB}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ${JOB}
+subjects:
+  - kind: ServiceAccount
+    name: ${JOB}
+    namespace: ${NAMESPACE}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB}
+  namespace: ${NAMESPACE}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        policy.cozystack.io/allow-to-apiserver: "true"
+    spec:
+      serviceAccountName: ${JOB}
+      restartPolicy: OnFailure
+      containers:
+        - name: migration
+          image: ${image}
+          command: ["bash", "/migrations/${MIGRATION}", "finish"]
+YAML
+
+job_uid=$(kubectl get job "$JOB" \
+  --namespace "$NAMESPACE" \
+  --output 'jsonpath={.metadata.uid}')
+if [ -z "$job_uid" ]; then
+  echo "cannot read the Job's uid to own its ServiceAccount" >&2
+  exit 1
+fi
+kubectl patch serviceaccount "$JOB" \
+  --namespace "$NAMESPACE" \
+  --type merge \
+  --patch "{\"metadata\":{\"ownerReferences\":[{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"name\":\"${JOB}\",\"uid\":\"${job_uid}\"}]}}"
+
+stamp_cozystack_version 73

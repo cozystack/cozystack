@@ -25,6 +25,7 @@ export type ProxyErrorKind =
   | "unauthorized"
   | "forbidden"
   | "not-available"
+  | "no-store"
   | "limit"
   | "rate-limited"
   | "store-unreachable"
@@ -38,6 +39,7 @@ const KIND_BY_STATUS: Record<number, ProxyErrorKind> = {
   401: "unauthorized",
   403: "forbidden",
   404: "not-available",
+  409: "no-store",
   422: "limit",
   429: "rate-limited",
   502: "store-unreachable",
@@ -65,7 +67,10 @@ export class ProxyError extends Error {
 export function isScopeWide(error: unknown): boolean {
   return (
     error instanceof ProxyError &&
-    (error.kind === "not-available" || error.kind === "forbidden" || error.kind === "unauthorized")
+    (error.kind === "not-available" ||
+      error.kind === "no-store" ||
+      error.kind === "forbidden" ||
+      error.kind === "unauthorized")
   )
 }
 

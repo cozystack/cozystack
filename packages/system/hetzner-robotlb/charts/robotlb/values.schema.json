@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Values an umbrella chart shares with its subcharts; unused by this chart"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Controller image repository"
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"],
+          "description": "Image pull policy"
+        },
+        "tag": {
+          "type": "string",
+          "description": "Image tag; empty runs the chart's appVersion"
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "description": "Secrets for pulling the image",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "nameOverride": {
+      "type": "string",
+      "description": "Replaces the chart name in object names"
+    },
+    "fullnameOverride": {
+      "type": "string",
+      "description": "Replaces the whole object name prefix"
+    },
+    "replicas": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Controller pods; more than one needs leaderElection.enabled"
+    },
+    "leaderElection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the controller with a leader lease in the release namespace"
+        }
+      }
+    },
+    "envs": {
+      "type": "object",
+      "description": "Controller settings as environment variables",
+      "additionalProperties": {
+        "type": ["string", "number", "boolean", "null"]
+      }
+    },
+    "existingSecrets": {
+      "type": "array",
+      "description": "Secrets whose keys become environment variables of the controller",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Create the ServiceAccount"
+        },
+        "automount": {
+          "type": "boolean",
+          "description": "Mount the ServiceAccount's API token"
+        },
+        "annotations": {
+          "$ref": "#/$defs/stringMap",
+          "description": "ServiceAccount annotations"
+        },
+        "name": {
+          "type": "string",
+          "description": "ServiceAccount name"
+        },
+        "permissions": {
+          "type": "array",
+          "description": "RBAC rules of the controller's ClusterRole",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verbs"],
+            "properties": {
+              "apiGroups": {
+                "$ref": "#/$defs/stringList"
+              },
+              "resources": {
+                "$ref": "#/$defs/stringList"
+              },
+              "resourceNames": {
+                "$ref": "#/$defs/stringList"
+              },
+              "nonResourceURLs": {
+                "$ref": "#/$defs/stringList"
+              },
+              "verbs": {
+                "$ref": "#/$defs/stringList",
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "$ref": "#/$defs/port",
+          "description": "Port of the metrics endpoint"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Expose the metrics port through a ClusterIP Service"
+            }
+          }
+        },
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Create a Prometheus Operator ServiceMonitor for the metrics Service"
+            },
+            "interval": {
+              "type": "string",
+              "pattern": "^(0|(([0-9]+)y)?(([0-9]+)w)?(([0-9]+)d)?(([0-9]+)h)?(([0-9]+)m)?(([0-9]+)s)?(([0-9]+)ms)?)$",
+              "description": "Scrape interval; empty is the Prometheus default"
+            },
+            "labels": {
+              "$ref": "#/$defs/stringMap",
+              "description": "Labels added to the ServiceMonitor"
+            }
+          }
+        }
+      }
+    },
+    "probes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "$ref": "#/$defs/port",
+          "description": "Port of /healthz and /readyz"
+        }
+      }
+    },
+    "podAnnotations": {
+      "$ref": "#/$defs/stringMap",
+      "description": "Pod annotations"
+    },
+    "podLabels": {
+      "$ref": "#/$defs/stringMap",
+      "description": "Pod labels"
+    },
+    "podSecurityContext": {
+      "type": "object",
+      "description": "Pod security context"
+    },
+    "securityContext": {
+      "type": "object",
+      "description": "Container security context"
+    },
+    "resources": {
+      "type": "object",
+      "description": "Container resources"
+    },
+    "nodeSelector": {
+      "$ref": "#/$defs/stringMap",
+      "description": "Node selector"
+    },
+    "tolerations": {
+      "type": "array",
+      "description": "Tolerations",
+      "items": {
+        "type": "object"
+      }
+    },
+    "affinity": {
+      "type": "object",
+      "description": "Affinity"
+    }
+  }
+}

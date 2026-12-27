@@ -1579,3 +1579,217 @@ func TestCleanupAltinityBackup_WaitsForADeletingJob(t *testing.T) {
 		t.Error("expected a requeue while the Job is being deleted, not a release on its stale completion")
 	}
 }
+
+// An archive delete can be the sidecar's first S3 call since its Pod
+// started, which fixes the trust pool it keeps: with a platform CA, the
+// delete waits for the namespace's CA Secret and projects it before the Job.
+func TestCleanupAltinityBackup_ProjectsThePlatformCAFirst(t *testing.T) {
+	for name, withCA := range map[string]bool{"CA Secret missing": false, "CA Secret present": true} {
+		t.Run(name, func(t *testing.T) {
+			backup := altinityCleanupBackup("ch-bk")
+			backup.Spec.DriverMetadata[altinityBucketKey] = "bucket-a"
+			creds := altinityCredsSecret("bucket-a")
+			creds.Labels = map[string]string{managedByLabel: managedByValue}
+			source := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "platform-creds", Namespace: "cozy-system"},
+				Data: map[string][]byte{
+					"accessKey": []byte("AK"), "secretKey": []byte("SK"),
+					"endpoint": []byte("s3.example.com"), "bucketName": []byte("bucket-a"),
+				},
+			}
+			objs := append(altinityCleanupFixtures(backup), creds, source)
+			if withCA {
+				objs = append(objs, &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "s3-ca", Namespace: "tenant-test"},
+					Data:       map[string][]byte{"ca.crt": testCertPEM(t, true, time.Now().Add(time.Hour))},
+				})
+			}
+			c, s := newAltinityCleanupClient(objs...)
+			cfg := altinityTestCredentials
+			cfg.EndpointCASecretName = "s3-ca"
+			r := &BackupReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10), CredentialsConfig: cfg}
+			if !withCA {
+				// Settle the projection long ago, so that only the missing CA
+				// can hold the delete.
+				ctx := context.Background()
+				if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-test"); err != nil {
+					t.Fatalf("project: %v", err)
+				}
+				settled := &corev1.Secret{}
+				if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-test", Name: "cozy-backups-creds"}, settled); err != nil {
+					t.Fatalf("get projected Secret: %v", err)
+				}
+				settled.Annotations[credentialsUpdatedAtAnnotation] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+				if err := c.Update(ctx, settled); err != nil {
+					t.Fatalf("age the stamp: %v", err)
+				}
+			}
+			res, err := r.cleanupOnDelete(context.Background(), backup)
+			if err != nil {
+				t.Fatalf("cleanupOnDelete: %v", err)
+			}
+			if jobs := listJobs(t, c); len(jobs) != 0 {
+				t.Errorf("a cleanup Job was created before the platform CA reached the sidecar")
+			}
+			if res.RequeueAfter <= 0 {
+				t.Errorf("RequeueAfter = %s, want the delete held", res.RequeueAfter)
+			}
+			// A missing Secret needs someone to create it, while the
+			// propagation wait passes by itself.
+			held := cleanupHeldEvents(r)
+			if !withCA && (len(held) == 0 || !strings.Contains(held[0], "s3-ca")) {
+				t.Errorf("held events %q: want a Warning on the Backup naming the missing Secret", held)
+			}
+			if withCA && len(held) != 0 {
+				t.Errorf("held events %q: want none while the projected CA propagates", held)
+			}
+			got := &corev1.Secret{}
+			if err := c.Get(context.Background(), client.ObjectKey{Namespace: "tenant-test", Name: "cozy-backups-creds"}, got); err != nil {
+				t.Fatalf("get projected Secret: %v", err)
+			}
+			if _, projected := got.Data[clickHouseBackupCAKey]; projected != withCA {
+				t.Errorf("%s projected = %v, want %v", clickHouseBackupCAKey, projected, withCA)
+			}
+		})
+	}
+}
+
+// The projection only refreshes what the sidecar already has, so a source
+// Secret that is gone or that the projection may not overwrite must not hold
+// the Backup's finalizer; the delete goes on with the CA in place, and waits,
+// saying why on the Backup, where the Secret in place lacks the CA.
+func TestCleanupAltinityBackup_ProjectionFailureDoesNotHoldTheDelete(t *testing.T) {
+	cases := map[string]struct {
+		source   bool
+		managed  bool
+		apiError bool
+		noCA     bool
+	}{
+		"source Secret missing":                         {managed: true},
+		"credentials Secret not owned":                  {source: true},
+		"credentials Secret not owned and without a CA": {source: true, noCA: true},
+		"apiserver error":                               {source: true, managed: true, apiError: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pemCA := testCertPEM(t, true, time.Now().Add(time.Hour))
+			backup := altinityCleanupBackup("ch-bk")
+			backup.Spec.DriverMetadata[altinityBucketKey] = "bucket-a"
+			creds := altinityCredsSecret("bucket-a")
+			if !tc.noCA {
+				creds.Data[clickHouseBackupCAKey] = pemCA
+			}
+			if tc.managed {
+				creds.Labels = map[string]string{managedByLabel: managedByValue}
+			}
+			objs := append(altinityCleanupFixtures(backup), creds,
+				&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "s3-ca", Namespace: "tenant-test"},
+					Data:       map[string][]byte{"ca.crt": pemCA},
+				})
+			if tc.source {
+				objs = append(objs, &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "platform-creds", Namespace: "cozy-system"},
+					Data: map[string][]byte{
+						"accessKey": []byte("AK"), "secretKey": []byte("SK"),
+						"endpoint": []byte("s3.example.com"), "bucketName": []byte("bucket-a"),
+					},
+				})
+			}
+			var funcs interceptor.Funcs
+			if tc.apiError {
+				funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if key.Name == "platform-creds" {
+						return apierrors.NewInternalError(errors.New("etcd unavailable"))
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				}
+			}
+			c, s := newAltinityCleanupClientWith(funcs, objs...)
+			cfg := altinityTestCredentials
+			cfg.EndpointCASecretName = "s3-ca"
+			r := &BackupReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10), CredentialsConfig: cfg}
+			res, err := r.cleanupOnDelete(context.Background(), backup)
+			if tc.apiError {
+				if err == nil || len(listJobs(t, c)) != 0 {
+					t.Errorf("err = %v: want an apiserver error retried before the delete", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("cleanupOnDelete held the finalizer on a failed projection: %v", err)
+			}
+			held := cleanupHeldEvents(r)
+			if tc.noCA {
+				if jobs := listJobs(t, c); len(jobs) != 0 || res.RequeueAfter <= 0 {
+					t.Errorf("got %d cleanup Jobs, RequeueAfter %s: want the delete held without the CA", len(jobs), res.RequeueAfter)
+				}
+				if len(held) == 0 || !strings.Contains(held[0], "projecting it failed") {
+					t.Errorf("held events %q: want a Warning on the Backup naming the failed projection", held)
+				}
+				return
+			}
+			if jobs := listJobs(t, c); len(jobs) != 1 {
+				t.Errorf("got %d cleanup Jobs, want the delete to go on with the CA in place", len(jobs))
+			}
+			if len(held) != 0 {
+				t.Errorf("held events %q: want none", held)
+			}
+		})
+	}
+}
+
+// With insecureSkipTLSVerify, a namespace without the CA Secret skips
+// verification as the other strategies do, so the delete is not held on it.
+func TestCleanupAltinityBackup_SkipsVerificationWhereTheCAIsMissing(t *testing.T) {
+	backup := altinityCleanupBackup("ch-bk")
+	backup.Spec.DriverMetadata[altinityBucketKey] = "bucket-a"
+	creds := altinityCredsSecret("bucket-a")
+	creds.Labels = map[string]string{managedByLabel: managedByValue}
+	source := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "platform-creds", Namespace: "cozy-system"},
+		Data: map[string][]byte{
+			"accessKey": []byte("AK"), "secretKey": []byte("SK"),
+			"endpoint": []byte("s3.example.com"), "bucketName": []byte("bucket-a"),
+		},
+	}
+	c, s := newAltinityCleanupClient(append(altinityCleanupFixtures(backup), creds, source)...)
+	cfg := altinityTestCredentials
+	cfg.EndpointCASecretName = "s3-ca"
+	cfg.InsecureSkipTLSVerify = "true"
+	ctx := context.Background()
+	if err := ProjectBackupCredentials(ctx, c, cfg, "tenant-test"); err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	settled := &corev1.Secret{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-test", Name: "cozy-backups-creds"}, settled); err != nil {
+		t.Fatalf("get projected Secret: %v", err)
+	}
+	settled.Annotations[credentialsUpdatedAtAnnotation] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	if err := c.Update(ctx, settled); err != nil {
+		t.Fatalf("age the stamp: %v", err)
+	}
+	r := &BackupReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10), CredentialsConfig: cfg}
+	if _, err := r.cleanupOnDelete(ctx, backup); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
+	if jobs := listJobs(t, c); len(jobs) != 1 {
+		t.Errorf("got %d cleanup Jobs, want the delete to go on without verification", len(jobs))
+	}
+}
+
+// cleanupHeldEvents drains the ArtifactCleanupHeld events r recorded.
+func cleanupHeldEvents(r *BackupReconciler) []string {
+	var held []string
+	events := r.Recorder.(*record.FakeRecorder).Events
+	for {
+		select {
+		case e := <-events:
+			if strings.Contains(e, "ArtifactCleanupHeld") {
+				held = append(held, e)
+			}
+		default:
+			return held
+		}
+	}
+}

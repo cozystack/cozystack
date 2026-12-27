@@ -1,0 +1,10 @@
+[Unit]
+Description=Prepare the platform vGPU license token
+Before=nvidia-gridd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/cozystack-vgpu-license
+# The script is silent when the platform attached no license.
+ExecStartPost=/bin/sh -c 'ls /run/cozystack-vgpu-license/token/*.tok > /dev/null 2>&1 || echo "no GPULICENSE CD-ROM with a license token on this worker, so its vGPU stays unlicensed"'
+UMask=0022

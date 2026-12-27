@@ -27,3 +27,18 @@ binaryData:
   components: {{ .Files.Get "files/components-talos.gz" | b64enc | quote }}
 data:
   metadata: {{ .Files.Get "files/metadata-talos.yaml" | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "capi-providers-bootstrap.kairosVersion" . }}
+  labels:
+    provider.cluster.x-k8s.io/version: {{ include "capi-providers-bootstrap.kairosVersion" . }}
+    bootstrap-components: cozy
+    bootstrap-provider: kairos
+  annotations:
+    provider.cluster.x-k8s.io/compressed: "true"
+binaryData:
+  components: {{ .Files.Get "files/components-kairos.gz" | b64enc | quote }}
+data:
+  metadata: {{ .Files.Get "files/metadata-kairos.yaml" | quote }}

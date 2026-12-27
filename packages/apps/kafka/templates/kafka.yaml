@@ -13,6 +13,12 @@
   Null detection uses `kindIs "invalid"` (canonical pattern) — see _tls.tpl.
 */ -}}
 {{- include "kafka.assertNameLength" . -}}
+{{- /* The quantity pattern in the schema admits a sign. */ -}}
+{{- range $key, $size := dict "kafka.size" .Values.kafka.size "kafka.controllerStorageSize" (.Values.kafka.controllerStorageSize | default "5Gi") -}}
+{{-   if le (include "cozy-lib.resources.toFloat" ($size | toString) | float64) 0.0 -}}
+{{-     fail (printf "%s (%v) must be a positive size such as 10Gi" $key $size) -}}
+{{-   end -}}
+{{- end -}}
 {{- $tlsEnabled := include "kafka.tls.enabled" . | trim -}}
 {{- $showExternal := .Values.external -}}
 {{- $kafkaVersion := include "kafka.versionMap" . -}}

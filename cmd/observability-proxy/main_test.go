@@ -37,11 +37,14 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if m.ShortTermStore != "shortterm" || m.LongTermStore != "longterm" || m.ShortTermRetention != 72*time.Hour {
 		t.Errorf("metrics store defaults changed: %+v", m)
 	}
-	if m.Limits.MaxRange != 30*24*time.Hour || m.Limits.MaxPoints != 11000 || m.Limits.MaxTimeout != 30*time.Second {
+	if m.Limits.MaxRange != 30*24*time.Hour || m.Limits.MaxPoints != 11000 || m.Limits.MaxTimeout != 30*time.Second || m.Limits.MaxExportSeries != 10000 {
 		t.Errorf("metrics limit defaults changed: %+v", m.Limits)
 	}
 	if m.App.Lookback != 30*24*time.Hour || m.App.MaxPods != 500 || m.App.MaxPVCs != 500 {
 		t.Errorf("application scope defaults changed: %+v", m.App)
+	}
+	if m.TenantStores {
+		t.Error("metrics tenant stores on by default")
 	}
 	if m.RootTenant != o.rootTenant {
 		t.Errorf("metrics root tenant = %q, want --root-tenant", m.RootTenant)
@@ -71,7 +74,7 @@ func TestParseFlagsMetricsOverrides(t *testing.T) {
 		"--root-tenant=tenant-x", "--metrics-shortterm-store=fast", "--metrics-longterm-store=slow",
 		"--metrics-shortterm-retention=24h", "--metrics-max-range=168h", "--metrics-max-points=500", "--metrics-max-timeout=10s",
 		"--metrics-app-lookback=2h", "--metrics-app-max-pods=7", "--metrics-app-max-pvcs=3",
-		"--metrics-platform-namespace-prefix=sys-",
+		"--metrics-platform-namespace-prefix=sys-", "--metrics-tenant-stores",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +83,7 @@ func TestParseFlagsMetricsOverrides(t *testing.T) {
 	if m.RootTenant != "tenant-x" || m.ShortTermStore != "fast" || m.LongTermStore != "slow" || m.ShortTermRetention != 24*time.Hour ||
 		m.Limits.MaxRange != 168*time.Hour || m.Limits.MaxPoints != 500 || m.Limits.MaxTimeout != 10*time.Second ||
 		m.App.Lookback != 2*time.Hour || m.App.MaxPods != 7 || m.App.MaxPVCs != 3 ||
-		m.PlatformNamespacePrefix != "sys-" {
+		m.PlatformNamespacePrefix != "sys-" || !m.TenantStores {
 		t.Errorf("overrides not applied: %+v", m)
 	}
 	// An empty prefix switches the exporter branch of the scope off.
@@ -116,6 +119,7 @@ func TestParseFlagsInvalid(t *testing.T) {
 		{"--metrics-shortterm-retention=0s"},
 		{"--metrics-max-range=0s"},
 		{"--metrics-max-points=1"},
+		{"--metrics-export-max-series=0"},
 		{"--metrics-max-timeout=0s"},
 		{"--metrics-app-lookback=-1h"},
 		// Every query reads some time before its window, so a zero lookback

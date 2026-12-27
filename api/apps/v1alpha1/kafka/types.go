@@ -48,6 +48,7 @@ type Kafka struct {
 	ControllerStorageSize resource.Quantity `json:"controllerStorageSize,omitempty"`
 	// Number of Kafka replicas.
 	// +kubebuilder:default:=3
+	// +kubebuilder:validation:Minimum=1
 	Replicas int `json:"replicas"`
 	// Explicit CPU and memory configuration. When omitted, the preset defined in `resourcesPreset` is applied.
 	// +kubebuilder:default:={}
@@ -86,8 +87,10 @@ type Topic struct {
 	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9._-]+$"
 	Name string `json:"name"`
 	// Number of partitions.
+	// +kubebuilder:validation:Minimum=1
 	Partitions int `json:"partitions"`
-	// Number of replicas.
+	// Number of replicas. At most `kafka.replicas`, the number of brokers that can hold one.
+	// +kubebuilder:validation:Minimum=1
 	Replicas int `json:"replicas"`
 }
 

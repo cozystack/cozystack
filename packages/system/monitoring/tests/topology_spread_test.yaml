@@ -3,7 +3,7 @@ templates:
   - templates/vm/vmcluster.yaml
   - templates/vlogs/vlogs.yaml
   - templates/vtraces/vtraces.yaml
-  - templates/alerta/alerta.yaml
+  - templates/alertmanager/alertmanager.yaml
 
 release:
   name: monitoring-system
@@ -160,7 +160,7 @@ tests:
                   app.kubernetes.io/instance: generic
 
   - it: requires separate nodes for the Alertmanager replicas
-    template: templates/alerta/alerta.yaml
+    template: templates/alertmanager/alertmanager.yaml
     documentSelector:
       path: kind
       value: VMAlertmanager
@@ -290,7 +290,7 @@ tests:
                   app.kubernetes.io/instance: generic
 
   - it: renders the platform policy in place of the default for the Alertmanager
-    template: templates/alerta/alerta.yaml
+    template: templates/alertmanager/alertmanager.yaml
     set:
       _cluster:
         scheduling:

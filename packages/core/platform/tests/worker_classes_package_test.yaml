@@ -1,0 +1,30 @@
+---
+suite: the worker classes package is registered like any other
+templates:
+  - templates/bundles/iaas.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+set:
+  bundles.system.enabled: true
+  bundles.system.variant: isp-full
+  bundles.iaas.enabled: true
+tests:
+  # An operator sets the package's values on this Package; with no components
+  # rendered here, a platform upgrade has nothing of its own to write over them.
+  - it: renders the Package without components
+    documentSelector:
+      path: metadata.name
+      value: cozystack.kubernetes-worker-classes
+    asserts:
+      - isKind:
+          of: Package
+      - notExists:
+          path: spec.components
+  - it: leaves the Package out when it is disabled
+    set:
+      bundles.disabledPackages: [cozystack.kubernetes-worker-classes]
+    asserts:
+      - notMatchRegex:
+          path: metadata.name
+          pattern: '^cozystack\.kubernetes-worker-classes$'

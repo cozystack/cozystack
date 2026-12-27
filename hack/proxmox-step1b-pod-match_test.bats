@@ -50,6 +50,13 @@ VALS
         grab && /^[ ]*done[ ]*$/ && match($0, /[^ ]/) == indent { exit }
     ' "$work/script.sh" > "$work/loop.sh"
     [ -s "$work/loop.sh" ] || { echo "could not cut the Pod loop out of the hook" >&2; exit 1; }
+    # The loop calls the tenant API through the tenant client the Job's init
+    # container installs; point that path at the stub below. The kubectl on
+    # PATH stands for the management client and records any call it gets,
+    # whatever wraps it.
+    grep -q -F '/tenant-bin/kubectl --kubeconfig' "$work/loop.sh" || { echo "the Pod loop does not use the tenant client" >&2; exit 1; }
+    sed "s|/tenant-bin/kubectl|$work/bin/tenant-kubectl|g" "$work/loop.sh" > "$work/loop.sandbox.sh"
+    mv "$work/loop.sandbox.sh" "$work/loop.sh"
 
     mkdir -p "$work/bin"
     # Stub kubectl, faithful to client-go's JSONPath for the two forms the loop
@@ -59,7 +66,7 @@ VALS
     # filter's left side has several values and the whole expression fails with
     # "can only compare one element at a time", printing nothing. `delete pod`
     # records the Pod. Nothing else may be called from this loop.
-    cat > "$work/bin/kubectl" <<'STUB'
+    cat > "$work/bin/tenant-kubectl" <<'STUB'
 #!/bin/sh
 case " $* " in
   *" get pods "*)
@@ -77,8 +84,13 @@ case " $* " in
   *) echo "unexpected kubectl call: $*" >&2; exit 3 ;;
 esac
 STUB
-    chmod +x "$work/bin/kubectl"
-    export PATH="$work/bin:$PATH" PODS="$work/pods" DELETED="$work/deleted"
+    cat > "$work/bin/kubectl" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$MANAGEMENT_CALLS"
+exit 97
+STUB
+    chmod +x "$work/bin/kubectl" "$work/bin/tenant-kubectl"
+    export PATH="$work/bin:$PATH" PODS="$work/pods" DELETED="$work/deleted" MANAGEMENT_CALLS="$work/management-calls"
     : > "$DELETED"
     printf '%s\n' "db-0 data-b wal-b" "web-0 data-a" "cfg-0  " > "$PODS"
 }
@@ -86,6 +98,11 @@ STUB
 
 run_loop_for() {
     sh -c 'kubeconfig=/dev/null; pvcs=$1; . "$2"' _ "$1" "$work/loop.sh"
+    if [ -e "$MANAGEMENT_CALLS" ]; then
+        echo "the Pod loop called the management kubectl:" >&2
+        cat "$MANAGEMENT_CALLS" >&2
+        return 1
+    fi
 }
 
 @test "deletes the Pod that mounts two claims, for either claim" {

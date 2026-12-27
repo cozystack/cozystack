@@ -81,19 +81,33 @@ spec:
                   escaped form). This is the underlay identity of a pod: `status.podIP` for
                   a default-network pod, and the fabric handle of a VPC pod.
                 type: string
+              claimRef:
+                description: ClaimRef is the PortClaim that owns the address; nil
+                  for an address only its pod holds.
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+                  uid:
+                    type: string
+                required:
+                - name
+                - namespace
+                - uid
+                type: object
+              mac:
+                description: MAC is the pod interface MAC pinned by the owning PortClaim.
+                type: string
               node:
-                description: |-
-                  Node is the node the claiming pod runs on. Informational for a flat pool
-                  (delivery keys on the address, not the node), but it is what makes a
-                  stranded address diagnosable.
+                description: Node is the node the address is delivered to; empty while
+                  a PortClaim's address has no pod.
                 type: string
               podName:
                 type: string
               podNamespace:
-                description: |-
-                  PodNamespace, PodName and PodUID identify the claimant. The UID is the
-                  load-bearing one: GC keys on it, so a pod that reuses a name can never
-                  have its address reaped by the previous occupant's DEL.
+                description: PodNamespace, PodName and PodUID identify the pod holding
+                  the address; GC keys on the UID.
                 type: string
               podUID:
                 type: string

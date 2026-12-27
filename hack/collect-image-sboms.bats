@@ -113,6 +113,28 @@ cleanup() {
     cleanup
 }
 
+@test "names the documents of a repository pulled by tag after the tag, so the disks of two minors keep both" {
+    make_fixture
+    d35=sha256:5555555555555555555555555555555555555555555555555555555555555555
+    d36=sha256:6666666666666666666666666666666666666666666666666666666666666666
+    printf '%s/kairos-worker:v1.35.6-aaaa@%s\n' "$REG" "$d35" >"$work/tree/apps/kube/images/kairos-worker-v1.35.tag"
+    printf '%s/kairos-worker:v1.36.2-bbbb@%s\n' "$REG" "$d36" >"$work/tree/apps/kube/images/kairos-worker-v1.36.tag"
+    att='"annotations":{"vnd.docker.reference.type":"attestation-manifest"},"platform":{"os":"unknown","architecture":"unknown"}'
+    for d in "$d35" "$d36"; do
+        echo "{\"manifests\":[{\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}},{$att}]}" >"$work/raw/${d#sha256:}"
+    done
+    echo '{"SPDX":{"spdxVersion":"SPDX-2.3","name":"disk-v1.35"}}' >"$work/sbom/${d35#sha256:}"
+    echo '{"SPDX":{"spdxVersion":"SPDX-2.3","name":"disk-v1.36"}}' >"$work/sbom/${d36#sha256:}"
+    collect
+
+    mkdir "$work/x"
+    tar -xzf "$work/images-sbom.tar.gz" -C "$work/x"
+    [ "$(jq -r .name "$work/x/kairos-worker-v1.35.6-aaaa.spdx.json")" = disk-v1.35 ]
+    [ "$(jq -r .name "$work/x/kairos-worker-v1.36.2-bbbb.spdx.json")" = disk-v1.36 ]
+    grep -qx "image-sboms: 5 documents from 4 images in $work/images-sbom.tar.gz" "$work/out"
+    cleanup
+}
+
 @test "fails naming every image that carries no SBOM attestation, and writes no archive" {
     make_fixture
     rm "$work/sbom/${D_FOO#sha256:}"

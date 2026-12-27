@@ -74,6 +74,19 @@ spec:
                   The BackupClass will be resolved to determine the appropriate strategy and storage
                   based on the ApplicationRef.
                 type: string
+              concurrencyPolicy:
+                default: Allow
+                description: |-
+                  ConcurrencyPolicy says what happens to a due run while a BackupJob
+                  this Plan created has not finished. Allow starts it anyway. Forbid
+                  holds it, starts it late if no run of the Plan is unfinished by its
+                  starting deadline, 300 seconds after the tick, and skips it otherwise;
+                  a BackupJob 24 hours old or older no longer holds the Plan. Defaults
+                  to Allow.
+                enum:
+                - Allow
+                - Forbid
+                type: string
               schedule:
                 description: Schedule specifies when backup copies are created.
                 properties:
@@ -152,6 +165,15 @@ spec:
                   - type
                   type: object
                 type: array
+              lastScheduleTime:
+                description: |-
+                  LastScheduleTime is the time up to which the controller has settled
+                  the ticks of spec.schedule: every tick at or before it was started,
+                  superseded by a later tick of its starting window, or skipped and
+                  reported. It is a tick, or the start of the starting window when the
+                  controller had no earlier tick to settle.
+                format: date-time
+                type: string
             type: object
         type: object
     selectableFields:

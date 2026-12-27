@@ -145,11 +145,12 @@ type BackupSpec struct {
 	IgnoreGlobalPriv *bool `json:"ignoreGlobalPriv,omitempty"`
 }
 
-// MariaDBObjectRef is a local reference to the source/target MariaDB CR.
-// Mirrors the operator-side LocalObjectReference shape (the operator
-// resolves it within the same namespace as the Backup/Restore CR).
+// MariaDBObjectRef is a reference to the source/target MariaDB CR. The
+// operator resolves it in Namespace, or in the namespace of the
+// Backup/Restore CR when Namespace is empty, as the driver leaves it.
 type MariaDBObjectRef struct {
-	Name string `json:"name"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // BackupStorage mirrors Backup.spec.storage. Exactly one branch must be

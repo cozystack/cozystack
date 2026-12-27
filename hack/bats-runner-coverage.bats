@@ -153,7 +153,7 @@ brc_audit() {
   printf '%s\n' "$makefile" | grep -qF 'BATS_UNIT_FILES := $(filter-out hack/e2e-%.bats,$(wildcard hack/*.bats))' \
     || { echo "FAIL: bats-unit-tests no longer selects files the way brc_unit_reachable models it (one level, hack/e2e-* excluded). Update the model in hack/bats-runner-coverage.bats in the same change."; false; }
 
-  printf '%s\n' "$makefile" | grep -qF 'bats-unit-tests: bats-unit-files-check' \
+  printf '%s\n' "$makefile" | grep -A1 '^bats-unit-tests:' | grep -qF '@if [ -z "$(BATS_UNIT_FILES)" ]; then' \
     || { echo "FAIL: bats-unit-tests no longer checks for an empty discovery."; false; }
 
   printf '%s\n' "$makefile" | grep -qF 'bats -j $(BATS_JOBS) --report-formatter junit -o "$(BATS_REPORT_DIR)" $(BATS_UNIT_FILES)' \

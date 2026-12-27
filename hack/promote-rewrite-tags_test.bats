@@ -326,9 +326,14 @@ load test_helper
   #     documented gzip gap. The chart ships files/components.gz built from it,
   #     so rewriting only this copy would diverge the two. kamaji is
   #     component-versioned, so no tag rewrite is owed.
+  #   - kubernetes-worker-classes/tests/kairos_class_test.yaml: a helm-unittest
+  #     assertion of the kairos class's default repository, which carries no
+  #     tag or digest; the default itself is in the package's values.yaml,
+  #     which is enumerated.
   cat > "$tmp/allow" <<'ALLOW'
 packages/apps/kubernetes/images/talos-csr-signer/Dockerfile
 packages/system/capi-providers-cpprovider/files/control-plane-components.yaml
+packages/system/kubernetes-worker-classes/tests/kairos_class_test.yaml
 ALLOW
   sort -o "$tmp/allow" "$tmp/allow"
 

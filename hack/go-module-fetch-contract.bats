@@ -293,7 +293,10 @@ $NO_CACHE
 $(basename "$wf"):$job
 "*) continue ;; esac
       checked=$((checked + 1))
-      echo "$block" | grep -q 'uses: actions/cache@' || failed="$failed $(basename "$wf"):$job"
+      # The go-mod- key on a step that restores: actions/cache or its restore
+      # half, not a save-only step and not the build or envtest cache.
+      echo "$block" | awk '/uses:/ { u = $0 } /key: go-mod-/ && u ~ /actions\/cache(\/restore)?@/ { ok = 1 } END { exit !ok }' \
+        || failed="$failed $(basename "$wf"):$job"
     done
   done
   [ "$checked" -gt 0 ]

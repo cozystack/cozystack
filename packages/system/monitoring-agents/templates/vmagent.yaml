@@ -1,7 +1,23 @@
+{{- /*
+  Copies the namespace that owns a series into __tmp_owner: the series'
+  namespace, or for a platform exporter in a cozy-* namespace, the
+  exported_namespace it reports on. Tenants are not granted the scrape kinds,
+  so every scrape in a tenant namespace is a platform chart's; under
+  honorLabels false a namespace label a workload exports lands in
+  exported_namespace, which counts only beside a cozy-* namespace.
+*/}}
+{{- define "monitoring-agents.vmagent.ownerRelabel" }}
+- sourceLabels: [namespace]
+  targetLabel: __tmp_owner
+- sourceLabels: [namespace, exported_namespace]
+  regex: "cozy-.*;(.+)"
+  targetLabel: __tmp_owner
+{{- end }}
 {{- define "monitoring-agents.vmagent.defaultExtraArgs" }}
 promscrape.streamParse: "true"
 promscrape.maxScrapeSize: 32MB
 {{- end }}
+{{- if include "monitoring-agents.vmagent.writes" . }}
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMAgent
 metadata:
@@ -13,12 +29,87 @@ spec:
     tenant: {{ .Values.vmagent.externalLabels.tenant | default .Values.global.target | quote }}
   extraArgs:
     {{- toYaml (deepCopy .Values.vmagent.extraArgs | mergeOverwrite (fromYaml (include "monitoring-agents.vmagent.defaultExtraArgs" .))) | nindent 4 }}
+  {{- /* Dropped namespaces keep only platformSeries in tenant-root whether
+         or not routing is on, as their logs keep only platformLogs; routed
+         ones join them when it is on. */}}
+  {{- $platformOnly := include "monitoring-agents.platformOnlyNamespaces" . | fromJsonArray }}
+  {{- $routed := list }}
+  {{- if .Values.global.tenantRouting }}
+  {{-   $routed = include "monitoring-agents.routedNamespaces" . | fromJsonArray }}
+  {{- end }}
   remoteWrite:
   {{- range .Values.vmagent.remoteWrite.urls }}
   - url: {{ tpl . $ | quote }}
+    {{- if or $.Values.global.tenantRouting $platformOnly }}
+    inlineUrlRelabelConfig:
+    {{- if $platformOnly }}
+    {{- /* Of these namespaces, keep only the series a platform reader needs. */}}
+    {{- include "monitoring-agents.vmagent.ownerRelabel" $ | nindent 4 }}
+    - action: drop
+      sourceLabels: [__tmp_owner]
+      regex: {{ $platformOnly | join "|" | quote }}
+      if: {{ printf "{__name__!~%q}" (join "|" $.Values.platformSeries) | quote }}
+    {{- end }}
+    - action: labeldrop
+      regex: __tmp_owner|cozy_scrape_namespace
+    {{- end }}
   {{- end }}
-  {{- with .Values.vmagent.extraRemoteWrite }}
-  {{- toYaml . | nindent 2 }}
+  {{- if .Values.global.tenantRouting }}
+  {{- range $target, $namespaces := include "monitoring-agents.tenantLogRoutes" . | fromJson }}
+  {{- range $store := list "shortterm" "longterm" }}
+  - url: {{ printf "http://vminsert-%s.%s.svc:8480/insert/0/prometheus" $store $target | quote }}
+    inlineUrlRelabelConfig:
+    {{- include "monitoring-agents.vmagent.ownerRelabel" $ | nindent 4 }}
+    - action: keep
+      sourceLabels: [__tmp_owner]
+      regex: {{ $namespaces | sortAlpha | join "|" | quote }}
+    {{- /* The tenants' own vmagents collect the scrapes in their namespaces
+           and write them to their stores; this URL brings only what the
+           platform scrapes elsewhere, so no series arrives twice. */}}
+    - action: drop
+      sourceLabels: [cozy_scrape_namespace]
+      regex: {{ $routed | join "|" | quote }}
+    - action: labeldrop
+      regex: __tmp_owner|cozy_scrape_namespace
+    {{- /* externalLabels are set at scrape time, before this relabeling, so
+           the tenant label can still be replaced here. */}}
+    - targetLabel: tenant
+      replacement: {{ $target | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- range .Values.vmagent.extraRemoteWrite }}
+  {{- $entry := deepCopy . }}
+  {{- if $.Values.global.tenantRouting }}
+  {{- $_ := set $entry "inlineUrlRelabelConfig" (append ($entry.inlineUrlRelabelConfig | default list) (dict "action" "labeldrop" "regex" "cozy_scrape_namespace")) }}
+  {{- end }}
+  {{- list $entry | toYaml | nindent 2 }}
+  {{- end }}
+  {{- if .Values.global.tenantRouting }}
+  {{- /* vmagent queues each URL on disk apart, so an unreachable tenant store
+         delays only its own series and, past its share of the volume, loses
+         them. The volume holds those queues off the node's ephemeral disk.
+         With no maxDiskUsagePerURL the operator gives each URL an even share
+         of the volume, so the queues never outgrow it; a full volume would
+         crash vmagent. vmagent raises a share below one chunk file to a
+         chunk file, which would overcommit the volume again, so the render
+         refuses that instead. */}}
+  {{- $urls := add (len .Values.vmagent.remoteWrite.urls) (mul 2 (len (include "monitoring-agents.tenantLogRoutes" . | fromJson))) (len .Values.vmagent.extraRemoteWrite) }}
+  {{- $chunk := int64 536871040 }}
+  {{- $storage := .Values.vmagent.tenantRouting.storage }}
+  {{- if lt (div (int64 (include "monitoring-agents.quantityBytes" $storage)) (int64 $urls)) $chunk }}
+  {{-   fail (printf "vmagent.tenantRouting.storage (%s) gives each of the %d remote write URLs less than the %d bytes vmagent needs for one: raise it to at least %dGi" (toString $storage) (int $urls) $chunk (div (add (mul $urls $chunk) 1073741823) 1073741824)) }}
+  {{- end }}
+  statefulMode: true
+  statefulStorage:
+    volumeClaimTemplate:
+      spec:
+        {{- with .Values.vmagent.tenantRouting.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.vmagent.tenantRouting.storage | quote }}
   {{- end }}
 
   scrapeInterval: 30s
@@ -44,6 +135,13 @@ spec:
       regex: (.+)
       targetLabel: apps_cozystack_io_application_{{ . }}
     {{- end }}
+    {{- if .Values.global.tenantRouting }}
+    {{- /* The namespace a target was found in, which the per-tenant URLs
+           compare with the namespaces whose own vmagent collects them. Node
+           targets have none. Every URL drops the label. */}}
+    - sourceLabels: [__meta_kubernetes_namespace]
+      targetLabel: cozy_scrape_namespace
+    {{- end }}
     metricRelabelConfigs:
     - action: labeldrop
       regex: (exported_)+apps_cozystack_io_application_(group|kind|name)
@@ -61,10 +159,4 @@ spec:
     key: prometheus-additional.yaml
   resources: {}
   configReloaderResources: {}
-  #statefulMode: true
-  #statefulStorage:
-  #  volumeClaimTemplate:
-  #    spec:
-  #      resources:
-  #          requests:
-  #            storage: 20Gi
+{{- end }}

@@ -1,0 +1,55 @@
+suite: cozystack-api grants cluster-wide TenantModule list without get
+templates:
+  - templates/tenantmodules-rbac.yaml
+
+release:
+  name: cozystack-api
+  namespace: cozy-system
+
+# pkg/registry/core/tenantmodule filters a list or watch by asking the
+# authorizer whether the caller may get tenantmodules in each namespace. The
+# role below is bound to every authenticated user, so a get verb on it would
+# make that check pass everywhere and expose every tenant's modules.
+
+tests:
+  - it: grants only list and watch on tenantmodules
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["core.cozystack.io"]
+              resources: ["tenantmodules"]
+              verbs: ["list", "watch"]
+
+  - it: binds the role to every authenticated user
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: tenantmodules-list
+      - equal:
+          path: subjects
+          value:
+            - apiGroup: rbac.authorization.k8s.io
+              kind: Group
+              name: system:authenticated
+
+  - it: sets post-install and post-upgrade hook annotations on the binding
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "2"
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation

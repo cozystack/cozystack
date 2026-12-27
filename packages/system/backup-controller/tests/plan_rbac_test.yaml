@@ -1,0 +1,31 @@
+suite: RBAC of the Plan controller
+
+# The Plan controller reports a skipped run as an events.k8s.io Event and
+# keeps its schedule record in the Plan's status, not its metadata. The Go
+# unit tests run with no authorization, so a missing verb only shows up on a
+# cluster, where every skip report fails.
+
+templates:
+  - templates/rbac.yaml
+
+release:
+  name: backup-controller
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "ClusterRole can create events.k8s.io Events"
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["events.k8s.io"]
+            resources: ["events"]
+            verbs: ["create"]
+  - it: "ClusterRole reads Plans and writes only their status"
+    asserts:
+      - equal:
+          path: rules[?(@.resources[0] == "plans")].verbs
+          value: ["get", "list", "watch"]
+      - equal:
+          path: rules[?(@.resources[0] == "plans/status")].verbs
+          value: ["get", "update", "patch"]

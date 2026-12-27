@@ -6,6 +6,7 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -122,6 +123,8 @@ type EtcdDestinationTemplate struct {
 // the same shape: the driver re-renders the strategy and stamps the
 // resulting block onto EtcdCluster.spec.bootstrap.restore.source.s3 of the
 // target Etcd application.
+// +kubebuilder:validation:XValidation:rule="!has(self.caSecretRef) || !has(self.caSecretRef.optional) || !self.caSecretRef.optional",message="caSecretRef cannot be optional: etcd-operator refuses it"
+// +kubebuilder:validation:XValidation:rule="!has(self.caSecretRef) || (has(self.caSecretRef.name) && size(self.caSecretRef.name) > 0 && size(self.caSecretRef.key) > 0)",message="caSecretRef needs a name and a key"
 type EtcdS3Template struct {
 	// Bucket is the S3 (or compatible) bucket name. Templating is
 	// supported.
@@ -159,6 +162,24 @@ type EtcdS3Template struct {
 	// Name (typical pattern:
 	// "{{ .Application.metadata.name }}-etcd-backup-creds").
 	CredentialsSecretRef EtcdLocalObjectReference `json:"credentialsSecretRef"`
+
+	// CASecretRef selects a PEM CA bundle, in a Secret in the
+	// application's namespace, that the etcd-operator agent trusts in
+	// addition to the system roots when verifying the endpoint. Without
+	// InsecureSkipTLSVerify the Secret must exist when the snapshot or
+	// restore runs: the operator waits for it and fails the snapshot if
+	// it never appears, and a restore keeps the live cluster until it
+	// does. Templating is supported on Name; optional is refused, as by
+	// the operator.
+	// +optional
+	CASecretRef *corev1.SecretKeySelector `json:"caSecretRef,omitempty"`
+
+	// InsecureSkipTLSVerify turns off verification of the endpoint's
+	// certificate. With CASecretRef set it applies only in a namespace
+	// whose CASecretRef Secret is missing or lacks the key; where the
+	// Secret holds it, the CA is used. Prefer CASecretRef.
+	// +optional
+	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
 }
 
 // EtcdLocalObjectReference is a minimal local Secret reference. The driver

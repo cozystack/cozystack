@@ -1,0 +1,92 @@
+{
+  "spec": {
+    "type": "object",
+    "fields": {
+      "bootstrapProvider": {"type": "string"},
+      "infrastructureProvider": {"type": "string"},
+      "bootstrapConfig": {"type": "object"},
+      "infrastructureConfig": {"type": "object"},
+      "gpu": {
+        "type": "object",
+        "closed": true,
+        "fields": {
+          "modes": {"type": "list", "items": {"type": "string"}}
+        }
+      }
+    }
+  },
+  "bootstrapConfig": {
+    "kairos": {
+      "type": "object",
+      "fields": {
+        "imageRepository": {"type": "string"}
+      }
+    },
+    "talos": {
+      "type": "object",
+      "fields": {
+        "version": {"type": "string"},
+        "schematicID": {"type": "string"},
+        "imageFactoryURL": {"type": "string"},
+        "installerRepository": {"type": "string"},
+        "imageFactoryCA": {"type": "string"},
+        "registryMirrors": {
+          "type": "object",
+          "values": {
+            "type": "object",
+            "closed": true,
+            "fields": {
+              "endpoints": {"type": "list", "items": {"type": "string"}},
+              "skipFallback": {"type": "bool"},
+              "overridePath": {"type": "bool"}
+            }
+          }
+        },
+        "sysctls": {"type": "object", "values": {"type": "string"}},
+        "kernelModules": {
+          "type": "list",
+          "items": {
+            "type": "object",
+            "fields": {
+              "name": {"type": "string"},
+              "parameters": {"type": "list", "items": {"type": "string"}}
+            }
+          }
+        }
+      }
+    }
+  },
+  "infrastructureConfig": {
+    "kubevirt": {
+      "type": "object",
+      "fields": {
+        "osImage": {
+          "type": "object",
+          "fields": {
+            "builtin": {
+              "type": "object",
+              "fields": {
+                "schematicID": {"type": "string"},
+                "version": {"type": "string"}
+              }
+            },
+            "factory": {
+              "type": "object",
+              "fields": {
+                "schematicID": {"type": "string"},
+                "version": {"type": "string"},
+                "imageFactoryURL": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "proxmox": {
+      "type": "object",
+      "fields": {
+        "templateTags": {"type": "list", "items": {"type": "string"}}
+      }
+    }
+  }
+}
