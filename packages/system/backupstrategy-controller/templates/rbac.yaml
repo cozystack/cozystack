@@ -85,7 +85,9 @@ rules:
 # and deletes old. patch additionally lets the DefaultObjectsGate stamp
 # reconcile.fluxcd.io/forceAt + requestedAt on THIS chart's own release to
 # force the Helm upgrade that materialises the lookup-gated default backup
-# objects (no list/watch: every access is a point Get through the dynamic
+# objects, and lets a MongoDB in-place restore stamp them on the release of the
+# restored application, whose upgrade drops the users it no longer declares
+# (no list/watch: every access is a point Get through the dynamic
 # client, so no cluster-wide HelmRelease informer is started).
 - apiGroups: ["helm.toolkit.fluxcd.io"]
   resources: ["helmreleases"]

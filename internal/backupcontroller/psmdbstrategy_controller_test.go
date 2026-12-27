@@ -5125,6 +5125,36 @@ func TestReconcileMongoDBRestore_InPlaceKeepsCurrentUsers(t *testing.T) {
 		}
 	})
 
+	t.Run("a spent restore deadline does not cut the wait for the users", func(t *testing.T) {
+		h := setup(t, nil)
+		requireRunning(t, h, "putting back the current users")
+		h.age(t, 90*time.Second, 10*time.Hour)
+		requireRunning(t, h, "has not applied the password of user app")
+		applyPassword(t, h)
+		requireSucceeded(t, h)
+	})
+
+	t.Run("a later force by someone else counts", func(t *testing.T) {
+		h := setup(t, release(false))
+		requireRunning(t, h, "putting back the current users")
+		applyPassword(t, h)
+		releases := h.r.Resource(helmReleaseGVR).Namespace("tenant")
+		hr, err := releases.Get(ctx, cluster, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = unstructured.SetNestedField(hr.Object, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), "status", "lastHandledForceAt")
+		if hr, err = releases.Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		requireRunning(t, h, "has not finished the upgrade")
+		_ = unstructured.SetNestedField(hr.Object, time.Now().Add(time.Second).UTC().Format(time.RFC3339), "status", "lastHandledForceAt")
+		if _, err := releases.Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		requireSucceeded(t, h)
+	})
+
 	t.Run("fails when the passwords are never applied", func(t *testing.T) {
 		h := setup(t, nil)
 		requireRunning(t, h, "putting back the current users")

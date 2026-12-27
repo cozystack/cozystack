@@ -1913,6 +1913,12 @@ func (r *RestoreJobReconciler) awaitMongoDBTargetReady(ctx context.Context, rj *
 	}
 	replayed := apimeta.FindStatusCondition(rj.Status.Conditions, psmdbRestoreCondReplayed)
 
+	restored := fmt.Sprintf("%s, and %s reports ready with a successful authenticated health check", replayed.Message, clusterRef)
+	if apimeta.FindStatusCondition(rj.Status.Conditions, psmdbRestoreCondAccess) != nil {
+		// The target passed its check already, and this wait has its own limit.
+		return r.keepMongoDBUsers(ctx, rj, cluster, restored)
+	}
+
 	deadline := options.effectiveRestoreDeadline()
 	expires := replayed.LastTransitionTime.Add(psmdbRestoreTargetGrace)
 	if rj.Status.StartedAt != nil && rj.Status.StartedAt.Add(deadline).After(expires) {
@@ -1931,9 +1937,9 @@ func (r *RestoreJobReconciler) awaitMongoDBTargetReady(ctx context.Context, rj *
 	}
 	if jobConditionState(check) == batchv1.JobComplete && cluster.Status.State == psmdbtypes.StateReady {
 		if replayed.Reason == psmdbReasonFullReplayed {
-			return r.keepMongoDBUsers(ctx, rj, cluster, fmt.Sprintf("%s, and %s reports ready with a successful authenticated health check", replayed.Message, clusterRef))
+			return r.keepMongoDBUsers(ctx, rj, cluster, restored)
 		}
-		return r.completeMongoDBRestore(ctx, rj, fmt.Sprintf("%s, and %s reports ready with a successful authenticated health check", replayed.Message, clusterRef))
+		return r.completeMongoDBRestore(ctx, rj, restored)
 	}
 
 	return r.requeueMongoDBRestoreWaiting(ctx, rj, psmdbReasonWaitingForTarget, fmt.Sprintf(
@@ -2036,6 +2042,18 @@ func (r *RestoreJobReconciler) forgetMongoDBPasswordHash(ctx context.Context, cl
 	return r.Patch(ctx, patched, client.MergeFrom(secret))
 }
 
+// forcedSince reports whether helm-controller handled the force stamped with
+// stamp or a later one, which upgrades the release just as well. The times are
+// parsed because RFC3339Nano drops trailing zeros and does not sort as text.
+func forcedSince(handled, stamp string) bool {
+	h, err := time.Parse(time.RFC3339Nano, handled)
+	if err != nil {
+		return false
+	}
+	s, err := time.Parse(time.RFC3339Nano, stamp)
+	return err == nil && !h.Before(s)
+}
+
 // mongoDBUsersPending says what the restored cluster still waits for, "" once
 // every password is applied and the release forced with stamp is upgraded.
 func (r *RestoreJobReconciler) mongoDBUsersPending(ctx context.Context, cluster *psmdbtypes.PerconaServerMongoDB, stamp string) (string, error) {
@@ -2061,7 +2079,7 @@ func (r *RestoreJobReconciler) mongoDBUsersPending(ctx context.Context, cluster 
 	if err != nil {
 		return "", client.IgnoreNotFound(err)
 	}
-	if handled, _, _ := unstructured.NestedString(hr.Object, "status", "lastHandledForceAt"); handled == stamp {
+	if handled, _, _ := unstructured.NestedString(hr.Object, "status", "lastHandledForceAt"); forcedSince(handled, stamp) {
 		conditions, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
 		for _, c := range conditions {
 			if cond, ok := c.(map[string]any); ok && cond["type"] == "Ready" && cond["status"] == string(metav1.ConditionTrue) {
