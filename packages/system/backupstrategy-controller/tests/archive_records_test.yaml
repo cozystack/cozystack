@@ -10,7 +10,9 @@ release:
 tests:
   - it: "the controller may write ConfigMaps in its own namespace"
     template: templates/rbac-archive-records.yaml
-    documentIndex: 0
+    documentSelector:
+      path: kind
+      value: Role
     asserts:
       - equal:
           path: metadata.namespace
