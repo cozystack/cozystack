@@ -108,7 +108,15 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	terminating := false
 	if busy != "" {
+		if terminating, err = r.namespaceTerminating(ctx, backup.Namespace); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	// In a namespace that is going away nothing is left to restore, and
+	// holding the Backup would hold the namespace.
+	if busy != "" && !terminating {
 		if r.Recorder != nil {
 			r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
 				"%s may still need this Backup; its data is deleted after that. Annotate the Backup %s=true to release it now and leave the data",
@@ -121,8 +129,19 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if user == "" && terminating {
+		user = busy
+	}
+	if user == "" && !cnpgOneTimeServerName.MatchString(archive.serverName) {
+		user = "any later application of the same name"
+	}
 	prefix := archive.prefix()
 	if user != "" {
+		// The folder is removed once the Cluster is gone (CNPGArchiveSweeper).
+		if err := r.createCNPGArchiveRecord(ctx, archive, backup.Namespace, cnpgClusterNameForApp(backup.Spec.ApplicationRef.Name),
+			func() (string, error) { return string(conn.CAPEM), nil }); err != nil {
+			return ctrl.Result{}, err
+		}
 		op := &cnpgtypes.Backup{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: name}, op); err != nil && !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err) {
 			return ctrl.Result{}, err

@@ -50,11 +50,12 @@ func (f *fakeS3Folder) RemoveObject(_ context.Context, _, key string) error {
 }
 
 const (
-	pgFolder    = "tenant/app/srv/"
+	pgServer    = "tenant-app-0b1c2d3e-0000-4000-8000-000000000001"
+	pgFolder    = "tenant/app/" + pgServer + "/"
 	pgOwnBase   = pgFolder + "base/20261227T010000/"
 	pgOtherBase = pgFolder + "base/20261227T020000/"
 	pgWAL       = pgFolder + "wals/0000000100000000/000000010000000000000004.gz"
-	pgNeighbour = "tenant/app/srv-restore-1/base/20261227T010000/data.tar.gz"
+	pgNeighbour = "tenant/app/" + pgServer + "0/base/20261227T010000/data.tar.gz"
 )
 
 func pgKeys() []string {
@@ -70,7 +71,7 @@ func pgCleanupBackup(name string) *backupsv1alpha1.Backup {
 			StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: strategyv1alpha1.CNPGStrategyKind, Name: "cozy-default-cnpg"},
 			DriverMetadata: map[string]string{
 				cnpgBackupNameKey:      "op-" + name,
-				cnpgServerNameKey:      "srv",
+				cnpgServerNameKey:      pgServer,
 				cnpgDestinationPathKey: "s3://bkt/tenant/app/",
 				cnpgEndpointURLKey:     "https://s3.old.example",
 				cnpgS3SecretRefKey:     platformCredsConfig("").TargetSecretName,
@@ -130,6 +131,7 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		objs   []client.Object
 		noOp   bool
 		noCred bool
+		dying  bool
 		fail   error
 		want   []string
 		held   bool
@@ -148,8 +150,8 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			b.Spec.DriverMetadata[cnpgDestinationPathKey] = ""
 			return b
 		}()}, want: baseGone},
-		{name: "a Cluster archiving into the folder keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv", "")}, want: baseGone},
-		{name: "a restored Cluster that will archive there keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "", "srv")}, want: baseGone},
+		{name: "a Cluster archiving into the folder keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, pgServer, "")}, want: baseGone},
+		{name: "a restored Cluster that will archive there keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "", pgServer)}, want: baseGone},
 		{name: "a restored Cluster archiving elsewhere does not", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")}, want: folderGone},
 		{name: "folder in use and the base backup unknown: nothing goes", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a running restore holds the Backup", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
@@ -158,11 +160,15 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "a running BackupJob holds it", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning)}, want: pgKeys(), held: true},
 		{name: "a finished BackupJob does not", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseSucceeded)}, want: folderGone},
 		{name: "storage error holds it", fail: errors.New("denied"), want: pgKeys(), held: true, event: "Warning ArtifactCleanupFailed"},
-		{name: "a tenant's own bucket is left alone", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgDestinationPathKey] = "s3://own/tenant/app/" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "a tenant's own bucket is left alone", backup: edit(func(b *backupsv1alpha1.Backup) {
+			b.Spec.DriverMetadata[cnpgDestinationPathKey] = "s3://own/tenant/app/"
+		}), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a tenant's own credentials are left alone", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgS3SecretRefKey] = "own" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "no platform credentials", noCred: true, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "no server name", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a server name that is a path", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "../other" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "a serverName a later application can reuse keeps the folder", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), want: pgKeys()},
+		{name: "a restore in a namespace going away does not hold it", dying: true, objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: baseGone},
 		{name: "skip annotation", backup: edit(func(b *backupsv1alpha1.Backup) {
 			b.Annotations = map[string]string{cnpgSkipArtifactCleanupAnnotation: "true"}
 		}), want: pgKeys()},
@@ -173,7 +179,12 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			if backup == nil {
 				backup = pgCleanupBackup("bk")
 			}
-			objs := append([]client.Object{backup, tenantNamespace()}, tc.objs...)
+			ns := tenantNamespace()
+			if tc.dying {
+				now := metav1.Now()
+				ns.DeletionTimestamp, ns.Finalizers = &now, []string{"kubernetes"}
+			}
+			objs := append([]client.Object{backup, ns}, tc.objs...)
 			if !tc.noOp {
 				objs = append(objs, pgOperatorBackup("20261227T010000"))
 			}
