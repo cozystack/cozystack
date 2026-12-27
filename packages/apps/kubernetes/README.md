@@ -107,9 +107,9 @@ A storage shared between tenants cannot be scoped: `Datastore.Allocate` on it is
 
 ### Common Parameters
 
-| Name           | Description                                                                                                                              | Type     | Value        |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------ |
-| `storageClass` | Default StorageClass inside the tenant cluster. Remote-accessible LINSTOR classes are auto-propagated to the tenant under the same name. | `string` | `replicated` |
+| Name           | Description                                                                                                                                                                                                                                                                                                                                                  | Type     | Value        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ------------ |
+| `storageClass` | Default StorageClass inside the tenant cluster. Remote-accessible LINSTOR classes are auto-propagated to the tenant under the same name. A class of another storage driver is added when the cluster is created with it, and must be reachable from every node the workers can run on. ReadWriteMany volumes with a filesystem work on LINSTOR classes only. | `string` | `replicated` |
 
 
 ### Application-specific Parameters

@@ -71,6 +71,17 @@ spec:
     {{- $_ := set $out $sc.metadata.name (dict "infraStorageClass" $sc.metadata.name "default" false) }}
     {{- end }}
     {{- end }}
+    {{- /* A class of another driver is propagated only when this cluster was created with it as its
+           storageClass, which makes it the tenant default as well. A cluster whose release does not carry
+           the class yet is left as it is: its default would move, and the class may collide with one
+           made by hand in the tenant. */}}
+    {{- $infraClass := lookup "storage.k8s.io/v1" "StorageClass" "" $defaultName }}
+    {{- if and $infraClass (ne ($infraClass.provisioner | default "") "linstor.csi.linbit.com") }}
+    {{- $release := lookup "helm.toolkit.fluxcd.io/v2" "HelmRelease" .Release.Namespace (printf "%s-csi" .Release.Name) }}
+    {{- if or (not $release) (hasKey (dig "spec" "values" "storageClasses" dict $release) $defaultName) }}
+    {{- $_ := set $out $defaultName (dict "infraStorageClass" $defaultName "default" false) }}
+    {{- end }}
+    {{- end }}
     {{- /* Non-destructive fallback for dry-run/empty lookup: preserve the legacy mapping, never collapse to nothing. */}}
     {{- if not $out }}
     {{- $_ := set $out "replicated" (dict "infraStorageClass" "replicated" "default" false) }}
