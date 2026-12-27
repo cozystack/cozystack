@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -74,6 +75,10 @@ const (
 	// window is the Velero backup TTL; this is the fallback when none is set.
 	kubernetesDefaultBackupTTL = 720 * time.Hour
 
+	// kubernetesObjectKeyAnnotation records, on the Pod template of the dump
+	// Job, the key that the Job writes.
+	kubernetesObjectKeyAnnotation = "backups.cozystack.io/object-key"
+
 	helmReleaseNameAnnotation = "meta.helm.sh/release-name"
 	clusterNameLabel          = "cluster.x-k8s.io/cluster-name"
 	helmInstanceLabel         = "app.kubernetes.io/instance"
@@ -121,8 +126,26 @@ func validateKubernetesApplicationRef(ref corev1.TypedLocalObjectReference) erro
 	return nil
 }
 
-func kubernetesObjectKey(namespace, appName, backupName string) string {
-	return fmt.Sprintf("%s/%s/%s.etcd.json", namespace, appName, backupName)
+// kubernetesObjectKey names the etcd dump of one run. The UID keeps a BackupJob
+// created again under a used name from overwriting the dump that the Backup of
+// the earlier one points to.
+func kubernetesObjectKey(j *backupsv1alpha1.BackupJob) string {
+	return fmt.Sprintf("%s/%s/%s-%s.etcd.json", j.Namespace, j.Spec.ApplicationRef.Name, j.Name, j.UID)
+}
+
+// kubernetesObjectKeyBeforeUIDs is the key a controller that did not add the UID
+// gave the same run.
+func kubernetesObjectKeyBeforeUIDs(j *backupsv1alpha1.BackupJob) string {
+	return fmt.Sprintf("%s/%s/%s.etcd.json", j.Namespace, j.Spec.ApplicationRef.Name, j.Name)
+}
+
+// kubernetesJobObjectKey returns the key the dump Job writes. A Job without the
+// annotation was created before an upgrade of the controller.
+func kubernetesJobObjectKey(dump *batchv1.Job, j *backupsv1alpha1.BackupJob) string {
+	if key := dump.Spec.Template.Annotations[kubernetesObjectKeyAnnotation]; key != "" {
+		return key
+	}
+	return kubernetesObjectKeyBeforeUIDs(j)
 }
 
 // kubernetesDatastore is where the tenant cluster keeps its state: a key
@@ -441,6 +464,13 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 	// that up would turn the damage into a recovery point, so a run that has
 	// not dumped anything yet refuses.
 	if err := r.Get(ctx, client.ObjectKey{Namespace: j.Namespace, Name: jobNameForBackupJob(j)}, &batchv1.Job{}); apierrors.IsNotFound(err) {
+		refusal, err := r.checkBackupNameFree(ctx, j)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if refusal != nil {
+			return r.refuseTakenName(ctx, j, refusal)
+		}
 		kcp, kerr := r.Interface.Resource(kamajiControlPlaneGVR).Namespace(j.Namespace).Get(ctx, release, metav1.GetOptions{})
 		if kerr != nil && !apierrors.IsNotFound(kerr) && !apimeta.IsNoMatchError(kerr) {
 			return ctrl.Result{}, kerr
@@ -458,20 +488,33 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 		return r.checkKubernetesCertificates(ctx, j, strategy, release)
 	}
 
-	objectKey := kubernetesObjectKey(j.Namespace, appName, j.Name)
+	objectKey := kubernetesObjectKey(j)
 	rendered, err := renderKubernetesTemplate(strategy.Spec.Template, appName, j.Namespace, kubernetesModeBackup, objectKey, *ds, resolved.Parameters)
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template Kubernetes strategy: %v", err))
 	}
-	dump, err := ensureBackupBatchJob(ctx, r.Client, r.Scheme, j, j.Namespace, jobNameForBackupJob(j),
+	if rendered.Annotations == nil {
+		rendered.Annotations = map[string]string{}
+	}
+	rendered.Annotations[kubernetesObjectKeyAnnotation] = objectKey
+	dump, err := ensureRunBatchJob(ctx, r.Client, r.Scheme, j, j.Namespace, jobNameForBackupJob(j),
 		map[string]string{
 			kubernetesLabelMode:                     kubernetesModeBackup,
 			backupsv1alpha1.OwningJobNameLabel:      j.Name,
 			backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
 		}, rendered)
+	if errors.Is(err, errAltinityPredecessorJob) {
+		return r.waitForPredecessorJob(ctx, j, err)
+	}
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to ensure etcd dump Job: %v", err))
 	}
+	if clearPredecessorWait(&j.Status.Conditions) {
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	objectKey = kubernetesJobObjectKey(dump, j)
 	switch jobConditionState(dump) {
 	case batchv1.JobFailed:
 		msg := jobFailureMessage(dump)
@@ -491,6 +534,11 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
+	// The labels hold only the name, so they also match what an earlier
+	// BackupJob of this name left: its volumes do not go with this dump.
+	veleroBackups.Items = slices.DeleteFunc(veleroBackups.Items, func(vb velerov1.Backup) bool {
+		return !madeByRun(&vb, veleroBackupStart(&vb), cnpgOwningJobUIDAnnotation, j)
+	})
 	if len(veleroBackups.Items) == 0 {
 		if err := r.labelKubernetesSecrets(ctx, j.Namespace, release); err != nil {
 			return ctrl.Result{}, err
@@ -518,6 +566,10 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 	// A failed create is retried rather than failing the run: the dump and
 	// the Velero backup already exist, and no Backup would own them.
 	artifact, err := r.createKubernetesBackupArtifact(ctx, j, resolved, vb, *ds, objectKey)
+	var taken *backupNameTakenError
+	if errors.As(err, &taken) {
+		return r.failKubernetesBackupAfterDump(ctx, j, strategy, *ds, objectKey, resolved, err.Error())
+	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("create Backup artifact: %w", err)
 	}
@@ -534,18 +586,40 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 	return ctrl.Result{}, r.Status().Update(ctx, j)
 }
 
+// veleroBackupStart is when Velero took the backup. The creation timestamp of the
+// object is not enough: Velero creates it again from the object store when it is
+// missing, and the old backup then looks new.
+func veleroBackupStart(vb *velerov1.Backup) time.Time {
+	if s := vb.Status.StartTimestamp; s != nil && s.Time.Before(vb.CreationTimestamp.Time) {
+		return s.Time
+	}
+	return vb.CreationTimestamp.Time
+}
+
 // failKubernetesBackupAfterDump fails a run whose etcd dump is already in the
 // bucket. No Backup will own the dump, so a cleanup-mode Job owned by the
-// BackupJob removes it; the dump holds every Secret of the cluster.
+// BackupJob removes it; the dump holds every Secret of the cluster. A run started
+// before the UID was in the key shares it with the Backup of an earlier run,
+// which still needs the object.
 func (r *BackupJobReconciler) failKubernetesBackupAfterDump(ctx context.Context, j *backupsv1alpha1.BackupJob, strategy *strategyv1alpha1.Kubernetes, ds kubernetesDatastore, objectKey string, resolved *ResolvedBackupConfig, msg string) (ctrl.Result, error) {
+	existing := &backupsv1alpha1.Backup{}
+	if err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: j.Namespace, Name: j.Name}, existing); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
+	if existing.Spec.DriverMetadata[kubernetesObjectMetaKey] == objectKey {
+		return r.markBackupJobFailed(ctx, j, msg)
+	}
 	rendered, err := renderKubernetesTemplate(strategy.Spec.Template, j.Spec.ApplicationRef.Name, j.Namespace, kubernetesModeCleanup, objectKey, ds, resolved.Parameters)
 	if err == nil {
-		_, err = ensureBackupBatchJob(ctx, r.Client, r.Scheme, j, j.Namespace, j.Name+"-discard",
+		_, err = ensureRunBatchJob(ctx, r.Client, r.Scheme, j, j.Namespace, j.Name+"-discard",
 			map[string]string{
 				kubernetesLabelMode:                     kubernetesModeCleanup,
 				backupsv1alpha1.OwningJobNameLabel:      j.Name,
 				backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
 			}, rendered)
+	}
+	if errors.Is(err, errAltinityPredecessorJob) {
+		return r.waitForPredecessorJob(ctx, j, err)
 	}
 	if err != nil {
 		msg = fmt.Sprintf("%s; the etcd dump %s could not be scheduled for deletion: %v", msg, objectKey, err)
@@ -640,7 +714,10 @@ func (r *BackupJobReconciler) createKubernetesVeleroBackup(ctx context.Context, 
 				backupsv1alpha1.OwningJobNameLabel:      j.Name,
 				backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
 			},
-			Annotations: map[string]string{kubernetesDataVolumesMetaKey: strings.Join(volumes, ",")},
+			Annotations: map[string]string{
+				kubernetesDataVolumesMetaKey: strings.Join(volumes, ","),
+				cnpgOwningJobUIDAnnotation:   string(j.UID),
+			},
 		},
 		Spec: *spec,
 	}
@@ -738,7 +815,11 @@ func (r *BackupJobReconciler) createKubernetesBackupArtifact(
 	}
 
 	backup := &backupsv1alpha1.Backup{
-		ObjectMeta: metav1.ObjectMeta{Name: j.Name, Namespace: j.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        j.Name,
+			Namespace:   j.Namespace,
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)},
+		},
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: j.Spec.ApplicationRef,
 			StrategyRef:    resolved.StrategyRef,
@@ -757,6 +838,9 @@ func (r *BackupJobReconciler) createKubernetesBackupArtifact(
 		}
 		existing := &backupsv1alpha1.Backup{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backup.Name}, existing); err != nil {
+			return nil, err
+		}
+		if err := backupOfAnotherRun(existing, j); err != nil {
 			return nil, err
 		}
 		return existing, nil

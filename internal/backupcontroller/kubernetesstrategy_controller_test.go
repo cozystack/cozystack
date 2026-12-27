@@ -282,7 +282,7 @@ func k8sResolved() *ResolvedBackupConfig {
 func TestReconcileKubernetesBackup(t *testing.T) {
 	ctx := context.Background()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj1"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj1", UID: "uid-bj1"},
 		Spec: backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{
 			APIGroup: new(backupsv1alpha1.DefaultApplicationAPIGroup), Kind: kubernetesAppKind, Name: k8sTestApp,
 		}},
@@ -315,7 +315,7 @@ func TestReconcileKubernetesBackup(t *testing.T) {
 		t.Fatalf("dump Job: %v", err)
 	}
 	args := job.Spec.Template.Spec.Containers[0].Args[0]
-	want := "backup tenant-a/c1/bj1.etcd.json tenant_a_kubernetes_c1 https://etcd.tenant-a.svc:2379 kubernetes-c1-datastore-certificate tenant_a_kubernetes_c1"
+	want := "backup tenant-a/c1/bj1-uid-bj1.etcd.json tenant_a_kubernetes_c1 https://etcd.tenant-a.svc:2379 kubernetes-c1-datastore-certificate tenant_a_kubernetes_c1"
 	if args != want {
 		t.Fatalf("rendered args %q, want %q", args, want)
 	}
@@ -421,7 +421,7 @@ type k8sRestoreRun struct {
 func newK8sRestoreRun(t *testing.T, options string, backup *backupsv1alpha1.Backup) *k8sRestoreRun {
 	t.Helper()
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "rj"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "rj", UID: "uid-rj"},
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: backup.Name}},
 	}
 	if options != "" {
@@ -1001,7 +1001,7 @@ func TestReconcileKubernetesRestoreIgnoresModeAnnotation(t *testing.T) {
 func TestReconcileKubernetesBackupDiscardsDumpWhenVeleroFails(t *testing.T) {
 	ctx := context.Background()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj2"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj2", UID: "uid-bj2"},
 		Spec: backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{
 			APIGroup: new(backupsv1alpha1.DefaultApplicationAPIGroup), Kind: kubernetesAppKind, Name: k8sTestApp,
 		}},
@@ -1048,7 +1048,7 @@ func TestReconcileKubernetesBackupDiscardsDumpWhenVeleroFails(t *testing.T) {
 	if err := env.client.Get(ctx, client.ObjectKey{Namespace: k8sTestNS, Name: "bj2-discard"}, discard); err != nil {
 		t.Fatalf("the orphaned etcd dump is not scheduled for deletion: %v", err)
 	}
-	if args := discard.Spec.Template.Spec.Containers[0].Args[0]; !strings.HasPrefix(args, "cleanup tenant-a/c1/bj2.etcd.json") {
+	if args := discard.Spec.Template.Spec.Containers[0].Args[0]; !strings.HasPrefix(args, "cleanup tenant-a/c1/bj2-uid-bj2.etcd.json") {
 		t.Fatalf("discard Job does not delete this run's dump: %q", args)
 	}
 }
@@ -1222,7 +1222,7 @@ func TestReconcileKubernetesRestoreRecreateForcesSurvivingPool(t *testing.T) {
 func TestReconcileKubernetesBackupRefusesClusterStoppedByRestore(t *testing.T) {
 	ctx := context.Background()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj3"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj3", UID: "uid-bj3"},
 		Spec: backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{
 			APIGroup: new(backupsv1alpha1.DefaultApplicationAPIGroup), Kind: kubernetesAppKind, Name: k8sTestApp,
 		}},
@@ -1467,7 +1467,7 @@ func TestReconcileKubernetesRestoreRefusesEditedPrefix(t *testing.T) {
 func TestReconcileKubernetesBackupRefusesUnexpectedSchema(t *testing.T) {
 	ctx := context.Background()
 	bj := &backupsv1alpha1.BackupJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj1"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj1", UID: "uid-bj1"},
 		Spec: backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{
 			APIGroup: new(backupsv1alpha1.DefaultApplicationAPIGroup), Kind: kubernetesAppKind, Name: k8sTestApp,
 		}},

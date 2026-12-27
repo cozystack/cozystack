@@ -4,7 +4,9 @@ package backupcontroller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -194,6 +196,32 @@ func (r *RestoreJobReconciler) reconcileKubernetesRestore(ctx context.Context, r
 	}
 
 	if !apimeta.IsStatusConditionTrue(rj.Status.Conditions, kubernetesCondVerified) {
+		// Both names, while the cluster still runs: a restore that finds the
+		// second one taken later would wait with the control plane stopped.
+		var names []string
+		if opts.restoreEtcd() {
+			names = []string{kubernetesVerifyJobName(rj), jobNameForRestoreJob(rj)}
+		}
+		for _, name := range names {
+			job := &batchv1.Job{}
+			if err := r.Get(ctx, client.ObjectKey{Namespace: rj.Namespace, Name: name}, job); apierrors.IsNotFound(err) {
+				continue
+			} else if err != nil {
+				return ctrl.Result{}, err
+			}
+			err := checkAltinityJobController(r.Scheme, job, rj)
+			if errors.Is(err, errAltinityPredecessorJob) {
+				return r.waitForPredecessorJob(ctx, rj, err)
+			}
+			if err != nil {
+				return r.markRestoreJobFailed(ctx, rj, err.Error())
+			}
+		}
+		if clearPredecessorWait(&rj.Status.Conditions) {
+			if err := r.Status().Update(ctx, rj); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		done, msg, err := r.verifyKubernetesBackup(ctx, rj, backup, strategy, opts)
 		if err != nil || msg != "" || !done {
 			return r.kubernetesStepResult(ctx, rj, nil, err, msg, done)
@@ -246,7 +274,11 @@ func (r *RestoreJobReconciler) verifyKubernetesBackup(ctx context.Context, rj *b
 	if !opts.restoreEtcd() {
 		return true, "", nil
 	}
-	return r.runKubernetesJob(ctx, rj, backup, strategy, kubernetesModeVerify, rj.Name+"-verify", kubernetesBackupDatastore(backup))
+	return r.runKubernetesJob(ctx, rj, backup, strategy, kubernetesModeVerify, kubernetesVerifyJobName(rj), kubernetesBackupDatastore(backup))
+}
+
+func kubernetesVerifyJobName(rj *backupsv1alpha1.RestoreJob) string {
+	return rj.Name + "-verify"
 }
 
 // captureKubernetesRestoreState decides between rebuilding a deleted cluster
@@ -926,7 +958,7 @@ func (r *RestoreJobReconciler) runKubernetesJob(ctx context.Context, rj *backups
 	if err != nil {
 		return false, fmt.Sprintf("failed to template Kubernetes strategy: %v", err), nil
 	}
-	job, err := ensureBackupBatchJob(ctx, r.Client, r.Scheme, rj, rj.Namespace, name,
+	job, err := ensureRunBatchJob(ctx, r.Client, r.Scheme, rj, rj.Namespace, name,
 		map[string]string{
 			kubernetesLabelMode:                     mode,
 			backupsv1alpha1.OwningJobNameLabel:      rj.Name,
@@ -965,6 +997,11 @@ func (r *RestoreJobReconciler) runKubernetesVeleroRestore(ctx context.Context, r
 	if err := r.List(ctx, restores, client.InNamespace(veleroNamespace), client.MatchingLabels(labels)); err != nil {
 		return false, "", err
 	}
+	// An earlier RestoreJob of this name may have left its Restore behind, and
+	// that one says nothing about this run.
+	restores.Items = slices.DeleteFunc(restores.Items, func(vr velerov1.Restore) bool {
+		return !startedAtOnceBy(&vr, psmdbRestoreJobUIDAnnotation, rj)
+	})
 	if len(restores.Items) == 0 {
 		spec, err := kubernetesVeleroRestoreSpec(strategy, backup, phase, release)
 		if err != nil {
@@ -981,6 +1018,7 @@ func (r *RestoreJobReconciler) runKubernetesVeleroRestore(ctx context.Context, r
 				GenerateName: fmt.Sprintf("%s.%s-%s-", rj.Namespace, rj.Name, phase),
 				Namespace:    veleroNamespace,
 				Labels:       labels,
+				Annotations:  map[string]string{psmdbRestoreJobUIDAnnotation: string(rj.UID)},
 			},
 			Spec: *spec,
 		}
