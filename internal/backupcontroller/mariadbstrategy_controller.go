@@ -342,9 +342,10 @@ func (r *BackupJobReconciler) mariadbRunsOf(ctx context.Context, j *backupsv1alp
 	return runs.Items, nil
 }
 
-// dropFailedMariaDBRunDumps deletes what a failed run uploaded into its own
-// folder. No Backup is made of the run, so nothing else would delete it. A
-// failure is only logged: it must not keep the BackupJob from failing.
+// dropFailedMariaDBRunDumps deletes what a run uploaded into its own folder.
+// It is for a run whose Job failed or that was deleted unfinished: no Backup
+// is made of it, so nothing else would delete the dumps. A failure is only
+// logged: it must not keep the BackupJob from failing.
 func (r *BackupJobReconciler) dropFailedMariaDBRunDumps(ctx context.Context, run *mariadbtypes.Backup) {
 	if run.Annotations[mariadbOwnFolderAnnotation] != "true" {
 		return
@@ -377,8 +378,12 @@ func (r *BackupJobReconciler) failMariaDBBackupJob(ctx context.Context, j *backu
 	var deleted []string
 	for i := range runs {
 		run := &runs[i]
-		r.dropFailedMariaDBRunDumps(ctx, run)
 		if apimeta.IsStatusConditionTrue(run.Status.Conditions, mariadbtypes.ConditionTypeComplete) {
+			// A run that succeeded can already have its Backup, when the
+			// status write that followed failed: its dump stays.
+			if cond := apimeta.FindStatusCondition(run.Status.Conditions, mariadbtypes.ConditionTypeComplete); cond.Reason == mariadbtypes.ConditionReasonJobFailed {
+				r.dropFailedMariaDBRunDumps(ctx, run)
+			}
 			continue
 		}
 		// Read before the delete, which takes the run's Job and pods with it.
@@ -407,6 +412,7 @@ func (r *BackupJobReconciler) failMariaDBBackupJob(ctx context.Context, j *backu
 			return ctrl.Result{}, err
 		}
 		getLogger(ctx).Info("deleted the unfinished operator Backup of a failed BackupJob", "operatorBackup", run.Name, "namespace", run.Namespace)
+		r.dropFailedMariaDBRunDumps(ctx, run)
 		deleted = append(deleted, run.Namespace+"/"+run.Name)
 		if stuck != "" {
 			message += "; " + stuck

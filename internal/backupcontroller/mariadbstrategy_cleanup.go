@@ -132,6 +132,7 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 		if err := r.deleteMariaDBOperatorBackup(ctx, op); err != nil {
 			return ctrl.Result{}, err
 		}
+		r.reportEmptyMariaDBFolder(backup, removed, location, conn.Endpoint)
 		logger.Info("deleted the folder of a MariaDB backup and its operator Backup", "backup", backup.Name, "folder", location, "dumps", removed, "operatorBackup", opName)
 		return ctrl.Result{}, nil
 	}
@@ -193,6 +194,13 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	return ctrl.Result{}, nil
 }
 
+func (r *BackupReconciler) reportEmptyMariaDBFolder(backup *backupsv1alpha1.Backup, removed int, location, endpoint string) {
+	if removed == 0 && r.Recorder != nil {
+		r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactAlreadyAbsent",
+			"no dump was found in %s when listed through %s, so it was deleted earlier or never reached that storage", location, endpoint)
+	}
+}
+
 func (r *BackupReconciler) deleteMariaDBOperatorBackup(ctx context.Context, op *mariadbtypes.Backup) error {
 	policy := metav1.DeletePropagationBackground
 	if err := r.Delete(ctx, op, &client.DeleteOptions{PropagationPolicy: &policy}); err != nil && !apierrors.IsNotFound(err) {
@@ -250,6 +258,7 @@ func (r *BackupReconciler) cleanupOrphanedMariaDBDump(ctx context.Context, backu
 		if err != nil {
 			return r.retryMariaDBCleanup(ctx, backup, location, err)
 		}
+		r.reportEmptyMariaDBFolder(backup, removed, location, conn.Endpoint)
 		getLogger(ctx).Info("deleted the folder of a gone MariaDB operator Backup", "backup", backup.Name, "folder", location, "dumps", removed, "operatorBackup", opName)
 		return ctrl.Result{}, nil
 	}
