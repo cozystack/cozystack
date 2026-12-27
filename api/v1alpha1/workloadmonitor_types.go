@@ -46,7 +46,8 @@ const WorkloadMonitorReasonBucketClaimNotReady = "BucketClaimNotReady"
 // WorkloadMonitorReasonOperatorResourceNotReady is the status Reason of a
 // monitor that is not operational because the operator has not applied the
 // current spec of a resource it reconciles for the workload, such as a
-// PerconaServerMongoDB the monitor selects, or reports an error on it.
+// PerconaServerMongoDB the monitor selects, reports an error on it, or put an
+// older value back into the spec instead of applying the requested one.
 const WorkloadMonitorReasonOperatorResourceNotReady = "OperatorResourceNotReady"
 
 // WorkloadMonitorReasonJobFailed is the status Reason of a monitor that is not
@@ -59,6 +60,13 @@ const WorkloadMonitorReasonJobFailed = "JobFailed"
 // workload. Other Jobs, such as those an operator labels by inheritance from
 // the workload, never affect the monitor.
 const WorkloadMonitorReportFailureLabel = "workloads.cozystack.io/report-failure"
+
+// WorkloadMonitorRequestedStorageAnnotation on a resource an operator
+// reconciles records the volume sizes the chart asked for, as a JSON object of
+// quantities keyed by replica set name. An operator that writes the old size
+// back into the spec when it cannot expand a volume leaves no other trace of
+// the request.
+const WorkloadMonitorRequestedStorageAnnotation = "workloads.cozystack.io/requested-storage"
 
 // WorkloadMonitorStatus defines the observed state of WorkloadMonitor
 type WorkloadMonitorStatus struct {
