@@ -12,7 +12,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -30,8 +32,8 @@ func dumpKey(prefix string, ts time.Time, compression string) string {
 }
 
 // probedSize is the size a Backup reports for a probe result.
-func probedSize(dump mariadbDump, attributed bool) int64 {
-	if !attributed {
+func probedSize(dump mariadbDump, err error) int64 {
+	if err != nil {
 		return 0
 	}
 	return dump.Size
@@ -532,7 +534,8 @@ func TestCreateMariaDBBackupArtifact_SizeBytes(t *testing.T) {
 }
 
 // TestCreateMariaDBBackupArtifact_RecordsDump pins that the Backup names
-// its dump only when the probe attributed one to the operator Backup.
+// its dump only when the probe attributed one to the operator Backup, and that
+// there is no Backup at all when a restore from it would be refused.
 func TestCreateMariaDBBackupArtifact_RecordsDump(t *testing.T) {
 	apps := mariadbapp.GroupName
 	created := time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC)
@@ -551,13 +554,14 @@ func TestCreateMariaDBBackupArtifact_RecordsDump(t *testing.T) {
 		name               string
 		lister             *fakeS3Lister
 		wantFile, wantTime string
+		wantErr            error
 	}{
 		{name: "an attributed dump is recorded", lister: &fakeS3Lister{objects: []s3ObjectInfo{own}},
 			wantFile: "backup.2026-10-21T10:01:00Z.gzip.sql", wantTime: "2026-10-21T10:01:00Z"},
 		{name: "a dump named with an offset is timed in UTC", lister: &fakeS3Lister{objects: []s3ObjectInfo{offset}},
 			wantFile: "backup.2026-10-21T14:01:00+04:00.sql", wantTime: "2026-10-21T10:01:00Z"},
-		{name: "two dumps in the lifetime record none", lister: &fakeS3Lister{objects: []s3ObjectInfo{own, second}}},
-		{name: "no dump in the lifetime records none", lister: &fakeS3Lister{}},
+		{name: "two dumps in the lifetime make no Backup", lister: &fakeS3Lister{objects: []s3ObjectInfo{own, second}}, wantErr: errMariaDBDumpAmbiguous},
+		{name: "no dump in the lifetime makes no Backup", lister: &fakeS3Lister{}, wantErr: errMariaDBDumpNotFound},
 		{name: "a failed listing records none", lister: &fakeS3Lister{err: errors.New("AccessDenied")}},
 	}
 	for _, tc := range cases {
@@ -571,11 +575,18 @@ func TestCreateMariaDBBackupArtifact_RecordsDump(t *testing.T) {
 				},
 			}
 			r := reconcilerWithLister(t, tc.lister, job, s3CredsSecret("tenant", "creds"))
-			if _, err := r.createMariaDBBackupArtifact(context.Background(), job, resolved, mdbBackup, rendered); err != nil {
-				t.Fatalf("createMariaDBBackupArtifact: %v", err)
+			if _, err := r.createMariaDBBackupArtifact(context.Background(), job, resolved, mdbBackup, rendered); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("createMariaDBBackupArtifact: %v, want %v", err, tc.wantErr)
 			}
 			persisted := &backupsv1alpha1.Backup{}
-			if err := r.Get(context.Background(), client.ObjectKey{Namespace: "tenant", Name: "bj-dump"}, persisted); err != nil {
+			err := r.Get(context.Background(), client.ObjectKey{Namespace: "tenant", Name: "bj-dump"}, persisted)
+			if tc.wantErr != nil {
+				if !apierrors.IsNotFound(err) {
+					t.Fatalf("get Backup: %v, want none created", err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("get Backup: %v", err)
 			}
 			md := persisted.Spec.DriverMetadata
@@ -818,4 +829,70 @@ func TestReconcileMariaDB_RejectedCreateFailsTheJob(t *testing.T) {
 	if persisted.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {
 		t.Errorf("phase = %q, want Failed for a rejected Create", persisted.Status.Phase)
 	}
+}
+
+// Two backups of one application taken within a minute could not be told
+// apart by time. Each now has a folder of its own, so both are attributed.
+func TestMariaDBBackup_OwnFolder(t *testing.T) {
+	ctx := context.Background()
+	apps := mariadbapp.GroupName
+	rendered := newRenderedMariaDBTemplate()
+	rendered.Storage.S3.Prefix = "tenant/db/"
+	rendered.MaxRetention = nil
+	job := func(name string) *backupsv1alpha1.BackupJob {
+		return &backupsv1alpha1.BackupJob{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: name, UID: types.UID("uid-" + name)},
+			Spec:       backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{Kind: "MariaDB", Name: "db", APIGroup: &apps}},
+		}
+	}
+
+	t.Run("each run writes under its own prefix", func(t *testing.T) {
+		r := reconcilerWithLister(t, &fakeS3Lister{})
+		for _, name := range []string{"a", "b"} {
+			op, err := r.ensureMariaDBBackup(ctx, job(name), rendered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := op.Spec.Storage.S3.Prefix, "tenant/db/uid-"+name; got != want {
+				t.Errorf("prefix = %q, want %q", got, want)
+			}
+			if got := mariadbRunTemplate(rendered, op).Storage.S3.Prefix; got != op.Spec.Storage.S3.Prefix {
+				t.Errorf("the Backup would record prefix %q, the dump is under %q", got, op.Spec.Storage.S3.Prefix)
+			}
+		}
+		if rendered.Storage.S3.Prefix != "tenant/db/" {
+			t.Errorf("the rendered strategy changed: %q", rendered.Storage.S3.Prefix)
+		}
+	})
+
+	t.Run("maxRetention keeps the shared prefix it prunes", func(t *testing.T) {
+		withRetention := *rendered
+		withRetention.MaxRetention = &metav1.Duration{Duration: 24 * time.Hour}
+		op, err := reconcilerWithLister(t, &fakeS3Lister{}).ensureMariaDBBackup(ctx, job("a"), &withRetention)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op.Spec.Storage.S3.Prefix != "tenant/db/" || op.Annotations[mariadbOwnFolderAnnotation] != "" {
+			t.Errorf("prefix %q, annotations %v; want the shared prefix", op.Spec.Storage.S3.Prefix, op.Annotations)
+		}
+	})
+
+	t.Run("the dump in the folder is taken whatever the clocks say", func(t *testing.T) {
+		created := time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC)
+		s3 := newRenderedMariaDBTemplate().Storage.S3
+		s3.Prefix = "tenant/db/uid-a"
+		op := operatorBackupStoringTo(t, s3, created)
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+		first := dumpKey("tenant/db/uid-a/", created.Add(time.Hour), "gzip")
+		retried := dumpKey("tenant/db/uid-a/", created.Add(2*time.Hour), "gzip")
+		l := &fakeS3Lister{objects: []s3ObjectInfo{{Key: retried, Size: 2}, {Key: first, Size: 1}}}
+		dump, err := reconcilerWithLister(t, l, s3CredsSecret("tenant", "creds")).attributedMariaDBDump(ctx, op, created.Add(time.Minute))
+		if err != nil || dump.Key != retried {
+			t.Errorf("dump = %q, %v; want the last one, %q", dump.Key, err, retried)
+		}
+		_, err = reconcilerWithLister(t, &fakeS3Lister{}, s3CredsSecret("tenant", "creds")).attributedMariaDBDump(ctx, op, created.Add(time.Minute))
+		if !errors.Is(err, errMariaDBDumpNotFound) {
+			t.Errorf("an empty folder: %v, want %v", err, errMariaDBDumpNotFound)
+		}
+	})
 }

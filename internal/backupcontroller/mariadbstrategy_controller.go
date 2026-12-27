@@ -484,6 +484,12 @@ func (r *BackupJobReconciler) ensureMariaDBBackup(ctx context.Context, j *backup
 		return nil, err
 	}
 
+	var annotations map[string]string
+	if mariadbGetsOwnFolder(rendered) {
+		storage.S3.Prefix = mariadbOperatorS3Prefix(storage.S3.Prefix) + string(j.UID)
+		annotations = map[string]string{mariadbOwnFolderAnnotation: "true"}
+	}
+
 	obj := &mariadbtypes.Backup{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:    j.Namespace,
@@ -492,6 +498,7 @@ func (r *BackupJobReconciler) ensureMariaDBBackup(ctx context.Context, j *backup
 				backupsv1alpha1.OwningJobNameLabel:      j.Name,
 				backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
 			},
+			Annotations: annotations,
 		},
 		Spec: mariadbtypes.BackupSpec{
 			MariaDBRef:   mariadbtypes.MariaDBObjectRef{Name: mariadbNameForApp(j.Spec.ApplicationRef.Name)},
@@ -511,6 +518,15 @@ func (r *BackupJobReconciler) ensureMariaDBBackup(ctx context.Context, j *backup
 		return nil, err
 	}
 	return obj, nil
+}
+
+// mariadbGetsOwnFolder reports whether a run writes into a folder of its own
+// under the prefix of the strategy, so that its dump cannot be mistaken for
+// the dump of another run. With maxRetention the runs keep sharing the prefix:
+// mariadb-operator prunes the old dumps it finds under the prefix of the run,
+// and would find none.
+func mariadbGetsOwnFolder(rendered *strategyv1alpha1.MariaDBTemplate) bool {
+	return rendered.Storage.S3 != nil && (rendered.MaxRetention == nil || rendered.MaxRetention.Duration == 0)
 }
 
 // findMariaDBBackupForJob returns the k8s.mariadb.com/Backup labelled with
@@ -637,7 +653,12 @@ func (r *BackupJobReconciler) createMariaDBBackupArtifact(
 	if uri := driverMD[mariadbStorageURIKey]; uri != "" {
 		status.Artifact = &backupsv1alpha1.BackupArtifact{URI: uri}
 		if probe {
-			if dump, ok := r.attributedMariaDBDump(ctx, mdbBackup, takenAt.Time); ok {
+			dump, err := r.attributedMariaDBDump(ctx, mdbBackup, takenAt.Time)
+			switch {
+			case errors.Is(err, errMariaDBDumpNotFound), errors.Is(err, errMariaDBDumpAmbiguous):
+				// A restore would refuse this Backup, so it must not be Ready.
+				return nil, fmt.Errorf("the backup cannot be restored: %w; take a new one", err)
+			case err == nil:
 				status.Artifact.SizeBytes = dump.Size
 				driverMD[mariadbDumpFileKey] = dump.Name
 				driverMD[mariadbDumpTimeKey] = dump.Timestamp.UTC().Format(time.RFC3339)

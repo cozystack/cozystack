@@ -21,6 +21,11 @@ import (
 // the object store's clock, neither of which is the apiserver's.
 const mariadbSizeProbeClockSkew = time.Minute
 
+// mariadbOwnFolderAnnotation marks an operator Backup whose S3 prefix no other
+// run writes under. Runs created before that share the prefix of their
+// application and are told apart by time.
+const mariadbOwnFolderAnnotation = "backups.cozystack.io/own-folder"
+
 var (
 	errMariaDBDumpNotFound  = errors.New("no dump in the bucket belongs to the operator Backup")
 	errMariaDBDumpAmbiguous = errors.New("the dump of the operator Backup cannot be told apart from another run's")
@@ -40,18 +45,18 @@ type mariadbDump struct {
 }
 
 // attributedMariaDBDump returns the dump mariadb-operator uploaded for
-// mdbBackup. ok is false when the dump cannot be found or told apart, and
-// the Backup then reports neither a size nor a dump: an unknown dump must
-// not be reported as a measured one.
-func (r *BackupJobReconciler) attributedMariaDBDump(ctx context.Context, mdbBackup *mariadbtypes.Backup, completedAt time.Time) (dump mariadbDump, ok bool) {
+// mdbBackup. An error other than errMariaDBDumpNotFound and
+// errMariaDBDumpAmbiguous means that the storage could not be read, and the
+// Backup then reports neither a size nor a dump: an unknown dump must not be
+// reported as a measured one.
+func (r *BackupJobReconciler) attributedMariaDBDump(ctx context.Context, mdbBackup *mariadbtypes.Backup, completedAt time.Time) (mariadbDump, error) {
 	ctx, cancel := context.WithTimeout(ctx, artifactSizeProbeTimeout)
 	defer cancel()
 	dump, err := findMariaDBDump(ctx, r.objectStore(), mdbBackup, completedAt)
 	if err != nil {
 		getLogger(ctx).Info("MariaDB dump not attributed; leaving its size and name unset", "backup", mdbBackup.Name, "error", err)
-		return mariadbDump{}, false
 	}
-	return dump, true
+	return dump, err
 }
 
 // findMariaDBDump lists the bucket mdbBackup wrote to and returns the one
@@ -76,9 +81,13 @@ func findMariaDBDumpWith(ctx context.Context, lister s3ObjectLister, reader clie
 	if s3 == nil {
 		return mariadbDump{}, errors.New("the operator Backup does not store to S3")
 	}
-	others, err := neighbourMariaDBRuns(ctx, reader, mdbBackup, withUnfinished)
-	if err != nil {
-		return mariadbDump{}, fmt.Errorf("list operator Backups: %w", err)
+	ownFolder := mdbBackup.Annotations[mariadbOwnFolderAnnotation] == "true"
+	var others []mariadbRun
+	if !ownFolder {
+		var err error
+		if others, err = neighbourMariaDBRuns(ctx, reader, mdbBackup, withUnfinished); err != nil {
+			return mariadbDump{}, fmt.Errorf("list operator Backups: %w", err)
+		}
 	}
 	// Non-recursive, as mariadb-operator lists it: the default prefix is also
 	// the default CNPG destinationPath, so an app of each kind with the same
@@ -88,8 +97,27 @@ func findMariaDBDumpWith(ctx context.Context, lister s3ObjectLister, reader clie
 	if err != nil {
 		return mariadbDump{}, fmt.Errorf("list s3://%s/%s: %w", s3.Bucket, prefix, err)
 	}
+	if ownFolder {
+		return newestMariaDBDump(objects, prefix)
+	}
 	own := newMariaDBRun(mdbBackup, mdbBackup.CreationTimestamp.Time, completedAt)
 	return matchMariaDBDump(objects, prefix, own, others)
+}
+
+// newestMariaDBDump returns the last dump in the folder of one run. There is
+// more than one when the backup pod failed after its upload and was run again.
+func newestMariaDBDump(objects []s3ObjectInfo, prefix string) (mariadbDump, error) {
+	var newest mariadbDump
+	for _, obj := range objects {
+		name := strings.TrimPrefix(obj.Key, prefix)
+		if ts, ok := parseMariaDBLogicalBackupFile(name); ok && (newest.Key == "" || ts.After(newest.Timestamp)) {
+			newest = mariadbDump{Key: obj.Key, Name: name, Timestamp: ts, Size: obj.Size, LastModified: obj.LastModified}
+		}
+	}
+	if newest.Key == "" {
+		return mariadbDump{}, errMariaDBDumpNotFound
+	}
+	return newest, nil
 }
 
 // mariadbDumpExists reports whether the dump file name is still in the
