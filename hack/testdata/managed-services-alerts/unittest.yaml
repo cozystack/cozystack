@@ -66,20 +66,20 @@ tests:
   - name: memory stays close to the limit
     interval: 1m
     input_series:
-      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cache-0", container="redis", image="redis", node="node-a"}'
+      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", image="redis", node="node-a"}'
         values: '95x40'
       # The cgroup of the whole pod has no container label.
-      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cache-1", container="", image="", node="node-a"}'
+      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="", image="", node="node-a"}'
         values: '99x40'
-      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cache-1", container="redis", image="redis", node="node-a"}'
+      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="redis", image="redis", node="node-a"}'
         values: '40x40'
-      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cache-0", container="redis", resource="memory", unit="byte", node="node-a"}'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", resource="memory", unit="byte", node="node-a"}'
         values: '100x40'
-      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cache-1", container="redis", resource="memory", unit="byte", node="node-a"}'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="redis", resource="memory", unit="byte", node="node-a"}'
         values: '100x40'
-      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cache-0", label_apps_cozystack_io_application_kind="Redis", label_apps_cozystack_io_application_name="cache"}'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", label_apps_cozystack_io_application_kind="Valkey", label_apps_cozystack_io_application_name="cache"}'
         values: '1x40'
-      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cache-1", label_apps_cozystack_io_application_kind="Redis", label_apps_cozystack_io_application_name="cache"}'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", label_apps_cozystack_io_application_kind="Valkey", label_apps_cozystack_io_application_name="cache"}'
         values: '1x40'
     alert_rule_test:
       - eval_time: 10m
@@ -92,15 +92,15 @@ tests:
           - exp_labels:
               cluster: cozystack
               namespace: tenant-a
-              pod: rfr-redis-cache-0
-              application_kind: Redis
+              pod: rfr-valkey-cache-0
+              application_kind: Valkey
               application_name: cache
               severity: warning
               service: managed-services
-              exported_instance: tenant-a/rfr-redis-cache-0
+              exported_instance: tenant-a/rfr-valkey-cache-0
             exp_annotations:
               summary: A managed service uses more than 90% of its memory limit.
-              description: Pod rfr-redis-cache-0 of Redis tenant-a/cache has used more than 90% of its memory limit for 15 minutes.
+              description: Pod rfr-valkey-cache-0 of Valkey tenant-a/cache has used more than 90% of its memory limit for 15 minutes.
 
   - name: one replica is down, the other and a job are not of interest
     interval: 1m

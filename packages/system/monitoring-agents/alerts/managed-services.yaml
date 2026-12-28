@@ -3,7 +3,9 @@
 # VMAlert evaluates them for every tenant, with or without Monitoring, on the
 # series platformSeries keeps. application_kind and application_name come from
 # the lineage labels of the pod or PVC. The observability proxy serves the state
-# of this group, by its name, under the alerts root of a namespace.
+# of this group, by its name, under the alerts root of a namespace. The
+# platform's Alertmanager drops those its operators already get from the
+# Kube* rules (packages/system/monitoring/templates/alertmanager).
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -26,7 +28,7 @@ spec:
         max by (cluster, namespace, persistentvolumeclaim, application_kind, application_name) (
           label_replace(
             label_replace(
-              kube_persistentvolumeclaim_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis"},
+              kube_persistentvolumeclaim_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
               "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
             ),
             "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
@@ -55,7 +57,7 @@ spec:
         max by (cluster, namespace, persistentvolumeclaim, application_kind, application_name) (
           label_replace(
             label_replace(
-              kube_persistentvolumeclaim_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis"},
+              kube_persistentvolumeclaim_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
               "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
             ),
             "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
@@ -84,7 +86,7 @@ spec:
         max by (cluster, namespace, pod, application_kind, application_name) (
           label_replace(
             label_replace(
-              kube_pod_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis"},
+              kube_pod_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
               "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
             ),
             "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
@@ -113,7 +115,7 @@ spec:
         max by (cluster, namespace, pod, application_kind, application_name) (
           label_replace(
             label_replace(
-              kube_pod_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis"},
+              kube_pod_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
               "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
             ),
             "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
