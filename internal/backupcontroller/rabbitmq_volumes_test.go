@@ -834,6 +834,43 @@ func TestReconcileRabbitmqRestore_VolumesJobDeleted(t *testing.T) {
 	}
 }
 
+// A deleted RestoreJob can outlive our finalizer, held by one of somebody else.
+func TestReconcileRabbitmqRestore_VolumesForeignFinalizer(t *testing.T) {
+	ctx := context.Background()
+	x := newRmqRestore(t, 3, nil)
+	x.until(rabbitmqStepStart)
+	x.rj.Finalizers = []string{"example.com/hold"}
+	if err := x.r.Update(ctx, x.rj); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.r.Delete(ctx, x.rj); err != nil {
+		t.Fatal(err)
+	}
+	for range 60 {
+		if x.state().Step == "" {
+			break
+		}
+		x.tick()
+	}
+	if step := x.state().Step; step != "" {
+		t.Fatalf("the restore is left at step %q", step)
+	}
+	playCluster(t, x.r.Client, true)
+	x.works("old")
+
+	before, calls := x.sts().ResourceVersion, x.brokers.order()
+	if err := x.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if after := x.sts().ResourceVersion; after != before {
+		t.Errorf("the StatefulSet was changed after the restore had been undone")
+	}
+	if again := x.brokers.order(); again != calls {
+		t.Errorf("the brokers were called after the restore had been undone: %q, then %q", calls, again)
+	}
+	x.works("old")
+}
+
 // Nor must the Backup or the strategy going away.
 func TestReconcileRabbitmqRestore_VolumesBackupDeleted(t *testing.T) {
 	x := newRmqRestore(t, 3, nil)
