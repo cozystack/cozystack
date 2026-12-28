@@ -17,6 +17,8 @@ templates:
   - templates/strategy-altinity-default.yaml
   - templates/strategy-mongodb-default.yaml
   - templates/strategy-rabbitmq-default.yaml
+  - templates/strategy-rabbitmq-messages.yaml
+  - templates/backupclass-rabbitmq-messages.yaml
   - templates/strategy-redis-default.yaml
   - templates/strategy-kafka-default.yaml
   - templates/strategy-foundationdb-default.yaml
@@ -335,19 +337,52 @@ tests:
             value: "true"
         template: templates/strategy-rabbitmq-default.yaml
 
+  - it: "rabbitmq with messages has a class of its own and waits for the bucket name like the others"
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-rabbitmq-messages.yaml
+      - equal:
+          path: spec.strategies[0].strategyRef.name
+          value: cozy-rabbitmq-messages
+        template: templates/backupclass-rabbitmq-messages.yaml
+
+  - it: "the rabbitmq messages strategy limits the pause and stores a prefix"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      backupStrategyController.rabbitmqMaxPauseSeconds: 45
+      backupStrategyController.rabbitmqVolumeSnapshotClass: fast
+    asserts:
+      - equal:
+          path: metadata.name
+          value: cozy-rabbitmq-messages
+        template: templates/strategy-rabbitmq-messages.yaml
+      - equal:
+          path: spec.volumes
+          value:
+            maxPauseSeconds: 45
+            volumeSnapshotClassName: fast
+        template: templates/strategy-rabbitmq-messages.yaml
+      - equal:
+          path: spec.artifactURITemplate
+          value: "s3://test-bucket/{{ .Release.Namespace }}/{{ .Release.Name }}/{{ .BackupName }}/volumes"
+        template: templates/strategy-rabbitmq-messages.yaml
+
   # The users of the broker being restored into stay as they are, so the import
   # must send the filtered export, never the stored one.
   - it: "the rabbitmq restore imports no users"
     set:
       backupStorage.bucketNameOverride: test-bucket
-    template: templates/strategy-rabbitmq-default.yaml
+    templates:
+      - templates/strategy-rabbitmq-default.yaml
+      - templates/strategy-rabbitmq-messages.yaml
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: 'del\(\.users\)'
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: '-X POST "\$\{api\}" --data-binary @/tmp/import\.json'
+          pattern: '-X POST "\$\{broker_api\}/definitions" --data-binary @/tmp/import\.json'
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: '--data-binary @/tmp/definitions\.json'

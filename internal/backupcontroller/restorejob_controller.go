@@ -58,6 +58,16 @@ type RestoreJobReconciler struct {
 	// SetupWithManager.
 	APIReader client.Reader
 
+	// execPod runs a command in a RabbitMQ broker. Wired in SetupWithManager.
+	execPod podExecutor
+	// mayAccess asks whether the driver has a right it is given per RabbitMQ
+	// application. Wired in SetupWithManager.
+	mayAccess accessReviewer
+
+	// StateNamespace is where the controller runs. It keeps there what users of
+	// an application must not be able to change.
+	StateNamespace string
+
 	// newS3ObjectLister overrides the S3 client used to check that a
 	// backup's object still exists; nil means a real minio client. Set by
 	// unit tests.
@@ -87,6 +97,10 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// must not block finalizer removal, otherwise the RestoreJob would be
 	// stuck in Terminating forever.
 	if !restoreJob.DeletionTimestamp.IsZero() {
+		// The brokers it stopped are started before it goes.
+		if done, err := r.undoRabbitmqRestore(ctx, restoreJob); err != nil || !done {
+			return ctrl.Result{RequeueAfter: rabbitmqPollInterval}, err
+		}
 		if controllerutil.ContainsFinalizer(restoreJob, restoreJobFinalizer) {
 			r.cleanupOnDelete(ctx, restoreJob)
 			controllerutil.RemoveFinalizer(restoreJob, restoreJobFinalizer)
@@ -127,6 +141,12 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
 		logger.V(1).Info("RestoreJob terminal on the apiserver ahead of the cache, skipping", "phase", restoreJob.Status.Phase)
 		return ctrl.Result{}, nil
+	}
+
+	if restoreJobStarted(restoreJob) {
+		if begun, res, err := r.continueRabbitmqRestore(ctx, restoreJob); begun || err != nil {
+			return res, err
+		}
 	}
 
 	// Step 1: Fetch the referenced Backup
@@ -227,6 +247,7 @@ func (r *RestoreJobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Clientset, err = kubernetes.NewForConfig(cfg); err != nil {
 		return err
 	}
+	r.execPod, r.mayAccess = newPodExecutor(cfg, r.Clientset), newAccessReviewer(r.Clientset)
 	var h *http.Client
 	if h, err = rest.HTTPClientFor(cfg); err != nil {
 		return err

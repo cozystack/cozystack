@@ -3,6 +3,7 @@ package backupcontroller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -253,6 +254,14 @@ func (r *BackupJobReconciler) reconcileRabbitmq(ctx context.Context, j *backupsv
 		return ctrl.Result{}, err
 	}
 
+	taken, err := r.backupNameTaken(ctx, j)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if taken {
+		return r.failRabbitmqVolumes(ctx, j, "", nil, errBackupNameTaken.Error())
+	}
+
 	// Precondition: defer until the RabbitmqCluster reports every replica ready,
 	// so an export against an unreachable management API surfaces a precise
 	// Ready=False wait instead of a Job that starts and fails.
@@ -266,6 +275,10 @@ func (r *BackupJobReconciler) reconcileRabbitmq(ctx context.Context, j *backupsv
 		notReady = fmt.Sprintf("RabbitmqCluster %s/%s not found yet", j.Namespace, clusterName)
 	} else {
 		notReady = rabbitmqNotReadyMessage(cluster)
+	}
+	// Once the snapshots are cut, storing them does not need the brokers.
+	if storing := strategy.Spec.Volumes != nil && rabbitmqVolumesStep(j) != ""; storing {
+		notReady = ""
 	}
 	if notReady != "" {
 		// Bounded: a broker that never reaches AllReplicasReady (PVC stuck
@@ -289,6 +302,17 @@ func (r *BackupJobReconciler) reconcileRabbitmq(ctx context.Context, j *backupsv
 		rabbitmqRenderContext(app, j.Spec.ApplicationRef.Name, j.Namespace, rabbitmqModeBackup, j.Name, "", resolved.Parameters, nil))
 	if err != nil {
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to render Rabbitmq strategy artifact URI: %v", err))
+	}
+	if strategy.Spec.Volumes != nil {
+		if artifactURI == "" {
+			return r.markBackupJobFailed(ctx, j, "the Rabbitmq strategy backs up volumes and has no artifactURITemplate to store them at")
+		}
+		// A folder of its own, whatever happened to a run of the same name.
+		artifactURI = strings.TrimSuffix(artifactURI, "/") + "/" + string(j.UID)
+		if rabbitmqVolumesStep(j) == "" {
+			return r.startRabbitmqVolumes(ctx, j, strategy.Spec.Volumes)
+		}
+		return r.storeRabbitmqVolumes(ctx, j, resolved, strategy, app, artifactURI)
 	}
 	renderCtx := rabbitmqRenderContext(app, j.Spec.ApplicationRef.Name, j.Namespace, rabbitmqModeBackup, j.Name, artifactURI, resolved.Parameters, nil)
 	rendered, err := renderRabbitmqTemplate(strategy.Spec.Template, renderCtx)
@@ -471,27 +495,55 @@ func (r *BackupJobReconciler) createRabbitmqBackupArtifact(
 	resolved *ResolvedBackupConfig,
 	artifactURI string,
 ) (*backupsv1alpha1.Backup, error) {
-	driverMD := map[string]string{}
+	var artifact *backupsv1alpha1.BackupArtifact
+	if artifactURI != "" {
+		artifact = &backupsv1alpha1.BackupArtifact{URI: artifactURI}
+	}
+	return r.createRabbitmqBackup(ctx, j, resolved, artifact, metav1.Now(), nil)
+}
+
+var errBackupNameTaken = errors.New("a Backup with the name of this BackupJob already exists; create a BackupJob with another name")
+
+// backupNameTaken reports whether the name of the BackupJob belongs to a Backup
+// another run made.
+func (r *BackupJobReconciler) backupNameTaken(ctx context.Context, j *backupsv1alpha1.BackupJob) (bool, error) {
+	existing := &backupsv1alpha1.Backup{}
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(j), existing); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return existing.Annotations[cnpgOwningJobUIDAnnotation] != string(j.UID), nil
+}
+
+func (r *BackupJobReconciler) createRabbitmqBackup(
+	ctx context.Context,
+	j *backupsv1alpha1.BackupJob,
+	resolved *ResolvedBackupConfig,
+	artifact *backupsv1alpha1.BackupArtifact,
+	takenAt metav1.Time,
+	driverMD map[string]string,
+) (*backupsv1alpha1.Backup, error) {
+	if driverMD == nil {
+		driverMD = map[string]string{}
+	}
 	for k, v := range resolved.Parameters {
 		driverMD[rabbitmqParamPrefix+k] = v
 	}
 
 	status := backupsv1alpha1.BackupStatus{
-		Phase: backupsv1alpha1.BackupPhaseReady,
-	}
-	if artifactURI != "" {
-		status.Artifact = &backupsv1alpha1.BackupArtifact{URI: artifactURI}
+		Phase:    backupsv1alpha1.BackupPhaseReady,
+		Artifact: artifact,
 	}
 
 	backup := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      j.Name,
-			Namespace: j.Namespace,
+			Name:        j.Name,
+			Namespace:   j.Namespace,
+			Annotations: map[string]string{cnpgOwningJobUIDAnnotation: string(j.UID)},
 		},
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: j.Spec.ApplicationRef,
 			StrategyRef:    resolved.StrategyRef,
-			TakenAt:        metav1.Now(),
+			TakenAt:        takenAt,
 			DriverMetadata: driverMD,
 		},
 		Status: status,
@@ -507,16 +559,11 @@ func (r *BackupJobReconciler) createRabbitmqBackupArtifact(
 		if getErr := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backup.Name}, existing); getErr != nil {
 			return nil, getErr
 		}
-		// Adopt an existing Backup only when it describes the same application.
-		// A retained Backup whose BackupJob was reaped, then reused for a
-		// different application of the same name, would otherwise be reported as
-		// this run's success while describing something else.
-		if existing.Spec.ApplicationRef.Kind != backup.Spec.ApplicationRef.Kind ||
-			existing.Spec.ApplicationRef.Name != backup.Spec.ApplicationRef.Name {
-			return nil, fmt.Errorf("existing Backup %s/%s belongs to a different application (%s/%s, not %s/%s)",
-				backup.Namespace, backup.Name,
-				existing.Spec.ApplicationRef.Kind, existing.Spec.ApplicationRef.Name,
-				backup.Spec.ApplicationRef.Kind, backup.Spec.ApplicationRef.Name)
+		// Only the Backup of this very run is adopted. A Backup outlives its
+		// BackupJob, and one left by another run of the same name describes
+		// other data.
+		if existing.Annotations[cnpgOwningJobUIDAnnotation] != string(j.UID) {
+			return nil, errBackupNameTaken
 		}
 		return existing, nil
 	}
@@ -578,6 +625,14 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 		return r.markRestoreJobFailed(ctx, restoreJob, err.Error())
 	}
 
+	// The data of a broker only opens under the names of the nodes that wrote
+	// it, so another application gets the definitions of such a backup.
+	hasVolumes := rabbitmqBackupHasVolumes(backup)
+	otherTarget := targetAppName != backup.Spec.ApplicationRef.Name
+	if hasVolumes && otherTarget && !rabbitmqBackupHasDefinitions(backup) {
+		return r.markRestoreJobFailed(ctx, restoreJob, "this backup holds messages without the definitions and can only be restored into the application it was taken from; nothing was changed")
+	}
+
 	if restoreJob.Status.StartedAt == nil {
 		fresh := &backupsv1alpha1.RestoreJob{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: restoreJob.Namespace, Name: restoreJob.Name}, fresh); err != nil {
@@ -616,6 +671,13 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 		return ctrl.Result{}, err
 	}
 
+	// Before the check below: it is this that may keep the brokers stopped.
+	if done, err := r.undoOrphanedRabbitmqRestore(ctx, restoreJob, rabbitmqClusterName(targetAppName)); err != nil {
+		return ctrl.Result{}, err
+	} else if !done {
+		return r.requeueRabbitmqRestoreWaiting(ctx, restoreJob, "RollingBack", "a RestoreJob removed before it finished left the application on hold; putting that right first")
+	}
+
 	// Precondition: the TARGET broker must be ready to accept a definitions
 	// import. Same gate as backup, on the restore target's cluster.
 	cluster := &rabbitmqtypes.RabbitmqCluster{}
@@ -638,6 +700,10 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 		return r.requeueRabbitmqRestoreWaiting(ctx, restoreJob, "RabbitMQClusterNotReady", notReady)
 	}
 
+	if hasVolumes && !otherTarget {
+		return r.fillRabbitmqVolumes(ctx, restoreJob, backup, strategy, app, targetAppName)
+	}
+
 	renderCtx := rabbitmqRenderContext(app, targetAppName, targetNamespace, rabbitmqModeRestore, backup.Name, artifactURI, rabbitmqBackupParameters(backup), backup)
 	rendered, err := renderRabbitmqTemplate(strategy.Spec.Template, renderCtx)
 	if err != nil {
@@ -658,6 +724,10 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 
 	switch jobConditionState(batchJob) {
 	case batchv1.JobComplete:
+		message := "RabbitMQ definitions restore Job completed"
+		if hasVolumes {
+			message += "; the messages are not restored, they only go into the application the backup was taken from"
+		}
 		now := metav1.Now()
 		restoreJob.Status.CompletedAt = &now
 		restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
@@ -665,7 +735,7 @@ func (r *RestoreJobReconciler) reconcileRabbitmqRestore(ctx context.Context, res
 			Type:    "Ready",
 			Status:  metav1.ConditionTrue,
 			Reason:  "RestoreCompleted",
-			Message: "RabbitMQ definitions restore Job completed",
+			Message: message,
 		})
 		if err := r.Status().Update(ctx, restoreJob); err != nil {
 			return ctrl.Result{}, err
@@ -693,8 +763,11 @@ func (r *RestoreJobReconciler) requeueRabbitmqRestoreWaiting(ctx context.Context
 		Reason:  reason,
 		Message: message,
 	})
-	if err := r.Status().Update(ctx, restoreJob); err != nil {
-		return ctrl.Result{}, err
+	// undoOrphanedRabbitmqRestore stands in for one that is gone.
+	if restoreJob.ResourceVersion != "" {
+		if err := r.Status().Update(ctx, restoreJob); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	return ctrl.Result{RequeueAfter: rabbitmqPollInterval}, nil
 }

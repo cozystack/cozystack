@@ -142,11 +142,12 @@ func newRabbitmqTestEnv(t *testing.T, app *unstructured.Unstructured, builder *c
 		Scheme:     testScheme,
 		Recorder:   record.NewFakeRecorder(10),
 	}, &RestoreJobReconciler{
-		Client:     c,
-		Interface:  dynamicClient,
-		RESTMapper: restMapper,
-		Scheme:     testScheme,
-		Recorder:   record.NewFakeRecorder(10),
+		StateNamespace: "cozy-backups",
+		Client:         c,
+		Interface:      dynamicClient,
+		RESTMapper:     restMapper,
+		Scheme:         testScheme,
+		Recorder:       record.NewFakeRecorder(10),
 	}
 }
 

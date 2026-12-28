@@ -1,0 +1,74 @@
+suite: rights of the backup driver
+
+templates:
+  - templates/backup-rbac.yaml
+
+release:
+  name: rabbitmq-test
+  namespace: tenant-test
+
+tests:
+  - it: names every object of this release and no other
+    set:
+      replicas: 3
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["pods/exec"]
+              verbs: ["create"]
+              resourceNames: ["rabbitmq-test-server-0", "rabbitmq-test-server-1", "rabbitmq-test-server-2"]
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["patch"]
+              resourceNames: ["rabbitmq-test-server-0", "rabbitmq-test-server-1", "rabbitmq-test-server-2"]
+            - apiGroups: [""]
+              resources: ["services"]
+              verbs: ["patch"]
+              resourceNames: ["rabbitmq-test"]
+            - apiGroups: ["apps"]
+              resources: ["statefulsets"]
+              verbs: ["patch"]
+              resourceNames: ["rabbitmq-test-server"]
+            - apiGroups: ["rabbitmq.com"]
+              resources: ["rabbitmqclusters"]
+              verbs: ["patch"]
+              resourceNames: ["rabbitmq-test"]
+
+  - it: follows the number of brokers
+    set:
+      replicas: 1
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules[0].resourceNames
+          value: ["rabbitmq-test-server-0"]
+
+  - it: binds the Role to the backup driver
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: rabbitmq-test-backup
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: backupstrategy-controller
+              namespace: cozy-backup-controller
+
+  # Without names a rule covers every object of the namespace.
+  - it: grants nothing without brokers
+    set:
+      replicas: 0
+    asserts:
+      - hasDocuments:
+          count: 0

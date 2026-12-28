@@ -18,7 +18,7 @@ render_script() {
   mkdir -p "$sandbox/s3-ca"
   helm template t "$CHART" -n cozy-backup-controller \
     --set backupStorage.bucketNameOverride=test-bucket \
-    | yq eval 'select(.kind == "Rabbitmq") | .spec.template.spec.containers[0].args[0]' - \
+    | yq eval 'select(.kind == "Rabbitmq" and .metadata.name == "cozy-default-rabbitmq") | .spec.template.spec.containers[0].args[0]' - \
     | sed -e "s#/etc/s3-ca#${sandbox}/s3-ca#g" \
           -e "s#/tmp/definitions.json#${sandbox}/definitions.json#g" > "$out"
   [ -s "$out" ] || return 1

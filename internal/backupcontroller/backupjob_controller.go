@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -43,6 +44,12 @@ type BackupJobReconciler struct {
 	// newS3ObjectLister overrides the S3 client used to measure artifact
 	// sizes; nil means a real minio client. Set by unit tests.
 	newS3ObjectLister func(conn s3Connection) (s3ObjectLister, error)
+
+	// execPod runs a command in a RabbitMQ broker. Wired in SetupWithManager.
+	execPod podExecutor
+	// mayAccess asks whether the driver has a right it is given per RabbitMQ
+	// application. Wired in SetupWithManager.
+	mayAccess accessReviewer
 
 	// now is a test seam for the clock that paces Velero deletion retries.
 	now func() time.Time
@@ -273,6 +280,11 @@ func (r *BackupJobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Interface, err = dynamic.NewForConfig(cfg); err != nil {
 		return err
 	}
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	r.execPod, r.mayAccess = newPodExecutor(cfg, clientset), newAccessReviewer(clientset)
 	var h *http.Client
 	if h, err = rest.HTTPClientFor(cfg); err != nil {
 		return err

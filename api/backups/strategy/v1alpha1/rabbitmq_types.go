@@ -33,8 +33,8 @@ const (
 // DEFINITIONS (vhosts, users, permissions, queues, exchanges, bindings,
 // policies, parameters) via the management HTTP API, run as a one-shot
 // batch/v1.Job per BackupJob / RestoreJob. Message payloads are out of scope -
-// RabbitMQ has no consistent online export of them, so a full-data backup is a
-// Velero volume snapshot, not this strategy. The driver gates on the target
+// RabbitMQ has no consistent online export of them - unless spec.volumes makes
+// the strategy back up the brokers' volumes. The driver gates on the target
 // RabbitmqCluster being ready, wraps the templated PodTemplateSpec in a Job,
 // and records the stored object on the Cozystack Backup artifact.
 //
@@ -102,6 +102,49 @@ type RabbitmqSpec struct {
 	// restore (the recorded value is used instead).
 	// +optional
 	ArtifactURITemplate string `json:"artifactURITemplate,omitempty"`
+
+	// Volumes makes the strategy back up the brokers' volumes, with the
+	// messages in them, instead of the definitions. See RabbitmqVolumes.
+	// +optional
+	Volumes *RabbitmqVolumes `json:"volumes,omitempty"`
+}
+
+// RabbitmqVolumes configures a backup of the brokers' volumes.
+//
+// The driver closes every client connection, snapshots the volume of each
+// broker, and lets the clients back in as soon as the snapshots are cut.
+// Template then runs once per broker, in "backup" mode, to store the contents
+// of a volume made from its snapshot. On restore it runs once per broker in
+// "restore" mode to fill a new volume, and only when all of them are filled
+// the driver stops the brokers and exchanges their volumes. The driver mounts
+// the volume at /data in the first container, runs the Pod under the brokers'
+// Pod security context, and adds to the context of Template:
+//
+//	.Node   - the broker's ordinal; ArtifactURI is one prefix for all of them
+//	.Marker - the content of /data/.cozystack-backup, which tells a volume that
+//	          holds this backup from an empty one. Template must check it in
+//	          both modes.
+//
+// The volumes are restored only into the application the backup was taken from:
+// a broker's data is bound to the names of the cluster's nodes. For any other
+// application Template runs once, in "restore" mode without .Node and without a
+// volume, to import the definitions. It can do so if in "backup" mode it stored
+// them as definitions.json under ArtifactURI; a backup without that object is
+// refused for another application.
+type RabbitmqVolumes struct {
+	// VolumeSnapshotClassName is the VolumeSnapshotClass of the snapshots. The
+	// cluster's default class for the volumes' CSI driver is used if empty.
+	// +optional
+	VolumeSnapshotClassName string `json:"volumeSnapshotClassName,omitempty"`
+
+	// MaxPauseSeconds limits the time clients are kept out. A backup whose
+	// snapshots are not cut by then fails. The brokers count this time
+	// themselves, so they open even if the driver is gone.
+	// +kubebuilder:default:=30
+	// +kubebuilder:validation:Minimum=5
+	// +kubebuilder:validation:Maximum=300
+	// +optional
+	MaxPauseSeconds int32 `json:"maxPauseSeconds,omitempty"`
 }
 
 // RabbitmqStatus reports observed state for the strategy CR.

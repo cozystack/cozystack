@@ -22,8 +22,8 @@ spec:
           DEFINITIONS (vhosts, users, permissions, queues, exchanges, bindings,
           policies, parameters) via the management HTTP API, run as a one-shot
           batch/v1.Job per BackupJob / RestoreJob. Message payloads are out of scope -
-          RabbitMQ has no consistent online export of them, so a full-data backup is a
-          Velero volume snapshot, not this strategy. The driver gates on the target
+          RabbitMQ has no consistent online export of them - unless spec.volumes makes
+          the strategy back up the brokers' volumes. The driver gates on the target
           RabbitmqCluster being ready, wraps the templated PodTemplateSpec in a Job,
           and records the stored object on the Cozystack Backup artifact.
 
@@ -93,6 +93,27 @@ spec:
                   checking it against the pod schema, and it is validated when the
                   driver creates the workload from it.
                 x-kubernetes-preserve-unknown-fields: true
+              volumes:
+                description: |-
+                  Volumes makes the strategy back up the brokers' volumes, with the
+                  messages in them, instead of the definitions. See RabbitmqVolumes.
+                properties:
+                  maxPauseSeconds:
+                    default: 30
+                    description: |-
+                      MaxPauseSeconds limits the time clients are kept out. A backup whose
+                      snapshots are not cut by then fails. The brokers count this time
+                      themselves, so they open even if the driver is gone.
+                    format: int32
+                    maximum: 300
+                    minimum: 5
+                    type: integer
+                  volumeSnapshotClassName:
+                    description: |-
+                      VolumeSnapshotClassName is the VolumeSnapshotClass of the snapshots. The
+                      cluster's default class for the volumes' CSI driver is used if empty.
+                    type: string
+                type: object
             required:
             - template
             type: object

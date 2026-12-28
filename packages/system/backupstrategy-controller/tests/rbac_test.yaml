@@ -1,0 +1,39 @@
+suite: cluster-wide rights of the controller
+
+templates:
+  - templates/rbac.yaml
+
+tests:
+  # The chart of each RabbitMQ application grants these for its own objects.
+  - it: does not reach into Pods, Services and StatefulSets of the whole cluster
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods/exec"]
+          any: true
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["services"]
+          any: true
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods"]
+            verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["statefulsets"]
+            verbs: ["get"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["rabbitmq.com"]
+            resources: ["rabbitmqclusters"]
+            verbs: ["get", "list", "watch"]
