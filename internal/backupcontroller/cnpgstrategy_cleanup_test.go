@@ -33,6 +33,12 @@ type fakeS3Folder struct {
 	conn      s3Connection
 }
 
+// ReadObject is not used by this driver; other drivers read objects through
+// the same interface.
+func (f *fakeS3Folder) ReadObject(context.Context, string, string, int64) ([]byte, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (f *fakeS3Folder) ListObjects(_ context.Context, bucket, prefix string, recursive bool) ([]s3ObjectInfo, error) {
 	if bucket != "bkt" || !recursive {
 		return nil, errors.New("unexpected listing")
