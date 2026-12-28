@@ -27,9 +27,8 @@ cozystackController:
     # and report DatapathContractUnavailable instead of attracting an
     # address nothing would serve.
     cozyProxyContractImplemented: false
-    # Allocate node ports on rendered LoadBalancer Services. Off unless the
-    # load balancer forwards through node ports (Hetzner RobotLB), matching
-    # the cozy-lib convention the charts follow.
+    # Allocate node ports on rendered LoadBalancer Services. The platform
+    # sets it where the load balancer forwards to node ports.
     allocateLoadBalancerNodePorts: false
   # GPUClass status and vGPU license copies in tenant namespaces. While it is
   # off, the controller deletes every license copy. On, it also serves GPU

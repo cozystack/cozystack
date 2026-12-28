@@ -1,0 +1,33 @@
+suite: cozy-lib.network.loadBalancerForwardsToNodePorts reads the platform signal
+
+templates:
+  - templates/tests/loadbalancer.yaml
+
+# The platform writes the key only when it is "true", so the absent key is the
+# common case, and a chart must keep what it rendered before there.
+
+tests:
+  - it: returns false when the platform injected nothing
+    asserts:
+      - equal: {path: 'data["forwards-to-node-ports"]', value: "false"}
+
+  - it: returns false when _cluster lacks the key
+    set:
+      _cluster:
+        load-balancer-class: ""
+    asserts:
+      - equal: {path: 'data["forwards-to-node-ports"]', value: "false"}
+
+  - it: returns true when the platform publishes "true"
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "true"
+    asserts:
+      - equal: {path: 'data["forwards-to-node-ports"]', value: "true"}
+
+  - it: returns false for any other value
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "false"
+    asserts:
+      - equal: {path: 'data["forwards-to-node-ports"]', value: "false"}
