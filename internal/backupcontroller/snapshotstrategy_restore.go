@@ -469,11 +469,13 @@ func (r *RestoreJobReconciler) upgradeRevertedReleases(ctx context.Context, rest
 	for _, name := range names {
 		if err := r.setHelmReleaseSuspended(ctx, ns, name, false); err != nil {
 			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to resume HelmRelease %s: %v", name, err))
-			return false, ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+			pending = append(pending, fmt.Sprintf("HelmRelease %s could not be resumed: %v", name, err))
+			continue
 		}
 		if err := r.forceHelmReleaseUpgrade(ctx, ns, name, token); err != nil {
 			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to request an upgrade of HelmRelease %s: %v", name, err))
-			return false, ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+			pending = append(pending, fmt.Sprintf("an upgrade of HelmRelease %s could not be requested: %v", name, err))
+			continue
 		}
 		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -484,9 +486,17 @@ func (r *RestoreJobReconciler) upgradeRevertedReleases(ctx context.Context, rest
 			return false, ctrl.Result{}, fmt.Errorf("get HelmRelease %s: %w", name, err)
 		}
 		ready, failed, message := helmReleaseOutcome(hr, token)
-		if failed {
+		// helm-controller retries a failed upgrade of an application release,
+		// so one failed attempt is not the outcome: ending the job on it
+		// would leave a VM halted over a release that upgrades a minute
+		// later. Only a release it gave up on ends the job at once.
+		if failed && unstructuredConditionTrue(hr, "Stalled") {
 			result, err := fail(fmt.Sprintf("the snapshot's data is back, but HelmRelease %s failed to upgrade: %s", name, message))
 			return false, result, err
+		}
+		if failed {
+			pending = append(pending, fmt.Sprintf("HelmRelease %s failed to upgrade: %s", name, message))
+			continue
 		}
 		if !ready {
 			pending = append(pending, fmt.Sprintf("HelmRelease %s: %s", name, message))

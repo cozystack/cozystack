@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -293,6 +294,12 @@ func (r *RestoreJobReconciler) cleanupUnfinishedNewDisk(ctx context.Context, res
 	ref := restoreJob.Spec.TargetApplicationRef
 	// An empty kind takes the Backup's, as resolveRestoreTarget reads it.
 	if ref == nil || (ref.Kind != "" && ref.Kind != vmDiskAppKind) || ref.Name == "" || restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded {
+		return nil
+	}
+	// A target that names the Backup's own disk is a revert in place, and
+	// the claim carrying this job's UID is then that disk's restored data.
+	// Only a revert goes through the preparation.
+	if meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondPreparationStarted) != nil {
 		return nil
 	}
 	if left := r.removeNewDisk(ctx, restoreJob, restoreJob.Namespace, ref.Name); left != "" {

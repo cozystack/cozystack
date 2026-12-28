@@ -166,6 +166,19 @@ func settleRelease(t *testing.T, r *RestoreJobReconciler, name string, ok bool) 
 	}
 }
 
+func editRelease(t *testing.T, r *RestoreJobReconciler, name string, edit func(*unstructured.Unstructured)) {
+	t.Helper()
+	ri := r.Resource(helmReleaseGVR).Namespace(snapNS)
+	hr, err := ri.Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get HelmRelease %s: %v", name, err)
+	}
+	edit(hr)
+	if _, err := ri.Update(context.Background(), hr, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update HelmRelease %s: %v", name, err)
+	}
+}
+
 // putDataVolume plays the release recreating a disk's DataVolume and CDI
 // taking it to a phase.
 func putDataVolume(t *testing.T, r *RestoreJobReconciler, name, phase string) {
@@ -730,9 +743,29 @@ func TestSnapshotRestore_DiskThatDoesNotComeUpKeepsTheCopy(t *testing.T) {
 		phase backupsv1alpha1.RestoreJobPhase
 		want  string
 	}{
-		{name: "the release fails", act: func(t *testing.T, r *RestoreJobReconciler) {
+		{name: "an upgrade attempt fails", act: func(t *testing.T, r *RestoreJobReconciler) {
 			settleRelease(t, r, "vm-disk-data", false)
+		}, phase: backupsv1alpha1.RestoreJobPhaseRunning},
+		{name: "the upgrade keeps failing", act: func(t *testing.T, r *RestoreJobReconciler) {
+			settleRelease(t, r, "vm-disk-data", false)
+			ageCondition(t, r, restoreCondDataRestored, revertCompletionDeadline+time.Minute)
 		}, phase: backupsv1alpha1.RestoreJobPhaseFailed, want: "HelmRelease vm-disk-data failed to upgrade"},
+		{name: "helm-controller gives the release up", act: func(t *testing.T, r *RestoreJobReconciler) {
+			settleRelease(t, r, "vm-disk-data", false)
+			editRelease(t, r, "vm-disk-data", func(hr *unstructured.Unstructured) {
+				conds, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
+				_ = unstructured.SetNestedSlice(hr.Object, append(conds, map[string]any{"type": "Stalled", "status": "True"}), "status", "conditions")
+			})
+		}, phase: backupsv1alpha1.RestoreJobPhaseFailed, want: "HelmRelease vm-disk-data failed to upgrade"},
+		{name: "the release cannot be resumed", act: func(t *testing.T, r *RestoreJobReconciler) {
+			editRelease(t, r, "vm-disk-data", func(hr *unstructured.Unstructured) {
+				_ = unstructured.SetNestedField(hr.Object, true, "spec", "suspend")
+			})
+			r.Interface.(*dynamicfake.FakeDynamicClient).PrependReactor("update", "helmreleases", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("apiserver is away")
+			})
+			ageCondition(t, r, restoreCondDataRestored, revertCompletionDeadline+time.Minute)
+		}, phase: backupsv1alpha1.RestoreJobPhaseFailed, want: "HelmRelease vm-disk-data could not be resumed"},
 		{name: "the claim is still being provisioned", act: func(t *testing.T, r *RestoreJobReconciler) {
 			settleRelease(t, r, "vm-disk-data", true)
 			putDataVolume(t, r, "vm-disk-data", "PendingPopulation")

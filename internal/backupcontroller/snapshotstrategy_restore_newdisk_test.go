@@ -299,6 +299,25 @@ func TestCleanupUnfinishedNewDisk_TargetWithoutKind(t *testing.T) {
 	}
 }
 
+// A target that names the Backup's own disk reverts it in place, and the
+// claim then carries the job's UID like the claim of a new disk does.
+func TestCleanupUnfinishedNewDisk_KeepsTheClaimOfARevertInPlace(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	target := &corev1.TypedLocalObjectReference{Kind: vmDiskAppKind, Name: "data"}
+	r := newSnapshotRestoreReconciler(append(diskClaim("data"), backup, snapshotRestoreJob("", target)), readyVolumeSnapshot(true), vmDisk("data", nil),
+		makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+	rj := runSnapshotRestore(t, r, backup, 10)
+	if pvc, err := getClaim(r, "vm-disk-data"); err != nil || !createdByRestoreJob(pvc, rj) {
+		t.Fatalf("the revert did not restore the claim: %v", err)
+	}
+	if err := r.cleanupUnfinishedNewDisk(context.Background(), rj); err != nil {
+		t.Fatalf("cleanupUnfinishedNewDisk: %v", err)
+	}
+	if _, err := getClaim(r, "vm-disk-data"); err != nil {
+		t.Errorf("the restored claim of the reverted disk was deleted: %v", err)
+	}
+}
+
 func TestRemoveNewDisk_ReportsWhatItCannotRead(t *testing.T) {
 	r, _ := newDiskFixture(nil)
 	refused := errors.New("apiserver unavailable")

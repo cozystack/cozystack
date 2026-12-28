@@ -54,6 +54,11 @@ spec:
           value: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . | quote }}
         - name: BACKUP_STORAGE_SYSTEM_NAMESPACES
           value: {{ .Values.backupStorage.systemNamespaces | join "," | quote }}
+        # Applies to every Snapshot strategy, an administrator's own included,
+        # so it depends neither on snapshot.enabled nor on the repair of
+        # the default objects.
+        - name: BACKUP_SNAPSHOTS_PER_APPLICATION
+          value: {{ .Values.snapshot.maxPerApplication | int | quote }}
         {{- if .Values.backupStorage.reconcileDefaultObjects }}
         # DefaultObjectsGate: the Strategy CRs and the Velero BSL are gated
         # on a `lookup` of the BucketClaim this same chart creates, so a
@@ -70,10 +75,6 @@ spec:
         - name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
           value: Snapshot/cozy-default-snapshot
         {{- end }}
-        # Applies to every Snapshot strategy, an administrator's own included,
-        # so it does not depend on snapshot.enabled.
-        - name: BACKUP_SNAPSHOTS_PER_APPLICATION
-          value: {{ .Values.snapshot.maxPerApplication | int | quote }}
         - name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAME
           value: {{ .Release.Name | quote }}
         - name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAMESPACE

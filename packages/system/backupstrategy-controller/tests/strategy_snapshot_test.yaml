@@ -114,6 +114,17 @@ tests:
             name: BACKUP_SNAPSHOTS_PER_APPLICATION
             value: "10"
 
+  - it: "the limit holds where the default objects are not repaired"
+    template: templates/deployment.yaml
+    set:
+      backupStorage.reconcileDefaultObjects: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_SNAPSHOTS_PER_APPLICATION
+            value: "10"
+
   - it: "takes and reverts snapshots: VolumeSnapshots, VM snapshots and restores, claims, new disks"
     # The driver goes through the dynamic client, which the Go unit tests run
     # with no authorization, so a missing verb only shows up on a cluster.
