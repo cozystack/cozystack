@@ -1551,6 +1551,10 @@ func TestMinioObjectRemover_ReturnsTheServersError(t *testing.T) {
 	}
 }
 
+func (f *fakeS3Bucket) ReadObject(context.Context, string, string, int64) ([]byte, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (f *fakeS3Bucket) StatObject(_ context.Context, _, key string) (int64, error) {
 	for _, o := range f.objects {
 		if o.Key == key {

@@ -6764,7 +6764,7 @@ func TestReconcileCNPGRestore_PinsTheRequestedBackup(t *testing.T) {
 	t.Run("targetImmediate follows the timeline of the backup", func(t *testing.T) {
 		rj := mkRestoreJob("")
 		rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"targetImmediate":true}`)}
-		for beginWal, want := range map[string]string{"0000001A0000000000000003": "26", "": "", "garbage": ""} {
+		for beginWal, want := range map[string]string{"000000010000000000000003": "1", "0000001A0000000000000003": "", "": "", "garbage": ""} {
 			source := mkCNPGBackup(backupID)
 			source.Status.BeginWal = beginWal
 			if b, _ := restoredBootstrapFor(t, source, rj.DeepCopy()); b.TargetTLI != want {

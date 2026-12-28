@@ -73,6 +73,20 @@ func (s objectStore) cnpgWALStored(ctx context.Context, namespace string, store 
 	if len(wal) != barmanWALNameLen {
 		return false, fmt.Errorf("%q is not a WAL file name", wal)
 	}
+	return s.cnpgArchived(ctx, namespace, store, func(path string) string { return barmanWALPrefix(path, serverName, wal) }, isBarmanWAL)
+}
+
+// cnpgBaseBackupStored reports whether the archive of serverName has the base
+// backup. barman-cloud writes backup.info after everything else of it.
+func (s objectStore) cnpgBaseBackupStored(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate, serverName, backupID string) (bool, error) {
+	return s.cnpgArchived(ctx, namespace, store,
+		func(path string) string { return barmanBaseBackupPrefix(path, serverName, backupID) + "backup.info" },
+		func(key, prefix string) bool { return key == prefix })
+}
+
+// cnpgArchived reports whether the archive has an object that starts with the
+// prefix of its path and matches.
+func (s objectStore) cnpgArchived(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate, prefixAt func(path string) string, match func(key, prefix string) bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, artifactSizeProbeTimeout)
 	defer cancel()
 
@@ -88,13 +102,13 @@ func (s objectStore) cnpgWALStored(ctx context.Context, namespace string, store 
 	if err != nil {
 		return false, err
 	}
-	prefix := barmanWALPrefix(path, serverName, wal)
+	prefix := prefixAt(path)
 	objects, err := lister.ListObjects(ctx, bucket, prefix, true)
 	if err != nil {
 		return false, err
 	}
 	for _, obj := range objects {
-		if isBarmanWAL(obj.Key, prefix) {
+		if match(obj.Key, prefix) {
 			return true, nil
 		}
 	}

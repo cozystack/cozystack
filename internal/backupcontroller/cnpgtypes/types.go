@@ -249,6 +249,8 @@ type BackupStatus struct {
 	// base backup ends and does not wait for the file to be archived.
 	BeginWal string `json:"beginWal,omitempty"`
 	EndWal   string `json:"endWal,omitempty"`
+	// EndLSN is the WAL position the backup is consistent at.
+	EndLSN string `json:"endLSN,omitempty"`
 	// BackupID is barman's identifier for the base backup, the value
 	// bootstrap.recovery.recoveryTarget.backupID selects it by. StoppedAt is
 	// when it ended, truncated to the second where barman records the

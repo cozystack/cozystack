@@ -2219,6 +2219,9 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				sourceCredentials, sourceEndpointCA = rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA
 			}
 		}
+		archive := rendered.BarmanObjectStore.DeepCopy()
+		archive.DestinationPath, archive.EndpointURL = sourceDestinationPath, sourceEndpointURL
+		archive.S3Credentials, archive.EndpointCA = sourceCredentials, sourceEndpointCA
 		// The two waits below end before anything of the target is touched. Once
 		// the app carries this restore's server name the Cluster is already
 		// being replaced, and stopping there would leave it half-deleted.
@@ -2228,9 +2231,6 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		// live Cluster, CloudNativePG refuses the second bootstrap method, and
 		// the rollbacks strip the plugin that archives the WAL waited for.
 		if targetApp.Spec.Bootstrap.NewServerName != restoredServerName(clusterName, restoreJob.UID) {
-			archive := rendered.BarmanObjectStore.DeepCopy()
-			archive.DestinationPath, archive.EndpointURL = sourceDestinationPath, sourceEndpointURL
-			archive.S3Credentials, archive.EndpointCA = sourceCredentials, sourceEndpointCA
 			walState, walMessage, err := r.cnpgBackupWAL(ctx, backup, archive)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -2334,9 +2334,6 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				backup.Namespace, backup.Spec.DriverMetadata[cnpgBackupNameKey])
 		}
 		backupID, targetTLI := cnpgRestoreBackupID(sourceCNPGBackup, options.RecoveryTime), ""
-		if options.TargetImmediate {
-			targetTLI = cnpgBackupTimeline(sourceCNPGBackup)
-		}
 		if begun {
 			backupID, targetTLI = targetApp.Spec.Bootstrap.BackupID, targetApp.Spec.Bootstrap.TargetTLI
 		}
@@ -2349,6 +2346,35 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
 				"spec.options.targetImmediate asks for the contents of Backup %s/%s, but its base backup cannot be identified: cnpg.io/Backup %s is gone or records no backupId; the target was left untouched",
 				backup.Namespace, backup.Name, backup.Spec.DriverMetadata[cnpgBackupNameKey]))
+		}
+		if options.TargetImmediate && !begun {
+			// The last look at the archive before the Cluster is deleted.
+			state, tli, message := r.objectStore().cnpgRestoreTimeline(ctx, backup.Namespace, archive, sourceServerName, sourceCNPGBackup)
+			targetTLI = tli
+			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, recoveryTimelineCondition(state, message))
+			if state == cnpgTimelineUnknown || state == cnpgTimelineLost {
+				// A previous pass may have suspended the HelmRelease and
+				// stopped before patching the app.
+				if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
+					return ctrl.Result{}, err
+				}
+				if state == cnpgTimelineLost {
+					return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+						"Backup %s/%s cannot be restored: %s; the target was left untouched", backup.Namespace, backup.Name, message))
+				}
+				since := apimeta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondRecoveryTimeline).LastTransitionTime
+				if deadline := options.effectiveWALArchiveDeadline(); time.Since(since.Time) > deadline {
+					return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+						"the backup cannot be restored after %s of waiting: %s; the target was left untouched (override via spec.options.walArchiveTimeoutSeconds)", deadline, message))
+				}
+				if err := r.Status().Update(ctx, restoreJob); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+			}
+			if err := r.Status().Update(ctx, restoreJob); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		if backupID == "" {
 			logger.Info("restore does not pin its base backup; the barman-cloud plugin picks one from the catalog",
@@ -3110,9 +3136,9 @@ func (r *RestoreJobReconciler) cnpgClusterFullyGone(ctx context.Context, namespa
 	return len(pvcList.Items) == 0, nil
 }
 
-// cnpgBackupWAL looks for the last WAL file of the backup in the archive store
-// points at. The restore does it before it deletes the Cluster, whose volumes
-// may hold the only other copy.
+// cnpgBackupWAL looks for the last WAL file of the backup, and for the base
+// backup itself, in the archive store points at. The restore does it before it
+// deletes the Cluster, whose volumes may hold the only other copy.
 //
 // A cnpg.io/Backup that is gone, usually through retention, left that file's
 // name in the artifact. An artifact from a controller that did not record it
@@ -3137,7 +3163,18 @@ func (r *RestoreJobReconciler) cnpgBackupWAL(ctx context.Context, backup *backup
 	default:
 		endWal = cnpgBackup.Status.EndWal
 	}
-	state, message := r.objectStore().cnpgClosingWAL(ctx, backup.Namespace, store, backup.Spec.DriverMetadata[cnpgServerNameKey], endWal)
+	serverName := backup.Spec.DriverMetadata[cnpgServerNameKey]
+	state, message := r.objectStore().cnpgClosingWAL(ctx, backup.Namespace, store, serverName, endWal)
+	if state != cnpgWALStored || cnpgBackup.Status.BackupID == "" {
+		return state, message, nil
+	}
+	stored, err := r.objectStore().cnpgBaseBackupStored(ctx, backup.Namespace, store, serverName, cnpgBackup.Status.BackupID)
+	switch {
+	case err != nil:
+		return cnpgWALMissing, fmt.Sprintf("cannot check that base backup %s is in the archive: %v", cnpgBackup.Status.BackupID, err), nil
+	case !stored:
+		return cnpgWALMissing, fmt.Sprintf("base backup %s is not in the archive", cnpgBackup.Status.BackupID), nil
+	}
 	return state, message, nil
 }
 
@@ -3186,21 +3223,18 @@ func postgresAppMajorVersion(version string) int {
 	return v
 }
 
-// cnpgBackupTimeline returns the timeline a base backup was taken on, or an
-// empty string if it is not known. PostgreSQL recovers along the newest
-// timeline in the archive by default. An archive that a restored cluster wrote
-// to as well has one that forks off before the backup, and a recovery along it
-// fails.
-func cnpgBackupTimeline(source *cnpgtypes.Backup) string {
+// cnpgBackupTimeline returns the timeline a base backup was taken on, or 0 if
+// it is not known.
+func cnpgBackupTimeline(source *cnpgtypes.Backup) uint32 {
 	// A WAL file name starts with the timeline in eight hexadecimal digits.
-	if source == nil || len(source.Status.BeginWal) != 24 {
-		return ""
+	if source == nil || len(source.Status.BeginWal) != barmanWALNameLen {
+		return 0
 	}
 	tli, err := strconv.ParseUint(source.Status.BeginWal[:8], 16, 32)
-	if err != nil || tli == 0 {
-		return ""
+	if err != nil {
+		return 0
 	}
-	return strconv.FormatUint(tli, 10)
+	return uint32(tli)
 }
 
 // cnpgRestoreBackupID decides whether a restore pins the base backup it
