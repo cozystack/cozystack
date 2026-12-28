@@ -37,6 +37,9 @@ const (
 	// BackupMethodPlugin is the postgresql.cnpg.io/Backup spec.method value
 	// that delegates the run to a CNPG-I plugin (here barman-cloud).
 	BackupMethodPlugin = "plugin"
+	// BackupTargetPrimary is the postgresql.cnpg.io/Backup spec.target value
+	// that runs the base backup on the primary instance.
+	BackupTargetPrimary = "primary"
 )
 
 var (
@@ -174,6 +177,9 @@ type BackupList struct {
 type BackupSpec struct {
 	Method  string           `json:"method,omitempty"`
 	Cluster ClusterReference `json:"cluster,omitempty"`
+	// Target is the instance the backup runs on, "primary" or
+	// "prefer-standby"; empty takes the Cluster's own setting.
+	Target string `json:"target,omitempty"`
 	// PluginConfiguration selects the CNPG-I plugin that executes the backup
 	// when Method is "plugin". For barman-cloud, Name is the plugin name.
 	PluginConfiguration *BackupPluginConfiguration `json:"pluginConfiguration,omitempty"`
@@ -239,11 +245,8 @@ type BackupStatus struct {
 	Error     string       `json:"error,omitempty"`
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 	// BeginWal and EndWal record the WAL boundaries the backup spans.
-	// EndWal is the WAL filename CNPG flushes after pg_stop_backup; CNPG
-	// only sets it once the upload to object storage succeeds, so the
-	// presence of EndWal alongside Phase=completed is what the in-place
-	// restore gate uses to confirm the backup is restorable before it
-	// destroys the source PVCs.
+	// EndWal is the last WAL file the backup needs. CNPG sets it when the
+	// base backup ends and does not wait for the file to be archived.
 	BeginWal string `json:"beginWal,omitempty"`
 	EndWal   string `json:"endWal,omitempty"`
 	// BackupID is barman's identifier for the base backup, the value

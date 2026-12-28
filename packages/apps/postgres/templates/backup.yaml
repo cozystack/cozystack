@@ -51,6 +51,9 @@ spec:
   schedule: {{ $schedule | quote }}
   backupOwnerReference: self
   method: plugin
+  # PostgreSQL closes the last WAL file of a backup only on the primary. From a
+  # standby it is archived up to archive_timeout later, or never when idle.
+  target: primary
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
   cluster:
