@@ -4,6 +4,7 @@
 #
 #   packages/apps/qdrant/templates/hooks/cleanup-pvc.yaml
 #   packages/apps/harbor/templates/hooks/cleanup.yaml
+#   packages/apps/mongodb/templates/hooks/cleanup-secrets.yaml
 #
 # The scripts are extracted from the rendered charts and RUN against a fake
 # kubectl, because the property under test is the container's exit code and no
@@ -30,6 +31,7 @@ load test_helper
 
 QDRANT_CHART=packages/apps/qdrant
 HARBOR_CHART=packages/apps/harbor
+MONGODB_CHART=packages/apps/mongodb
 
 # render_hook <chart> <release> <namespace> <job-name> <out> [extra helm args…]
 # Extract the named Job's shell script from the rendered chart into <out>,
@@ -560,6 +562,81 @@ persistentvolumeclaim/db-qdrant-test-0'
   if grep -q 'Cleanup complete' "$tmp/out"; then
     echo "FAIL: hook reported completion after a failed listing"
     cat "$tmp/out"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+# line_of <file> <pattern> prints the number of the first line matching
+# <pattern>, or nothing. Used to compare the order of two calls in $KLOG.
+line_of() {
+  grep -n -e "$2" "$1" | head -n 1 | cut -d: -f1
+} # line_of
+
+# mongodb_hook <dir> renders the MongoDB cleanup hook into <dir>/hook.sh, next
+# to a fake kubectl and a `sleep` that only logs its call.
+mongodb_hook() {
+  write_fake_kubectl "$1"
+  printf '#!/bin/sh\necho "sleep $*" >> "$KLOG"\n' > "$1/sleep"
+  chmod +x "$1/sleep"
+  render_hook "$MONGODB_CHART" mongodb-test tenant-test mongodb-test-cleanup "$1/hook.sh" \
+    --set '_cluster.cluster-domain=cozy.local'
+} # mongodb_hook
+
+@test "mongodb hook deletes the Certificates, waits, then deletes their Secrets" {
+  tmp=$(mktemp -d)
+  mongodb_hook "$tmp"
+  export KLOG="$tmp/calls" EXISTING=''
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc when nothing was left to delete"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  names='mongodb-test-ca-cert mongodb-test-ssl mongodb-test-ssl-internal'
+  cert=$(line_of "$tmp/calls" "^delete certificate .*--wait=true .*$names\$")
+  pause=$(line_of "$tmp/calls" '^sleep ')
+  secret=$(line_of "$tmp/calls" "^delete secret .*$names\$")
+  if [ "$cert $pause $secret" != "1 2 3" ]; then
+    echo "FAIL: expected the Certificates, a pause and the Secrets, in that order"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "mongodb hook keeps the Secrets and fails when a Certificate could not be deleted" {
+  tmp=$(mktemp -d)
+  mongodb_hook "$tmp"
+  export KLOG="$tmp/calls" EXISTING='' FAIL_DELETE='certificate'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ] || ! grep -q '^ERROR: failed to delete Certificates of mongodb-test' "$tmp/err"; then
+    echo "FAIL: hook exited $rc without reporting the failed Certificate delete"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if grep -q '^delete secret' "$tmp/calls"; then
+    echo "FAIL: a Secret was deleted while cert-manager could issue it again"
+    cat "$tmp/calls"
+    false
+  fi
+  rm -rf "$tmp"
+}
+
+@test "mongodb hook fails and says so when the Secret delete fails" {
+  tmp=$(mktemp -d)
+  mongodb_hook "$tmp"
+  export KLOG="$tmp/calls" EXISTING='' FAIL_DELETE='secret'
+
+  rc=0
+  PATH="$tmp:$PATH" sh "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -eq 0 ] || ! grep -q '^ERROR: failed to delete TLS Secrets of mongodb-test' "$tmp/err"; then
+    echo "FAIL: hook exited $rc without reporting the failed Secret delete"
+    cat "$tmp/out" "$tmp/err"
     false
   fi
   rm -rf "$tmp"
