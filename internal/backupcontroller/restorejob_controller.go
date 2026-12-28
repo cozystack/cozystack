@@ -60,6 +60,9 @@ type RestoreJobReconciler struct {
 
 	// execPod runs a command in a RabbitMQ broker. Wired in SetupWithManager.
 	execPod podExecutor
+	// mayAccess asks whether the driver has a right it is given per RabbitMQ
+	// application. Wired in SetupWithManager.
+	mayAccess accessReviewer
 
 	// StateNamespace is where the controller runs. It keeps there what users of
 	// an application must not be able to change.
@@ -244,7 +247,7 @@ func (r *RestoreJobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Clientset, err = kubernetes.NewForConfig(cfg); err != nil {
 		return err
 	}
-	r.execPod = newPodExecutor(cfg, r.Clientset)
+	r.execPod, r.mayAccess = newPodExecutor(cfg, r.Clientset), newAccessReviewer(r.Clientset)
 	var h *http.Client
 	if h, err = rest.HTTPClientFor(cfg); err != nil {
 		return err

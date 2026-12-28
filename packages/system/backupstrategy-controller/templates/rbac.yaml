@@ -233,33 +233,25 @@ rules:
   resources: ["etcdsnapshots"]
   verbs: ["get", "list", "watch", "create"]
 # Rabbitmq strategy: read the operator-side RabbitmqCluster CR to gate on
-# "all replicas ready". The rest is for a backup with messages: the driver runs
-# commands in the brokers to keep clients out while it snapshots their volumes,
-# and a restore pauses the operator, stops the brokers and takes them off the
-# client Service while it exchanges the volumes. The strategy is chosen by the
-# platform admin and the target namespace varies, so the verbs are cluster-wide;
-# pods/exec is the widest of them.
+# "all replicas ready", and its StatefulSet. A backup with messages also runs
+# commands in the brokers, and a restore of it stops them and takes them off the
+# client Service. Those rights are not here: the chart of each RabbitMQ
+# application grants them for its own objects (apps/rabbitmq,
+# templates/backup-rbac.yaml).
 - apiGroups: ["rabbitmq.com"]
   resources: ["rabbitmqclusters"]
-  verbs: ["get", "list", "watch", "patch"]
-- apiGroups: [""]
-  resources: ["pods/exec"]
-  verbs: ["create"]
-- apiGroups: [""]
-  resources: ["pods"]
-  verbs: ["patch"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  verbs: ["get"]
+# The snapshots of the brokers' volumes. Not granted per application: they are
+# deleted even if the application is gone by then.
 - apiGroups: ["snapshot.storage.k8s.io"]
   resources: ["volumesnapshots"]
   verbs: ["get", "create", "delete"]
 - apiGroups: ["snapshot.storage.k8s.io"]
   resources: ["volumesnapshotcontents"]
   verbs: ["get"]
-- apiGroups: ["apps"]
-  resources: ["statefulsets"]
-  verbs: ["get", "patch"]
-- apiGroups: [""]
-  resources: ["services"]
-  verbs: ["patch"]
 # Kafka strategy: read the Strimzi Kafka cluster CR only, as a Ready
 # precondition before the metadata backup/restore Job runs. The driver never
 # mutates it; the export/import runs entirely in the batch/jobs granted above

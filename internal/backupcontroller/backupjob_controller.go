@@ -47,6 +47,9 @@ type BackupJobReconciler struct {
 
 	// execPod runs a command in a RabbitMQ broker. Wired in SetupWithManager.
 	execPod podExecutor
+	// mayAccess asks whether the driver has a right it is given per RabbitMQ
+	// application. Wired in SetupWithManager.
+	mayAccess accessReviewer
 
 	// now is a test seam for the clock that paces Velero deletion retries.
 	now func() time.Time
@@ -281,7 +284,7 @@ func (r *BackupJobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	r.execPod = newPodExecutor(cfg, clientset)
+	r.execPod, r.mayAccess = newPodExecutor(cfg, clientset), newAccessReviewer(clientset)
 	var h *http.Client
 	if h, err = rest.HTTPClientFor(cfg); err != nil {
 		return err

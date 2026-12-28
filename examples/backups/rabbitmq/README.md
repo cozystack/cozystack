@@ -37,6 +37,7 @@ What to expect from a backup:
 
 - Clients are disconnected for a short time while the brokers write everything to disk and their volumes are snapshotted. They can connect again before the upload starts. If the pause reaches its limit, the brokers open again and the `BackupJob` fails.
 - The storage class of the brokers has to support snapshots.
+- The rights to run commands in the brokers and to stop them come from the chart of each RabbitMQ application, in a `Role` named `<release>-backup`. If the application was not upgraded to a chart that has it, a backup or a restore with messages fails before it touches the brokers.
 - The definitions are exported right after the pause and stored next to the volumes. If that fails, the backup is still good, but only for the same application. The `Ready` condition of the `BackupJob` says so.
 - A message which was not acknowledged when the backup was taken is delivered again after a restore, even if a consumer has already processed it.
 

@@ -117,6 +117,16 @@ func (r *BackupJobReconciler) startRabbitmqVolumes(ctx context.Context, j *backu
 		return ctrl.Result{}, err
 	}
 	n := rabbitmqReplicas(sts)
+	gap, err := r.mayAccess.rabbitmqAccessMissing(ctx, j.Namespace, rabbitmqClusterName(j.Spec.ApplicationRef.Name), n, false)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if gap != nil {
+		if gap.passing && !rabbitmqBackupDeadlineExceeded(j.Status.StartedAt) {
+			return r.requeueRabbitmqBackupWaiting(ctx, j, "AccessNotGranted", gap.message)
+		}
+		return r.markBackupJobFailed(ctx, j, gap.message+". The brokers were not touched")
+	}
 	quiet := rabbitmqQuiet{
 		exec: r.execPod, namespace: j.Namespace, token: string(j.UID), limit: rabbitmqDefaultPause,
 	}

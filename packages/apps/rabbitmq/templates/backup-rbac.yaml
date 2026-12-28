@@ -1,0 +1,56 @@
+{{- /* What the platform's backup driver needs for backups with messages (class
+     cozy-rabbitmq-messages), for this release alone: commands in the brokers
+     while their volumes are snapshotted, and to stop them during a restore.
+
+     Every object is named. An empty resourceNames would mean any object of the
+     namespace, so nothing is granted without brokers. */}}
+{{- $replicas := int .Values.replicas }}
+{{- if gt $replicas 0 }}
+{{- $brokers := list }}
+{{- range $i := until $replicas }}
+{{- $brokers = append $brokers (printf "%s-server-%d" $.Release.Name $i) }}
+{{- end }}
+{{- $labels := dict "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" .Release.Service }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-backup
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+    resourceNames: {{ toJson $brokers }}
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["patch"]
+    resourceNames: {{ toJson $brokers }}
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["patch"]
+    resourceNames: [{{ .Release.Name | quote }}]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["patch"]
+    resourceNames: [{{ printf "%s-server" .Release.Name | quote }}]
+  - apiGroups: ["rabbitmq.com"]
+    resources: ["rabbitmqclusters"]
+    verbs: ["patch"]
+    resourceNames: [{{ .Release.Name | quote }}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-backup
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-backup
+subjects:
+  - kind: ServiceAccount
+    name: backupstrategy-controller
+    namespace: cozy-backup-controller
+{{- end }}

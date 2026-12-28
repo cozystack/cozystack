@@ -230,6 +230,17 @@ func (r *RestoreJobReconciler) fillRabbitmqVolumes(
 	if err := rabbitmqCanOpen(rabbitmqImage(sts), backup.Spec.DriverMetadata[rabbitmqMetaImage]); err != nil {
 		return r.markRestoreJobFailed(ctx, rj, err.Error()+". Nothing was changed")
 	}
+	// Asked on every pass: the brokers are stopped at the end of the last one.
+	gap, err := r.mayAccess.rabbitmqAccessMissing(ctx, ns, cluster.Name, n, true)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if gap != nil {
+		if gap.passing && !rabbitmqBackupDeadlineExceeded(rj.Status.StartedAt) {
+			return r.requeueRabbitmqRestoreWaiting(ctx, rj, "AccessNotGranted", gap.message)
+		}
+		return r.failRabbitmqFill(ctx, rj, n, gap.message)
+	}
 
 	st := &rabbitmqRestoreState{
 		RestoreJob: rj.Name, Namespace: ns, Cluster: cluster.Name, ClusterUID: cluster.UID, Marker: backup.Spec.DriverMetadata[rabbitmqMetaMarker],
