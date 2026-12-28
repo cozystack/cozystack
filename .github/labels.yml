@@ -320,6 +320,23 @@
   description: Indicates a non-member PR is safe to run CI on
 
 # ──────────────────────────────────────────────
+# e2e/ — start the E2E suite without waiting for an approving review
+# ──────────────────────────────────────────────
+
+- name: e2e/run
+  color: '1d76db'
+  description: Run the E2E suite now, at the scope this diff selects (one-shot; re-apply to run again)
+
+- name: e2e/full
+  color: '0e4b99'
+  description: Run the whole E2E suite, bypassing test-impact selection
+
+# Not an alias of `e2e/full`: the workflows of release-1.8 and older read this name.
+- name: full-e2e
+  color: '0e4b99'
+  description: e2e/full for pull requests into release-1.8 and older
+
+# ──────────────────────────────────────────────
 # size/ — PR size (auto-applied by .github/workflows/pr-size.yaml)
 # ──────────────────────────────────────────────
 

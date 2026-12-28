@@ -431,8 +431,8 @@ EOF
     echo "the packages artifact tag is not derived from the PR's base branch. Reading" >&2
     echo "a fixed tag (e.g. :main) hands a release-line PR another generation's images." >&2
     exit 1; }
-  printf '%s\n' "$block" | grep -qF 'BASE_REF: ${{ github.base_ref }}' || {
-    echo "BASE_REF is not wired to github.base_ref in the pull step's env." >&2; exit 1; }
+  printf '%s\n' "$block" | grep -qF 'BASE_REF: ${{ github.event.pull_request.base.ref }}' || {
+    echo "BASE_REF is not wired to the PR's base ref in the pull step's env." >&2; exit 1; }
 
   # A hardcoded :main anywhere in the two overlay steps defeats the point.
   overlay="$(printf '%s\n' "$code" | awk '

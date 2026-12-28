@@ -80,14 +80,14 @@ group_key_conclusions() {
 }
 
 # The label names one guard tests for, as a set. `!=` reads the concurrency
-# key, whose exclusions are the labels kept OUT of the `-label` group; `==`
+# key, whose exclusions are the labels kept OUT of the `-noop` group; `==`
 # reads a job guard, whose matches are the labels that job runs for. Those two
 # sets have to be identical, so they are extracted by one function rather than
 # counted separately: a count is satisfied by the wrong labels and needs raising
 # by hand every time a publishing label is added, which is how it stops being
 # the invariant and becomes a number.
 label_names() {
-  grep -o "github\.event\.label\.name $1 '[a-z0-9-]*'" \
+  grep -o "github\.event\.label\.name $1 '[a-z0-9/-]*'" \
     | sed "s/.*'\\(.*\\)'/\\1/" \
     | sort -u
 }
@@ -120,14 +120,11 @@ resolve_silent_conclusions() {
   [ "${count:-0}" -eq 1 ]
 }
 
-@test "fork gate: real runs still supersede each other on fork repo + branch" {
+@test "fork gate: real runs still supersede each other on the same head" {
   line="$(code_lines < "$FORK" | grep '^  group: e2e-fork-')"
   [ -n "$line" ]
 
-  count="$(printf '%s\n' "$line" | grep -o 'workflow_run\.head_repository\.full_name' | wc -l | tr -d ' ')"
-  [ "${count:-0}" -eq 1 ]
-
-  count="$(printf '%s\n' "$line" | grep -o 'workflow_run\.head_branch' | wc -l | tr -d ' ')"
+  count="$(printf '%s\n' "$line" | grep -o 'workflow_run\.head_sha' | wc -l | tr -d ' ')"
   [ "${count:-0}" -eq 1 ]
 
   count="$(code_lines < "$FORK" | grep -c '^  cancel-in-progress: true$' || true)"
@@ -182,8 +179,8 @@ resolve_silent_conclusions() {
   # merges during a re-run.
   #
   # Scope: this pins that each lane HAS an opener, not that the opener lands
-  # before the window opens. Only the same-repo one does, being `plan`'s first
-  # step. The fork opener sits in the privileged workflow, which starts only
+  # before the window opens. Only the same-repo one does, sitting at the top of
+  # `plan`. The fork opener sits in the privileged workflow, which starts only
   # after the unprivileged build has finished, so on that lane the window is
   # bounded by the build rather than closed. A grep cannot express the
   # difference; read this test as "both openers exist" and §10 of
@@ -211,7 +208,7 @@ resolve_silent_conclusions() {
   # expression too, so counting the identifier inside this block would be
   # satisfied by that one with the step's guard deleted.
   count="$(printf '%s\n' "$plan_block" \
-    | grep -cF 'if: ${{ !github.event.pull_request.head.repo.fork }}' || true)"
+    | grep -cF 'if: ${{ !github.event.pull_request.head.repo.fork && ' || true)"
   [ "${count:-0}" -eq 1 ]
 
   block="$(job_block e2e-report "$PULL_REQUESTS" | code_lines)"
@@ -223,7 +220,7 @@ resolve_silent_conclusions() {
   # helper, so pin the call.
   block="$(job_block resolve "$FORK" | code_lines)"
   [ -n "$block" ]
-  count="$(printf '%s\n' "$block" | grep -c "setStatus('pending'" || true)"
+  count="$(printf '%s\n' "$block" | grep -c "setStatus('pending', RUNNING)" || true)"
   [ "${count:-0}" -eq 1 ]
 
   block="$(job_block report "$FORK" | code_lines)"
