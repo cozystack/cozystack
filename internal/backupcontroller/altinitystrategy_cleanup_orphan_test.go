@@ -40,6 +40,12 @@ type fakeS3Tree struct {
 	removed []string
 }
 
+// ReadObject is not used by this driver; other drivers read objects through
+// the same interface.
+func (f *fakeS3Tree) ReadObject(context.Context, string, string, int64) ([]byte, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (f *fakeS3Tree) ListObjects(_ context.Context, bucket, prefix string, _ bool) ([]s3ObjectInfo, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
