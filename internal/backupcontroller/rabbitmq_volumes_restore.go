@@ -728,8 +728,8 @@ func (r *RestoreJobReconciler) quitRabbitmqBrokers(ctx context.Context, ns strin
 }
 
 // giveUpRabbitmqRollback fails a RestoreJob that cannot put the old volumes
-// back. The brokers stay stopped, since they would come up empty, and the state
-// is kept, so deleting the RestoreJob goes on with the rollback.
+// back. The driver does not start the brokers, since they would come up empty,
+// and the state is kept, so deleting the RestoreJob goes on with the rollback.
 func (r *RestoreJobReconciler) giveUpRabbitmqRollback(ctx context.Context, rj *backupsv1alpha1.RestoreJob, st *rabbitmqRestoreState, reason string) (ctrl.Result, error) {
 	getLogger(ctx).Info("RabbitMQ rollback is late", "restoreJob", rj.Name, "reason", reason)
 	own, err := r.rabbitmqVolumesInUse(ctx, rj.Namespace, st, oldRabbitmqVolume)
@@ -739,7 +739,7 @@ func (r *RestoreJobReconciler) giveUpRabbitmqRollback(ctx context.Context, rj *b
 	if !strings.Contains(reason, st.Failure) {
 		reason += ": " + st.Failure
 	}
-	return r.markRestoreJobFailed(ctx, rj, "the brokers are stopped and their volumes from before the restore could not be put back: "+reason+
+	return r.markRestoreJobFailed(ctx, rj, "the volumes from before the restore could not be put back: "+reason+
 		". The data on them is kept; delete this RestoreJob to have them put back")
 }
 
