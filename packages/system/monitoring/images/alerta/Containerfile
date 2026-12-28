@@ -1,7 +1,8 @@
 # The upstream image carries the Debian packages of its build day plus the
 # toolchain it compiled wheels with. The respin upgrades the OS packages and
 # drops the build-only ones; the Python packages stay as the release pinned
-# them. A bump of VERSION needs the digest of the new tag's index as well.
+# them. A bump of VERSION needs the digest of the new tag's index and the
+# upstream file pins in patch-upstream.sh as well.
 ARG VERSION=9.1.4
 
 FROM docker.io/alerta/alerta-web:${VERSION}@sha256:b357c897539182f7b1700d34a8848ff0798c8b7953e24fb328162257de84bf8b AS patched
