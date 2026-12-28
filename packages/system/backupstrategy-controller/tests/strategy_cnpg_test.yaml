@@ -29,3 +29,13 @@ tests:
       - equal:
           path: spec.template.barmanObjectStore.destinationPath
           value: "s3://test-bucket/{{ .Application.metadata.namespace }}/{{ .Application.metadata.name }}/"
+
+  - it: "backups are kept for 30 days unless set"
+    asserts:
+      - equal: {path: spec.template.barmanObjectStore.retentionPolicy, value: 30d}
+
+  - it: "cnpg.retentionPolicy sets how long backups are kept"
+    set:
+      cnpg.retentionPolicy: 12m
+    asserts:
+      - equal: {path: spec.template.barmanObjectStore.retentionPolicy, value: 12m}

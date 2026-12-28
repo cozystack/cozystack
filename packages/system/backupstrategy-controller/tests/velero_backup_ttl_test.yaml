@@ -1,0 +1,34 @@
+suite: lifetime of the Velero backups the default strategies take
+
+templates:
+  - templates/strategy-velero-vminstance-default.yaml
+  - templates/strategy-velero-vmdisk-default.yaml
+  - templates/strategy-kubernetes-default.yaml
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+set:
+  backupStorage.bucketNameOverride: test-bucket
+
+tests:
+  - it: "30 days unless set"
+    asserts:
+      - equal: {path: spec.template.spec.ttl, value: 720h0m0s}
+        template: templates/strategy-velero-vminstance-default.yaml
+      - equal: {path: spec.template.spec.ttl, value: 720h0m0s}
+        template: templates/strategy-velero-vmdisk-default.yaml
+      - equal: {path: spec.velero.spec.ttl, value: 720h0m0s}
+        template: templates/strategy-kubernetes-default.yaml
+
+  - it: "velero.backupTTL reaches every strategy that takes a Velero backup"
+    set:
+      velero.backupTTL: 8760h
+    asserts:
+      - equal: {path: spec.template.spec.ttl, value: 8760h}
+        template: templates/strategy-velero-vminstance-default.yaml
+      - equal: {path: spec.template.spec.ttl, value: 8760h}
+        template: templates/strategy-velero-vmdisk-default.yaml
+      - equal: {path: spec.velero.spec.ttl, value: 8760h}
+        template: templates/strategy-kubernetes-default.yaml

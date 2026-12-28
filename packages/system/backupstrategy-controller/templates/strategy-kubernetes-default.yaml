@@ -304,7 +304,7 @@ spec:
       storageLocation: cozy-default
       snapshotVolumes: true
       snapshotMoveData: true
-      ttl: 720h0m0s
+      ttl: {{ .Values.velero.backupTTL | quote }}
       itemOperationTimeout: 24h0m0s
     restoreSpec:
       includeClusterResources: false
