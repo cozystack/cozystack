@@ -71,30 +71,18 @@ Generate a stable UUID for cloud-init re-initialization upon upgrade.
 {{- end }}
 
 {{/*
-The hostname of the VMI: the one the user data sets, empty for none.
+Hostname of the guest: `hostname` from the values, or the name of the VMInstance.
 
-The cloud-init metadata names the guest after the VMI, and the RHEL family takes
-that name over a short hostname set in the user data. Naming the VMI the same way
-makes both agree. A hostname with a dot and an fqdn win over the metadata by
-themselves.
-
-KubeVirt cannot change the hostname of a running VM: it sets RestartRequired, and
-until the restart applies no change of CPU or memory. So a VM that runs without
-one stays without one until it is rendered while stopped.
+A VM that exists without a hostname keeps none unless the values set one: a
+hostname added to a running VM sets RestartRequired, and KubeVirt then applies no
+change of CPU or memory until the restart.
 */}}
-{{- define "virtual-machine.guestHostname" -}}
-{{- $cloudInit := .Values.cloudInit | default "" -}}
-{{- if hasPrefix "#cloud-config" $cloudInit -}}
-{{-   $userData := fromYaml $cloudInit -}}
-{{-   $hostname := $userData.hostname | default "" | toString -}}
-{{-   if and (not $userData.fqdn) (le (len $hostname) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $hostname) -}}
-{{-     $vm := include "virtual-machine.fullname" . -}}
-{{-     $live := lookup "kubevirt.io/v1" "VirtualMachine" .Release.Namespace $vm | default dict -}}
-{{-     $vmi := lookup "kubevirt.io/v1" "VirtualMachineInstance" .Release.Namespace $vm -}}
-{{-     if or (not $vmi) (dig "spec" "template" "spec" "hostname" "" $live) -}}
-{{-       $hostname -}}
-{{-     end -}}
-{{-   end -}}
+{{- define "virtual-machine.hostname" -}}
+{{- $vm := lookup "kubevirt.io/v1" "VirtualMachine" .Release.Namespace (include "virtual-machine.fullname" .) -}}
+{{- if .Values.hostname -}}
+{{-   .Values.hostname -}}
+{{- else if or (not $vm) (dig "spec" "template" "spec" "hostname" "" ($vm | default dict)) -}}
+{{-   .Release.Name | trimPrefix "vm-instance-" -}}
 {{- end -}}
 {{- end }}
 
