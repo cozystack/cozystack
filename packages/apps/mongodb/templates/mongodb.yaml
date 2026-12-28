@@ -138,6 +138,7 @@ spec:
         antiAffinityTopologyKey: kubernetes.io/hostname
       podDisruptionBudget:
         maxUnavailable: 1
+      sidecars: {{- include "mongodb.metrics.sidecars" $ | nindent 8 }}
     mongos:
       size: {{ .Values.shardingConfig.mongos | int }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
@@ -147,6 +148,7 @@ spec:
         maxUnavailable: 1
       expose:
         exposeType: ClusterIP
+      sidecars: {{- include "mongodb.metrics.sidecars" $ | nindent 8 }}
     {{- end }}
 
   replsets:
@@ -169,6 +171,7 @@ spec:
         antiAffinityTopologyKey: kubernetes.io/hostname
       podDisruptionBudget:
         maxUnavailable: 1
+      sidecars: {{- include "mongodb.metrics.sidecars" $ | nindent 8 }}
     {{- end }}
     {{- else }}
     - name: rs0
@@ -188,6 +191,7 @@ spec:
         antiAffinityTopologyKey: kubernetes.io/hostname
       podDisruptionBudget:
         maxUnavailable: 1
+      sidecars: {{- include "mongodb.metrics.sidecars" $ | nindent 8 }}
       expose:
         {{- if .Values.external }}
         enabled: true
