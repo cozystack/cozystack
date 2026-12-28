@@ -116,7 +116,7 @@ func orphanReconciler(tree *fakeS3Tree, funcs interceptor.Funcs, objs ...client.
 	}, c, rec
 }
 
-func released(res ctrl.Result) bool { return !res.Requeue && res.RequeueAfter == 0 }
+func released(res ctrl.Result) bool { return res.IsZero() }
 
 func orphanEvent(rec *record.FakeRecorder) string {
 	select {
