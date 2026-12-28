@@ -96,7 +96,12 @@ spec:
               value: {{ dict "spec" (dict "preference" (dict "name" $instanceProfile "revisionName" nil)) | toJson | quote }}
             {{- end }}
             {{- if $needRemoveInstanceType }}
-            {{- $spec := dict "instancetype" nil "template" (dict "spec" (dict "domain" (include "virtual-machine.domainResources" . | fromJson))) }}
+            {{- /* cpu.features is left to the release apply, which is its only writer. */}}
+            {{- $domain := include "virtual-machine.domainResources" . | fromJson }}
+            {{- with $domain.cpu }}
+            {{- $_ := unset . "features" }}
+            {{- end }}
+            {{- $spec := dict "instancetype" nil "template" (dict "spec" (dict "domain" $domain)) }}
             {{- if not $instanceProfile }}
             {{- $_ := set $spec "preference" nil }}
             {{- end }}
@@ -104,8 +109,17 @@ spec:
               value: {{ dict "spec" $spec | toJson | quote }}
             {{- end }}
             {{- if $needRemoveCustomResources }}
+            {{- /*
+              Null only the domain.cpu fields that size the VM or name a model, not
+              the whole subtree, and leave cpu.features alone: the vmx and svm
+              disable entries nestedVirtualization renders stay on the live VM even
+              if the release apply that follows this hook fails, and the release
+              stays their only writer, so a later render without them removes them.
+            */}}
+            {{- $desiredCPU := (include "virtual-machine.domainResources" . | fromJson).cpu | default dict }}
+            {{- $cpuPatch := dict "cores" nil "sockets" nil "threads" nil "model" ($desiredCPU.model | default nil) }}
             - name: PATCH_REMOVE_RESOURCES
-              value: {{ dict "spec" (dict "instancetype" (dict "name" $instanceType "revisionName" nil) "template" (dict "spec" (dict "domain" (dict "cpu" nil "resources" nil)))) | toJson | quote }}
+              value: {{ dict "spec" (dict "instancetype" (dict "name" $instanceType "revisionName" nil) "template" (dict "spec" (dict "domain" (dict "cpu" $cpuPatch "resources" nil)))) | toJson | quote }}
             {{- end }}
           command: ["sh", "-exc"]
           args:

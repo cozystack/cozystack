@@ -123,7 +123,8 @@ never in the exponent form a large float64 takes under %v.
   {{- end -}}
 {{- end -}}
 {{- $result := dict -}}
-{{- if or .Values.cpuModel (and $counts.cpu $counts.sockets) -}}
+{{- $noNested := eq (toString .Values.nestedVirtualization) "false" -}}
+{{- if or .Values.cpuModel (and $counts.cpu $counts.sockets) $noNested -}}
   {{- $cpu := dict -}}
   {{- if and $counts.cpu $counts.sockets -}}
     {{- $_ := set $cpu "cores" $counts.cpu -}}
@@ -131,6 +132,9 @@ never in the exponent form a large float64 takes under %v.
   {{- end -}}
   {{- if .Values.cpuModel -}}
     {{- $_ := set $cpu "model" .Values.cpuModel -}}
+  {{- end -}}
+  {{- if $noNested -}}
+    {{- $_ := set $cpu "features" (list (dict "name" "vmx" "policy" "disable") (dict "name" "svm" "policy" "disable")) -}}
   {{- end -}}
   {{- $_ := set $result "cpu" $cpu -}}
 {{- end -}}

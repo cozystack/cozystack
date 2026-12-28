@@ -399,6 +399,40 @@ tests:
           path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_INSTANCETYPE")].value'
           pattern: '"memory":"8Gi"'
 
+  # Same rule as the move back to an instance type: the release apply is the
+  # only writer of cpu.features, so the hook's sizing patch never carries it.
+  - it: leaves cpu.features to the release when it patches the instancetype off
+    templates:
+      - templates/vm-update-hook.yaml
+    set:
+      instanceType: u1.medium
+      nestedVirtualization: false
+      resources:
+        cpu: 4
+        sockets: 1
+        memory: 8Gi
+    kubernetesProvider:
+      objects:
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata:
+            name: test-vm
+            namespace: tenant-test
+          spec:
+            instancetype:
+              kind: VirtualMachineClusterInstancetype
+              name: u1.medium
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_INSTANCETYPE")].value'
+          pattern: '"cores":4'
+      - notMatchRegex:
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_INSTANCETYPE")].value'
+          pattern: 'features'
+
   # The third branch of the hook's selector, and the upgrade path for any VM
   # created under the workaround this fixes (explicit instanceType "" plus
   # resources): the moment a dashboard edit drops the empty string, the chart
@@ -459,7 +493,38 @@ tests:
           pattern: '"instancetype":\{"name":"u1.medium"'
       - matchRegex:
           path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_RESOURCES")].value'
-          pattern: '"cpu":null,"resources":null'
+          pattern: '"cpu":\{"cores":null,"model":null,"sockets":null,"threads":null\},"resources":null'
+
+  # nestedVirtualization: false renders vmx and svm as disabled features. The
+  # hook must neither null them (a release apply that fails after the hook
+  # would leave the guest able to start a hypervisor) nor write them (it would
+  # co-own the list under server-side apply, and a later render without them
+  # would not remove them), so its cpu patch carries no features key at all.
+  - it: leaves cpu.features to the release while stripping the domain sizing
+    templates:
+      - templates/vm-update-hook.yaml
+    set:
+      instanceType: u1.medium
+      nestedVirtualization: false
+    kubernetesProvider:
+      objects:
+        - kind: VirtualMachine
+          apiVersion: kubevirt.io/v1
+          metadata:
+            name: test-vm
+            namespace: tenant-test
+          spec:
+            runStrategy: Always
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_RESOURCES")].value'
+          pattern: '"cpu":\{"cores":null,"model":null,"sockets":null,"threads":null\},"resources":null'
+      - notMatchRegex:
+          path: 'spec.template.spec.containers[0].env[?(@.name == "PATCH_REMOVE_RESOURCES")].value'
+          pattern: 'features'
 
   - it: renames the instance type on a live VM that already carries a different one
     templates:

@@ -1,0 +1,111 @@
+suite: vm-instance nested virtualization
+
+# A guest that sees the host's virtualization extensions can start its own
+# hypervisor (Hyper-V, Windows virtualization-based security, nested KVM),
+# and the host kernel then allocates shadow page tables charged to the VM's
+# pod. nestedVirtualization: false hides vmx and svm so the guest cannot do
+# that. These cases pin that the default leaves domain.cpu as it was, and
+# that switching it off adds the two disabled features next to whatever
+# cores, sockets or model the VM already carries, with or without an
+# instance type.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "instancetype.kubevirt.io/v1beta1/VirtualMachineClusterInstancetype":
+      gvr:
+        group: instancetype.kubevirt.io
+        version: v1beta1
+        resource: virtualmachineclusterinstancetypes
+      namespaced: false
+  objects:
+    - apiVersion: instancetype.kubevirt.io/v1beta1
+      kind: VirtualMachineClusterInstancetype
+      metadata:
+        name: u1.medium
+tests:
+  - it: leaves domain.cpu untouched by default
+    set:
+      resources:
+        cpu: 2
+        sockets: 1
+        memory: 2Gi
+    asserts:
+      - isKind:
+          of: VirtualMachine
+      - equal:
+          path: spec.template.spec.domain.cpu
+          value:
+            cores: 2
+            sockets: 1
+
+  - it: emits no domain.cpu by default when nothing else sizes the CPU
+    set:
+      instanceType: u1.medium
+    asserts:
+      - notExists:
+          path: spec.template.spec.domain.cpu
+
+  - it: disables vmx and svm next to explicit sizing and a model
+    set:
+      nestedVirtualization: false
+      cpuModel: host-passthrough
+      resources:
+        cpu: 2
+        sockets: 1
+        memory: 2Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.cpu
+          value:
+            cores: 2
+            sockets: 1
+            model: host-passthrough
+            features:
+              - name: vmx
+                policy: disable
+              - name: svm
+                policy: disable
+
+  - it: disables vmx and svm alongside an instance type without sizing the CPU
+    set:
+      nestedVirtualization: false
+      instanceType: u1.medium
+    asserts:
+      - equal:
+          path: spec.template.spec.domain.cpu
+          value:
+            features:
+              - name: vmx
+                policy: disable
+              - name: svm
+                policy: disable
+      - equal:
+          path: spec.instancetype.name
+          value: u1.medium
+
+  - it: treats an explicit true as the default
+    set:
+      nestedVirtualization: true
+      instanceType: u1.medium
+    asserts:
+      - notExists:
+          path: spec.template.spec.domain.cpu
+
+  - it: treats a nulled value as the default
+    set:
+      nestedVirtualization: null
+      instanceType: u1.medium
+    asserts:
+      - notExists:
+          path: spec.template.spec.domain.cpu
