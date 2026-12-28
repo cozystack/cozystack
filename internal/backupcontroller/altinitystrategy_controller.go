@@ -1113,8 +1113,10 @@ exit 1
 // bucket, so a Backup removed without this leaks its archive for good. An
 // application on its own bucket keeps the archive's lifecycle, the same split
 // as the MongoDB driver. The delete runs through the application's sidecar,
-// so it needs the application; when the application or the namespace is
-// gone, the Backup is released with a Warning Event naming the archive left.
+// so it needs the application; once that is gone,
+// cleanupOrphanedAltinityArchive deletes the archive from the bucket itself.
+// When the namespace is going away, the Backup is released with a Warning
+// Event naming the archive left.
 //
 // The cleanup Pod is built here, not rendered from the strategy template: the
 // shipped and the example templates run restore_remote for every mode other
@@ -1163,17 +1165,6 @@ func (r *BackupReconciler) cleanupAltinityBackup(ctx context.Context, backup *ba
 		if terminating {
 			return r.releaseAltinityCleanup(ctx, backup, archive, "namespace is terminating"), nil
 		}
-		strategy := &strategyv1alpha1.Altinity{}
-		if err := r.Get(ctx, client.ObjectKey{Name: backup.Spec.StrategyRef.Name}, strategy); err != nil {
-			if apierrors.IsNotFound(err) {
-				return r.releaseAltinityCleanup(ctx, backup, archive, "strategy CR is gone"), nil
-			}
-			return ctrl.Result{}, err
-		}
-		containers := strategy.Spec.Template.Spec.Containers
-		if len(containers) == 0 || containers[0].Image == "" {
-			return r.releaseAltinityCleanup(ctx, backup, archive, "strategy template has no container image"), nil
-		}
 		if altinityArchiveNamedBeforeUIDs.MatchString(archive) {
 			return r.releaseAltinityCleanup(ctx, backup, archive,
 				"the archive is named without its BackupJob's UID, so another run started in the same second may have written or still be writing it"), nil
@@ -1186,7 +1177,18 @@ func (r *BackupReconciler) cleanupAltinityBackup(ctx context.Context, backup *ba
 			return ctrl.Result{}, aerr
 		}
 		if !found {
-			return r.releaseAltinityCleanup(ctx, backup, archive, "the ClickHouse application is gone"), nil
+			return r.cleanupOrphanedAltinityArchive(ctx, backup, archive)
+		}
+		strategy := &strategyv1alpha1.Altinity{}
+		if err := r.Get(ctx, client.ObjectKey{Name: backup.Spec.StrategyRef.Name}, strategy); err != nil {
+			if apierrors.IsNotFound(err) {
+				return r.releaseAltinityCleanup(ctx, backup, archive, "strategy CR is gone"), nil
+			}
+			return ctrl.Result{}, err
+		}
+		containers := strategy.Spec.Template.Spec.Containers
+		if len(containers) == 0 || containers[0].Image == "" {
+			return r.releaseAltinityCleanup(ctx, backup, archive, "strategy template has no container image"), nil
 		}
 		if !onSystemBucket {
 			return r.releaseAltinityCleanup(ctx, backup, archive, "the ClickHouse application no longer uses the system bucket"), nil
