@@ -1,0 +1,291 @@
+suite: repository refuses to move cozystack-packages while a tenant Kubernetes release is on v1.31 and no migration hook runs
+templates:
+  - templates/repository.yaml
+release:
+  name: cozystack-platform
+  namespace: cozy-system
+scheme: &scheme
+  "source.toolkit.fluxcd.io/v1/OCIRepository":
+    gvr:
+      group: source.toolkit.fluxcd.io
+      version: v1
+      resource: ocirepositories
+    namespaced: true
+  "apiextensions.k8s.io/v1/CustomResourceDefinition":
+    gvr:
+      group: apiextensions.k8s.io
+      version: v1
+      resource: customresourcedefinitions
+    namespaced: false
+  "helm.toolkit.fluxcd.io/v2/HelmRelease":
+    gvr:
+      group: helm.toolkit.fluxcd.io
+      version: v2
+      resource: helmreleases
+    namespaced: true
+source: &source
+  kind: OCIRepository
+  apiVersion: source.toolkit.fluxcd.io/v1
+  metadata:
+    name: cozystack-platform
+    namespace: cozy-system
+  spec:
+    url: oci://example.test/cozystack-packages
+cluster: &cluster
+  kind: HelmRelease
+  apiVersion: helm.toolkit.fluxcd.io/v2
+  metadata:
+    name: kubernetes-old
+    namespace: tenant-a
+    labels:
+      apps.cozystack.io/application.kind: Kubernetes
+  spec:
+    chartRef:
+      kind: ExternalArtifact
+      name: cozystack-kubernetes-application-kubevirt-kubernetes
+      namespace: cozy-system
+    values:
+      version: v1.31
+pool: &pool
+  kind: HelmRelease
+  apiVersion: helm.toolkit.fluxcd.io/v2
+  metadata:
+    name: kubernetes-nodes-old-md0
+    namespace: tenant-a
+    labels:
+      apps.cozystack.io/application.kind: KubernetesNodes
+  spec:
+    chartRef:
+      kind: ExternalArtifact
+      name: cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes
+      namespace: cozy-system
+    values:
+      cluster: old
+      version: v1.31
+# Releases the guard must leave alone, the malformed ones included.
+bystanders: &bystanders
+  - *source
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: kubernetes-current
+      namespace: tenant-b
+      labels:
+        apps.cozystack.io/application.kind: Kubernetes
+    spec:
+      chartRef:
+        kind: ExternalArtifact
+        name: cozystack-kubernetes-application-kubevirt-kubernetes
+        namespace: cozy-system
+      values:
+        version: v1.32
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: kubernetes-nodes-current-md0
+      namespace: tenant-b
+      labels:
+        apps.cozystack.io/application.kind: KubernetesNodes
+    spec:
+      chartRef:
+        kind: ExternalArtifact
+        name: cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes
+        namespace: cozy-system
+      values:
+        cluster: current
+        version: v1.32
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: postgres-db
+      namespace: tenant-e
+      labels:
+        apps.cozystack.io/application.kind: Postgres
+    spec:
+      values:
+        version: v1.31
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: kubernetes-inline-cilium
+      namespace: tenant-e
+    spec:
+      chartRef:
+        kind: ExternalArtifact
+        name: cozystack-kubernetes-application-kubevirt-kubernetes-cilium
+      values:
+        version: v1.31
+  # The fake client deep-copies only JSON number types, so the number is
+  # written as a float, as decoded JSON arrives.
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: kubernetes-numeric
+      namespace: tenant-f
+      labels:
+        apps.cozystack.io/application.kind: Kubernetes
+    spec:
+      values:
+        version: 1.31
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: kubernetes-null
+      namespace: tenant-f
+      labels:
+        apps.cozystack.io/application.kind: Kubernetes
+    spec:
+      values:
+        version: null
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: kubernetes-scalar-values
+      namespace: tenant-f
+      labels:
+        apps.cozystack.io/application.kind: Kubernetes
+    spec:
+      values: broken
+  - kind: HelmRelease
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    metadata:
+      name: kubernetes-defaults
+      namespace: tenant-f
+      labels:
+        apps.cozystack.io/application.kind: Kubernetes
+    spec: {}
+tests:
+  - it: renders when no tenant Kubernetes release is on v1.31
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *bystanders
+    asserts:
+      - containsDocument:
+          apiVersion: source.toolkit.fluxcd.io/v1
+          kind: OCIRepository
+          name: cozystack-packages
+          namespace: cozy-system
+
+  # The migration that moves these releases runs as this upgrade's hook.
+  - it: renders with migrations enabled while releases are on v1.31
+    set:
+      migrations:
+        enabled: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*source, *cluster, *pool]
+    asserts:
+      - containsDocument:
+          apiVersion: source.toolkit.fluxcd.io/v1
+          kind: OCIRepository
+          name: cozystack-packages
+          namespace: cozy-system
+
+  # The test client fails to list a kind it holds no object of, so this
+  # fails if the guard lists HelmReleases.
+  - it: does not list HelmReleases with migrations enabled
+    set:
+      migrations:
+        enabled: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*source]
+    asserts:
+      - containsDocument:
+          apiVersion: source.toolkit.fluxcd.io/v1
+          kind: OCIRepository
+          name: cozystack-packages
+          namespace: cozy-system
+
+  - it: fails with migrations disabled and lists the releases on v1.31
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*source, *cluster, *pool]
+    asserts:
+      - failedTemplate:
+          errorMessage: "Tenant Kubernetes v1.31 is no longer offered, and these HelmReleases are still on it: tenant-a/kubernetes-nodes-old-md0, tenant-a/kubernetes-old. This platform variant runs no migration hook to move them, so the platform does not upgrade until each is raised to v1.32, every cluster before its pools."
+
+  # The application label postdates some releases.
+  - it: finds releases by the application label or by the chart they install, in every namespace
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *source
+        - kind: HelmRelease
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          metadata:
+            name: kubernetes-unlabelled
+            namespace: tenant-c
+          spec:
+            chartRef:
+              kind: ExternalArtifact
+              name: cozystack-kubernetes-application-kubevirt-kubernetes
+              namespace: cozy-system
+            values:
+              version: v1.31
+        - kind: HelmRelease
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          metadata:
+            name: kubernetes-nodes-unlabelled-md1
+            namespace: tenant-c
+          spec:
+            chartRef:
+              kind: ExternalArtifact
+              name: cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes
+              namespace: cozy-system
+            values:
+              cluster: unlabelled
+              version: v1.31
+        - kind: HelmRelease
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          metadata:
+            name: kubernetes-inline
+            namespace: tenant-d
+          spec:
+            chart:
+              spec:
+                chart: kubernetes
+            values:
+              version: v1.31
+        - kind: HelmRelease
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          metadata:
+            name: kubernetes-nodes-inline-md0
+            namespace: tenant-d
+          spec:
+            chart:
+              spec:
+                chart: kubernetes-nodes
+            values:
+              cluster: inline
+              version: v1.31
+        - kind: HelmRelease
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          metadata:
+            name: kubernetes-nodes-relabelled-md0
+            namespace: tenant-g
+            labels:
+              apps.cozystack.io/application.kind: KubernetesNodes
+          spec:
+            chartRef:
+              kind: ExternalArtifact
+              name: a-chart-renamed-since
+            values:
+              cluster: relabelled
+              version: v1.31
+        - kind: HelmRelease
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          metadata:
+            name: kubernetes-relabelled
+            namespace: tenant-g
+            labels:
+              apps.cozystack.io/application.kind: Kubernetes
+          spec:
+            chartRef:
+              kind: ExternalArtifact
+              name: a-chart-renamed-since
+            values:
+              version: v1.31
+    asserts:
+      - failedTemplate:
+          errorPattern: "still on it: tenant-c/kubernetes-nodes-unlabelled-md1, tenant-c/kubernetes-unlabelled, tenant-d/kubernetes-inline, tenant-d/kubernetes-nodes-inline-md0, tenant-g/kubernetes-nodes-relabelled-md0, tenant-g/kubernetes-relabelled\\. "

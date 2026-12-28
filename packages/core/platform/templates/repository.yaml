@@ -1,4 +1,5 @@
 {{- include "cozystack.platform.kafkaKRaftGuard" . }}
+{{- include "cozystack.platform.kubernetesV131Guard" . }}
 {{- $sourceRef := .Values.sourceRef }}
 {{- $apiVersion := "source.toolkit.fluxcd.io/v1" }}
 {{- $kind := $sourceRef.kind }}
