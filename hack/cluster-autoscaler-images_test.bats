@@ -41,8 +41,8 @@ autoscaler_make() {
 
 @test "autoscaler builds and stamps a matching source for every retained tenant minor" {
   autoscaler_make PUSH=0 LOAD=0
-  [ "$(wc -l < "${BUILD_LOG}" | tr -d ' ')" -eq 7 ]
-  for minor in 1.31 1.32 1.33 1.34 1.35 1.36 1.37; do
+  [ "$(wc -l < "${BUILD_LOG}" | tr -d ' ')" -eq 6 ]
+  for minor in 1.32 1.33 1.34 1.35 1.36 1.37; do
     image="cluster-autoscaler-v${minor}"
     [ "${minor}" != 1.32 ] || image=cluster-autoscaler
     line="$(grep -- "--tag registry.example/cozystack/${image}:test " "${BUILD_LOG}")"
@@ -55,18 +55,18 @@ autoscaler_make() {
 }
 
 @test "a build that reports no digest fails and keeps the committed reference" {
-  cp "${ROOT}/packages/apps/kubernetes/images/cluster-autoscaler-v1.31.tag" "${PKG}/images/"
+  cp "${ROOT}/packages/apps/kubernetes/images/cluster-autoscaler.tag" "${PKG}/images/"
   export METADATA='{}'
   run autoscaler_make PUSH=0 LOAD=0
   [ "${status}" -ne 0 ]
   [ "$(wc -l < "${BUILD_LOG}" | tr -d ' ')" -eq 1 ]
-  cmp "${ROOT}/packages/apps/kubernetes/images/cluster-autoscaler-v1.31.tag" "${PKG}/images/cluster-autoscaler-v1.31.tag"
+  cmp "${ROOT}/packages/apps/kubernetes/images/cluster-autoscaler.tag" "${PKG}/images/cluster-autoscaler.tag"
 }
 
 @test "autoscaler fork exports are separate archives with no push" {
   autoscaler_make OCI_EXPORT_DIR="${BATS_TEST_TMPDIR}" PUSH=1 LOAD=1
-  [ "$(wc -l < "${BUILD_LOG}" | tr -d ' ')" -eq 7 ]
-  for minor in 1.31 1.32 1.33 1.34 1.35 1.36 1.37; do
+  [ "$(wc -l < "${BUILD_LOG}" | tr -d ' ')" -eq 6 ]
+  for minor in 1.32 1.33 1.34 1.35 1.36 1.37; do
     image="cluster-autoscaler-v${minor}"
     [ "${minor}" != 1.32 ] || image=cluster-autoscaler
     line="$(grep -- "--tag registry.example/cozystack/${image}:test " "${BUILD_LOG}")"
@@ -96,18 +96,18 @@ prepare_chart() {
 
 @test "a missing matching autoscaler reference fails rather than falling back" {
   prepare_chart
-  printf '\n/images/cluster-autoscaler-v1.31.tag\n' >> "${PKG}/.helmignore"
-  run helm template test-k8s "${PKG}" --namespace tenant-test --values "${PKG}/tests/values/common.yaml" --set version=v1.31 --show-only templates/cluster-autoscaler/deployment.yaml
+  printf '\n/images/cluster-autoscaler-v1.33.tag\n' >> "${PKG}/.helmignore"
+  run helm template test-k8s "${PKG}" --namespace tenant-test --values "${PKG}/tests/values/common.yaml" --set version=v1.33 --show-only templates/cluster-autoscaler/deployment.yaml
   [ "${status}" -ne 0 ]
-  [[ "${output}" == *"cluster-autoscaler image for Kubernetes v1.31 is missing"* ]]
+  [[ "${output}" == *"cluster-autoscaler image for Kubernetes v1.33 is missing"* ]]
 }
 
 @test "an empty matching autoscaler reference fails rather than falling back" {
   prepare_chart
-  printf '\n' > "${PKG}/images/cluster-autoscaler-v1.31.tag"
-  run helm template test-k8s "${PKG}" --namespace tenant-test --values "${PKG}/tests/values/common.yaml" --set version=v1.31 --show-only templates/cluster-autoscaler/deployment.yaml
+  printf '\n' > "${PKG}/images/cluster-autoscaler-v1.33.tag"
+  run helm template test-k8s "${PKG}" --namespace tenant-test --values "${PKG}/tests/values/common.yaml" --set version=v1.33 --show-only templates/cluster-autoscaler/deployment.yaml
   [ "${status}" -ne 0 ]
-  [[ "${output}" == *"cluster-autoscaler image for Kubernetes v1.31 is missing"* ]]
+  [[ "${output}" == *"cluster-autoscaler image for Kubernetes v1.33 is missing"* ]]
 }
 
 # Management-cluster calls of the clusterapi provider at the release tags
@@ -115,13 +115,13 @@ prepare_chart() {
 # kubernetes/autoscaler:
 # - informers (list, watch) on machinedeployments, machinesets,
 #   machinepools, machines and the infrastructure template kind
-#   (clusterapi_controller.go:448,459,480,497,881 at 1.31.5;
+#   (clusterapi_controller.go:448,459,480,497,881 at 1.32.7;
 #   :486,497,518,535,1029 at 1.37.0)
 # - the scale subresource: get and update up to 1.32
 #   (clusterapi_unstructured.go:121,131 at 1.32.7), get and merge patch
 #   from 1.33 on (:102,137 at 1.33.6; :106,141 at 1.37.0)
 # - machines: get and update for the delete annotation
-#   (clusterapi_unstructured.go:141,149,155,170 at 1.31.5;
+#   (clusterapi_unstructured.go:141,149,155,170 at 1.32.7;
 #   :169,177,183,198 at 1.37.0)
 @test "the autoscaler Role grants every management-cluster call the provider makes" {
   helm template test-k8s "${ROOT}/packages/apps/kubernetes" --namespace tenant-test --values "${ROOT}/packages/apps/kubernetes/tests/values/common.yaml" --show-only templates/cluster-autoscaler/deployment.yaml > "${BATS_TEST_TMPDIR}/rendered.yaml"
