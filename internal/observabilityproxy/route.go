@@ -25,7 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// RouteKind is one of the four Kubernetes-shaped roots the proxy serves.
+// RouteKind is one of the five Kubernetes-shaped roots the proxy serves.
 type RouteKind int
 
 const (
@@ -33,6 +33,7 @@ const (
 	NamespaceMetrics
 	ApplicationLog
 	ApplicationMetrics
+	NamespaceAlerts
 )
 
 func (k RouteKind) String() string {
@@ -45,6 +46,8 @@ func (k RouteKind) String() string {
 		return "application-log"
 	case ApplicationMetrics:
 		return "application-metrics"
+	case NamespaceAlerts:
+		return "namespace-alerts"
 	}
 	return "unknown"
 }
@@ -108,6 +111,8 @@ func ParseRoute(escapedPath string) (Route, *HTTPError) {
 		r.Kind, rest = NamespaceLogs, segs[6:]
 	case segs[1] == coreGroup && segs[5] == "metrics":
 		r.Kind, rest = NamespaceMetrics, segs[6:]
+	case segs[1] == coreGroup && segs[5] == "alerts":
+		r.Kind, rest = NamespaceAlerts, segs[6:]
 	case segs[1] == appsGroup && len(segs) >= 8 && segs[7] == "log":
 		r.Kind, rest = ApplicationLog, segs[8:]
 	case segs[1] == appsGroup && len(segs) >= 8 && segs[7] == "metrics":
@@ -159,7 +164,8 @@ func (r Route) ResourceAttributes() authorizationv1.ResourceAttributes {
 	switch r.Kind {
 	case NamespaceLogs:
 		return authorizationv1.ResourceAttributes{Verb: "list", Group: coreGroup, Resource: "logs", Namespace: r.Namespace}
-	case NamespaceMetrics:
+	// The alerts say no more of the namespace than its metrics do.
+	case NamespaceMetrics, NamespaceAlerts:
 		return authorizationv1.ResourceAttributes{Verb: "list", Group: coreGroup, Resource: "metrics", Namespace: r.Namespace}
 	case ApplicationLog:
 		return authorizationv1.ResourceAttributes{Verb: "get", Group: appsGroup, Resource: r.Plural, Subresource: "log", Name: r.Name, Namespace: r.Namespace}
