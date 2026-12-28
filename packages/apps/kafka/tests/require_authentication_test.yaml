@@ -77,7 +77,9 @@ tests:
 
   - it: renders the rules of a user
     template: templates/users.yaml
-    documentIndex: 0
+    documentSelector:
+      path: metadata.name
+      value: kafka-test.app
     set:
       requireAuthentication: true
       users:
@@ -93,9 +95,6 @@ tests:
             - resource: cluster
               operations: [IdempotentWrite]
     asserts:
-      - equal:
-          path: metadata.name
-          value: kafka-test.app
       - equal:
           path: spec.authorization
           value:
@@ -117,7 +116,9 @@ tests:
 
   - it: gives a user without rules an empty list, which denies everything
     template: templates/users.yaml
-    documentIndex: 0
+    documentSelector:
+      path: metadata.name
+      value: kafka-test.app
     set:
       requireAuthentication: true
       users:
