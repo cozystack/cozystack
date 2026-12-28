@@ -640,14 +640,9 @@ func validatePassthroughHostname(hostname string) []string {
 // CEL allows a listener hostname iff it equals the namespace host label
 // or ends with "." + that label, with both operands lowercased first and
 // with an absent or empty label allowing everything. Neither leg is
-// modelled here: this comparison is byte-exact, and an apex no listener
-// hostname can sit within is refused by validateTLSPassthroughListeners
-// before anything reaches this test. A wildcard such as "*.db.<apex>"
+// modelled here: this comparison is byte-exact. A wildcard such as "*.db.<apex>"
 // satisfies the suffix test and is accepted, exactly as the VAP accepts
-// it. Rejecting an out-of-apex hostname here converts a wholesale Gateway
-// rejection (the VAP denies the whole object on the first reconcile,
-// taking every listener down) into a clear per-field error on the
-// TenantGateway status. The leading "." in the suffix prevents a
+// it. The leading "." in the suffix prevents a
 // sibling-domain false match ("evilfoo.example.com" is not under
 // "foo.example.com").
 //
@@ -658,8 +653,7 @@ func validatePassthroughHostname(hostname string) []string {
 // the security model (packages/extra/gateway/README.md) restrict who
 // may change either — but nothing in this function enforces it. If they
 // ever diverge, this pre-check passes and the VAP still denies the
-// whole Gateway, which is the outcome the pre-check exists to convert
-// into a clean per-field status error.
+// whole Gateway.
 func hostnameWithinApex(hostname, apex string) bool {
 	return hostname == apex || strings.HasSuffix(hostname, "."+apex)
 }
@@ -866,21 +860,17 @@ func buildSolver(tgw *gatewayv1alpha1.TenantGateway) (*cmacmev1.ACMEChallengeSol
 }
 
 // renderWildcardCertificate builds the cert-manager Certificate that
-// covers <apex> and *.<apex>, plus per-child-apex SANs for every
-// tenant inheriting through this Gateway, leaving out any apex that
-// another apex's wildcard already covers. Only used in DNS-01 mode;
+// covers <apex> and *.<apex>, plus per-child-apex SANs, leaving out
+// any apex that another apex's wildcard already covers. Only used in DNS-01 mode;
 // the listeners rendered by renderGateway reference its secretName.
 //
-// childApexes is the deduplicated, sorted list of apex hostnames
-// inherited by child tenants whose namespace carries
-// namespace.cozystack.io/gateway = tgw.Namespace. Caller collects
-// them via collectInheritingChildApexes. Without these SANs the
+// childApexes is the deduplicated, sorted list
+// collectInheritingChildApexes returns. Without these SANs the
 // parent's single-level wildcard (*.<apex>) cannot match a child
 // route's hostname (harbor.alice.example.com is two labels deeper
 // than the wildcard accepts).
 func (r *Reconciler) renderWildcardCertificate(tgw *gatewayv1alpha1.TenantGateway, childApexes []string) (*cmv1.Certificate, error) {
 	apexes := append([]string{tgw.Spec.Apex}, childApexes...)
-	// A child can use a custom domain whose wildcard covers the gateway apex.
 	wildcards := make(map[string]struct{}, len(apexes))
 	for _, apex := range apexes {
 		if apex != "" {
@@ -1004,13 +994,8 @@ func (r *Reconciler) renderHTTPRedirect(tgw *gatewayv1alpha1.TenantGateway) (*ga
 			// host published from this namespace is already one of
 			// these two.
 			//
-			// An inheriting child cannot widen that set either.
-			// cozystack-gateway-hostname-policy compares every listener
-			// against the host label of the Gateway's own namespace, so
-			// a child apex outside it never gets its listener: the
-			// Gateway write carrying it is refused at admission whole,
-			// in reconcileGateway and before this route is rendered. A
-			// child apex under this one passes that check, and the
+			// An inheriting child cannot widen that set either: only a
+			// child apex under this one gets a listener, and the
 			// wildcard above already covers it.
 			Hostnames: []gatewayv1.Hostname{
 				gatewayv1.Hostname(tgw.Spec.Apex),
