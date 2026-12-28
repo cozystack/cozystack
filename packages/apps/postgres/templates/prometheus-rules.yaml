@@ -9,7 +9,10 @@
        kube-state-metrics, which the tenant's metrics store does not receive.
        The two rules on replication also name the application, as the
        managed-services rules of the platform do, which tells the owner of the
-       database which one it is, and keep firing over a short recovery. */}}
+       database which one it is, and keep firing over a short recovery.
+       ReplicaFailingReplication waits 5 minutes here instead of 1: a new
+       replica reads the WAL archive before it starts its receiver, and a
+       switchover drops the receivers of all, which the owner need not know. */}}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -106,7 +109,7 @@ spec:
         summary: "Checks if the replica is failing to replicate"
       expr: |-
         sum by (namespace, job) (cnpg_pg_replication_in_recovery{job="{{ $job }}"}) - sum by (namespace, job) (cnpg_pg_replication_is_wal_receiver_up{job="{{ $job }}"}) > 0
-      for: 1m
+      for: 5m
       keep_firing_for: 15m
       labels:
         severity: "warning"

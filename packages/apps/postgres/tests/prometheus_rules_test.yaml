@@ -83,6 +83,7 @@ tests:
           any: true
           content:
             alert: ReplicaFailingReplication
+            for: 5m
             keep_firing_for: 15m
             labels:
               severity: warning
