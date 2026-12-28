@@ -105,7 +105,7 @@ A maintainer brings it over with their own token, one that may push workflow cha
 ./backport-batch run --line <line> --continue --push
 ```
 
-That picks it onto the batch in the batch's shape, after what the batch carries, and the body stops listing it; later scheduled runs continue the batch on top. To cut without it instead, take it out with `./backport-batch run --line <line> --defer <number> --reason <why> --push`.
+That picks it onto the batch in the batch's shape, after what the batch carries, and the body stops listing it; later scheduled runs continue the batch on top. To leave it out of the batch instead, take it out with `./backport-batch run --line <line> --defer <number> --reason <why> --push`.
 
 ### The scheduled run
 
