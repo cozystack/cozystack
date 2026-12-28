@@ -132,6 +132,13 @@ func (r *RestoreJobReconciler) continueRabbitmqRestore(ctx context.Context, rj *
 	default:
 		err = fmt.Errorf("RestoreJob %s/%s is at an unknown step %q", rj.Namespace, rj.Name, step)
 	}
+	if apierrors.IsForbidden(err) {
+		// Retrying does not help until somebody returns the rights. While the
+		// brokers work the restore waits for that without a limit.
+		_, statusErr := r.requeueRabbitmqRestoreWaiting(ctx, rj, "NoAccess", fmt.Sprintf(
+			"the backup driver may not work with the brokers, check that the Role of the application is in place: %v", err))
+		err = errors.Join(err, statusErr)
+	}
 	// As long as the brokers may be down a step has a limit, whether it waits or
 	// fails. Finish has none: it does not depend on the brokers.
 	if limit == 0 || st.Step != step || time.Since(st.Since.Time) <= limit {

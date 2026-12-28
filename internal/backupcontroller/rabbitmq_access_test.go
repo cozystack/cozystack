@@ -14,6 +14,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -184,6 +185,43 @@ func TestReconcileRabbitmqRestore_VolumesAccess(t *testing.T) {
 		}
 		untouched(x)
 	})
+}
+
+// The brokers work while the driver finishes, and while it calls off a restore
+// that has not stopped them, so it waits for the rights without a limit. The
+// RestoreJob says so and goes on once they are back.
+func TestReconcileRabbitmqRestore_VolumesAccessLostReported(t *testing.T) {
+	for step, volumes := range map[string]string{rabbitmqStepStop: "old", rabbitmqStepFinish: "new"} {
+		t.Run(step, func(t *testing.T) {
+			x := newRmqRestore(t, 3, nil)
+			x.until(step)
+			allowed := x.r.Client
+			x.r.Client = interceptor.NewClient(allowed.(client.WithWatch), interceptor.Funcs{
+				Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, rmqCluster, nil)
+				},
+			})
+			for range 5 {
+				x.age()
+				_ = x.reconcile()
+			}
+			rj := &backupsv1alpha1.RestoreJob{}
+			if err := x.r.Get(context.Background(), client.ObjectKeyFromObject(x.rj), rj); err != nil {
+				t.Fatal(err)
+			}
+			ready := apimeta.FindStatusCondition(rj.Status.Conditions, "Ready")
+			if ready == nil || ready.Reason != "NoAccess" || !strings.Contains(ready.Message, "forbidden") {
+				t.Errorf("Ready = %+v, want the refusal", ready)
+			}
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+				t.Errorf("phase = %s: %s, want Running", rj.Status.Phase, rj.Status.Message)
+			}
+
+			x.r.Client = allowed
+			x.run()
+			x.works(volumes)
+		})
+	}
 }
 
 // Helm deletes the Role of an application before its cluster. The driver must
