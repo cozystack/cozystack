@@ -43,7 +43,7 @@ concurrency:
 jobs:
   milestone:
     # An issue closed outside any milestone cannot finish one.
-    if: github.event_name != 'issues' || github.event.issue.milestone != null
+    if: github.repository == 'cozystack/cozystack' && (github.event_name != 'issues' || github.event.issue.milestone != null)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -203,8 +203,8 @@ jobs:
                   '',
                 ] : []),
                 ...(from === branch ? [
-                  `- [ ] Everything delivered is on \`${branch}\`: \`./backport-audit ${branch}\` exits 0 ` +
-                    `([Backports](${server}/blob/main/docs/release/backports.md#backports))`,
+                  `- [ ] Everything delivered is on \`${branch}\`: \`./backport-batch check --line ${branch} --cut\` exits 0 ` +
+                    `([Backports](${server}/blob/main/docs/release/backports.md#running-the-batch))`,
                 ] : []),
                 `- [ ] Cut \`${rc}\`: run [Cut Pre-release Tag](${server}/actions/workflows/cut-prerelease.yaml) ` +
                   `from \`${from}\`` + (from === 'main' ? `, which also freezes \`${branch}\`` : ''),
