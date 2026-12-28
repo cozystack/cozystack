@@ -1,0 +1,66 @@
+suite: vm-instance update hook waits for the Service it deletes
+
+# The live Service is a LoadBalancer and the VM turns external access off, so
+# the hook renders and deletes the Service.
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm-update-hook.yaml
+set:
+  fullnameOverride: test-vm
+  external: false
+kubernetesProvider:
+  scheme:
+    "v1/Service":
+      gvr:
+        group: ""
+        version: "v1"
+        resource: "services"
+      namespaced: true
+  objects:
+    - kind: Service
+      apiVersion: v1
+      metadata:
+        name: test-vm
+        namespace: tenant-test
+      spec:
+        type: LoadBalancer
+        clusterIP: 192.0.2.10
+tests:
+  - it: lets the hook watch the Service it deletes
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["services"]
+            resourceNames: ["test-vm"]
+            verbs: ["delete", "get", "list", "watch"]
+
+  - it: waits for the deletion with a deadline and reports the finalizers left
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'kubectl delete service --cascade=orphan --ignore-not-found --wait=true --timeout=5m -n "\$NAMESPACE" "\$VM_NAME"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '(?s)if ! kubectl delete service [^\n]*; then\n[^\n]*not deleted within 5m; finalizers left on it: [^\n]*\.metadata\.finalizers[^\n]*\n\s*exit 1\n\s*fi'
+
+  - it: runs the hook as one pod with a deadline
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 420

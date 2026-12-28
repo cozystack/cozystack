@@ -44,7 +44,7 @@ tests:
           value: pre-install,pre-upgrade
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: 'kubectl delete service --cascade=orphan -n "\$NAMESPACE" "\$VM_NAME"'
+          pattern: 'kubectl delete service --cascade=orphan [^\n]*-n "\$NAMESPACE" "\$VM_NAME"'
 
   - it: keeps the Service when the VM switches to PortList
     set:

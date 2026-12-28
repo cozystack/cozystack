@@ -55,6 +55,11 @@ metadata:
     helm.sh/hook-weight: "0"
     helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
 spec:
+  # One pod, done before the upgrade timeout Helm waits on hooks for
+  # (cozystack-api --helmrelease-upgrade-timeout, pkg/cmd/server/start.go),
+  # with room for the 5m Service wait below and the patches.
+  backoffLimit: 0
+  activeDeadlineSeconds: 420
   template:
     metadata:
       labels:
@@ -131,8 +136,16 @@ spec:
               {{- end }}
 
               {{- if $needRecreateService }}
+              {{- /* The old Service cannot change its clusterIP, so it has to
+                     be gone before Helm applies the new one, and a load
+                     balancer's finalizer can keep it terminating after the
+                     delete. The wait is bounded so that a finalizer nobody
+                     removes is named in the hook's log. */}}
               echo "Removing Service..."
-              kubectl delete service --cascade=orphan -n "$NAMESPACE" "$VM_NAME"
+              if ! kubectl delete service --cascade=orphan --ignore-not-found --wait=true --timeout=5m -n "$NAMESPACE" "$VM_NAME"; then
+                echo "Service $NAMESPACE/$VM_NAME was not deleted within 5m; finalizers left on it: $(kubectl get service -n "$NAMESPACE" "$VM_NAME" --output=jsonpath='{.metadata.finalizers}')" >&2
+                exit 1
+              fi
               {{- end }}
 ---
 apiVersion: v1
@@ -159,7 +172,7 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     resourceNames: [{{ $vmName | quote }}]
-    verbs: ["delete"]
+    verbs: ["delete", "get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
