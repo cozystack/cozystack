@@ -63,6 +63,31 @@ EOF
     grep -q '^example_errors_total: read by packages/system/example/alerts/rules.yaml$' output
 }
 
+@test "a rule that only a tenant's VMAlert evaluates may read any family" {
+    write_rule <<'EOF'
+kind: PrometheusRule
+metadata:
+  name: example
+  labels:
+    monitoring.cozystack.io/scope: tenant
+spec:
+  groups:
+  - rules:
+    - alert: Tenant
+      expr: example_errors_total > 0
+EOF
+    run_check || { cat output; return 1; }
+
+    # One more rule object without the label is read by the platform.
+    sed '/scope: tenant/d; /labels:/d' packages/system/example/alerts/rules.yaml > second
+    { echo ---; cat second; } >> packages/system/example/alerts/rules.yaml
+    git add .
+    if run_check; then
+        cat output
+        return 1
+    fi
+}
+
 @test "families in block, quoted and __name__ expressions are found" {
     write_rule <<'EOF'
       rules:

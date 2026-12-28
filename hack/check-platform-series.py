@@ -5,7 +5,8 @@ tenant-root keeps only platformSeries (packages/system/monitoring-agents/
 values.yaml) of the tenant namespaces, so an alert or recording rule on any
 other family goes silent for tenants without an error. Every family read by a
 rule in packages/ must match platformSeries, be the output of a recording rule,
-or be listed in NO_TENANT_SERIES or, with its job, in MANAGEMENT_JOB below.
+or be listed in NO_TENANT_SERIES or, with its job, in MANAGEMENT_JOB below. The
+rules only a tenant's own VMAlert evaluates are not read.
 
 Usage: python3 hack/check-platform-series.py
 """
@@ -36,6 +37,10 @@ NO_TENANT_SERIES = [
     "ovn_.*",
     "vmagent_remotewrite_pending_data_bytes",  # the rule reads the platform's vmagent
 ]
+
+# The label of a rule that only the VMAlert of a tenant evaluates, over the
+# tenant's own store.
+TENANT_SCOPE = r"^    monitoring\.cozystack\.io/scope: tenant$"
 
 # Families that carry a tenant's namespace too, since the platform vmagent also
 # scrapes the control planes of tenant clusters, under a job of their own. A
@@ -167,6 +172,12 @@ def platform_series():
             if line.strip().startswith("- ")]
 
 
+def tenant_only(text):
+    """Whether every rule of the file is skipped by the VMAlert of target."""
+    kinds = len(re.findall(r"^kind: (?:PrometheusRule|VMRule)$", text, re.M))
+    return kinds > 0 and kinds == len(re.findall(TENANT_SCOPE, text, re.M))
+
+
 def main():
     files = subprocess.run(
         ["git", "grep", "-lE", r"^[[:space:]]*(- )?(alert|record):[[:space:]]", "--",
@@ -178,7 +189,10 @@ def main():
 
     recorded, read, tenants = set(), {}, set()
     for file in files:
-        for key, value in rules(Path(file).read_text()):
+        text = Path(file).read_text()
+        if tenant_only(text):
+            continue
+        for key, value in rules(text):
             if key == "record":
                 recorded.add(value)
                 continue

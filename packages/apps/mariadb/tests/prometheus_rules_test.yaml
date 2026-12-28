@@ -12,6 +12,9 @@ tests:
     set:
       replicas: 2
     asserts:
+      - equal:
+          path: metadata.labels["monitoring.cozystack.io/scope"]
+          value: tenant
       - lengthEqual:
           path: spec.groups[0].rules
           count: 2

@@ -8,6 +8,9 @@ apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
   name: {{ .Release.Name }}-replication-rules
+  labels:
+    # Platform monitoring skips these: it does not keep the exporter's series.
+    monitoring.cozystack.io/scope: tenant
 spec:
   groups:
   - name: {{ .Release.Name }}-replication
