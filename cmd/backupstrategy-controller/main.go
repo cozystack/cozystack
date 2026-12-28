@@ -274,12 +274,12 @@ func main() {
 	}
 
 	backupReconciler := &backupcontroller.BackupReconciler{
-		Client:                  mgr.GetClient(),
-		Scheme:                  mgr.GetScheme(),
-		Recorder:                mgr.GetEventRecorderFor("backup-controller"),
-		CredentialsConfig:       credentialsConfig,
-		ArchiveRecordsNamespace: os.Getenv("BACKUP_ARCHIVE_RECORDS_NAMESPACE"),
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Recorder:          mgr.GetEventRecorderFor("backup-controller"),
+		CredentialsConfig: credentialsConfig,
 	}
+	backupReconciler.ArchiveRecordsNamespace = os.Getenv("BACKUP_ARCHIVE_RECORDS_NAMESPACE")
 	if err = backupReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Backup")
 		os.Exit(1)
