@@ -32,7 +32,8 @@ func (r *REST) applySpecDefaults(app *appsv1alpha1.Application) error {
 	}
 	var m map[string]any
 	if app.Spec != nil && len(app.Spec.Raw) > 0 {
-		if err := json.Unmarshal(app.Spec.Raw, &m); err != nil {
+		// Defaulting needs nested maps and slices, but numbers must stay exact even beyond int64.
+		if err := decodeDefaultsJSON(app.Spec.Raw, &m); err != nil {
 			return err
 		}
 	}
