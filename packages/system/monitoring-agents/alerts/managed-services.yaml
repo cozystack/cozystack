@@ -35,6 +35,7 @@ spec:
           )
         )
       for: 5m
+      keep_firing_for: 15m
       labels:
         severity: warning
         service: managed-services
@@ -64,6 +65,7 @@ spec:
           )
         )
       for: 5m
+      keep_firing_for: 15m
       labels:
         severity: critical
         service: managed-services
@@ -93,6 +95,7 @@ spec:
           )
         )
       for: 15m
+      keep_firing_for: 15m
       labels:
         severity: warning
         service: managed-services

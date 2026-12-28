@@ -43,7 +43,7 @@ tests:
       - eval_time: 20m
         groupname: managed-services
         alertname: ManagedServiceDiskAlmostFull
-      - eval_time: 40m
+      - eval_time: 50m
         groupname: managed-services
         alertname: ManagedServiceDiskFillingUp
       - eval_time: 40m
@@ -62,6 +62,52 @@ tests:
             exp_annotations:
               summary: A volume of a managed service is more than 90% full.
               description: Volume postgres-orders-1 of Postgres tenant-a/orders is 95% full.
+
+  - name: a short dip below the threshold does not end the alert
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="data-kafka-0", node="node-a"}'
+        values: '100x60'
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="data-kafka-0", node="node-a"}'
+        values: '85x9 79x4 85x4 79x40'
+      - series: 'kube_persistentvolumeclaim_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="data-kafka-0", label_apps_cozystack_io_application_kind="Kafka", label_apps_cozystack_io_application_name="events", pod="kube-state-metrics-0"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 13m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: data-kafka-0
+              application_kind: Kafka
+              application_name: events
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/data-kafka-0
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume data-kafka-0 of Kafka tenant-a/events is 85% full.
+      - eval_time: 16m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: data-kafka-0
+              application_kind: Kafka
+              application_name: events
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/data-kafka-0
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume data-kafka-0 of Kafka tenant-a/events is 85% full.
+      - eval_time: 40m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
 
   - name: memory stays close to the limit
     interval: 1m
