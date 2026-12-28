@@ -169,12 +169,12 @@ oidc:
     ## `enabled: false`, so an inline map without an explicit
     ## `enabled: "true"` is inert — remember to set it.
     ##
-    ## The chart merges TWO chart-forced settings on top of this map so
-    ## the users-Job contract holds:
-    ##   * `skip_org_role_sync: "true"` (login never overwrites the
-    ##     Job's org-role assignments);
-    ##   * `oauth_allow_insecure_email_lookup: "true"` (OIDC identity
-    ##     binds to the pre-provisioned local account by email).
+    ## The chart forces TWO settings so the users-Job contract holds:
+    ##   * `skip_org_role_sync: "true"`, merged on top of this map (login
+    ##     never overwrites the Job's org-role assignments);
+    ##   * `oauth_allow_insecure_email_lookup: "true"`, set in Grafana's
+    ##     `[auth]` section (OIDC identity binds to the pre-provisioned
+    ##     local account by email).
     ## These two keys cannot be overridden — set them explicitly here
     ## and the chart still wins. `role_attribute_path` would be dead
     ## config; the Job manages roles.

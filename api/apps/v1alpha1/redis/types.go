@@ -100,7 +100,7 @@ type Sentinel struct {
 type TLS struct {
 	// Maps to the Redis `tls-auth-clients` directive. Defaults to `no` — the server certificate is presented but client certificates are not validated. `yes` requires a client certificate signed by this release's CA, which the platform does not issue. Changing it restarts the Redis and Sentinel pods, because the directive is read from the config file once at startup.
 	AuthClients AuthClients `json:"authClients,omitempty"`
-	// Enable TLS for Redis and Sentinel connections. Disabled unless set. Enabling it moves Redis and Sentinel to a TLS-only listener, so existing plaintext clients must be migrated at the same time. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Redis and Sentinel pods at `/tls`.
+	// Enable TLS for Redis and Sentinel connections. Disabled unless set. TLS is chosen when the instance is created and cannot be switched on or off for a running instance: the operator refuses the change and the HelmRelease fails while the instance keeps serving what it served before. With TLS on, Redis and Sentinel serve only on a TLS listener, so plaintext clients cannot connect. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Redis and Sentinel pods at `/tls`.
 	Enabled *bool `json:"enabled,omitempty"`
 }
 

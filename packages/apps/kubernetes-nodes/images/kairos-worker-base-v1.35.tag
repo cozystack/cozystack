@@ -1,1 +1,1 @@
-ghcr.io/cozystack/cozystack/kairos-worker-base:v1.35.6-039bc844ece0
+ghcr.io/cozystack/cozystack/kairos-worker-base:v1.35.12-0aae47318e20

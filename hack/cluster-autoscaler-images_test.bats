@@ -79,15 +79,18 @@ prepare_chart() {
   cp -R "${ROOT}/packages/apps/kubernetes/." "${PKG}/"
   mkdir -p "${FIXTURE}/packages/library"
   cp -R "${ROOT}/packages/library/cozy-lib" "${FIXTURE}/packages/library/cozy-lib"
-  printf '\n"v1.36": "v1.36.6"\n"v1.37": "v1.37.1"\n' >> "${PKG}/files/versions.yaml"
 }
 
-@test "new tenant minors select their own autoscaler without changing the shipped catalog" {
+@test "every minor in the shipped catalog selects its own autoscaler" {
   prepare_chart
-  for minor in 1.36 1.37; do
-    helm template test-k8s "${PKG}" --namespace tenant-test --values "${PKG}/tests/values/common.yaml" --set "version=v${minor}" --skip-schema-validation --show-only templates/cluster-autoscaler/deployment.yaml > "${BATS_TEST_TMPDIR}/rendered.yaml"
+  versions="$(yq 'keys | .[]' "${PKG}/files/versions.yaml")"
+  [ -n "${versions}" ]
+  for version in ${versions}; do
+    helm template test-k8s "${PKG}" --namespace tenant-test --values "${PKG}/tests/values/common.yaml" --set "version=${version}" --show-only templates/cluster-autoscaler/deployment.yaml > "${BATS_TEST_TMPDIR}/rendered.yaml"
     image="$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "${BATS_TEST_TMPDIR}/rendered.yaml")"
-    [ "${image}" = "$(cat "${PKG}/images/cluster-autoscaler-v${minor}.tag")" ]
+    tag="${PKG}/images/cluster-autoscaler-${version}.tag"
+    [ "${version}" != v1.32 ] || tag="${PKG}/images/cluster-autoscaler.tag"
+    [ "${image}" = "$(cat "${tag}")" ]
   done
 }
 

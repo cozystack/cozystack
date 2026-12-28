@@ -127,7 +127,7 @@ func main() {
 		"Declare that a service proxy answering to the cozy-proxy service-proxy-name is deployed, so EndpointAttachments may render method: WholeIP|PortList Services. "+
 			"Without it such attachments render no Service and report DatapathContractUnavailable: a load balancer would still attract the address while every proxy skipped the Service.")
 	flag.BoolVar(&endpointAttachmentNodePorts, "endpoint-attachment-allocate-node-ports", false,
-		"Allocate node ports on the LoadBalancer Services EndpointAttachments render. Off by default, matching the platform convention; needed only by load balancers that forward through node ports (Hetzner RobotLB).")
+		"Allocate node ports on the LoadBalancer Services EndpointAttachments render. Off by default; needed only by load balancers that forward through node ports, where the platform sets it.")
 	flag.BoolVar(&enableGPU, "enable-gpu", false,
 		"Compute GPUClass status, copy vGPU licenses into entitled namespaces and serve the GPU admission webhooks. Without it, existing license copies are deleted.")
 	flag.StringVar(&gpuResourceNames, "gpu-resource-names", "",

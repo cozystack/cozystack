@@ -8,7 +8,7 @@ spec:
   {{- $image := dig "spec" "imageName" "ghcr.io/cloudnative-pg/postgresql:17.12-standard-trixie" $existingCluster }}
   imageName: {{ if regexMatch ":17\\." $image }}ghcr.io/cloudnative-pg/postgresql:17.12-standard-trixie{{ else if regexMatch ":[0-9]+\\.[0-9]+$" $image }}{{ printf "%s-standard-trixie" $image }}{{ else }}{{ $image }}{{ end }}
   storage:
-    size: 20Gi
+    size: {{ .Values.database.size }}
   {{- with .Values.database.affinity }}
   affinity:
     {{- toYaml . | nindent 4 }}

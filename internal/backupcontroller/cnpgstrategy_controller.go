@@ -78,6 +78,11 @@ const (
 	// bootstrap.newServerName.
 	cnpgRestoredServerNameAnnotation = "postgres.cozystack.io/restored-server-name"
 
+	// Annotation with the RestoreJob's UID, written to the target's
+	// HelmRelease together with spec.suspend. It tells a suspend this restore
+	// made from one an operator made.
+	cnpgSuspendedByAnnotation = "cnpg.strategy.backups.cozystack.io/suspended-by-restore"
+
 	// Polling cadence for the CNPG backup/restore lifecycle. Mirrors the
 	// Velero strategy's defaults so behaviour is uniform across drivers.
 	cnpgPollInterval = 5 * time.Second
@@ -2013,11 +2018,33 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 
 	options, err := parseCNPGRestoreOptions(restoreJob.Spec.Options)
 	if err != nil {
-		// Don't fail the RestoreJob on a parse error - we want behaviour to
-		// stay permissive against future field additions in the typed
-		// CNPGRestoreOptions struct. But log the error and surface a
-		// transient condition so a tenant who wonders why their
-		// recoveryTime didn't apply has a breadcrumb to follow.
+		// Live read: the cached app can predate this restore's own patch.
+		live := &postgresapp.Postgres{}
+		if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(targetApp), live); err != nil {
+			return ctrl.Result{}, err
+		}
+		if live.Spec.Bootstrap.NewServerName == restoredServerName(cnpgClusterNameForApp(target.AppName), restoreJob.UID) {
+			// The options were edited after this restore began to replace the
+			// target. Failing now would leave the HelmRelease suspended and the
+			// Cluster gone, so finish with the point the app already carries.
+			targetApp = live
+			options.RecoveryTime = live.Spec.Bootstrap.RecoveryTime
+		} else if restoreOptionsCarryRecoveryTimeKey(restoreJob.Spec.Options) {
+			// Defaults have no recoveryTime, so falling back would replay the
+			// WAL to its end instead of stopping at the requested point. A
+			// previous pass may have suspended the HelmRelease and stopped
+			// before patching the app.
+			if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+				"restoreJob.spec.options carries a recoveryTime but is malformed (%v); refusing to restore to the latest archived WAL instead of the requested point in time", err))
+		}
+		// Don't fail the RestoreJob on any other parse error - we want
+		// behaviour to stay permissive against future field additions in the
+		// typed CNPGRestoreOptions struct. But log the error and surface a
+		// transient condition so a tenant who wonders why their options
+		// didn't apply has a breadcrumb to follow.
 		logger.Info("malformed restoreJob.spec.options; falling back to defaults", "error", err)
 		r.Recorder.Eventf(restoreJob, corev1.EventTypeWarning, "MalformedOptions",
 			"spec.options is not valid JSON; falling back to defaults: %v", err)
@@ -2215,7 +2242,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				// stopped before patching the app. Resume it as the patch and
 				// purge failures below do; like them and the success path,
 				// this also lifts a suspend an operator set.
-				_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, postgresAppPrefix+target.AppName, false)
+				_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, postgresAppPrefix+target.AppName, false, restoreJob.UID)
 				return r.markRestoreJobFailedReason(ctx, restoreJob, "TargetInstallTimeout", fmt.Sprintf(
 					"Postgres app %s/%s was still being installed or upgraded by Helm when the %s restore deadline passed (%s); the target was left untouched (override via spec.options.restoreTimeoutSeconds)",
 					target.Namespace, target.AppName, deadline, busyMessage))
@@ -2287,7 +2314,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 			}
 		}
 		hrName := postgresAppPrefix + target.AppName
-		if err := r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, true); err != nil {
+		if err := r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, true, restoreJob.UID); err != nil {
 			return ctrl.Result{}, err
 		}
 		newServerName := restoredServerName(clusterName, restoreJob.UID)
@@ -2302,11 +2329,11 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		if err := r.patchPostgresAppForRestore(ctx, targetApp, sourceServerName, newServerName, sourceDestinationPath, sourceEndpointURL, options.RecoveryTime, backupID, sourceCredentials, sourceEndpointCA, sourceDatabases, sourceUsers, snapshot.ImageName); err != nil {
 			// Resume HR before terminal failure so an operator deleting
 			// the failed RestoreJob does not leave the HR stuck.
-			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false)
+			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false, restoreJob.UID)
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to patch Postgres app spec: %v", err))
 		}
 		if err := r.purgeExistingCluster(ctx, target.Namespace, clusterName); err != nil {
-			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false)
+			_ = r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false, restoreJob.UID)
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to purge existing cluster: %v", err))
 		}
 		// Wait for the Cluster + its PVCs to actually disappear before
@@ -2329,7 +2356,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 	// set, so a controller crash between "cluster gone" and "HR resumed"
 	// gets repaired on the next pass instead of stranding the HR.
 	hrName := postgresAppPrefix + target.AppName
-	if err := r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false); err != nil {
+	if err := r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, false, restoreJob.UID); err != nil {
 		return ctrl.Result{}, err
 	}
 	if !purgedCondition {
@@ -2914,8 +2941,9 @@ func (r *RestoreJobReconciler) purgeExistingCluster(ctx context.Context, namespa
 // "Only one bootstrap method can be specified at a time", and drops into
 // an UpgradeFailed/RollbackFailed loop. Resume only after the live
 // Cluster + PVCs are fully gone so the next chart render lands
-// bootstrap.recovery on a clean slate. Idempotent.
-func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, namespace, name string, suspend bool) error {
+// bootstrap.recovery on a clean slate. Idempotent. A suspend it makes is marked
+// with the RestoreJob's UID, one already in place is left unmarked.
+func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, namespace, name string, suspend bool, uid types.UID) error {
 	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -2923,6 +2951,13 @@ func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, na
 		}
 		return fmt.Errorf("get HelmRelease %s/%s: %w", namespace, name, err)
 	}
+	return r.updateCNPGRestoreHRSuspend(ctx, hr, suspend, uid)
+}
+
+// updateCNPGRestoreHRSuspend writes spec.suspend to the HelmRelease as it was
+// read. If it changed since, the update fails with a conflict.
+func (r *RestoreJobReconciler) updateCNPGRestoreHRSuspend(ctx context.Context, hr *unstructured.Unstructured, suspend bool, uid types.UID) error {
+	namespace, name := hr.GetNamespace(), hr.GetName()
 	currentSuspend, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
 	if currentSuspend == suspend {
 		return nil
@@ -2930,10 +2965,32 @@ func (r *RestoreJobReconciler) setCNPGRestoreHRSuspended(ctx context.Context, na
 	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
 		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
 	}
+	annotations := hr.GetAnnotations()
+	delete(annotations, cnpgSuspendedByAnnotation)
+	if suspend {
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[cnpgSuspendedByAnnotation] = string(uid)
+	}
+	hr.SetAnnotations(annotations)
 	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)
 	}
 	return nil
+}
+
+// resumeCNPGRestoreOwnSuspend resumes the HelmRelease only if the RestoreJob
+// with this UID suspended it.
+func (r *RestoreJobReconciler) resumeCNPGRestoreOwnSuspend(ctx context.Context, namespace, name string, uid types.UID) error {
+	hr, err := r.Resource(helmReleaseGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if hr.GetAnnotations()[cnpgSuspendedByAnnotation] != string(uid) {
+		return nil
+	}
+	return r.updateCNPGRestoreHRSuspend(ctx, hr, false, uid)
 }
 
 // cnpgTargetHelmActionInFlight reports whether helm-controller is running,

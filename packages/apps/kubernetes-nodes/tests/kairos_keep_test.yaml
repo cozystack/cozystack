@@ -192,7 +192,7 @@ tests:
     template: templates/nodegroup.yaml
     documentSelector: {path: kind, value: MachineDeployment}
     asserts:
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-c8f693}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-dd29be}
       - matchRegex: {path: spec.template.spec.version, pattern: '^v1\.35\.[0-9]+$'}
       - notEqual: {path: spec.template.spec.version, value: v1.35.2}
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/template-revision"]', value: "2"}
@@ -223,7 +223,7 @@ tests:
     asserts:
       - equal: {path: 'metadata.annotations["workerclasses.cozystack.io/class"]', value: kairos}
         documentSelector: {path: kind, value: MachineDeployment}
-      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-c8f693}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-kairos-dd29be}
         documentSelector: {path: kind, value: MachineDeployment}
       - matchRegex:
           path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.registry.url

@@ -296,7 +296,7 @@ tests:
       # The same name the reconcile Job applies, below.
       - equal:
           path: spec.template.spec.bootstrap.configRef.name
-          value: kubernetes-myk8s-md0-kairos-c8f693
+          value: kubernetes-myk8s-md0-kairos-dd29be
       - matchRegex:
           path: spec.template.spec.version
           pattern: ^v1\.35\.[0-9]+$
@@ -312,7 +312,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].env[?(@.name == "KCT_NAME")].value
-          value: kubernetes-myk8s-md0-kairos-c8f693
+          value: kubernetes-myk8s-md0-kairos-dd29be
 
   - it: renders no Talos reconcile Job and no image factory CA for a Kairos pool
     templates:
@@ -495,7 +495,7 @@ tests:
           pattern: "kind: KairosConfigTemplate"
       - equal:
           path: spec.template.spec.volumes[0].configMap.name
-          value: kubernetes-myk8s-md0-kairos-c8f693
+          value: kubernetes-myk8s-md0-kairos-dd29be
 
   - it: lets the reconcile Job probe the VPC and advertise the apiserver VIP only for a pool inside a VPC
     template: templates/kairos-reconcile-job.yaml

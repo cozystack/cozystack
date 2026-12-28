@@ -334,6 +334,23 @@ networking:
   #   resources:
   #     limits:
   #       memory: 8Gi
+  # Whether the load balancer serving Services without a loadBalancerClass
+  # reaches them through their node ports, rather than delivering traffic
+  # addressed to the Service's own address as MetalLB does. Such a balancer
+  # needs the Services' node ports, and cozy-proxy, which matches on that
+  # address, cannot serve them behind it. One switch for the whole cluster: it
+  # does not tell balancers apart by class. Unset, charts read it as true
+  # exactly when the system bundle deploys cozystack.hetzner-robotlb and not
+  # cozystack.metallb, while EndpointAttachment Services get node ports wherever
+  # cozystack.hetzner-robotlb runs. Set it for a node-port balancer this
+  # platform does not deploy, or to false to override both.
+  #
+  # The unset value follows the packages declared in bundles, not what runs.
+  # Dropping either balancer's package from there leaves its release running,
+  # because Packages are kept, yet the unset value is computed as if it were
+  # gone.
+  # loadBalancer:
+  #   forwardsToNodePorts: true
 
 # Service publishing and ingress configuration
 publishing:
@@ -351,7 +368,12 @@ publishing:
     - dashboard
     - vm-exportproxy
     - cdi-uploadproxy
-  apiServerEndpoint: "" # example: "https://api.example.org"
+  # The apiserver URL: the server of tenant kubeconfigs and, on the generic
+  # bundle variants, the default address the CNI dials (see
+  # networking.apiServerHost). Write the port out even when it is 443: without
+  # one, kubeconfig clients use 443 while the CNI dials 6443.
+  # Example: "https://api.example.org:443"
+  apiServerEndpoint: ""
   externalIPs: []
   # Native loadBalancerClass for the host ingress. When externalIPs is empty the
   # host ingress publishes its Service as type: LoadBalancer; set this to the
