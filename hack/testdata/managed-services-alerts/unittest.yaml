@@ -112,12 +112,12 @@ tests:
   - name: memory stays close to the limit
     interval: 1m
     input_series:
-      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", image="redis", node="node-a"}'
+      - series: 'container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", image="redis", node="node-a"}'
         values: '95x40'
       # The cgroup of the whole pod has no container label.
-      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="", image="", node="node-a"}'
+      - series: 'container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="", image="", node="node-a"}'
         values: '99x40'
-      - series: 'container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="redis", image="redis", node="node-a"}'
+      - series: 'container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="redis", image="redis", node="node-a"}'
         values: '40x40'
       - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", resource="memory", unit="byte", node="node-a"}'
         values: '100x40'

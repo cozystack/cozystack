@@ -24,3 +24,11 @@ VMALERT_TOOL_IMAGE="victoriametrics/vmalert-tool:v1.136.0@sha256:417346d7b6fdb66
   [ "$rc" -eq 0 ]
   [ "$passed" -eq 1 ]
 }
+
+@test "the memory alert reads the job cAdvisor is scraped under" {
+  agents="$REPO_ROOT/packages/system/monitoring-agents"
+  job=$(yq '.spec.relabelConfigs[] | select(.targetLabel == "job") | .replacement' "$agents/templates/cadvisor-scrape.yaml")
+  [ -n "$job" ]
+  yq '.spec.groups[].rules[] | select(.alert == "ManagedServiceMemoryHigh") | .expr' "$agents/alerts/managed-services.yaml" |
+    grep -qF "container_memory_working_set_bytes{job=\"$job\""
+}
