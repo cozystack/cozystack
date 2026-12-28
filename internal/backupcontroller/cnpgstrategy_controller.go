@@ -81,7 +81,7 @@ const (
 	// Annotation with the RestoreJob's UID, written to the target's
 	// HelmRelease together with spec.suspend. It tells a suspend this restore
 	// made from one an operator made.
-	cnpgSuspendedByAnnotation = "cnpg.strategy.backups.cozystack.io/suspended-by-restore"
+	cnpgSuspendedByAnnotation = backupsv1alpha1.CNPGSuspendedByRestoreAnnotation
 
 	// Polling cadence for the CNPG backup/restore lifecycle. Mirrors the
 	// Velero strategy's defaults so behaviour is uniform across drivers.

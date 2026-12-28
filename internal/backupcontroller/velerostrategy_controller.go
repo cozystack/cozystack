@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1297,7 +1298,7 @@ func (r *RestoreJobReconciler) prepareForRestore(ctx context.Context, restoreJob
 	// A HelmRelease left running would have Flux and CDI recreate the
 	// DataVolume and PVC under the data mover, so a failed suspend stops here.
 	for _, hrName := range hrNames {
-		if err := r.suspendHelmRelease(ctx, ns, hrName); err != nil {
+		if err := r.suspendHelmRelease(ctx, ns, hrName, restoreJob.UID); err != nil {
 			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "PrepareForRestore",
 				fmt.Sprintf("Failed to suspend HelmRelease %s: %v", hrName, err))
 			return false, ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
@@ -1592,8 +1593,10 @@ func (r *RestoreJobReconciler) restoredUnderlyingResources(ctx context.Context, 
 	return resolveUnderlyingResourcesForRestore(backup, vb)
 }
 
-// suspendHelmRelease sets spec.suspend=true on a HelmRelease.
-func (r *RestoreJobReconciler) suspendHelmRelease(ctx context.Context, ns, name string) error {
+// suspendHelmRelease sets spec.suspend=true on a HelmRelease and marks it with
+// the RestoreJob's UID. A mark left by an earlier restore is taken over; a
+// release suspended by someone else stays unmarked.
+func (r *RestoreJobReconciler) suspendHelmRelease(ctx context.Context, ns, name string, uid types.UID) error {
 	hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
@@ -1602,12 +1605,18 @@ func (r *RestoreJobReconciler) suspendHelmRelease(ctx context.Context, ns, name 
 		return err
 	}
 	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
-	if suspended {
+	annotations := hr.GetAnnotations()
+	if mark := annotations[backupsv1alpha1.SuspendedByRestoreAnnotation]; suspended && (mark == "" || mark == string(uid)) {
 		return nil
 	}
 	if err := unstructured.SetNestedField(hr.Object, true, "spec", "suspend"); err != nil {
 		return err
 	}
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[backupsv1alpha1.SuspendedByRestoreAnnotation] = string(uid)
+	hr.SetAnnotations(annotations)
 	if _, err := r.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
 		return err
 	}

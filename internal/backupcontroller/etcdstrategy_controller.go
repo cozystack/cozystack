@@ -1333,6 +1333,15 @@ func (r *RestoreJobReconciler) setEtcdRestoreHRSuspended(ctx context.Context, na
 	if err := unstructured.SetNestedField(hr.Object, suspend, "spec", "suspend"); err != nil {
 		return fmt.Errorf("set spec.suspend on HelmRelease %s/%s: %w", namespace, name, err)
 	}
+	annotations := hr.GetAnnotations()
+	delete(annotations, backupsv1alpha1.SuspendedByRestoreAnnotation)
+	if suspend {
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[backupsv1alpha1.SuspendedByRestoreAnnotation] = "true"
+	}
+	hr.SetAnnotations(annotations)
 	if _, err := r.Resource(helmReleaseGVR).Namespace(namespace).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update HelmRelease %s/%s: %w", namespace, name, err)
 	}

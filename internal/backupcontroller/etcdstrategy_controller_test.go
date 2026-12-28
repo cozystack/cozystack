@@ -2002,6 +2002,39 @@ func TestSetEtcdRestoreHRSuspended(t *testing.T) {
 		}
 	})
 
+	t.Run("marks its own suspension only, and drops the mark on resume", func(t *testing.T) {
+		mark := func(dyn *dynamicfake.FakeDynamicClient) string {
+			hr, err := dyn.Resource(helmReleaseGVR).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get HR: %v", err)
+			}
+			return hr.GetAnnotations()[backupsv1alpha1.SuspendedByRestoreAnnotation]
+		}
+		running, suspended := false, true
+		dyn := dynamicfake.NewSimpleDynamicClient(testEtcdDynamicScheme(t), mkHR(&running))
+		r := &RestoreJobReconciler{Interface: dyn}
+		if err := r.setEtcdRestoreHRSuspended(context.Background(), ns, name, true); err != nil {
+			t.Fatalf("suspend: %v", err)
+		}
+		if mark(dyn) == "" {
+			t.Error("the restore's suspension is not marked")
+		}
+		if err := r.setEtcdRestoreHRSuspended(context.Background(), ns, name, false); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+		if got := mark(dyn); got != "" {
+			t.Errorf("mark after resume = %q", got)
+		}
+		dyn = dynamicfake.NewSimpleDynamicClient(testEtcdDynamicScheme(t), mkHR(&suspended))
+		r = &RestoreJobReconciler{Interface: dyn}
+		if err := r.setEtcdRestoreHRSuspended(context.Background(), ns, name, true); err != nil {
+			t.Fatalf("suspend: %v", err)
+		}
+		if got := mark(dyn); got != "" {
+			t.Errorf("an operator's suspension got the mark %q", got)
+		}
+	})
+
 	t.Run("missing HR returns nil (no-op)", func(t *testing.T) {
 		// A tenant deleting the Etcd app mid-restore must not strand the
 		// driver on a NotFound; the destructive flow should proceed and
