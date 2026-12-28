@@ -154,6 +154,20 @@ stringData:
       - receiver: blackhole
         matchers:
         - 'alertname=~"CDIDefaultStorageClassDegraded|CDINoDefaultStorageClass"'
+      {{- /*
+        These are for the owner of the service, and the operators have their
+        own: KubePersistentVolumeFillingUp for a volume, KubePodNotReady and
+        KubeStatefulSetReplicasMismatch for a replica. The pods of Kafka and
+        Postgres have no StatefulSet, so one that runs but is not ready is
+        reported by no other rule and stays, as does memory.
+      */}}
+      - receiver: blackhole
+        matchers:
+        - 'alertname=~"ManagedServiceDiskFillingUp|ManagedServiceDiskAlmostFull"'
+      - receiver: blackhole
+        matchers:
+        - 'alertname="ManagedServiceReplicaUnavailable"'
+        - 'application_kind!~"Kafka|Postgres"'
       {{- if $emailEnabled }}
       {{- if $alerta }}
       - receiver: alerta
