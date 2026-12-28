@@ -2250,6 +2250,11 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				walDeadline := options.effectiveWALArchiveDeadline()
 				if cond := apimeta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondWALArchiveReady); cond != nil &&
 					time.Since(cond.LastTransitionTime.Time) > walDeadline {
+					// A previous pass may have suspended the HelmRelease and
+					// stopped before patching the app.
+					if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
+						return ctrl.Result{}, err
+					}
 					return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
 						"the backup cannot be restored after %s of waiting: %s; the target was left untouched (override via spec.options.walArchiveTimeoutSeconds)",
 						walDeadline, walMessage))

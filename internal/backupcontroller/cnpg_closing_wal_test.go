@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -352,6 +353,30 @@ func TestReconcileCNPGRestore_ArchiveThatCannotBeChecked(t *testing.T) {
 	f.r.newS3ObjectLister = archiveOf(errors.New("connection refused"))
 	if rj, kept := f.pass(nil); !kept || !apimeta.IsStatusConditionFalse(rj.Status.Conditions, restoreCondWALArchiveReady) {
 		t.Fatalf("Cluster kept = %v, conditions = %+v; want the restore to wait", kept, rj.Status.Conditions)
+	}
+}
+
+// A pass that stopped between suspending the HelmRelease and patching the
+// application leaves it suspended. A restore that gives up waiting for the
+// archive resumes it, or the untouched target would stay out of Helm's hands.
+func TestReconcileCNPGRestore_ResumesTheHelmReleaseWhenTheArchiveNeverAnswers(t *testing.T) {
+	ctx, name := context.Background(), postgresAppPrefix+rolloutApp
+	f := newClosingWALRestore(t, time.Now(), nil)
+	f.r.newS3ObjectLister = archiveOf(errors.New("connection refused"))
+	if err := f.r.setCNPGRestoreHRSuspended(ctx, rolloutNS, name, true, "rj-uid"); err != nil {
+		t.Fatal(err)
+	}
+	f.pass(nil)
+	rj, kept := f.pass(func(rj *backupsv1alpha1.RestoreJob) {
+		apimeta.FindStatusCondition(rj.Status.Conditions, restoreCondWALArchiveReady).LastTransitionTime = metav1.NewTime(time.Now().Add(-cnpgWALArchiveDeadline - time.Minute))
+	})
+	hr, err := f.r.Resource(helmReleaseGVR).Namespace(rolloutNS).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
+	if !kept || rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || suspended {
+		t.Fatalf("Cluster kept = %v, phase = %q, HelmRelease suspended = %v; want a failed restore of an untouched target", kept, rj.Status.Phase, suspended)
 	}
 }
 
