@@ -15,6 +15,14 @@
       "type": "integer",
       "default": 0
     },
+    "dnsServers": {
+      "description": "DNS servers for names outside the cluster domain, at most three, tried in order. Each is a workload of this VPC or a public address. Empty leaves these names to the DNS servers of the nodes.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
     "peers": {
       "description": "VPC peering connections (bidirectional declaration required)",
       "type": "array",

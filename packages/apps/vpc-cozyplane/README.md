@@ -16,20 +16,23 @@ Peering is declared bidirectionally: each owner lists the other in `peers`, and 
 
 By default a VPC is a closed island. Enabling the gateway opens many-to-one egress for the VPC's workloads (`gateway.nat`) and, separately, admits `Service` type=LoadBalancer traffic onto the VPC's workloads (`gateway.ingressLoadBalancer`). Cluster-internal destinations remain refused either way; cluster DNS keeps working without the gateway.
 
+By default the nodes' DNS servers resolve names outside the cluster domain. `dnsServers` names other servers for the whole VPC. A change applies to running workloads without a restart. If none of the servers answers, the lookup fails and does not fall back to the nodes' DNS servers. A server on a private address outside the VPC, in a peered VPC too, is rejected: run a forwarder inside the VPC for it.
+
 ## Parameters
 
 ### Common parameters
 
-| Name                          | Description                                                                                                            | Type       | Value   |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------- | ------- |
-| `cidrs`                       | Address ranges (IPv4 and/or IPv6) of the VPC. May overlap with other VPCs: isolation is by overlay, not address space. | `[]string` | `[]`    |
-| `mtu`                         | MTU advertised to workloads in this VPC. 0 selects the platform default.                                               | `int`      | `0`     |
-| `peers`                       | VPC peering connections (bidirectional declaration required)                                                           | `[]object` | `[]`    |
-| `peers[i].vpcName`            | Name of the remote VPC (without "virtualprivatecloud-" prefix)                                                         | `string`   | `""`    |
-| `peers[i].tenantNamespace`    | Namespace of the remote tenant                                                                                         | `string`   | `""`    |
-| `gateway`                     | North-south boundary of the VPC                                                                                        | `object`   | `{}`    |
-| `gateway.enabled`             | Open a path to the outside. Without a gateway the VPC is a closed island: no way out, no way in.                       | `bool`     | `false` |
-| `gateway.nat`                 | Many-to-one egress for workloads with no external address of their own.                                                | `bool`     | `true`  |
-| `gateway.ingressLoadBalancer` | Admit Service type=LoadBalancer traffic onto this VPC's workloads.                                                     | `bool`     | `false` |
-| `gateway.loadBalancerClass`   | The LoadBalancer implementation that allocates the egress identity. Empty selects the cluster default.                 | `string`   | `""`    |
+| Name                          | Description                                                                                                                                                                                    | Type       | Value   |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------- |
+| `cidrs`                       | Address ranges (IPv4 and/or IPv6) of the VPC. May overlap with other VPCs: isolation is by overlay, not address space.                                                                         | `[]string` | `[]`    |
+| `mtu`                         | MTU advertised to workloads in this VPC. 0 selects the platform default.                                                                                                                       | `int`      | `0`     |
+| `dnsServers`                  | DNS servers for names outside the cluster domain, at most three, tried in order. Each is a workload of this VPC or a public address. Empty leaves these names to the DNS servers of the nodes. | `[]string` | `[]`    |
+| `peers`                       | VPC peering connections (bidirectional declaration required)                                                                                                                                   | `[]object` | `[]`    |
+| `peers[i].vpcName`            | Name of the remote VPC (without "virtualprivatecloud-" prefix)                                                                                                                                 | `string`   | `""`    |
+| `peers[i].tenantNamespace`    | Namespace of the remote tenant                                                                                                                                                                 | `string`   | `""`    |
+| `gateway`                     | North-south boundary of the VPC                                                                                                                                                                | `object`   | `{}`    |
+| `gateway.enabled`             | Open a path to the outside. Without a gateway the VPC is a closed island: no way out, no way in.                                                                                               | `bool`     | `false` |
+| `gateway.nat`                 | Many-to-one egress for workloads with no external address of their own.                                                                                                                        | `bool`     | `true`  |
+| `gateway.ingressLoadBalancer` | Admit Service type=LoadBalancer traffic onto this VPC's workloads.                                                                                                                             | `bool`     | `false` |
+| `gateway.loadBalancerClass`   | The LoadBalancer implementation that allocates the egress identity. Empty selects the cluster default.                                                                                         | `string`   | `""`    |
 

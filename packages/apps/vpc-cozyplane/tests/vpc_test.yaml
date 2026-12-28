@@ -50,6 +50,28 @@ tests:
           path: spec.mtu
           value: 1400
 
+  - it: omits dnsServers when none are set
+    set:
+      cidrs: ["10.10.0.0/24"]
+    asserts:
+      - documentSelector:
+          path: kind
+          value: VPC
+        notExists:
+          path: spec.dnsServers
+
+  - it: passes the DNS servers to the VPC in order
+    set:
+      cidrs: ["10.10.0.0/24"]
+      dnsServers: ["10.10.0.53", "2001:db8::53"]
+    asserts:
+      - documentSelector:
+          path: kind
+          value: VPC
+        equal:
+          path: spec.dnsServers
+          value: ["10.10.0.53", "2001:db8::53"]
+
   - it: renders one peering half per peer, addressing the remote release name
     set:
       cidrs: ["10.10.0.0/24"]

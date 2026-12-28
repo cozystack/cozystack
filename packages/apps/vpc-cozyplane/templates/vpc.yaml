@@ -15,6 +15,9 @@ spec:
   {{- with .Values.mtu }}
   mtu: {{ . }}
   {{- end }}
+  {{- with .Values.dnsServers }}
+  dnsServers: {{ . | toJson }}
+  {{- end }}
 ---
 # Attachment is default-deny even for the owner: the VPC's namespace expresses
 # ownership, a VPCBinding expresses use — so the tenant's own namespace needs one.

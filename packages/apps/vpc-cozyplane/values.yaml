@@ -11,6 +11,12 @@ cidrs: []
 ## @param {int} [mtu] - MTU advertised to workloads in this VPC. 0 selects the platform default.
 mtu: 0
 
+## @param {[]string} dnsServers - DNS servers for names outside the cluster domain, at most three, tried in order. Each is a workload of this VPC or a public address. Empty leaves these names to the DNS servers of the nodes.
+dnsServers: []
+## Example:
+## dnsServers:
+##   - "10.10.0.53"
+
 ## @typedef {struct} Peer - VPC peering target
 ## @field {string} vpcName - Name of the remote VPC (without "virtualprivatecloud-" prefix)
 ## @maxLength 63
