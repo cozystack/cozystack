@@ -1,0 +1,61 @@
+suite: vm-instance hostname
+
+release:
+  name: vm-instance-web
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+kubernetesProvider:
+  scheme:
+    "kubevirt.io/v1/VirtualMachine":
+      gvr: {group: kubevirt.io, version: v1, resource: virtualmachines}
+      namespaced: true
+  objects:
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachine, metadata: {name: vm-instance-old, namespace: tenant-test}, spec: {template: {spec: {domain: {}}}}}
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachine, metadata: {name: vm-instance-named, namespace: tenant-test}, spec: {template: {spec: {hostname: custom, domain: {}}}}}
+tests:
+  - it: names a new VM after the VMInstance
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: web}
+  - it: prefers the hostname from the values
+    set: {hostname: my-host}
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: my-host}
+  - it: keeps a numeric hostname a string
+    set: {hostname: "42"}
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: "42"}
+  - it: does not read the hostname from cloud-init
+    set:
+      cloudInit: |
+        #cloud-config
+        hostname: from-user-data
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: web}
+  - it: adds no hostname to a VM that exists without one
+    release: {name: vm-instance-old}
+    asserts:
+      - notExists: {path: spec.template.spec.hostname}
+  - it: sets the hostname from the values on a VM that exists without one
+    release: {name: vm-instance-old}
+    set: {hostname: my-host}
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: my-host}
+  - it: returns to the name of the VMInstance when the values no longer set one
+    release: {name: vm-instance-named}
+    asserts:
+      - equal: {path: spec.template.spec.hostname, value: named}
+  - it: refuses a hostname that is not a DNS label
+    set: {hostname: my-host.example.org}
+    asserts:
+      - failedTemplate: {errorPattern: hostname}

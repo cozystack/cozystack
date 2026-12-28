@@ -339,7 +339,7 @@ spec:
       {{-   fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, from 0 to 9223372036854775807, got %v" $grace) }}
       {{- end }}
       terminationGracePeriodSeconds: {{ int64 $grace }}
-      {{- with include "virtual-machine.guestHostname" . }}
+      {{- with include "virtual-machine.hostname" . }}
       hostname: {{ . | quote }}
       {{- end }}
       {{- with .Values.dnsServers }}

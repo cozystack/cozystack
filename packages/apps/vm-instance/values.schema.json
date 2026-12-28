@@ -374,6 +374,13 @@
         }
       }
     },
+    "hostname": {
+      "description": "Hostname of the guest. Empty uses the name of the VMInstance; a VM created before this field existed keeps `vm-instance-\u003cname\u003e` until it is set here. A change takes effect after the VM's next restart, and until then a running VM takes no change of CPU or memory.",
+      "type": "string",
+      "default": "",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
+    },
     "sshKeys": {
       "description": "List of SSH public keys for authentication.",
       "type": "array",
@@ -383,7 +390,7 @@
       }
     },
     "cloudInit": {
-      "description": "Cloud-init user data. A short `hostname` in a plain `#cloud-config` names the guest on every OS when it is a lowercase DNS label; a VM created without one takes it when it is updated while stopped.",
+      "description": "Cloud-init user data.",
       "type": "string",
       "default": ""
     },
