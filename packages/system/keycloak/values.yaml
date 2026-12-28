@@ -271,7 +271,12 @@ encryption:
 # Placement applies to instances created from now on; CloudNativePG does not
 # move a running instance, so an existing cluster has to be rebuilt one instance
 # at a time (scale out, then remove the misplaced one).
+#
+# `size` is the volume of each instance. It has to hold the WAL as well: while
+# archiving to S3 fails, WAL is kept on the primary and fills this volume. The
+# size can only be increased, and the storage class has to allow expansion.
 database:
+  size: 20Gi
   affinity: {}
   topologySpreadConstraints: []
 
