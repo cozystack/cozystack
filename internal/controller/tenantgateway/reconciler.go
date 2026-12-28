@@ -307,13 +307,13 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 		// reason withdrawnNoSuchSection keeps it: the listener this ref
 		// named says nothing about who holds the name.
 		//
-		// Two more verdicts are reached in the same place, because each
+		// More verdicts are reached in the same place, because each
 		// is a property of the claim itself rather than of what else
 		// claims or answers the name, so each is settled before the
 		// race and the overlap are consulted: a wildcard, which HTTP-01
-		// can terminate for nobody, and a parentRef port the terminate
-		// listener is not published on. judgeHTTPRouteClaim carries
-		// the three and says which of them keeps a loss.
+		// can terminate for nobody, a parentRef port the terminate
+		// listener is not published on, and a hostname outside the apex.
+		// judgeHTTPRouteClaim carries them and says which of them keeps a loss.
 		refused := map[routeRef]struct{}{}
 		claimants := refs[:0:0]
 		// plain holds the HTTPRoutes served on the port-80 listener as
