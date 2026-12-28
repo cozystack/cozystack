@@ -21,5 +21,6 @@ spec:
     - name: nri-volume-qos
       path: system/nri-volume-qos
       install:
+        privileged: true
         namespace: cozy-linstor
         releaseName: nri-volume-qos

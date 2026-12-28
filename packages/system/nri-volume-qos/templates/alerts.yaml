@@ -1,4 +1,5 @@
 {{- if .Values.alerts.enabled }}
+{{- $daemonset := include "nri-volume-qos.fullname" (index .Subcharts "nri-volume-qos") }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -18,14 +19,14 @@ spec:
     NRI turned on.
     */}}
     - alert: NriVolumeQosUnavailable
-      expr: kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="{{ .Release.Name }}"} > 0
+      expr: kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="{{ $daemonset }}"} > 0
       for: 10m
       labels:
         severity: warning
       annotations:
         summary: Volume IO limits are not enforced on {{`{{ $value }}`}} node(s)
         description: >-
-          {{`{{ $value }}`}} pod(s) of the {{ .Release.Name }} DaemonSet in {{ .Release.Namespace }}
+          {{`{{ $value }}`}} pod(s) of the {{ $daemonset }} DaemonSet in {{ .Release.Namespace }}
           are not available. Containers started on those nodes run without the
           qos.linbit.com IO limits of their volumes until they are restarted
           after the plugin is back. Check that NRI is enabled in containerd on the node.

@@ -33,6 +33,22 @@ tests:
           value: kube_daemonset_status_number_unavailable{namespace="cozy-linstor", daemonset="nri-volume-qos"} > 0
         template: templates/alerts.yaml
 
+  - it: alerts on the DaemonSet when its name is overridden
+    set:
+      nri-volume-qos.fullnameOverride: custom-qos
+    templates:
+      - charts/nri-volume-qos/templates/daemonset.yaml
+      - templates/alerts.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: custom-qos
+        template: charts/nri-volume-qos/templates/daemonset.yaml
+      - equal:
+          path: spec.groups[0].rules[0].expr
+          value: kube_daemonset_status_number_unavailable{namespace="cozy-linstor", daemonset="custom-qos"} > 0
+        template: templates/alerts.yaml
+
   - it: renders no alert when alerts are disabled
     template: templates/alerts.yaml
     set:
