@@ -12,6 +12,7 @@ import (
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -60,7 +61,7 @@ func TestCNPGRestoreTimeline(t *testing.T) {
 		},
 		"history lost, newest timeline": {
 			beginWal: "000000020000000000000007", archive: archive{keys: []string{wals + "00000001.history", wals + "00000003.history.tmp", "p/srv/wals2/00000003.history"}},
-			state: cnpgTimelineSelected, message: "the newest in the archive",
+			state: cnpgTimelineSelected, message: "no next one",
 		},
 		"history lost, continued after the backup": {
 			beginWal: "000000020000000000000007", endLSN: "0/7000158",
@@ -88,12 +89,23 @@ func TestCNPGRestoreTimeline(t *testing.T) {
 		"history lost, end of the backup unknown": {
 			beginWal: "000000020000000000000007",
 			archive:  archive{contents: map[string]string{wals + "00000003.history": history3}},
-			state:    cnpgTimelineNotChecked, message: "does not record where it ends",
+			state:    cnpgTimelineLost, message: "does not record where it ends",
 		},
 		"history in a compression the controller cannot read": {
 			beginWal: "000000020000000000000007", endLSN: "0/7000158",
 			archive: archive{keys: []string{wals + "00000003.history.lz4"}},
-			state:   cnpgTimelineNotChecked, message: "no history file confirms",
+			state:   cnpgTimelineLost, message: ".lz4",
+		},
+		"a later history the controller can read": {
+			beginWal: "000000020000000000000007", endLSN: "0/7000158",
+			archive: archive{keys: []string{wals + "00000003.history.lz4"}, contents: map[string]string{wals + "00000004.history": history3}},
+			state:   cnpgTimelineSelected, tli: "4",
+		},
+		// PostgreSQL stops looking for newer timelines at the first gap.
+		"history lost, next timeline missing": {
+			beginWal: "000000020000000000000007", endLSN: "0/7000158",
+			archive: archive{contents: map[string]string{wals + "00000004.history": "2\t0/6000000\tx\n"}},
+			state:   cnpgTimelineSelected, message: "no next one",
 		},
 		"broken history": {
 			beginWal: "000000020000000000000007", endLSN: "0/7000158",
@@ -159,6 +171,21 @@ func TestReconcileCNPGRestore_ChecksTheTimelineBeforeThePurge(t *testing.T) {
 		}
 		return f
 	}
+	// A pass that stopped between suspending the HelmRelease and patching the
+	// app leaves it suspended.
+	suspend := func(t *testing.T, f *closingWALRestore) {
+		if err := f.r.setCNPGRestoreHRSuspended(context.Background(), rolloutNS, postgresAppPrefix+rolloutApp, true, "rj-uid"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	suspended := func(t *testing.T, f *closingWALRestore) bool {
+		hr, err := f.r.Resource(helmReleaseGVR).Namespace(rolloutNS).Get(context.Background(), postgresAppPrefix+rolloutApp, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
+		return s
+	}
 	targetTLI := func(t *testing.T, f *closingWALRestore) string {
 		app := &postgresapp.Postgres{}
 		if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: rolloutApp}, app); err != nil {
@@ -176,15 +203,17 @@ func TestReconcileCNPGRestore_ChecksTheTimelineBeforeThePurge(t *testing.T) {
 
 	t.Run("none leads to the backup", func(t *testing.T) {
 		f := restore(t, archive{keys: base, contents: map[string]string{wals + "00000003.history": "2\t0/C000000\tx\n"}})
+		suspend(t, f)
 		rj, kept := f.pass(nil)
-		if !kept || rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "left untouched") {
+		if !kept || suspended(t, f) || rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, "left untouched") {
 			t.Fatalf("Cluster kept = %v, phase = %q (%s)", kept, rj.Status.Phase, rj.Status.Message)
 		}
 	})
 
 	t.Run("the archive stops answering", func(t *testing.T) {
 		f := restore(t, archive{keys: append([]string{wals + "00000003.history"}, base...), readErr: errors.New("connection reset")})
-		if rj, kept := f.pass(nil); !kept || rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		suspend(t, f)
+		if rj, kept := f.pass(nil); !kept || suspended(t, f) || rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
 			t.Fatalf("Cluster kept = %v, phase = %q (%s)", kept, rj.Status.Phase, rj.Status.Message)
 		}
 		rj, kept := f.pass(func(rj *backupsv1alpha1.RestoreJob) {
@@ -197,10 +226,32 @@ func TestReconcileCNPGRestore_ChecksTheTimelineBeforeThePurge(t *testing.T) {
 
 	t.Run("the base backup is not in the archive", func(t *testing.T) {
 		f := restore(t, archive{keys: base[1:]})
+		suspend(t, f)
 		rj, kept := f.pass(nil)
 		cond := apimeta.FindStatusCondition(rj.Status.Conditions, restoreCondWALArchiveReady)
 		if !kept || cond == nil || cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "base backup id") {
 			t.Fatalf("Cluster kept = %v, condition = %+v", kept, cond)
+		}
+		rj, kept = f.pass(func(rj *backupsv1alpha1.RestoreJob) {
+			apimeta.FindStatusCondition(rj.Status.Conditions, restoreCondWALArchiveReady).LastTransitionTime = metav1.NewTime(time.Now().Add(-cnpgWALArchiveDeadline - time.Minute))
+		})
+		if !kept || suspended(t, f) || rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+			t.Fatalf("Cluster kept = %v, HelmRelease suspended = %v, phase = %q", kept, suspended(t, f), rj.Status.Phase)
+		}
+	})
+
+	t.Run("a recoveryTime the backup cannot serve does not need its base backup", func(t *testing.T) {
+		f := restore(t, archive{keys: base[1:]})
+		rj := &backupsv1alpha1.RestoreJob{}
+		if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "rj"}, rj); err != nil {
+			t.Fatal(err)
+		}
+		rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"recoveryTime":"2020-01-01T00:00:00Z"}`)}
+		if err := f.c.Update(context.Background(), rj); err != nil {
+			t.Fatal(err)
+		}
+		if rj, kept := f.pass(nil); kept {
+			t.Fatalf("the Cluster was kept, conditions = %+v", rj.Status.Conditions)
 		}
 	})
 

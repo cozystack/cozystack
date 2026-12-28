@@ -42,7 +42,8 @@ const (
 	cnpgTimelineSelected
 	// cnpgTimelineNotChecked: the controller has no way to read this archive.
 	cnpgTimelineNotChecked
-	// cnpgTimelineLost: no timeline of the archive leads to the backup.
+	// cnpgTimelineLost: no timeline of the archive is known to lead to the
+	// backup.
 	cnpgTimelineLost
 )
 
@@ -72,8 +73,9 @@ func recoveryTimelineCondition(state cnpgTimelineState, message string) metav1.C
 // history of its timeline before that.
 //
 // Without the file the backup is still good. It is reached by default when the
-// archive has no newer timeline, or along a newer one that forks off after the
-// backup ends.
+// archive has no next timeline, or along a newer one that forks off after the
+// backup ends. A newer one that is not known to do so is not followed: the
+// recovery would fail after the Cluster is deleted.
 func (s objectStore) cnpgRestoreTimeline(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate, serverName string, source *cnpgtypes.Backup) (state cnpgTimelineState, targetTLI, message string) {
 	own := cnpgBackupTimeline(source)
 	switch own {
@@ -134,17 +136,24 @@ func (s objectStore) findCNPGTimeline(ctx context.Context, namespace string, sto
 	if _, ok := histories[own]; ok {
 		return cnpgTimelineSelected, formatTLI(own), fmt.Sprintf("the backup is on timeline %d", own), nil
 	}
-	if len(newer) == 0 {
-		return cnpgTimelineSelected, "", fmt.Sprintf("the backup is on timeline %d, the newest in the archive", own), nil
+	// PostgreSQL looks for newer timelines one by one from that of the backup
+	// and stops at the first whose history is missing.
+	if _, ok := histories[own+1]; !ok {
+		return cnpgTimelineSelected, "", fmt.Sprintf("the backup is on timeline %d, and the archive has no next one", own), nil
 	}
 
 	end, err := parseLSN(endLSN)
 	if err != nil {
-		return 0, "", "", fmt.Errorf("%w: the archive has no history of timeline %d, and the backup does not record where it ends", errArchiveNotReadable, own)
+		return cnpgTimelineLost, "", fmt.Sprintf("the backup is on timeline %d, whose history is not in the archive, and it does not record where it ends to compare it with the newer timelines there", own), nil
 	}
 	slices.Sort(newer)
+	var unreadable error
 	for _, tli := range newer {
 		history, err := readTimelineHistory(ctx, lister, bucket, histories[tli])
+		if errors.Is(err, errArchiveNotReadable) {
+			unreadable = err
+			continue
+		}
 		if err != nil {
 			return 0, "", "", err
 		}
@@ -152,6 +161,9 @@ func (s objectStore) findCNPGTimeline(ctx context.Context, namespace string, sto
 			return cnpgTimelineSelected, formatTLI(tli), fmt.Sprintf(
 				"the backup is on timeline %d, whose history is not in the archive; timeline %d continues it after the backup", own, tli), nil
 		}
+	}
+	if unreadable != nil {
+		return cnpgTimelineLost, "", fmt.Sprintf("the backup is on timeline %d, whose history is not in the archive, and it is not known whether a newer one there continues it after the backup: %v", own, unreadable), nil
 	}
 	return cnpgTimelineLost, "", fmt.Sprintf(
 		"the backup is on timeline %d, whose history is not in the archive, and none of the newer timelines there continues it after the backup", own), nil

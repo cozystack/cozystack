@@ -2231,7 +2231,7 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		// live Cluster, CloudNativePG refuses the second bootstrap method, and
 		// the rollbacks strip the plugin that archives the WAL waited for.
 		if targetApp.Spec.Bootstrap.NewServerName != restoredServerName(clusterName, restoreJob.UID) {
-			walState, walMessage, err := r.cnpgBackupWAL(ctx, backup, archive)
+			walState, walMessage, err := r.cnpgBackupWAL(ctx, backup, archive, options.RecoveryTime)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -3137,13 +3137,13 @@ func (r *RestoreJobReconciler) cnpgClusterFullyGone(ctx context.Context, namespa
 }
 
 // cnpgBackupWAL looks for the last WAL file of the backup, and for the base
-// backup itself, in the archive store points at. The restore does it before it
-// deletes the Cluster, whose volumes may hold the only other copy.
+// backup itself if the restore pins it, in the archive store points at. The
+// restore does it before it deletes the Cluster, whose volumes may hold the only other copy.
 //
 // A cnpg.io/Backup that is gone, usually through retention, left that file's
 // name in the artifact. An artifact from a controller that did not record it
 // has nothing to check and goes on: waiting would never end.
-func (r *RestoreJobReconciler) cnpgBackupWAL(ctx context.Context, backup *backupsv1alpha1.Backup, store *strategyv1alpha1.BarmanObjectStoreTemplate) (cnpgWALState, string, error) {
+func (r *RestoreJobReconciler) cnpgBackupWAL(ctx context.Context, backup *backupsv1alpha1.Backup, store *strategyv1alpha1.BarmanObjectStoreTemplate, recoveryTime string) (cnpgWALState, string, error) {
 	backupName := backup.Spec.DriverMetadata[cnpgBackupNameKey]
 	if backupName == "" {
 		return cnpgWALMissing, "Backup driverMetadata is missing cnpg.io/backup-name", nil
@@ -3165,15 +3165,16 @@ func (r *RestoreJobReconciler) cnpgBackupWAL(ctx context.Context, backup *backup
 	}
 	serverName := backup.Spec.DriverMetadata[cnpgServerNameKey]
 	state, message := r.objectStore().cnpgClosingWAL(ctx, backup.Namespace, store, serverName, endWal)
-	if state != cnpgWALStored || cnpgBackup.Status.BackupID == "" {
+	backupID := cnpgRestoreBackupID(cnpgBackup, recoveryTime)
+	if state != cnpgWALStored || backupID == "" {
 		return state, message, nil
 	}
-	stored, err := r.objectStore().cnpgBaseBackupStored(ctx, backup.Namespace, store, serverName, cnpgBackup.Status.BackupID)
+	stored, err := r.objectStore().cnpgBaseBackupStored(ctx, backup.Namespace, store, serverName, backupID)
 	switch {
 	case err != nil:
-		return cnpgWALMissing, fmt.Sprintf("cannot check that base backup %s is in the archive: %v", cnpgBackup.Status.BackupID, err), nil
+		return cnpgWALMissing, fmt.Sprintf("cannot check that base backup %s is in the archive: %v", backupID, err), nil
 	case !stored:
-		return cnpgWALMissing, fmt.Sprintf("base backup %s is not in the archive", cnpgBackup.Status.BackupID), nil
+		return cnpgWALMissing, fmt.Sprintf("base backup %s is not in the archive", backupID), nil
 	}
 	return state, message, nil
 }

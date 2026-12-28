@@ -1288,7 +1288,7 @@ func TestCNPGBackupWAL(t *testing.T) {
 				store.DestinationPath = tc.path
 			}
 			r := &RestoreJobReconciler{Client: newCNPGStrategyTestClient(t, objs...), newS3ObjectLister: archiveOf(tc.listErr, tc.keys...)}
-			got, msg, err := r.cnpgBackupWAL(context.Background(), backup, store)
+			got, msg, err := r.cnpgBackupWAL(context.Background(), backup, store, "")
 			if err != nil || got != tc.want || msg == "" {
 				t.Errorf("got %v, %q, %v; want %v", got, msg, err, tc.want)
 			}
