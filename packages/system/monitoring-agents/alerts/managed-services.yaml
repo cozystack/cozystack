@@ -79,7 +79,7 @@ spec:
       expr: |-
         (
           max by (cluster, namespace, pod) (
-            max by (cluster, namespace, pod, container) (container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", container!="", image!=""})
+            max by (cluster, namespace, pod, container) (container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", container!="", image!=""})
               /
             max by (cluster, namespace, pod, container) (kube_pod_container_resource_limits{job="kube-state-metrics", resource="memory"})
           ) > 0.9
