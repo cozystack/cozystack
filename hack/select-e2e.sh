@@ -264,11 +264,10 @@ src_to_suites() {
     # ingress-only package change can omit the suite that exercises it.
     ingress-application|ingress-nginx) echo gateway ;;
     kubernetes-application) echo "kubernetes-latest kubernetes-previous" ;;
-    # apps/kubernetes-nodes also belongs to computeplane-application, which has
-    # a suite; without this entry an edit there selects computeplane alone,
-    # whose pools go through the module allowlist, and drops the suites that
-    # create KubernetesNodes natively. gpuclass checks its GPU budget admission.
-    kubernetes-nodes-application) echo "kubernetes-latest kubernetes-previous computeplane gpuclass" ;;
+    # The derived name points at a suite that does not exist. The kubernetes
+    # suites create KubernetesNodes natively and gpuclass checks its GPU budget
+    # admission.
+    kubernetes-nodes-application) echo "kubernetes-latest kubernetes-previous gpuclass" ;;
     securitygroup-controller) echo securitygroup ;;
     # clickhouse installs the address substrate too, as a requirement of one
     # Test; endpointattachment is the suite that covers both packages.

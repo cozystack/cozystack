@@ -12,7 +12,6 @@ bundles:
     - cozystack.cluster-autoscaler-azure
     - cozystack.cluster-autoscaler-hetzner
     - cozystack.clustersecret-operator
-    - cozystack.computeplane-application
     - cozystack.cozyplane-apiserver
     - cozystack.external-dns
     - cozystack.external-dns-application

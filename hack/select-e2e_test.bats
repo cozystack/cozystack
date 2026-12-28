@@ -1121,41 +1121,39 @@ assert_full_suite() {
     # ingress application, and tenant Kubernetes clusters. The gateway suite
     # owns the host-cluster Ingress admission regression, while the two
     # Kubernetes suites cover the copies installed inside tenant clusters --
-    # two, not four, since the OIDC pair was folded into kubernetes-latest --
-    # and computeplane covers the copy its module pins inside its cluster.
+    # two, not four, since the OIDC pair was folded into kubernetes-latest.
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
     echo "packages/system/ingress-nginx/templates/admission-webhook-egress-policy.yaml" > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
     assert_selection "an ingress-nginx change must exercise every installed copy" \
-        "$output" "computeplane gateway kubernetes-latest kubernetes-previous"
+        "$output" "gateway kubernetes-latest kubernetes-previous"
     rm -rf "$tmp"
 }
 
-@test "a kubernetes-nodes pool chart change selects native, module and GPU budget suites" {
-    # apps/kubernetes-nodes belongs to kubernetes-nodes-application and to
-    # computeplane-application. The kubernetes suites create KubernetesNodes
-    # natively and computeplane renders pools through its module, and gpuclass
-    # creates KubernetesNodes to check worker-pool GPU budgets, so a pool chart
-    # change has to reach all four.
+@test "a kubernetes-nodes pool chart change selects native and GPU budget suites" {
+    # apps/kubernetes-nodes belongs to kubernetes-nodes-application. The
+    # kubernetes suites create KubernetesNodes natively and gpuclass creates
+    # them to check worker-pool GPU budgets, so a pool chart change has to
+    # reach all three.
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
     echo "packages/apps/kubernetes-nodes/values.yaml" > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
-    assert_selection "a pool chart change must exercise native and module pools" \
-        "$output" "computeplane gpuclass kubernetes-latest kubernetes-previous"
+    assert_selection "a pool chart change must exercise native pools and GPU budgets" \
+        "$output" "gpuclass kubernetes-latest kubernetes-previous"
     rm -rf "$tmp"
 }
 
-@test "a kubernetes-nodes-rd change selects native, module and GPU budget suites" {
+@test "a kubernetes-nodes-rd change selects native and GPU budget suites" {
     # kubernetes-nodes-rd ships only in kubernetes-nodes-application, which
     # maps to the same suites as the pool chart it registers.
     tmp=$(mktemp -d)
     cp -r packages/core/platform/sources "$tmp/sources"
     echo "packages/system/kubernetes-nodes-rd/cozyrds/kubernetes-nodes.yaml" > "$tmp/diff"
     output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
-    assert_selection "a kubernetes-nodes-rd change must exercise native and module pools" \
-        "$output" "computeplane gpuclass kubernetes-latest kubernetes-previous"
+    assert_selection "a kubernetes-nodes-rd change must exercise native pools and GPU budgets" \
+        "$output" "gpuclass kubernetes-latest kubernetes-previous"
     rm -rf "$tmp"
 }
 
@@ -1195,7 +1193,7 @@ assert_full_suite() {
         echo "$path" > "$tmp/diff"
         output=$(hack/select-e2e.sh "$tmp/diff" "$tmp/sources")
         assert_selection "an etcd-operator change must select the etcd and tenant Kubernetes suites" \
-            "$output" "computeplane etcd kubernetes-latest kubernetes-previous"
+            "$output" "etcd kubernetes-latest kubernetes-previous"
     done
     rm -rf "$tmp"
 }

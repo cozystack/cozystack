@@ -55,7 +55,7 @@ render() {
   namespace=tenant-test
   case "$name" in
     bootbox) set -- bootbox; namespace=tenant-root ;;
-    computeplane|etcd|info|ingress|monitoring|seaweedfs|gateway) set -- "$name" ;;
+    etcd|info|ingress|monitoring|seaweedfs|gateway) set -- "$name" ;;
     external-dns) set -- external-dns --set provider=inmemory ;;
     bucket|harbor) set -- "$name-render-check" --set-string _namespace.seaweedfs=tenant-root ;;
     kubernetes-nodes) set -- kubernetes-nodes-render-check --set-string cluster=render \

@@ -379,7 +379,6 @@
 {{include "cozystack.platform.package" (list "cozystack.kubernetes-worker-classes" "default" $) }}
 {{include "cozystack.platform.package" (list "cozystack.kubernetes-application" "kubevirt" $) }}
 {{include "cozystack.platform.package" (list "cozystack.kubernetes-nodes-application" "kubevirt" $) }}
-{{include "cozystack.platform.package" (list "cozystack.computeplane-application" "kubevirt" $) }}
 {{- /* virtualprivatecloud follows the networking variant: the kubevirt flavor
        runs on kube-ovn and multus, the cozyplane flavor on sdn.cozystack.io. */ -}}
 {{- if eq (.Values.bundles.system.networkingVariant | default "kubeovn-cilium") "cozyplane" }}
