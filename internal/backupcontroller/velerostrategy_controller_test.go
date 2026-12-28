@@ -799,6 +799,46 @@ func TestCollectUnderlyingResources_VMInstance(t *testing.T) {
 	}
 }
 
+// KubeVirt puts the guest hostname, not the VM name, into vm.kubevirt.io/name,
+// so another VM can carry the name of this one there.
+func TestCollectUnderlyingResources_VMInstanceNetworkWithHostname(t *testing.T) {
+	testScheme := runtime.NewScheme()
+	_ = scheme.AddToScheme(testScheme)
+	pod := func(release, hostname, ip, mac string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name:      "virt-launcher-" + release + "-abcde",
+			Namespace: "tenant-root",
+			Labels: map[string]string{
+				"kubevirt.io":                "virt-launcher",
+				"vm.kubevirt.io/name":        hostname,
+				"app.kubernetes.io/instance": release,
+			},
+			Annotations: map[string]string{ovnIPAnnotation: ip, ovnMACAnnotation: mac},
+		}}
+	}
+	r := &BackupJobReconciler{Client: clientfake.NewClientBuilder().WithScheme(testScheme).WithObjects(
+		pod("vm-instance-another", "vm-instance-test", "10.244.0.9", "02:00:00:00:00:09"),
+		pod("vm-instance-test", "test", "10.244.0.5", "02:00:00:00:00:05"),
+	).Build()}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps.cozystack.io/v1alpha1",
+		"kind":       "VMInstance",
+		"metadata":   map[string]any{"name": "test", "namespace": "tenant-root"},
+	}}
+
+	ur, err := r.collectUnderlyingResources(context.Background(), app, "VMInstance", "tenant-root")
+	if err != nil {
+		t.Fatalf("collectUnderlyingResources returned error: %v", err)
+	}
+	res := getVMInstanceResources(ur)
+	if res == nil {
+		t.Fatal("the VM pod was not found: no underlying resources")
+	}
+	if res.IP != "10.244.0.5" || res.MAC != "02:00:00:00:00:05" {
+		t.Errorf("IP/MAC = %s/%s, want those of the VM's own pod", res.IP, res.MAC)
+	}
+}
+
 func TestResolveRestoreTarget_VMDisk_CommonRestoreOptions(t *testing.T) {
 	tests := []struct {
 		name          string

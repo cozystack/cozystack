@@ -87,7 +87,8 @@ const (
 	vmDiskNamePrefix      = "vm-disk-"
 	appKindLabel          = "apps.cozystack.io/application.kind"
 	appNameLabel          = "apps.cozystack.io/application.name"
-	vmPodNameLabel        = "vm.kubevirt.io/name"
+	kubevirtAppLabel      = "kubevirt.io"
+	virtLauncherApp       = "virt-launcher"
 	ovnIPAnnotation       = "ovn.kubernetes.io/ip_address"
 	ovnMACAnnotation      = "ovn.kubernetes.io/mac_address"
 	cdiAllowClaimAdoption = "cdi.kubevirt.io/allowClaimAdoption"
@@ -441,12 +442,14 @@ func (r *BackupJobReconciler) collectUnderlyingResources(ctx context.Context, ap
 	}
 	logger.Debug("collected dataVolumes from VMInstance", "count", len(dataVolumes), "appName", appName)
 
-	// Find VM Pod to extract OVN IP/MAC addresses
+	// Find VM Pod to extract OVN IP/MAC addresses. KubeVirt sets
+	// vm.kubevirt.io/name on the pod to the guest hostname, which can differ
+	// from the VM name, so the pod is found by the release that owns the VM.
 	vmName := vmNamePrefix + appName
 	podList := &corev1.PodList{}
 	if err := r.List(ctx, podList,
 		client.InNamespace(ns),
-		client.MatchingLabels{vmPodNameLabel: vmName},
+		client.MatchingLabels{kubevirtAppLabel: virtLauncherApp, helmInstanceLabel: vmName},
 	); err != nil {
 		logger.Error(err, "failed to list VM pods for IP/MAC collection", "vmName", vmName)
 		// Non-fatal: we can still proceed without IP/MAC

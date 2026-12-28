@@ -108,7 +108,7 @@ spec:
           kind: Pod
           metadata:
             labels:
-              vm.kubevirt.io/name: vm-instance-ea-vpc-vm
+              app.kubernetes.io/instance: vm-instance-ea-vpc-vm
             annotations:
               sdn.cozystack.io/vpc: virtualprivatecloud-ea-vpc
               '("sdn.cozystack.io/vpc-ip" != null)': true
@@ -203,7 +203,7 @@ spec:
           set -eu
           ip=$(kubectl get endpointattachments.local.sdn.cozystack.io ea-vpc-wholeip --namespace "$NAMESPACE" --output jsonpath='{.status.addresses[0]}')
           test -n "$ip"
-          vpcip=$(kubectl get pod --namespace "$NAMESPACE" --selector vm.kubevirt.io/name=vm-instance-ea-vpc-vm --output jsonpath='{.items[0].metadata.annotations.sdn\.cozystack\.io/vpc-ip}')
+          vpcip=$(kubectl get pod --namespace "$NAMESPACE" --selector app.kubernetes.io/instance=vm-instance-ea-vpc-vm --output jsonpath='{.items[0].metadata.annotations.sdn\.cozystack\.io/vpc-ip}')
           test -n "$vpcip"
           fip=$(kubectl get floatingips.sdn.cozystack.io --namespace "$NAMESPACE" --selector cozystack.io/endpoint-attachment=ea-vpc-wholeip --output jsonpath='{range .items[*]}{.status.phase} {.status.address} {.spec.target} {.spec.vpcRef.name}{"\n"}{end}')
           [ "$fip" = "Ready $ip $vpcip virtualprivatecloud-ea-vpc" ]
