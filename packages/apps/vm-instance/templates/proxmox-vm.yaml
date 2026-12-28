@@ -5,6 +5,22 @@
        maps to the nearest thing and says so in NOTES.txt, never silently. */}}
 {{- /* subnets is the deprecated spelling of networks, as on kubevirt. */}}
 {{- $networks := concat (.Values.networks | default list) (.Values.subnets | default list) }}
+{{- /* The cozyplane settings have no counterpart here. Dropped silently they
+       would leave a machine its owner believes is filtered or addressed, so
+       they are refused, as on kubevirt without cozyplane. */}}
+{{- if .Values.primaryNetwork }}
+{{-   fail "primaryNetwork is not available on the proxmox substrate: a Proxmox machine has no pod interface to put in a VPC. Remove it and list the machine's networks in networks" }}
+{{- end }}
+{{- if .Values.routeTable }}
+{{-   fail "routeTable is not available on the proxmox substrate: it needs the cozyplane networking variant. Remove it" }}
+{{- end }}
+{{- range $net := $networks }}
+{{-   range $field := list "ip" "extraAddresses" "securityGroups" }}
+{{-     if index $net $field }}
+{{-       fail (printf "%s of network %q is not available on the proxmox substrate: it needs the cozyplane networking variant, and would have no effect here. Remove it" $field (toString $net.name)) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
 {{- if and (not $networks) (not .Values.proxmox.noNetwork) }}
 {{- /* A kubevirt machine without networks sits in the pod network; the
        platform names the tenant network that stands in for it. */}}

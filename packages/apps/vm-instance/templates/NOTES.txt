@@ -6,6 +6,18 @@ kubevirt; where Proxmox has no exact counterpart, the nearest one is used:
 - netplanDhcp has no effect here: the address comes from the platform's IPAM
   and is written into the guest's network configuration.
 {{- end }}
+{{- if ne (int .Values.terminationGracePeriodSeconds) 30 }}
+- terminationGracePeriodSeconds has no effect here: it bounds the shutdown of
+  a KubeVirt machine only.
+{{- end }}
+{{- range .Values.disks }}
+{{- if .hotpluggable }}
+- hotpluggable of disk {{ .name }} has no effect here.
+{{- end }}
+{{- end }}
+{{- if .Values.schedulingClass }}
+- schedulingClass has no effect here: the machine is not a pod.
+{{- end }}
 {{- if eq $strategy "RerunOnFailure" }}
 - runStrategy RerunOnFailure behaves as Always: the machine starts with the
   node, but a crash of the guest is not restarted without Proxmox HA.

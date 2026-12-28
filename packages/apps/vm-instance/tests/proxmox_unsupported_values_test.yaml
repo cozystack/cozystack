@@ -1,0 +1,146 @@
+suite: vm-instance on proxmox refuses or reports the values it cannot honour
+release:
+  name: vm-instance-bare
+  namespace: tenant-test
+templates:
+  - templates/proxmox-vm.yaml
+  - templates/NOTES.txt
+set:
+  _cluster:
+    vm-substrate: proxmox
+  fullnameOverride: vm-instance-bare
+  instanceType: u1.medium
+  instanceProfile: ""
+kubernetesProvider:
+  scheme:
+    "v1/ConfigMap":
+      gvr:
+        group: ""
+        version: v1
+        resource: configmaps
+      namespaced: true
+    "proxmox.alperen.cloud/v1alpha1/VirtualMachineVolume":
+      gvr:
+        group: proxmox.alperen.cloud
+        version: v1alpha1
+        resource: virtualmachinevolumes
+      namespaced: true
+  objects:
+    - apiVersion: proxmox.alperen.cloud/v1alpha1
+      kind: VirtualMachineVolume
+      metadata:
+        name: vm-disk-data
+        namespace: tenant-test
+      spec:
+        nodeName: pve1
+        storage: local-zfs
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: proxmox-vm-catalog
+        namespace: cozy-public
+      data:
+        connection: pve
+        defaultNode: pve1
+        defaultNetwork: lan
+        networks: |
+          lan:
+            bridge: vmbr0
+            ipPool: lan-pool
+        instancetypes: |
+          u1.medium:
+            cores: 1
+            sockets: 1
+            memoryMiB: 4096
+tests:
+  - it: refuses primaryNetwork
+    template: templates/proxmox-vm.yaml
+    set:
+      primaryNetwork:
+        name: vpc
+    asserts:
+      - failedTemplate:
+          errorPattern: "primaryNetwork is not available on the proxmox substrate"
+
+  - it: refuses routeTable
+    template: templates/proxmox-vm.yaml
+    set:
+      routeTable: rt
+    asserts:
+      - failedTemplate:
+          errorPattern: "routeTable is not available on the proxmox substrate"
+
+  - it: refuses ip of a network
+    template: templates/proxmox-vm.yaml
+    set:
+      networks:
+        - name: lan
+          ip: 10.0.0.5
+    asserts:
+      - failedTemplate:
+          errorPattern: "ip of network \"lan\" is not available on the proxmox substrate"
+
+  - it: refuses extraAddresses of a network
+    template: templates/proxmox-vm.yaml
+    set:
+      networks:
+        - name: lan
+          extraAddresses:
+            - name: a
+              ip: 10.0.0.6
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraAddresses of network \"lan\" is not available on the proxmox substrate"
+
+  - it: refuses securityGroups of a network
+    template: templates/proxmox-vm.yaml
+    set:
+      networks:
+        - name: lan
+          securityGroups: [web]
+    asserts:
+      - failedTemplate:
+          errorPattern: "securityGroups of network \"lan\" is not available on the proxmox substrate"
+
+  - it: refuses securityGroups in the deprecated subnets
+    template: templates/proxmox-vm.yaml
+    set:
+      subnets:
+        - name: lan
+          securityGroups: [web]
+    asserts:
+      - failedTemplate:
+          errorPattern: "securityGroups of network \"lan\" is not available"
+
+  - it: renders a machine whose networks only name a network
+    template: templates/proxmox-vm.yaml
+    set:
+      networks:
+        - name: lan
+    asserts:
+      - containsDocument:
+          apiVersion: proxmox.alperen.cloud/v1alpha1
+          kind: VirtualMachine
+          any: true
+
+  - it: reports the harmless values that have no effect
+    template: templates/NOTES.txt
+    set:
+      terminationGracePeriodSeconds: 7
+      schedulingClass: gold
+      disks:
+        - name: data
+          hotpluggable: true
+    asserts:
+      - matchRegexRaw:
+          pattern: terminationGracePeriodSeconds has no effect here
+      - matchRegexRaw:
+          pattern: hotpluggable of disk data has no effect here
+      - matchRegexRaw:
+          pattern: schedulingClass has no effect here
+
+  - it: says nothing about them by default
+    template: templates/NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: has no effect here
