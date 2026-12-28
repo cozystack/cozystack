@@ -21,7 +21,7 @@ const altinityOrphanCleanupRetryInterval = 30 * time.Second
 // attempt. The Backup controller has a single worker, so an attempt stalls
 // every other Backup for this long; what it deleted stays deleted, and the
 // next attempt goes on from there. A variable so tests can shorten it.
-var altinityOrphanCleanupTimeout = 30 * time.Second
+var altinityOrphanCleanupTimeout = 10 * time.Second
 
 // altinitySystemArchivePrefix is the folder the sidecar of a system-bucket
 // application keeps one archive in: the S3_PATH the ClickHouse chart renders,

@@ -202,6 +202,45 @@ func TestCleanupAltinityBackup_LiveApplicationStillUsesItsSidecar(t *testing.T) 
 	}
 }
 
+// An application still being deleted may have lost its API Secret already.
+// Releasing the Backup over that would leave the archive for good, so it
+// waits until the application is gone.
+func TestCleanupAltinityBackup_WaitsForAnApplicationBeingDeleted(t *testing.T) {
+	tree := &fakeS3Tree{bucket: "system", keys: []string{orphanFolder + orphanArchive + "/metadata.json"}}
+	backup := orphanBackup()
+	app := withUseSystemBucket(newAltinityClickHouseApp("ch-test", "tenant-test"), true)
+	app.SetFinalizers([]string{"example.org/hooks"})
+	r, c, rec := orphanReconciler(tree, interceptor.Funcs{}, orphanObjects(backup, app)...)
+	ctx := context.Background()
+	if err := c.Delete(ctx, app); err != nil {
+		t.Fatalf("delete application: %v", err)
+	}
+	res, err := r.cleanupOnDelete(ctx, backup)
+	if err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
+	if released(res) || len(tree.removed) != 0 || len(listJobs(t, c)) != 0 {
+		t.Errorf("expected the Backup held and nothing started, got %+v, removed %q", res, tree.removed)
+	}
+	if ev := orphanEvent(rec); !strings.Contains(ev, "ArtifactCleanupWaiting") || !strings.Contains(ev, altinitySkipArtifactCleanupAnnotation) {
+		t.Errorf("event %q must say what it waits for and the way out", ev)
+	}
+
+	if err := c.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+		t.Fatalf("get application: %v", err)
+	}
+	app.SetFinalizers(nil)
+	if err := c.Update(ctx, app); err != nil {
+		t.Fatalf("finish the deletion: %v", err)
+	}
+	if res, err = r.cleanupOnDelete(ctx, backup); err != nil {
+		t.Fatalf("cleanupOnDelete: %v", err)
+	}
+	if !released(res) || len(tree.keys) != 0 {
+		t.Errorf("expected the archive deleted once the application is gone, got %+v, left %q", res, tree.keys)
+	}
+}
+
 func TestCleanupAltinityBackup_ApplicationGoneReleasesWhatItCannotDelete(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mutate func(b *backupsv1alpha1.Backup, r *BackupReconciler)

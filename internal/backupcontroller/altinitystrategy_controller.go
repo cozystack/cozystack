@@ -1179,6 +1179,18 @@ func (r *BackupReconciler) cleanupAltinityBackup(ctx context.Context, backup *ba
 		if !found {
 			return r.cleanupOrphanedAltinityArchive(ctx, backup, archive)
 		}
+		if app.GetDeletionTimestamp() != nil {
+			// Its Secrets and sidecar go before it does, while its release
+			// waits for its hooks. Once it is gone, the archive is deleted
+			// from the bucket itself.
+			getLogger(ctx).Debug("holding the Altinity archive delete until the application is gone", "backup", backup.Name)
+			if r.Recorder != nil {
+				r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
+					"the ClickHouse application is being deleted; archive %s is deleted once it is gone. Annotate the Backup %s=true to release it now and leave the archive",
+					archive, altinitySkipArtifactCleanupAnnotation)
+			}
+			return ctrl.Result{RequeueAfter: altinityOrphanCleanupRetryInterval}, nil
+		}
 		strategy := &strategyv1alpha1.Altinity{}
 		if err := r.Get(ctx, client.ObjectKey{Name: backup.Spec.StrategyRef.Name}, strategy); err != nil {
 			if apierrors.IsNotFound(err) {
