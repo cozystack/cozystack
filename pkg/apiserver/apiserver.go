@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -100,6 +101,11 @@ func init() {
 	// Register Cozystack types for WorkloadMonitor queries.
 	if err := cozyv1alpha1.AddToScheme(mgrScheme); err != nil {
 		panic(fmt.Errorf("failed to add Cozystack types to scheme: %w", err))
+	}
+
+	// A delete looks for a RestoreJob that holds the application.
+	if err := backupsv1alpha1.AddToScheme(mgrScheme); err != nil {
+		panic(fmt.Errorf("failed to add backup types to scheme: %w", err))
 	}
 	// Add unversioned types.
 	metav1.AddToGroupVersion(Scheme, schema.GroupVersion{Version: "v1"})

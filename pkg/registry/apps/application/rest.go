@@ -733,54 +733,74 @@ func (r *REST) Delete(ctx context.Context, name string, deleteValidation rest.Va
 		return nil, false, err
 	}
 
-	klog.V(6).Infof("Attempting to delete HelmRelease %s in namespace %s", name, namespace)
+	// The release is deleted only as it was checked: a restore can suspend it
+	// in between, and Flux would then skip the uninstall. A caller that gave no
+	// resourceVersion does not have to know about that, so check again.
+	callerRV := options != nil && options.Preconditions != nil && options.Preconditions.ResourceVersion != nil
+	var changed bool
+	err = retry.OnError(retry.DefaultRetry, func(error) bool { return changed && !callerRV }, func() error {
+		var err error
+		changed, err = r.deleteRelease(ctx, namespace, name, deleteValidation, options)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return nil, true, nil
+}
 
+// deleteRelease deletes the HelmRelease of an application. The returned flag
+// says that the error is only about the release having changed meanwhile.
+func (r *REST) deleteRelease(ctx context.Context, namespace, name string, deleteValidation rest.ValidateObjectFunc, options *metav1.DeleteOptions) (bool, error) {
 	// Construct HelmRelease name with the configured prefix
 	helmReleaseName := r.releaseConfig.Prefix + name
+	klog.V(6).Infof("Attempting to delete HelmRelease %s in namespace %s", helmReleaseName, namespace)
 
-	// A resourceVersion precondition is judged against the live release, so
-	// read it uncached.
-	var callerRV *string
-	if options != nil && options.Preconditions != nil {
-		callerRV = options.Preconditions.ResourceVersion
+	if options == nil {
+		options = &metav1.DeleteOptions{}
 	}
-	reader := client.Reader(r.c)
-	if callerRV != nil {
-		reader = r.w
+	options = options.DeepCopy()
+	if options.Preconditions == nil {
+		options.Preconditions = &metav1.Preconditions{}
 	}
+	callerRV := options.Preconditions.ResourceVersion
 
-	// Retrieve the HelmRelease before attempting to delete
+	// Uncached: a resourceVersion precondition is judged against the live
+	// release, and so is whether a restore has suspended it.
 	helmRelease := &helmv2.HelmRelease{}
-	err = reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: helmReleaseName}, helmRelease, &client.GetOptions{Raw: &metav1.GetOptions{}})
+	err := r.w.Get(ctx, client.ObjectKey{Namespace: namespace, Name: helmReleaseName}, helmRelease, &client.GetOptions{Raw: &metav1.GetOptions{}})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// If HelmRelease does not exist, return NotFound error for Application
 			klog.Errorf("HelmRelease %s not found in namespace %s", helmReleaseName, namespace)
-			return nil, false, apierrors.NewNotFound(r.gvr.GroupResource(), name)
+			return false, apierrors.NewNotFound(r.gvr.GroupResource(), name)
 		}
 		// For other errors, log and return
 		klog.Errorf("Error retrieving HelmRelease %s: %v", helmReleaseName, err)
-		return nil, false, err
+		return false, err
 	}
 
 	// Validate that the HelmRelease has required labels
 	if !r.hasRequiredApplicationLabelsWithName(helmRelease, name) {
 		klog.Errorf("HelmRelease %s does not match the required application labels", helmReleaseName)
 		// Return NotFound error for Application resource
-		return nil, false, apierrors.NewNotFound(r.gvr.GroupResource(), name)
+		return false, apierrors.NewNotFound(r.gvr.GroupResource(), name)
 	}
 
 	if callerRV != nil {
 		if err := r.checkResourceVersion(name, *callerRV, helmRelease.ResourceVersion); err != nil {
-			return nil, false, err
+			return false, err
 		}
-		options = options.DeepCopy()
-		liveRV := helmRelease.ResourceVersion
-		options.Preconditions.ResourceVersion = &liveRV
 	}
 
-	if err := r.refuseDeleteSuspended(ctx, name, helmRelease); err != nil {
-		return nil, false, err
+	if err := r.refuseDeleteDuringRestore(ctx, name, helmRelease); err != nil {
+		return false, err
+	}
+	resume := suspendedByRestore(helmRelease)
+	if !resume {
+		if err := r.refuseDeleteSuspended(ctx, name, helmRelease); err != nil {
+			return false, err
+		}
 	}
 
 	// Run the genericapiserver-supplied admission chain (validating webhooks
@@ -792,10 +812,24 @@ func (r *REST) Delete(ctx context.Context, name string, deleteValidation rest.Va
 		converted, convErr := r.ConvertHelmReleaseToApplication(ctx, helmRelease)
 		if convErr != nil {
 			klog.Errorf("Failed to convert HelmRelease %s to Application for delete admission: %v", helmReleaseName, convErr)
-			return nil, false, convErr
+			return false, convErr
 		}
 		if err := deleteValidation(ctx, &converted); err != nil {
-			return nil, false, err
+			return false, err
+		}
+	}
+
+	options.Preconditions.ResourceVersion = &helmRelease.ResourceVersion
+	if resume {
+		if err := r.resumeAfterRestore(ctx, helmRelease, options.DryRun); err != nil {
+			klog.Errorf("Failed to resume HelmRelease %s: %v", helmReleaseName, err)
+			return apierrors.IsConflict(err), registry.WrapPreservingStatus("failed to resume HelmRelease", err, r.gvr.GroupResource(), name)
+		}
+		// The resume itself was conditional on the version checked above, and
+		// Flux writes the status of a resumed release at once.
+		options.Preconditions.ResourceVersion = nil
+		if options.Preconditions.UID == nil {
+			options.Preconditions.UID = &helmRelease.UID
 		}
 	}
 
@@ -805,11 +839,11 @@ func (r *REST) Delete(ctx context.Context, name string, deleteValidation rest.Va
 	err = r.c.Delete(ctx, helmRelease, registry.ClientDeleteOptions(options))
 	if err != nil {
 		klog.Errorf("Failed to delete HelmRelease %s: %v", helmReleaseName, err)
-		return nil, false, registry.WrapPreservingStatus("failed to delete HelmRelease", err, r.gvr.GroupResource(), name)
+		return apierrors.IsConflict(err), registry.WrapPreservingStatus("failed to delete HelmRelease", err, r.gvr.GroupResource(), name)
 	}
 
 	klog.V(6).Infof("Successfully deleted HelmRelease %s", helmReleaseName)
-	return nil, true, nil
+	return false, nil
 }
 
 // checkResourceVersion applies a caller's resourceVersion precondition to the

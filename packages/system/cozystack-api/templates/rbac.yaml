@@ -67,7 +67,7 @@ rules:
   resources: ["storageclasses"]
   verbs: ["get", "watch", "list"]
 - apiGroups: ["backups.cozystack.io"]
-  resources: ["backupclasses", "plans", "backups"]
+  resources: ["backupclasses", "plans", "backups", "restorejobs"]
   verbs: ["get", "watch", "list"]
 - apiGroups: ["apps.cozystack.io"]
   resources: ["vmdisks"]
