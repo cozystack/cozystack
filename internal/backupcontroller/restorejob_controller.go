@@ -94,11 +94,11 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// must not block finalizer removal, otherwise the RestoreJob would be
 	// stuck in Terminating forever.
 	if !restoreJob.DeletionTimestamp.IsZero() {
+		// The brokers it stopped are started before it goes.
+		if done, err := r.undoRabbitmqRestore(ctx, restoreJob); err != nil || !done {
+			return ctrl.Result{RequeueAfter: rabbitmqPollInterval}, err
+		}
 		if controllerutil.ContainsFinalizer(restoreJob, restoreJobFinalizer) {
-			// The brokers it stopped are started before it goes.
-			if done, err := r.undoRabbitmqRestore(ctx, restoreJob); err != nil || !done {
-				return ctrl.Result{RequeueAfter: rabbitmqPollInterval}, err
-			}
 			r.cleanupOnDelete(ctx, restoreJob)
 			controllerutil.RemoveFinalizer(restoreJob, restoreJobFinalizer)
 			if err := r.Update(ctx, restoreJob); err != nil {
