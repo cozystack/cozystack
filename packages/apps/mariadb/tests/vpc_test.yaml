@@ -168,3 +168,26 @@ tests:
                 sdn.cozystack.io/vpc: virtualprivatecloud-net-a
     asserts:
       - notFailedTemplate: {}
+
+  - it: attaches the pods to SecurityGroups
+    template: templates/mariadb.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+        securityGroups: [db, monitored]
+    asserts:
+      - equal:
+          path: spec.inheritMetadata.annotations["sdn.cozystack.io/security-groups"]
+          value: db,monitored
+
+  - it: refuses SecurityGroups without a VPC
+    template: templates/mariadb.yaml
+    set:
+      vpc:
+        securityGroups: [db]
+    asserts:
+      - failedTemplate:
+          errorPattern: "vpc.securityGroups names SecurityGroups of a VirtualPrivateCloud, but vpc.name is empty"

@@ -83,7 +83,7 @@ spec:
   # pods by; it also covers the pods and every other Service of the instance.
   inheritMetadata:
     annotations:
-      {{- . | nindent 6 }}
+      {{- include "cozy-lib.vpc.podAnnotations" $ | nindent 6 }}
   {{- end }}
 
   podMetadata:
