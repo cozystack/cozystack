@@ -20,12 +20,12 @@
 {{- $liveVPC := dig "spec" "additionalMetadata" "annotations" "sdn.cozystack.io/vpc" "" . }}
 {{- $vpc := include "kubernetes.vpc" $ }}
 {{- if ne $liveVPC $vpc }}
-{{- fail (printf "network.name can only be set when the cluster is created: the etcd of %s is in VPC %q and this render would move it to %q" $.Release.Name $liveVPC $vpc) }}
+{{- fail (printf "vpc.name can only be set when the cluster is created: the etcd of %s is in VPC %q and this render would move it to %q" $.Release.Name $liveVPC $vpc) }}
 {{- end }}
 {{- $liveGroups := dig "spec" "additionalMetadata" "annotations" "sdn.cozystack.io/security-groups" "" . }}
 {{- $securityGroups := include "kubernetes.securityGroups" $ }}
 {{- if ne $liveGroups $securityGroups }}
-{{- fail (printf "network.securityGroups can only be set when the cluster is created: the etcd of %s is attached to %q and this render would attach it to %q" $.Release.Name $liveGroups $securityGroups) }}
+{{- fail (printf "vpc.securityGroups can only be set when the cluster is created: the etcd of %s is attached to %q and this render would attach it to %q" $.Release.Name $liveGroups $securityGroups) }}
 {{- end }}
 {{- end }}
 {{- $values := dict

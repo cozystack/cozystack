@@ -24,7 +24,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     asserts:
       - equal:
@@ -69,7 +69,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
         securityGroups:
           - cluster-a
@@ -93,12 +93,12 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         securityGroups:
           - web
     asserts:
       - failedTemplate:
-          errorPattern: 'name the VirtualPrivateCloud in network.name'
+          errorPattern: 'name the VirtualPrivateCloud in vpc.name'
 
   # A running etcd member keeps the annotations it was created with, so the
   # groups of a live cluster cannot change either.
@@ -107,7 +107,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
         securityGroups:
           - web
@@ -123,11 +123,11 @@ tests:
                   sdn.cozystack.io/vpc: virtualprivatecloud-myvpc
     asserts:
       - failedTemplate:
-          errorPattern: 'network.securityGroups can only be set when the cluster is created: the running control plane is attached to "" and this render would attach it to "web"'
+          errorPattern: 'vpc.securityGroups can only be set when the cluster is created: the running control plane is attached to "" and this render would attach it to "web"'
 
   - it: refuses a VPC where sdn.cozystack.io is not served
     set:
-      network:
+      vpc:
         name: myvpc
     asserts:
       - failedTemplate:
@@ -138,7 +138,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
       substrate: proxmox
     asserts:
@@ -152,7 +152,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     kubernetesProvider:
       objects:
@@ -176,7 +176,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     kubernetesProvider:
       objects:
@@ -213,7 +213,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     kubernetesProvider:
       objects:
@@ -240,8 +240,24 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
-        name: "myvpc\n---\nkind: ClusterRoleBinding"
+      vpc:
+        name: |-
+          myvpc
+          ---
+          kind: ClusterRoleBinding
     asserts:
       - failedTemplate:
-          errorPattern: 'network.name.*does not match pattern'
+          errorPattern: 'vpc.name.*does not match pattern'
+
+  # An ignored key would render the control plane outside the VPC, so the
+  # key the chart stopped reading is refused.
+  - it: refuses the network key it no longer reads
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        name: mynet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the release sets network: values this chart no longer reads'
