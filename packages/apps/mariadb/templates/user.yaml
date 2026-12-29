@@ -13,6 +13,6 @@ spec:
   passwordSecretKeyRef:
     name: {{ $.Release.Name }}-credentials
     key: {{ $name | quote }}
-  maxUserConnections: {{ $u.maxUserConnections }}
+  maxUserConnections: {{ hasKey $u "maxUserConnections" | ternary $u.maxUserConnections 10 }}
 {{- end }}
 {{- end }}
