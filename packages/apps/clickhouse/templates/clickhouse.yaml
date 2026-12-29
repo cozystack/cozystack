@@ -5,10 +5,11 @@
   The operator copies the installation's annotations onto its pods and
   Services, so the VPC annotation there puts the pods in the VPC and
   attaches every Service, the per-host ones the replicas reach each other
-  by included.
+  by included. The SecurityGroups go on the pod template instead: they are a
+  pod's, not a Service's.
 */}}
 {{- $liveCHI := lookup "clickhouse.altinity.com/v1" "ClickHouseInstallation" .Release.Namespace .Release.Name }}
-{{- include "cozy-lib.primaryNetwork.validate" (list $ $liveCHI (dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCHI | default dict))) }}
+{{- include "cozy-lib.vpc.validate" (list $ $liveCHI (dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCHI | default dict))) }}
 {{- /*
   <release>-credentials holds only the platform's backup account, which the
   backup sidecar and the legacy CronJob log in with. It stays chart-generated
@@ -47,7 +48,7 @@ apiVersion: "clickhouse.altinity.com/v1"
 kind: "ClickHouseInstallation"
 metadata:
   name: "{{ .Release.Name }}"
-  {{- with include "cozy-lib.primaryNetwork.annotation" $ }}
+  {{- with include "cozy-lib.vpc.annotation" $ }}
   annotations:
     {{- . | nindent 4 }}
   {{- end }}
@@ -72,6 +73,21 @@ spec:
       {{ printf "%s/profile" $name | quote }}: {{ ternary "readonly" "default" (index $u "readonly" | default false) }}
       {{ printf "%s/networks/ip" $name | quote }}: ["::/0"]
       {{- end }}
+      {{- end }}
+      {{- if include "cozy-lib.vpc.objectName" $ }}
+      {{- /*
+        Replicas query each other as `default`, which the operator admits by
+        the reverse DNS name of the client. A VPC has no reverse DNS, so the
+        replicas are listed by name: ClickHouse resolves each and compares the
+        addresses, and the per-host Services are headless, so they resolve to
+        the pods' addresses in the VPC.
+      */}}
+      default/networks/host:
+        {{- range $shard := until (int .Values.shards) }}
+        {{- range $replica := until (int $.Values.replicas) }}
+        - {{ printf "chi-%s-clickhouse-%d-%d.%s.svc.%s" $.Release.Name $shard $replica $.Release.Namespace $clusterDomain | quote }}
+        {{- end }}
+        {{- end }}
       {{- end }}
       backup/password_sha256_hex: {{ sha256sum $backupPassword | quote }}
       backup/profile: default
@@ -177,13 +193,20 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/instance: {{ .Release.Name }}
-          {{- if and .Values.backup.enabled $backupRotated }}
-          {{- /*
-            The backup sidecar reads the backup password from its environment
-            at start, so a rotation of it restarts the pods once.
-          */}}
+          {{- $vpcPodAnnotations := include "cozy-lib.vpc.podAnnotations" $ }}
+          {{- if or $vpcPodAnnotations (and .Values.backup.enabled $backupRotated) }}
           annotations:
+            {{- /* The SecurityGroups go on the pods only, so here and not on the installation. */}}
+            {{- with $vpcPodAnnotations }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- if and .Values.backup.enabled $backupRotated }}
+            {{- /*
+              The backup sidecar reads the backup password from its environment
+              at start, so a rotation of it restarts the pods once.
+            */}}
             credentials.cozystack.io/backup-rotated: {{ $backupRotated | quote }}
+            {{- end }}
           {{- end }}
         spec:
           affinity:

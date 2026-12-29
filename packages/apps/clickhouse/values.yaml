@@ -55,14 +55,15 @@
 ## @value xlarge
 ## @value 2xlarge
 
-## @typedef {struct} Network - The network the application's pods run in.
-## @field {string} [name] - Name of a VirtualPrivateCloud in this namespace, without the "virtualprivatecloud-" prefix.
+## @typedef {struct} VPC - The VirtualPrivateCloud the application's pods run in.
+## @field {string} [name] - Name of a VirtualPrivateCloud in this namespace.
 ## @maxLength 253
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: network}
+## @field {[]string} [securityGroups] - Names of SecurityGroups of that VirtualPrivateCloud to attach the pods to, at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists. The groups have to admit what the application needs: its pods to each other, its clients, and the cluster's pod range, from which the operator and monitoring connect. Can be changed later; the operator may restart the pods to apply it.
 
-## @param {Network} [primaryNetwork] - VirtualPrivateCloud the ClickHouse and Keeper pods run in, as vm-instance's primaryNetwork. Its Services get addresses of the VPC and its names in the VPC's DNS, so clients in the network connect by the usual names. Empty keeps the pods on the default network. Needs the cozyplane networking variant, and cannot change after the application is created.
-primaryNetwork: {}
+## @param {VPC} [vpc] - VirtualPrivateCloud the ClickHouse and Keeper pods run in. Their Services get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. Needs the cozyplane networking variant.
+vpc: {}
 
 ## @param {int} replicas - Number of ClickHouse replicas.
 replicas: 2

@@ -9,7 +9,7 @@ metadata:
     prometheus.io/port: "7000"
     prometheus.io/scrape: "true"
     {{- /* Copied by the operator onto the Keeper pods and Services. */}}
-    {{- with include "cozy-lib.primaryNetwork.annotation" $ }}
+    {{- with include "cozy-lib.vpc.annotation" $ }}
     {{- . | nindent 4 }}
     {{- end }}
 spec:
@@ -47,6 +47,9 @@ spec:
           annotations:
             prometheus.io/port: "7000"
             prometheus.io/scrape: "true"
+            {{- with include "cozy-lib.vpc.podAnnotations" $ }}
+            {{- . | nindent 12 }}
+            {{- end }}
         spec:
           affinity:
             podAntiAffinity:
