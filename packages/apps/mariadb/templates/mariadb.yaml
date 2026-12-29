@@ -68,6 +68,9 @@ spec:
         enabled: false
       basicAuth:
         enabled: true
+      envFrom:
+      - configMapRef:
+          name: {{ .Release.Name }}-agent-env
     {{- end }}
     #primary:
     #  podIndex: 0

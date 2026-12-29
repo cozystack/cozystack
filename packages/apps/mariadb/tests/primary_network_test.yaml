@@ -2,6 +2,7 @@ suite: primaryNetwork puts MariaDB in a VPC
 
 templates:
   - templates/mariadb.yaml
+  - templates/agent-env.yaml
 
 release:
   name: mariadb-test
@@ -9,6 +10,7 @@ release:
 
 tests:
   - it: annotates the pods and Services through inheritMetadata
+    template: templates/mariadb.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -21,6 +23,7 @@ tests:
           value: virtualprivatecloud-net-a
 
   - it: authenticates the operator to the agent without the Kubernetes API
+    template: templates/mariadb.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -36,8 +39,51 @@ tests:
               enabled: false
             basicAuth:
               enabled: true
+            envFrom:
+              - configMapRef:
+                  name: mariadb-test-agent-env
+
+  - it: points the agent of a replica in a VPC away from the Kubernetes API
+    template: templates/agent-env.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      replicas: 2
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mariadb-test-agent-env
+      - equal:
+          path: data
+          value:
+            KUBERNETES_SERVICE_HOST: "127.0.0.1"
+
+  - it: renders no agent environment for a single replica in a VPC
+    template: templates/agent-env.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      replicas: 1
+      primaryNetwork:
+        name: net-a
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no agent environment without primaryNetwork
+    template: templates/agent-env.yaml
+    set:
+      replicas: 2
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: renders no replication block for a single replica in a VPC
+    template: templates/mariadb.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -50,6 +96,7 @@ tests:
           path: spec.replication
 
   - it: leaves the instance on the default network without primaryNetwork
+    template: templates/mariadb.yaml
     set:
       replicas: 2
     asserts:
@@ -59,6 +106,7 @@ tests:
           path: spec.replication.agent
 
   - it: refuses a VPC on a cluster without cozyplane
+    template: templates/mariadb.yaml
     set:
       primaryNetwork:
         name: net-a
@@ -67,6 +115,7 @@ tests:
           errorPattern: "does not serve sdn.cozystack.io"
 
   - it: refuses moving a running instance into a VPC
+    template: templates/mariadb.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
@@ -92,6 +141,7 @@ tests:
           errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
 
   - it: keeps a running instance in its VPC
+    template: templates/mariadb.yaml
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC

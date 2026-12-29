@@ -1,0 +1,18 @@
+{{- /*
+  The readiness probe of a replica makes the agent read the MariaDB object from
+  the Kubernetes API for replica.maxLagSeconds. A pod in a VPC cannot reach the
+  API and the packets are dropped, so every probe waited 30 seconds for the
+  connection and no replica ever became ready. Pointing the agent at its own
+  loopback, where nothing listens on the port, makes the read fail at once, and
+  the agent goes on with the default of maxLagSeconds, which is what this chart
+  runs with. It has to be envFrom: the operator overwrites agent.env.
+*/ -}}
+{{- if and (include "cozy-lib.primaryNetwork.annotation" $) (gt (int .Values.replicas) 1) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-agent-env
+data:
+  KUBERNETES_SERVICE_HOST: "127.0.0.1"
+{{- end }}
