@@ -187,7 +187,7 @@ jobs:
 
       - name: Load changelog helpers
         id: changelog_tools
-        uses: cozystack/release-tools/.github/actions/changelog@f63bb0d672078968394094a83a7920d7d932f976
+        uses: cozystack/release-tools/.github/actions/changelog@6931c7ff4f781dc39da02844a57840b8f54b7202
 
       - name: Download changelog artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

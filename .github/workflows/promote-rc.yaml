@@ -492,7 +492,7 @@ jobs:
 
       - name: Load changelog helpers
         id: changelog_tools
-        uses: cozystack/release-tools/.github/actions/changelog@f63bb0d672078968394094a83a7920d7d932f976
+        uses: cozystack/release-tools/.github/actions/changelog@6931c7ff4f781dc39da02844a57840b8f54b7202
 
       # Build the stable digest-vendored tree off the rc tree: the digests are
       # unchanged (they pin the rc's images, which finalize retags to stable);
@@ -965,7 +965,7 @@ jobs:
       # check the artifact download below would silently overwrite human edits.
       - name: Load changelog helpers
         id: changelog_tools
-        uses: cozystack/release-tools/.github/actions/changelog@f63bb0d672078968394094a83a7920d7d932f976
+        uses: cozystack/release-tools/.github/actions/changelog@6931c7ff4f781dc39da02844a57840b8f54b7202
 
       # Validated with the same script the changelog job uses, not a bare `-s`.
       # A pre-existing file reaches here by two routes that skip generation
