@@ -505,3 +505,60 @@ func TestCollectPortClaims_SkipsChildClaims(t *testing.T) {
 		}
 	}
 }
+
+// A copy goes to another namespace, and a backed-up claim names the source's
+// VPC and may hold the source's address in its spec. The copy restores no
+// claims and leaves them to the chart; an in-place restore keeps them.
+func TestCreateVeleroRestore_CopyLeavesPortClaimsOut(t *testing.T) {
+	ns := "tenant-root"
+	for _, tc := range []struct {
+		name         string
+		target       restoreTarget
+		wantIncluded []string
+		wantExcluded []string
+	}{
+		{
+			name:         "copy",
+			target:       restoreTarget{Namespace: "tenant-copy", AppName: "new", AppKind: vmInstanceKind, IsCopy: true, IsRenamed: true},
+			wantIncluded: []string{"virtualmachines.kubevirt.io", "secrets"},
+			wantExcluded: []string{"datavolumes.cdi.kubevirt.io", portClaimGroupResource},
+		},
+		{
+			name:         "in place",
+			target:       restoreTarget{Namespace: ns, AppName: "test", AppKind: vmInstanceKind},
+			wantIncluded: []string{"virtualmachines.kubevirt.io", portClaimGroupResource, "secrets"},
+			wantExcluded: []string{"datavolumes.cdi.kubevirt.io"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := vmDiskTestScheme()
+			c := clientfake.NewClientBuilder().WithScheme(s).Build()
+			r := &RestoreJobReconciler{
+				Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10),
+				Interface: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds()),
+			}
+			strategy := &strategyv1alpha1.Velero{
+				ObjectMeta: metav1.ObjectMeta{Name: "s"},
+				Spec: strategyv1alpha1.VeleroSpec{Template: strategyv1alpha1.VeleroTemplate{RestoreSpec: &velerov1.RestoreSpec{
+					IncludedResources: []string{"virtualmachines.kubevirt.io", portClaimGroupResource, "secrets"},
+					ExcludedResources: []string{"datavolumes.cdi.kubevirt.io"},
+				}}},
+			}
+			if err := r.createVeleroRestore(context.Background(), makeTestRestoreJob(ns, "rj"), makeTestBackup(ns, "test", vmInstanceKind),
+				strategy, "velero-bk", makePortClaimUR(primaryClaim), tc.target, RestoreOptions{}); err != nil {
+				t.Fatalf("createVeleroRestore: %v", err)
+			}
+			restores := &velerov1.RestoreList{}
+			if err := c.List(context.Background(), restores, client.InNamespace(veleroNamespace)); err != nil || len(restores.Items) != 1 {
+				t.Fatalf("list Velero Restores: %v (%d items)", err, len(restores.Items))
+			}
+			spec := restores.Items[0].Spec
+			if !reflect.DeepEqual(spec.IncludedResources, tc.wantIncluded) {
+				t.Errorf("includedResources = %v, want %v", spec.IncludedResources, tc.wantIncluded)
+			}
+			if !reflect.DeepEqual(spec.ExcludedResources, tc.wantExcluded) {
+				t.Errorf("excludedResources = %v, want %v", spec.ExcludedResources, tc.wantExcluded)
+			}
+		})
+	}
+}

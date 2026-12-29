@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 
+	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -172,6 +174,20 @@ func withPortClaims(ur *runtime.RawExtension, claims []portClaimResource) (*runt
 // whatever keepOriginalIpAndMac says.
 func keepsPortClaims(backup *backupsv1alpha1.Backup, target restoreTarget, opts RestoreOptions) bool {
 	return opts.GetKeepOriginalIpAndMac() && !target.IsCopy && backup.Spec.ApplicationRef.Kind == vmInstanceKind
+}
+
+// withoutPortClaims leaves PortClaims out of a Velero Restore. Velero maps the
+// namespace of a restored object but not the one its spec.vpcRef names, and a
+// claim that an earlier in-place restore recreated, or whose values pin the
+// address, holds the source VM's address in its spec. Restored into another
+// namespace it would ask for that address in the source's VPC, and the chart
+// could not correct it, since the spec is immutable. The chart creates the
+// claims of the copy instead.
+func withoutPortClaims(spec *velerov1.RestoreSpec) {
+	spec.IncludedResources = slices.DeleteFunc(spec.IncludedResources, func(r string) bool { return r == portClaimGroupResource })
+	if !slices.Contains(spec.ExcludedResources, portClaimGroupResource) {
+		spec.ExcludedResources = append(spec.ExcludedResources, portClaimGroupResource)
+	}
 }
 
 // portClaimIdentity returns the identity a live claim holds: the pinned status,

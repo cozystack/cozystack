@@ -1114,7 +1114,7 @@ func (r *RestoreJobReconciler) createResourceModifiersConfigMap(ctx context.Cont
 
 	// PortClaim spec.ip/spec.mac, the cozyplane counterpart of the OVN
 	// annotations above. Never for a copy, which must not take the source
-	// VM's address.
+	// VM's address and restores no PortClaims, see withoutPortClaims.
 	if keepsPortClaims(backup, target, opts) {
 		if vmRes := getVMInstanceResources(ur); vmRes != nil && len(vmRes.PortClaims) > 0 {
 			pcRules, err := r.portClaimModifierRules(ctx, targetNS, vmRes.PortClaims)
@@ -2046,6 +2046,9 @@ func (r *RestoreJobReconciler) createVeleroRestore(ctx context.Context, restoreJ
 		}
 		veleroRestoreSpec.NamespaceMapping[backup.Namespace] = target.Namespace
 		logger.Debug("set namespaceMapping on Velero Restore", "from", backup.Namespace, "to", target.Namespace)
+		if backup.Spec.ApplicationRef.Kind == vmInstanceKind {
+			withoutPortClaims(&veleroRestoreSpec)
+		}
 	}
 
 	// Match backup: add OR selectors for each underlying VMDisk so restore applies the same
