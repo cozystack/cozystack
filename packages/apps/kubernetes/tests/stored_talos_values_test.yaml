@@ -1,8 +1,9 @@
 suite: stored Kubernetes specs that still carry a talos block
 
 # The chart declares no `talos` key: worker pools are KubernetesNodes releases
-# and read their own `talos`, and the Talos to Kubernetes support matrix is
-# checked there. A Kubernetes spec stored before that still carries the block,
+# that take their Talos settings from a WorkerClass, or from their own `talos`
+# when they have none, and the Talos to Kubernetes support matrix is checked
+# there. A Kubernetes spec stored before that still carries the block,
 # and both the values schema (no additionalProperties: false at the root) and
 # the aggregated API accept it, so the chart has to keep rendering it as if it
 # were absent.

@@ -21,9 +21,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -761,5 +764,70 @@ func TestHandle_PodUpdateLeavesSchedulingAlone(t *testing.T) {
 		if p.Path == "/spec/schedulerName" || strings.Contains(p.Path, "scheduling-class") {
 			t.Errorf("UPDATE must not touch scheduling, got %s %s", p.Operation, p.Path)
 		}
+	}
+}
+
+type webhookManagerStub struct {
+	ctrl.Manager
+	reader client.Reader
+}
+
+func (m *webhookManagerStub) GetConfig() *rest.Config {
+	return &rest.Config{Host: "https://127.0.0.1:1"}
+}
+func (m *webhookManagerStub) GetAPIReader() client.Reader { return m.reader }
+func (m *webhookManagerStub) GetWebhookServer() webhook.Server {
+	return webhook.NewServer(webhook.Options{})
+}
+
+// A Pod created right after its namespace can be admitted before the informer
+// cache has the namespace. It must get the tenant's class all the same, and
+// must be refused, not admitted without the class, when the namespace cannot
+// be read from the apiserver either.
+func TestHandle_PodInNamespaceMissingFromCache(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		live    bool
+		allowed bool
+	}{
+		{name: "apiserver has the namespace", live: true, allowed: true},
+		{name: "apiserver does not have it either", live: false, allowed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newHandleTestWebhook(t)
+			empty := fake.NewClientBuilder().WithScheme(w.Scheme).Build()
+			live := client.Reader(empty)
+			if tc.live {
+				live = w.Client
+			}
+			w.Client = empty
+			// The real setup, so that the test also fails if the uncached
+			// reader is no longer wired; it replaces the fakes put back here.
+			dyn, mapper := w.dynClient, w.mapper
+			if err := w.SetupWithManagerAsWebhook(&webhookManagerStub{reader: live}); err != nil {
+				t.Fatalf("set up webhook: %v", err)
+			}
+			w.dynClient, w.mapper = dyn, mapper
+
+			resp := w.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Kind:      metav1.GroupVersionKind{Version: "v1", Kind: "Pod"},
+				Namespace: "tenant-demo",
+				Name:      "harbor-demo-core-0",
+				Operation: admissionv1.Create,
+				Object:    runtime.RawExtension{Raw: []byte(podWithNumericFields)},
+			}})
+			if resp.Allowed != tc.allowed {
+				t.Fatalf("expected allowed=%t, got %+v", tc.allowed, resp.Result)
+			}
+			scheduled := false
+			for _, p := range resp.Patches {
+				if p.Path == "/spec/schedulerName" && p.Value == schedulerapi.SchedulerName {
+					scheduled = true
+				}
+			}
+			if scheduled != tc.allowed {
+				t.Errorf("expected the tenant class to be applied: %t, got patches %v", tc.allowed, resp.Patches)
+			}
+		})
 	}
 }

@@ -60,7 +60,11 @@ func TestEnvtest_Setup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start envtest: %v", err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
 
 	s := testScheme(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -88,8 +92,17 @@ func TestEnvtest_Setup(t *testing.T) {
 		}
 		mctx, mcancel := context.WithCancel(ctx)
 		done := make(chan struct{})
-		go func() { _ = mgr.Start(mctx); close(done) }()
-		return func() { mcancel(); <-done }
+		go func() {
+			defer close(done)
+			if err := mgr.Start(mctx); err != nil {
+				t.Errorf("manager: %v", err)
+			}
+		}()
+		// Waiting for done before the test ends keeps the Errorf above from
+		// running after the test has completed, which panics.
+		stop = func() { mcancel(); <-done }
+		t.Cleanup(stop)
+		return stop
 	}
 
 	cl, err := client.New(cfg, client.Options{Scheme: s})
@@ -180,7 +193,7 @@ func TestEnvtest_Setup(t *testing.T) {
 	}
 	stop()
 
-	t.Cleanup(start(true))
+	start(true)
 	eventually("LicenseSecretMissing while the hoster Secret is absent", condition(cozyv1alpha1.GPUClassLicenseSecretMissing, metav1.ConditionTrue))
 	eventually("ResourceNameNotPermitted written next to it", condition(cozyv1alpha1.GPUClassResourceNameNotPermitted, metav1.ConditionFalse))
 

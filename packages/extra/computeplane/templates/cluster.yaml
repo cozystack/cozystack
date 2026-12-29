@@ -229,6 +229,13 @@ spec:
     {{- with pick $group "minReplicas" "maxReplicas" "instanceType" "diskSize" "storageClass" "roles" "resources" "gpus" "kubelet" "logSerialConsole" "maxUnhealthy" "nodeStartupTimeout" "readyUnknownTimeout" "readyFalseTimeout" "podCpuLimit" "podCpuRequest" "maxNodeProvisionTime" "maxUnavailable" }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+    {{- /* The pool renders new templates when this value changes, so either
+           revision changing reaches it, and an unchanged module release asks
+           for nothing. */}}
+    {{- $revisions := list (printf "%v" ($.Values.templateRevision | default "")) (printf "%v" ($group.templateRevision | default "")) }}
+    {{- if ne (join "" $revisions) "" }}
+    templateRevision: {{ toJson $revisions | quote }}
+    {{- end }}
   valuesFrom:
   - kind: Secret
     name: cozystack-values

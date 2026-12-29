@@ -67,13 +67,14 @@ actionable message instead.
 {{- if gt (int .Values.autoscaling.maxReplicas) $maxReplicasCeiling }}
 {{- fail (printf "postgres: autoscaling.maxReplicas (%d) exceeds the maximum of %d read replicas; a higher ceiling is a platform-policy decision, not a per-tenant setting." (int .Values.autoscaling.maxReplicas) $maxReplicasCeiling) }}
 {{- end }}
-{{- /* The trigger query is served from vmselect in the tenant's monitoring namespace.
-       If it is unset the serverAddress would render as the malformed
-       `vmselect-shortterm..svc:8481`, which surfaces late as a KEDA scaler error
-       rather than a clear failure. The platform always injects it; fail closed here
-       (mirroring the guards above) for a hand-rendered / misconfigured tenant. */ -}}
-{{- if not (include "cozy-lib.ns-monitoring" .) }}
-{{- fail "postgres: autoscaling requires a monitoring namespace to reach vmselect, but none is set (_namespace.monitoring is empty). The platform normally injects it; ensure the tenant has monitoring enabled." }}
+{{- /* The default address is the platform store in tenant-root. Where the
+       platform runs no monitoring stack there it would surface only later, as
+       a KEDA scaler error, so turning autoscaling on fails here unless an
+       address is given. A ScaledObject that already exists keeps rendering,
+       pointed where it pointed before, so the database's later upgrades still
+       apply. */ -}}
+{{- if and (not .Values.autoscaling.serverAddress) (eq (index (.Values._cluster | default dict) "monitoring-enabled" | default "" | toString) "false") (not (lookup "keda.sh/v1alpha1" "ScaledObject" .Release.Namespace .Release.Name)) }}
+{{- fail "postgres: autoscaling reads its metrics from the platform monitoring stack in tenant-root, which this cluster does not run (monitoring.rootEnabled is false); set autoscaling.serverAddress to a vmselect that holds both cnpg_backends_total and kube_pod_labels, or disable autoscaling." }}
 {{- end }}
 {{- /* SSRF guard on the trigger destination (design proposal §Security). The
        cluster-privileged KEDA operator fetches serverAddress every polling interval, so a

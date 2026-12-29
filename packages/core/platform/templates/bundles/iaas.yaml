@@ -29,6 +29,12 @@
 {{- with (.Values.kubevirt).migrations -}}
 {{- $_ := set $kubevirtValues "migrations" . -}}
 {{- end -}}
+{{- /* On cozyplane a VM's further networks are VPCs the CNI attaches, named
+       as multus networks with no NetworkAttachmentDefinition behind them, so
+       virt-controller must not look one up. */ -}}
+{{- if eq (.Values.bundles.system.networkingVariant | default "kubeovn-cilium") "cozyplane" -}}
+{{- $_ := set $kubevirtValues "externalNetResourceInjection" true -}}
+{{- end -}}
 {{- /*
   When cozystack.gpu-operator is enabled the platform mirrors the variant
   into the KubeVirt CR: the HostDevices feature gate, without which the
@@ -118,8 +124,9 @@
 {{- fail "gpu.layout and gpu.vgpuDeviceManager.enabled exclude each other: GPUs on the mdev path stay in clusters without a layout" -}}
 {{- end -}}
 {{- /*
-  The labeler reads the layout strictly and crash-loops on a key it does not
-  know, so a misspelt key of an entry or of its selector is refused here.
+  The labeler reads the layout strictly: on a key it does not know it applies
+  nothing and stays unready, so a misspelt key of an entry or of its selector
+  is refused here.
 */ -}}
 {{- range $i, $node := $layout -}}
 {{- range $key := keys $node -}}
@@ -369,6 +376,7 @@
 {{- if $proxmoxEnabled }}
 {{include "cozystack.platform.package.default" (list $proxmoxName $) }}
 {{- end }}
+{{include "cozystack.platform.package" (list "cozystack.kubernetes-worker-classes" "default" $) }}
 {{include "cozystack.platform.package" (list "cozystack.kubernetes-application" "kubevirt" $) }}
 {{include "cozystack.platform.package" (list "cozystack.kubernetes-nodes-application" "kubevirt" $) }}
 {{include "cozystack.platform.package" (list "cozystack.computeplane-application" "kubevirt" $) }}

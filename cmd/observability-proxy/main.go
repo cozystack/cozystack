@@ -88,11 +88,13 @@ func parseFlags(args []string) (options, error) {
 	fs.DurationVar(&o.logs.MaxTailResume, "logs-max-tail-resume", 15*time.Minute, "how far back a tail may resume with since or start_offset")
 	// Store names and retention follow metricsStorages in
 	// packages/system/monitoring/values.yaml.
-	fs.StringVar(&o.metrics.ShortTermStore, "metrics-shortterm-store", "shortterm", "VMCluster name of the short-term metrics store of the root tenant")
-	fs.StringVar(&o.metrics.LongTermStore, "metrics-longterm-store", "longterm", "VMCluster name of the long-term metrics store of the root tenant")
+	fs.BoolVar(&o.metrics.TenantStores, "metrics-tenant-stores", false, "read a namespace's metrics from the stores of the tenant its namespace.cozystack.io/monitoring label names, as logs are; off reads every namespace from the root tenant's stores. Turn it on only where the cluster vmagent routes tenant series to those stores")
+	fs.StringVar(&o.metrics.ShortTermStore, "metrics-shortterm-store", "shortterm", "VMCluster name of the short-term metrics store of every tenant")
+	fs.StringVar(&o.metrics.LongTermStore, "metrics-longterm-store", "longterm", "VMCluster name of the long-term metrics store of every tenant")
 	fs.DurationVar(&o.metrics.ShortTermRetention, "metrics-shortterm-retention", 72*time.Hour, "retention of the short-term store; older windows are read from the long-term one")
 	fs.DurationVar(&o.metrics.Limits.MaxRange, "metrics-max-range", 30*24*time.Hour, "longest [start, end] and step a metrics request may use")
 	fs.IntVar(&o.metrics.Limits.MaxPoints, "metrics-max-points", 11000, "most points per series a range query may return")
+	fs.IntVar(&o.metrics.Limits.MaxExportSeries, "metrics-export-max-series", 10000, "most series one api/v1/export may return; one matching more answers 422. Counted first on a list of the matching series, which vmselect rounds to whole UTC days, and over the export's exact window only when that list is over the cap or vmselect refuses it at its -search.maxSeries or -search.maxLabelsAPIDuration")
 	fs.DurationVar(&o.metrics.Limits.MaxTimeout, "metrics-max-timeout", 30*time.Second, "timeout forwarded to vmselect; a longer client timeout is clamped; must be below --request-timeout when that is set")
 	// Only the refusal threshold: the lookup itself spans the window the
 	// query reads, and that estimate is a loose upper bound (every "("
@@ -147,6 +149,8 @@ func parseFlags(args []string) (options, error) {
 		return o, errors.New("--metrics-shortterm-retention, --metrics-max-range and --metrics-max-timeout must be positive")
 	case o.metrics.Limits.MaxPoints < 2:
 		return o, errors.New("--metrics-max-points must be at least 2")
+	case o.metrics.Limits.MaxExportSeries < 1:
+		return o, errors.New("--metrics-export-max-series must be positive")
 	case o.metrics.App.Lookback <= 0 || o.metrics.App.MaxPods < 1 || o.metrics.App.MaxPVCs < 1:
 		return o, errors.New("--metrics-app-lookback, --metrics-app-max-pods and --metrics-app-max-pvcs must be positive")
 	case o.logs.MaxTailResume < 0:

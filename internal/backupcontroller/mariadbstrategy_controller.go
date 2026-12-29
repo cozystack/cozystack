@@ -2,6 +2,7 @@
 package backupcontroller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -821,13 +822,20 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 	// The dump is chosen once, as the operator Restore is created; one that
 	// already exists has made its choice.
 	if mdbRestore == nil {
-		targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup)
+		targetTime, err := r.mariadbRestoreTargetTime(ctx, restoreJob, backup, srcBackup, options)
 		var refused mariadbRestoreRefused
 		if errors.As(err, &refused) {
 			return r.markRestoreJobFailed(ctx, restoreJob, refused.Error())
 		}
 		if err != nil {
 			return r.awaitMariaDBDumpCheck(ctx, restoreJob, options, err)
+		}
+		// The operator Restore is not deleted when the RestoreJob fails, so
+		// one created past the deadline would run under a failed RestoreJob.
+		if options.restoreDeadlinePassed(restoreJob) {
+			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+				"the restore was not started within %s (override via spec.options.restoreTimeoutSeconds)",
+				options.effectiveRestoreDeadline()))
 		}
 		if mdbRestore, err = r.createMariaDBRestore(ctx, restoreJob, sourceBackupName, targetMDBName, targetTime); err != nil {
 			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to ensure k8s.mariadb.com/Restore: %v", err))
@@ -861,6 +869,17 @@ func (r *RestoreJobReconciler) reconcileMariaDBRestore(ctx context.Context, rest
 				"k8s.mariadb.com/Restore did not complete within %s (%s; override via spec.options.restoreTimeoutSeconds)",
 				deadline, mariadbCompleteDetail(cond)))
 		}
+		// Replaces the reason of an earlier wait, which is over.
+		if apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  "RestoreRunning",
+			Message: fmt.Sprintf("waiting for k8s.mariadb.com/Restore %s/%s to complete", mdbRestore.Namespace, mdbRestore.Name),
+		}) {
+			if err := r.Status().Update(ctx, restoreJob); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{RequeueAfter: mariadbPollInterval}, nil
 	}
 }
@@ -878,7 +897,7 @@ func (e mariadbRestoreRefused) Error() string { return string(e) }
 // target and, when there is none, the nearest one, so the dump is first
 // checked to still exist. A Backup that records no dump is resolved by
 // legacyMariaDBRestoreTargetTime.
-func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, src *mariadbtypes.Backup) (string, error) {
+func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, src *mariadbtypes.Backup, options MariaDBRestoreOptions) (string, error) {
 	// Deleting a Backup deletes its dump, and the operator restores the
 	// nearest other dump once its own is gone, so a restore must not start
 	// from a Backup being deleted. The copy in hand can predate the delete;
@@ -905,7 +924,7 @@ func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj 
 	defer cancel()
 	name := backup.Spec.DriverMetadata[mariadbDumpFileKey]
 	if name == "" {
-		return r.legacyMariaDBRestoreTargetTime(ctx, rj, backup, src), nil
+		return r.legacyMariaDBRestoreTargetTime(ctx, rj, backup, src, options)
 	}
 	ts, ok := parseMariaDBLogicalBackupFile(name)
 	if !ok {
@@ -924,24 +943,57 @@ func (r *RestoreJobReconciler) mariadbRestoreTargetTime(ctx context.Context, rj 
 	return ts.UTC().Format(time.RFC3339), nil
 }
 
-// legacyMariaDBRestoreTargetTime chooses the dump of a Backup taken before
-// Backups recorded theirs: the one findMariaDBDump proves belongs to src,
-// with the completion time the size probe was given, which takenAt keeps.
-// When none is proven, for any reason, it returns empty, and the operator
-// restores the newest dump under the prefix as such a restore always did:
-// refusing would leave these Backups unrestorable, and the controller may
-// never have been able to reach their storage. A Warning event says the
-// dump is a best effort.
-func (r *RestoreJobReconciler) legacyMariaDBRestoreTargetTime(ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, src *mariadbtypes.Backup) string {
-	dump, err := findMariaDBDump(ctx, r.objectStore(), src, backup.Spec.TakenAt.Time)
+// provenMariaDBDump returns the one dump that can only be src's. Unlike the
+// size probe, it lets unfinished runs contest the dump: a run stuck short
+// of Complete then blocks the restore, which bestEffortDump overrides,
+// where a wrong dump would be restored silently.
+func (r *RestoreJobReconciler) provenMariaDBDump(ctx context.Context, src *mariadbtypes.Backup, completedAt time.Time) (mariadbDump, error) {
+	lister, _, err := mariadbStorage(ctx, r.objectStore(), src)
 	if err != nil {
+		return mariadbDump{}, err
+	}
+	return findMariaDBDumpWith(ctx, lister, r.apiReader(), src, completedAt, true)
+}
+
+// legacyMariaDBRestoreTargetTime chooses the dump of a Backup that records
+// none, either because it predates Backups recording theirs or because the
+// size probe could not attribute one: the dump provenMariaDBDump proves
+// belongs to src, with the completion time the size probe was given, which
+// takenAt keeps. Without a proven dump the operator Restore gets no target
+// time, and mariadb-operator restores the newest dump under the prefix,
+// which can be another run's. That is done only when the RestoreJob sets
+// spec.options.bestEffortDump, with a Warning event saying the dump is a
+// best effort. Otherwise a dump proven to be nobody's or several runs'
+// fails the RestoreJob, and a storage that cannot be read keeps it waiting
+// as for a recorded dump. A run stored on a volume is restored as a best
+// effort regardless: the controller cannot read a volume, so refusing it
+// would refuse every such restore.
+func (r *RestoreJobReconciler) legacyMariaDBRestoreTargetTime(ctx context.Context, rj *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, src *mariadbtypes.Backup, options MariaDBRestoreOptions) (string, error) {
+	dump, err := r.provenMariaDBDump(ctx, src, backup.Spec.TakenAt.Time)
+	if err == nil {
+		return dump.Timestamp.UTC().Format(time.RFC3339), nil
+	}
+	if options.BestEffortDump || src.Spec.Storage.S3 == nil {
+		if options.restoreDeadlinePassed(rj) {
+			// The caller fails the RestoreJob instead of restoring.
+			return "", nil
+		}
 		getLogger(ctx).Info("no dump proven for a MariaDB Backup that records none; restoring the newest", "restorejob", rj.Name, "backup", backup.Name, "error", err)
 		r.Recorder.Eventf(rj, corev1.EventTypeWarning, "BestEffortDump",
 			"Backup %s records no dump and none in storage could be proven to belong to k8s.mariadb.com/Backup %s/%s (%v); mariadb-operator restores the newest dump under its prefix as a best effort, which may be another backup run's",
 			backup.Name, src.Namespace, src.Name, err)
-		return ""
+		return "", nil
 	}
-	return dump.Timestamp.UTC().Format(time.RFC3339)
+	s3 := src.Spec.Storage.S3
+	reason := fmt.Sprintf(
+		"Backup %s records no dump, and none in s3://%s/%s could be proven to belong to k8s.mariadb.com/Backup %s/%s (%v); restoring now would bring back the newest dump under the prefix, which may be another backup run's",
+		backup.Name, s3.Bucket, mariadbOperatorS3Prefix(s3.Prefix), src.Namespace, src.Name, err)
+	if errors.Is(err, errMariaDBDumpNotFound) || errors.Is(err, errMariaDBDumpAmbiguous) {
+		return "", mariadbRestoreRefused(reason + "; create a new RestoreJob with spec.options.bestEffortDump=true to restore it anyway")
+	}
+	// This RestoreJob keeps waiting, and holds its target while it does, so
+	// a new one is refused as a concurrent restore until this one is gone.
+	return "", errors.New(reason + "; delete this RestoreJob and create a new one with spec.options.bestEffortDump=true to restore it anyway")
 }
 
 // awaitMariaDBDumpCheck keeps the RestoreJob waiting, with Ready=False
@@ -1221,7 +1273,31 @@ type MariaDBRestoreOptions struct {
 	// k8s.mariadb.com/Restore to terminate before it marks the RestoreJob
 	// Failed. Zero or unset falls back to mariadbDefaultRestoreDeadline.
 	// +optional
-	RestoreTimeoutSeconds int64 `json:"restoreTimeoutSeconds,omitempty"`
+	RestoreTimeoutSeconds int64OrString `json:"restoreTimeoutSeconds,omitempty"`
+
+	// BestEffortDump restores a Backup whose own dump cannot be identified
+	// in storage, instead of failing the RestoreJob. mariadb-operator then
+	// restores the newest dump under the prefix, which can be another
+	// backup run's. Unset keeps the safe default: the RestoreJob fails and
+	// says why, and the tenant decides whether that dump is good enough.
+	// +optional
+	BestEffortDump boolOrString `json:"bestEffortDump,omitempty"`
+}
+
+// boolOrString and int64OrString also decode from a JSON string holding the
+// value: the dashboard's RestoreJob form submits every value of
+// spec.options as a string.
+type (
+	boolOrString  bool
+	int64OrString int64
+)
+
+func (b *boolOrString) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(bytes.Trim(data, `"`), (*bool)(b))
+}
+
+func (i *int64OrString) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(bytes.Trim(data, `"`), (*int64)(i))
 }
 
 func parseMariaDBRestoreOptions(opts *runtime.RawExtension) (MariaDBRestoreOptions, error) {
@@ -1240,4 +1316,8 @@ func (o MariaDBRestoreOptions) effectiveRestoreDeadline() time.Duration {
 		return time.Duration(o.RestoreTimeoutSeconds) * time.Second
 	}
 	return mariadbDefaultRestoreDeadline
+}
+
+func (o MariaDBRestoreOptions) restoreDeadlinePassed(rj *backupsv1alpha1.RestoreJob) bool {
+	return rj.Status.StartedAt != nil && time.Since(rj.Status.StartedAt.Time) > o.effectiveRestoreDeadline()
 }

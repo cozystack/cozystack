@@ -1,0 +1,14 @@
+[Unit]
+Description=NVIDIA Persistence Daemon
+Requires=nvidia-driver.service
+After=nvidia-driver.service
+
+[Service]
+Type=forking
+ExecCondition=/bin/sh -c 'grep -qx 0x10de /sys/bus/pci/devices/*/vendor'
+# Hadron has no nvidia-persistenced user for --user.
+ExecStart=/usr/bin/nvidia-persistenced --verbose
+ExecStopPost=/bin/rm -rf /var/run/nvidia-persistenced
+
+[Install]
+WantedBy=multi-user.target

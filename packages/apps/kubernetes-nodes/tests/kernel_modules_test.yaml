@@ -207,9 +207,8 @@ tests:
           evil: "$(touch /tmp/pwned)"
     asserts:
       # The emitted list is rebuilt from validated fields, so an unknown key cannot
-      # reach the shell even though nothing prunes it upstream: `items` in
-      # values.schema.json has no `additionalProperties: false`, and the aggregated
-      # apiserver wires that schema into defaulting only, with no validation on write.
+      # reach the shell even though nothing prunes it upstream: a pool without a
+      # class keeps the list it stored, which the pool schema does not declare.
       - notMatchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'evil|touch /tmp/pwned'

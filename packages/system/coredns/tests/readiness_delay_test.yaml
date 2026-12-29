@@ -1,0 +1,20 @@
+suite: CoreDNS replicas serve as soon as they are ready
+templates:
+  - charts/coredns/templates/deployment.yaml
+  # deployment.yaml checksums the ConfigMap, so it renders only with it.
+  - charts/coredns/templates/configmap.yaml
+release:
+  name: coredns
+  namespace: kube-system
+tests:
+  # A drain can evict both replicas at once. Cluster DNS is then down until a
+  # replacement is Ready, so any delay before the first probe extends the outage.
+  - it: probes readiness without an initial delay
+    template: charts/coredns/templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /ready
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.initialDelaySeconds
+          value: 0

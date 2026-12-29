@@ -27,7 +27,7 @@ import (
 )
 
 func testMetricsLimits() MetricsLimits {
-	return MetricsLimits{MaxRange: 30 * 24 * time.Hour, MaxPoints: 11000, MaxTimeout: 30 * time.Second}
+	return MetricsLimits{MaxRange: 30 * 24 * time.Hour, MaxPoints: 11000, MaxTimeout: 30 * time.Second, MaxExportSeries: 3}
 }
 
 // wantMetricsScope is the namespace root's scope under the default
@@ -76,6 +76,7 @@ func TestBuildMetricsParamsAllowlist(t *testing.T) {
 		"api/v1/series":           {"match[]": {"up"}},
 		"api/v1/labels":           {"match[]": {"up"}},
 		"api/v1/label/pod/values": {"match[]": {"up"}},
+		"api/v1/export":           {"match[]": {"up"}, "start": {unix(testNow.Add(-time.Hour))}, "format": {"__name__"}, "max_rows_per_line": {"1"}, "reduce_mem_usage": {"1"}},
 	}
 	allowed := map[string]bool{"query": true, "start": true, "end": true, "step": true, "time": true, "match[]": true, "timeout": true, "extra_filters[]": true}
 	for endpoint, in := range cases {
@@ -147,6 +148,37 @@ func TestBuildMetricsParamsLabelEndpointsAlwaysMatch(t *testing.T) {
 	}
 }
 
+func TestBuildMetricsParamsExport(t *testing.T) {
+	start := unix(testNow.Add(-24 * time.Hour))
+	req := buildMetrics(t, "api/v1/export", url.Values{"match[]": {`{__name__=~".+"}`}, "start": {start}})
+	if got := req.params["match[]"]; !slices.Equal(got, []string{`{__name__=~".+"}`}) || req.scopedMatch {
+		t.Errorf("match[] = %q, scoped %v; want the client's", got, req.scopedMatch)
+	}
+	if req.params.Get("start") != formatTime(testNow.Add(-24*time.Hour)) || req.params.Get("end") != formatTime(testNow) {
+		t.Errorf("window = %s..%s", req.params.Get("start"), req.params.Get("end"))
+	}
+	for _, tt := range []struct {
+		name string
+		in   url.Values
+		want int
+	}{
+		// vmselect would export from the beginning of time.
+		{"no start", url.Values{"match[]": {"up"}}, http.StatusBadRequest},
+		// The scope alone would export the whole namespace.
+		{"no match", url.Values{"start": {start}}, http.StatusBadRequest},
+		{"range above the limit", url.Values{"match[]": {"up"}, "start": {unix(testNow.Add(-31 * 24 * time.Hour))}}, http.StatusUnprocessableEntity},
+	} {
+		if got := metricsStatus("api/v1/export", tt.in); got != tt.want {
+			t.Errorf("%s: %d, want %d", tt.name, got, tt.want)
+		}
+	}
+	for _, other := range []string{"api/v1/export/csv", "api/v1/export/native"} {
+		if got := metricsStatus(other, url.Values{"match[]": {"up"}, "start": {start}}); got != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", other, got)
+		}
+	}
+}
+
 func TestBuildMetricsParamsLimits(t *testing.T) {
 	ago := func(d time.Duration) string { return unix(testNow.Add(-d)) }
 	day := 24 * time.Hour
@@ -187,7 +219,7 @@ func TestBuildMetricsParamsLimits(t *testing.T) {
 		{"labels inverted range", "api/v1/labels", url.Values{"start": {ago(0)}, "end": {ago(time.Hour)}}, http.StatusBadRequest},
 		{"invalid label name", "api/v1/label/a-b/values", url.Values{}, http.StatusBadRequest},
 		{"unknown endpoint", "api/v1/status/tsdb", url.Values{}, http.StatusNotFound},
-		{"export", "api/v1/export", url.Values{"match[]": {"up"}}, http.StatusNotFound},
+		{"csv export", "api/v1/export/csv", url.Values{"match[]": {"up"}}, http.StatusNotFound},
 		{"label without values", "api/v1/label/pod", url.Values{}, http.StatusNotFound},
 		{"root", "", url.Values{}, http.StatusNotFound},
 	}

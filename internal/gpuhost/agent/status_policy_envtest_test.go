@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -207,6 +208,16 @@ func TestEnvtest_AgentReportsWithTheChartsRights(t *testing.T) {
 		PodName:   pod.Name,
 		Log:       logr.Discard(),
 	}
+	// Other writers share default: kube-apiserver can put its own events
+	// there while it starts, such as ClusterIPNotAllocated for the
+	// kubernetes Service.
+	_, err = admin.CoreV1().Events(metav1.NamespaceDefault).Create(ctx, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{GenerateName: "kubernetes."},
+		InvolvedObject: corev1.ObjectReference{APIVersion: "v1", Kind: "Service", Namespace: metav1.NamespaceDefault, Name: "kubernetes"},
+		Reason:         "ClusterIPNotAllocated",
+		Type:           corev1.EventTypeWarning,
+	}, metav1.CreateOptions{})
+	must(err)
 	a.report(ctx, node, &UnsupportedProfileError{PF: "0000:41:00.0", Profile: "NVIDIA_L40S-48C"})
 
 	got, err := admin.CoreV1().Pods(policyNS).Get(ctx, pod.Name, metav1.GetOptions{})
@@ -229,9 +240,11 @@ func TestEnvtest_AgentReportsWithTheChartsRights(t *testing.T) {
 	if !cond.LastTransitionTime.Equal(&earlier) {
 		t.Errorf("lastTransitionTime = %v, want %v read back from the pod", cond.LastTransitionTime, earlier)
 	}
-	events, err := admin.CoreV1().Events(metav1.NamespaceDefault).List(ctx, metav1.ListOptions{})
+	events, err := admin.CoreV1().Events(metav1.NamespaceDefault).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.Set{"involvedObject.kind": "Node", "involvedObject.name": node.Name}.String(),
+	})
 	must(err)
-	if len(events.Items) != 1 || events.Items[0].InvolvedObject.Name != "node1" {
-		t.Errorf("events in default = %+v, want one about node1", events.Items)
+	if len(events.Items) != 1 {
+		t.Errorf("events about node1 = %+v, want one", events.Items)
 	}
 }
