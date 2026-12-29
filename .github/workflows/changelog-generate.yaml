@@ -122,7 +122,7 @@ jobs:
 
       - name: Load changelog helpers
         id: changelog_tools
-        uses: cozystack/release-tools/.github/actions/changelog@6931c7ff4f781dc39da02844a57840b8f54b7202
+        uses: cozystack/release-tools/.github/actions/changelog@479471c4380003d409e9d4b2a1e6d012dfa07744
 
       - name: Check if changelog already exists
         id: check_changelog
@@ -167,7 +167,7 @@ jobs:
         if: steps.check_changelog.outputs.exists == 'false'
         continue-on-error: true
         timeout-minutes: ${{ endsWith(steps.parse.outputs.stable_version, '.0') && 60 || 30 }}
-        uses: cozystack/release-tools/.github/actions/changelog@6931c7ff4f781dc39da02844a57840b8f54b7202
+        uses: cozystack/release-tools/.github/actions/changelog@479471c4380003d409e9d4b2a1e6d012dfa07744
         with:
           version: ${{ steps.parse.outputs.stable_version }}
           upper: ${{ steps.parse.outputs.rc_tag }}
