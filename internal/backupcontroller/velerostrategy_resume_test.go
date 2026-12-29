@@ -545,3 +545,38 @@ func TestReconcileVeleroRestore_FailedDiskReleaseEndsTheWait(t *testing.T) {
 		t.Errorf("message %q does not carry the release's failure", rj.Status.Message)
 	}
 }
+
+// A release that was there when its upgrade was requested and then disappears
+// fails the job, and the disks kept aside for a failed restore stay.
+func TestReconcileVeleroRestore_ReleaseDeletedDuringTheWaitFails(t *testing.T) {
+	f := readyFixture(t)
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionTrue, false, "ok")
+	if err := f.dyn.Resource(helmReleaseGVR).Namespace(resumeTestNS).Delete(context.Background(), "vm-instance-a", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete HelmRelease: %v", err)
+	}
+	rj := f.reconcile()
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("Phase = %q after the VM's release was deleted, want Failed", rj.Status.Phase)
+	}
+	if !strings.Contains(rj.Status.Message, "HelmRelease vm-instance-a was deleted before the restore finished") {
+		t.Errorf("message %q does not name the deleted release", rj.Status.Message)
+	}
+}
+
+// A release the restore never brought back is not waited for, though its name
+// is the beginning of one that is.
+func TestReconcileVeleroRestore_ReleaseNeverRestoredIsSkipped(t *testing.T) {
+	f := newResumeFixture(t, vmInstanceKind, "a", []string{"sys", "sys-2"}, time.Minute,
+		suspendedHelmRelease(resumeTestNS, "vm-disk-sys-2", false),
+		suspendedHelmRelease(resumeTestNS, "vm-instance-a", false))
+	f.createDataVolume("vm-disk-sys")
+	f.createDataVolume("vm-disk-sys-2")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q (%s), want Running", rj.Status.Phase, rj.Status.Message)
+	}
+	f.setReleaseOutcome("vm-disk-sys-2", "rj-uid", metav1.ConditionTrue, false, "ok")
+	f.setReleaseOutcome("vm-instance-a", "rj-uid", metav1.ConditionTrue, false, "ok")
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("Phase = %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+}

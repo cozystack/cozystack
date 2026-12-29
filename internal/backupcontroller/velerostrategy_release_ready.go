@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -191,8 +192,9 @@ func (r *RestoreJobReconciler) failedRestoredRelease(ctx context.Context, ns str
 }
 
 // awaitRestoredReleases reports whether every release in names that exists
-// became Ready after the upgrade the restore forced. A failed release, or one not Ready
-// within restoreReleasesReadyDeadline of the upgrade request, fails the
+// became Ready after the upgrade the restore forced. A failed release, one
+// deleted during the wait, or one not Ready within
+// restoreReleasesReadyDeadline of the upgrade request, fails the
 // RestoreJob with the release's Ready message: the data is back, but the
 // application is not, and a Succeeded job would hide that. The wait is a
 // requeue, never a sleep. done is false while the caller must return result.
@@ -200,13 +202,28 @@ func (r *RestoreJobReconciler) awaitRestoredReleases(ctx context.Context, restor
 	if len(names) == 0 {
 		return true, ctrl.Result{}, nil
 	}
+	releases := map[string]*unstructured.Unstructured{}
+	var found []string
+	for _, name := range names {
+		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case errors.IsNotFound(err):
+			continue
+		case err != nil:
+			return false, ctrl.Result{}, fmt.Errorf("get HelmRelease %s: %w", name, err)
+		}
+		releases[name] = hr
+		found = append(found, strconv.Quote(name))
+	}
 	if !meta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondReleasesUpgraded) {
 		before := restoreJob.DeepCopy()
 		meta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
-			Type:    restoreCondReleasesUpgraded,
-			Status:  metav1.ConditionTrue,
-			Reason:  "WaitingForReleases",
-			Message: fmt.Sprintf("waiting for HelmRelease %s to become Ready", strings.Join(names, ", ")),
+			Type:   restoreCondReleasesUpgraded,
+			Status: metav1.ConditionTrue,
+			Reason: "WaitingForReleases",
+			// The quoted names are read back below to tell a release that
+			// went missing during the wait.
+			Message: fmt.Sprintf("waiting for HelmReleases to become Ready: [%s]", strings.Join(found, ", ")),
 		})
 		if err := r.Status().Patch(ctx, restoreJob, client.MergeFrom(before)); err != nil {
 			restoreJob.Status.Conditions = before.Status.Conditions
@@ -214,16 +231,19 @@ func (r *RestoreJobReconciler) awaitRestoredReleases(ctx context.Context, restor
 		}
 	}
 
+	cond := meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondReleasesUpgraded)
 	var pending []string
 	for _, name := range names {
-		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
-		switch {
-		case errors.IsNotFound(err):
+		hr, ok := releases[name]
+		if !ok {
+			if strings.Contains(cond.Message, strconv.Quote(name)) {
+				res, err := r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
+					"Velero restored the data, but HelmRelease %s was deleted before the restore finished", name)+leftovers())
+				return false, res, err
+			}
 			// resumeAndUpgrade leaves a missing release alone too: the
 			// restore brought back no such application.
 			continue
-		case err != nil:
-			return false, ctrl.Result{}, fmt.Errorf("get HelmRelease %s: %w", name, err)
 		}
 		ready, failed, message := helmReleaseOutcome(hr, string(restoreJob.UID))
 		if failed {
@@ -238,7 +258,6 @@ func (r *RestoreJobReconciler) awaitRestoredReleases(ctx context.Context, restor
 	if len(pending) == 0 {
 		return true, ctrl.Result{}, nil
 	}
-	cond := meta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondReleasesUpgraded)
 	if time.Since(cond.LastTransitionTime.Time) > restoreReleasesReadyDeadline {
 		res, err := r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
 			"Velero restored the data, but HelmRelease %s did not become Ready within %s of the restore",
