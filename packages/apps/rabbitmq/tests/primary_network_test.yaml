@@ -65,45 +65,29 @@ tests:
       - notExists:
           path: spec.rabbitmq
 
-  - it: lists the nodes for a version whose peer discovery needs the Kubernetes API
+  - it: refuses a VPC on v4.0, whose peer discovery needs the Kubernetes API
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       version: v4.0
-      replicas: 3
       primaryNetwork:
         name: net-a
-    documentSelector:
-      path: kind
-      value: RabbitmqCluster
     asserts:
-      - equal:
-          path: spec.rabbitmq.additionalConfig
-          value: |
-            cluster_formation.peer_discovery_backend = classic_config
-            cluster_formation.classic_config.nodes.1 = rabbit@rmq-server-0.rmq-nodes.tenant-test
-            cluster_formation.classic_config.nodes.2 = rabbit@rmq-server-1.rmq-nodes.tenant-test
-            cluster_formation.classic_config.nodes.3 = rabbit@rmq-server-2.rmq-nodes.tenant-test
+      - failedTemplate:
+          errorPattern: "primaryNetwork needs RabbitMQ 4.1 or newer, and version is v4.0"
 
-  - it: lists the nodes on 3.13 too
+  - it: refuses a VPC on v3.13, whose peer discovery needs the Kubernetes API
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       version: v3.13
-      replicas: 1
       primaryNetwork:
         name: net-a
-    documentSelector:
-      path: kind
-      value: RabbitmqCluster
     asserts:
-      - equal:
-          path: spec.rabbitmq.additionalConfig
-          value: |
-            cluster_formation.peer_discovery_backend = classic_config
-            cluster_formation.classic_config.nodes.1 = rabbit@rmq-server-0.rmq-nodes.tenant-test
+      - failedTemplate:
+          errorPattern: "primaryNetwork needs RabbitMQ 4.1 or newer, and version is v3.13"
 
   - it: leaves an old version on the default network untouched
     set:
