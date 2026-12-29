@@ -145,6 +145,11 @@ spec:
             {{- with include "cozy-lib.vpc.podAnnotations" $ }}
             annotations:
               {{- . | nindent 14 }}
+              {{- /* The operator merges these into the live StatefulSet and never
+                   drops a key, so groups taken away have to be written empty. */}}
+              {{- if not (dig "securityGroups" list ($.Values.vpc | default dict)) }}
+              sdn.cozystack.io/security-groups: ""
+              {{- end }}
             {{- end }}
 
   persistence:

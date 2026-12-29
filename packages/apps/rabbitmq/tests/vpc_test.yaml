@@ -28,6 +28,8 @@ tests:
           path: spec.override.statefulSet.spec.template.metadata.annotations
           value:
             sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+            # The operator never drops a key, so no groups is written out.
+            sdn.cozystack.io/security-groups: ""
       - equal:
           path: spec.override.statefulSet.spec.template.metadata.labels["policy.cozystack.io/allow-to-apiserver"]
           value: "true"
