@@ -868,12 +868,12 @@ jobs:
 
       - name: Load changelog helpers
         id: changelog_tools
-        uses: cozystack/release-tools/.github/actions/changelog@e54fad7086f37a57884cd050320ac2fbbc007555
+        uses: cozystack/release-tools/.github/actions/changelog@f63bb0d672078968394094a83a7920d7d932f976
 
       - name: Generate changelog using AI
         if: steps.check_changelog.outputs.exists == 'false' && steps.check_changelog.outputs.at_tag == 'false'
         timeout-minutes: ${{ endsWith(steps.tag.outputs.version, '.0') && 60 || 30 }}
-        uses: cozystack/release-tools/.github/actions/changelog@e54fad7086f37a57884cd050320ac2fbbc007555
+        uses: cozystack/release-tools/.github/actions/changelog@f63bb0d672078968394094a83a7920d7d932f976
         with:
           version: ${{ steps.tag.outputs.version }}
           upper: v${{ steps.tag.outputs.version }}
