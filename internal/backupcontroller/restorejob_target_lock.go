@@ -4,9 +4,11 @@ package backupcontroller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
@@ -24,6 +26,12 @@ const ConditionReasonConcurrentRestore = "ConcurrentRestore"
 // instead of waiting, so the application is never restored a second time,
 // later, by a job its author may no longer expect to run.
 //
+// A snapshot revert of a VMDisk and a restore of the VMInstance it is attached
+// to name different applications and replace the same claim. The check for a
+// running VM does not see it, since the VMInstance restore halts the VM first,
+// so in-place restores that share a disk count as the same application when
+// either is a Snapshot one.
+//
 // A restore that has started goes before one that has not; between two that
 // have not, the older goes first, by creation time and then by name. Creation
 // times have one-second precision, so two jobs created in the same second are
@@ -35,6 +43,10 @@ const ConditionReasonConcurrentRestore = "ConcurrentRestore"
 func restoreAhead(ctx context.Context, reader client.Reader, c client.Client, rj *backupsv1alpha1.RestoreJob) (string, error) {
 	target, ok, err := restoreJobTarget(ctx, c, rj)
 	if err != nil || !ok {
+		return "", err
+	}
+	disks, snapshot, err := restoreJobDisks(ctx, c, rj)
+	if err != nil {
 		return "", err
 	}
 	list := &backupsv1alpha1.RestoreJobList{}
@@ -57,7 +69,16 @@ func restoreAhead(ctx context.Context, reader client.Reader, c client.Client, rj
 		if err != nil {
 			return "", err
 		}
-		if ok && sameApplication(otherTarget, target) && (first == nil || restoreGoesFirst(other, first)) {
+		conflict := ok && sameApplication(otherTarget, target)
+		if ok && !conflict && len(disks) > 0 {
+			otherDisks, otherSnapshot, err := restoreJobDisks(ctx, c, other)
+			if err != nil {
+				return "", err
+			}
+			conflict = (snapshot || otherSnapshot) &&
+				slices.ContainsFunc(disks, func(d string) bool { return slices.Contains(otherDisks, d) })
+		}
+		if conflict && (first == nil || restoreGoesFirst(other, first)) {
 			first = other
 		}
 	}
@@ -65,6 +86,26 @@ func restoreAhead(ctx context.Context, reader client.Reader, c client.Client, rj
 		return "", nil
 	}
 	return first.Name, nil
+}
+
+// restoreJobDisks returns the claims an in-place restore of a VMDisk or a
+// VMInstance replaces, and whether its strategy is Snapshot.
+func restoreJobDisks(ctx context.Context, c client.Client, rj *backupsv1alpha1.RestoreJob) (disks []string, snapshot bool, err error) {
+	backup := &backupsv1alpha1.Backup{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: rj.Namespace, Name: rj.Spec.BackupRef.Name}, backup); err != nil {
+		return nil, false, client.IgnoreNotFound(err)
+	}
+	snapshot = backup.Spec.StrategyRef.Kind == strategyv1alpha1.SnapshotStrategyKind
+	ref := backup.Spec.ApplicationRef
+	if (ref.Kind != vmDiskAppKind && ref.Kind != vmInstanceKind) || resolveRestoreTarget(rj, backup, RestoreOptions{}).IsRenamed {
+		return nil, snapshot, nil
+	}
+	if res := restoreDisks(backup, backup.Status.UnderlyingResources); res != nil {
+		for _, dv := range res.DataVolumes {
+			disks = append(disks, dv.DataVolumeName)
+		}
+	}
+	return disks, snapshot, nil
 }
 
 func restoreJobStarted(rj *backupsv1alpha1.RestoreJob) bool {

@@ -46,7 +46,7 @@ func newVeleroCleanupClient(t *testing.T, funcs *interceptor.Funcs, objs ...clie
 func newVeleroCleanupReconciler(t *testing.T, objs ...client.Object) (*BackupJobReconciler, client.Client) {
 	t.Helper()
 	c := newVeleroCleanupClient(t, nil, objs...)
-	return &BackupJobReconciler{Client: c, Recorder: record.NewFakeRecorder(16)}, c
+	return &BackupJobReconciler{Client: c, Interface: snapshotDynamic(snapshotTestScheme()), Recorder: record.NewFakeRecorder(16)}, c
 }
 
 func veleroCleanupJob(phase backupsv1alpha1.BackupJobPhase) *backupsv1alpha1.BackupJob {
@@ -185,7 +185,7 @@ func TestReconcileVelero_FailedStatusWriteErrorRequestsNoDeletion(t *testing.T) 
 		},
 	}
 	c := newVeleroCleanupClient(t, funcs, j, ownedVeleroBackup(failedVeleroBackup, velerov1.BackupPhaseFailed), veleroCleanupStrategy())
-	r := &BackupJobReconciler{Client: c, Recorder: record.NewFakeRecorder(16)}
+	r := &BackupJobReconciler{Client: c, Interface: snapshotDynamic(snapshotTestScheme()), Recorder: record.NewFakeRecorder(16)}
 
 	if _, err := r.reconcileVelero(context.Background(), j, veleroCleanupResolved()); err == nil {
 		t.Fatal("expected the status write error to be returned")
@@ -522,7 +522,7 @@ func TestReconcile_FailedJobAttemptRecordErrors(t *testing.T) {
 			c := newVeleroCleanupClient(t, funcs,
 				veleroCleanupJob(backupsv1alpha1.BackupJobPhaseFailed),
 				ownedVeleroBackup(failedVeleroBackup, velerov1.BackupPhaseFailed))
-			r := &BackupJobReconciler{Client: c, Recorder: record.NewFakeRecorder(16)}
+			r := &BackupJobReconciler{Client: c, Interface: snapshotDynamic(snapshotTestScheme()), Recorder: record.NewFakeRecorder(16)}
 
 			want := failedJobSweepRequeue
 			if apierrors.IsNotFound(patchErr) {
@@ -548,7 +548,7 @@ func TestReconcile_FailedJobWithoutVeleroCRDs(t *testing.T) {
 		},
 	}
 	c := newVeleroCleanupClient(t, funcs, veleroCleanupJob(backupsv1alpha1.BackupJobPhaseFailed))
-	r := &BackupJobReconciler{Client: c, Recorder: record.NewFakeRecorder(16)}
+	r := &BackupJobReconciler{Client: c, Interface: snapshotDynamic(snapshotTestScheme()), Recorder: record.NewFakeRecorder(16)}
 	if res := reconcileCleanupJob(t, r); res.RequeueAfter != 0 {
 		t.Errorf("RequeueAfter = %v, want none", res.RequeueAfter)
 	}
