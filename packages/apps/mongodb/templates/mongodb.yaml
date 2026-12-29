@@ -97,6 +97,15 @@ spec:
   */}}
   crVersion: 1.22.0
   clusterServiceDNSSuffix: svc.{{ $clusterDomain }}
+  {{- if $vpcAnnotation }}
+  {{- /*
+    The network reports a Service's address in the VPC in this annotation. The
+    operator rewrites the annotations of the Services it owns, so without this
+    the two would keep undoing each other's change.
+  */}}
+  ignoreAnnotations:
+    - sdn.cozystack.io/vpc-ip
+  {{- end }}
   secrets:
     users: {{ .Release.Name }}-percona-server-mongodb-users
     ssl: {{ .Release.Name }}-ssl

@@ -32,6 +32,10 @@ tests:
       - equal:
           path: spec.replsets[0].expose.enabled
           value: false
+      - equal:
+          path: spec.ignoreAnnotations
+          value:
+            - sdn.cozystack.io/vpc-ip
 
   - it: annotates every shard, the config servers and mongos
     capabilities:
@@ -91,6 +95,8 @@ tests:
     asserts:
       - notExists:
           path: spec.replsets[0].annotations
+      - notExists:
+          path: spec.ignoreAnnotations
       - equal:
           path: spec.replsets[0].expose
           value:
