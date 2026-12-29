@@ -8,6 +8,7 @@ import (
 
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 	"github.com/vmware-tanzu/velero/pkg/label"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -36,8 +37,10 @@ var defaultRestoredResources = []string{
 // Velero labels every object it restores with velero.io/restore-name; the
 // resources looked at are those the Restore included. HelmReleases are Flux's
 // and left out, and so is an object whose release took this restore's upgrade
-// and is Ready, since Helm manages it again. A resource that cannot be mapped
-// or listed is skipped rather than failing the message.
+// and is Ready, since Helm manages it again. A resource the cluster does not
+// serve is skipped. Secrets, which this controller has no right to list, and a
+// resource that could not be listed are named as not checked, with the command
+// that lists them.
 func (r *RestoreJobReconciler) restoredLeftovers(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, veleroRestore *velerov1.Restore, ns string) string {
 	if veleroRestore == nil {
 		return ""
@@ -62,10 +65,30 @@ func (r *RestoreJobReconciler) restoredLeftovers(ctx context.Context, restoreJob
 	if len(resources) == 0 || (len(resources) == 1 && resources[0] == "*") {
 		resources = defaultRestoredResources
 	}
-	var names []string
+	var names, unchecked, uncheckedResources []string
+	notChecked := func(res, why string) {
+		unchecked = append(unchecked, fmt.Sprintf("%s (%s)", res, why))
+		uncheckedResources = append(uncheckedResources, res)
+	}
+	// The reason alone: the text of a refusal names the controller's account.
+	listFailed := func(res string, err error) {
+		if isAPIAbsent(err) {
+			return
+		}
+		getLogger(ctx).Error(err, "failed to look for restored objects", "resource", res)
+		why := string(errors.ReasonForError(err))
+		if why == "" {
+			why = "list failed"
+		}
+		notChecked(res, why)
+	}
 	for _, res := range resources {
 		gr := schema.ParseGroupResource(res)
 		if gr == helmReleaseGVR.GroupResource() {
+			continue
+		}
+		if gr == (schema.GroupResource{Resource: "secrets"}) {
+			notChecked(res, "never read here")
 			continue
 		}
 		if r.RESTMapper == nil {
@@ -73,10 +96,12 @@ func (r *RestoreJobReconciler) restoredLeftovers(ctx context.Context, restoreJob
 		}
 		gvr, err := r.RESTMapper.ResourceFor(gr.WithVersion(""))
 		if err != nil {
+			listFailed(res, err)
 			continue
 		}
 		list, err := r.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
 		if err != nil {
+			listFailed(res, err)
 			continue
 		}
 		for _, obj := range list.Items {
@@ -86,8 +111,13 @@ func (r *RestoreJobReconciler) restoredLeftovers(ctx context.Context, restoreJob
 			names = append(names, fmt.Sprintf("%s/%s/%s", ns, obj.GetKind(), obj.GetName()))
 		}
 	}
+	notes := ""
+	if len(unchecked) > 0 {
+		notes = fmt.Sprintf("; not checked for restored objects: %s, list them with: kubectl get %s -n %s -l %s",
+			strings.Join(unchecked, ", "), strings.Join(uncheckedResources, ","), ns, selector)
+	}
 	if len(names) == 0 {
-		return ""
+		return notes
 	}
 	sort.Strings(names)
 	shown := names
@@ -96,5 +126,5 @@ func (r *RestoreJobReconciler) restoredLeftovers(ctx context.Context, restoreJob
 		shown = names[:maxRestoredLeftovers]
 		more = fmt.Sprintf(" and %d more", len(names)-maxRestoredLeftovers)
 	}
-	return fmt.Sprintf("; Velero restored %s%s outside Helm, left in place", strings.Join(shown, ", "), more)
+	return fmt.Sprintf("; Velero restored %s%s outside Helm, left in place", strings.Join(shown, ", "), more) + notes
 }

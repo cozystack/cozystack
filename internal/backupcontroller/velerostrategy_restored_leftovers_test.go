@@ -8,12 +8,14 @@ import (
 	"testing"
 
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
 
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
@@ -123,6 +125,33 @@ func TestRestoredLeftovers_CapsTheList(t *testing.T) {
 	got := r.restoredLeftovers(context.Background(), rj, leftoverRestore(), resumeTestNS)
 	if !strings.Contains(got, "vm-disk-09 and 3 more outside Helm") || strings.Contains(got, "vm-disk-10") {
 		t.Errorf("restoredLeftovers = %q, want the first %d and the count of the rest", got, maxRestoredLeftovers)
+	}
+}
+
+// A resource that was not looked at is named with the command that lists it:
+// Secrets, which the controller never lists, and one it is refused. The
+// refusal's own text, which names the controller's account, stays out.
+func TestRestoredLeftovers_NamesWhatWasNotChecked(t *testing.T) {
+	const restore = "tenant-root.rj-abcde"
+	r := newLeftoverReconciler(restoredObject(pvcGVK, "vm-disk-sys", restore, ""))
+	dyn := r.Interface.(*dynamicfake.FakeDynamicClient)
+	dyn.PrependReactor("list", "virtualmachines", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "kubevirt.io", Resource: "virtualmachines"}, "", fmt.Errorf("account x"))
+	})
+	dyn.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		t.Error("Secrets were listed")
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", nil)
+	})
+	rj := &backupsv1alpha1.RestoreJob{ObjectMeta: metav1.ObjectMeta{Name: "rj", Namespace: resumeTestNS, UID: "rj-uid"}}
+	vr := leftoverRestore()
+	vr.Spec.IncludedResources = append(vr.Spec.IncludedResources, "secrets")
+
+	got := r.restoredLeftovers(context.Background(), rj, vr, resumeTestNS)
+	want := "; Velero restored tenant-root/PersistentVolumeClaim/vm-disk-sys outside Helm, left in place" +
+		"; not checked for restored objects: virtualmachines.kubevirt.io (Forbidden), secrets (never read here)" +
+		", list them with: kubectl get virtualmachines.kubevirt.io,secrets -n tenant-root -l velero.io/restore-name=" + restore
+	if got != want {
+		t.Errorf("restoredLeftovers =\n%q\nwant\n%q", got, want)
 	}
 }
 
