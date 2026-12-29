@@ -94,24 +94,18 @@ never render below a safe quorum should the guard ever be relaxed.
 {{- end -}}
 
 {{/*
-Prometheus-API address of the tenant's vmselect (shared root vmselect in the
-MVP, scoped by the query's namespace matcher; the per-object address lets a
-tenant with an isolated monitoring stack point elsewhere later).
+Prometheus-API address the ScaledObject queries: an explicit
+autoscaling.serverAddress, or else the platform's shortterm vmselect in
+tenant-root. Only that store is sure to hold both series the query joins,
+cnpg_backends_total and kube-state-metrics' kube_pod_labels, whether or not
+the tenant runs its own Monitoring; the query's namespace matcher scopes it
+to the tenant.
 */}}
 {{- define "postgres.autoscaling.serverAddress" -}}
-{{- /* An explicit autoscaling.serverAddress wins; otherwise derive the tenant's
-       shortterm vmselect. The derived address only works where the SAME vmselect holds
-       BOTH cnpg_backends_total (from the CNPG podMonitor) AND kube_pod_labels (from
-       kube-state-metrics) — true for a tenant using the shared root monitoring stack
-       (monitoring: false), where both land in tenant-root. A tenant running its OWN
-       Monitoring app (monitoring: true) has cnpg metrics in its vmselect but NOT
-       kube_pod_labels (KSM lives only in root), so the join is empty there; such a tenant
-       must set autoscaling.serverAddress to a vmselect that carries both series (or use
-       a non-default metricsStorages name), else the query never resolves. */ -}}
 {{- with .Values.autoscaling.serverAddress -}}
 {{- . -}}
 {{- else -}}
-{{- printf "http://vmselect-shortterm.%s.svc:8481/select/0/prometheus" (include "cozy-lib.ns-monitoring" .) -}}
+http://vmselect-shortterm.tenant-root.svc:8481/select/0/prometheus
 {{- end -}}
 {{- end -}}
 
