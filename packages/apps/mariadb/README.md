@@ -151,6 +151,14 @@ kubectl delete secret mariadb-<name>.ca-tls mariadb-<name>.tls --ignore-not-foun
 
 Uninstalling the instance does this for you; only the turn-it-off-and-keep-running case needs the manual step.
 
+### Changing security groups of a running instance
+
+Set `vpc.securityGroups` when you create the instance if you can. Changing it later recreates the pods one by one, so for a while some pods are in the new groups and some are not. Replication and the switch of the primary need them to reach each other all this time.
+
+- Before you add, replace or remove groups, make sure the old and the new pods admit each other. The simplest way is a rule that admits the address range of the VPC. Remove it when all pods are recreated. While the rule is there, everything in the VPC can connect to the instance.
+- Without such a rule, removing the groups stops at the first replica: it is outside the groups and can't reach the primary. Adding a group can stop writes until the old primary is recreated.
+- Check the names. The chart accepts a name that no SecurityGroup has, the first recreated replica stays closed, and the instance stays in `Updating`. The reason, `GroupNotFound`, is only on the `Port` of that pod. Create a SecurityGroup with this name, with rules that admit the other pods. Changing the value back did not help in our test.
+
 ### Known issues
 
 - **One restart on the upgrade that brings the first-start fix**
