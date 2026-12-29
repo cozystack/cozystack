@@ -1,0 +1,23 @@
+suite: RabbitMQ volume size
+
+templates:
+  - templates/rabbitmq.yaml
+
+release:
+  name: rabbitmq-test
+  namespace: tenant-test
+
+tests:
+  - it: refuses a negative size
+    set:
+      size: -1Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'size \(-1Gi\) must be a positive size'
+
+  - it: refuses a zero size
+    set:
+      size: "0"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'size \(0\) must be a positive size'

@@ -5,7 +5,8 @@
     "replicas": {
       "description": "Number of RabbitMQ replicas.",
       "type": "integer",
-      "default": 3
+      "default": 3,
+      "minimum": 1
     },
     "resources": {
       "description": "Explicit CPU and memory configuration for each RabbitMQ replica. Every resource left unset here is taken from `resourcesPreset`.",

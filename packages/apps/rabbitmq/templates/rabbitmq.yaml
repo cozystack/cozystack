@@ -1,4 +1,8 @@
 {{- $tlsEnabled := (include "rabbitmq.tls.enabled" .) | eq "true" }}
+{{- /* The quantity pattern in the schema admits a sign. */}}
+{{- if le (include "cozy-lib.resources.toFloat" (.Values.size | toString) | float64) 0.0 }}
+{{-   fail (printf "size (%v) must be a positive size such as 10Gi" .Values.size) }}
+{{- end }}
 {{- $wantDisableNonTLS := dig "disableNonTLSListeners" false (.Values.tls | default dict) }}
 
 {{- /* Closing the plaintext listeners with TLS off would leave nothing listening.
