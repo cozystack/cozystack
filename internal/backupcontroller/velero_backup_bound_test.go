@@ -2,18 +2,157 @@ package backupcontroller
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 )
+
+// boundVeleroBackup is a Velero Backup created and, when started is set,
+// started that long before now.
+func boundVeleroBackup(phase velerov1.BackupPhase, now time.Time, created, started, itemTimeout time.Duration) *velerov1.Backup {
+	vb := ownedVeleroBackup(failedVeleroBackup, phase)
+	vb.CreationTimestamp = metav1.NewTime(now.Add(-created))
+	vb.Spec.ItemOperationTimeout = metav1.Duration{Duration: itemTimeout}
+	if started != 0 {
+		at := metav1.NewTime(now.Add(-started))
+		vb.Status.StartTimestamp = &at
+	}
+	return vb
+}
+
+// TestReconcileVelero_UnfinishedBackupIsBounded: a Velero Backup that never
+// starts, or never ends, fails the BackupJob, and one that is merely slow does
+// not: Velero itself gives the item operations itemOperationTimeout.
+func TestReconcileVelero_UnfinishedBackupIsBounded(t *testing.T) {
+	const c, m = veleroBackupCeiling, time.Minute
+	for _, tc := range []struct {
+		name                          string
+		phase                         velerov1.BackupPhase
+		created, started, itemTimeout time.Duration
+		want                          []string
+	}{
+		{name: "no phase, within", phase: "", created: c - m},
+		{name: "no phase, past", phase: "", created: c + m, want: []string{"did not start", c.String(), "phase New"}},
+		{name: "New, past", phase: velerov1.BackupPhaseNew, created: c + m, itemTimeout: c, want: []string{"did not start", c.String(), "New"}},
+		{name: "Queued, past", phase: velerov1.BackupPhaseQueued, created: c + m, want: []string{"did not start", "Queued"}},
+		{name: "InProgress after a long queue", phase: velerov1.BackupPhaseInProgress, created: 3 * c, started: c - m},
+		{name: "item operations still allowed", phase: velerov1.BackupPhaseWaitingForPluginOperations, created: 2 * c, started: 2*c - m, itemTimeout: c},
+		{name: "item operations overrun", phase: velerov1.BackupPhaseWaitingForPluginOperations, created: 2*c + m, started: 2*c + m, itemTimeout: c, want: []string{"did not finish", (2 * c).String(), "WaitingForPluginOperations"}},
+		{name: "InProgress, past", phase: velerov1.BackupPhaseInProgress, created: 5*c + m, started: 5*c + m, itemTimeout: 4 * c, want: []string{"did not finish", (5 * c).String(), "InProgress"}},
+		{name: "failed long ago keeps its own reason", phase: velerov1.BackupPhasePartiallyFailed, created: 5 * c, started: 5 * c, want: []string{"failed with phase PartiallyFailed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+			job := veleroCleanupJob(backupsv1alpha1.BackupJobPhaseRunning)
+			started := metav1.NewTime(now.Add(-10 * c))
+			job.Status.StartedAt = &started
+			cl := newVeleroCleanupClient(t, nil, job, boundVeleroBackup(tc.phase, now, tc.created, tc.started, tc.itemTimeout),
+				&strategyv1alpha1.Velero{ObjectMeta: metav1.ObjectMeta{Name: "s"}})
+			r := &BackupJobReconciler{Client: cl, Recorder: record.NewFakeRecorder(16), now: func() time.Time { return now }}
+			ctx := context.Background()
+			if err := cl.Get(ctx, client.ObjectKeyFromObject(job), job); err != nil {
+				t.Fatalf("get BackupJob: %v", err)
+			}
+			res, err := r.reconcileVelero(ctx, job, &ResolvedBackupConfig{StrategyRef: corev1.TypedLocalObjectReference{Kind: "Velero", Name: "s"}})
+			if err != nil {
+				t.Fatalf("reconcileVelero: %v", err)
+			}
+			if tc.want == nil {
+				if job.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning || res.RequeueAfter == 0 {
+					t.Fatalf("phase = %q (%s), result = %+v, want Running and a requeue", job.Status.Phase, job.Status.Message, res)
+				}
+				return
+			}
+			if job.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {
+				t.Fatalf("phase = %q, want Failed", job.Status.Phase)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(job.Status.Message, want) {
+					t.Errorf("message %q does not mention %q", job.Status.Message, want)
+				}
+			}
+		})
+	}
+}
+
+// TestReconcileKubernetes_UnfinishedVeleroBackupIsBounded: the Kubernetes
+// driver ends the run too, and discards the etcd dump nothing will restore.
+func TestReconcileKubernetes_UnfinishedVeleroBackupIsBounded(t *testing.T) {
+	ctx := context.Background()
+	bj := &backupsv1alpha1.BackupJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj3"},
+		Spec: backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{
+			APIGroup: new(backupsv1alpha1.DefaultApplicationAPIGroup), Kind: kubernetesAppKind, Name: k8sTestApp,
+		}},
+	}
+	env := newKubernetesTestEnv(t, bj)
+	got := &backupsv1alpha1.BackupJob{}
+	step := func() {
+		t.Helper()
+		if err := env.client.Get(ctx, client.ObjectKeyFromObject(bj), got); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.backup.reconcileKubernetes(ctx, got, k8sResolved()); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.client.Get(ctx, client.ObjectKeyFromObject(bj), got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step()
+	step()
+	step()
+	dump := &batchv1.Job{}
+	if err := env.client.Get(ctx, client.ObjectKey{Namespace: k8sTestNS, Name: "bj3-backup"}, dump); err != nil {
+		t.Fatal(err)
+	}
+	dump.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	if err := env.client.Status().Update(ctx, dump); err != nil {
+		t.Fatal(err)
+	}
+	step()
+	vbs := &velerov1.BackupList{}
+	if err := env.client.List(ctx, vbs, client.MatchingLabels{backupsv1alpha1.OwningJobNameLabel: "bj3"}); err != nil || len(vbs.Items) != 1 {
+		t.Fatalf("Velero Backups: %d %v", len(vbs.Items), err)
+	}
+	vb := &vbs.Items[0]
+	limit := veleroBackupCeiling + vb.Spec.ItemOperationTimeout.Duration
+	start := func(ago time.Duration) {
+		t.Helper()
+		at := metav1.NewTime(time.Now().Add(-ago))
+		vb.Status.Phase, vb.Status.StartTimestamp = velerov1.BackupPhaseInProgress, &at
+		if err := env.client.Update(ctx, vb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start(limit - time.Minute)
+	step()
+	if got.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning {
+		t.Fatalf("phase = %q (%s), want Running within the bound", got.Status.Phase, got.Status.Message)
+	}
+	start(limit + time.Minute)
+	step()
+	if got.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(got.Status.Message, "did not finish") {
+		t.Fatalf("phase = %q (%s), want Failed past the bound", got.Status.Phase, got.Status.Message)
+	}
+	if err := env.client.Get(ctx, client.ObjectKey{Namespace: k8sTestNS, Name: "bj3-discard"}, &batchv1.Job{}); err != nil {
+		t.Fatalf("the etcd dump is not scheduled for deletion: %v", err)
+	}
+}
 
 // TestReconcile_FailedJobDropsUnstartedVeleroBackup: Velero would otherwise
 // run the Backup once it is back, for a job that has failed. Velero counts a

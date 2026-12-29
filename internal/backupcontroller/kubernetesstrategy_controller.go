@@ -509,6 +509,9 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 	case velerov1.BackupPhaseFailed, velerov1.BackupPhasePartiallyFailed, velerov1.BackupPhaseFailedValidation:
 		return r.failKubernetesBackupAfterDump(ctx, j, strategy, *ds, objectKey, resolved, formatVeleroBackupFailureMessageForBackupJob(ctx, r.Client, vb))
 	default:
+		if overdue := veleroBackupOverdue(vb, r.clock()); overdue != "" {
+			return r.failKubernetesBackupAfterDump(ctx, j, strategy, *ds, objectKey, resolved, overdue)
+		}
 		return ctrl.Result{RequeueAfter: kubernetesPollInterval}, nil
 	}
 

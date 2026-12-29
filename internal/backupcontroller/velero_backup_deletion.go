@@ -102,6 +102,35 @@ func requestVeleroBackupDeletion(ctx context.Context, c client.Client, namespace
 	return res, nil
 }
 
+// veleroBackupCeiling bounds a Velero Backup nobody finishes: the wait for
+// Velero to start it, and, on top of its itemOperationTimeout, the run.
+const veleroBackupCeiling = 24 * time.Hour
+
+// veleroBackupOverdue says why vb, which has not reached a terminal phase, is
+// not waited for any longer, or returns "" while it still is. A run is allowed
+// its itemOperationTimeout as well, since Velero lets a slow data upload take
+// that long and then ends the Backup itself. Velero writes its default into
+// the spec when it starts a Backup that sets none.
+func veleroBackupOverdue(vb *velerov1.Backup, now time.Time) string {
+	phase := vb.Status.Phase
+	if phase == "" {
+		phase = velerov1.BackupPhaseNew
+	}
+	if started := vb.Status.StartTimestamp; started != nil {
+		limit := veleroBackupCeiling + vb.Spec.ItemOperationTimeout.Duration
+		if now.Sub(started.Time) <= limit {
+			return ""
+		}
+		return fmt.Sprintf("Velero did not finish Backup %s/%s within %s, phase %s; it is left to Velero, which deletes no running Backup",
+			vb.Namespace, vb.Name, limit, phase)
+	}
+	if now.Sub(vb.CreationTimestamp.Time) <= veleroBackupCeiling {
+		return ""
+	}
+	return fmt.Sprintf("Velero did not start Backup %s/%s within %s, phase %s; check that the Velero server is running and what is ahead in its queue",
+		vb.Namespace, vb.Name, veleroBackupCeiling, phase)
+}
+
 const (
 	// failedJobSweepRequeue is the first interval at which a Failed
 	// BackupJob is reconciled again while one of its Velero backups waits
