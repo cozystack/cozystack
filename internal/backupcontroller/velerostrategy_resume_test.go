@@ -525,3 +525,23 @@ func TestReconcileVeleroRestore_FailureNamesRestoredObjects(t *testing.T) {
 		}
 	}
 }
+
+// A disk release whose upgrade failed never recreates its DataVolume: the job
+// fails at once with the release's message, not at restoreReleasesDeadline.
+func TestReconcileVeleroRestore_FailedDiskReleaseEndsTheWait(t *testing.T) {
+	f := newResumeFixture(t, vmInstanceKind, "a", []string{"sys"}, time.Minute,
+		suspendedHelmRelease(resumeTestNS, "vm-disk-sys", false),
+		suspendedHelmRelease(resumeTestNS, "vm-instance-a", false))
+
+	if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("Phase = %q before the release took the upgrade, want Running", rj.Status.Phase)
+	}
+	f.setReleaseOutcome("vm-disk-sys", "rj-uid", metav1.ConditionFalse, false, "storage class is gone")
+	rj := f.reconcile()
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+		t.Fatalf("Phase = %q after the disk release failed, want Failed", rj.Status.Phase)
+	}
+	if !strings.Contains(rj.Status.Message, "HelmRelease vm-disk-sys failed after the restore: storage class is gone") {
+		t.Errorf("message %q does not carry the release's failure", rj.Status.Message)
+	}
+}

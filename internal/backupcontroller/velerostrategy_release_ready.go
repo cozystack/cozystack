@@ -172,6 +172,24 @@ func conditionMessage(conditions []any, t string, status metav1.ConditionStatus)
 	return ""
 }
 
+// failedRestoredRelease returns the first release in names whose upgrade forced
+// with token failed, with the release's message, or "" when none did.
+func (r *RestoreJobReconciler) failedRestoredRelease(ctx context.Context, ns string, names []string, token string) (name, message string, err error) {
+	for _, name := range names {
+		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return "", "", fmt.Errorf("get HelmRelease %s: %w", name, err)
+		}
+		if _, failed, message := helmReleaseOutcome(hr, token); failed {
+			return name, message, nil
+		}
+	}
+	return "", "", nil
+}
+
 // awaitRestoredReleases reports whether every release in names that exists
 // became Ready after the upgrade the restore forced. A failed release, or one not Ready
 // within restoreReleasesReadyDeadline of the upgrade request, fails the

@@ -888,6 +888,18 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 		}
 		if len(waiting) > 0 {
+			// A release whose upgrade failed creates no DataVolume, so there
+			// is nothing to wait for.
+			name, message, err := r.failedRestoredRelease(ctx, target.Namespace, waiting, string(restoreJob.UID))
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if name != "" {
+				return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
+					"Velero restored the data, but HelmRelease %s failed after the restore: %s", name, message)+
+					r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts)+
+					r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace))
+			}
 			if done := veleroRestore.Status.CompletionTimestamp; done != nil && time.Since(done.Time) > restoreReleasesDeadline {
 				return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
 					"Velero restored the data, but HelmRelease %s did not recreate its DataVolume within %s of the restore; the VM cannot start until it does",
