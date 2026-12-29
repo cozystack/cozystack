@@ -1,0 +1,48 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  - name: a replica falls behind and catches up
+    interval: 1m
+    input_series:
+      - series: 'mysql_slave_status_seconds_behind_master{cluster="cozystack", namespace="tenant-a", job="mariadb-orders-metrics", pod="mariadb-orders-metrics-0", target="mariadb-orders-1", master_host="mariadb-orders-0"}'
+        values: '10x9 400x9 0x40'
+      - series: 'mysql_slave_status_seconds_behind_master{cluster="cozystack", namespace="tenant-a", job="mariadb-other-metrics", pod="mariadb-other-metrics-0", target="mariadb-other-1", master_host="mariadb-other-0"}'
+        values: '900x60'
+    alert_rule_test:
+      - eval_time: 9m
+        groupname: mariadb-orders-replication
+        alertname: MariaDBReplicationLag
+      - eval_time: 15m
+        groupname: mariadb-orders-replication
+        alertname: MariaDBReplicationLag
+        exp_alerts:
+          - exp_labels: {cluster: cozystack, namespace: tenant-a, target: mariadb-orders-1, pod: mariadb-orders-1, severity: warning, application_kind: MariaDB, application_name: orders}
+            exp_annotations:
+              summary: A MariaDB replica is more than 5 minutes behind the primary.
+              description: Replica mariadb-orders-1 in namespace tenant-a is 400 seconds behind the primary.
+      - eval_time: 45m
+        groupname: mariadb-orders-replication
+        alertname: MariaDBReplicationLag
+
+  - name: one of the replication threads stops
+    interval: 1m
+    input_series:
+      - series: 'mysql_slave_status_slave_io_running{cluster="cozystack", namespace="tenant-a", job="mariadb-orders-metrics", pod="mariadb-orders-metrics-0", target="mariadb-orders-1", master_host="mariadb-orders-0"}'
+        values: '1x30'
+      - series: 'mysql_slave_status_slave_sql_running{cluster="cozystack", namespace="tenant-a", job="mariadb-orders-metrics", pod="mariadb-orders-metrics-0", target="mariadb-orders-1", master_host="mariadb-orders-0"}'
+        values: '1x4 0x25'
+    alert_rule_test:
+      - eval_time: 5m
+        groupname: mariadb-orders-replication
+        alertname: MariaDBReplicationStopped
+      - eval_time: 15m
+        groupname: mariadb-orders-replication
+        alertname: MariaDBReplicationStopped
+        exp_alerts:
+          - exp_labels: {cluster: cozystack, namespace: tenant-a, target: mariadb-orders-1, pod: mariadb-orders-1, severity: warning, application_kind: MariaDB, application_name: orders}
+            exp_annotations:
+              summary: Replication to a MariaDB replica has stopped.
+              description: Replica mariadb-orders-1 in namespace tenant-a does not receive or does not apply changes of the primary.

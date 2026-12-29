@@ -6,7 +6,13 @@
        alert per database, and the label keeps platform monitoring, which
        runs the operator's cluster-wide copy, from evaluating them twice.
        CNPGClusterNoReadyInstances stays in the operator's copy only: it reads
-       kube-state-metrics, which the tenant's metrics store does not receive. */}}
+       kube-state-metrics, which the tenant's metrics store does not receive.
+       The two rules on replication also name the application, as the
+       managed-services rules of the platform do, which tells the owner of the
+       database which one it is, and keep firing over a short recovery.
+       ReplicaFailingReplication waits 5 minutes here instead of 1: a new
+       replica reads the WAL archive before it starts its receiver, and a
+       switchover drops the receivers of all, which the owner need not know. */}}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -57,10 +63,13 @@ spec:
       expr: |-
         cnpg_pg_replication_lag{job="{{ $job }}"} > 300
       for: 1m
+      keep_firing_for: 15m
       labels:
         severity: "warning"
         namespace: {{ .Release.Namespace | quote }}
         job: {{ $job | quote }}
+        application_kind: Postgres
+        application_name: {{ trimPrefix "postgres-" .Release.Name | quote }}
     - alert: LastFailedArchiveTime
       annotations:
         description: "Archiving failed for Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}}"
@@ -99,12 +108,15 @@ spec:
         description: "Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}} Replica is failing to replicate"
         summary: "Checks if the replica is failing to replicate"
       expr: |-
-        sum by (namespace, job) (cnpg_pg_replication_in_recovery{job="{{ $job }}"}) - sum by (namespace, job) (cnpg_pg_replication_is_wal_receiver_up{job="{{ $job }}"}) > 0
-      for: 1m
+        sum by (namespace, job, pod) (cnpg_pg_replication_in_recovery{job="{{ $job }}"}) - sum by (namespace, job, pod) (cnpg_pg_replication_is_wal_receiver_up{job="{{ $job }}"}) > 0
+      for: 5m
+      keep_firing_for: 15m
       labels:
         severity: "warning"
         namespace: {{ .Release.Namespace | quote }}
         job: {{ $job | quote }}
+        application_kind: Postgres
+        application_name: {{ trimPrefix "postgres-" .Release.Name | quote }}
     - alert: CNPGClusterOffline
       annotations:
         summary: "CNPG Cluster has no running instances!"

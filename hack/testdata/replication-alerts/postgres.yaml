@@ -1,0 +1,37 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  - name: a new replica reads the archive before it streams
+    interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{cluster="cozystack", namespace="tenant-a", job="tenant-a/postgres-orders", pod="postgres-orders-2"}'
+        values: '1x30'
+      - series: 'cnpg_pg_replication_is_wal_receiver_up{cluster="cozystack", namespace="tenant-a", job="tenant-a/postgres-orders", pod="postgres-orders-2"}'
+        values: '0x3 1x26'
+    alert_rule_test:
+      - eval_time: 3m
+        groupname: postgres-orders-cnpg
+        alertname: ReplicaFailingReplication
+      - eval_time: 10m
+        groupname: postgres-orders-cnpg
+        alertname: ReplicaFailingReplication
+
+  - name: a replica stops streaming
+    interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{cluster="cozystack", namespace="tenant-a", job="tenant-a/postgres-orders", pod="postgres-orders-2"}'
+        values: '1x30'
+      - series: 'cnpg_pg_replication_is_wal_receiver_up{cluster="cozystack", namespace="tenant-a", job="tenant-a/postgres-orders", pod="postgres-orders-2"}'
+        values: '1x4 0x25'
+    alert_rule_test:
+      - eval_time: 15m
+        groupname: postgres-orders-cnpg
+        alertname: ReplicaFailingReplication
+        exp_alerts:
+          - exp_labels: {namespace: tenant-a, job: tenant-a/postgres-orders, pod: postgres-orders-2, severity: warning, application_kind: Postgres, application_name: orders}
+            exp_annotations:
+              summary: Checks if the replica is failing to replicate
+              description: Namespace tenant-a Job tenant-a/postgres-orders Pod postgres-orders-2 Replica is failing to replicate

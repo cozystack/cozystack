@@ -1,0 +1,50 @@
+{{- if gt (int .Values.replicas) 1 }}
+{{- /* The exporter is one pod for all replicas: the operator probes each of
+       them as a target of its own and puts the pod's name in the target label.
+       Seconds_Behind_Master is NULL, so there is no series, while replication
+       is stopped; that is what the second rule is for. */}}
+{{- $scope := printf "namespace=%q,job=%q" .Release.Namespace (printf "%s-metrics" .Release.Name) }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-replication-rules
+  labels:
+    # Platform monitoring skips these: it does not keep the exporter's series.
+    monitoring.cozystack.io/scope: tenant
+spec:
+  groups:
+  - name: {{ .Release.Name }}-replication
+    rules:
+    - alert: MariaDBReplicationLag
+      annotations:
+        description: "Replica {{`{{ $labels.pod }}`}} in namespace {{`{{ $labels.namespace }}`}} is {{`{{ $value }}`}} seconds behind the primary."
+        summary: "A MariaDB replica is more than 5 minutes behind the primary."
+      expr: |-
+        label_replace(
+          max by (cluster, namespace, target) (mysql_slave_status_seconds_behind_master{ {{- $scope -}} }),
+          "pod", "$1", "target", "(.+)"
+        ) > 300
+      for: 1m
+      keep_firing_for: 15m
+      labels:
+        severity: "warning"
+        application_kind: MariaDB
+        application_name: {{ trimPrefix "mariadb-" .Release.Name | quote }}
+    - alert: MariaDBReplicationStopped
+      annotations:
+        description: "Replica {{`{{ $labels.pod }}`}} in namespace {{`{{ $labels.namespace }}`}} does not receive or does not apply changes of the primary."
+        summary: "Replication to a MariaDB replica has stopped."
+      expr: |-
+        label_replace(
+          min by (cluster, namespace, target) (
+            {__name__=~"mysql_slave_status_slave_(io|sql)_running",{{ $scope }}}
+          ),
+          "pod", "$1", "target", "(.+)"
+        ) == 0
+      for: 5m
+      keep_firing_for: 15m
+      labels:
+        severity: "warning"
+        application_kind: MariaDB
+        application_name: {{ trimPrefix "mariadb-" .Release.Name | quote }}
+{{- end }}

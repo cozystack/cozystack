@@ -61,3 +61,33 @@ tests:
       - equal:
           path: spec.groups[0].rules[9].labels.severity
           value: warning
+
+  - it: names the application in the alerts on replication
+    release:
+      name: postgres-orders
+    asserts:
+      - contains:
+          path: spec.groups[0].rules
+          any: true
+          content:
+            alert: PGReplication
+            keep_firing_for: 15m
+            labels:
+              severity: warning
+              namespace: tenant-test
+              job: tenant-test/postgres-orders
+              application_kind: Postgres
+              application_name: orders
+      - contains:
+          path: spec.groups[0].rules
+          any: true
+          content:
+            alert: ReplicaFailingReplication
+            for: 5m
+            keep_firing_for: 15m
+            labels:
+              severity: warning
+              namespace: tenant-test
+              job: tenant-test/postgres-orders
+              application_kind: Postgres
+              application_name: orders

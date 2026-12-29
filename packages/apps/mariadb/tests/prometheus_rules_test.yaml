@@ -1,0 +1,36 @@
+suite: MariaDB replication alert rules
+
+release:
+  name: mariadb-orders
+  namespace: tenant-test
+
+templates:
+  - templates/prometheus-rules.yaml
+
+tests:
+  - it: names the application and reads only its own exporter
+    set:
+      replicas: 2
+    asserts:
+      - equal:
+          path: metadata.labels["monitoring.cozystack.io/scope"]
+          value: tenant
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 2
+      - matchRegex:
+          path: spec.groups[0].rules[*].expr
+          pattern: 'namespace="tenant-test",job="mariadb-orders-metrics"'
+      - equal:
+          path: spec.groups[0].rules[*].labels.application_kind
+          value: MariaDB
+      - equal:
+          path: spec.groups[0].rules[*].labels.application_name
+          value: orders
+
+  - it: has no rules without a replica
+    set:
+      replicas: 1
+    asserts:
+      - hasDocuments:
+          count: 0
