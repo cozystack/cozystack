@@ -25,7 +25,7 @@ while more than one is returned, before it reads spec.version
 because it tracks the upstream Cluster API release.
 */}}
 {{- define "capi-providers-bootstrap.talosVersion" -}}
-v0.6.13-bootstrap-talos
+v0.7.0-bootstrap-talos
 {{- end -}}
 
 {{/*

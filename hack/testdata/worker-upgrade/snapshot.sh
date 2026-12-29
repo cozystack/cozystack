@@ -6,7 +6,7 @@ cozy_guard_helmrelease() { :; }
 # CAPTURE is before or after. After the upgrade the migration has written a class
 # into the pools, which their values and GET carry; that alone is no change.
 kubectl() {
-  local args=" $* " uid=stable version=v1.35.6 provider=kubevirt://stable phase=Running generation=1 bootstrap=bootstrap class='' template_spec='"secret":"DO_NOT_EXPORT_BOOTSTRAP_TOKEN"' node_ready=True md_change=. ms_change=.
+  local args=" $* " uid=stable version=v1.35.6 provider=kubevirt://stable phase=Running generation=1 bootstrap=bootstrap class='' template_spec='"secret":"DO_NOT_EXPORT_BOOTSTRAP_TOKEN","template":{"spec":{}}' node_ready=True md_change=. ms_change=.
   [ "$CAPTURE" = before ] || class=',"workerClassName":"talos"'
   [ "${BEFORE:-}" != classed ] || class=',"workerClassName":"talos"'
   case "${MUTATION:-}" in
@@ -42,7 +42,9 @@ kubectl() {
     md-not-ready) md_change='.status.v1beta2.readyReplicas = 0' ;;
     ms-not-ready) ms_change='.status.v1beta2.readyReplicas = 0' ;;
     template) bootstrap="bootstrap-renamed" ;;
-    template-spec) template_spec='"secret":"DO_NOT_EXPORT_BOOTSTRAP_TOKEN","replicas":2' ;;
+    template-spec) template_spec='"secret":"DO_NOT_EXPORT_BOOTSTRAP_TOKEN","template":{"spec":{}},"replicas":2' ;;
+    template-hostname) template_spec='"secret":"DO_NOT_EXPORT_BOOTSTRAP_TOKEN","template":{"spec":{"hostname":{"source":"MachineName"}}}' ;;
+    template-empty-hostname) template_spec='"secret":"DO_NOT_EXPORT_BOOTSTRAP_TOKEN","template":{"spec":{"hostname":{}}}' ;;
     node-not-ready) node_ready=False ;;
     node-foreign-provider) provider=aws://stable ;;
   esac

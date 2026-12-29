@@ -504,7 +504,8 @@ cozy_worker_upgrade_snapshot() (
       read=$(_cozy_worker_upgrade_snapshot_read_secs "$deadline") || exit 1
       raw=$(kubectl --request-timeout="${read}s" --context "$COZY_UPGRADE_CONTEXT" --namespace tenant-test get "$resource" "$template" --output json) || exit 1
       uid=$(jq --raw-output '.metadata.uid' <<< "$raw") || exit 1
-      hash=$(jq --sort-keys '.spec' <<< "$raw" | sha256sum) || exit 1
+      # CABPT v0.7.0 returns an unset hostname as {}, and v0.6 leaves it out.
+      hash=$(jq --sort-keys '.spec | del(.template.spec.hostname | select(. == {}))' <<< "$raw" | sha256sum) || exit 1
       printf '%s %s %s\n' "$template" "$uid" "${hash%% *}" > "$output/$name/$kind.sha256" || exit 1
     done
   done

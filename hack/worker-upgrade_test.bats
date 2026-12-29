@@ -476,6 +476,11 @@ snapshot_rejects() {
   snapshot_rejects uid:parent/application.json version:custom/machinedeployments-spec.sha256 provider:custom/node.json template:custom/bootstrap.sha256 template-spec:custom/bootstrap.sha256 parent-values:parent/release.json vmi-uid:custom/virtualmachineinstances.json vm-spec:custom/virtualmachines-spec.sha256
 }
 
+@test "an empty bootstrap hostname the provider conversion adds passes and a set one fails" {
+  bash hack/testdata/worker-upgrade/snapshot.sh template-empty-hostname
+  snapshot_rejects template-hostname:custom/bootstrap.sha256
+}
+
 @test "a template label or annotation Cluster API propagates in place passes and is reported" {
   for case in 'md-label:md0 machinedeployments labels node.cluster.x-k8s.io/node-group: absent -> "pool"' 'md-label:md0 machinesets labels node.cluster.x-k8s.io/node-group: absent -> "pool"' 'md-annotation:custom machinedeployments annotations example.com/note: absent -> "x"' 'ms-label:custom machinesets labels example.com/set-only: absent -> "x"'; do
     rc=0; output=$(bash hack/testdata/worker-upgrade/snapshot.sh "${case%%:*}" 2>&1) || rc=$?
