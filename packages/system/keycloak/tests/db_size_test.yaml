@@ -1,0 +1,34 @@
+suite: keycloak-db volume size
+templates:
+  - templates/db.yaml
+
+release:
+  name: keycloak
+  namespace: cozy-keycloak
+
+set:
+  _cluster:
+    root-host: example.org
+    cluster-domain: cozy.local
+
+tests:
+  - it: keeps the 20Gi volume by default
+    documentSelector:
+      path: kind
+      value: Cluster
+    asserts:
+      - equal:
+          path: spec.storage.size
+          value: 20Gi
+
+  - it: renders the configured volume size
+    documentSelector:
+      path: kind
+      value: Cluster
+    set:
+      database:
+        size: 40Gi
+    asserts:
+      - equal:
+          path: spec.storage.size
+          value: 40Gi

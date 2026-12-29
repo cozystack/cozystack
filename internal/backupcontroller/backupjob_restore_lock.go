@@ -65,6 +65,39 @@ func activeRestoreTargeting(ctx context.Context, c client.Reader, namespace stri
 	return holding[0], nil
 }
 
+// backupRunningFor returns the name of a started, unfinished BackupJob of the
+// application rj writes into, or "". A BackupJob that has not started waits for
+// the restore instead (activeRestoreTargeting), so the two cannot wait for each
+// other. A revert begun under a running one would halt the VM or take the claim
+// away from it. The list comes from reader, which must not be the informer
+// cache, for the reason restoreAhead gives.
+func backupRunningFor(ctx context.Context, reader client.Reader, c client.Client, rj *backupsv1alpha1.RestoreJob) (string, error) {
+	target, ok, err := restoreJobTarget(ctx, c, rj)
+	if err != nil || !ok {
+		return "", err
+	}
+	list := &backupsv1alpha1.BackupJobList{}
+	if err := reader.List(ctx, list, client.InNamespace(rj.Namespace)); err != nil {
+		return "", fmt.Errorf("list BackupJobs: %w", err)
+	}
+	var running []string
+	for i := range list.Items {
+		j := &list.Items[i]
+		if j.Status.StartedAt == nil || !j.DeletionTimestamp.IsZero() ||
+			j.Status.Phase == backupsv1alpha1.BackupJobPhaseSucceeded || j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
+			continue
+		}
+		if sameApplication(NormalizeApplicationRef(j.Spec.ApplicationRef), target) {
+			running = append(running, j.Name)
+		}
+	}
+	if len(running) == 0 {
+		return "", nil
+	}
+	sort.Strings(running)
+	return running[0], nil
+}
+
 // restoreJobTarget resolves the application a RestoreJob writes into in its
 // own namespace, as the drivers resolve it (resolveCNPGRestoreTarget and the
 // Job-based paths): the Backup's applicationRef, with the target's kind and

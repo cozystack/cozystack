@@ -144,12 +144,12 @@ assert_left_open_after_permission() {
   assert_left_open
 }
 
-# The scheduled batch opens its pull requests as the cozystack-ci App, which
+# The scheduled batch opens its pull requests as the cozystack-backport App, which
 # GitHub can report as a contributor once it has commits here.
 @test "leaves the batch's own pull request open" {
   for assoc in NONE CONTRIBUTOR; do
     : > "$GH_CALLS"
-    make_event release-1.7 "$assoc" Bot '[]' 'cozystack-ci[bot]'
+    make_event release-1.7 "$assoc" Bot '[]' 'cozystack-backport[bot]'
     run "$SCRIPT" "$EVENT"
     assert_left_open
   done

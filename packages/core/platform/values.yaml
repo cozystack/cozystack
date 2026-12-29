@@ -8,16 +8,14 @@
 #
 # Nonempty objects with declared properties merge recursively. Arrays, dictionaries
 # (additionalProperties), free-form objects and objects whose schema marks
-# x-kubernetes-map-type: atomic are replaced as a whole, so a pool that sets its
-# own registryMirrors never receives platform entries. Explicit {}, [], false, 0,
+# x-kubernetes-map-type: atomic are replaced as a whole. Explicit {}, [], false, 0,
 # "" and permitted null values win. An empty object disables installation defaults
 # for that object.
 # An object whose children are alternatives that each stand complete carries the
 # atomic marker, or a default for one child is merged into an application that
-# chose another. In the platform packages that is the worker image of a node pool,
-# a vm-disk source and the custom OIDC configuration of a Kubernetes cluster and
-# of a monitoring stack. docs/agents/overview.md says when the marker fits and when
-# it does not.
+# chose another. In the platform packages that is a vm-disk source and the custom
+# OIDC configuration of a Kubernetes cluster and of a monitoring stack.
+# docs/agents/overview.md says when the marker fits and when it does not.
 # Existing normalization of required, non-nullable null fields still applies.
 # A null set here for a field that also has a developer default is stored as null
 # by kubectl and Terraform, but the dashboard form shows the developer default and
@@ -59,18 +57,18 @@
 # Do not put secrets here. Applied values are visible in application specs.
 # These values are not forwarded through cozystack-values or valuesFrom.
 #
+# A worker pool created through the API needs a WorkerClass, and the
+# kubernetesnodeses entry below gives one to every pool that names none. Talos
+# settings belong in platform.talos of the cozystack.kubernetes-worker-classes
+# Package: an entry that sets an OS key the pool schema does not declare is
+# skipped as a whole.
 # Example:
 # applicationDefaults:
 #   postgreses:
 #     storageClass: replicated
 #     size: 20Gi
 #   kubernetesnodeses:
-#     talos:
-#       imageFactoryURL: https://factory.example.com
-#       installerRepository: registry.example.com/installer
-#       registryMirrors:
-#         ghcr.io:
-#           endpoints: [https://registry.example.com]
+#     workerClassName: talos
 applicationDefaults: {}
 
 sourceRef:
@@ -89,7 +87,7 @@ migrations:
   # refuses to advance past a migration file missing from the image (exit 1), so
   # a stale pin fails loudly rather than silently skipping the etcd adoption.
   image: ghcr.io/cozystack/cozystack/platform-migrations:v1.6.0@sha256:6777042e3e9c6bad76e7d96fb64baa115061975f39061cb3ede84e21d0e2213f
-  targetVersion: 72
+  targetVersion: 73
   # Adopt legacy etcd clusters onto the v1alpha2 operator WITHOUT the mandatory
   # pre-adoption safety snapshot (migration 50). Leave false unless migration 50
   # has actually refused to proceed and you accept the risk: adoption rewires
@@ -336,6 +334,23 @@ networking:
   #   resources:
   #     limits:
   #       memory: 8Gi
+  # Whether the load balancer serving Services without a loadBalancerClass
+  # reaches them through their node ports, rather than delivering traffic
+  # addressed to the Service's own address as MetalLB does. Such a balancer
+  # needs the Services' node ports, and cozy-proxy, which matches on that
+  # address, cannot serve them behind it. One switch for the whole cluster: it
+  # does not tell balancers apart by class. Unset, charts read it as true
+  # exactly when the system bundle deploys cozystack.hetzner-robotlb and not
+  # cozystack.metallb, while EndpointAttachment Services get node ports wherever
+  # cozystack.hetzner-robotlb runs. Set it for a node-port balancer this
+  # platform does not deploy, or to false to override both.
+  #
+  # The unset value follows the packages declared in bundles, not what runs.
+  # Dropping either balancer's package from there leaves its release running,
+  # because Packages are kept, yet the unset value is computed as if it were
+  # gone.
+  # loadBalancer:
+  #   forwardsToNodePorts: true
 
 # Service publishing and ingress configuration
 publishing:
@@ -353,7 +368,12 @@ publishing:
     - dashboard
     - vm-exportproxy
     - cdi-uploadproxy
-  apiServerEndpoint: "" # example: "https://api.example.org"
+  # The apiserver URL: the server of tenant kubeconfigs and, on the generic
+  # bundle variants, the default address the CNI dials (see
+  # networking.apiServerHost). Write the port out even when it is 443: without
+  # one, kubeconfig clients use 443 while the CNI dials 6443.
+  # Example: "https://api.example.org:443"
+  apiServerEndpoint: ""
   externalIPs: []
   # Native loadBalancerClass for the host ingress. When externalIPs is empty the
   # host ingress publishes its Service as type: LoadBalancer; set this to the
@@ -889,13 +909,19 @@ monitoring:
   # Services in cozy-monitoring that redirect there. When the root tenant has
   # monitoring disabled those redirects dead-end and fluent-bit silently drops
   # logs (issue #3181), so the ExternalNames are only created when this is
-  # true. This is the single render-time source of truth for that gate:
+  # true. Off, the node Fluent Bit also discards the logs it would write to
+  # tenant-root instead of retrying a store that is not there, which would
+  # stop its deliveries to tenant stores as well. This is the single
+  # render-time source of truth for that gate:
   # changing it re-renders cozystack-basics (helm-controller watches the
   # cozystack-values Secret it flows into). Nothing in the charts sets
   # Tenant/root spec.monitoring — it is a runtime choice on the Tenant CR
   # (default false; the standard install enables it out-of-band). The default
   # here is true only to preserve the historical always-create behaviour;
   # operators MUST set it to match their actual Tenant/root spec.monitoring.
+  # It also picks the store the platform reads SeaweedFS bucket sizes and the
+  # Postgres autoscaling metrics from: tenant-root's when true. Left true
+  # without monitoring in the root tenant, bucket sizes stop updating.
   rootEnabled: true
   # The rate, in bytes per second counted uncompressed and before the
   # collector samples, at which each tenant using shared-central tracing may
@@ -914,6 +940,30 @@ monitoring:
   # tenant once, since it travels in the cozystack-values Secret they all
   # read.
   tracingCentralTenantBytesPerSecond: 0
+  # Deliver to each tenant's own monitoring stack the series the platform
+  # collects about its namespaces (container, kubelet and kube-state-metrics
+  # series, and those of platform exporters), which its own vmagent cannot
+  # scrape. On:
+  # - the platform vmagent writes those series of every namespace whose
+  #   namespace.cozystack.io/monitoring label names a tenant with its own stack
+  #   into that tenant's shortterm and longterm stores; the scrapes in the
+  #   namespace itself stay with the tenant's own vmagent, which keeps running;
+  #   tenant-root keeps only the series it reads itself (monitoring-agents
+  #   platformSeries);
+  # - Fluent Bit keeps a copy of platform component logs (platformLogs) in
+  #   tenant-root;
+  # - the observability proxy reads the metrics of these namespaces from the
+  #   stores of the tenant the same label names. Series written to
+  #   tenant-root before the switch stay there until its retention ends and
+  #   the proxy no longer finds them.
+  # Off, the series of tenants with their own stack reach only tenant-root,
+  # which keeps every series of them, and the proxy reads them there.
+  # Either way, tenant-root no longer keeps the logs and metrics of a tenant
+  # without Monitoring of its own whose nearest Monitoring is tenant-root's:
+  # only their platformLogs and platformSeries stay there. A tenant that
+  # relied on tenant-root for its logs or metrics needs a Monitoring of its
+  # own.
+  tenantRouting: false
 # Backup storage overrides for the platform-managed cozy-default BackupClass.
 # Everything set here is forwarded verbatim into the emitted
 # cozystack.backupstrategy-controller Package CR as
@@ -936,6 +986,15 @@ backupStorage: {}
 # via spec.components.platform.values.backupStrategyController.redisBackupResources
 # on the cozystack.cozystack-platform Package. Empty forwards nothing.
 backupStrategyController: {}
+# In-storage snapshots of VMInstance and VMDisk, off by default. Forwarded
+# verbatim into the same Package as
+# components.backupstrategy-controller.values.snapshot, whose defaults and
+# every knob are in packages/system/backupstrategy-controller/values.yaml. Set
+# {enabled: true} via spec.components.platform.values.backupSnapshot on the
+# cozystack.cozystack-platform Package to give tenants the snapshot
+# BackupClass. A snapshot shares the storage pool with the disk and no tenant
+# quota counts it. Empty forwards nothing.
+backupSnapshot: {}
 # Overrides for the optional cozystack.kubernetes-worker-image package (the
 # golden Talos worker OS images tenant Kubernetes node pools clone instead of
 # each worker importing the raw image over HTTP). Everything set here is

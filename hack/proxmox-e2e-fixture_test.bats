@@ -136,3 +136,13 @@ STUB
   [ "$left" = no ] || { echo "FAIL: the suite's finally left the tenant kubeconfig in place" >&2; exit 1; }
   case "$out" in *"tenant nodes and pods"*) echo "$out" >&2; exit 1 ;; esac
 }
+
+@test "the Proxmox pool takes its template from a WorkerClass the fixture applies with it" {
+  out="$(COZY_PVE_SSH=x COZY_PROXMOX_STORAGE=s "$RUNNER" render-tenant)"
+  name="$(printf '%s\n' "$out" | yq 'select(.kind == "KubernetesNodes") | .spec.workerClassName')"
+  [ "$name" = "e2e-proxmox-worker" ]
+  [ "$(printf '%s\n' "$out" | yq 'select(.kind == "KubernetesNodes") | .spec.proxmox.templateTags')" = null ]
+  [ "$(printf '%s\n' "$out" | yq 'select(.kind == "WorkerClass") | .metadata.name')" = "$name" ]
+  [ "$(printf '%s\n' "$out" | yq 'select(.kind == "WorkerClass") | .spec.infrastructureProvider')" = proxmox ]
+  [ "$(printf '%s\n' "$out" | yq 'select(.kind == "WorkerClass") | .spec.infrastructureConfig.templateTags | length')" -gt 0 ]
+}

@@ -125,12 +125,13 @@ spec:
             name: grafana
           spec:
             config:
+              auth:
+                oauth_allow_insecure_email_lookup: "true"
               auth.generic_oauth:
                 enabled: "true"
                 client_id: tenant-test-monitoring-system
                 (ends_with(auth_url, '/realms/cozy/protocol/openid-connect/auth')): true
                 skip_org_role_sync: "true"
-                oauth_allow_insecure_email_lookup: "true"
                 # Present here so its absence after the swap below is a change.
                 (contains(keys(@), 'allowed_groups')): true
                 # Authorization is the users-Job's, not a claim mapping.
@@ -273,6 +274,8 @@ spec:
             name: grafana
           spec:
             config:
+              auth:
+                oauth_allow_insecure_email_lookup: "true"
               auth.generic_oauth:
                 client_id: byo-monitoring
                 client_secret: byo-secret
@@ -281,7 +284,6 @@ spec:
                 api_url: https://idp.example.test/userinfo
                 # Forced by the chart over the tenant's map for the users-Job.
                 skip_org_role_sync: "true"
-                oauth_allow_insecure_email_lookup: "true"
                 # A System-mode key surviving the upgrade would keep gating
                 # logins on cozy-realm groups this issuer never emits.
                 (contains(keys(@), 'allowed_groups')): false

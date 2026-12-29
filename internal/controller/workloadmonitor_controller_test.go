@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1633,7 +1634,7 @@ func reconcileDataVolumeMonitor(t *testing.T, withReader bool, listErr error, dv
 
 	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s}
 	if withReader {
-		reconciler.DataVolumeReader = fakeClient
+		reconciler.dataVolumes.reader = fakeClient
 	}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: monitor.Name, Namespace: monitor.Namespace}}
 	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
@@ -1838,7 +1839,7 @@ func TestReconcile_PopulatedDataVolumeClearsTheLastVerdict(t *testing.T) {
 		WithObjects(monitor, newDataVolume("vm-disk-test", selector, &done)).
 		WithStatusSubresource(monitor).
 		Build()
-	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, DataVolumeReader: fakeClient}
+	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, dataVolumes: kindWatch{reader: fakeClient}}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: monitor.Name, Namespace: monitor.Namespace}}
 	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
 		t.Fatalf("Reconcile returned error: %v", err)
@@ -1891,7 +1892,7 @@ func TestDataVolumesMessage_DoesNotDependOnListOrder(t *testing.T) {
 		Build()
 	const want = "DataVolume a is ImportInProgress; DataVolume b is Failed"
 	for _, reader := range []client.Reader{fakeClient, reversedReader{fakeClient}} {
-		r := &WorkloadMonitorReconciler{DataVolumeReader: reader}
+		r := &WorkloadMonitorReconciler{dataVolumes: kindWatch{reader: reader}}
 		got, _, _, err := r.dataVolumesMessage(context.Background(), monitor)
 		if err != nil || got != want {
 			t.Errorf("message = %q, %v; want %q", got, err, want)
@@ -1964,9 +1965,9 @@ func reconcileWithUnreadableDataVolumesEvents(t *testing.T, withReader, syncing 
 	recorder := record.NewFakeRecorder(10)
 	reconciler := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, Recorder: recorder}
 	if withReader {
-		reconciler.DataVolumeReader = fakeClient
+		reconciler.dataVolumes.reader = fakeClient
 	}
-	reconciler.dataVolumeWatchSyncing = syncing
+	reconciler.dataVolumes.syncing = syncing
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "m", Namespace: "default"}}
 	result, err := reconciler.Reconcile(context.TODO(), req)
 	updated := &cozyv1alpha1.WorkloadMonitor{}
@@ -2046,14 +2047,14 @@ func TestReconcile_NoDataVolumeReaderSkipsDataVolumes(t *testing.T) {
 
 func TestDataVolumeAPIServed(t *testing.T) {
 	empty := meta.NewDefaultRESTMapper(nil)
-	served, err := dataVolumeAPIServed(empty)
+	served, err := kindServed(empty, dataVolumeGVK)
 	if err != nil || served {
 		t.Errorf("empty mapper: served=%v err=%v, want false, nil", served, err)
 	}
 
 	withCDI := meta.NewDefaultRESTMapper(nil)
 	withCDI.Add(dataVolumeGVK, meta.RESTScopeNamespace)
-	served, err = dataVolumeAPIServed(withCDI)
+	served, err = kindServed(withCDI, dataVolumeGVK)
 	if err != nil || !served {
 		t.Errorf("mapper with DataVolume: served=%v err=%v, want true, nil", served, err)
 	}
@@ -2066,7 +2067,7 @@ func (failingRESTMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMap
 }
 
 func TestDataVolumeAPIServed_DiscoveryErrorIsReturned(t *testing.T) {
-	served, err := dataVolumeAPIServed(failingRESTMapper{meta.NewDefaultRESTMapper(nil)})
+	served, err := kindServed(failingRESTMapper{meta.NewDefaultRESTMapper(nil)}, dataVolumeGVK)
 	if err == nil || served {
 		t.Errorf("served=%v err=%v, want false and the discovery error", served, err)
 	}
@@ -2075,6 +2076,9 @@ func TestDataVolumeAPIServed_DiscoveryErrorIsReturned(t *testing.T) {
 // startingWatcher starts every source it is given, as a controller that has
 // already started its sources does.
 type startingWatcher struct {
+	// mu serialises Watch, as the controller does: each kind has its own
+	// goroutine calling it.
+	mu      sync.Mutex
 	sources []source.Source
 	err     error
 	// onWatch runs when Watch is called, before the source starts.
@@ -2083,6 +2087,8 @@ type startingWatcher struct {
 }
 
 func (w *startingWatcher) Watch(src source.Source) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.onWatch != nil {
 		w.onWatch()
 	}
@@ -2097,9 +2103,9 @@ func (w *startingWatcher) Watch(src source.Source) error {
 }
 
 func readerOf(r *WorkloadMonitorReconciler) client.Reader {
-	r.dataVolumeMu.RLock()
-	defer r.dataVolumeMu.RUnlock()
-	return r.DataVolumeReader
+	r.dataVolumes.mu.RLock()
+	defer r.dataVolumes.mu.RUnlock()
+	return r.dataVolumes.reader
 }
 
 func watchReconciler() *WorkloadMonitorReconciler {
@@ -2157,7 +2163,7 @@ func TestTryStartDataVolumeWatch_WaitsUntilTheKindIsServed(t *testing.T) {
 	informers := &informertest.FakeInformers{}
 	fakeDataVolumeInformer(t, informers)
 
-	done, err := r.tryStartDataVolumeWatch(context.Background(), mapper, w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, mapper, w, informers, time.Second)
 	if err != nil || done {
 		t.Fatalf("before CDI: done=%v err=%v, want false, nil", done, err)
 	}
@@ -2166,7 +2172,7 @@ func TestTryStartDataVolumeWatch_WaitsUntilTheKindIsServed(t *testing.T) {
 	}
 
 	mapper.Add(dataVolumeGVK, meta.RESTScopeNamespace)
-	done, err = r.tryStartDataVolumeWatch(context.Background(), mapper, w, informers, time.Second)
+	done, err = r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, mapper, w, informers, time.Second)
 	if err != nil || !done {
 		t.Fatalf("after CDI: done=%v err=%v, want true, nil", done, err)
 	}
@@ -2190,7 +2196,7 @@ func TestWatchDataVolumes_StartsOnTheFirstReconcile(t *testing.T) {
 	informers := &informertest.FakeInformers{}
 	fakeDataVolumeInformer(t, informers)
 	ctx := t.Context()
-	go r.watchDataVolumes(ctx, servedMapper(), &startingWatcher{}, informers, time.Hour)
+	go r.watchKind(ctx, &r.dataVolumes, dataVolumeGVK, servedMapper(), &startingWatcher{}, informers, time.Hour)
 
 	time.Sleep(100 * time.Millisecond)
 	if readerOf(r) != nil {
@@ -2213,7 +2219,7 @@ func TestTryStartDataVolumeWatch_UnsyncedSourceLeavesNoReaderAndRetries(t *testi
 	informers, fi := dataVolumeInformers(false)
 
 	for attempt := 0; attempt < 3; attempt++ {
-		done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, 50*time.Millisecond)
+		done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, 50*time.Millisecond)
 		if err == nil || done || readerOf(r) != nil {
 			t.Fatalf("informer never synced: done=%v err=%v reader=%v, want an error, not done, no reader", done, err, readerOf(r))
 		}
@@ -2221,7 +2227,7 @@ func TestTryStartDataVolumeWatch_UnsyncedSourceLeavesNoReaderAndRetries(t *testi
 
 	fi.Synced()
 
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err != nil || !done || readerOf(r) == nil {
 		t.Fatalf("retry after sync: done=%v err=%v reader=%v, want done and a reader", done, err, readerOf(r))
 	}
@@ -2238,7 +2244,7 @@ func TestTryStartDataVolumeWatch_StoppingManagerLeavesNoReader(t *testing.T) {
 	informers, _ := dataVolumeInformers(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done, err := r.tryStartDataVolumeWatch(ctx, servedMapper(), &startingWatcher{}, informers, time.Second)
+	done, err := r.tryStartKindWatch(ctx, &r.dataVolumes, dataVolumeGVK, servedMapper(), &startingWatcher{}, informers, time.Second)
 	if done || readerOf(r) != nil {
 		t.Fatalf("done=%v reader=%v, want no reader when the manager is stopping", done, readerOf(r))
 	}
@@ -2263,14 +2269,14 @@ func TestTryStartDataVolumeWatch_ReconcileBeforeTheReaderIsRetried(t *testing.T)
 					_, _, _, errDuringWatch = r.dataVolumesMessage(context.Background(), monitor)
 				}
 			}
-			_, _ = r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, 50*time.Millisecond)
+			_, _ = r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, 50*time.Millisecond)
 			if errDuringWatch == nil {
 				t.Error("reading DataVolumes while the watch syncs returned no error, want one so the reconcile is retried")
 			}
 			// The started source keeps delivering events after a sync timeout,
 			// so a reconcile between attempts has to be retried as well.
-			if _, _, _, err := r.dataVolumesMessage(context.Background(), monitor); !synced && !errors.Is(err, errDataVolumeWatchSyncing) {
-				t.Errorf("after a sync timeout: %v, want errDataVolumeWatchSyncing until the reader is installed", err)
+			if _, _, _, err := r.dataVolumesMessage(context.Background(), monitor); !synced && !errors.Is(err, errKindWatchSyncing) {
+				t.Errorf("after a sync timeout: %v, want errKindWatchSyncing until the reader is installed", err)
 			}
 		})
 	}
@@ -2315,7 +2321,7 @@ func TestTryStartDataVolumeWatch_StoredVerdictIsRecomputedOnceTheReaderIsInstall
 			t.Error("monitors queued before the reader is installed would reconcile without it")
 		}
 	}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err != nil || !done {
 		t.Fatalf("done=%v err=%v, want the reader installed", done, err)
 	}
@@ -2359,13 +2365,13 @@ func TestTryStartDataVolumeWatch_FailedMonitorListIsRetried(t *testing.T) {
 	informers := &informertest.FakeInformers{}
 	fakeDataVolumeInformer(t, informers)
 	w := &startingWatcher{}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err == nil || done {
 		t.Fatalf("done=%v err=%v, want an error and a retry: a monitor left unqueued keeps a stale verdict", done, err)
 	}
 
 	listFails = false
-	done, err = r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, informers, time.Second)
+	done, err = r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, informers, time.Second)
 	if err != nil || !done || w.kindSources() != 1 || w.queue.Len() != 1 {
 		t.Fatalf("retry: done=%v err=%v kind sources=%d queued=%d, want done, the source reused and the monitor queued", done, err, w.kindSources(), w.queue.Len())
 	}
@@ -2374,7 +2380,7 @@ func TestTryStartDataVolumeWatch_FailedMonitorListIsRetried(t *testing.T) {
 func TestTryStartDataVolumeWatch_DiscoveryErrorRetries(t *testing.T) {
 	r := &WorkloadMonitorReconciler{}
 	w := &startingWatcher{}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), failingRESTMapper{meta.NewDefaultRESTMapper(nil)}, w, &informertest.FakeInformers{}, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, failingRESTMapper{meta.NewDefaultRESTMapper(nil)}, w, &informertest.FakeInformers{}, time.Second)
 	if err == nil || done || len(w.sources) != 0 || readerOf(r) != nil {
 		t.Fatalf("done=%v err=%v watches=%d reader=%v, want an error and nothing registered", done, err, len(w.sources), readerOf(r))
 	}
@@ -2383,7 +2389,7 @@ func TestTryStartDataVolumeWatch_DiscoveryErrorRetries(t *testing.T) {
 func TestTryStartDataVolumeWatch_FailedWatchLeavesNoReader(t *testing.T) {
 	r := &WorkloadMonitorReconciler{}
 	w := &startingWatcher{err: fmt.Errorf("watch failed")}
-	done, err := r.tryStartDataVolumeWatch(context.Background(), servedMapper(), w, &informertest.FakeInformers{}, time.Second)
+	done, err := r.tryStartKindWatch(context.Background(), &r.dataVolumes, dataVolumeGVK, servedMapper(), w, &informertest.FakeInformers{}, time.Second)
 	if err == nil || done || readerOf(r) != nil {
 		t.Fatalf("done=%v err=%v reader=%v, want an error, not done, no reader", done, err, readerOf(r))
 	}
@@ -2429,7 +2435,7 @@ func TestReconcile_UnchangedStatusIsNotWritten(t *testing.T) {
 					},
 				}).
 				Build()
-			r := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, dataVolumeWatchSyncing: true}
+			r := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s, dataVolumes: kindWatch{syncing: true}}
 			result, err := r.Reconcile(context.TODO(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "m", Namespace: "default"}})
 			if err != nil || result.RequeueAfter <= 0 {
 				t.Fatalf("Reconcile = %+v, %v, want a requeue while the watch syncs", result, err)
@@ -2494,7 +2500,7 @@ func TestReconcile_PVCOfANotReadyDataVolumeIsNotOperational(t *testing.T) {
 			fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(monitor).Build()
 			r := &WorkloadMonitorReconciler{Client: fakeClient, Scheme: s}
 			if tc.reader {
-				r.DataVolumeReader = fakeClient
+				r.dataVolumes.reader = fakeClient
 			}
 			if _, err := r.Reconcile(context.TODO(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "vm-disk-test", Namespace: "default"}}); err != nil {
 				t.Fatalf("Reconcile: %v", err)
@@ -3066,7 +3072,7 @@ func reconcileBucketMonitor(t *testing.T, c client.Client, s *runtime.Scheme, wi
 	t.Helper()
 	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s}
 	if withReader {
-		reconciler.DataVolumeReader = c
+		reconciler.dataVolumes.reader = c
 	}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "my-bucket", Namespace: "default"}}
 	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
@@ -3211,7 +3217,7 @@ func newJobMonitorClient(s *runtime.Scheme, minReplicas int32, objs ...client.Ob
 
 func reconcileJobMonitor(t *testing.T, c client.Client, s *runtime.Scheme) *cozyv1alpha1.WorkloadMonitor {
 	t.Helper()
-	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s, DataVolumeReader: c}
+	reconciler := &WorkloadMonitorReconciler{Client: c, Scheme: s, dataVolumes: kindWatch{reader: c}}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "db", Namespace: "default"}}
 	if _, err := reconciler.Reconcile(context.TODO(), req); err != nil {
 		t.Fatalf("Reconcile returned error: %v", err)

@@ -648,7 +648,7 @@ tests:
       - failedTemplate:
           errorPattern: "gpu.layout needs bundles.iaas.gpuOperatorVariant \"vgpu\""
 
-  - it: refuses a misspelt key in a layout entry, which the labeler would crash on
+  - it: refuses a misspelt key in a layout entry, which the labeler would not apply
     set:
       bundles:
         system:

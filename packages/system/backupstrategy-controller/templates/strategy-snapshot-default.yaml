@@ -1,0 +1,18 @@
+{{- $crdEstablished := include "backupstrategy-controller.crdEstablished" (dict "root" . "crd" "snapshots.strategy.backups.cozystack.io") -}}
+{{- if and .Values.snapshot.enabled $crdEstablished -}}
+{{/*
+  A snapshot writes nothing to the platform bucket, so unlike the other
+  default strategies this one waits only for its CRD, and carries no endpoint
+  annotation. On a first install the CRD arrives with this release and the
+  object renders empty; the controller's default-objects gate lists it in
+  BACKUP_DEFAULT_OBJECTS_STRATEGIES and forces the upgrade that renders it.
+*/}}
+apiVersion: strategy.backups.cozystack.io/v1alpha1
+kind: Snapshot
+metadata:
+  name: cozy-default-snapshot
+spec:
+  {{- with .Values.snapshot.failureDeadline }}
+  failureDeadline: {{ . | quote }}
+  {{- end }}
+{{- end -}}

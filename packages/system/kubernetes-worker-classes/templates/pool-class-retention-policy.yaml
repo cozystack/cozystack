@@ -1,0 +1,39 @@
+{{- /* Installation defaults apply on create only, so nothing gives a pool its
+       class back once an update leaves it out, and the pool would fall back
+       to rendering without one. A client that writes a pool's whole spec has
+       to send the stored workerClassName. A separate policy from the rest of
+       the pool rules, because whether the API should instead keep a field an
+       update leaves out is not settled. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-kubernetesnodes-class-retention
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["apps.cozystack.io"]
+      apiVersions: ["v1alpha1"]
+      operations: ["UPDATE"]
+      resources: ["kubernetesnodeses"]
+  matchConditions:
+  - name: has-class
+    expression: >-
+      has(oldObject.spec) && oldObject.spec != null && 'workerClassName' in oldObject.spec &&
+      oldObject.spec.workerClassName != null && oldObject.spec.workerClassName != ''
+  validations:
+  - expression: >-
+      has(object.spec) && object.spec != null && 'workerClassName' in object.spec &&
+      object.spec.workerClassName != null && object.spec.workerClassName != ''
+    messageExpression: >-
+      'KubernetesNodes ' + object.metadata.name + ': the update leaves out workerClassName, which the pool
+      has as ' + string(oldObject.spec.workerClassName) + '; send it with the update, or another class to move the pool'
+    reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-kubernetesnodes-class-retention
+spec:
+  policyName: cozystack-kubernetesnodes-class-retention
+  validationActions: [Deny]

@@ -1,0 +1,89 @@
+suite: a Proxmox pool on a WorkerClass
+templates: [templates/nodegroup.yaml]
+release: {name: kubernetes-nodes-myk8s-md0, namespace: tenant-test}
+capabilities:
+  apiVersions: [cozystack.io/v1alpha1/WorkerClass]
+set:
+  cluster: myk8s
+  _cluster: {cluster-domain: cozy.local}
+  version: v1.35
+  minReplicas: 0
+  maxReplicas: 3
+  instanceType: ''
+  resources: {cpu: '4', memory: 8Gi}
+  substrate: proxmox
+  workerClassName: proxmox
+  proxmox: {full: false, network: {bridge: vmbr0}, dnsServers: ['192.0.2.53']}
+kubernetesProvider:
+  scheme:
+    cluster.x-k8s.io/v1beta1/MachineSet:
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    infrastructure.cluster.x-k8s.io/v1alpha1/ProxmoxMachineTemplate:
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: proxmoxmachinetemplates}
+      namespaced: true
+    cozystack.io/v1alpha1/WorkerClass:
+      gvr: {group: cozystack.io, version: v1alpha1, resource: workerclasses}
+      namespaced: false
+  objects:
+    - apiVersion: cluster.x-k8s.io/v1beta1
+      kind: MachineSet
+      metadata: {name: ignored, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      kind: ProxmoxMachineTemplate
+      metadata: {name: ignored, namespace: tenant-test}
+    - apiVersion: cozystack.io/v1alpha1
+      kind: WorkerClass
+      metadata: {name: proxmox}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: test123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: proxmox
+        infrastructureConfig: {templateTags: [cozystack, talos-v1.13.12]}
+    - apiVersion: cozystack.io/v1alpha1
+      kind: WorkerClass
+      metadata: {name: no-tags}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: test123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: proxmox
+    - apiVersion: cozystack.io/v1alpha1
+      kind: WorkerClass
+      metadata: {name: stale-template}
+      spec:
+        bootstrapProvider: talos
+        bootstrapConfig:
+          version: v1.13.12
+          schematicID: test123
+          imageFactoryURL: https://factory.example.com
+          installerRepository: registry.example.com/installer
+        infrastructureProvider: proxmox
+        infrastructureConfig: {templateTags: [talos-v1.13.6]}
+tests:
+  - it: clones the template the class tags
+    documentSelector: {path: kind, value: ProxmoxMachineTemplate}
+    asserts:
+      - contains:
+          path: spec.template.spec.templateSelector.matchTags
+          content: talos-v1.13.12
+
+  - it: fails the render for a Proxmox class without template tags
+    set: {workerClassName: no-tags}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "no-tags" serves proxmox and names no templateTags'
+
+  - it: names the class when its template carries another Talos release
+    set: {workerClassName: stale-template}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'WorkerClass "stale-template" names a Proxmox template tagged "talos-v1.13.6" in its templateTags, but its Talos release is "v1.13.12"'

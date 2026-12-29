@@ -17,6 +17,8 @@ function describe(what: ProxyNoticeProps["what"], error: unknown): { quiet: bool
   switch (error.kind) {
     case "not-available":
       return { quiet: true, text: `${what} are not available on this cluster.` }
+    case "no-store":
+      return { quiet: true, text: `${what} are not available: this project has no monitoring of its own.` }
     case "store-unreachable":
       return { quiet: true, text: `The ${lower} store is unreachable right now.` }
     case "unauthorized":
