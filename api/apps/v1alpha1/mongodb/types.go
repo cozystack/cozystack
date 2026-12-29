@@ -17,7 +17,7 @@ type Config struct {
 }
 
 type ConfigSpec struct {
-	// VirtualPrivateCloud the MongoDB pods run in. The Services of the replica sets get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. Set it when the application is created: it cannot be changed afterwards. Needs the cozyplane networking variant.
+	// VirtualPrivateCloud the MongoDB pods run in. The Services of the replica sets get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. Set it when the application is created: it cannot be changed afterwards. With `external: true` the VPC must also admit load balancer traffic (`gateway.ingressLoadBalancer`). Needs the cozyplane networking variant.
 	// +kubebuilder:default:={}
 	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
 	// Number of MongoDB replicas in replica set.
