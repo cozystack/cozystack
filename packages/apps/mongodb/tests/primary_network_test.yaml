@@ -160,3 +160,36 @@ tests:
                   sdn.cozystack.io/vpc: virtualprivatecloud-net-a
     asserts:
       - notFailedTemplate: {}
+
+  - it: keeps a running sharded cluster without shards in its VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      sharding: true
+      shardingConfig:
+        shards: []
+      primaryNetwork:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "psmdb.percona.com/v1/PerconaServerMongoDB":
+          gvr:
+            group: psmdb.percona.com
+            version: v1
+            resource: perconaservermongodbs
+          namespaced: true
+      objects:
+        - apiVersion: psmdb.percona.com/v1
+          kind: PerconaServerMongoDB
+          metadata:
+            name: mongo
+            namespace: tenant-test
+          spec:
+            sharding:
+              enabled: true
+              mongos:
+                annotations:
+                  sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    asserts:
+      - notFailedTemplate: {}

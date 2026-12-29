@@ -8,7 +8,8 @@
 */}}
 {{- $vpcAnnotation := include "cozy-lib.primaryNetwork.annotation" $ }}
 {{- $livePSMDB := lookup "psmdb.percona.com/v1" "PerconaServerMongoDB" .Release.Namespace .Release.Name }}
-{{- $liveVPC := "" }}
+{{- /* A sharded cluster may have no shard yet; mongos is in the VPC all the same. */}}
+{{- $liveVPC := dig "spec" "sharding" "mongos" "annotations" "sdn.cozystack.io/vpc" "" ($livePSMDB | default dict) }}
 {{- with dig "spec" "replsets" list ($livePSMDB | default dict) }}
 {{- $liveVPC = dig "annotations" "sdn.cozystack.io/vpc" "" (first .) }}
 {{- end }}
