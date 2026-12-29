@@ -2,7 +2,9 @@
 # memory close to its limit and a replica that is down. The root tenant's
 # VMAlert evaluates them for every tenant, with or without Monitoring, on the
 # series platformSeries keeps. application_kind and application_name come from
-# the lineage labels of the pod or PVC. The observability proxy serves the state
+# the lineage labels of the pod. A volume is found through the pod that mounts
+# it: a PVC a StatefulSet made has no owner to take the labels from, as in
+# MariaDB and MongoDB. The observability proxy serves the state
 # of this group, by its name, under the alerts root of a namespace. The
 # platform's Alertmanager drops those its operators already get from the
 # Kube* rules (packages/system/monitoring/templates/alertmanager).
@@ -15,23 +17,35 @@ spec:
   - name: managed-services
     params: {}
     rules:
+    # Used and available do not add up to the capacity: the filesystem keeps a
+    # reserve which the service can not write to.
+    # Above 90% this alert keeps firing next to ManagedServiceDiskAlmostFull:
+    # ended there, it would come back as a new one when the volume is half cleaned.
     - alert: ManagedServiceDiskFillingUp
       expr: |-
         (
           max by (cluster, namespace, persistentvolumeclaim) (
             kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
               /
-            kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics"}
-          ) > 0.8 <= 0.9
+            (
+              kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
+                +
+              kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics"}
+            )
+          ) > 0.8
         )
         * on (cluster, namespace, persistentvolumeclaim) group_left (application_kind, application_name)
         max by (cluster, namespace, persistentvolumeclaim, application_kind, application_name) (
-          label_replace(
+          max by (cluster, namespace, pod, persistentvolumeclaim) (kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics"})
+          * on (cluster, namespace, pod) group_left (application_kind, application_name)
+          max by (cluster, namespace, pod, application_kind, application_name) (
             label_replace(
-              kube_persistentvolumeclaim_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
-              "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
-            ),
-            "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
+              label_replace(
+                kube_pod_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
+                "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
+              ),
+              "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
+            )
           )
         )
       for: 5m
@@ -51,17 +65,25 @@ spec:
           max by (cluster, namespace, persistentvolumeclaim) (
             kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
               /
-            kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics"}
+            (
+              kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
+                +
+              kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics"}
+            )
           ) > 0.9
         )
         * on (cluster, namespace, persistentvolumeclaim) group_left (application_kind, application_name)
         max by (cluster, namespace, persistentvolumeclaim, application_kind, application_name) (
-          label_replace(
+          max by (cluster, namespace, pod, persistentvolumeclaim) (kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics"})
+          * on (cluster, namespace, pod) group_left (application_kind, application_name)
+          max by (cluster, namespace, pod, application_kind, application_name) (
             label_replace(
-              kube_persistentvolumeclaim_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
-              "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
-            ),
-            "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
+              label_replace(
+                kube_pod_labels{job="kube-state-metrics", label_apps_cozystack_io_application_kind=~"ClickHouse|Kafka|MariaDB|MongoDB|Postgres|RabbitMQ|Redis|Valkey"},
+                "application_kind", "$1", "label_apps_cozystack_io_application_kind", "(.+)"
+              ),
+              "application_name", "$1", "label_apps_cozystack_io_application_name", "(.+)"
+            )
           )
         )
       for: 5m
@@ -105,10 +127,16 @@ spec:
         description: >-
           Pod {{ $labels.pod }} of {{ $labels.application_kind }} {{ $labels.namespace }}/{{ $labels.application_name }}
           has used more than 90% of its memory limit for 15 minutes.
+    # A pod in a crash loop turns ready for a moment between the crashes. Up to
+    # 3 ready minutes in the last 15 do not start the wait again.
     - alert: ManagedServiceReplicaUnavailable
       expr: |-
         ((
-          (max by (cluster, namespace, pod) (kube_pod_status_ready{job="kube-state-metrics", condition="true"}) == bool 0)
+          (
+            (max by (cluster, namespace, pod) (kube_pod_status_ready{job="kube-state-metrics", condition="true"}) == bool 0) == 1
+              or
+            (max by (cluster, namespace, pod) (avg_over_time(kube_pod_status_ready{job="kube-state-metrics", condition="true"}[15m])) <= bool 0.2) == 1
+          )
           and on (cluster, namespace, pod)
           max by (cluster, namespace, pod) (kube_pod_status_phase{job="kube-state-metrics", phase=~"Pending|Running|Unknown"}) == 1
           unless on (cluster, namespace, pod)
@@ -125,6 +153,7 @@ spec:
           )
         )
       for: 15m
+      keep_firing_for: 15m
       labels:
         severity: warning
         service: managed-services
@@ -133,4 +162,4 @@ spec:
         summary: A replica of a managed service is unavailable.
         description: >-
           Pod {{ $labels.pod }} of {{ $labels.application_kind }} {{ $labels.namespace }}/{{ $labels.application_name }}
-          has not been ready for 15 minutes.
+          has not been ready, or only for moments, for 15 minutes.
