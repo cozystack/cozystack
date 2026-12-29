@@ -97,11 +97,18 @@ spec:
         description: >-
           Volume {{ $labels.persistentvolumeclaim }} of {{ $labels.application_kind }} {{ $labels.namespace }}/{{ $labels.application_name }}
           is {{ $value | humanizePercentage }} full.
+    # The working set counts the file cache in use, which the kernel gives back
+    # under pressure. A database that reads its files keeps it near the limit
+    # while healthy, so it is taken out.
     - alert: ManagedServiceMemoryHigh
       expr: |-
         (
           max by (cluster, namespace, pod) (
-            max by (cluster, namespace, pod, container) (container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", container!="", image!=""})
+            max by (cluster, namespace, pod, container) (
+              container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", container!="", image!=""}
+                - (container_memory_total_active_file_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", container!="", image!=""}
+                    or container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", container!="", image!=""} * 0)
+            )
               /
             max by (cluster, namespace, pod, container) (kube_pod_container_resource_limits{job="kube-state-metrics", resource="memory"})
           ) > 0.9
