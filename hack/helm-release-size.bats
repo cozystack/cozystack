@@ -45,7 +45,6 @@ packages/apps/vm-instance
 packages/apps/vpc
 packages/core/platform
 packages/extra/bootbox
-packages/extra/computeplane
 packages/extra/etcd
 packages/extra/external-dns
 packages/extra/gateway

@@ -1,0 +1,148 @@
+#!/bin/sh
+# Migration 73 --> 74
+# Freeze ComputePlane on the packages artifact the cluster already renders it
+# from, and keep the tenant chart from uninstalling the clusters it deployed.
+#
+# The ComputePlane tenant module is removed from this repository. Two things
+# follow on a cluster that still runs one, and neither reports an error:
+#
+# - The tenant chart stops rendering the module's HelmRelease, so the next
+#   upgrade of each tenant release prunes it. Flux then uninstalls the module,
+#   which uninstalls the cluster it deployed: the Kamaji control plane, the
+#   worker VMs and their disks, with whatever ran on them.
+# - The platform stops publishing the module's charts. Its PackageSource carries
+#   no keep annotation, so Helm prunes it, the ArtifactGenerator it owns goes
+#   with it and takes the ExternalArtifacts along. Those are the chartRef
+#   targets of hr/computeplane-rd, of each module release, and of the cluster
+#   and worker-pool releases the module renders, which would all sit
+#   Ready=False for good.
+#
+# So a cluster that runs a ComputePlane keeps it, as migration 58 keeps
+# HTTPCache: every module HelmRelease gets the keep annotation Helm reads off
+# the live object during the prune, and the application is served from a copy
+# of the packages OCIRepository pinned to the manifest digest the live object
+# resolves at this moment. The migration runs as a pre-upgrade hook, before the
+# upgrade re-points cozystack-packages and before any tenant release sees the
+# new tenant chart, so the digest names the release those clusters render from
+# today and the annotation is in place before the first prune. Names stay as
+# they are: the ApplicationDefinition and the module chart inside that artifact
+# hardcode their chartRef.
+#
+# A kept ComputePlane is frozen, not maintained: it no longer follows the
+# platform's Kubernetes chart, and the Tenant field that switched it on and off
+# is gone. It is removed by deleting its module HelmRelease.
+#
+# The tenant RBAC step of migration 58 has no counterpart here. ComputePlane
+# was switched by a field on the Tenant and its plural was never in
+# cozy:tenant:admin:base, so there is no grant for the chart to drop.
+#
+# Assumes cozystack-packages is pinned to a fixed release: a floating tag
+# re-pointed in place would pin an artifact that no longer carries the charts.
+#
+# A cluster with no ComputePlane keeps nothing. The iaas bundle installs the rd
+# component whether or not a tenant enabled the module, so freezing
+# unconditionally would leave pinned leftovers on every such cluster. There the
+# migration removes the platform side instead.
+#
+# Fail-closed like migration 58: migrations never re-run, so a swallowed error
+# would stamp the version past a cluster whose ComputePlane the upgrade is
+# about to uninstall.
+
+set -euo pipefail
+
+# shellcheck source=lib/cozystack-version.sh
+. "$(dirname "$0")/lib/cozystack-version.sh"
+
+SOURCE_NAME="cozystack-packages-computeplane"
+PACKAGE_NAME="cozystack.computeplane-application"
+MODULE_CHART="cozystack-computeplane-application-kubevirt-computeplane"
+
+# Select the module releases by the chart they render from and by the
+# application label the tenant chart puts on them, so a release that lost one
+# of the two is still seen. The cluster and worker-pool releases the module
+# renders carry neither and are not selected: they belong to the module's own
+# Helm release and follow it.
+instances=$(kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces --output json \
+  | jq --raw-output --arg chart "$MODULE_CHART" '.items[]
+      | select(.spec.chartRef.name == $chart
+            or .metadata.labels["apps.cozystack.io/application.kind"] == "ComputePlane")
+      | "\(.metadata.namespace) \(.metadata.name)"')
+
+if [ -z "$instances" ]; then
+  echo "No ComputePlane found; removing the module from the platform"
+  # Block on the Package: the operator reconciles off an informer cache and a
+  # reconcile in flight against the pre-delete entry re-creates the release it
+  # owns, along with the ApplicationDefinition and storage removed just below.
+  kubectl delete packages.cozystack.io "$PACKAGE_NAME" --ignore-not-found
+  kubectl --namespace cozy-system delete helmreleases.helm.toolkit.fluxcd.io computeplane-rd --ignore-not-found --wait=false
+  kubectl delete applicationdefinitions.cozystack.io computeplane --ignore-not-found
+  kubectl --namespace cozy-system delete secret --selector owner=helm,name=computeplane-rd --ignore-not-found
+  stamp_cozystack_version 74
+  exit 0
+fi
+
+# Copy the live packages OCIRepository rather than writing one from scratch, so
+# a cluster that overrides the registry host, its pull secret or the interval
+# keeps those settings. Reading it with --ignore-not-found would treat an API
+# error as "absent" and go on to publish a source pointing nowhere, so the read
+# is plain and aborts under set -e.
+src=$(kubectl --namespace cozy-system get ocirepositories.source.toolkit.fluxcd.io cozystack-packages --output json)
+
+# spec.ref.digest is the manifest digest when the installer pinned one. A tag or
+# semver ref resolves through status.artifact.revision, which source-controller
+# writes as <tag>@sha256:<manifest digest>. status.artifact.digest is the
+# checksum of the downloaded tarball, not of the manifest, and cannot stand in.
+digest=$(printf '%s' "$src" | jq --raw-output '
+  .spec.ref.digest
+    // ((.status.artifact.revision // "") | capture("@(?<d>sha256:[0-9a-f]{64})$").d)
+    // empty')
+case "$digest" in
+  sha256:*) ;;
+  *)
+    echo "cozystack-packages has neither a digest ref nor a resolved artifact revision; nothing to freeze ComputePlane on" >&2
+    exit 1
+    ;;
+esac
+
+echo "ComputePlane found, freezing the module on ${digest}:"
+printf '%s\n' "$instances" | sed 's/^/  /'
+
+# The copy becomes the only chart source those clusters have, so it carries the
+# same deletion guardrail the original gets from the platform chart.
+printf '%s' "$src" | jq --arg name "$SOURCE_NAME" --arg digest "$digest" '
+  {
+    apiVersion: .apiVersion,
+    kind: .kind,
+    metadata: {
+      name: $name,
+      namespace: .metadata.namespace,
+      labels: { "platform.cozystack.io/no-delete": "true" },
+      annotations: { "platform.cozystack.io/frozen": "computeplane" }
+    },
+    spec: (.spec | .ref = { digest: $digest })
+  }' | kubectl apply --filename -
+
+# Repoint the application at the frozen source and take it out of Helm's hands:
+# the keep annotation is read off the live object during the upgrade prune, and
+# dropping the release metadata stops a later release from adopting it.
+kubectl patch packagesources.cozystack.io "$PACKAGE_NAME" --type=merge --patch "$(cat <<JSON
+{"metadata":{"annotations":{"helm.sh/resource-policy":"keep","meta.helm.sh/release-name":null,"meta.helm.sh/release-namespace":null},"labels":{"app.kubernetes.io/managed-by":null}},"spec":{"sourceRef":{"name":"${SOURCE_NAME}"}}}
+JSON
+)"
+
+# The Package is rendered with the keep annotation already, so it survives the
+# prune on its own; it only needs the release metadata dropped.
+kubectl patch packages.cozystack.io "$PACKAGE_NAME" --type=merge \
+  --patch '{"metadata":{"annotations":{"meta.helm.sh/release-name":null,"meta.helm.sh/release-namespace":null},"labels":{"app.kubernetes.io/managed-by":null}}}'
+
+# The source is frozen before the releases are kept, so a failure between the
+# two leaves a kept release with a chart to render from, never the reverse.
+# Only the annotation is set: the tenant release still owns the object until
+# its next upgrade, and the chart it renders from today still stamps its own
+# labels on it.
+printf '%s\n' "$instances" | while read -r ns name; do
+  kubectl --namespace "$ns" annotate helmreleases.helm.toolkit.fluxcd.io "$name" \
+    helm.sh/resource-policy=keep --overwrite
+done
+
+stamp_cozystack_version 74

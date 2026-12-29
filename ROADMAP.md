@@ -86,7 +86,7 @@ The following items from [Project V2 #1](https://github.com/orgs/cozystack/proje
 - API stabilization and `v1.0.0` release (#1251)
 - Installation on multiple Linux distributions (#1260)
 - API Gateway support (#1265)
-- ComputePlane tenant module for untrusted-code workloads (#3280, merged 2026-07-29) — the module itself; E2E coverage (#3369) and the release-name guards (#3371) are still open and are tracked for 2026 Q4.
+- ComputePlane tenant module for untrusted-code workloads (#3280, merged 2026-07-29) — shipped in v1.7 and v1.8, then removed from the core pending a redesign.
 
 ### 3.3 In flight or rescheduled
 
@@ -107,7 +107,6 @@ This list mirrors the open items on [Project V2 #1](https://github.com/orgs/cozy
 - cozyplane — eBPF CNI and the `cozyplane-kpr` networking variant that drops Cilium (#3149) — Q4 2026, `experimental`.
 - Dynamic API group registration via `ApplicationGroupDefinition` (#3448) — 2027 Q1; downstream of the core / apps separation decision below.
 - Per-tenant egress IP via kube-ovn SNAT (#3755) — Q4 2026.
-- E2E coverage for the ComputePlane module (#3369) — Q4 2026.
 
 ### 3.4 Tracks in flight not yet captured in Project V2
 
@@ -130,7 +129,7 @@ These six items carry capacity in the near-term plan and sit on [Project V2 #1](
 - **Air-gapped installation, remaining gaps** — 2026 Q4. See the note on #1243 above.
 - **Per-cluster etcd for tenant Kubernetes** — 2027 Q1. The open question is migration for existing clusters: an honest migration versus a legacy flag that leaves current tenants on the shared instance.
 - **Community application marketplace** — 2027 Q1. Design proposals exist in `cozystack/community` and are open, not merged.
-- **Retire the `extra` apps category** — 2027 Q1, folding it into `apps`. Downstream of the separation model. Note that the ComputePlane module ships *as* an `extra` module, so this fold has to resolve where it lands.
+- **Retire the `extra` apps category** — 2027 Q1, folding it into `apps`. Downstream of the separation model.
 - **Public IPs as a first-class resource** — 2026 Q4 design, 2027 Q1 implementation. Proposal open in `cozystack/community` with changes requested. See Track 1.
 - **blockstor as an opt-in storage backend** — 2026 Q4 through 2027 Q1. See Track 4.
 - **Community PR review process and duty rotation** — 2026 Q3. See Track 11.
@@ -169,7 +168,7 @@ The roadmap is organized into twelve tracks. Each track lists deliverables by qu
 | Quarter | Deliverables |
 |---|---|
 | 2026 Q3 | **Get the E2E pipeline green — the gating item for everything else in this quarter.** While it is red, releases, the merge queue and every large in-flight PR are blocked behind it. Diff-driven and scenario-based E2E (#2847): parallel post-install, event-driven backstops, pre-pull caching, lightweight kind/Talos-in-Docker clusters for diff-scoped runs (#3238). Close the diagnostics gap (#3368) — a third of red runs are currently undiagnosable. Document the test architecture. |
-| 2026 Q4 | **Unit and integration coverage for the operator and controller code**, enforced in CI. E2E coverage for the ComputePlane module (#3369) — the layer underneath the E2E work, and today the thinnest. **Reproducible performance benchmark** — a published, re-runnable artifact plus the write-up, so that platform performance claims are verifiable by third parties rather than asserted. **Cozystack Conformance Suite v0.1** — public, runnable test suite covering install, tenant lifecycle, app lifecycle, backup/restore, networking, storage. Chaos-Mesh integration in e2e (node failure, network partition, DRBD split-brain scenarios). |
+| 2026 Q4 | **Unit and integration coverage for the operator and controller code**, enforced in CI — the layer underneath the E2E work, and today the thinnest. **Reproducible performance benchmark** — a published, re-runnable artifact plus the write-up, so that platform performance claims are verifiable by third parties rather than asserted. **Cozystack Conformance Suite v0.1** — public, runnable test suite covering install, tenant lifecycle, app lifecycle, backup/restore, networking, storage. Chaos-Mesh integration in e2e (node failure, network partition, DRBD split-brain scenarios). |
 | 2027 Q1 | AI-augmented test generation: an LLM-based assistant proposes test cases for new behaviors on each PR; humans review and commit. Performance regression CI — benchmark suite gates merge. |
 | 2027 Q2 | Long-running soak environment — a permanent cluster that runs reliability tests for weeks. Upgrade matrix — every RC passes the full N-2 → N upgrade matrix. |
 | 2027 Q3 | **Public scale tests** — automated runs against 100/500/1000 nodes; published scale reports. |

@@ -33,7 +33,6 @@ templates:
   - templates/monitoring.yaml
   - templates/seaweedfs.yaml
   - templates/gateway.yaml
-  - templates/computeplane.yaml
 
 release:
   name: tenant-test
@@ -49,7 +48,6 @@ set:
   monitoring: true
   seaweedfs: true
   gateway: true
-  computeplane: true
   host: ""
 
 tests:
@@ -110,15 +108,5 @@ tests:
           path: metadata.name
           value: gateway
       - template: templates/gateway.yaml
-        notExists:
-          path: spec.upgrade.force
-
-  - it: computeplane HR has no upgrade.force
-    asserts:
-      - template: templates/computeplane.yaml
-        equal:
-          path: metadata.name
-          value: computeplane
-      - template: templates/computeplane.yaml
         notExists:
           path: spec.upgrade.force
