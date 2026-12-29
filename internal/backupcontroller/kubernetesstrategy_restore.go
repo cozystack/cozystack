@@ -41,7 +41,7 @@ const (
 	// after the RestoreJob is deleted, and a retry after a failed restore
 	// keeps the counts from before the first one rather than the zeros.
 	kubernetesReplicasBeforeAnnotation = "kubernetes.strategy.backups.cozystack.io/replicas-before-restore"
-	kubernetesSuspendedByAnnotation    = "kubernetes.strategy.backups.cozystack.io/suspended-by-restore"
+	kubernetesSuspendedByAnnotation    = backupsv1alpha1.KubernetesSuspendedByRestoreAnnotation
 	kubernetesReplicasUnset            = "unset"
 
 	kubernetesRestoreModeRecreate = "recreate"
@@ -518,7 +518,7 @@ func (r *RestoreJobReconciler) stopKubernetesCluster(ctx context.Context, rj *ba
 		return false, "", err
 	}
 	for _, hr := range kubernetesHelmReleaseNames(mds, release) {
-		if err := r.suspendHelmReleaseForRestore(ctx, ns, hr); err != nil {
+		if err := r.suspendHelmReleaseForRestore(ctx, ns, hr, rj.UID); err != nil {
 			return false, "", err
 		}
 	}
@@ -613,17 +613,20 @@ func (r *RestoreJobReconciler) releaseClusterMachines(ctx context.Context, ns, r
 }
 
 // suspendHelmReleaseForRestore suspends a HelmRelease and marks it as
-// suspended by the restore. One already suspended is left alone and unmarked,
-// so resuming the cluster does not resume it.
-func (r *RestoreJobReconciler) suspendHelmReleaseForRestore(ctx context.Context, ns, name string) error {
+// suspended by the RestoreJob with this UID, taking over the mark of an earlier
+// restore. One suspended by someone else is left alone and unmarked, so
+// resuming the cluster does not resume it.
+func (r *RestoreJobReconciler) suspendHelmReleaseForRestore(ctx context.Context, ns, name string, uid types.UID) error {
 	hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended {
-		return nil
+		if mark := hr.GetAnnotations()[kubernetesSuspendedByAnnotation]; mark == "" || mark == string(uid) {
+			return nil
+		}
 	}
-	patch := []byte(`{"metadata":{"annotations":{"` + kubernetesSuspendedByAnnotation + `":"true"}},"spec":{"suspend":true}}`)
+	patch := []byte(`{"metadata":{"annotations":{"` + kubernetesSuspendedByAnnotation + `":"` + string(uid) + `"}},"spec":{"suspend":true}}`)
 	_, err = r.Resource(helmReleaseGVR).Namespace(ns).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
 	return client.IgnoreNotFound(err)
 }

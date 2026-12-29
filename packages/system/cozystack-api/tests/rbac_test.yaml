@@ -26,13 +26,13 @@ release:
 # indices below, which is the review this role should get.
 
 tests:
-  - it: grants read on backups.cozystack.io plans and backups for the plan/backup providers
+  - it: grants read on backups.cozystack.io plans and backups for the providers, and on restorejobs for the delete check
     asserts:
       - contains:
           path: rules
           content:
             apiGroups: ["backups.cozystack.io"]
-            resources: ["backupclasses", "plans", "backups"]
+            resources: ["backupclasses", "plans", "backups", "restorejobs"]
             verbs: ["get", "watch", "list"]
 
   - it: grants full access on cilium.io ciliumnetworkpolicies for SecurityGroup storage
