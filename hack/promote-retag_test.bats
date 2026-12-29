@@ -384,3 +384,38 @@ EOF
   if grep -q '^copy ' "$tmp/skopeo.log"; then echo "FAIL: no image must have been copied"; false; fi
   rm -rf "$tmp"
 }
+
+@test "an image pulled by tag gets no stable tag, and its own tag has to serve the pinned bytes" {
+  tmp=$(mktemp -d)
+  _make_registry_mocks "$tmp"
+
+  manifest='{"schemaVersion":2,"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333"},"layers":[]}'
+  digest="sha256:$(printf '%s' "$manifest" | sha256sum | cut -d' ' -f1)"
+  ref="example.com/cozystack/kairos-worker:v1.35.6-aaaaaaaaaaaa@${digest}"
+
+  rc=0
+  REGISTRY="example.com/cozystack" MOCK_REF="$ref" MOCK_MANIFEST="$manifest" MOVE_LATEST=1 \
+    MOCK_MISSING_ONCE=0 MOCK_STATE="$tmp/state" MOCK_SKOPEO_LOG="$tmp/skopeo.log" \
+    PATH="$tmp/bin:/usr/bin:/bin" hack/promote-retag.sh v1.6.0 \
+    >"$tmp/out" 2>"$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "promote-retag.sh exited $rc" >&2
+    echo "--- stderr ---" >&2; cat "$tmp/err" >&2
+    return "$rc"
+  fi
+  if grep -q '^copy ' "$tmp/skopeo.log"; then echo "FAIL: an image pulled by tag was copied to a shared tag"; false; fi
+  grep -qx 'inspect --raw docker://example.com/cozystack/kairos-worker:v1.35.6-aaaaaaaaaaaa' "$tmp/skopeo.log"
+
+  # Its own tag serving other bytes fails the promotion, and nothing is copied.
+  other='{"schemaVersion":2,"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:4444444444444444444444444444444444444444444444444444444444444444"},"layers":[]}'
+  : >"$tmp/skopeo.log"
+  rc=0
+  REGISTRY="example.com/cozystack" MOCK_REF="$ref" MOCK_MANIFEST="$other" \
+    MOCK_MISSING_ONCE=0 MOCK_STATE="$tmp/state" MOCK_SKOPEO_LOG="$tmp/skopeo.log" \
+    PATH="$tmp/bin:/usr/bin:/bin" hack/promote-retag.sh v1.6.0 \
+    >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [ "$rc" -ne 0 ]
+  grep -q "kairos-worker:v1.35.6-aaaaaaaaaaaa resolved to 'sha256:[0-9a-f]*', expected '${digest}'" "$tmp/err"
+  if grep -q '^copy ' "$tmp/skopeo.log"; then echo "FAIL: an image was copied"; false; fi
+  rm -rf "$tmp"
+}

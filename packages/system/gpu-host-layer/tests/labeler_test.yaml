@@ -51,6 +51,16 @@ tests:
           path: spec.template.metadata.annotations["checksum/layout"]
           value: d11837f2354da5c2a6a0bba08d7ce54b815aa7cec0c93e2a21df7f5cc51229a1
 
+  - it: gives the labeler rollout a deadline well inside the Helm timeout
+    template: templates/labeler.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.progressDeadlineSeconds
+          value: 300
+
   - it: runs the labeler unprivileged with leader election and the mounted layout
     template: templates/labeler.yaml
     documentSelector:

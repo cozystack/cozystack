@@ -26,7 +26,7 @@ spec:
     - name: ubuntu-source
   instanceProfile: ${VMI_INSTANCE_PROFILE}
   instanceType: "${VMI_INSTANCE_TYPE}"
-  running: true
+  runStrategy: Always
   sshKeys:
     #- <paste your ssh public key here>
   external: false

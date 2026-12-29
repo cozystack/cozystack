@@ -43,6 +43,7 @@ func listKinds() map[schema.GroupVersionResource]string {
 		gvrImportSource: "VMImportSourceList",
 		gvrConfigMaps:   "ConfigMapList",
 		gvrDataVolumes:  "DataVolumeList",
+		gvrWorkerClass:  "WorkerClassList",
 	}
 }
 
@@ -83,6 +84,22 @@ func TestBackupClassProviderIsClusterScoped(t *testing.T) {
 	want := []string{"minio", "s3-default"} // sorted
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("backupclass: got %v want %v", got, want)
+	}
+}
+
+func TestWorkerClassProviderLeavesOutLegacyClasses(t *testing.T) {
+	gvk := gvrWorkerClass.GroupVersion().WithKind("WorkerClass")
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(),
+		newObj(gvk, "", "talos", nil),
+		newObj(gvk, "", "legacy-0123456789abcdef0123456789abcdef01234567", nil),
+		newObj(gvk, "", "gvisor", nil),
+	)
+	items, err := DefaultProviders(dyn)["workerclass"](context.Background(), "tenant-foo")
+	if err != nil {
+		t.Fatalf("workerclass provider: %v", err)
+	}
+	if got := values(items); len(got) != 2 || got[0] != "gvisor" || got[1] != "talos" {
+		t.Fatalf("workerclass: got %v want [gvisor talos]", got)
 	}
 }
 

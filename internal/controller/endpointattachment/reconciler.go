@@ -102,11 +102,12 @@ type Reconciler struct {
 	// previous reconcile. Nil falls back to the client.
 	Reader client.Reader
 
-	// claimWatched and floatingIPWatched record whether SetupWithManager could
-	// register those watches; a kind served only after startup is picked up by
+	// These record whether SetupWithManager could register the watch on each
+	// optional kind; a kind served only after startup is picked up by
 	// the requeue backstop instead, including once the attachment is settled.
 	claimWatched      bool
 	floatingIPWatched bool
+	portClaimWatched  bool
 }
 
 // settled is the result of a reconcile that reached its goal. Without a watch
@@ -176,6 +177,10 @@ func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAtt
 		return ctrl.Result{}, nil
 	}
 
+	if ea.Spec.Endpoint.PortClaimRef != nil {
+		return r.reconcilePortClaimEndpoint(ctx, ea)
+	}
+
 	endpoint := &corev1.Service{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: ea.Namespace, Name: ea.Spec.Endpoint.ServiceName}, endpoint); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -222,76 +227,9 @@ func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAtt
 		}
 	}
 
-	claim, err := r.resolveClaim(ctx, ea)
-	if err != nil {
-		if !substrateInstalled(err) {
-			setUnprovisioned(ea, cozyv1alpha1.ReasonClaimPending,
-				"the address substrate (local.sdn.cozystack.io IPAddressClaim) is not installed on this cluster")
-			return ctrl.Result{RequeueAfter: requeueBackstop}, nil
-		}
-		return ctrl.Result{}, err
-	}
-	if claim == nil {
-		setUnprovisioned(ea, cozyv1alpha1.ReasonClaimNotFound,
-			fmt.Sprintf("IPAddressClaim %s not found in namespace %s", lb.ClaimName, ea.Namespace))
-		ea.Status.ClaimName = ""
-		ea.Status.Addresses = nil
-		return ctrl.Result{RequeueAfter: requeueBackstop}, nil
-	}
-	view := parseClaim(claim)
-	ea.Status.ClaimName = view.Name
-	ea.Status.Addresses = nil
-	for _, a := range view.Addresses {
-		ea.Status.Addresses = append(ea.Status.Addresses, a.Address)
-	}
-
-	if lb.ClaimName != "" && lb.Family != "" && view.Family != "" && view.Family != string(lb.Family) {
-		setUnprovisioned(ea, cozyv1alpha1.ReasonFamilyConflict,
-			fmt.Sprintf("attachment requests family %s but IPAddressClaim %s is %s", lb.Family, view.Name, view.Family))
-		if err := r.withdrawFloatingIP(ctx, ea, fip); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, r.withdraw(ctx, ea, own)
-	}
-	if view.ClassName == "" {
-		setUnprovisioned(ea, cozyv1alpha1.ReasonClaimPending,
-			fmt.Sprintf("IPAddressClaim %s has not resolved its class yet (%s)", view.Name, view.WaitingReason))
-		return ctrl.Result{RequeueAfter: requeueBackstop}, nil
-	}
-	class, err := r.classLoadBalancerClass(ctx, view.ClassName)
-	if err != nil {
-		if !substrateInstalled(err) {
-			setUnprovisioned(ea, cozyv1alpha1.ReasonClaimPending,
-				fmt.Sprintf("IPAddressClass %s of claim %s not found", view.ClassName, view.Name))
-			return ctrl.Result{RequeueAfter: requeueBackstop}, nil
-		}
-		return ctrl.Result{}, err
-	}
-	// A consumer's loadBalancerClass cannot change after creation, so nothing
-	// is rendered before the provisioner reports it. What is already
-	// published stays: a class losing acceptance later must not drop a live
-	// address.
-	if !class.Accepted {
-		setUnprovisioned(ea, cozyv1alpha1.ReasonClassNotAccepted,
-			fmt.Sprintf("IPAddressClass %s is not accepted by its provisioner (%s); nothing new is rendered until it reports the loadBalancerClass its Services carry", view.ClassName, class.Why))
-		return ctrl.Result{RequeueAfter: requeueBackstop}, nil
-	}
-	lbClass := class.LoadBalancerClass
-	if holder, err := r.foreignHolder(ctx, view, own, fip); err != nil {
-		return ctrl.Result{}, err
-	} else if holder != nil {
-		setUnprovisioned(ea, cozyv1alpha1.ReasonClaimInUse,
-			fmt.Sprintf("IPAddressClaim %s is already associated to Service %s; one claim serves one Service", view.Name, holder))
-		// Two attachments can both render before the substrate records either
-		// association; the one that loses withdraws, so a single Service is
-		// left asking for the claim.
-		if err := r.withdrawFloatingIP(ctx, ea, fip); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.withdraw(ctx, ea, own); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{RequeueAfter: requeueBackstop}, nil
+	view, lbClass, res, err := r.resolveAddress(ctx, ea, own, fip)
+	if res != nil || err != nil {
+		return deref(res), err
 	}
 
 	// Whether a backend sits in a VPC decides between a cozy-proxy Service
@@ -410,6 +348,90 @@ func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAtt
 	}
 	setProvisioned(ea, fmt.Sprintf("Service %s carries %s from IPAddressClaim %s", own.Name, strings.Join(ea.Status.Addresses, ","), view.Name))
 	return r.settled(r.claimWatched), nil
+}
+
+// resolveAddress settles which address the attachment publishes: its claim,
+// the loadBalancerClass of the claim's class, and that no consumer but this
+// attachment's own wears the claim. A non-nil result ends the reconcile.
+func (r *Reconciler) resolveAddress(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment, own *corev1.Service, fip *unstructured.Unstructured) (claimView, string, *ctrl.Result, error) {
+	claim, err := r.resolveClaim(ctx, ea)
+	if err != nil {
+		if !substrateInstalled(err) {
+			setUnprovisioned(ea, cozyv1alpha1.ReasonClaimPending,
+				"the address substrate (local.sdn.cozystack.io IPAddressClaim) is not installed on this cluster")
+			return claimView{}, "", &ctrl.Result{RequeueAfter: requeueBackstop}, nil
+		}
+		return claimView{}, "", nil, err
+	}
+	if claim == nil {
+		setUnprovisioned(ea, cozyv1alpha1.ReasonClaimNotFound,
+			fmt.Sprintf("IPAddressClaim %s not found in namespace %s", ea.Spec.LoadBalancer.ClaimName, ea.Namespace))
+		ea.Status.ClaimName = ""
+		ea.Status.Addresses = nil
+		return claimView{}, "", &ctrl.Result{RequeueAfter: requeueBackstop}, nil
+	}
+	view := parseClaim(claim)
+	ea.Status.ClaimName = view.Name
+	ea.Status.Addresses = nil
+	for _, a := range view.Addresses {
+		ea.Status.Addresses = append(ea.Status.Addresses, a.Address)
+	}
+
+	if ea.Spec.LoadBalancer.ClaimName != "" && ea.Spec.LoadBalancer.Family != "" && view.Family != "" && view.Family != string(ea.Spec.LoadBalancer.Family) {
+		setUnprovisioned(ea, cozyv1alpha1.ReasonFamilyConflict,
+			fmt.Sprintf("attachment requests family %s but IPAddressClaim %s is %s", ea.Spec.LoadBalancer.Family, view.Name, view.Family))
+		if err := r.withdrawFloatingIP(ctx, ea, fip); err != nil {
+			return claimView{}, "", nil, err
+		}
+		return claimView{}, "", &ctrl.Result{}, r.withdraw(ctx, ea, own)
+	}
+	if view.ClassName == "" {
+		setUnprovisioned(ea, cozyv1alpha1.ReasonClaimPending,
+			fmt.Sprintf("IPAddressClaim %s has not resolved its class yet (%s)", view.Name, view.WaitingReason))
+		return claimView{}, "", &ctrl.Result{RequeueAfter: requeueBackstop}, nil
+	}
+	class, err := r.classLoadBalancerClass(ctx, view.ClassName)
+	if err != nil {
+		if !substrateInstalled(err) {
+			setUnprovisioned(ea, cozyv1alpha1.ReasonClaimPending,
+				fmt.Sprintf("IPAddressClass %s of claim %s not found", view.ClassName, view.Name))
+			return claimView{}, "", &ctrl.Result{RequeueAfter: requeueBackstop}, nil
+		}
+		return claimView{}, "", nil, err
+	}
+	// A consumer's loadBalancerClass cannot change after creation, so nothing
+	// is rendered before the provisioner reports it. What is already
+	// published stays: a class losing acceptance later must not drop a live
+	// address.
+	if !class.Accepted {
+		setUnprovisioned(ea, cozyv1alpha1.ReasonClassNotAccepted,
+			fmt.Sprintf("IPAddressClass %s is not accepted by its provisioner (%s); nothing new is rendered until it reports the loadBalancerClass its Services carry", view.ClassName, class.Why))
+		return claimView{}, "", &ctrl.Result{RequeueAfter: requeueBackstop}, nil
+	}
+	if holder, err := r.foreignHolder(ctx, view, own, fip); err != nil {
+		return claimView{}, "", nil, err
+	} else if holder != nil {
+		setUnprovisioned(ea, cozyv1alpha1.ReasonClaimInUse,
+			fmt.Sprintf("IPAddressClaim %s is already associated to Service %s; one claim serves one Service", view.Name, holder))
+		// Two attachments can both render before the substrate records either
+		// association; the one that loses withdraws, so a single Service is
+		// left asking for the claim.
+		if err := r.withdrawFloatingIP(ctx, ea, fip); err != nil {
+			return claimView{}, "", nil, err
+		}
+		if err := r.withdraw(ctx, ea, own); err != nil {
+			return claimView{}, "", nil, err
+		}
+		return claimView{}, "", &ctrl.Result{RequeueAfter: requeueBackstop}, nil
+	}
+	return view, class.LoadBalancerClass, nil, nil
+}
+
+func deref(res *ctrl.Result) ctrl.Result {
+	if res == nil {
+		return ctrl.Result{}
+	}
+	return *res
 }
 
 // applicationRelease finds the application's HelmRelease by the lineage
@@ -728,8 +750,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 	indexer := mgr.GetFieldIndexer()
 	if err := indexer.IndexField(ctx, &cozyv1alpha1.EndpointAttachment{}, indexEndpointService, func(o client.Object) []string {
-		return []string{o.(*cozyv1alpha1.EndpointAttachment).Spec.Endpoint.ServiceName}
+		if name := o.(*cozyv1alpha1.EndpointAttachment).Spec.Endpoint.ServiceName; name != "" {
+			return []string{name}
+		}
+		return nil
 	}); err != nil {
+		return err
+	}
+	if err := indexer.IndexField(ctx, &cozyv1alpha1.EndpointAttachment{}, indexPortClaim, portClaimIndexer); err != nil {
 		return err
 	}
 	if err := indexer.IndexField(ctx, &cozyv1alpha1.EndpointAttachment{}, indexClaimName, func(o client.Object) []string {
@@ -756,7 +784,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&helmv2.HelmRelease{}, handler.EnqueueRequestsFromMapFunc(r.mapHelmRelease)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPod), builder.WithPredicates(vpcAnnotationsChanged()))
 
-	// Both kinds are optional, and the manager runs every other controller
+	// These kinds are optional, and the manager runs every other controller
 	// too: a discovery failure for either is logged and left to the requeue
 	// backstop rather than stopping the manager.
 	if served, err := kindServed(mgr.GetRESTMapper(), floatingIPGVK); served {
@@ -764,6 +792,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.floatingIPWatched = true
 	} else if err != nil {
 		mgr.GetLogger().Error(err, "FloatingIP discovery failed; FloatingIP changes are picked up by periodic requeue", "kind", floatingIPGVK.String())
+	}
+	if served, err := kindServed(mgr.GetRESTMapper(), portClaimGVK); served {
+		b = b.Watches(newPortClaim(), handler.EnqueueRequestsFromMapFunc(r.mapPortClaim))
+		r.portClaimWatched = true
+	} else if err != nil {
+		mgr.GetLogger().Error(err, "PortClaim discovery failed; PortClaim changes are picked up by periodic requeue", "kind", portClaimGVK.String())
 	}
 	if served, err := kindServed(mgr.GetRESTMapper(), claimGVK); served {
 		b = b.Owns(newClaim()).

@@ -33,7 +33,7 @@ kubectl --context <ctx> --namespace <tenant> rollout restart deployment opensear
 
 Do not delete `opensearch-<name>.http-ca` to force this. That mints a new CA, and until everything has restarted the old one is still what clients are told to trust.
 
-Moving back to the operator issuer leaves the key material behind. The platform runs cert-manager with `enableCertificateOwnerRef: false`, so removing a `Certificate` does not remove the `Secret` it wrote: `opensearch-<name>.http-ca` keeps a usable CA private key at a predictable name for as long as the namespace lives, and each leaf Secret keeps a server key. No tenant Role and no selector reaches any of them, so this is hygiene rather than exposure, but nothing collects them either.
+Moving back to the operator issuer leaves the key material behind. The platform runs cert-manager with `enableCertificateOwnerRef: false`, so removing a `Certificate` does not remove the `Secret` it wrote: `opensearch-<name>.http-ca` keeps a usable CA private key at a predictable name until the application is uninstalled, and each leaf Secret keeps a server key. No tenant Role and no selector reaches any of them, so this is hygiene rather than exposure, and only the uninstall hook collects them.
 
 ```bash
 kubectl --context <ctx> --namespace <tenant> delete secret \

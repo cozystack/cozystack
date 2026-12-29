@@ -21,6 +21,10 @@ spec:
     - jsonPath: .spec.endpoint.serviceName
       name: Endpoint
       type: string
+    - jsonPath: .spec.endpoint.portClaimRef.name
+      name: PortClaim
+      priority: 1
+      type: string
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -35,7 +39,8 @@ spec:
       openAPIV3Schema:
         description: |-
           EndpointAttachment attaches an external address to one tenant-facing
-          endpoint of one managed application.
+          endpoint of one managed application, or to one address of one of its
+          network interfaces.
         properties:
           apiVersion:
             description: |-
@@ -85,19 +90,36 @@ spec:
                 - message: applicationRef is immutable
                   rule: self == oldSelf
               endpoint:
-                description: |-
-                  Endpoint selects which tenant-facing Service of the application to
-                  attach the address to.
+                description: Endpoint selects what of the application the address
+                  is attached to.
                 properties:
+                  portClaimRef:
+                    description: |-
+                      PortClaimRef is a cozyplane PortClaim of the application: the claim of
+                      an interface selects that interface's own address, and a claim with a
+                      parentRef selects that further address. The claim must carry the
+                      application's lineage labels and sit in a VPC of this namespace. The
+                      address is bound one to one through a FloatingIP, so it needs method
+                      WholeIP and a cluster that serves sdn.cozystack.io.
+                    properties:
+                      name:
+                        description: Name of the PortClaim.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
                   serviceName:
                     description: |-
                       ServiceName is a tenant-facing Service of the application, in the
                       attachment's namespace.
                     minLength: 1
                     type: string
-                required:
-                - serviceName
                 type: object
+                x-kubernetes-validations:
+                - message: exactly one of serviceName and portClaimRef must be set
+                  rule: has(self.serviceName) != has(self.portClaimRef)
               loadBalancer:
                 description: |-
                   LoadBalancer attaches a dedicated address through an additive
@@ -174,6 +196,9 @@ spec:
               rule: '[has(self.loadBalancer)].filter(m, m).size() == 1'
             - message: the mechanism member is immutable
               rule: has(self.loadBalancer) == has(oldSelf.loadBalancer)
+            - message: endpoint.portClaimRef requires loadBalancer.method WholeIP
+              rule: '!has(self.endpoint.portClaimRef) || (has(self.loadBalancer) &&
+                has(self.loadBalancer.method) && self.loadBalancer.method == ''WholeIP'')'
           status:
             description: EndpointAttachmentStatus defines the observed state of EndpointAttachment.
             properties:

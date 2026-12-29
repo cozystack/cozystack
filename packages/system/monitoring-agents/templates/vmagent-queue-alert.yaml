@@ -1,0 +1,39 @@
+{{- /*
+  The render fails once the vmagent queue volume has less than a chunk file
+  per remote write URL (vmagent.yaml), and every tenant that turns its own
+  Monitoring on adds two URLs. This alert fires while the volume still has
+  room, once fewer than two more tenants fit, so the volume can be grown
+  before the next tenant blocks the release. The URL count comes from
+  vmagent itself, one pending-bytes gauge per queue; the capacity from the
+  size the volume was rendered with.
+*/ -}}
+{{- if .Values.global.tenantRouting }}
+{{- $chunk := int64 536871040 }}
+{{- $capacity := div (int64 (include "monitoring-agents.quantityBytes" .Values.vmagent.tenantRouting.storage)) $chunk }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: alerts-vmagent-queue-volume
+spec:
+  groups:
+  - name: vmagent-queue-volume
+    params: {}
+    rules:
+    - alert: VMAgentQueueVolumeNearlyFull
+      expr: count by (cluster, namespace, pod) (vmagent_remotewrite_pending_data_bytes{namespace={{ .Release.Namespace | quote }}}) > {{ sub $capacity 4 }}
+      for: 15m
+      labels:
+        severity: warning
+        exported_instance: '{{ "{{" }} $labels.namespace {{ "}}" }}/{{ "{{" }} $labels.pod {{ "}}" }}'
+        service: vmagent
+      annotations:
+        summary: The platform vmagent queue volume has room for fewer than two more tenant stacks.
+        description: >-
+          vmagent {{ "{{" }} $labels.namespace {{ "}}" }}/{{ "{{" }} $labels.pod {{ "}}" }} in cluster {{ "{{" }} $labels.cluster {{ "}}" }} queues
+          {{ "{{" }} $value {{ "}}" }} remote write URLs on a {{ .Values.vmagent.tenantRouting.storage }} volume, which holds {{ $capacity }}.
+          Each tenant that turns its own Monitoring on adds two, and once they no longer fit
+          the monitoring-agents release fails to render and stops taking any change. Raise
+          vmagent.tenantRouting.storage of monitoring-agents, on a StorageClass that allows
+          volume expansion.
+{{- end }}

@@ -25,7 +25,7 @@ func failClassReads(r *REST) {
 
 func TestValidateGPUClassesChecksOnlyVMsAndWorkerPools(t *testing.T) {
 	r := gpuProducerREST(t, "Postgres", new(int))
-	errs, err := r.validateGPUClasses(context.Background(), map[string]int64{classKey("missing"): 1}, nil)
+	errs, err := r.validateGPUClasses(context.Background(), map[string]int64{classKey("missing"): 1}, nil, poolClasses{})
 	if err != nil || len(errs) != 0 {
 		t.Errorf("errors=%v err=%v, want none for a kind that takes no GPUs", errs, err)
 	}
@@ -33,7 +33,7 @@ func TestValidateGPUClassesChecksOnlyVMsAndWorkerPools(t *testing.T) {
 
 func TestValidateGPUClassesSkipsKeysThatAreNotClasses(t *testing.T) {
 	r := gpuProducerREST(t, vmInstanceKind, new(int))
-	errs, err := r.validateGPUClasses(context.Background(), map[string]int64{"requests.cpu": 4}, nil)
+	errs, err := r.validateGPUClasses(context.Background(), map[string]int64{"requests.cpu": 4}, nil, poolClasses{})
 	if err != nil || len(errs) != 0 {
 		t.Errorf("errors=%v err=%v, want none for a key that names no class", errs, err)
 	}
@@ -42,7 +42,7 @@ func TestValidateGPUClassesSkipsKeysThatAreNotClasses(t *testing.T) {
 func TestValidateGPUClassesWithoutAReaderIsAnInternalError(t *testing.T) {
 	r := gpuProducerREST(t, vmInstanceKind, new(int))
 	r.w = nil
-	_, err := r.validateGPUClasses(context.Background(), map[string]int64{classKey("a"): 1}, nil)
+	_, err := r.validateGPUClasses(context.Background(), map[string]int64{classKey("a"): 1}, nil, poolClasses{})
 	if !apierrors.IsInternalError(err) {
 		t.Errorf("err = %v, want an internal error", err)
 	}
@@ -65,7 +65,7 @@ func TestValidateGPUClassesDoesNotReadAClassTheWriteLeavesAlone(t *testing.T) {
 			r := gpuProducerREST(t, tc.kind, new(int))
 			failClassReads(r)
 			key := classKey("a")
-			errs, err := r.validateGPUClasses(context.Background(), map[string]int64{key: tc.demand}, map[string]int64{key: tc.previous})
+			errs, err := r.validateGPUClasses(context.Background(), map[string]int64{key: tc.demand}, map[string]int64{key: tc.previous}, poolClasses{})
 			if err != nil || len(errs) != 0 {
 				t.Errorf("errors=%v err=%v, want the class left unread", errs, err)
 			}

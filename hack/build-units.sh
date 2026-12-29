@@ -2,8 +2,9 @@
 # Builds the image units hack/build-matrix.sh lists, BUILD_JOBS at a time.
 # Several build at once, so every output line starts with its unit.
 #
-# Run from the repository root. Talos and the installer are not in the list;
-# `make build-parallel` builds them afterwards.
+# Run from the repository root. Talos, the installer and the Kairos worker disks
+# of kubernetes-nodes are not in the list; `make build-parallel` builds them
+# afterwards.
 set -euo pipefail
 
 jobs="${BUILD_JOBS:-4}"

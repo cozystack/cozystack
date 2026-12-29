@@ -100,6 +100,12 @@ metadata:
     app.kubernetes.io/name: gpu-host-labeler
 spec:
   replicas: 2
+  # A labeler pod on a layout it cannot parse never turns ready, and the
+  # poller wait of helm-controller fails the Helm action as soon as the
+  # rollout passes this deadline instead of at the action's timeout, so the
+  # HelmRelease turns not ready and a corrected layout is retried in
+  # minutes. Five minutes leave room for a slow or retried image pull.
+  progressDeadlineSeconds: 300
   selector:
     matchLabels:
       app.kubernetes.io/name: gpu-host-labeler

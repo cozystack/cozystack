@@ -13,6 +13,7 @@ build: build-deps
 	make -C packages/apps/mariadb image
 	make -C packages/apps/clickhouse image
 	make -C packages/apps/kubernetes image
+	make -C packages/apps/kubernetes-nodes image
 	make -C packages/apps/vpn image
 	make -C packages/system/cozystack-api image
 	make -C packages/system/cozystack-controller image
@@ -35,6 +36,7 @@ build: build-deps
 	make -C packages/system/talos-log-collector image
 	make -C packages/system/kamaji image
 	make -C packages/system/capi-providers-cpprovider image
+	make -C packages/system/capi-providers-bootstrap image
 	make -C packages/system/capi-providers-infraprovider image
 	make -C packages/system/multus image
 	make -C packages/system/bucket image
@@ -60,6 +62,7 @@ build: build-deps
 # other unit stamps.
 build-parallel: build-deps
 	hack/build-units.sh
+	make -C packages/apps/kubernetes-nodes image
 	make -C packages/core/talos image
 	make -C packages/core/installer image
 	make manifests
@@ -206,7 +209,7 @@ $(SETUP_ENVTEST):
 test-controllers-envtest: $(SETUP_ENVTEST)
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --installed-only --bin-dir $(ENVTEST_DIR) --print path 2>/dev/null || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(ENVTEST_DIR) --print path)" \
 		HELMRELEASE_CRD_DIR=$(CURDIR)/internal/fluxinstall/manifests \
-		go test -tags envtest -run '^TestEnvtest' ./internal/controller ./internal/controller/fluxplunger/... ./internal/gpuhost/... ./internal/gpu/apitest/... ./internal/gpu/controller/... ./internal/gpu/webhook/... -count=1
+		go test -tags envtest -run '^TestEnvtest' ./internal/controller ./internal/controller/fluxplunger/... ./internal/gpuhost/... ./internal/gpu/apitest/... ./internal/gpu/controller/... ./internal/gpu/webhook/... ./internal/workerclass/... -count=1
 
 # Black-box golden test for cmd/check-readiness. Builds the binary and runs it
 # against a mock kubectl (fixtures under test/check-readiness/testdata),

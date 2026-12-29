@@ -98,6 +98,7 @@ run_toggle() {
   prepare
   run_toggle
   [ "$status" -eq 0 ]
+  grep --quiet 'patch .*"enabled":true,"valuesOverride":{"vmagent":{"extraRemoteWrite":\[{"url":' "$STATE/calls"
   grep --quiet 'wait .*vmagent/vmagent' "$STATE/calls"
   grep --quiet 'wait .*clusterrole/monitoring:cozy-monitoring:vmagent-vmagent' "$STATE/calls"
   grep --quiet 'wait .*deployment/victoria-metrics-operator' "$STATE/calls"

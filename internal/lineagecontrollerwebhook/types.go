@@ -24,6 +24,7 @@ type LineageControllerWebhook struct {
 	client.Client
 	Scheme     *runtime.Scheme
 	decoder    admission.Decoder
+	apiReader  client.Reader
 	dynClient  dynamic.Interface
 	mapper     meta.RESTMapper
 	config     atomic.Value

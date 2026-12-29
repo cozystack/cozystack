@@ -156,6 +156,13 @@ step_line() {
   [ "$(yq '.jobs.finalize.concurrency.group' "$FINALIZE")" = "$want" ]
 }
 
+# The promote pull request is opened by the release App's bot; one opened
+# before that App took over carries cozystack-ci[bot] and still has to land.
+@test "finalize takes the promote pull request of the release bot, and of the bot before it" {
+  cond="$(yq '.jobs.finalize.if' "$FINALIZE" | tr '\n' ' ')"
+  printf '%s\n' "$cond" | grep -qF "contains(fromJSON('[\"cozystack-release[bot]\", \"cozystack-ci[bot]\"]'), github.event.pull_request.user.login)"
+}
+
 # Order alone does not hold the page back. A registry step allowed to fail
 # without failing the job, or a publish step that runs whatever happened before
 # it, publishes over a missing image or chart all the same. And a patch on an
@@ -261,6 +268,10 @@ EOF
   # fails in the same place. Pinned per entry rather than only as a block —
   # dropping any single pair used to leave every assertion here green.
   printf '%s\n' "$validate" | code_lines | grep -qF "['hack/lib/image-refs.sh', 'collect_image_refs()']"
+  # A line whose gates still name only cozystack-ci[bot] would skip the
+  # finalize of a promote pull request the release App opens.
+  printf '%s\n' "$validate" | code_lines | grep -qF "['.github/workflows/pull-requests.yaml', \`contains(fromJSON('[\"cozystack-release[bot]\"\`]"
+  printf '%s\n' "$validate" | code_lines | grep -qF "['.github/workflows/pull-requests-release.yaml', \`contains(fromJSON('[\"cozystack-release[bot]\"\`]"
   printf '%s\n' "$validate" | code_lines | grep -qF "['hack/lib/promoted-packages.sh', 'PACKAGES_DIGEST_REF_PATTERN']"
   printf '%s\n' "$validate" | code_lines | grep -qF "core.setOutput('base_branch', baseBranch)"
 
@@ -273,7 +284,7 @@ EOF
   job="$(job_block verify-release-candidate "$PULL_REQUESTS")"
   [ -n "$job" ]
 
-  printf '%s\n' "$job" | code_lines | grep -qF "github.event.pull_request.user.login == 'cozystack-ci[bot]'"
+  printf '%s\n' "$job" | code_lines | grep -qF "contains(fromJSON('[\"cozystack-release[bot]\", \"cozystack-ci[bot]\"]'), github.event.pull_request.user.login)"
   printf '%s\n' "$job" | code_lines | grep -qF 'ref: ${{ github.event.pull_request.base.sha }}'
   printf '%s\n' "$job" | code_lines | grep -qF '.release-tooling/hack/verify-promoted-packages.sh "$STABLE_VERSION"'
   printf '%s\n' "$job" | code_lines | grep -qF 'uses: fluxcd/flux2/action@'
