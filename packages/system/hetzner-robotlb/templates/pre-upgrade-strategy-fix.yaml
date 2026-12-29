@@ -1,0 +1,125 @@
+{{- /*
+The go-robotlb chart renders type: Recreate when leader election is off. The
+Treetscom robotlb chart it replaced rendered no strategy, so its Deployment
+carries the rollingUpdate block the API server defaulted. Under server-side
+apply that block has no owner, and applying Recreate over it is rejected with
+"spec.strategy.rollingUpdate: Forbidden: may not be specified when strategy
+`type` is 'Recreate'". A client-side upgrade clears it through retainKeys and
+never hits this.
+
+Replacing the strategy here changes no pod template, so nothing rolls before
+the upgrade, and the upgrade itself then rolls under Recreate. The Treetscom
+controller has no SIGTERM handler and runs as PID 1, so a rolling update would
+run it next to go-robotlb for its whole grace period.
+*/}}
+{{- if not (dig "leaderElection" "enabled" false .Values.robotlb) }}
+{{- $name := printf "%s-strategy-fix" .Release.Name }}
+{{- $deployment := include "robotlb.fullname" (dict "Values" .Values.robotlb "Chart" (dict "Name" "robotlb") "Release" .Release) }}
+{{- $image := printf "%s:%s@%s" .Values.kubectlImage.repository .Values.kubectlImage.tag .Values.kubectlImage.digest }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: hook-succeeded,hook-failed,before-hook-creation
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: hook-succeeded,hook-failed,before-hook-creation
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: [{{ $deployment | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: hook-succeeded,hook-failed,before-hook-creation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "0"
+    # A failed Job keeps its Pod for kubectl logs.
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+spec:
+  activeDeadlineSeconds: 120
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      {{- with .Values.robotlb.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: home
+          emptyDir: {}
+      containers:
+        - name: strategy-fix
+          image: {{ $image | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: DEPLOYMENT
+              value: {{ $deployment | quote }}
+          volumeMounts:
+            - name: home
+              mountPath: /tmp
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              strategy="$(kubectl --namespace "$NAMESPACE" get deployment "$DEPLOYMENT" \
+                --ignore-not-found --output jsonpath='{.spec.strategy.type}')"
+              if [ -z "$strategy" ] || [ "$strategy" = Recreate ]; then
+                exit 0
+              fi
+              kubectl --namespace "$NAMESPACE" patch deployment "$DEPLOYMENT" --type json \
+                --patch '[{"op":"replace","path":"/spec/strategy","value":{"type":"Recreate"}}]'
+{{- end }}

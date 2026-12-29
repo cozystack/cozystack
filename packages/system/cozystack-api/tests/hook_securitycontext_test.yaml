@@ -43,3 +43,25 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].securityContext.capabilities.drop
           content: ALL
+
+  - it: waits for the legacy DaemonSet's pods to be deleted before the hook completes
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[1]
+          pattern: --cascade=foreground\s+--wait(=true)?(\s|$)
+
+  - it: lets the hook watch the DaemonSet it waits on, and nothing else
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["apps"]
+              resources: ["daemonsets"]
+              verbs: ["get", "list", "watch", "delete"]
+              resourceNames: ["cozystack-api"]

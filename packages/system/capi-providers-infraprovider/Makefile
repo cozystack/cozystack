@@ -7,7 +7,7 @@ include ../../../hack/package.mk
 .PHONY: image
 
 UPSTREAM_VERSION = $(shell awk -F= '/^ARG VERSION=/{print $$2}' images/cluster-api-provider-kubevirt/Dockerfile)
-COZYSTACK_REV = 0
+COZYSTACK_REV = 1
 
 image:
 	docker buildx build images/cluster-api-provider-kubevirt \

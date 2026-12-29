@@ -17,7 +17,7 @@ import (
 // holds its GPUs.
 func TestGPUBudgetCountsDeclaredEntriesNotRunningGPUs(t *testing.T) {
 	writes := 0
-	r := gpuProducerREST(t, vmInstanceKind, &writes, tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}))
+	r := gpuProducerREST(t, vmInstanceKind, &writes, tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "4"}), gpuClass("a"))
 	ctx := request.WithNamespace(context.Background(), rootTenantNamespace)
 	holder := gpuApplication(rootTenantNamespace, "first", `{"gpus":[{"className":"a","count":4}]}`)
 	if _, err := r.Create(ctx, holder, nil, &metav1.CreateOptions{}); err != nil {

@@ -6,6 +6,7 @@ suite: observability-proxy RBAC
 templates:
   - templates/rbac.yaml
   - templates/tenant-clusterroles.yaml
+  - templates/reader-clusterrole.yaml
 
 release:
   name: observability-proxy
@@ -68,3 +69,25 @@ tests:
             - apiGroups: ["cozystack.io"]
               resources: ["logs", "metrics"]
               verbs: ["list"]
+
+  # Other components bind tenant ServiceAccounts to this role by name; the
+  # rules must cover every review the proxy asks (Route.Reviews) and no more.
+  - it: ships a reader role for the namespace and application roots
+    template: templates/reader-clusterrole.yaml
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - equal:
+          path: metadata.name
+          value: cozy:observability:reader
+      - notExists:
+          path: metadata.labels
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["cozystack.io"]
+              resources: ["logs", "metrics"]
+              verbs: ["list"]
+            - apiGroups: ["apps.cozystack.io"]
+              resources: ["*/log", "*/metrics"]
+              verbs: ["get"]

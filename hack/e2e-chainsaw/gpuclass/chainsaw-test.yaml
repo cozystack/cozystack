@@ -1,0 +1,684 @@
+# CI has no GPU device plugin. Fake capacity proves admission, scheduling and
+# launcher-pod accounting, not VMI sync, a booted guest or device allocation.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: gpuclass
+spec:
+  catch:
+  - events: {}
+  - events:
+      namespace: tenant-test-gpu
+  - describe:
+      apiVersion: cozystack.io/v1alpha1
+      kind: GPUClass
+      name: e2e-fake
+  - describe:
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      namespace: tenant-test-gpu
+  - describe:
+      apiVersion: cdi.kubevirt.io/v1beta1
+      kind: DataVolume
+      namespace: tenant-test-gpu
+  - describe:
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      namespace: tenant-test-gpu
+  - describe:
+      apiVersion: kubevirt.io/v1
+      kind: VirtualMachineInstance
+      namespace: tenant-test-gpu
+  - describe:
+      apiVersion: v1
+      kind: Pod
+      namespace: tenant-test-gpu
+  - podLogs:
+      namespace: cozy-system
+      selector: app=cozystack-controller
+      tail: 200
+  steps:
+  - name: gpu-paths-are-on
+    try:
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: cozystack-controller
+            namespace: cozy-system
+          spec:
+            template:
+              spec:
+                (containers[?name == 'cozystack-controller']):
+                - (contains(args, '--enable-gpu')): true
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: kubevirt.io/v1
+          kind: KubeVirt
+          metadata:
+            name: kubevirt
+            namespace: cozy-kubevirt
+          spec:
+            configuration:
+              (permittedHostDevices.pciHostDevices[?resourceName == 'nvidia.com/E2E_FAKE_GPU']):
+              - externalResourceProvider: true
+
+  - name: tenant-has-class-and-total-budgets
+    try:
+    - apply:
+        resource:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: Tenant
+          metadata:
+            name: gpu
+          spec:
+            resourceQuotas:
+              cpu: "4"
+              memory: 8Gi
+              storage: 10Gi
+              e2e-fake.gpuclass.cozystack.io/devices: "2"
+              e2e-shared.gpuclass.cozystack.io/devices: "2"
+              gpuclass.cozystack.io/devices: "4"
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: tenant-gpu
+    # Above tenant-rd's 15m install timeout, with room for Flux to start it.
+    - script:
+        timeout: 18m
+        content: |
+          set -eu
+          bash ./wait-release.sh tenant-test tenant-gpu 1020
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: tenant-test-gpu
+            labels:
+              namespace.cozystack.io/vgpu: "false"
+
+  - name: populate-disk-before-selecting-the-gpu-node
+    try:
+    - apply:
+        resource:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: VMDisk
+          metadata:
+            name: gpu
+            namespace: tenant-test-gpu
+          spec:
+            source: {}
+            storage: 1Gi
+            storageClass: ($values.storageClass)
+            bindImmediately: true
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: vm-disk-gpu
+            namespace: tenant-test-gpu
+    # vm-disk-rd uses the API server's 10m install timeout.
+    - script:
+        timeout: 12m
+        content: |
+          set -eu
+          bash ./wait-release.sh tenant-test-gpu vm-disk-gpu 660
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: cdi.kubevirt.io/v1beta1
+          kind: DataVolume
+          metadata:
+            name: vm-disk-gpu
+            namespace: tenant-test-gpu
+            annotations:
+              cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+          status:
+            phase: Succeeded
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: vm-disk-gpu
+            namespace: tenant-test-gpu
+          spec:
+            (volumeName != null): true
+          status:
+            phase: Bound
+
+  - name: advertise-capacity-only-where-the-disk-can-run
+    try:
+    - script:
+        content: |
+          set -eu
+          pv=$(kubectl --namespace tenant-test-gpu get pvc vm-disk-gpu --output=jsonpath='{.spec.volumeName}')
+          [ -n "$pv" ]
+          volumes=$(kubectl get pv "$pv" --output=json | jq '[.]')
+          node=$(kubectl get nodes --output=json |
+            jq --exit-status --raw-output --argjson volumes "$volumes" --from-file ./disk-node.jq)
+          kubectl get node "$node" --output=json |
+            jq --exit-status '.status.capacity["nvidia.com/E2E_FAKE_GPU"] == null and .metadata.labels["e2e.cozystack.io/fake-gpu"] == null'
+          kubectl label node "$node" e2e.cozystack.io/fake-gpu=true
+          kubectl patch node "$node" --subresource=status --type=json \
+            --patch '[{"op":"add","path":"/status/capacity/nvidia.com~1E2E_FAKE_GPU","value":"2"}]'
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            labels:
+              e2e.cozystack.io/fake-gpu: "true"
+          status:
+            allocatable:
+              nvidia.com/E2E_FAKE_GPU: "2"
+    # Nodes are not owned by Chainsaw; the label survives a failed status patch.
+    cleanup:
+    - script:
+        content: |
+          set -eu
+          nodes=$(kubectl get nodes --selector=e2e.cozystack.io/fake-gpu=true --output=jsonpath='{.items[*].metadata.name}')
+          for node in $nodes; do
+            # An assignment of its own, so that set -e stops on a failed read
+            # before the label goes and the capacity is left behind.
+            capacity=$(kubectl get node "$node" --output=jsonpath='{.status.capacity.nvidia\.com/E2E_FAKE_GPU}')
+            if [ -n "$capacity" ]; then
+              kubectl patch node "$node" --subresource=status --type=json \
+                --patch '[{"op":"remove","path":"/status/capacity/nvidia.com~1E2E_FAKE_GPU"}]'
+            fi
+            kubectl label node "$node" e2e.cozystack.io/fake-gpu-
+          done
+
+  - name: class-status-reflects-fake-capacity
+    try:
+    - apply:
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: e2e-fake
+          spec:
+            displayName: E2E fake GPU
+            vendor: nvidia
+            model: FAKE
+            mode: passthrough
+            maxCount: 2
+            tolerations:
+            - key: e2e.cozystack.io/gpu
+              operator: Equal
+              value: fake
+              effect: NoSchedule
+            source:
+              devicePlugin:
+                resourceName: nvidia.com/E2E_FAKE_GPU
+    - apply:
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: e2e-shared
+          spec:
+            displayName: E2E shared GPU offer
+            vendor: nvidia
+            model: FAKE
+            mode: passthrough
+            maxCount: 2
+            source:
+              devicePlugin:
+                resourceName: nvidia.com/E2E_FAKE_GPU
+    - apply:
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: e2e-vgpu
+          spec:
+            vendor: nvidia
+            model: FAKE
+            mode: vgpu
+            profile: FAKE-1C
+            source:
+              devicePlugin:
+                resourceName: nvidia.com/E2E_FAKE_VGPU
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: e2e-fake
+          status:
+            free: 2
+            maxFreePerNode: 2
+            (conditions[?type == 'ResourceNameNotPermitted']):
+            - status: "False"
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: e2e-shared
+          status:
+            free: 2
+            maxFreePerNode: 2
+            (conditions[?type == 'ResourceNameNotPermitted']):
+            - status: "False"
+
+  - name: stopped-vm-counts-its-gpus
+    try:
+    - apply:
+        resource:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: VMInstance
+          metadata:
+            name: gpu
+            namespace: tenant-test-gpu
+          spec:
+            runStrategy: Halted
+            instanceType: u1.medium
+            disks:
+            - name: gpu
+            gpus:
+            - className: e2e-fake
+              count: 2
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: vm-instance-gpu
+            namespace: tenant-test-gpu
+          spec:
+            values:
+              runStrategy: Halted
+              gpus:
+              - className: e2e-fake
+                count: 2
+    # vm-instance-gpu gets the API server's 10m install timeout too, as
+    # vm-disk-gpu above does, with a minute for Flux to start it.
+    - script:
+        timeout: 12m
+        content: |
+          set -eu
+          bash ./wait-release.sh tenant-test-gpu vm-instance-gpu 660
+    - script:
+        content: |
+          set -eu
+          for scenario in class total workers; do
+            case "$scenario" in
+              class) kind=VMInstance; class=e2e-fake; count=1; extra='runStrategy: Halted'; key=e2e-fake.gpuclass.cozystack.io/devices; limit=2; held=2; left=0; need=1 ;;
+              total) kind=VMInstance; class=e2e-vgpu; count=3; extra='runStrategy: Halted'; key=gpuclass.cozystack.io/devices; limit=4; held=2; left=2; need=3 ;;
+              workers) kind=KubernetesNodes; class=e2e-fake; count=1; extra='cluster: unused
+            maxReplicas: 3'; key=e2e-fake.gpuclass.cozystack.io/devices; limit=2; held=2; left=0; need=3 ;;
+            esac
+            if out=$(kubectl --namespace tenant-test-gpu create --dry-run=server --filename - 2>&1 <<EOF
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: $kind
+          metadata:
+            name: unused-gpu
+          spec:
+            $extra
+            gpus:
+            - className: $class
+              count: $count
+          EOF
+            ); then
+              echo "FAIL: $scenario over-budget write was accepted: $out" >&2
+              false
+            fi
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | grep --fixed-strings "requested $need exceeds the remaining $left of GPU budget \"$key\" of the tenant owning namespace tenant-test-gpu (it allows $limit, 0 allocated to other sub-tenants, $held in use by its VMs and worker pools)"
+          done
+
+  - name: unentitled-vgpu-is-refused-at-vmi-admission
+    try:
+    - script:
+        content: |
+          set -eu
+          if out=$(kubectl --namespace tenant-test-gpu create --dry-run=server --filename - 2>&1 <<'EOF'
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachineInstance
+          metadata:
+            name: unentitled
+            labels:
+              cozystack.io/gpu-reference: "true"
+            annotations:
+              cozystack.io/gpus: '[{"className":"e2e-vgpu","count":1}]'
+          spec:
+            domain:
+              resources:
+                requests:
+                  memory: 1Gi
+              devices: {}
+          EOF
+          ); then
+            echo "FAIL: unentitled vGPU VMI was accepted: $out" >&2
+            false
+          fi
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep --fixed-strings 'GPUClass e2e-vgpu is vGPU and the tenant is not entitled to vGPU'
+
+  - name: class-entry-expands-to-kubevirt-gpus
+    try:
+    - patch:
+        resource:
+          apiVersion: apps.cozystack.io/v1alpha1
+          kind: VMInstance
+          metadata:
+            name: gpu
+            namespace: tenant-test-gpu
+          spec:
+            runStrategy: Always
+            gpus:
+            - className: e2e-fake
+              count: 1
+            - className: e2e-shared
+              count: 1
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachineInstance
+          metadata:
+            name: vm-instance-gpu
+            namespace: tenant-test-gpu
+            labels:
+              cozystack.io/gpu-reference: "true"
+          spec:
+            domain:
+              devices:
+                gpus:
+                - name: gpu-0-0
+                  deviceName: nvidia.com/E2E_FAKE_GPU
+                - name: gpu-1-0
+                  deviceName: nvidia.com/E2E_FAKE_GPU
+                (length(gpus)): 2
+
+  # A launcher with no device plugin behind the fake resource exits after
+  # KubeVirt's qemu-timeout (240s plus jitter, counted from launcher start); the
+  # step budgets from here to recreated-class-does-not-rewrite-the-admitted-uid
+  # sum to less, and hack/gpuclass-e2e_test.bats pins the sum.
+  - name: launcher-schedules-with-class-tolerations
+    try:
+    - assert:
+        timeout: 40s
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            namespace: tenant-test-gpu
+            labels:
+              kubevirt.io: virt-launcher
+              vm.kubevirt.io/name: vm-instance-gpu
+              cozystack.io/gpu-reference: "true"
+            (annotations."kubevirt.io/ephemeral-provisioning" == null): true
+          spec:
+            (nodeName != null): true
+            (tolerations[?key == 'e2e.cozystack.io/gpu']):
+            - key: e2e.cozystack.io/gpu
+              operator: Equal
+              value: fake
+              effect: NoSchedule
+            (containers[?name == 'compute']):
+            - resources:
+                requests:
+                  nvidia.com/E2E_FAKE_GPU: "2"
+    - script:
+        timeout: 15s
+        content: |
+          set -eu
+          node=$(kubectl get nodes --selector=e2e.cozystack.io/fake-gpu=true --output=jsonpath='{.items[*].metadata.name}' --request-timeout=2s)
+          kubectl --namespace tenant-test-gpu get pods --selector=kubevirt.io=virt-launcher,vm.kubevirt.io/name=vm-instance-gpu --output=json --request-timeout=2s |
+            jq --exit-status --arg node "$node" '
+              [.items[] | select(.metadata.annotations["kubevirt.io/ephemeral-provisioning"] == null)] |
+              length == 1 and .[0].spec.nodeName == $node'
+          bash ./launcher.sh record
+
+  - name: launcher-workload-reports-the-gpu-units
+    try:
+    - assert:
+        timeout: 30s
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Workload
+          metadata:
+            namespace: tenant-test-gpu
+            labels:
+              workloads.cozystack.io/monitor: vm-instance-gpu
+            (ownerReferences[?kind == 'Pod']):
+            - apiVersion: v1
+          status:
+            kind: virtual-machine
+            resources:
+              e2e-fake.gpuclass.cozystack.io/devices: "1"
+              e2e-shared.gpuclass.cozystack.io/devices: "1"
+              ("nvidia.com/E2E_FAKE_GPU" == null): true
+            gpuUsage:
+            - className: e2e-fake
+              count: 1
+              resourceName: nvidia.com/E2E_FAKE_GPU
+            - className: e2e-shared
+              count: 1
+              resourceName: nvidia.com/E2E_FAKE_GPU
+    - script:
+        timeout: 18s
+        content: |
+          set -eu
+          launcher=$(bash ./launcher.sh check)
+          pod=$(printf '%s\n' "$launcher" | jq --raw-output '.metadata.uid')
+          snapshot=$(printf '%s\n' "$launcher" | jq --exit-status '.metadata.annotations["cozystack.io/gpu-usage"] | fromjson')
+          vmi=$(kubectl --namespace tenant-test-gpu get vmi vm-instance-gpu --output=json --request-timeout=2s)
+          class_uid=$(kubectl get gpuclass e2e-fake --output=jsonpath='{.metadata.uid}' --request-timeout=2s)
+          shared_uid=$(kubectl get gpuclass e2e-shared --output=jsonpath='{.metadata.uid}' --request-timeout=2s)
+          printf '%s\n' "$launcher" | jq --exit-status --argjson vmi "$vmi" '
+            .metadata.annotations["cozystack.io/gpu-usage"] == $vmi.metadata.annotations["cozystack.io/gpu-usage"] and
+            any(.metadata.ownerReferences[]?; .kind == "VirtualMachineInstance" and .uid == $vmi.metadata.uid)'
+          kubectl --namespace tenant-test-gpu get workloads --output=json --request-timeout=2s |
+            jq --exit-status --arg uid "$pod" --arg class_uid "$class_uid" --arg shared_uid "$shared_uid" --argjson snapshot "$snapshot" '
+              [.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Pod" and .uid == $uid))] |
+              length == 1 and
+              .[0].status.resources["e2e-fake.gpuclass.cozystack.io/devices"] == "1" and
+              .[0].status.resources["e2e-shared.gpuclass.cozystack.io/devices"] == "1" and
+              .[0].status.resources["nvidia.com/E2E_FAKE_GPU"] == null and
+              .[0].status.gpuUsage == $snapshot and (.[0].status.gpuUsage | length) == 2 and
+              any(.[0].status.gpuUsage[]; .className == "e2e-fake" and .classUID == $class_uid and .count == 1 and .resourceName == "nvidia.com/E2E_FAKE_GPU") and
+              any(.[0].status.gpuUsage[]; .className == "e2e-shared" and .classUID == $shared_uid and .count == 1 and .resourceName == "nvidia.com/E2E_FAKE_GPU")'
+    catch:
+    - script:
+        timeout: 15s
+        content: |
+          bash ./launcher.sh diagnose
+
+  - name: backend-rename-keeps-the-running-class-usage
+    try:
+    - patch:
+        timeout: 10s
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: e2e-fake
+          spec:
+            source:
+              devicePlugin:
+                resourceName: nvidia.com/E2E_RENAMED_GPU
+    - script:
+        timeout: 12s
+        content: |
+          set -eu
+          pod=$(bash ./launcher.sh check | jq --exit-status --raw-output .metadata.name)
+          kubectl --namespace tenant-test-gpu annotate pod "$pod" 'workload.cozystack.io/resources={"cpu":"111m"}' --overwrite --request-timeout=2s
+    - assert:
+        timeout: 30s
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Workload
+          metadata:
+            namespace: tenant-test-gpu
+            labels:
+              workloads.cozystack.io/monitor: vm-instance-gpu
+          status:
+            resources:
+              cpu: 111m
+              e2e-fake.gpuclass.cozystack.io/devices: "1"
+              e2e-shared.gpuclass.cozystack.io/devices: "1"
+              ("nvidia.com/E2E_FAKE_GPU" == null): true
+              ("nvidia.com/E2E_RENAMED_GPU" == null): true
+            gpuUsage:
+            - className: e2e-fake
+              count: 1
+              resourceName: nvidia.com/E2E_FAKE_GPU
+            - className: e2e-shared
+              count: 1
+              resourceName: nvidia.com/E2E_FAKE_GPU
+    catch:
+    - script:
+        timeout: 15s
+        content: |
+          bash ./launcher.sh diagnose
+
+  - name: recreated-class-does-not-rewrite-the-admitted-uid
+    try:
+    - delete:
+        timeout: 15s
+        ref:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          name: e2e-fake
+    - apply:
+        timeout: 10s
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: GPUClass
+          metadata:
+            name: e2e-fake
+          spec:
+            vendor: nvidia
+            model: FAKE
+            mode: passthrough
+            maxCount: 2
+            source:
+              devicePlugin:
+                resourceName: nvidia.com/E2E_FAKE_GPU
+    - script:
+        timeout: 12s
+        content: |
+          set -eu
+          pod=$(bash ./launcher.sh check | jq --exit-status --raw-output .metadata.name)
+          kubectl --namespace tenant-test-gpu annotate pod "$pod" 'workload.cozystack.io/resources={"cpu":"123m"}' --overwrite --request-timeout=2s
+    - assert:
+        timeout: 30s
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Workload
+          metadata:
+            namespace: tenant-test-gpu
+            labels:
+              workloads.cozystack.io/monitor: vm-instance-gpu
+          status:
+            resources:
+              cpu: 123m
+              e2e-fake.gpuclass.cozystack.io/devices: "1"
+              e2e-shared.gpuclass.cozystack.io/devices: "1"
+    - script:
+        timeout: 15s
+        content: |
+          set -eu
+          vmi=$(kubectl --namespace tenant-test-gpu get vmi vm-instance-gpu --output=json --request-timeout=2s)
+          current_uid=$(kubectl get gpuclass e2e-fake --output=jsonpath='{.metadata.uid}' --request-timeout=2s)
+          launcher=$(bash ./launcher.sh check)
+          printf '%s\n' "$launcher" | jq --exit-status --argjson vmi "$vmi" '
+            any(.metadata.ownerReferences[]?; .kind == "VirtualMachineInstance" and .uid == $vmi.metadata.uid)' >/dev/null ||
+            { echo "FAIL: the recorded launcher is not owned by VMI $(printf '%s\n' "$vmi" | jq --raw-output .metadata.uid)" >&2; false; }
+          admitted_uid=$(printf '%s\n' "$vmi" |
+            jq --exit-status --raw-output '.metadata.annotations["cozystack.io/gpu-usage"] | fromjson | map(select(.className == "e2e-fake")) | if length == 1 then .[0].classUID else error("expected one admitted class") end')
+          if [ "$admitted_uid" = "$current_uid" ]; then
+            echo "FAIL: the recorded launcher is not gone, yet its VMI admitted under a class UID now carries the recreated class UID $current_uid: the webhook mutates the usage annotation on UPDATE, or the policy no longer holds it" >&2
+            false
+          fi
+          pod=$(printf '%s\n' "$launcher" | jq --exit-status --raw-output .metadata.uid)
+          kubectl --namespace tenant-test-gpu get workloads --output=json --request-timeout=2s |
+            jq --exit-status --arg uid "$admitted_uid" --arg pod "$pod" '
+              [.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Pod" and .uid == $pod))] |
+              length == 1 and .[0].status.resources["e2e-fake.gpuclass.cozystack.io/devices"] == "1" and
+              any(.[0].status.gpuUsage[]; .className == "e2e-fake" and .classUID == $uid and .count == 1 and .resourceName == "nvidia.com/E2E_FAKE_GPU")'
+    catch:
+    - script:
+        timeout: 15s
+        content: |
+          bash ./launcher.sh diagnose
+
+  # The release upgrade started by the runStrategy change is waited for after
+  # the launcher steps, not inside their window: a release cannot be
+  # uninstalled while its upgrade runs, and the wait is sized by Flux and the
+  # API server's 10m upgrade timeout (--helmrelease-upgrade-timeout).
+  - name: run-strategy-upgrade-settles
+    try:
+    - script:
+        timeout: 12m
+        content: |
+          set -eu
+          bash ./wait-release.sh tenant-test-gpu vm-instance-gpu 660
+
+  - name: annotation-only-forgery-falls-back-to-raw-usage
+    try:
+    - apply:
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: gpu-raw-fallback
+            namespace: tenant-test-gpu
+            labels:
+              app.kubernetes.io/instance: vm-instance-gpu
+            annotations:
+              cozystack.io/gpu-usage: '[{"className":"e2e-fake","classUID":"forged-uid","count":1,"resourceName":"nvidia.com/E2E_FAKE_GPU"}]'
+              workload.cozystack.io/resources: '{"e2e-fake.gpuclass.cozystack.io/devices":"99","e2e-shared.gpuclass.cozystack.io/devices":"99","gpuclass.cozystack.io/devices":"198"}'
+          spec:
+            containers:
+            - name: compute
+              image: registry.k8s.io/pause:3.10
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  nvidia.com/E2E_FAKE_GPU: "1"
+                limits:
+                  cpu: 10m
+                  memory: 16Mi
+                  nvidia.com/E2E_FAKE_GPU: "1"
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: gpu-raw-fallback
+            namespace: tenant-test-gpu
+            (annotations."cozystack.io/gpu-usage" == null): true
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Workload
+          metadata:
+            name: pod-gpu-raw-fallback
+            namespace: tenant-test-gpu
+          status:
+            resources:
+              nvidia.com/E2E_FAKE_GPU: "1"
+              ("e2e-fake.gpuclass.cozystack.io/devices" == null): true
+              ("e2e-shared.gpuclass.cozystack.io/devices" == null): true
+              ("gpuclass.cozystack.io/devices" == null): true
+            (gpuUsage == null): true

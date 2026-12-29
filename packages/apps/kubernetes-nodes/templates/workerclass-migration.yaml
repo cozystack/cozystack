@@ -1,0 +1,199 @@
+{{- /*
+Moves a pool without a WorkerClass onto one once this chart has rendered it:
+Helm runs a post-upgrade hook after the release's manifests are applied, so
+the Job finds the MachineDeployment as this chart rendered it, with the class
+spec it records. files/workerclass-migrate.sh says what it moves and what it
+leaves.
+
+Rendered for every pool without a class, whether or not the WorkerClass API is
+served yet; files/workerclass-migrate.sh says why its Job waits. The
+ClusterRole bound below ships with the CRD and may not exist yet, which RBAC
+accepts from a creator allowed to bind it, as helm-controller is. The script
+also says how its kubectl calls, its wait and its whole run are bounded in time.
+activeDeadlineSeconds leaves room after the wait for the Job's other reads and
+the retries of its write, and ends within the pool's Helm upgrade timeout,
+which the kubernetes-nodes ApplicationDefinition sets with
+release.cozystack.io/helm-upgrade-timeout or else helm-install-timeout.
+
+The ConfigMap gives the Job the four OS keys as this render read them, in a
+file, as a CA bundle can exceed what one environment variable may hold, and
+the Job moves the pool only while its HelmRelease still holds them, so the
+class recorded from them is the pool's. Its volume is optional, so a Job
+without it skips the pool rather than never starting. Helm renders a chart's
+templates in reverse order of their names, so this one reads .Values before
+kubernetes-nodes.workerContext resolves the keys there.
+
+The Job's identity, image and command come from the chart, never from the
+values a tenant writes. The ServiceAccount, the Role, both bindings and the
+ConfigMap go when the hook succeeds; the Job stays, so its output can be read,
+until the next run of the hook replaces it.
+*/}}
+{{- if eq (get .Values "workerClassName" | default "" | toString) "" }}
+{{- $name := printf "%s-workerclass-migration" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- /* activeDeadlineSeconds counts from the Job's start, before the pod is
+       scheduled and its image pulled, which the script cannot see, so it runs
+       for a minute less. A pod that takes longer to start leaves the script
+       less time than it counts on. */}}
+{{- $deadline := 720 }}
+{{- $machineDeployment := printf "%s-%s" (include "kubernetes-nodes.clusterName" .) (include "kubernetes-nodes.groupName" .) }}
+{{- $os := dict }}
+{{- range $key := list "talos" "kernelModules" "osImage" }}
+{{- if hasKey $.Values $key }}{{ $_ := set $os $key (index $.Values $key) }}{{ end }}
+{{- end }}
+{{- if and (kindIs "map" .Values.proxmox) (hasKey (.Values.proxmox | default dict) "templateTags") }}
+{{- $_ := set $os "proxmox.templateTags" .Values.proxmox.templateTags }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  os-settings.json: {{ toJson $os | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    resourceNames: [{{ .Release.Name | quote }}]
+    verbs: ["get", "patch"]
+  - apiGroups: ["cluster.x-k8s.io"]
+    resources: ["machinedeployments"]
+    resourceNames: [{{ $machineDeployment | quote }}]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["cozystack-values"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-workerclass-migration
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cozystack-workerclass-migration
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+  labels:
+    {{- include "kubernetes.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ $deadline }}
+  template:
+    metadata:
+      labels:
+        policy.cozystack.io/allow-to-apiserver: "true"
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ include "cozy-lib.image" (list (.Files.Get "images/kubectl.tag" | trim) $) | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NS
+              value: {{ .Release.Namespace | quote }}
+            - name: HELMRELEASE
+              value: {{ .Release.Name | quote }}
+            - name: MACHINEDEPLOYMENT
+              value: {{ $machineDeployment | quote }}
+            - name: OS_SETTINGS_FILE
+              value: /settings/os-settings.json
+            - name: REQUEST_TIMEOUT_SECONDS
+              value: "10"
+            - name: WAIT_SECONDS
+              value: "540"
+            - name: DEADLINE_SECONDS
+              value: {{ sub $deadline 60 | quote }}
+          command:
+            - /bin/sh
+            - -c
+            - {{ .Files.Get "files/workerclass-migrate.sh" | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: settings
+              mountPath: /settings
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: settings
+          configMap:
+            name: {{ $name }}
+            optional: true
+{{- end }}

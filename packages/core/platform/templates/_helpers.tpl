@@ -239,6 +239,48 @@ false
 {{- end }}
 
 {{/*
+Resolve networking.loadBalancer.forwardsToNodePorts, which describes the
+balancer serving Services without a loadBalancerClass, cluster-wide. Call as
+(list $ <default-bool>), the default being what an unset value means to the
+caller; emits the string "true" or "false".
+*/}}
+{{- define "cozystack.platform.loadBalancer.forwardsToNodePorts" -}}
+{{- $root := index . 0 -}}
+{{- $loadBalancer := index ($root.Values.networking | default dict) "loadBalancer" -}}
+{{- if kindIs "invalid" $loadBalancer -}}
+{{- $loadBalancer = dict -}}
+{{- end -}}
+{{- if not (kindIs "map" $loadBalancer) -}}
+{{- fail (printf "networking.loadBalancer: expected a map, got %s" (kindOf $loadBalancer)) -}}
+{{- end -}}
+{{- include "cozystack.platform.boolean" (list (index $loadBalancer "forwardsToNodePorts") (index . 1) "networking.loadBalancer.forwardsToNodePorts" "leaving it unset derives it from the load balancers the platform deploys") -}}
+{{- end }}
+
+{{/*
+"true" when the system bundle deploys cozystack.hetzner-robotlb, the one
+balancer this chart deploys that forwards to node ports.
+*/}}
+{{- define "cozystack.platform.robotLBDeployed" -}}
+{{- if and .Values.bundles.system.enabled (trim (include "cozystack.platform.package.optional.default" (list "cozystack.hetzner-robotlb" .))) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+"true" when the system bundle emits the package from
+cozystack.platform.system.common-packages, rendered with the include that
+helper emits it with. The variant list has to match the bundle branches that
+include common-packages. Call as (list $ <package>).
+*/}}
+{{- define "cozystack.platform.system.commonPackageDeployed" -}}
+{{- $root := index . 0 -}}
+{{- $variants := list "isp-full" "isp-slim" "isp-full-generic" "isp-slim-generic" -}}
+{{- if and $root.Values.bundles.system.enabled (has $root.Values.bundles.system.variant $variants) (trim (include "cozystack.platform.package.full.default" (list (index . 1) $root))) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
 Values of the cozystack.multus Package. Call as (list $ <stageCniPlugins default>);
 emits YAML. networking.multus.resources is passed only when set, so an unset key
 leaves the multus chart default in charge.
@@ -659,4 +701,58 @@ clusterDNS follows the kubeadm convention, the service network's address plus
 {{- fail (printf "kafkas.kafka.strimzi.io serves neither v1beta2 nor v1 (served: %v); refusing to upgrade the platform without checking Kafka for KRaft" $served) -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Prints "true" when the cozystack.gpu-operator package is enabled: listed in
+bundles.enabledPackages and not in bundles.disabledPackages, which wins.
+*/}}
+{{- define "cozystack.platform.gpu.operatorEnabled" -}}
+{{- $name := "cozystack.gpu-operator" -}}
+{{- if and (has $name (default (list) .Values.bundles.enabledPackages)) (not (has $name (default (list) .Values.bundles.disabledPackages))) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Prints "true" when gpu-operator serves GPUs to VirtualMachines: the iaas
+bundle emits it and its variant is default or vgpu. The container variant
+serves GPUs to pods only, which no GPUClass describes.
+*/}}
+{{- define "cozystack.platform.gpu.vmEnabled" -}}
+{{- $bundles := .Values.bundles -}}
+{{- $iaas := and $bundles.system.enabled $bundles.iaas.enabled (has $bundles.system.variant (list "isp-full" "isp-full-generic")) -}}
+{{- $enabled := and $iaas (eq (include "cozystack.platform.gpu.operatorEnabled" .) "true") -}}
+{{- if and $enabled (has ($bundles.iaas.gpuOperatorVariant | default "default") (list "default" "vgpu")) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Validated gpu.resourceNames, as YAML. The controller takes the list as one
+comma-separated flag, so a name carrying a comma would arrive as two names.
+*/}}
+{{- define "cozystack.platform.gpu.resourceNames" -}}
+{{- /* default would also turn false, 0, "" and {} into an empty list. */ -}}
+{{- $names := (.Values.gpu | default dict).resourceNames -}}
+{{- if kindIs "invalid" $names -}}
+{{- $names = list -}}
+{{- end -}}
+{{- if not (kindIs "slice" $names) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" $names) -}}
+{{- end -}}
+{{- range $names -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail (printf "gpu.resourceNames must be a list of resource names, got %v" .) -}}
+{{- end -}}
+{{- if contains "," . -}}
+{{- fail (printf "gpu.resourceNames entry %q contains a comma; the list travels comma-joined and the name would be split" .) -}}
+{{- end -}}
+{{- /* Kubernetes treats a name without a domain, or one containing
+       kubernetes.io/, as a native resource such as memory. */ -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" .)) (contains "kubernetes.io/" .) -}}
+{{- fail (printf "gpu.resourceNames entry %q is not an extended resource name, such as nvidia.com/gpu" .) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $names -}}
 {{- end }}

@@ -1,0 +1,14 @@
+{{- /* One Kairos class serves every Kubernetes minor Kairos workers support:
+       the pool chart composes the disk from this repository and the tag it
+       carries for the pool's minor. */ -}}
+apiVersion: cozystack.io/v1alpha1
+kind: WorkerClass
+metadata:
+  name: kairos
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  bootstrapProvider: kairos
+  bootstrapConfig:
+    imageRepository: {{ required "platform.kairos.imageRepository names the repository of the Kairos worker disks" .Values.platform.kairos.imageRepository | quote }}
+  infrastructureProvider: kubevirt

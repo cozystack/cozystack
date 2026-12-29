@@ -149,9 +149,17 @@
             "x-cozystack-options": {
               "source": "storageclass"
             }
+          },
+          "templateRevision": {
+            "description": "Asks for new bootstrap and machine templates for this node group's pool. An existing pool keeps the templates it has until a value they are rendered from changes or a revision changes; any new value asks, for example to apply newer Talos or Kubernetes patch releases, except on the first render of a pool an earlier chart rendered, as the `templateRevision` of KubernetesNodes describes. Absent and empty are the same value.",
+            "type": "string"
           }
         }
       }
+    },
+    "templateRevision": {
+      "description": "Asks for new bootstrap and machine templates for every pool of this ComputePlane, as the `templateRevision` of a node group does for its own pool. Absent and empty are the same value.",
+      "type": "string"
     }
   }
 }

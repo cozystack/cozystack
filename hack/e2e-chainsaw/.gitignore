@@ -2,3 +2,7 @@
 # them via docker cp, they are never committed).
 *.xml
 chainsaw-report*.xml
+
+# The upgrade lane writes a copy of a suite without its in-tree-only steps
+# next to the original; it is generated per run and never committed.
+chainsaw-upgrade-test.yaml

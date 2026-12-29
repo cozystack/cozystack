@@ -255,48 +255,58 @@ tests:
     set:
       _cluster:
         root-host: example.org
+        oidc-enabled: "true"
     asserts:
       - hasDocuments:
           count: 3
-      - documentIndex: 0
-        isKind:
-          of: Secret
-      - documentIndex: 0
-        equal:
-          path: metadata.name
-          value: linstor-gui-client
-      - documentIndex: 1
-        isKind:
-          of: Secret
-      - documentIndex: 1
-        equal:
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: linstor-gui-client
+          any: true
+      - documentSelector:
           path: metadata.name
           value: linstor-gui-auth-config
-      - documentIndex: 2
         isKind:
-          of: KeycloakClient
-      - documentIndex: 2
+          of: Secret
+      - documentSelector:
+          path: kind
+          value: KeycloakClient
         equal:
           path: spec.clientId
           value: linstor-gui
-      - documentIndex: 2
+      - documentSelector:
+          path: kind
+          value: KeycloakClient
         contains:
           path: spec.redirectUris
           content: "https://linstor-gui.example.org/oauth2/callback/*"
+
+  - it: skips the KeycloakClient CRD when OIDC is disabled even if the API is present
+    template: templates/keycloakclient.yaml
+    capabilities:
+      apiVersions:
+        - v1.edp.epam.com/v1
+    set:
+      _cluster:
+        root-host: example.org
+        oidc-enabled: "false"
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Secret
 
   - it: skips the KeycloakClient CRD when the API is absent, still creates Secrets
     template: templates/keycloakclient.yaml
     set:
       _cluster:
         root-host: example.org
+        oidc-enabled: "true"
     asserts:
       - hasDocuments:
           count: 2
-      - documentIndex: 0
-        isKind:
-          of: Secret
-      - documentIndex: 1
-        isKind:
+      - isKind:
           of: Secret
 
   # The realm segment of the browser-facing issuer/login/logout URLs is driven

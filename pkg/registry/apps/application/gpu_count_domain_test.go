@@ -59,7 +59,7 @@ func TestAddGPUStopsAtTheSumCap(t *testing.T) {
 // exact number.
 func TestGPURefusalDoesNotPrintACappedFigureAsExact(t *testing.T) {
 	r := gpuProducerREST(t, kubernetesNodesKind, new(int),
-		tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "8"}))
+		tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "8"}), gpuClass("a"))
 	errs, err := r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "pool", `{"gpus":[{"className":"a","count":2}],"maxReplicas":1e12}`), nil)
 	if err != nil || len(errs) != 1 || !strings.Contains(errs[0].Detail, "requested 1099511627776 or more exceeds the remaining 8") {
 		t.Fatalf("errs=%v err=%v, want the request named as the cap or more", errs, err)
@@ -69,7 +69,7 @@ func TestGPURefusalDoesNotPrintACappedFigureAsExact(t *testing.T) {
 		t.Fatalf("errs=%v err=%v, want a request of exactly the cap named as the cap or more", errs, err)
 	}
 	held := gpuRelease(rootTenantNamespace, "kubernetes-nodes-held", kubernetesNodesKind, `{"gpus":[{"className":"a","count":2}],"maxReplicas":1e12}`)
-	r = gpuProducerREST(t, vmInstanceKind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "8"}), held)
+	r = gpuProducerREST(t, vmInstanceKind, new(int), tenantHelmRelease(t, "root", rootTenantNamespace, map[string]string{totalGPU: "8"}), held, gpuClass("a"))
 	errs, err = r.validateGPUBudget(context.Background(), gpuApplication(rootTenantNamespace, "vm", `{"gpus":[{"className":"a"}]}`), nil)
 	if err != nil || len(errs) != 1 || !strings.Contains(errs[0].Detail, "exceeds the remaining 0 or less") || !strings.Contains(errs[0].Detail, "1099511627776 or more in use") {
 		t.Fatalf("errs=%v err=%v, want the held figure named as the cap or more", errs, err)

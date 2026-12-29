@@ -46,11 +46,22 @@ done
 # shellcheck source=hack/lib/image-refs.sh
 . "$(dirname "$0")/lib/image-refs.sh"
 
-# One "<repo>@<digest>" per first-party image, as in hack/sign-release-images.sh.
+# One "<repo>@<digest> <name>" per first-party image, the ref as in
+# hack/sign-release-images.sh. <name> is the repository's last path segment,
+# and for a repository pulled by tag (IMAGE_REF_TAG_PULLED) that and the ref's
+# tag: such a repository holds an image per tag, whose documents would
+# otherwise overwrite each other.
 reg_re="$(printf '%s' "$REGISTRY" | sed -e 's/[].[^$*/\\]/\\&/g')"
 refs="$(collect_image_refs "$ROOT" \
   | grep -oE "${reg_re}/[^@[:space:]\"']+@sha256:[0-9a-f]{64}" \
-  | sed -E 's/:[^/@]+@/@/' \
+  | while IFS= read -r r; do
+      repo="${r%@*}"
+      name="${repo##*/}"
+      tag=""
+      if [ "${name%:*}" != "$name" ]; then tag="${name##*:}"; name="${name%:*}"; repo="${repo%:*}"; fi
+      if [ -n "$tag" ] && image_ref_tag_pulled "$repo"; then name="${name}-${tag}"; fi
+      printf '%s@%s %s\n' "$repo" "${r##*@}" "$name"
+    done \
   | grep -v "^${reg_re}/cozystack-packages@" \
   | sort -u)" || true
 [ -n "$refs" ] || { echo "no ${REGISTRY}/ refs found under ${ROOT}; is this a tree the build stamped?" >&2; exit 1; }
@@ -62,9 +73,7 @@ missing=""
 images=0
 documents=0
 # fd 3, so a registry client that reads stdin cannot swallow the list.
-while IFS= read -r ref <&3; do
-  name="${ref%@*}"
-  name="${name##*/}"
+while read -r ref name <&3; do
   raw="$(docker buildx imagetools inspect "$ref" --raw)"
   sbom="$(docker buildx imagetools inspect "$ref" --format '{{ json .SBOM }}')"
   # The platforms the image serves are its index entries bar the attestation

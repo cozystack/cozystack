@@ -68,9 +68,9 @@ func findMariaDBDump(ctx context.Context, store objectStore, mdbBackup *mariadbt
 }
 
 // findMariaDBDumpWith is findMariaDBDump reading the bucket through lister,
-// for a caller that reaches the bucket by another endpoint than the one
-// mdbBackup names. withUnfinished lets runs that have not completed contest
-// the dump too, as neighbourMariaDBRuns describes.
+// which can reach it by another endpoint than the one mdbBackup names, and
+// the operator Backups through reader. withUnfinished lets runs that have
+// not completed contest the dump too, as neighbourMariaDBRuns describes.
 func findMariaDBDumpWith(ctx context.Context, lister s3ObjectLister, reader client.Reader, mdbBackup *mariadbtypes.Backup, completedAt time.Time, withUnfinished bool) (mariadbDump, error) {
 	s3 := mdbBackup.Spec.Storage.S3
 	if s3 == nil {
@@ -205,10 +205,10 @@ func matchMariaDBDump(objects []s3ObjectInfo, prefix string, own mariadbRun, oth
 // withUnfinished is set: its window has no end yet, and an operator Backup
 // stuck short of Complete, as one whose Job pod never starts is, would
 // otherwise contest every later run of the application for good. That is
-// the price of deleting a dump, since a run can upload its dump and prune
-// older ones through maxRetention before it completes. The endpoint is not
-// compared, since one has several spellings, and a false neighbour only
-// keeps a dump unattributed.
+// the price of deleting or restoring a dump, since a run can upload its
+// dump and prune older ones through maxRetention before it completes. The
+// endpoint is not compared, since one has several spellings, and a false
+// neighbour only keeps a dump unattributed.
 func neighbourMariaDBRuns(ctx context.Context, reader client.Reader, b *mariadbtypes.Backup, withUnfinished bool) ([]mariadbRun, error) {
 	list := &mariadbtypes.BackupList{}
 	if err := reader.List(ctx, list); err != nil {

@@ -126,6 +126,14 @@ rules:
   - apiGroups: ["sdn.cozystack.io"]
     resources: ["natgateways/status", "routetables/status", "routes/status"]
     verbs: ["get", "update", "patch"]
+  # VPC endpoints (docs/vpc-endpoints.md): the controller gives each one a
+  # ServiceVIP in its VPC and reports the address.
+  - apiGroups: ["sdn.cozystack.io"]
+    resources: ["vpcendpoints", "endpointservices"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["sdn.cozystack.io"]
+    resources: ["vpcendpoints/status"]
+    verbs: ["get", "update", "patch"]
   # NATPortBlock leases: the controller deletes those of gone nodes and of
   # deleted NAT gateways, and counts them into NATGateway status (§4.3).
   - apiGroups: ["local.sdn.cozystack.io"]
