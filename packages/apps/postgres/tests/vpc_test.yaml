@@ -32,6 +32,7 @@ tests:
           path: spec.inheritedMetadata.annotations
           value:
             sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+            sdn.cozystack.io/security-groups: ""
 
   - it: points the pods at the VPC's endpoint for the Kubernetes API
     template: templates/db.yaml

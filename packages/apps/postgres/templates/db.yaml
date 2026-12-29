@@ -512,6 +512,11 @@ spec:
     {{- with include "cozy-lib.vpc.podAnnotations" $ }}
     annotations:
       {{- . | nindent 6 }}
+      {{- /* CloudNativePG adds these to the running pods and never drops a key,
+           so groups taken away have to be written empty. */}}
+      {{- if not (dig "securityGroups" list ($.Values.vpc | default dict)) }}
+      sdn.cozystack.io/security-groups: ""
+      {{- end }}
     {{- end }}
 ---
 apiVersion: cozystack.io/v1alpha1
