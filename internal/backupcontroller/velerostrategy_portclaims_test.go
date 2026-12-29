@@ -435,3 +435,42 @@ func TestCreateResourceModifiersConfigMap_PinnedClaimGetsNoMark(t *testing.T) {
 		})
 	}
 }
+
+// A VM in a VPC names its pod network in spec.primaryNetwork, and networks
+// lists only the additional interfaces. Both identities are recorded, also for
+// a VM that has the pod network alone.
+func TestCollectPortClaims_PrimaryNetwork(t *testing.T) {
+	ns := "tenant-root"
+	release := vmNamePrefix + "test"
+	front := testPortClaim(ns, release, release, "front", "10.0.0.5", "02:00:00:00:00:01")
+	back := testPortClaim(ns, release+".back", release, "back", "10.1.0.7", "02:00:00:00:00:02")
+	wantFront := portClaimResource{Name: release, Network: "front", IP: "10.0.0.5", MAC: "02:00:00:00:00:01"}
+	wantBack := portClaimResource{Name: release + ".back", Network: "back", IP: "10.1.0.7", MAC: "02:00:00:00:00:02"}
+	pinned := wantFront
+	pinned.Pinned = true
+
+	for _, tc := range []struct {
+		name     string
+		primary  map[string]any
+		networks []string
+		want     []portClaimResource
+	}{
+		{"primary and additional", map[string]any{"name": "front"}, []string{"back"}, []portClaimResource{wantFront, wantBack}},
+		{"primary alone", map[string]any{"name": "front"}, nil, []portClaimResource{wantFront}},
+		{"primary with a pinned address", map[string]any{"name": "front", "ip": "10.0.0.5"}, nil, []portClaimResource{pinned}},
+		{"empty primary", map[string]any{}, []string{"back"}, []portClaimResource{wantBack}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := testVMInstance(ns, "test", tc.networks...)
+			_ = unstructured.SetNestedMap(app.Object, tc.primary, "spec", "primaryNetwork")
+			r := &BackupJobReconciler{Interface: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds(), front.DeepCopy(), back.DeepCopy())}
+			got, err := r.collectPortClaims(context.Background(), app, ns)
+			if err != nil {
+				t.Fatalf("collectPortClaims: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("collectPortClaims = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

@@ -19,9 +19,10 @@ import (
 
 // On the cozyplane networking variant a VM keeps its VPC address and MAC
 // through PortClaims rather than through OVN pod annotations. The vm-instance
-// chart renders one claim per network: the claim of the first network is named
-// after the VM, every further one gets a name of its own, and each points at
-// the VPC of its network. cozyplane pins the identity in status.ip/status.mac
+// chart renders one claim per network: the claim of the pod interface
+// (spec.primaryNetwork) is named after the VM, that of each entry in
+// spec.networks gets a name of its own, and each points at the VPC of its
+// network. cozyplane pins the identity in status.ip/status.mac
 // at first bind, and a claim created with spec.ip/spec.mac pins exactly those.
 // The chart never sets spec.ip/spec.mac, so a claim Velero recreates would get
 // a fresh identity; the restore writes the recorded one into its spec instead.
@@ -50,31 +51,38 @@ const (
 type portClaimResource struct {
 	// Name of the PortClaim.
 	Name string `json:"name"`
-	// Network is the VMInstance network (spec.networks[].name) the claim serves.
+	// Network is the VMInstance network (spec.primaryNetwork.name or
+	// spec.networks[].name) the claim serves.
 	Network string `json:"network"`
 	IP      string `json:"ip,omitempty"`
 	MAC     string `json:"mac,omitempty"`
 	// Pinned records that the VMInstance values at backup time set
-	// networks[].ip for this network: the address is the user's, and the
+	// ip for this network: the address is the user's, and the
 	// restored values name it again. A Backup taken before this was recorded
 	// reads as not pinned.
 	Pinned bool `json:"pinned,omitempty"`
 }
 
-// vmNetwork is one entry of a VMInstance's spec.networks.
+// vmNetwork is a VMInstance's spec.primaryNetwork or an entry of its
+// spec.networks.
 type vmNetwork struct {
 	Name string
 	// IP is the address the values pin, empty to let the network assign one.
 	IP string
 }
 
-// vmNetworks returns the networks of a VMInstance in order, the first being
-// the primary interface. spec.subnets is the deprecated spelling the chart
+// vmNetworks returns the networks of a VMInstance, that of the pod interface
+// first: spec.primaryNetwork, then spec.networks. A VMInstance from before
+// primaryNetwork existed has none, and the first entry of its networks is the
+// pod interface. spec.subnets is the deprecated spelling of networks the chart
 // still falls back to.
 func vmNetworks(app *unstructured.Unstructured) []vmNetwork {
 	list, found, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
 	if !found || len(list) == 0 {
 		list, _, _ = unstructured.NestedSlice(app.Object, "spec", "subnets")
+	}
+	if primary, ok, _ := unstructured.NestedMap(app.Object, "spec", "primaryNetwork"); ok {
+		list = append([]any{primary}, list...)
 	}
 	var networks []vmNetwork
 	for _, item := range list {
