@@ -1,4 +1,4 @@
-suite: primaryNetwork puts RabbitMQ in a VPC
+suite: vpc puts RabbitMQ in a VPC
 
 templates:
   - templates/rabbitmq.yaml
@@ -14,7 +14,7 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       tls.enabled: false
-      primaryNetwork:
+      vpc:
         name: net-a
     documentSelector:
       path: kind
@@ -38,7 +38,7 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       tls.enabled: true
-      primaryNetwork:
+      vpc:
         name: net-a
     documentSelector:
       path: kind
@@ -56,7 +56,7 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       version: v4.1
-      primaryNetwork:
+      vpc:
         name: net-a
     documentSelector:
       path: kind
@@ -71,11 +71,11 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       version: v4.0
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - failedTemplate:
-          errorPattern: "primaryNetwork needs RabbitMQ 4.1 or newer, and version is v4.0"
+          errorPattern: "vpc needs RabbitMQ 4.1 or newer, and version is v4.0"
 
   - it: refuses a VPC on v3.13, whose peer discovery needs the Kubernetes API
     capabilities:
@@ -83,11 +83,11 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       version: v3.13
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - failedTemplate:
-          errorPattern: "primaryNetwork needs RabbitMQ 4.1 or newer, and version is v3.13"
+          errorPattern: "vpc needs RabbitMQ 4.1 or newer, and version is v3.13"
 
   - it: leaves an old version on the default network untouched
     set:
@@ -106,7 +106,7 @@ tests:
 
   - it: refuses a VPC on a cluster without cozyplane
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - failedTemplate:
@@ -117,7 +117,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     kubernetesProvider:
       scheme:
@@ -135,14 +135,14 @@ tests:
             namespace: tenant-test
     asserts:
       - failedTemplate:
-          errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
+          errorPattern: "can only be set when the application is created: it runs on the default network and this change asks for it to run in VirtualPrivateCloud net-a"
 
   - it: keeps a running cluster in its VPC
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     kubernetesProvider:
       scheme:

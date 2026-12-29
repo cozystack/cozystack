@@ -1,14 +1,14 @@
 {{- $tlsEnabled := (include "rabbitmq.tls.enabled" .) | eq "true" }}
-{{- $vpcAnnotation := include "cozy-lib.primaryNetwork.annotation" $ }}
+{{- $vpcAnnotation := include "cozy-lib.vpc.annotation" $ }}
 {{- $liveCluster := lookup "rabbitmq.com/v1beta1" "RabbitmqCluster" .Release.Namespace .Release.Name }}
-{{- include "cozy-lib.primaryNetwork.validate" (list $ $liveCluster (dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCluster | default dict))) }}
+{{- include "cozy-lib.vpc.validate" (list $ $liveCluster (dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCluster | default dict))) }}
 {{- /* Before 4.1 the Kubernetes peer discovery backend lists the cluster's
      Endpoints through the Kubernetes API, which a pod in a VPC cannot reach;
      after 30 failed attempts each node boots as a cluster of one and nothing
      reports it. From 4.1 the backend derives the seed node from the pod's own
      name and calls nothing. */}}
 {{- if and $vpcAnnotation (semverCompare "<4.1.0-0" (include "rabbitmq.versionMap" $)) }}
-{{-   fail (printf "primaryNetwork needs RabbitMQ 4.1 or newer, and version is %s: older nodes find each other through the Kubernetes API, which a pod in a VPC cannot reach. Choose version v4.1 or newer, or leave primaryNetwork empty" .Values.version) }}
+{{-   fail (printf "vpc needs RabbitMQ 4.1 or newer, and version is %s: older nodes find each other through the Kubernetes API, which a pod in a VPC cannot reach. Choose version v4.1 or newer, or leave vpc empty" .Values.version) }}
 {{- end }}
 {{- $wantDisableNonTLS := dig "disableNonTLSListeners" false (.Values.tls | default dict) }}
 

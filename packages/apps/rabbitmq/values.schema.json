@@ -2,13 +2,13 @@
   "title": "Chart Values",
   "type": "object",
   "properties": {
-    "primaryNetwork": {
+    "vpc": {
       "description": "VirtualPrivateCloud the RabbitMQ pods run in. The Services of the cluster get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. Set it when the application is created: it cannot be changed afterwards. Needs RabbitMQ 4.1 or newer. With `external: true` the VPC must also admit load balancer traffic (`gateway.ingressLoadBalancer`). Needs the cozyplane networking variant.",
       "type": "object",
       "default": {},
       "properties": {
         "name": {
-          "description": "Name of a VirtualPrivateCloud in this namespace, without the \"virtualprivatecloud-\" prefix.",
+          "description": "Name of a VirtualPrivateCloud in this namespace.",
           "type": "string",
           "maxLength": 253,
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
