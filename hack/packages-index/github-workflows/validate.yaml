@@ -24,14 +24,14 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27"
 
       # Pin both tools: the gate decides auto-merge, so its toolchain must be
       # reproducible and not shiftable by an upstream retag. Bump COZYPKG_VERSION
       # to the released cozypkg tag this index targets.
       - name: Install cozypkg
         env:
-          COZYPKG_VERSION: v1.0.0
+          COZYPKG_VERSION: v1.8.1
         run: go install "github.com/cozystack/cozystack/cmd/cozypkg@${COZYPKG_VERSION}"
 
       - name: Install yq
@@ -43,10 +43,16 @@ jobs:
             "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
           sudo chmod +x /usr/local/bin/yq
 
-      # Pin the verifier too: cosign is what the auto-merge decision rests on.
-      - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+      # cozypkg validate pulls the entry's artifact with the flux CLI.
+      - uses: fluxcd/flux2/action@04acaec6161ac4fb1a82ffafa88901c03271d34f # v2.8.6
         with:
-          cosign-release: v2.4.3
+          version: "2.8.6"
+
+      # Pin the verifier too: cosign is what the auto-merge decision rests on.
+      # Keep it on v3: v2 does not find the signatures that cosign v3 makes.
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
 
       # helm is needed for `cozypkg validate --helm-lint` in the gate.
       - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
