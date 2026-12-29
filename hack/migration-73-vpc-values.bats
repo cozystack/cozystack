@@ -59,12 +59,14 @@ prep() {
     {metadata:{namespace:"tenant-a",name:"kubernetes-prod",labels:app("Kubernetes")},
      spec:{values:{network:{name:"vpc-a",securityGroups:["cluster"]},host:""}},status:{conditions:$r}},
     {metadata:{namespace:"tenant-a",name:"kubernetes-nodes-prod-md0",labels:app("KubernetesNodes")},
-     spec:{values:{network:{name:"vpc-a"},routeTable:"to-internet",cluster:"prod"}},status:{conditions:$r}},
+     spec:{values:{network:{name:"vpc-a",securityGroups:[]},routeTable:"to-internet",cluster:"prod"}},status:{conditions:$r}},
     {metadata:{namespace:"tenant-b",name:"vm-instance-waiting",labels:app("VMInstance")},
      spec:{values:{networks:[{name:"vpc-c"}]}},
      status:{conditions:[{type:"Ready",status:"False",message:"Helm upgrade failed: timed out waiting for the condition"}]}},
     {metadata:{namespace:"tenant-b",name:"vm-instance-paused",labels:app("VMInstance")},
      spec:{suspend:true,values:{networks:[{name:"vpc-d"}]}}},
+    {metadata:{namespace:"tenant-b",name:"vm-instance-unclaimed",labels:app("VMInstance")},
+     spec:{values:{networks:[{name:"vpc-d"}]}},status:{conditions:$r}},
     {metadata:{namespace:"tenant-b",name:"vm-instance-both",labels:app("VMInstance")},
      spec:{values:{networks:[{name:"vpc-d"}],additionalInterfaces:[{vpc:{name:"vpc-e"}}]}},status:{conditions:$r}},
     {metadata:{namespace:"tenant-c",name:"vm-instance-done",labels:app("VMInstance")},
@@ -171,15 +173,19 @@ finish_once() {
   # Its claim pins another VPC than the first entry names.
   expect vm-instance-unlabelled '{"additionalInterfaces":[{"vpc":{"name":"vpc-f"}}]}'
   expect kubernetes-prod '{"host":"","vpc":{"name":"vpc-a","securityGroups":["cluster"]}}'
-  expect kubernetes-nodes-prod-md0 '{"cluster":"prod","vpc":{"name":"vpc-a","routeTable":"to-internet"}}'
+  # The empty list stays: dropping it would change the pool's input digest.
+  expect kubernetes-nodes-prod-md0 '{"cluster":"prod","vpc":{"name":"vpc-a","securityGroups":[],"routeTable":"to-internet"}}'
 
   expect vm-instance-waiting '{"networks":[{"name":"vpc-c"}]}'
   expect vm-instance-paused '{"networks":[{"name":"vpc-d"}]}'
+  # Without a claim nothing tells the pod interface's VPC from a further one.
+  expect vm-instance-unclaimed '{"networks":[{"name":"vpc-d"}]}'
   expect vm-instance-both '{"networks":[{"name":"vpc-d"}],"additionalInterfaces":[{"vpc":{"name":"vpc-e"}}]}'
   expect postgres-db '{"networks":[{"name":"vpc-a"}],"network":{"name":"vpc-a"}}'
 
   grep -qF 'VMInstance tenant-b/vm-instance-waiting' "$WORK/out"
   grep -qF 'VMInstance tenant-b/vm-instance-paused (suspended)' "$WORK/out"
+  grep -qF 'VMInstance tenant-b/vm-instance-unclaimed (has no PortClaim' "$WORK/out"
   grep -qF 'VMInstance tenant-b/vm-instance-both (sets networks, additionalInterfaces together)' "$WORK/out"
   grep -q '"op":"test","path":"/spec/values"' "$FAKE_CMDLOG"
   if grep -q '^UNHANDLED' "$FAKE_CMDLOG"; then echo "unmodelled kubectl call"; exit 1; fi
@@ -212,6 +218,19 @@ finish_once() {
   rm -rf "$WORK"
 }
 
+# A release list jq cannot read is not a list without candidates.
+@test "the Job and revert fail when the releases cannot be read as JSON" {
+  prep
+  echo '{"items":[' > "$FAKE_HR_LIST"
+  finish_once
+  [ "$rc" -eq 1 ]
+  rc=0
+  bash "$MIG" revert >"$WORK/out" 2>&1 || rc=$?
+  cat "$WORK/out"
+  [ "$rc" -ne 0 ]
+  rm -rf "$WORK"
+}
+
 @test "revert writes the moved values back the way v1.8 reads them" {
   prep
   finish_once
@@ -225,7 +244,7 @@ finish_once() {
   expect vm-instance-main '{"networks":[{"name":"vpc-a","securityGroups":["web"],"ip":"10.0.0.5","extraAddresses":[{"name":"vip","ip":"10.0.0.6"}]},
     {"name":"vpc-c","ip":"10.2.0.5"},{"name":"vpc-d","securityGroups":["ssh"]}]}'
   expect kubernetes-prod '{"host":"","network":{"name":"vpc-a","securityGroups":["cluster"]}}'
-  expect kubernetes-nodes-prod-md0 '{"cluster":"prod","network":{"name":"vpc-a"},"routeTable":"to-internet"}'
+  expect kubernetes-nodes-prod-md0 '{"cluster":"prod","network":{"name":"vpc-a","securityGroups":[]},"routeTable":"to-internet"}'
   rm -rf "$WORK"
 }
 

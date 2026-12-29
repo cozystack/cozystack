@@ -17,7 +17,9 @@
 # entry of networks, and builds of main before this migration named it in
 # primaryNetwork. Both are read here. A first entry of networks is the pod
 # interface's VPC when the VM's own PortClaim, named after the release, pins
-# that VPC; otherwise it is an additional interface.
+# that VPC, and an additional interface when the claim pins another one or
+# none. A cozyplane VM without a claim, such as one restored or created from
+# old values, does not say which it is, and is left to its owner.
 #
 # When the values may move. A chart that reads the old keys ignores the new
 # ones: given moved values it renders the VM or the cluster outside its VPC,
@@ -51,6 +53,10 @@
 # rollback, while this version's charts are still installed, move the values
 # back:
 #   KUBECTL_CONTEXT=<management cluster> bash 73 revert
+# Stop first whatever else writes these applications, such as GitOps or a
+# controller that follows the published schema, until the rollback is over:
+# new keys written after the revert reach the old charts, which ignore them
+# and delete the VMs' PortClaims.
 # It deletes the Job, so that nothing moves them forward again, and writes the
 # values the way v1.8 reads them, a cozyplane VM's VPC first in networks. This
 # version's charts then refuse those releases, leaving the workloads as they
@@ -90,14 +96,14 @@ RELEASES_JQ='
   def compact: with_entries(select(.value | blank | not));
   def object: if type == "object" then . else {} end;
   def kind:
-    (.metadata.labels["apps.cozystack.io/application.kind"] // "") as $label
+    (.metadata.labels["apps.cozystack.io/application.kind"] // "") as $app
     | (.spec.chartRef.name // "") as $chart
-    | if $label == "VMInstance" or $chart == "cozystack-vm-instance-application-kubevirt-vm-instance"
+    | if $app == "VMInstance" or $chart == "cozystack-vm-instance-application-kubevirt-vm-instance"
          or ((.metadata.name | startswith("vm-instance-")) and (.spec.chart.spec.chart // "") == "vm-instance")
       then "VMInstance"
-      elif $label == "KubernetesNodes" or $chart == "cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes"
+      elif $app == "KubernetesNodes" or $chart == "cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes"
       then "KubernetesNodes"
-      elif $label == "Kubernetes" or $chart == "cozystack-kubernetes-application-kubevirt-kubernetes"
+      elif $app == "Kubernetes" or $chart == "cozystack-kubernetes-application-kubevirt-kubernetes"
       then "Kubernetes"
       else empty end;
   def old_keys($kind):
@@ -145,7 +151,9 @@ RELEASES_JQ='
       + (if ($further | blank) then {} else {additionalInterfaces: $further} end);
   def moved_cluster:
     . as $v
-    | (($v.network | object | compact)
+    # An empty securityGroups stays: the KubernetesNodes input digest hashes
+    # it, and a pool whose digest changes rolls its workers.
+    | (($v.network | object | with_entries(select(.value != null and .value != "")))
        + (if ($v.routeTable | blank) then {} else {routeTable: $v.routeTable} end)) as $vpc
     | ($v | del(.network, .routeTable)) + (if ($vpc | blank) then {} else {vpc: $vpc} end);
 
@@ -189,13 +197,18 @@ candidates() {
       | from_entries) as $pinned
     | releases
     | .kind as $kind
-    | ($pinned["\(.ns)/\(.name)"] // "") as $own
+    | "\(.ns)/\(.name)" as $id
+    | ($pinned[$id] // "") as $own
     | (.values | set_keys(old_keys($kind))) as $old
     | select(($old | length) > 0)
     | . + {old: $old, conflict: (.values | set_keys(new_keys($kind))),
            moved: (if $kind == "VMInstance"
                    then (.values | moved_vm($cozyplane; $own))
-                   else (.values | moved_cluster) end)}
+                   else (.values | moved_cluster) end),
+           undecided: ($kind == "VMInstance" and $cozyplane
+                       and ($pinned[$id] == null)
+                       and ((.values.primaryNetwork | object).name // "") == ""
+                       and (.values | listed | length) > 0)}
   ' "$work/releases.json"
 }
 
@@ -221,7 +234,9 @@ finish() {
   deadline=$(( $(date +%s) + timeout ))
   while :; do
     pending=""
-    if snapshot; then
+    # The list goes through a file: a failure of candidates in the loop's
+    # here-document would read as no release being left.
+    if snapshot && candidates > "$work/rows"; then
       while IFS= read -r row; do
         [ -n "$row" ] || continue
         id="$(printf '%s' "$row" | jq -r '"\(.kind) \(.ns)/\(.name)"')"
@@ -236,6 +251,10 @@ finish() {
           pending="${pending}${pending:+, }${id}"
           continue
         fi
+        if [ "$(printf '%s' "$row" | jq -r '.undecided')" = "true" ]; then
+          pending="${pending}${pending:+, }${id} (has no PortClaim to tell whether the first network is its pod interface's)"
+          continue
+        fi
         if replace_values "$row" moved; then
           echo "moved $(printf '%s' "$row" | jq -r '.old | join(", ")') of $id"
           # Progress: the releases left get a full timeout of their own.
@@ -243,9 +262,7 @@ finish() {
         else
           pending="${pending}${pending:+, }${id}"
         fi
-      done <<LIST
-$(candidates)
-LIST
+      done < "$work/rows"
       if [ -z "$pending" ]; then
         echo "no release is left with a value its chart no longer reads"
         return 0
@@ -263,22 +280,23 @@ LIST
 
 # Before a platform rollback: write the values the way v1.8 reads them.
 revert() {
-  kubectl delete job "$JOB" --namespace "$NAMESPACE" --ignore-not-found
+  # Foreground: a pod of the Job still running would move the values forward
+  # again as soon as this version's charts refuse them.
+  kubectl delete job "$JOB" --namespace "$NAMESPACE" --cascade=foreground --ignore-not-found
   snapshot
+  jq -c --arg refusal "$REFUSAL" "$RELEASES_JQ"'
+    releases
+    | .kind as $kind
+    | select((.values | set_keys(new_keys($kind)) | length) > 0)
+    | . + {back: (if $kind == "VMInstance" then (.values | reverted_vm) else (.values | reverted_cluster($kind)) end)}
+  ' "$work/releases.json" > "$work/rows"
   reverted=0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     replace_values "$row" back
     reverted=$((reverted + 1))
     echo "moved the values of $(printf '%s' "$row" | jq -r '"\(.kind) \(.ns)/\(.name)"') back"
-  done <<LIST
-$(jq -c --arg refusal "$REFUSAL" "$RELEASES_JQ"'
-    releases
-    | .kind as $kind
-    | select((.values | set_keys(new_keys($kind)) | length) > 0)
-    | . + {back: (if $kind == "VMInstance" then (.values | reverted_vm) else (.values | reverted_cluster($kind)) end)}
-  ' "$work/releases.json")
-LIST
+  done < "$work/rows"
   echo "==> Summary: reverted=$reverted. Roll the platform back now; after upgrading again, run: bash $MIGRATION finish"
 }
 
