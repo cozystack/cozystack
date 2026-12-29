@@ -474,3 +474,34 @@ func TestCollectPortClaims_PrimaryNetwork(t *testing.T) {
 		})
 	}
 }
+
+// A further address on an interface is a child claim in the same VPC as its
+// parent. It never stands in for the interface's own claim, whichever of the
+// two the list returns last.
+func TestCollectPortClaims_SkipsChildClaims(t *testing.T) {
+	ns := "tenant-root"
+	release := vmNamePrefix + "test"
+	parent := testPortClaim(ns, release, release, "front", "10.0.0.5", "02:00:00:00:00:01")
+	child := testPortClaim(ns, release+".front.web", release, "front", "10.0.0.6", "02:00:00:00:00:01")
+	_ = unstructured.SetNestedField(child.Object, "10.0.0.6", "spec", "ip")
+	_ = unstructured.SetNestedField(child.Object, release, "spec", "parentRef", "name")
+	want := []portClaimResource{{Name: release, Network: "front", IP: "10.0.0.5", MAC: "02:00:00:00:00:01"}}
+
+	for _, items := range [][]unstructured.Unstructured{{*parent, *child}, {*child, *parent}} {
+		dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds())
+		dc.PrependReactor("list", "portclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
+			list := &unstructured.UnstructuredList{Items: items}
+			list.SetAPIVersion("sdn.cozystack.io/v1alpha1")
+			list.SetKind("PortClaimList")
+			return true, list, nil
+		})
+		r := &BackupJobReconciler{Interface: dc}
+		got, err := r.collectPortClaims(context.Background(), testVMInstance(ns, "test", "front"), ns)
+		if err != nil {
+			t.Fatalf("collectPortClaims: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s listed last: collectPortClaims = %+v, want %+v", items[1].GetName(), got, want)
+		}
+	}
+}

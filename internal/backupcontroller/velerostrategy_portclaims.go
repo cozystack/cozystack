@@ -125,6 +125,12 @@ func (r *BackupJobReconciler) collectPortClaims(ctx context.Context, app *unstru
 	}
 	byVPC := map[string]*unstructured.Unstructured{}
 	for i := range list.Items {
+		// A further address on an interface (extraAddresses) is a child claim
+		// in the same VPC. It needs no record: the values name its address,
+		// and its claim requests that address in the backup too.
+		if parent, _, _ := unstructured.NestedMap(list.Items[i].Object, "spec", "parentRef"); parent != nil {
+			continue
+		}
 		vpc, _, _ := unstructured.NestedString(list.Items[i].Object, "spec", "vpcRef", "name")
 		if vpc != "" {
 			byVPC[vpc] = &list.Items[i]
