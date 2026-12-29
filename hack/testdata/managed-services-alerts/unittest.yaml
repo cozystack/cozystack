@@ -8,11 +8,11 @@ tests:
     interval: 1m
     input_series:
       - series: 'kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-orders-1", node="node-a"}'
-        values: '50x9 15x19 5x29'
+        values: '50x9 15x19 5x29 15x19'
       - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-orders-1", node="node-a"}'
-        values: '50x9 85x19 95x29'
+        values: '50x9 85x19 95x29 85x19'
       - series: 'kube_persistentvolumeclaim_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-orders-1", label_apps_cozystack_io_application_kind="Postgres", label_apps_cozystack_io_application_name="orders", pod="kube-state-metrics-0"}'
-        values: '1x60'
+        values: '1x80'
       # Not a managed service: the disk of a VM is the business of its owner.
       - series: 'kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="vm-disk-web", node="node-a"}'
         values: '1x60'
@@ -46,6 +46,36 @@ tests:
       - eval_time: 50m
         groupname: managed-services
         alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-orders-1
+              application_kind: Postgres
+              application_name: orders
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/postgres-orders-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume postgres-orders-1 of Postgres tenant-a/orders is 95% full.
+      # Half cleaned: the same alert goes on, it is not a new one.
+      - eval_time: 62m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-orders-1
+              application_kind: Postgres
+              application_name: orders
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/postgres-orders-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume postgres-orders-1 of Postgres tenant-a/orders is 85% full.
       - eval_time: 40m
         groupname: managed-services
         alertname: ManagedServiceDiskAlmostFull
@@ -79,6 +109,19 @@ tests:
       - eval_time: 10m
         groupname: managed-services
         alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-billing-1
+              application_kind: Postgres
+              application_name: billing
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/postgres-billing-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume postgres-billing-1 of Postgres tenant-a/billing is 92.63% full.
       - eval_time: 10m
         groupname: managed-services
         alertname: ManagedServiceDiskAlmostFull
@@ -233,4 +276,42 @@ tests:
               exported_instance: tenant-a/mongodb-docs-rs0-1
             exp_annotations:
               summary: A replica of a managed service is unavailable.
-              description: Pod mongodb-docs-rs0-1 of MongoDB tenant-a/docs has not been ready for 15 minutes.
+              description: Pod mongodb-docs-rs0-1 of MongoDB tenant-a/docs has not been ready, or only for moments, for 15 minutes.
+
+  - name: a pod in a crash loop is down, a pod that came back is not
+    interval: 1m
+    input_series:
+      # Ready for a minute in every six.
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-0", condition="true"}'
+        values: '1x19 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-0", phase="Running"}'
+        values: '1x61'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-0", label_apps_cozystack_io_application_kind="Redis", label_apps_cozystack_io_application_name="cart"}'
+        values: '1x61'
+      # Down for 11 minutes, ready since.
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-1", condition="true"}'
+        values: '1x19 0x10 1x30'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-1", phase="Running"}'
+        values: '1x61'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-1", label_apps_cozystack_io_application_kind="Redis", label_apps_cozystack_io_application_name="cart"}'
+        values: '1x61'
+    alert_rule_test:
+      - eval_time: 30m
+        groupname: managed-services
+        alertname: ManagedServiceReplicaUnavailable
+      - eval_time: 59m
+        groupname: managed-services
+        alertname: ManagedServiceReplicaUnavailable
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              pod: rfr-redis-cart-0
+              application_kind: Redis
+              application_name: cart
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/rfr-redis-cart-0
+            exp_annotations:
+              summary: A replica of a managed service is unavailable.
+              description: Pod rfr-redis-cart-0 of Redis tenant-a/cart has not been ready, or only for moments, for 15 minutes.
