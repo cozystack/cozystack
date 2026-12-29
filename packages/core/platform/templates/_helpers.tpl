@@ -703,6 +703,31 @@ clusterDNS follows the kubeadm convention, the service network's address plus
 {{- end -}}
 {{- end }}
 
+{{- /*
+  Without the migration hook nothing moves a tenant cluster or pool off v1.31,
+  which the charts of this release refuse. Releases are matched the way the
+  migration that moves them matches them.
+*/ -}}
+{{- define "cozystack.platform.kubernetesV131Guard" -}}
+{{- if not .Values.migrations.enabled -}}
+{{- $releases := lookup "helm.toolkit.fluxcd.io/v2" "HelmRelease" "" "" -}}
+{{- $stale := list -}}
+{{- range (and (kindIs "map" $releases) (kindIs "slice" (get $releases "items")) | ternary (get $releases "items") list) -}}
+{{- $meta := dig "metadata" dict . -}}
+{{- $kind := has (dig "labels" "apps.cozystack.io/application.kind" "" $meta) (list "Kubernetes" "KubernetesNodes") -}}
+{{- $chartRef := has (dig "spec" "chartRef" "name" "" .) (list "cozystack-kubernetes-application-kubevirt-kubernetes" "cozystack-kubernetes-nodes-application-kubevirt-kubernetes-nodes") -}}
+{{- $chart := has (dig "spec" "chart" "spec" "chart" "" .) (list "kubernetes" "kubernetes-nodes") -}}
+{{- $values := dig "spec" "values" dict . -}}
+{{- if and (or $kind $chartRef $chart) (kindIs "map" $values) (eq (printf "%v" (get $values "version")) "v1.31") -}}
+{{- $stale = append $stale (printf "%v/%v" (get $meta "namespace") (get $meta "name")) -}}
+{{- end -}}
+{{- end -}}
+{{- if $stale -}}
+{{- fail (printf "Tenant Kubernetes v1.31 is no longer offered, and these HelmReleases are still on it: %s. This platform variant runs no migration hook to move them, so the platform does not upgrade until each is raised to v1.32, every cluster before its pools." (join ", " $stale)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{/*
 Prints "true" when the cozystack.gpu-operator package is enabled: listed in
 bundles.enabledPackages and not in bundles.disabledPackages, which wins.

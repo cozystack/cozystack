@@ -534,26 +534,6 @@ tests:
             - "--requestheader-uid-headers=X-Remote-Uid"
         documentIndex: 1
 
-  - it: v1.31 renders neither the uid header flag nor the feature gate
-    # --requestheader-uid-headers does not exist on v1.31 and an unknown flag is
-    # fatal to the apiserver, so aggregated UID is unavailable there by upstream
-    # limitation.
-    release:
-      name: kubernetes-app
-      namespace: tenant-foo
-    template: templates/cluster.yaml
-    set:
-      _cluster.oidc-enabled: "true"
-      _cluster.root-host: example.org
-      oidc.mode: System
-      version: "v1.31"
-    asserts:
-      - equal:
-          path: spec.apiServer.extraArgs
-          value:
-            - "--authentication-config=/etc/kubernetes/authentication-config/config.yaml"
-        documentIndex: 1
-
   - it: CustomConfig mode gets the same uid header flag as System
     release:
       name: kubernetes-app
@@ -1136,8 +1116,8 @@ tests:
             - "--requestheader-uid-headers=X-Remote-Uid"
         documentIndex: 1
 
-  - it: leaves a user feature-gates entry disabling the gate alone on v1.31
-    # v1.31 renders no header flag, so the operator's opt-out collides with
+  - it: leaves a user feature-gates entry disabling the gate alone on v1.32
+    # v1.32 renders no header flag, so the operator's opt-out collides with
     # nothing and must pass through untouched.
     release:
       name: kubernetes-app
@@ -1147,7 +1127,7 @@ tests:
       _cluster.oidc-enabled: "true"
       _cluster.root-host: example.org
       oidc.mode: System
-      version: "v1.31"
+      version: "v1.32"
       controlPlane.apiServer.extraArgs:
         - "--feature-gates=RemoteRequestHeaderUID=false"
     asserts:
@@ -1179,8 +1159,8 @@ tests:
             - "--requestheader-uid-headers=X-Remote-Uid"
         documentIndex: 1
 
-  - it: leaves user uid-headers and feature-gates entries alone on v1.31
-    # No guard fires on v1.31: the chart renders nothing of its own there, so a
+  - it: leaves user uid-headers and feature-gates entries alone on v1.32
+    # No guard fires on v1.32: the chart renders nothing of its own there, so a
     # user entry cannot collide with it.
     release:
       name: kubernetes-app
@@ -1190,7 +1170,7 @@ tests:
       _cluster.oidc-enabled: "true"
       _cluster.root-host: example.org
       oidc.mode: System
-      version: "v1.31"
+      version: "v1.32"
       controlPlane.apiServer.extraArgs:
         - "--requestheader-uid-headers=X-Custom-Uid"
         - "--feature-gates=Foo=true"
@@ -1205,7 +1185,7 @@ tests:
 
   - it: leaves a v1.32 opt-out beside a header entry alone
     # Below the floor the UID guards do not run, so an entry the apiserver
-    # refuses passes through untouched, as on v1.31.
+    # refuses passes through untouched.
     release:
       name: kubernetes-app
       namespace: tenant-foo
@@ -2217,7 +2197,7 @@ tests:
       _cluster.oidc-enabled: "true"
       _cluster.root-host: example.org
       oidc.mode: System
-      version: "v1.31"
+      version: "v1.32"
       controlPlane.apiServer.extraArgs:
         - "--emulated-version=1.31.2"
     asserts:

@@ -11,17 +11,6 @@ release:
   namespace: tenant-test
 
 tests:
-  - it: selects the Kubernetes 1.31 autoscaler
-    set:
-      version: v1.31
-    documentSelector:
-      path: kind
-      value: Deployment
-    asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].image
-          pattern: '/cluster-autoscaler-v1\.31:'
-
   - it: selects the Kubernetes 1.32 autoscaler
     set:
       version: v1.32

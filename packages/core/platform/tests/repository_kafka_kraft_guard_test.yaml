@@ -139,7 +139,7 @@ tests:
   - it: renders the repository when Strimzi is not installed
     kubernetesProvider:
       scheme: *scheme
-      objects: [*source]
+      objects: [*source, *unrelatedRelease]
     asserts:
       - containsDocument:
           apiVersion: source.toolkit.fluxcd.io/v1

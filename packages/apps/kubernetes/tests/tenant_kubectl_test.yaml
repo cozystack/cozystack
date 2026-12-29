@@ -22,14 +22,14 @@ tests:
     values:
       - values/oidc-system.yaml
     set:
-      version: v1.31
+      version: v1.32
     asserts:
       - notMatchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: ':1\.31\.'
+          pattern: ':1\.32\.'
       - matchRegex:
           path: spec.template.spec.initContainers[0].image
-          pattern: ':1\.31\.[0-9]+'
+          pattern: ':1\.32\.[0-9]+'
       - equal:
           path: spec.template.spec.initContainers[0].command
           value: [/bin/sh, -ec, 'cp /usr/bin/kubectl /tenant-bin/kubectl']
@@ -141,7 +141,7 @@ tests:
       path: kind
       value: Job
     set:
-      version: v1.31
+      version: v1.33
       substrate: proxmox
       _namespace:
         etcd: etcd-test
@@ -159,10 +159,10 @@ tests:
     asserts:
       - notMatchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: ':1\.31\.'
+          pattern: ':1\.33\.'
       - matchRegex:
           path: spec.template.spec.initContainers[0].image
-          pattern: ':1\.31\.[0-9]+'
+          pattern: ':1\.33\.[0-9]+'
       - equal:
           path: spec.template.spec.initContainers[0].command
           value: [/bin/sh, -ec, 'cp /usr/bin/kubectl /tenant-bin/kubectl']
