@@ -1,4 +1,4 @@
-suite: primaryNetwork puts MongoDB in a VPC
+suite: vpc puts MongoDB in a VPC
 
 templates:
   - templates/mongodb.yaml
@@ -17,7 +17,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     documentSelector:
       path: kind
@@ -38,7 +38,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
       sharding: true
       shardingConfig:
@@ -84,7 +84,7 @@ tests:
           path: spec.sharding.mongos.expose.annotations["sdn.cozystack.io/vpc"]
           value: virtualprivatecloud-net-a
 
-  - it: leaves the pods on the default network without primaryNetwork
+  - it: leaves the pods on the default network without vpc
     documentSelector:
       path: kind
       value: PerconaServerMongoDB
@@ -98,7 +98,7 @@ tests:
 
   - it: refuses a VPC on a cluster without cozyplane
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - failedTemplate:
@@ -109,7 +109,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     kubernetesProvider:
       scheme:
@@ -130,14 +130,14 @@ tests:
               - name: rs0
     asserts:
       - failedTemplate:
-          errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
+          errorPattern: "can only be set when the application is created: it runs on the default network and this change asks for it to run in VirtualPrivateCloud net-a"
 
   - it: keeps a running cluster in its VPC
     capabilities:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     kubernetesProvider:
       scheme:
@@ -169,7 +169,7 @@ tests:
       sharding: true
       shardingConfig:
         shards: []
-      primaryNetwork:
+      vpc:
         name: net-a
     kubernetesProvider:
       scheme:

@@ -19,7 +19,7 @@ type Config struct {
 type ConfigSpec struct {
 	// VirtualPrivateCloud the MongoDB pods run in. The Services of the replica sets get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. Set it when the application is created: it cannot be changed afterwards. With `external: true` the VPC must also admit load balancer traffic (`gateway.ingressLoadBalancer`). Needs the cozyplane networking variant.
 	// +kubebuilder:default:={}
-	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
+	Vpc VPC `json:"vpc,omitempty"`
 	// Number of MongoDB replicas in replica set.
 	// +kubebuilder:default:=3
 	Replicas int `json:"replicas"`
@@ -134,13 +134,6 @@ type DatabaseRoles struct {
 	Readonly []string `json:"readonly,omitempty"`
 }
 
-type Network struct {
-	// Name of a VirtualPrivateCloud in this namespace, without the "virtualprivatecloud-" prefix.
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
-	Name string `json:"name,omitempty"`
-}
-
 type Resources struct {
 	// CPU available to each replica.
 	Cpu resource.Quantity `json:"cpu,omitempty"`
@@ -175,6 +168,13 @@ type ShardingConfig struct {
 }
 
 type User struct {
+}
+
+type VPC struct {
+	// Name of a VirtualPrivateCloud in this namespace.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	Name string `json:"name,omitempty"`
 }
 
 // +kubebuilder:validation:Enum="t1.nano";"t1.micro";"t1.small";"t1.medium";"t1.large";"t1.xlarge";"t1.2xlarge";"t1.4xlarge";"c1.nano";"c1.micro";"c1.small";"c1.medium";"c1.large";"c1.xlarge";"c1.2xlarge";"c1.4xlarge";"s1.nano";"s1.micro";"s1.small";"s1.medium";"s1.large";"s1.xlarge";"s1.2xlarge";"s1.4xlarge";"u1.nano";"u1.micro";"u1.small";"u1.medium";"u1.large";"u1.xlarge";"u1.2xlarge";"u1.4xlarge";"m1.nano";"m1.micro";"m1.small";"m1.medium";"m1.large";"m1.xlarge";"m1.2xlarge";"m1.4xlarge";"nano";"micro";"small";"medium";"large";"xlarge";"2xlarge"

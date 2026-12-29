@@ -6,14 +6,14 @@
   pods' addresses in the VPC. The operator puts expose.annotations on the
   headless Service whether or not expose is enabled.
 */}}
-{{- $vpcAnnotation := include "cozy-lib.primaryNetwork.annotation" $ }}
+{{- $vpcAnnotation := include "cozy-lib.vpc.annotation" $ }}
 {{- $livePSMDB := lookup "psmdb.percona.com/v1" "PerconaServerMongoDB" .Release.Namespace .Release.Name }}
 {{- /* A sharded cluster may have no shard yet; mongos is in the VPC all the same. */}}
 {{- $liveVPC := dig "spec" "sharding" "mongos" "annotations" "sdn.cozystack.io/vpc" "" ($livePSMDB | default dict) }}
 {{- with dig "spec" "replsets" list ($livePSMDB | default dict) }}
 {{- $liveVPC = dig "annotations" "sdn.cozystack.io/vpc" "" (first .) }}
 {{- end }}
-{{- include "cozy-lib.primaryNetwork.validate" (list $ $livePSMDB $liveVPC) }}
+{{- include "cozy-lib.vpc.validate" (list $ $livePSMDB $liveVPC) }}
 {{- if and .Values.backup.useSystemBucket (not .Values.backup.enabled) }}
 {{- fail "mongodb: backup.useSystemBucket=true requires backup.enabled=true: the percona-backup-mongodb agents only run when backups are enabled, so this combination renders a cluster that can never service a BackupJob. Set backup.enabled=true (or drop useSystemBucket). See https://cozystack.io/docs/v1/operations/services/backup-classes/." }}
 {{- end }}
