@@ -108,7 +108,7 @@ spec:
         description: "Namespace {{`{{ $labels.namespace }}`}} Job {{`{{ $labels.job }}`}} Pod {{`{{ $labels.pod }}`}} Replica is failing to replicate"
         summary: "Checks if the replica is failing to replicate"
       expr: |-
-        sum by (namespace, job) (cnpg_pg_replication_in_recovery{job="{{ $job }}"}) - sum by (namespace, job) (cnpg_pg_replication_is_wal_receiver_up{job="{{ $job }}"}) > 0
+        sum by (namespace, job, pod) (cnpg_pg_replication_in_recovery{job="{{ $job }}"}) - sum by (namespace, job, pod) (cnpg_pg_replication_is_wal_receiver_up{job="{{ $job }}"}) > 0
       for: 5m
       keep_firing_for: 15m
       labels:

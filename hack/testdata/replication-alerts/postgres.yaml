@@ -31,7 +31,7 @@ tests:
         groupname: postgres-orders-cnpg
         alertname: ReplicaFailingReplication
         exp_alerts:
-          - exp_labels: {namespace: tenant-a, job: tenant-a/postgres-orders, severity: warning, application_kind: Postgres, application_name: orders}
+          - exp_labels: {namespace: tenant-a, job: tenant-a/postgres-orders, pod: postgres-orders-2, severity: warning, application_kind: Postgres, application_name: orders}
             exp_annotations:
               summary: Checks if the replica is failing to replicate
-              description: Namespace tenant-a Job tenant-a/postgres-orders Pod  Replica is failing to replicate
+              description: Namespace tenant-a Job tenant-a/postgres-orders Pod postgres-orders-2 Replica is failing to replicate
