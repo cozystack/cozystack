@@ -21,15 +21,17 @@ set:
   _cluster:
     scheduling:
       dedicatedNodesForWindowsVMs: "false"
-  primaryNetwork:
-    name: front
+  primaryInterface:
+    vpc:
+      name: front
     extraAddresses:
       - name: web
         ip: 10.10.0.8
       - name: mail
         ip: 10.10.0.9
-  networks:
-    - name: back
+  additionalInterfaces:
+    - vpc:
+        name: back
       extraAddresses:
         - name: db
           ip: 10.20.0.8
@@ -38,16 +40,23 @@ tests:
   - it: attaches each interface to its own security groups and no further address to any
     template: templates/portclaim.yaml
     set:
-      primaryNetwork:
-        name: front
-        securityGroups: [web, internal]
+      primaryInterface:
+        vpc:
+          name: front
+          securityGroups:
+            - web
+            - internal
         extraAddresses:
-          - {name: web, ip: 10.10.0.8}
-      networks:
-        - name: back
-          securityGroups: [db]
+          - name: web
+            ip: 10.10.0.8
+      additionalInterfaces:
+        - vpc:
+            name: back
+            securityGroups:
+              - db
           extraAddresses:
-            - {name: db, ip: 10.20.0.8}
+            - name: db
+              ip: 10.20.0.8
     asserts:
       - hasDocuments:
           count: 4
@@ -133,10 +142,11 @@ tests:
   - it: renders no child claim without extra addresses
     template: templates/portclaim.yaml
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses: []
-      networks: []
+      additionalInterfaces: []
     asserts:
       - hasDocuments:
           count: 1
@@ -144,29 +154,40 @@ tests:
   - it: refuses more than 8 addresses on an interface
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses:
-          - {name: a1, ip: 10.10.0.11}
-          - {name: a2, ip: 10.10.0.12}
-          - {name: a3, ip: 10.10.0.13}
-          - {name: a4, ip: 10.10.0.14}
-          - {name: a5, ip: 10.10.0.15}
-          - {name: a6, ip: 10.10.0.16}
-          - {name: a7, ip: 10.10.0.17}
-          - {name: a8, ip: 10.10.0.18}
-          - {name: a9, ip: 10.10.0.19}
+          - name: a1
+            ip: 10.10.0.11
+          - name: a2
+            ip: 10.10.0.12
+          - name: a3
+            ip: 10.10.0.13
+          - name: a4
+            ip: 10.10.0.14
+          - name: a5
+            ip: 10.10.0.15
+          - name: a6
+            ip: 10.10.0.16
+          - name: a7
+            ip: 10.10.0.17
+          - name: a8
+            ip: 10.10.0.18
+          - name: a9
+            ip: 10.10.0.19
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.extraAddresses lists 9 addresses; cozyplane adds at most 8 to an interface'
+          errorPattern: 'primaryInterface\.extraAddresses lists 9 addresses; cozyplane adds at most 8 to an interface'
 
   # An address claim's name has one part more than an interface claim's, so
   # an address named after a network takes no claim name anyone else uses.
   - it: names an address after a network without a clash
     template: templates/portclaim.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           extraAddresses:
             - name: front
               ip: 10.20.0.8
@@ -177,8 +198,9 @@ tests:
   - it: refuses one address name twice on an interface
     template: templates/vm.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           extraAddresses:
             - name: web
               ip: 10.20.0.8
@@ -186,19 +208,20 @@ tests:
               ip: 10.20.0.9
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses\[1\] repeats the name "web" of networks\[0\]\.extraAddresses\[0\]'
+          errorPattern: 'additionalInterfaces\[0\]\.extraAddresses\[1\] repeats the name "web" of additionalInterfaces\[0\]\.extraAddresses\[0\]'
 
   - it: refuses an address that is not canonical
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses:
           - name: web
             ip: 010.10.0.9
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.extraAddresses\[0\]\.ip \(010\.10\.0\.9\) must be'
+          errorPattern: 'primaryInterface\.extraAddresses\[0\]\.ip \(010\.10\.0\.9\) must be'
 
   # An EndpointAttachment binds a public address to a further address by
   # naming its claim, and binds a claim only to the application its labels

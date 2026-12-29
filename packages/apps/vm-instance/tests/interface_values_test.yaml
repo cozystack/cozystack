@@ -1,0 +1,147 @@
+suite: vm-instance reads its interfaces from primaryInterface and additionalInterfaces
+
+release:
+  name: test-vm
+  namespace: tenant-test
+templates:
+  - templates/vm.yaml
+set:
+  fullnameOverride: test-vm
+  instanceType: ""
+  instanceProfile: ""
+  resources:
+    cpu: 1
+    sockets: 1
+    memory: 1Gi
+  _cluster:
+    scheduling:
+      dedicatedNodesForWindowsVMs: "false"
+tests:
+  - it: attaches an additional interface to a NetworkAttachmentDefinition without cozyplane
+    set:
+      additionalInterfaces:
+        - networkAttachment: subnet-84dbec17
+    asserts:
+      - equal:
+          path: spec.template.spec.networks[1]
+          value:
+            name: subnet-84dbec17
+            multus:
+              networkName: tenant-test/subnet-84dbec17
+      - equal:
+          path: spec.template.spec.domain.devices.interfaces[1].name
+          value: subnet-84dbec17
+
+  - it: takes the route table of the pod interface from primaryInterface.vpc
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryInterface:
+        vpc:
+          name: mynet
+          routeTable: to-internet
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["sdn.cozystack.io/route-table"]
+          value: to-internet
+
+  # An ignored key would put the VM's pod interface on the default network
+  # and delete its claim, so each key the chart stopped reading is refused.
+  - it: refuses the networks key it no longer reads
+    set:
+      networks:
+        - name: mynet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the release sets networks: values this chart no longer reads'
+
+  - it: refuses the subnets key it no longer reads
+    set:
+      subnets:
+        - name: mynet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the release sets subnets: values this chart no longer reads'
+
+  - it: refuses primaryNetwork and the top-level routeTable it no longer reads
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      primaryNetwork:
+        name: mynet
+      routeTable: to-internet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the release sets primaryNetwork, routeTable: values this chart no longer reads'
+
+  - it: accepts the old keys left empty
+    set:
+      networks: []
+      subnets: []
+      routeTable: ""
+      primaryNetwork: {}
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.networks
+          count: 1
+
+  - it: refuses a VirtualPrivateCloud on an additional interface without cozyplane
+    set:
+      additionalInterfaces:
+        - vpc:
+            name: mynet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'additionalInterfaces\[0\]\.vpc\.name attaches the interface to a cozyplane VPC, but the cluster does not serve sdn\.cozystack\.io'
+
+  - it: refuses a NetworkAttachmentDefinition on cozyplane
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      additionalInterfaces:
+        - networkAttachment: subnet-84dbec17
+    asserts:
+      - failedTemplate:
+          errorPattern: 'additionalInterfaces\[0\]\.networkAttachment names a NetworkAttachmentDefinition, which the cozyplane networking variant does not attach'
+
+  - it: refuses an interface that names both a VPC and a NetworkAttachmentDefinition
+    set:
+      additionalInterfaces:
+        - vpc:
+            name: mynet
+          networkAttachment: subnet-84dbec17
+    asserts:
+      - failedTemplate:
+          errorPattern: 'additionalInterfaces\[0\] sets both vpc\.name \(mynet\) and networkAttachment \(subnet-84dbec17\)'
+
+  - it: refuses an interface that names nothing
+    set:
+      additionalInterfaces:
+        - ip: 10.0.0.5
+    asserts:
+      - failedTemplate:
+          errorPattern: 'additionalInterfaces\[0\] names nothing to attach to'
+
+  - it: refuses a route table on an additional interface
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      additionalInterfaces:
+        - vpc:
+            name: mynet
+            routeTable: to-internet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'additionalInterfaces\[0\]\.vpc\.routeTable is set, but cozyplane routes an additional interface by its VPC''s default table'
+
+  - it: refuses a NetworkAttachmentDefinition on the pod interface
+    set:
+      primaryInterface:
+        networkAttachment: subnet-84dbec17
+    asserts:
+      - failedTemplate:
+          errorPattern: 'primaryInterface\.networkAttachment is set, but the VM''s pod interface attaches to the default network or to a VirtualPrivateCloud'

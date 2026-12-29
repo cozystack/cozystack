@@ -50,39 +50,43 @@ const (
 type portClaimResource struct {
 	// Name of the PortClaim.
 	Name string `json:"name"`
-	// Network is the VMInstance network (spec.networks[].name) the claim serves.
+	// Network is the VirtualPrivateCloud (vpc.name of the interface) the claim
+	// serves.
 	Network string `json:"network"`
 	IP      string `json:"ip,omitempty"`
 	MAC     string `json:"mac,omitempty"`
 	// Pinned records that the VMInstance values at backup time set
-	// networks[].ip for this network: the address is the user's, and the
+	// the interface's ip: the address is the user's, and the
 	// restored values name it again. A Backup taken before this was recorded
 	// reads as not pinned.
 	Pinned bool `json:"pinned,omitempty"`
 }
 
-// vmNetwork is one entry of a VMInstance's spec.networks.
+// vmNetwork is the VirtualPrivateCloud of one interface of a VMInstance.
 type vmNetwork struct {
 	Name string
 	// IP is the address the values pin, empty to let the network assign one.
 	IP string
 }
 
-// vmNetworks returns the networks of a VMInstance in order, the first being
-// the primary interface. spec.subnets is the deprecated spelling the chart
-// still falls back to.
+// vmNetworks returns the VPCs a VMInstance's interfaces attach to, that of
+// the pod interface (spec.primaryInterface) first, then those of
+// spec.additionalInterfaces. An interface on the default network or on a
+// NetworkAttachmentDefinition has no PortClaim and is left out.
 func vmNetworks(app *unstructured.Unstructured) []vmNetwork {
-	list, found, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
-	if !found || len(list) == 0 {
-		list, _, _ = unstructured.NestedSlice(app.Object, "spec", "subnets")
+	var interfaces []any
+	if primary, found, _ := unstructured.NestedMap(app.Object, "spec", "primaryInterface"); found {
+		interfaces = append(interfaces, primary)
 	}
+	additional, _, _ := unstructured.NestedSlice(app.Object, "spec", "additionalInterfaces")
+	interfaces = append(interfaces, additional...)
 	var networks []vmNetwork
-	for _, item := range list {
+	for _, item := range interfaces {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if name, ok := m["name"].(string); ok && name != "" {
+		if name, _, _ := unstructured.NestedString(m, "vpc", "name"); name != "" {
 			ip, _ := m["ip"].(string)
 			networks = append(networks, vmNetwork{Name: name, IP: ip})
 		}

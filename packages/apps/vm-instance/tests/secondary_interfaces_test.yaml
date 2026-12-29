@@ -1,7 +1,7 @@
 suite: a cozyplane VM joins further VPCs through secondary interfaces
 
-# primaryNetwork puts the pod interface in a VPC, joined by annotation. Each
-# entry of networks is a bridge interface on a multus network whose name is the
+# primaryInterface puts the pod interface in a VPC, joined by annotation. Each
+# entry of additionalInterfaces is a bridge interface on a multus network whose name is the
 # VPC: KubeVirt copies it into the pod's networks annotation and the cozyplane
 # CNI attaches it, with no NetworkAttachmentDefinition. Each secondary
 # interface keeps its identity through a PortClaim of its own, listed on the
@@ -23,15 +23,18 @@ set:
   _cluster:
     scheduling:
       dedicatedNodesForWindowsVMs: "false"
-  primaryNetwork:
-    name: front
+  primaryInterface:
+    vpc:
+      name: front
     ip: 10.10.0.5
-  networks:
-    - name: back
+  additionalInterfaces:
+    - vpc:
+        name: back
       ip: 10.20.0.5
-    - name: storage
+    - vpc:
+        name: storage
 tests:
-  - it: keeps primaryNetwork on the pod interface
+  - it: keeps the VPC of primaryInterface on the pod interface
     template: templates/vm.yaml
     asserts:
       - equal:
@@ -79,10 +82,10 @@ tests:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
           value: test-vm.back,test-vm.storage
 
-  - it: keeps the pod interface on the default network without primaryNetwork
+  - it: keeps the pod interface on the default network without a VPC in primaryInterface
     template: templates/vm.yaml
     set:
-      primaryNetwork: null
+      primaryInterface: null
     asserts:
       - notExists:
           path: spec.template.metadata.annotations["sdn.cozystack.io/vpc"]
@@ -94,17 +97,18 @@ tests:
   - it: falls back to a hashed name when the readable one is too long
     template: templates/vm.yaml
     set:
-      networks:
-        - name: a-network-whose-name-is-as-long-as-a-label-may-get-in-kubernetes
+      additionalInterfaces:
+        - vpc:
+            name: a-network-whose-name-is-as-long-as-a-label-may-get-in-kubernetes
     asserts:
       - matchRegex:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
           pattern: ^test-vm-[0-9a-f]{10}$
 
-  - it: lists no secondary claims without networks
+  - it: lists no secondary claims without additional interfaces
     template: templates/vm.yaml
     set:
-      networks: []
+      additionalInterfaces: []
     asserts:
       - notExists:
           path: metadata.annotations
@@ -167,66 +171,87 @@ tests:
   - it: checks the address of a secondary network like the primary one
     template: templates/vm.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.05
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip \(10\.20\.0\.05\) must be an IPv4 or IPv6 address'
+          errorPattern: 'additionalInterfaces\[0\]\.ip \(10\.20\.0\.05\) must be an IPv4 or IPv6 address'
 
   - it: refuses a secondary network named after the pod interface
     template: templates/vm.yaml
     set:
-      networks:
-        - name: default
+      additionalInterfaces:
+        - vpc:
+            name: default
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\] is named default'
+          errorPattern: 'additionalInterfaces\[0\] attaches to default, which is the name of the VM''s pod interface'
 
   - it: refuses a secondary network in the VPC of the pod interface
     template: templates/vm.yaml
     set:
-      networks:
-        - name: front
+      additionalInterfaces:
+        - vpc:
+            name: front
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\] repeats network "front", already in primaryNetwork'
+          errorPattern: 'additionalInterfaces\[0\] repeats VirtualPrivateCloud "front", already in primaryInterface'
 
   # KubeVirt refuses an interface name with a dot, after the VM is created.
   # The schema refuses it when the VM is written.
   - it: refuses a network name KubeVirt cannot use as an interface name
     template: templates/vm.yaml
     set:
-      networks:
-        - name: back.net
+      additionalInterfaces:
+        - vpc:
+            name: back.net
     asserts:
       - failedTemplate:
-          errorPattern: "/networks/0/name.: 'back.net' does not match pattern"
+          errorPattern: "/additionalInterfaces/0/vpc/name.: 'back.net' does not match pattern"
 
-  - it: refuses more networks than cozyplane attaches
+  - it: refuses more additional interfaces than cozyplane attaches
     template: templates/vm.yaml
     set:
-      networks:
-        - {name: n0}
-        - {name: n1}
-        - {name: n2}
-        - {name: n3}
-        - {name: n4}
-        - {name: n5}
-        - {name: n6}
-        - {name: n7}
-        - {name: n8}
-        - {name: n9}
-        - {name: n10}
-        - {name: n11}
-        - {name: n12}
-        - {name: n13}
-        - {name: n14}
-        - {name: n15}
-        - {name: n16}
+      additionalInterfaces:
+        - vpc:
+            name: n0
+        - vpc:
+            name: n1
+        - vpc:
+            name: n2
+        - vpc:
+            name: n3
+        - vpc:
+            name: n4
+        - vpc:
+            name: n5
+        - vpc:
+            name: n6
+        - vpc:
+            name: n7
+        - vpc:
+            name: n8
+        - vpc:
+            name: n9
+        - vpc:
+            name: n10
+        - vpc:
+            name: n11
+        - vpc:
+            name: n12
+        - vpc:
+            name: n13
+        - vpc:
+            name: n14
+        - vpc:
+            name: n15
+        - vpc:
+            name: n16
     asserts:
       - failedTemplate:
-          errorPattern: 'at most 16 additional interfaces, got 17 networks'
+          errorPattern: 'at most 16 additional interfaces, got 17'
 
   # An EndpointAttachment names any of the VM's claims, and binds one only to
   # the application its labels name.
@@ -235,8 +260,9 @@ tests:
     release:
       name: vm-instance-box
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
     documentSelector:
       path: metadata.name
       value: test-vm.back

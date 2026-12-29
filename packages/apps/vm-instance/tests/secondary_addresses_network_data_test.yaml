@@ -25,8 +25,9 @@ set:
   _cluster:
     scheduling:
       dedicatedNodesForWindowsVMs: "false"
-  primaryNetwork:
-    name: front
+  primaryInterface:
+    vpc:
+      name: front
     extraAddresses:
       - name: web
         ip: 10.10.0.7
@@ -107,9 +108,10 @@ tests:
   - it: matches a new interface by the MAC the chart asks for on its claim
     template: templates/secret-network-config.yaml
     set:
-      primaryNetwork: null
-      networks:
-        - name: back
+      primaryInterface: null
+      additionalInterfaces:
+        - vpc:
+            name: back
           extraAddresses:
             - name: web
               ip: 10.20.0.9
