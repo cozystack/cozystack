@@ -24,7 +24,7 @@
 # The tests below pin the links that are cheap to assert and expensive to lose:
 #
 #   1. open-pr survives a failed changelog job (the non-blocking guarantee).
-#   2. The AI step is the ONLY thing allowed to fail silently.
+#   2. Only generation and its diagnostics may fail without blocking promotion.
 #   3. finalize reads the changelog file as the release body.
 #   3b. finalize and update-releasenotes share the 100000-byte body limit, and
 #      the sync fires on the release notes too.
@@ -139,22 +139,11 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
   return 0
 }
 
-# 2. continue-on-error is a blast radius, not a convenience. It belongs on the AI
-#    invocation and nowhere else: on a verification or commit step it would let a
-#    broken changelog through as if it were fine. The generation steps now live in
-#    the reusable changelog-generate.yaml, so that is where this is pinned.
-@test "only the AI generation step is allowed to fail silently" {
+# Verification and release artifact uploads must still fail the job on error.
+@test "only generation and its diagnostics may fail without blocking promotion" {
   block="$(job_block changelog "$GENERATE")"
-  [ -n "$block" ] || { echo "Could not locate the changelog job in $GENERATE" >&2; exit 1; }
-
-  # Only one step may legitimately fail without failing the job:
-  #
-  #   Generate changelog using AI            — the whole point of non-blocking.
-  #
-  # Anywhere else it would let an unvalidated or missing changelog through as if
-  # it were fine — in particular on Verify, which is the gate that decides whether
-  # a fragment becomes the release body.
-  allowed="Generate changelog using AI"
+  [ -n "$block" ]
+  allowed="Generate changelog using AI|Upload changelog diagnostics"
 
   offenders="$(printf '%s\n' "$block" | awk -v allowed="$allowed" '
     /^      - name: / {
@@ -734,4 +723,19 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
     echo "changelog-rc's commit job no longer downloads the artifact by the changelog-vX.Y.Z name." >&2
     exit 1
   }
+}
+
+@test "RC and tag generation use repository settings and keep diagnostics separate" {
+  for workflow in "$GENERATE" "$TAGS"; do
+    steps=$(yq '.jobs[].steps[] | select(.id == "generate" and .name == "Generate changelog using AI") | .env' "$workflow")
+    for key in CHANGELOG_MODEL CHANGELOG_REASONING_EFFORT CHANGELOG_REVIEW_MODEL CHANGELOG_REVIEW_REASONING_EFFORT; do
+      [ "$(echo "$steps" | yq ".$key")" = "\${{ vars.$key }}" ]
+    done
+    upload=$(yq '.jobs[].steps[] | select(.name == "Upload changelog diagnostics")' "$workflow")
+    [ "$(echo "$upload" | yq '.with.path')" = "$(echo "$steps" | yq '.CHANGELOG_DEBUG_DIR')" ]
+    [[ "$(echo "$upload" | yq '.with.name')" == changelog-debug-v* ]]
+    [ "$(echo "$upload" | yq '.with.retention-days')" = 7 ]
+    [ "$(echo "$upload" | yq '.continue-on-error')" = true ]
+    [ "$(echo "$upload" | yq '.if')" = "always() && (steps.generate.outcome == 'success' || steps.generate.outcome == 'failure')" ]
+  done
 }

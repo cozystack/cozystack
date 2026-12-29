@@ -868,17 +868,33 @@ jobs:
 
       - name: Load changelog helpers
         id: changelog_tools
-        uses: cozystack/release-tools/.github/actions/changelog@479471c4380003d409e9d4b2a1e6d012dfa07744
+        uses: cozystack/release-tools/.github/actions/changelog@3580e24694a4fd996ae809e4ffe4cf3ffab17641
 
       - name: Generate changelog using AI
+        id: generate
         if: steps.check_changelog.outputs.exists == 'false' && steps.check_changelog.outputs.at_tag == 'false'
-        timeout-minutes: ${{ endsWith(steps.tag.outputs.version, '.0') && 60 || 30 }}
-        uses: cozystack/release-tools/.github/actions/changelog@479471c4380003d409e9d4b2a1e6d012dfa07744
+        timeout-minutes: ${{ endsWith(steps.tag.outputs.version, '.0') && 62 || 32 }}
+        uses: cozystack/release-tools/.github/actions/changelog@3580e24694a4fd996ae809e4ffe4cf3ffab17641
+        env:
+          CHANGELOG_MODEL: ${{ vars.CHANGELOG_MODEL }}
+          CHANGELOG_REASONING_EFFORT: ${{ vars.CHANGELOG_REASONING_EFFORT }}
+          CHANGELOG_REVIEW_MODEL: ${{ vars.CHANGELOG_REVIEW_MODEL }}
+          CHANGELOG_REVIEW_REASONING_EFFORT: ${{ vars.CHANGELOG_REVIEW_REASONING_EFFORT }}
+          CHANGELOG_DEBUG_DIR: ${{ runner.temp }}/changelog-debug-v${{ steps.tag.outputs.version }}
         with:
           version: ${{ steps.tag.outputs.version }}
           upper: v${{ steps.tag.outputs.version }}
           read-token: ${{ steps.app-token-read.outputs.token }}
           copilot-token: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+
+      - name: Upload changelog diagnostics
+        if: always() && (steps.generate.outcome == 'success' || steps.generate.outcome == 'failure')
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changelog-debug-v${{ steps.tag.outputs.version }}
+          path: ${{ runner.temp }}/changelog-debug-v${{ steps.tag.outputs.version }}
+          retention-days: 7
 
       - name: Create changelog branch and commit
         if: steps.check_changelog.outputs.exists == 'false'

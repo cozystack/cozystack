@@ -54,7 +54,7 @@ The changelog for `vX.Y.Z` is produced by [`promote-rc.yaml`](../../.github/work
 
 The `changelog` job runs in parallel with `promote`, detached at the RC tag. It calls the pinned release-tools action with a read-only GitHub App token. The `open-pr` job owns the commit and PR and uses a separate write token.
 
-Generation is deliberately **non-blocking**: a Copilot outage or exhausted token quota must never block a release. Only the AI step carries `continue-on-error`, and `open-pr` is gated on `promote` alone (`if: !cancelled() && needs.promote.result == 'success'`) so the promote PR opens regardless. When the changelog is missing the PR body says so explicitly — that ⚠️ line is the signal to act on.
+Generation is deliberately **non-blocking**: a Copilot outage or exhausted token quota must never block a release. Generation and the diagnostic upload carry `continue-on-error`, and `open-pr` is gated on `promote` alone (`if: !cancelled() && needs.promote.result == 'success'`) so the promote PR opens regardless. When the changelog is missing the PR body says so explicitly — that ⚠️ line is the signal to act on.
 
 Recovery, in order of preference:
 
@@ -65,7 +65,7 @@ Recovery, in order of preference:
 Known failure modes:
 
 - Copilot quota exhausted (`COPILOT_GITHUB_TOKEN` 402). Refill or rotate, then re-dispatch.
-- Generation or review exceeded 30 minutes for a patch or 60 minutes for a minor. The workflow discards unverified drafts.
+- Generation or review exceeded 30 minutes for a patch or 60 minutes for a minor. The workflow excludes unverified drafts from the release artifact. Inspect the separate [diagnostic archive](../agents/changelog.md) for phase timings, review findings and intermediate drafts.
 - Output truncated or whitespace-only — caught by the `Verify changelog` step (`hack/validate-changelog.sh` in release-tools), which accepts either header convention (`# Cozystack vX.Y.Z` for a minor or `# vX.Y.Z (<date>)` for a patch), and requires the leading release-link comment pointing at `releases/tag/vX.Y.Z`, a `compare/...vX.Y.Z` link ending in this version, and at least one `## ` section — deliberately with no line-count floor, since a complete short patch changelog (v1.5.1 ships in 19 lines) must not be rejected as a fragment. It downgrades to the missing-changelog path rather than shipping a fragment as release notes.
 
 **`tags.yaml::generate-changelog` is the backstop.** It self-skips when the changelog is already on `main`. It earns its keep in two cases: generation failed during promotion, or the promote PR targeted `release-X.Y` so the file never reached `main`. Since the rc freeze the second case is **every** release, minor and patch alike — the promote PR always targets the release line (see [Regular Releases](./regular-releases.md#regular-releases)), which makes this backstop the only route by which a published changelog reaches `main`. In that case it **ports the reviewed file from the tag commit verbatim** rather than regenerating — a second AI pass there would spend quota and then overwrite already-published, already-reviewed release notes.
