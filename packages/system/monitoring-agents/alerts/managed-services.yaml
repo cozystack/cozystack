@@ -15,13 +15,19 @@ spec:
   - name: managed-services
     params: {}
     rules:
+    # Used and available do not add up to the capacity: the filesystem keeps a
+    # reserve which the service can not write to.
     - alert: ManagedServiceDiskFillingUp
       expr: |-
         (
           max by (cluster, namespace, persistentvolumeclaim) (
             kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
               /
-            kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics"}
+            (
+              kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
+                +
+              kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics"}
+            )
           ) > 0.8 <= 0.9
         )
         * on (cluster, namespace, persistentvolumeclaim) group_left (application_kind, application_name)
@@ -51,7 +57,11 @@ spec:
           max by (cluster, namespace, persistentvolumeclaim) (
             kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
               /
-            kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics"}
+            (
+              kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics"}
+                +
+              kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics"}
+            )
           ) > 0.9
         )
         * on (cluster, namespace, persistentvolumeclaim) group_left (application_kind, application_name)
