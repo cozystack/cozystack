@@ -342,7 +342,7 @@ empty when the cluster runs on the default network.
 */}}
 {{- define "kubernetes.vpc" -}}
 {{- if .Values.network -}}
-{{- fail "the release sets network: values this chart no longer reads. The VirtualPrivateCloud the cluster runs in is vpc.name, and its SecurityGroups are vpc.securityGroups. The platform upgrade moves the values of an existing cluster by itself, and until then the cluster runs as it is" -}}
+{{- fail "the release sets network: values this chart no longer reads. The VirtualPrivateCloud the cluster runs in is vpc.name, and its SecurityGroups are vpc.securityGroups. The platform upgrade and a restore from a backup move the values of an existing cluster by themselves; move any others by hand. Until they are moved the chart changes nothing" -}}
 {{- end -}}
 {{- with dig "name" "" (.Values.vpc | default dict) -}}
 {{- printf "virtualprivatecloud-%s" . -}}

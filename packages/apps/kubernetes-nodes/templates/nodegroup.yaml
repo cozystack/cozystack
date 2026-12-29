@@ -76,7 +76,7 @@
 {{- if .Values.network }}{{ $legacy = append $legacy "network" }}{{ end }}
 {{- if .Values.routeTable }}{{ $legacy = append $legacy "routeTable" }}{{ end }}
 {{- with $legacy }}
-{{-   fail (printf "the release sets %s: values this chart no longer reads. The VirtualPrivateCloud the pool's workers join is vpc.name, with its SecurityGroups in vpc.securityGroups and its route table in vpc.routeTable. The platform upgrade moves the values of an existing pool by itself, and until then the pool runs as it is" (join ", " .)) }}
+{{-   fail (printf "the release sets %s: values this chart no longer reads. The VirtualPrivateCloud the pool's workers join is vpc.name, with its SecurityGroups in vpc.securityGroups and its route table in vpc.routeTable. The platform upgrade and a restore from a backup move the values of an existing pool by themselves; move any others by hand. Until they are moved the chart changes nothing" (join ", " .)) }}
 {{- end }}
 {{- $vpc := "" }}
 {{- with dig "name" "" (.Values.vpc | default dict) }}

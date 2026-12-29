@@ -569,7 +569,7 @@ would drop the VM's network given the moved values, cannot say.
 {{-   if index $.Values $key }}{{ $legacy = append $legacy $key }}{{ end -}}
 {{- end -}}
 {{- with $legacy -}}
-{{-   fail (printf "the release sets %s: values this chart no longer reads. The VM's pod interface is primaryInterface, with its VirtualPrivateCloud in primaryInterface.vpc.name and its route table in primaryInterface.vpc.routeTable; every further interface is an entry of additionalInterfaces, which names a VirtualPrivateCloud in vpc.name or a NetworkAttachmentDefinition in networkAttachment. The platform upgrade moves the values of an existing VM by itself, and until then the VM runs as it is" (join ", " .)) -}}
+{{-   fail (printf "the release sets %s: values this chart no longer reads. The VM's pod interface is primaryInterface, with its VirtualPrivateCloud in primaryInterface.vpc.name and its route table in primaryInterface.vpc.routeTable; every further interface is an entry of additionalInterfaces, which names a VirtualPrivateCloud in vpc.name or a NetworkAttachmentDefinition in networkAttachment. The platform upgrade and a restore from a backup move the values of an existing VM by themselves; move any others by hand. Until they are moved the chart changes nothing" (join ", " .)) -}}
 {{- end -}}
 {{- $cozyplaneSDN := .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
 {{- $p := .Values.primaryInterface | default dict -}}

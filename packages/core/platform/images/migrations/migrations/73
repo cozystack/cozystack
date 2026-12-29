@@ -18,8 +18,13 @@
 # primaryNetwork. Both are read here. A first entry of networks is the pod
 # interface's VPC when the VM's own PortClaim, named after the release, pins
 # that VPC, and an additional interface when the claim pins another one or
-# none. A cozyplane VM without a claim, such as one restored or created from
-# old values, does not say which it is, and is left to its owner.
+# none. A cozyplane VM without a claim, such as one created from old values,
+# does not say which it is, and is left to its owner.
+#
+# A backup taken before this migration keeps the old keys. The backup
+# controller moves them as it restores one, by the same rules, in
+# internal/backupcontroller/legacy_network_values.go; a change here goes there
+# too, and a test there compares the two.
 #
 # When the values may move. A chart that reads the old keys ignores the new
 # ones: given moved values it renders the VM or the cluster outside its VPC,
@@ -49,19 +54,23 @@
 # checkout, with kubectl and jq:
 #   KUBECTL_CONTEXT=<management cluster> bash 73 finish
 #
-# Rolling the platform back to a version before this migration. Before the
-# rollback, while this version's charts are still installed, move the values
-# back:
-#   KUBECTL_CONTEXT=<management cluster> bash 73 revert
-# Stop first whatever else writes these applications, such as GitOps or a
-# controller that follows the published schema, until the rollback is over:
-# new keys written after the revert reach the old charts, which ignore them
-# and delete the VMs' PortClaims.
-# It deletes the Job, so that nothing moves them forward again, and writes the
-# values the way v1.8 reads them, a cozyplane VM's VPC first in networks. This
-# version's charts then refuse those releases, leaving the workloads as they
-# are, until the old charts arrive. Migrations do not run twice: after
-# upgrading again, run "bash 73 finish".
+# Rolling the platform back to a version before this migration, while this
+# version's charts are still installed:
+#   1. Stop whatever else writes these applications, such as GitOps or a
+#      controller that follows the published schema, and let running
+#      RestoreJobs finish. New keys written after step 2 reach the old charts,
+#      which ignore them and delete the VMs' PortClaims.
+#   2. Move the values back:
+#        KUBECTL_CONTEXT=<management cluster> bash 73 revert
+#      It deletes the Job, so that nothing moves them forward again, and writes
+#      the values the way v1.8 reads them, a cozyplane VM's VPC first in
+#      networks. This version's charts then refuse those releases, leaving the
+#      workloads as they are, until the old charts arrive.
+#   3. Roll the platform back.
+#   4. Start again only the writers that write the old keys.
+# Do not restore a backup taken by this version after the rollback: it holds the
+# new keys, and the old charts would bring the VM or the cluster up outside its
+# VPC. Migrations do not run twice: after upgrading again, run "bash 73 finish".
 #
 # Idempotent: a release without an old key is not a candidate, and a rerun of
 # the hook replaces the Job. Fail-closed on any read error (exit 1 before the
