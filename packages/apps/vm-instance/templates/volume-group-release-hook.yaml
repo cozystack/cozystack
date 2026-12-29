@@ -11,7 +11,6 @@
        selector can name no claim in advance, hence list on every claim of the
        namespace instead of resourceNames. */}}
 {{- $vmName := include "virtual-machine.fullname" . -}}
-{{- $namespace := .Release.Namespace -}}
 {{- $groupKey := "velero.io/volume-group" -}}
 {{- $path := printf "/metadata/labels/%s" ($groupKey | replace "/" "~1") -}}
 {{- $hookName := printf "%s-volume-ungroup" .Release.Name -}}
@@ -54,6 +53,11 @@ spec:
             limits:
               memory: "128Mi"
               cpu: "100m"
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           command: ["sh", "-exc"]
           {{- /* The JSON patch tests for this VM's value before removing it, so
                  a claim another VM grouped since the list keeps its group. A
@@ -63,12 +67,12 @@ spec:
                  release would ever remove. */}}
           args:
             - |
-              claims=$(kubectl get persistentvolumeclaims -n {{ $namespace }} -l {{ $groupKey }}={{ $vmName }} -o name)
+              claims=$(kubectl get persistentvolumeclaims -n "${NAMESPACE}" -l {{ $groupKey }}={{ $vmName }} -o name)
               for claim in $claims; do
-                if out=$(kubectl patch "$claim" -n {{ $namespace }} --type=json -p '{{ list (dict "op" "test" "path" $path "value" $vmName) (dict "op" "remove" "path" $path) | toJson }}' 2>&1); then
+                if out=$(kubectl patch "$claim" -n "${NAMESPACE}" --type=json -p '{{ list (dict "op" "test" "path" $path "value" $vmName) (dict "op" "remove" "path" $path) | toJson }}' 2>&1); then
                   continue
                 fi
-                if ! have=$(kubectl get "$claim" -n {{ $namespace }} -o jsonpath='{.metadata.labels.{{ $groupKey | replace "." "\\." }}}' 2>&1); then
+                if ! have=$(kubectl get "$claim" -n "${NAMESPACE}" -o jsonpath='{.metadata.labels.{{ $groupKey | replace "." "\\." }}}' 2>&1); then
                   case "$have" in
                     *"(NotFound)"*) echo "$have"; continue ;;
                   esac
