@@ -286,12 +286,16 @@ func (r *RestoreJobReconciler) portClaimModifierRules(ctx context.Context, ns st
 		// update applies the backed-up metadata, which predates any earlier
 		// restore, so a claim marked by that restore would otherwise lose the
 		// mark and keep its spec.ip, and the chart would refuse the VM from
-		// then on. A claim the values pinned gets none: the restored values
-		// name the address again, and the chart keeps guarding it.
-		if !want.Pinned {
-			data["metadata"] = map[string]any{
-				"annotations": map[string]any{addressOriginAnnotation: addressOriginRestored},
-			}
+		// then on. A claim the values pinned loses it: the restored values
+		// name the address again, and the chart keeps guarding it. The
+		// backed-up claim may still carry a mark from an earlier restore,
+		// made before the user pinned the address.
+		var origin any = addressOriginRestored
+		if want.Pinned {
+			origin = nil
+		}
+		data["metadata"] = map[string]any{
+			"annotations": map[string]any{addressOriginAnnotation: origin},
 		}
 		patch, err := marshalPatchData(data)
 		if err != nil {

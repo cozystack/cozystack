@@ -243,7 +243,7 @@ func TestCreateResourceModifiersConfigMap_InPlace_PinsPortClaims(t *testing.T) {
 
 type portClaimPatchData struct {
 	Metadata struct {
-		Annotations map[string]string `json:"annotations"`
+		Annotations map[string]any `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
 		IP  string `json:"ip"`
@@ -388,7 +388,7 @@ func TestCreateResourceModifiersConfigMap_RestoreOverRestoredClaimsKeepsTheMark(
 
 // A claim whose address the backed-up values pinned (networks[].ip) is the
 // user's: the restored values name it again and the chart must keep guarding
-// it, so the restore never marks it, whether Velero creates the claim or
+// it, so the restore leaves it without the mark, whether Velero creates the claim or
 // updates a live one. The unpinned claim next to it is marked either way.
 func TestCreateResourceModifiersConfigMap_PinnedClaimGetsNoMark(t *testing.T) {
 	ns := "tenant-root"
@@ -426,8 +426,10 @@ func TestCreateResourceModifiersConfigMap_PinnedClaimGetsNoMark(t *testing.T) {
 				t.Errorf("unpinned claim %s = %q, want %q", addressOriginAnnotation, got, addressOriginRestored)
 			}
 			patch := portClaimPatch(t, rules[1])
-			if patch.Metadata.Annotations != nil {
-				t.Errorf("pinned claim patch sets annotations %v, want none", patch.Metadata.Annotations)
+			// A null in the merge patch also drops the mark a backed-up claim
+			// carries from a restore made before the user pinned the address.
+			if got, ok := patch.Metadata.Annotations[addressOriginAnnotation]; !ok || got != nil {
+				t.Errorf("pinned claim patch annotations = %v, want %s removed", patch.Metadata.Annotations, addressOriginAnnotation)
 			}
 			if patch.Spec.IP != pinned.IP || patch.Spec.MAC != pinned.MAC {
 				t.Errorf("pinned claim spec = %+v, want %s/%s", patch.Spec, pinned.IP, pinned.MAC)
