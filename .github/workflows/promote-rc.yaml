@@ -480,13 +480,7 @@ jobs:
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
 
-      # A second checkout of the DISPATCH ref, used only as a source of release
-      # tooling. The primary checkout above is an older commit (the rc tag, or a
-      # branch derived from it) and does not carry hack/validate-changelog.sh or
-      # the current docs/agents/changelog.md — and a script fetched by a script
-      # that is itself missing solves nothing, so this is done declaratively by
-      # actions/checkout rather than by shelling out to the repo's own tooling.
-      # Gitignored, so promote's `git add -A` never stages it.
+      # Use the dispatch ref's packaging scripts even for older candidates.
       - name: Checkout release tooling from the dispatch ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -494,8 +488,11 @@ jobs:
           path: .release-tooling
           sparse-checkout: |
             hack
-            docs/agents
           persist-credentials: false
+
+      - name: Load changelog helpers
+        id: changelog_tools
+        uses: cozystack/release-tools/.github/actions/changelog@e54fad7086f37a57884cd050320ac2fbbc007555
 
       # Build the stable digest-vendored tree off the rc tree: the digests are
       # unchanged (they pin the rc's images, which finalize retags to stable);
@@ -504,6 +501,7 @@ jobs:
       # human readability).
       - name: Prepare stable branch
         env:
+          CHANGELOG_TOOLS: ${{ steps.changelog_tools.outputs.root }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
           RC_VERSION: ${{ needs.parse.outputs.rc_version }}
@@ -533,7 +531,7 @@ jobs:
           # human-edited release notes with a fresh AI run, or with nothing.
           CL="docs/changelogs/v${STABLE_VERSION}.md"
           PRESERVED="$(mktemp)"
-          if .release-tooling/hack/changelog-preserve.sh "${STABLE_BRANCH}" "${STABLE_VERSION}" "${PRESERVED}"; then
+          if "$CHANGELOG_TOOLS/hack/changelog-preserve.sh" "${STABLE_BRANCH}" "${STABLE_VERSION}" "${PRESERVED}"; then
             echo "::notice::Preserving existing ${CL} from ${STABLE_BRANCH} across the rebuild."
           else
             rm -f "${PRESERVED}"
@@ -965,22 +963,9 @@ jobs:
       # hand-written by a maintainer, or carried over from an earlier dispatch by
       # `promote`'s preserve step — and must win over a fresh AI run. Without this
       # check the artifact download below would silently overwrite human edits.
-      # A second checkout of the DISPATCH ref, used only as a source of release
-      # tooling. The primary checkout above is an older commit (the rc tag, or a
-      # branch derived from it) and does not carry hack/validate-changelog.sh or
-      # the current docs/agents/changelog.md — and a script fetched by a script
-      # that is itself missing solves nothing, so this is done declaratively by
-      # actions/checkout rather than by shelling out to the repo's own tooling.
-      # Gitignored, so promote's `git add -A` never stages it.
-      - name: Checkout release tooling from the dispatch ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.ref_name }}
-          path: .release-tooling
-          sparse-checkout: |
-            hack
-            docs/agents
-          persist-credentials: false
+      - name: Load changelog helpers
+        id: changelog_tools
+        uses: cozystack/release-tools/.github/actions/changelog@e54fad7086f37a57884cd050320ac2fbbc007555
 
       # Validated with the same script the changelog job uses, not a bare `-s`.
       # A pre-existing file reaches here by two routes that skip generation
@@ -991,12 +976,13 @@ jobs:
       - name: Check for an existing changelog on the branch
         id: existing
         env:
+          CHANGELOG_TOOLS: ${{ steps.changelog_tools.outputs.root }}
           STABLE_VERSION: ${{ needs.promote.outputs.stable_version }}
         run: |
           CL="docs/changelogs/v${STABLE_VERSION}.md"
           if [ ! -s "$CL" ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
-          elif REASON="$(.release-tooling/hack/validate-changelog.sh "$CL" "${STABLE_VERSION}" 2>&1)"; then
+          elif REASON="$("$CHANGELOG_TOOLS/hack/validate-changelog.sh" "$CL" "${STABLE_VERSION}" 2>&1)"; then
             echo "present=true" >> "$GITHUB_OUTPUT"
             echo "✅ Changelog already on the staging branch and valid — keeping it, not overwriting with generated output. ${REASON}"
           else
@@ -1024,10 +1010,11 @@ jobs:
       - name: Confirm changelog on disk
         id: usable
         env:
+          CHANGELOG_TOOLS: ${{ steps.changelog_tools.outputs.root }}
           STABLE_VERSION: ${{ needs.promote.outputs.stable_version }}
         run: |
           CL="docs/changelogs/v${STABLE_VERSION}.md"
-          if [ -s "$CL" ] && REASON="$(.release-tooling/hack/validate-changelog.sh "$CL" "${STABLE_VERSION}" 2>&1)"; then
+          if [ -s "$CL" ] && REASON="$("$CHANGELOG_TOOLS/hack/validate-changelog.sh" "$CL" "${STABLE_VERSION}" 2>&1)"; then
             echo "present=true" >> "$GITHUB_OUTPUT"
             echo "✅ ${REASON}"
           else

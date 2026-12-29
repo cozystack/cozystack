@@ -29,20 +29,14 @@
 #   3b. finalize and update-releasenotes share the 100000-byte body limit, and
 #      the sync fires on the release notes too.
 #   4. finalize refuses whitespace-only content rather than blanking the notes.
-#   5. The generator is pointed at a checkout state docs/agents/changelog.md
-#      actually permits.
+#   5. Generation reads the release candidate tag.
 #   6. The tags.yaml backstop ports an existing changelog instead of regenerating.
 #   7. promote preserves a changelog across the staging-branch force-push.
 #   8. The finalize trigger has no paths filter that a docs-only promote PR would
 #      trip over.
-#   9-11. The validator accepts every changelog of the current era (both header
-#      conventions, including a 19-line patch release) and rejects unusable output.
-#   11b. It also rejects an entry cut off with an ellipsis and a link to
-#      cozystack.io/docs/next/, and nothing that merely resembles either.
+#   The generator and validator tests live in cozystack/release-tools.
 #   12. The workflow calls the validator script rather than reimplementing it.
-#   13. The agent instructions, the release checks they send the agent to and the
-#      validator are overlaid from the dispatch ref, because the rc tag's copies
-#      predate this workflow.
+#   13. All consumers use one pinned changelog action.
 #   14. open-pr survives an artifact transfer failure and keys off the file on disk.
 #   15. A pre-existing changelog is validated, not merely non-empty.
 #   16. promote-rc parses the rc tag ONCE in a cheap `parse` job that rejects
@@ -88,7 +82,6 @@ RC_WRAPPER="$REPO_ROOT/.github/workflows/changelog-rc.yaml"
 FINALIZE="$REPO_ROOT/.github/workflows/pull-requests-release.yaml"
 TAGS="$REPO_ROOT/.github/workflows/tags.yaml"
 SYNC="$REPO_ROOT/.github/workflows/update-releasenotes.yaml"
-CHANGELOG_DOC="$REPO_ROOT/docs/agents/changelog.md"
 
 # Body of a single top-level job block in a workflow file, from `  <name>:` up to
 # the next top-level job. Keyed on two-space indentation, which is the layout
@@ -106,7 +99,7 @@ job_block() {
 code_lines() { grep -vE '^[[:space:]]*#'; }
 
 @test "all release workflow files exist" {
-  for f in "$PROMOTE" "$GENERATE" "$RC_WRAPPER" "$FINALIZE" "$TAGS" "$CHANGELOG_DOC"; do
+  for f in "$PROMOTE" "$GENERATE" "$RC_WRAPPER" "$FINALIZE" "$TAGS" "$REPO_ROOT/docs/agents/changelog.md"; do
     [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
   done
 }
@@ -247,23 +240,13 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
   }
 }
 
-# 5. docs/agents/changelog.md section 2 is a hard gate: it enumerates the valid
-#    working-tree states and tells the agent to STOP otherwise. The generation
-#    core checks out the rc tag, so that state must be one the doc names —
-#    otherwise a COMPLIANT agent refuses to generate anything and the normal path
-#    produces no changelog at all, silently, forever.
-@test "the generation checkout state is one docs/agents/changelog.md permits" {
+@test "generation reads the validated candidate tag" {
   block="$(job_block changelog "$GENERATE")"
   printf '%s\n' "$block" | grep -qE 'ref: \$\{\{ steps\.parse\.outputs\.rc_tag \}\}' || {
     echo "The changelog job no longer checks out the rc TAG." >&2
-    echo "A staging-branch checkout is a state changelog.md section 2 rejects." >&2
     exit 1
   }
-  grep -qi 'release-candidate.* tag being promoted' "$CHANGELOG_DOC" || {
-    echo "docs/agents/changelog.md section 2 no longer documents the promotion" >&2
-    echo "configuration (detached at the rc tag). A compliant agent would stop." >&2
-    exit 1
-  }
+  printf '%s\n' "$block" | grep -qF 'upper: ${{ steps.parse.outputs.rc_tag }}'
   # The checkout must never consume raw dispatch/caller input.
   printf '%s\n' "$block" | grep -qE 'ref: \$\{\{ inputs\.rc_tag \}\}' && {
     echo "The changelog job checks out raw inputs.rc_tag instead of the validated" >&2
@@ -288,20 +271,8 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
     exit 1
   }
 
-  # Every AI step must be gated on the file being absent at the tag.
-  for step in 'Setup Node.js' 'Install GitHub Copilot CLI' 'Generate changelog using AI'; do
-    step_block="$(printf '%s\n' "$block" | awk -v s="      - name: $step" '
-      $0 == s { inside = 1; next }
-      /^      - name: / { inside = 0 }
-      inside')"
-    [ -n "$step_block" ] || { echo "Could not locate backstop step '$step'" >&2; exit 1; }
-    printf '%s\n' "$step_block" | grep -qE "at_tag == 'false'" || {
-      echo "Backstop step '$step' is not gated on at_tag == 'false'." >&2
-      echo "It would regenerate a changelog that already exists at the tag, and the" >&2
-      echo "resulting PR would overwrite published release notes." >&2
-      exit 1
-    }
-  done
+  step="$(yq -r '.jobs.generate-changelog.steps[] | select(.with.version != null) | .if' "$TAGS")"
+  [[ "$step" == *"steps.check_changelog.outputs.at_tag == 'false'"* ]]
 }
 
 # 7. The staging branch is rebuilt from the rc tree and force-pushed on every
@@ -325,11 +296,6 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
     echo "working tree has already been reset and there is nothing to preserve." >&2
     exit 1
   }
-  # The script itself is behaviour-tested against real git remotes in
-  # hack/release-changelog-behaviour.bats; this only pins that it is still wired in.
-  [ -x "$REPO_ROOT/hack/changelog-preserve.sh" ] || {
-    echo "hack/changelog-preserve.sh is missing or not executable." >&2; exit 1; }
-
   # And open-pr must not clobber what promote preserved.
   open_block="$(job_block open-pr "$PROMOTE")"
   printf '%s\n' "$open_block" | grep -qE "steps\.existing\.outputs\.present == 'false'" || {
@@ -358,169 +324,6 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
   return 0
 }
 
-# 9. The validator is a script, not inline YAML, precisely so these tests can run
-#    it. An earlier inline version asserted a `# Cozystack vX.Y.Z` header and a
-#    20-line floor — both of which reject every PATCH changelog in the tree, and
-#    the suite at the time was fully green while that shipped. Feed it the real
-#    files and let them be the specification.
-#
-#    Scope note: only v1.3.0+ is asserted. Changelogs before that predate the
-#    current documented process — v0.31 through v1.2.x carry no H1 at all — and
-#    the validator never sees them, since it only ever runs on freshly generated
-#    output. Holding it to a form the process no longer produces would be testing
-#    history, not behaviour.
-@test "the changelog validator accepts every changelog of the current era" {
-  [ -x "$REPO_ROOT/hack/validate-changelog.sh" ] || {
-    echo "hack/validate-changelog.sh missing or not executable" >&2; exit 1; }
-
-  checked=0
-  rejected=""
-  for f in "$REPO_ROOT"/docs/changelogs/v1.[3-9]*.md; do
-    [ -f "$f" ] || continue
-    base="$(basename "$f" .md)"
-    version="${base#v}"
-    checked=$((checked + 1))
-    if ! "$REPO_ROOT/hack/validate-changelog.sh" "$f" "$version" >/dev/null 2>&1; then
-      reason="$("$REPO_ROOT/hack/validate-changelog.sh" "$f" "$version" 2>&1 || true)"
-      rejected="$rejected
-  $base: $reason"
-    fi
-  done
-
-  # Anti-vacuum: a glob that matches nothing would pass silently.
-  [ "$checked" -ge 10 ] || {
-    echo "Only $checked changelog(s) checked; expected at least 10. The glob broke" >&2
-    echo "and this test is verifying nothing." >&2
-    exit 1
-  }
-
-  [ -z "$rejected" ] || {
-    echo "The validator rejects shipped changelogs — it would discard good AI output" >&2
-    echo "and mislabel the promote PR as a generation failure:$rejected" >&2
-    exit 1
-  }
-}
-
-# 10. Both header conventions are live: minors use `# Cozystack vX.Y.Z`, patches
-#     use `# vX.Y.Z (date)`. Pin one of each so a future tightening cannot drop
-#     the patch form, which is the more common release by roughly 5:1.
-@test "the validator accepts both the minor and patch header conventions" {
-  minor="$REPO_ROOT/docs/changelogs/v1.5.0.md"   # '# Cozystack v1.5.0'
-  patch="$REPO_ROOT/docs/changelogs/v1.5.1.md"   # '# v1.5.1 (2026-06-23)', 19 lines
-
-  for pair in "$minor:1.5.0" "$patch:1.5.1"; do
-    f="${pair%:*}"; v="${pair##*:}"
-    [ -f "$f" ] || { echo "fixture $f is gone; pick another of the same shape" >&2; exit 1; }
-    "$REPO_ROOT/hack/validate-changelog.sh" "$f" "$v" >/dev/null 2>&1 || {
-      echo "Validator rejected $(basename "$f") — a legitimate, shipped changelog." >&2
-      "$REPO_ROOT/hack/validate-changelog.sh" "$f" "$v" 2>&1 >/dev/null | sed 's/^/    /' >&2
-      exit 1
-    }
-  done
-
-  # v1.5.1 is 19 lines. Any line-count floor at 20 or above silently rejects it.
-  lines="$(wc -l < "$patch" | tr -d ' ')"
-  [ "$lines" -lt 25 ] || {
-    echo "v1.5.1 is now $lines lines — it was the short-patch fixture precisely" >&2
-    echo "because it is 19. Pick a genuinely short changelog instead." >&2
-    exit 1
-  }
-}
-
-# 11. The other half of the contract: what must be REJECTED. Without these the
-#     validator could degenerate to `exit 0` and tests 9 and 10 would still pass.
-@test "the changelog validator rejects unusable output" {
-  tmp="$(mktemp -d)"
-
-  printf '   \n\n  \n' > "$tmp/whitespace.md"
-  if "$REPO_ROOT/hack/validate-changelog.sh" "$tmp/whitespace.md" 1.6.0 >/dev/null 2>&1; then
-    echo "Validator accepted a whitespace-only file — it would publish as blank release notes." >&2
-    exit 1
-  fi
-
-  : > "$tmp/empty.md"
-  if "$REPO_ROOT/hack/validate-changelog.sh" "$tmp/empty.md" 1.6.0 >/dev/null 2>&1; then
-    echo "Validator accepted an empty file." >&2; exit 1; fi
-
-  if "$REPO_ROOT/hack/validate-changelog.sh" "$tmp/absent.md" 1.6.0 >/dev/null 2>&1; then
-    echo "Validator accepted a nonexistent file." >&2; exit 1; fi
-
-  # Truncated mid-stream: head intact, tail (the compare link) lost. This is the
-  # realistic AI failure — a timeout or quota cutoff partway through the write.
-  head -8 "$REPO_ROOT/docs/changelogs/v1.5.1.md" > "$tmp/truncated.md"
-  if "$REPO_ROOT/hack/validate-changelog.sh" "$tmp/truncated.md" 1.5.1 >/dev/null 2>&1; then
-    echo "Validator accepted a truncated changelog — a fragment would be published" >&2
-    echo "verbatim as the release body." >&2
-    exit 1
-  fi
-
-  # Right shape, wrong version: a stale file left by a previous promotion, or a
-  # changelog generated against the rc tag instead of the stable one.
-  if "$REPO_ROOT/hack/validate-changelog.sh" "$REPO_ROOT/docs/changelogs/v1.5.1.md" 1.6.0 >/dev/null 2>&1; then
-    echo "Validator accepted v1.5.1's changelog as v1.6.0's release body." >&2
-    exit 1
-  fi
-  rm -rf "$tmp"
-}
-
-# 11b. Two content defects that reached a generated release body: an entry cut
-#      off with an ellipsis before its attribution, which loses the operator
-#      action PR authors put at the end of a release note, and a link to
-#      cozystack.io/docs/next/, which the live site answers with 404. Each is
-#      planted in a shipped changelog, so a rejection cannot come from broken
-#      structure instead, and the reason must name the line and fit on one
-#      line, since the workflows quote it into a ::warning:: or ::error::
-#      annotation, which ends at the first newline. The near misses at the end
-#      are shapes shipped changelogs carry.
-@test "the changelog validator rejects truncated entries and docs/next links, and only those" {
-  base="$REPO_ROOT/docs/changelogs/v1.5.1.md"
-  [ -f "$base" ] || { echo "fixture $base is gone; pick another shipped changelog" >&2; exit 1; }
-  tmp="$(mktemp -d)"
-  line=$(( $(wc -l < "$base") + 1 ))
-
-  for bad in \
-    'ellipsis|* **fix(app): restore the bucket**: The restore now carries the bucket, and the… ([**@someone**](https://github.com/someone) in #1)' \
-    'ellipsis|* **fix(app): restore the bucket**: The restore now carries the bucket, and the... ([**@someone**](https://github.com/someone) in #1)' \
-    'docs/next|Learn more in the [documentation](https://cozystack.io/docs/next/).' \
-    'docs/next|Learn more in the [documentation](https://cozystack.io/docs/next).'
-  do
-    want="${bad%%|*}"; text="${bad#*|}"
-    { cat "$base"; printf '%s\n' "$text"; } > "$tmp/bad.md"
-    if "$REPO_ROOT/hack/validate-changelog.sh" "$tmp/bad.md" 1.5.1 >/dev/null 2>&1; then
-      echo "Validator accepted a changelog carrying: $text" >&2
-      exit 1
-    fi
-    reason="$("$REPO_ROOT/hack/validate-changelog.sh" "$tmp/bad.md" 1.5.1 2>&1 || true)"
-    case "$reason" in
-      *"$want"*"(line(s) $line)"*) ;;
-      *) echo "Rejected '$text' without naming '$want' and line $line: $reason" >&2; exit 1 ;;
-    esac
-    [ "$(printf '%s\n' "$reason" | wc -l)" -eq 1 ] || {
-      echo "The reason spans several lines, so a workflow annotation would carry only the first:" >&2
-      printf '%s\n' "$reason" | sed 's/^/    /' >&2
-      exit 1
-    }
-  done
-
-  # The website source tree named in prose (v1.3.0), an ellipsis inside a
-  # sentence (v1.4.0), a list closed with "..." right before the attribution,
-  # and a versioned docs link.
-  {
-    cat "$base"
-    printf '%s\n' \
-      '* **[website] Trunk docs**: keeps a permanent `content/en/docs/next/` trunk ([**@someone**](https://github.com/someone) in cozystack/website#1)' \
-      '* **feat(app): sizes**: the legacy names (`nano` … `2xlarge`) stay as aliases ([**@someone**](https://github.com/someone) in #2)' \
-      '* **feat(app): plugins**: stages the reference plugins (bridge, macvlan, ...) ([**@someone**](https://github.com/someone) in #3)' \
-      'Learn more in the [documentation](https://cozystack.io/docs/v1.5/operations/).'
-  } > "$tmp/near.md"
-  "$REPO_ROOT/hack/validate-changelog.sh" "$tmp/near.md" 1.5.1 >/dev/null 2>&1 || {
-    echo "Validator rejected text that only resembles a truncated entry or a docs/next link:" >&2
-    "$REPO_ROOT/hack/validate-changelog.sh" "$tmp/near.md" 1.5.1 2>&1 >/dev/null | sed 's/^/    /' >&2
-    exit 1
-  }
-  rm -rf "$tmp"
-}
-
 # 12. The workflow must actually call the script. Keeping the predicates in a
 #     tested script helps nothing if the step quietly reverts to an inline check.
 #     Now in the reusable generation core.
@@ -528,7 +331,6 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
   block="$(job_block changelog "$GENERATE")"
   printf '%s\n' "$block" | grep -q 'hack/validate-changelog.sh' || {
     echo "The Verify changelog step no longer calls hack/validate-changelog.sh." >&2
-    echo "An inline reimplementation would not be covered by tests 9-11." >&2
     exit 1
   }
   # And a rejected changelog must not fail the job — generation is non-blocking.
@@ -539,88 +341,26 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
   }
 }
 
-# 13. The agent reads docs/agents/changelog.md from the WORKING TREE, which is the
-#     rc tag — a commit that predates this workflow. Every rc cut before this
-#     change carries the old §2, which lists only two valid configurations and
-#     tells the agent to STOP on anything else; a detached rc-tag checkout is
-#     exactly that. Without the overlay a compliant agent declines to generate on
-#     every promotion of an existing rc, silently. hack/validate-changelog.sh is
-#     absent from those trees for the same reason, and the Verify step would then
-#     die on "command not found".
-#
-#     Asserting the doc's content on the current branch (test 5) is necessary but
-#     NOT sufficient — that copy is not the one the agent reads.
-@test "the generation core overlays the agent instructions and validator from the dispatch ref" {
-  block="$(job_block changelog "$GENERATE")"
-
-  overlay="$(printf '%s\n' "$block" | awk '
-    /^      - name: Refresh agent instructions$/ { inside = 1; next }
-    /^      - name: / { inside = 0 }
-    inside')"
-  [ -n "$overlay" ] || {
-    echo "The changelog job has no step refreshing docs/agents/changelog.md from the" >&2
-    echo "dispatch ref. Promoting any rc tagged before this change would present the" >&2
-    echo "agent with instructions that reject its own checkout state." >&2
-    exit 1
-  }
-
-  printf '%s\n' "$overlay" | grep -q 'cp .release-tooling/docs/agents/changelog.md' || {
-    echo "The refresh step no longer overlays docs/agents/changelog.md from the" >&2
-    echo "tooling checkout." >&2
-    exit 1
-  }
-
-  # changelog.md sends the agent to run the docs/release/changelogs.md checks
-  # and the validator on its own output, by their working-tree paths. Without
-  # these two copies it runs the rc tag's versions, which predate every check
-  # added since.
-  for f in docs/release/changelogs.md hack/validate-changelog.sh; do
-    printf '%s\n' "$overlay" | code_lines | grep -qF "cp .release-tooling/$f $f" || {
-      echo "The refresh step does not overlay $f from the tooling checkout, so the" >&2
-      echo "agent following docs/agents/changelog.md section 9 runs the rc tag's copy." >&2
-      exit 1
-    }
-  done
-
-  # An rc tagged before the release docs were split has no docs/release/
-  # directory, and cp does not create one.
-  printf '%s\n' "$overlay" | code_lines | grep -qE '^[[:space:]]+mkdir -p docs/release$' || {
-    echo "The refresh step does not create docs/release before copying into it, so" >&2
-    echo "the copy fails on every rc tagged before the release docs were split." >&2
-    exit 1
-  }
-
-  # The tooling checkout has to list both directories the copies read from.
-  tooling="$(printf '%s\n' "$block" | awk '
-    /^      - name: Checkout release tooling from the dispatch ref$/ { inside = 1; next }
-    /^      - name: / { inside = 0 }
-    inside' | code_lines)"
-  for d in docs/agents docs/release; do
-    printf '%s\n' "$tooling" | grep -qE "^[[:space:]]+$d\$" || {
-      echo "The tooling checkout no longer lists $d, so .release-tooling lacks the" >&2
-      echo "file the refresh step copies from it." >&2
-      exit 1
-    }
-  done
-
-  # Every job that runs release tooling against an older checkout must source it
-  # from the dispatch ref. A script fetched by a script that is itself missing
-  # solves nothing, so this is done by a second actions/checkout, not by shell.
-  # The generation core carries it; promote / open-pr (which run tooling against
-  # the rc tree) carry it; changelog-rc's commit job (which runs the validator
-  # against the rc staging branch) carries it.
-  for pair in "promote:$PROMOTE" "open-pr:$PROMOTE" "changelog:$GENERATE" "commit:$RC_WRAPPER"; do
+@test "changelog consumers use one pinned release-tools action" {
+  action='cozystack/release-tools/.github/actions/changelog@'
+  for pair in "promote:$PROMOTE" "open-pr:$PROMOTE" "changelog:$GENERATE" "commit:$RC_WRAPPER" "generate-changelog:$TAGS"; do
     job="${pair%%:*}"; file="${pair#*:}"
-    jb="$(job_block "$job" "$file")"
-    printf '%s\n' "$jb" | grep -q 'path: .release-tooling' || {
-      echo "Job '$job' in $(basename "$file") has no .release-tooling checkout, but runs" >&2
-      echo "tooling that the older checkout does not carry — it would fail with" >&2
-      echo "'command not found'." >&2
+    steps="$(yq -r ".jobs.\"$job\".steps" "$file")"
+    pin="$(printf '%s\n' "$steps" | yq -r '.[] | select(.id == "changelog_tools") | .uses')"
+    [[ "$pin" == "$action"* ]]
+    [[ "${pin#"$action"}" =~ ^[0-9a-f]{40}$ ]]
+    [ "$pin" = "${expected:-$pin}" ] || {
+      echo "$job uses a different changelog revision" >&2
       exit 1
     }
+    expected="$pin"
+    printf '%s\n' "$steps" | grep -qF 'steps.changelog_tools.outputs.root'
+    if [ "$job" = changelog ] || [ "$job" = generate-changelog ]; then
+      [ "$(printf '%s\n' "$steps" | yq -r '.[] | select(.with.version != null) | .uses')" = "$pin" ]
+    fi
   done
 
-  # And that scratch path must never be committed: promote runs `git add -A`.
+  job_block promote "$PROMOTE" | grep -q 'path: .release-tooling'
   grep -qE '^\.release-tooling' "$REPO_ROOT/.gitignore" || {
     echo ".release-tooling is not gitignored; promote's 'git add -A' would commit" >&2
     echo "the entire tooling checkout onto the release branch." >&2
@@ -808,37 +548,7 @@ code_lines() { grep -vE '^[[:space:]]*#'; }
   }
 }
 
-# 18. The reusable core delegates changelog-source selection to the extracted,
-#     behaviour-tested hack/select-changelog-source.sh — validate-then-fall-
-#     through across rc tag tree -> rc staging branch -> generate. The LOGIC is
-#     proven by execution in hack/release-changelog-behaviour.bats; here we pin
-#     that the script exists, still embodies the fall-through in the right order,
-#     and is actually wired into the check step on an executable line (not a
-#     comment, and not reverted to a fragile inline copy).
-@test "the generation core delegates source selection to the extracted script" {
-  script="$REPO_ROOT/hack/select-changelog-source.sh"
-  [ -x "$script" ] || { echo "hack/select-changelog-source.sh missing or not executable" >&2; exit 1; }
-
-  grep -q 'changelog-preserve.sh' "$script" || {
-    echo "select-changelog-source.sh no longer fetches the rc staging branch." >&2; exit 1; }
-  grep -q 'validate-changelog.sh' "$script" || {
-    echo "select-changelog-source.sh no longer validates each source." >&2; exit 1; }
-  grep -q 'rm -f' "$script" || {
-    echo "select-changelog-source.sh no longer discards an invalid source — it could" >&2
-    echo "then suppress a valid lower-priority one." >&2; exit 1; }
-
-  # Priority: the rc-tag-tree check must precede the rc-staging-branch fetch. Key
-  # on the actual code — the `-s "$CL"` test and the `"$PRESERVE"` invocation —
-  # over comment-stripped lines, so the `changelog-preserve.sh` mention in the
-  # header/assignment does not skew the order.
-  tag_line="$(code_lines < "$script" | grep -n '\-s "\$CL"' | head -1 | cut -d: -f1)"
-  branch_line="$(code_lines < "$script" | grep -n '"\$PRESERVE"' | head -1 | cut -d: -f1)"
-  [ -n "$tag_line" ] && [ -n "$branch_line" ] && [ "$tag_line" -lt "$branch_line" ] || {
-    echo "select-changelog-source.sh does not check the rc tag tree before the rc" >&2
-    echo "staging branch — a stale branch file could mask a hand-written tag-tree one." >&2
-    exit 1
-  }
-
+@test "the generation core delegates source selection to release-tools" {
   # The reusable core must actually call it, exactly once, on an executable line.
   check="$(job_block changelog "$GENERATE" | awk '
     /^      - name: Check if changelog already exists$/ { inside = 1; next }

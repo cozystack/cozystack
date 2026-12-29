@@ -2,7 +2,7 @@
 
 ### Where the canonical process lives
 
-[`agents/changelog.md`](../agents/changelog.md) is the source of truth. Read it end-to-end before generating; do not infer the process from past commits or memory. The CI runs it under Copilot via the reusable `changelog-generate.yaml` — called by `promote-rc.yaml::changelog` at promote time and by the optional `changelog-rc.yaml` at rc time — and, as a backstop, `tags.yaml::generate-changelog`; locally the same prompt is replayable by following the doc directly.
+Follow [the local instructions](../agents/changelog.md) to run the same generator as the release workflows. The pinned release-tools action supplies the [prompt](https://github.com/cozystack/release-tools/blob/main/docs/changelog.md) and validator. Review the draft against the checks below.
 
 ### Common changelog failure modes
 
