@@ -11,14 +11,18 @@ tests:
         values: '50x9 15x19 5x29 15x19'
       - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-orders-1", node="node-a"}'
         values: '50x9 85x19 95x29 85x19'
-      - series: 'kube_persistentvolumeclaim_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-orders-1", label_apps_cozystack_io_application_kind="Postgres", label_apps_cozystack_io_application_name="orders", pod="kube-state-metrics-0"}'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-orders-1-pod", volume="data", persistentvolumeclaim="postgres-orders-1"}'
+        values: '1x80'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-orders-1-pod", label_apps_cozystack_io_application_kind="Postgres", label_apps_cozystack_io_application_name="orders"}'
         values: '1x80'
       # Not a managed service: the disk of a VM is the business of its owner.
       - series: 'kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="vm-disk-web", node="node-a"}'
         values: '1x60'
       - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="vm-disk-web", node="node-a"}'
         values: '99x60'
-      - series: 'kube_persistentvolumeclaim_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="vm-disk-web", label_apps_cozystack_io_application_kind="VMDisk", label_apps_cozystack_io_application_name="web", pod="kube-state-metrics-0"}'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="vm-disk-web-pod", volume="data", persistentvolumeclaim="vm-disk-web"}'
+        values: '1x60'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="vm-disk-web-pod", label_apps_cozystack_io_application_kind="VMDisk", label_apps_cozystack_io_application_name="web"}'
         values: '1x60'
     alert_rule_test:
       - eval_time: 9m
@@ -103,7 +107,9 @@ tests:
         values: '7x20'
       - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-billing-1", node="node-a"}'
         values: '88x20'
-      - series: 'kube_persistentvolumeclaim_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-billing-1", label_apps_cozystack_io_application_kind="Postgres", label_apps_cozystack_io_application_name="billing", pod="kube-state-metrics-0"}'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-billing-1-pod", volume="data", persistentvolumeclaim="postgres-billing-1"}'
+        values: '1x20'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-billing-1-pod", label_apps_cozystack_io_application_kind="Postgres", label_apps_cozystack_io_application_name="billing"}'
         values: '1x20'
     alert_rule_test:
       - eval_time: 10m
@@ -146,7 +152,9 @@ tests:
         values: '15x9 21x4 15x4 21x40'
       - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="data-kafka-0", node="node-a"}'
         values: '85x9 79x4 85x4 79x40'
-      - series: 'kube_persistentvolumeclaim_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="data-kafka-0", label_apps_cozystack_io_application_kind="Kafka", label_apps_cozystack_io_application_name="events", pod="kube-state-metrics-0"}'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="data-kafka-0-pod", volume="data", persistentvolumeclaim="data-kafka-0"}'
+        values: '1x60'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="data-kafka-0-pod", label_apps_cozystack_io_application_kind="Kafka", label_apps_cozystack_io_application_name="events"}'
         values: '1x60'
     alert_rule_test:
       - eval_time: 13m
