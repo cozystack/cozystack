@@ -221,7 +221,7 @@ jobs:
           COZY_E2E_STORAGE_CLASS: local
         run: |
           cd "/tmp/$SANDBOX_NAME"
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME install-cozystack; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" install-cozystack; then
             echo "❌ Install failed (no retry — see diagnostics below)"
             echo "::group::Diagnostics: HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -100' || true
@@ -242,7 +242,7 @@ jobs:
       - name: Run OpenAPI tests
         run: |
           cd "/tmp/$SANDBOX_NAME"
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-openapi
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-openapi
 
       # A tag has no PR diff to scope with Test Impact Analysis. Empty
       # CHAINSAW_SUITES is the testing Makefile's full-suite mode.
@@ -252,7 +252,7 @@ jobs:
           COZY_E2E_STORAGE_CLASS: local
         run: |
           cd "/tmp/$SANDBOX_NAME"
-          if ! make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME test-chainsaw CHAINSAW_SUITES=""; then
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-chainsaw CHAINSAW_SUITES=""; then
             echo "❌ Chainsaw E2E failed (see the assertion diffs or LEAKED-PODS lines above and diagnostics below)"
             echo "::group::Diagnostics: HelmRelease status"
             docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -50' || true
@@ -308,7 +308,7 @@ jobs:
         continue-on-error: true
         run: |
           cd "/tmp/$SANDBOX_NAME"
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME collect-report || true
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-report || true
 
       # `continue-on-error` keeps the overrun out of the job's result, which also
       # keeps it out of everyone's view: a step that ended at its ceiling renders
@@ -337,7 +337,7 @@ jobs:
         if: always()
         run: |
           cd "/tmp/$SANDBOX_NAME"
-          make -C packages/core/testing SANDBOX_NAME=$SANDBOX_NAME collect-images || true
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-images || true
 
       # Every image the nodes pulled, read from their image stores rather than
       # from the pods still running, since the tests delete what they create.
