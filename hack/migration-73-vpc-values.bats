@@ -231,8 +231,27 @@ finish_once() {
   rm -rf "$WORK"
 }
 
+# finish leaves a release with both spellings to its owner, and revert may not
+# overwrite the old one either.
+@test "revert moves nothing while a release sets old and new values together" {
+  prep
+  finish_once
+  before=$(all_values)
+  : > "$FAKE_CMDLOG"
+  rc=0
+  bash "$MIG" revert >"$WORK/out" 2>&1 || rc=$?
+  cat "$WORK/out"
+  [ "$rc" -ne 0 ]
+  grep -qxF "VMInstance tenant-b/vm-instance-both sets networks, additionalInterfaces together" "$WORK/out"
+  if grep -q '^PATCH ' "$FAKE_CMDLOG"; then echo "revert patched a release"; exit 1; fi
+  [ "$(all_values)" = "$before" ]
+  rm -rf "$WORK"
+}
+
 @test "revert writes the moved values back the way v1.8 reads them" {
   prep
+  jq 'del(.items[] | select(.metadata.name == "vm-instance-both"))' "$FAKE_HR_LIST" > "$WORK/hr"
+  mv "$WORK/hr" "$FAKE_HR_LIST"
   finish_once
   : > "$FAKE_CMDLOG"
   rc=0

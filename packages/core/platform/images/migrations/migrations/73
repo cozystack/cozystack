@@ -297,8 +297,18 @@ revert() {
     releases
     | .kind as $kind
     | select((.values | set_keys(new_keys($kind)) | length) > 0)
-    | . + {back: (if $kind == "VMInstance" then (.values | reverted_vm) else (.values | reverted_cluster($kind)) end)}
+    | . + {old: (.values | set_keys(old_keys($kind))), new: (.values | set_keys(new_keys($kind))),
+           back: (if $kind == "VMInstance" then (.values | reverted_vm) else (.values | reverted_cluster($kind)) end)}
   ' "$work/releases.json" > "$work/rows"
+  # The old keys would be overwritten. finish leaves such a release to its
+  # owner, and so does this.
+  both=$(jq -r 'select((.old | length) > 0)
+    | "\(.kind) \(.ns)/\(.name) sets \(.old + .new | join(", ")) together"' "$work/rows")
+  if [ -n "$both" ]; then
+    echo "ERROR: nothing was moved back. Leave either the old or the new keys in these releases and run this again:" >&2
+    printf '%s\n' "$both" >&2
+    return 1
+  fi
   reverted=0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
