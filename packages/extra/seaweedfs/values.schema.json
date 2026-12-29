@@ -640,7 +640,7 @@
                 "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
               },
               "nodeSelector": {
-                "description": "YAML nodeSelector for this zone (default: topology.kubernetes.io/zone: \u003czoneName\u003e).",
+                "description": "YAML nodeSelector for this zone (default: `topology.kubernetes.io/zone: \u003czoneName\u003e`).",
                 "type": "string"
               },
               "pools": {

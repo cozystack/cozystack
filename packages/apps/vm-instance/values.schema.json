@@ -106,7 +106,7 @@
       "default": {},
       "properties": {
         "extraAddresses": {
-          "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named \u003cVM\u003e.\u003cnetwork\u003e.\u003caddress\u003e after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
+          "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named `\u003cVM\u003e.\u003cnetwork\u003e.\u003caddress\u003e` after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
           "type": "array",
           "items": {
             "type": "object",
@@ -158,7 +158,7 @@
         "type": "object",
         "properties": {
           "extraAddresses": {
-            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named \u003cVM\u003e.\u003cnetwork\u003e.\u003caddress\u003e after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named `\u003cVM\u003e.\u003cnetwork\u003e.\u003caddress\u003e` after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
             "type": "array",
             "items": {
               "type": "object",
@@ -211,7 +211,7 @@
         "type": "object",
         "properties": {
           "extraAddresses": {
-            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named \u003cVM\u003e.\u003cnetwork\u003e.\u003caddress\u003e after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
+            "description": "Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named `\u003cVM\u003e.\u003cnetwork\u003e.\u003caddress\u003e` after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.",
             "type": "array",
             "items": {
               "type": "object",

@@ -166,7 +166,7 @@ filer:
 ## @field {string} [dataCenter] - SeaweedFS data center name for this zone. Defaults to the zone name.
 ## @maxLength 63
 ## @pattern ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
-## @field {string} [nodeSelector] - YAML nodeSelector for this zone (default: topology.kubernetes.io/zone: <zoneName>).
+## @field {string} [nodeSelector] - YAML nodeSelector for this zone (default: `topology.kubernetes.io/zone: <zoneName>`).
 ## @field {string} [storageClass] - StorageClass used to store zone data. Defaults to volume.storageClass.
 ## @maxLength 253
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
