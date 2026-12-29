@@ -142,7 +142,7 @@ spec:
           metadata:
             labels:
               policy.cozystack.io/allow-to-apiserver: "true"
-            {{- with $vpcAnnotation }}
+            {{- with include "cozy-lib.vpc.podAnnotations" $ }}
             annotations:
               {{- . | nindent 14 }}
             {{- end }}

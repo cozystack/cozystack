@@ -162,3 +162,30 @@ tests:
               sdn.cozystack.io/vpc: virtualprivatecloud-net-a
     asserts:
       - notFailedTemplate: {}
+
+  - it: attaches the pods, and not the Services, to SecurityGroups
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      tls.enabled: false
+      vpc:
+        name: net-a
+        securityGroups: [mq, monitored]
+    documentSelector:
+      path: kind
+      value: RabbitmqCluster
+    asserts:
+      - equal:
+          path: spec.override.statefulSet.spec.template.metadata.annotations["sdn.cozystack.io/security-groups"]
+          value: mq,monitored
+      - notExists:
+          path: metadata.annotations["sdn.cozystack.io/security-groups"]
+
+  - it: refuses SecurityGroups without a VPC
+    set:
+      vpc:
+        securityGroups: [mq]
+    asserts:
+      - failedTemplate:
+          errorPattern: "vpc.securityGroups names SecurityGroups of a VirtualPrivateCloud, but vpc.name is empty"
