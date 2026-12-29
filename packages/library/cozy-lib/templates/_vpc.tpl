@@ -13,8 +13,8 @@ Invoke as {{ include "cozy-lib.vpc.objectName" $ }}.
 
 {{/*
 Refuses a vpc the cluster cannot honour: a VPC on a cluster without the
-cozyplane networking variant, and a change of VPC for an application that
-already runs. Its pods keep the VPC they were created in: they join it through
+cozyplane networking variant, SecurityGroups cozyplane would not attach, and a
+change of VPC for an application that already runs. Its pods keep the VPC they were created in: they join it through
 an annotation the operator copies onto them, and moving them would change every
 address clients and peers know them by.
 
@@ -29,6 +29,16 @@ exists) and $liveVPC the VPC it carries, empty for none.
 {{- $vpc := include "cozy-lib.vpc.objectName" $root -}}
 {{- if and $vpc (not ($root.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC")) -}}
 {{- fail "vpc names a cozyplane VirtualPrivateCloud, but the cluster does not serve sdn.cozystack.io: it needs the cozyplane networking variant. Leave vpc empty" -}}
+{{- end -}}
+{{- $groups := dig "securityGroups" list ($root.Values.vpc | default dict) -}}
+{{- if and $groups (not $vpc) -}}
+{{- fail "vpc.securityGroups names SecurityGroups of a VirtualPrivateCloud, but vpc.name is empty: name the VirtualPrivateCloud, or remove the groups" -}}
+{{- end -}}
+{{- if gt (len $groups) 16 -}}
+{{- fail (printf "vpc.securityGroups names %d SecurityGroups, and cozyplane attaches a pod to at most 16" (len $groups)) -}}
+{{- end -}}
+{{- if ne (len $groups) (len (uniq $groups)) -}}
+{{- fail "vpc.securityGroups names a SecurityGroup twice" -}}
 {{- end -}}
 {{- if and $live (ne $liveVPC $vpc) -}}
 {{- $describe := dict "" "on the default network" -}}
@@ -49,5 +59,21 @@ Invoke as {{ include "cozy-lib.vpc.annotation" $ }}.
 {{- define "cozy-lib.vpc.annotation" -}}
 {{- with include "cozy-lib.vpc.objectName" . -}}
 sdn.cozystack.io/vpc: {{ . | quote }}
+{{- end -}}
+{{- end }}
+
+{{/*
+The annotations of a pod of the application: the one that puts it in the VPC
+and, with vpc.securityGroups, the one that attaches it to those SecurityGroups;
+empty without a VPC. Services take cozy-lib.vpc.annotation, groups are a pod's.
+
+Invoke as {{ include "cozy-lib.vpc.podAnnotations" $ }}.
+*/}}
+{{- define "cozy-lib.vpc.podAnnotations" -}}
+{{- with include "cozy-lib.vpc.annotation" . -}}
+{{ . }}
+{{- with dig "securityGroups" list ($.Values.vpc | default dict) }}
+sdn.cozystack.io/security-groups: {{ join "," . | quote }}
+{{- end }}
 {{- end -}}
 {{- end }}

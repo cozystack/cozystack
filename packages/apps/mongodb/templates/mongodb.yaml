@@ -7,6 +7,7 @@
   headless Service whether or not expose is enabled.
 */}}
 {{- $vpcAnnotation := include "cozy-lib.vpc.annotation" $ }}
+{{- $podAnnotations := include "cozy-lib.vpc.podAnnotations" $ }}
 {{- $livePSMDB := lookup "psmdb.percona.com/v1" "PerconaServerMongoDB" .Release.Namespace .Release.Name }}
 {{- /* A sharded cluster may have no shard yet; mongos is in the VPC all the same. */}}
 {{- $liveVPC := dig "spec" "sharding" "mongos" "annotations" "sdn.cozystack.io/vpc" "" ($livePSMDB | default dict) }}
@@ -140,7 +141,7 @@ spec:
       size: {{ .Values.shardingConfig.configServers | int }}
       {{- with $vpcAnnotation }}
       annotations:
-        {{- . | nindent 8 }}
+        {{- $podAnnotations | nindent 8 }}
       expose:
         enabled: false
         annotations:
@@ -165,7 +166,7 @@ spec:
       size: {{ .Values.shardingConfig.mongos | int }}
       {{- with $vpcAnnotation }}
       annotations:
-        {{- . | nindent 8 }}
+        {{- $podAnnotations | nindent 8 }}
       {{- end }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       affinity:
@@ -187,7 +188,7 @@ spec:
       size: {{ .replicas | int }}
       {{- with $vpcAnnotation }}
       annotations:
-        {{- . | nindent 8 }}
+        {{- $podAnnotations | nindent 8 }}
       expose:
         enabled: false
         annotations:
@@ -214,7 +215,7 @@ spec:
       size: {{ .Values.replicas | int }}
       {{- with $vpcAnnotation }}
       annotations:
-        {{- . | nindent 8 }}
+        {{- $podAnnotations | nindent 8 }}
       {{- end }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       volumeSpec:

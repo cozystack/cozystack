@@ -193,3 +193,29 @@ tests:
                   sdn.cozystack.io/vpc: virtualprivatecloud-net-a
     asserts:
       - notFailedTemplate: {}
+
+  - it: attaches the pods, and not the Services, to SecurityGroups
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+        securityGroups: [db, monitored]
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - equal:
+          path: spec.replsets[0].annotations["sdn.cozystack.io/security-groups"]
+          value: db,monitored
+      - notExists:
+          path: spec.replsets[0].expose.annotations["sdn.cozystack.io/security-groups"]
+
+  - it: refuses SecurityGroups without a VPC
+    set:
+      vpc:
+        securityGroups: [db]
+    asserts:
+      - failedTemplate:
+          errorPattern: "vpc.securityGroups names SecurityGroups of a VirtualPrivateCloud, but vpc.name is empty"
