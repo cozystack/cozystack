@@ -114,6 +114,26 @@ func TestCollectPortClaims_MatchesClaimsToNetworks(t *testing.T) {
 	}
 }
 
+// A VM backed up before the platform moved its values to primaryInterface and
+// additionalInterfaces keeps its recorded identity.
+func TestVMNetworks_ReadsValuesNotMovedYet(t *testing.T) {
+	want := []vmNetwork{{Name: "front", IP: "10.0.0.5"}, {Name: "back"}}
+	front := map[string]any{"name": "front", "ip": "10.0.0.5"}
+	back := map[string]any{"name": "back"}
+	for name, spec := range map[string]map[string]any{
+		"networks":       {"networks": []any{front, back}, "primaryInterface": map[string]any{}},
+		"subnets":        {"networks": []any{}, "subnets": []any{front, back}},
+		"primaryNetwork": {"primaryNetwork": front, "networks": []any{back}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := vmNetworks(&unstructured.Unstructured{Object: map[string]any{"spec": spec}})
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("vmNetworks = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // On the OVN variant the PortClaim API is not served: the backup goes on
 // without claims instead of failing.
 func TestCollectPortClaims_APIAbsent(t *testing.T) {

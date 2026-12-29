@@ -73,6 +73,12 @@ type vmNetwork struct {
 // the pod interface (spec.primaryInterface) first, then those of
 // spec.additionalInterfaces. An interface on the default network or on a
 // NetworkAttachmentDefinition has no PortClaim and is left out.
+//
+// A VM whose values the platform's migration 73 has not moved yet, such as one
+// with a suspended release, still names its VPCs in primaryNetwork, networks or
+// subnets. They are read too: a claim is matched by its VPC, so which interface
+// an entry stands for does not matter, and without them the backup would record
+// no identity for the VM.
 func vmNetworks(app *unstructured.Unstructured) []vmNetwork {
 	var interfaces []any
 	if primary, found, _ := unstructured.NestedMap(app.Object, "spec", "primaryInterface"); found {
@@ -80,13 +86,25 @@ func vmNetworks(app *unstructured.Unstructured) []vmNetwork {
 	}
 	additional, _, _ := unstructured.NestedSlice(app.Object, "spec", "additionalInterfaces")
 	interfaces = append(interfaces, additional...)
+	if primary, found, _ := unstructured.NestedMap(app.Object, "spec", "primaryNetwork"); found {
+		interfaces = append(interfaces, primary)
+	}
+	legacy, _, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
+	if len(legacy) == 0 {
+		legacy, _, _ = unstructured.NestedSlice(app.Object, "spec", "subnets")
+	}
+	interfaces = append(interfaces, legacy...)
 	var networks []vmNetwork
 	for _, item := range interfaces {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if name, _, _ := unstructured.NestedString(m, "vpc", "name"); name != "" {
+		name, _, _ := unstructured.NestedString(m, "vpc", "name")
+		if name == "" {
+			name, _ = m["name"].(string)
+		}
+		if name != "" {
 			ip, _ := m["ip"].(string)
 			networks = append(networks, vmNetwork{Name: name, IP: ip})
 		}
