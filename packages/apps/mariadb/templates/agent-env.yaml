@@ -7,7 +7,7 @@
   the agent goes on with the default of maxLagSeconds, which is what this chart
   runs with. It has to be envFrom: the operator overwrites agent.env.
 */ -}}
-{{- if and (include "cozy-lib.primaryNetwork.annotation" $) (gt (int .Values.replicas) 1) }}
+{{- if and (include "cozy-lib.vpc.annotation" $) (gt (int .Values.replicas) 1) }}
 ---
 apiVersion: v1
 kind: ConfigMap

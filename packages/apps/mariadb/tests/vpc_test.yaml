@@ -1,4 +1,4 @@
-suite: primaryNetwork puts MariaDB in a VPC
+suite: vpc puts MariaDB in a VPC
 
 templates:
   - templates/mariadb.yaml
@@ -15,7 +15,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - equal:
@@ -29,7 +29,7 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       replicas: 2
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - equal:
@@ -50,7 +50,7 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       replicas: 2
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - equal:
@@ -68,13 +68,13 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       replicas: 1
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - hasDocuments:
           count: 0
 
-  - it: renders no agent environment without primaryNetwork
+  - it: renders no agent environment without vpc
     template: templates/agent-env.yaml
     set:
       replicas: 2
@@ -89,13 +89,13 @@ tests:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
       replicas: 1
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - notExists:
           path: spec.replication
 
-  - it: leaves the instance on the default network without primaryNetwork
+  - it: leaves the instance on the default network without vpc
     template: templates/mariadb.yaml
     set:
       replicas: 2
@@ -108,7 +108,7 @@ tests:
   - it: refuses a VPC on a cluster without cozyplane
     template: templates/mariadb.yaml
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     asserts:
       - failedTemplate:
@@ -120,7 +120,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     kubernetesProvider:
       scheme:
@@ -138,7 +138,7 @@ tests:
             namespace: tenant-test
     asserts:
       - failedTemplate:
-          errorPattern: "can only be set when the application is created: it runs in the default network and this change asks for network net-a"
+          errorPattern: "can only be set when the application is created: it runs on the default network and this change asks for it to run in VirtualPrivateCloud net-a"
 
   - it: keeps a running instance in its VPC
     template: templates/mariadb.yaml
@@ -146,7 +146,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
+      vpc:
         name: net-a
     kubernetesProvider:
       scheme:
