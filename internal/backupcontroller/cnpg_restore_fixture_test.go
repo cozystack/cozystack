@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -229,4 +230,79 @@ func TestReconcileCNPGRestore_RestoreDeadlineStartsAtThePurge(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A restore that failed after it purged the target leaves the app carrying
+// its recoveryTime and a recovery Cluster that never becomes healthy. The
+// next RestoreJob must be able to replace both.
+func TestReconcileCNPGRestore_SecondRestoreAfterAFailedOne(t *testing.T) {
+	const failedTime = "2026-12-30T10:30:00Z"
+	failedMark := restoredServerName(rtCluster, types.UID("99999999-0000-0000-0000-000000000000"))
+	mark := restoredServerName(rtCluster, rtUID)
+
+	seed := func(t *testing.T, ready metav1.ConditionStatus) *recoveryTimeFixture {
+		f := newRecoveryTimeFixture(t, rtRestoreJob(""),
+			rtRestoredApp(failedMark, failedTime), rtRecoveryCluster(failedMark, failedTime, ""), rtPVC())
+		if _, err := f.r.Resource(helmReleaseGVR).Namespace(rtNS).Create(f.ctx, rtHelmRelease(ready), metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create HelmRelease: %v", err)
+		}
+		return f
+	}
+
+	t.Run("Helm gave up on the failed recovery", func(t *testing.T) {
+		f := seed(t, metav1.ConditionFalse)
+		got := f.reconcile()
+		if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+			t.Fatalf("phase = %q (%s), want Running", got.Status.Phase, got.Status.Message)
+		}
+		if f.clusterExists() || f.pvcExists() {
+			t.Fatal("the failed restore's Cluster and volumes must be purged")
+		}
+		app := f.app()
+		if app.Spec.Bootstrap.NewServerName != mark || app.Spec.Bootstrap.RecoveryTime != "" || app.Spec.Bootstrap.BackupID != "20261230T100000" {
+			t.Fatalf("the app must carry the second restore only, got %+v", app.Spec.Bootstrap)
+		}
+
+		for i := 0; i < 3 && !apimeta.IsStatusConditionTrue(got.Status.Conditions, restoreCondTargetPurged); i++ {
+			got = f.reconcile()
+		}
+		if err := f.c.Create(f.ctx, rtRecoveryCluster(mark, "", cnpgClusterHealthyPhase)); err != nil {
+			t.Fatalf("create recovered Cluster: %v", err)
+		}
+		for i := 0; i < 3 && got.Status.Phase == backupsv1alpha1.RestoreJobPhaseRunning; i++ {
+			got = f.reconcile()
+		}
+		if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+			t.Fatalf("phase = %q (%s), want Succeeded", got.Status.Phase, got.Status.Message)
+		}
+		hr, err := f.r.Resource(helmReleaseGVR).Namespace(rtNS).Get(f.ctx, postgresAppPrefix+rtApp, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get HelmRelease: %v", err)
+		}
+		if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended {
+			t.Fatal("the HelmRelease must be resumed")
+		}
+	})
+
+	t.Run("Helm is still acting on the failed recovery", func(t *testing.T) {
+		f := seed(t, metav1.ConditionUnknown)
+		// Inside the restore deadline, which also bounds this wait.
+		rj := &backupsv1alpha1.RestoreJob{}
+		if err := f.c.Get(f.ctx, client.ObjectKey{Namespace: rtNS, Name: "rj"}, rj); err != nil {
+			t.Fatalf("get RestoreJob: %v", err)
+		}
+		now := metav1.Now()
+		rj.Status.StartedAt = &now
+		if err := f.c.Status().Update(f.ctx, rj); err != nil {
+			t.Fatalf("update RestoreJob: %v", err)
+		}
+		got := f.reconcile()
+		ready := apimeta.FindStatusCondition(got.Status.Conditions, "Ready")
+		if ready == nil || ready.Reason != cnpgReasonWaitingForTargetInstall {
+			t.Fatalf("Ready = %+v, want reason %s", ready, cnpgReasonWaitingForTargetInstall)
+		}
+		if !f.clusterExists() || f.app().Spec.Bootstrap.NewServerName != failedMark {
+			t.Fatal("the target must not be touched while Helm acts on it")
+		}
+	})
 }
