@@ -119,12 +119,7 @@ Point the client at it with `FDB_CLUSTER_FILE=fdb.cluster`. Tenant users with th
 
 ## Monitoring
 
-This package includes WorkloadMonitor integration for cluster health monitoring and resource tracking. Monitoring can be disabled by setting:
-
-```yaml
-monitoring:
-  enabled: false
-```
+This package includes WorkloadMonitor integration for cluster health monitoring and resource tracking. The WorkloadMonitor is always created, because it is also the resource the platform meters the workload by. `monitoring.enabled` has no effect and is retained only so that existing values stay valid.
 
 ## Security
 
@@ -198,7 +193,7 @@ For Cozystack-specific issues, consult the Cozystack documentation or support ch
 | `backup.s3.credentials.secretAccessKey`    | DEPRECATED S3 secret access key.                                                                                                        | `string`   | `""`                     |
 | `backup.retentionPolicy`                   | DEPRECATED Retention policy for backups.                                                                                                | `string`   | `7d`                     |
 | `monitoring`                               | Monitoring configuration.                                                                                                               | `object`   | `{}`                     |
-| `monitoring.enabled`                       | Enable WorkloadMonitor integration.                                                                                                     | `bool`     | `true`                   |
+| `monitoring.enabled`                       | Has no effect. Retained so that existing values stay valid; the WorkloadMonitor is always created.                                      | `bool`     | `true`                   |
 
 
 ### FoundationDB configuration
