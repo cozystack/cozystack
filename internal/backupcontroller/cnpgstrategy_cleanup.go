@@ -84,8 +84,8 @@ func cnpgArchiveOf(backup *backupsv1alpha1.Backup) (cnpgArchive, error) {
 //
 // The base backup belongs to this Backup alone and always goes. The WAL
 // next to it is one stream shared by every backup of the same serverName, so
-// the folder goes only once no other Backup names it and no Cluster archives
-// into it; anything unclear counts as in use. An archive in a bucket other
+// the folder goes only once no other Backup names it, no Cluster archives into
+// it and no other base backup is left in it; anything unclear counts as in use. An archive in a bucket other
 // than the platform's keeps its own lifecycle, as for MongoDB and ClickHouse.
 func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backupsv1alpha1.Backup) (ctrl.Result, error) {
 	logger := getLogger(ctx)
@@ -146,12 +146,22 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 		user = "any later application of the same name"
 	}
 
+	id, err := r.cnpgBaseBackupID(ctx, backup, name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if user == "" {
+		other, err := r.cnpgOtherBaseBackup(ctx, conn, archive, id)
+		if err != nil {
+			return r.retryCNPGArchive(ctx, backup, name, archive.String(), err)
+		}
+		if other != "" {
+			user = "base backup " + other + ", which no Backup names,"
+		}
+	}
+
 	prefix := archive.prefix()
 	if user != "" {
-		id, err := r.cnpgBaseBackupID(ctx, backup, name)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
 		if id == "" {
 			return r.releaseCNPGArchive(ctx, backup, name, archive.String(),
 				fmt.Sprintf("nothing names its base backup any more, and %s uses the folder", user))
@@ -194,6 +204,31 @@ func (r *BackupReconciler) cnpgBaseBackupID(ctx context.Context, backup *backups
 		return "", nil
 	}
 	return id, nil
+}
+
+// cnpgOtherBaseBackup returns a base backup in the folder other than id, or
+// "". It needs the WAL as much as this one, and nobody asked to delete it: its
+// Backup was deleted with the annotation that keeps the data, was not created
+// again yet after the management cluster was rebuilt, or never existed, as for
+// a BackupJob that failed.
+func (r *BackupReconciler) cnpgOtherBaseBackup(ctx context.Context, conn s3Connection, archive cnpgArchive, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, cnpgArchiveCleanupTimeout)
+	defer cancel()
+	lister, err := r.objectStore().lister(conn)
+	if err != nil {
+		return "", fmt.Errorf("build S3 client: %w", err)
+	}
+	base := archive.prefix() + "base/"
+	entries, err := lister.ListObjects(ctx, archive.bucket, base, false)
+	if err != nil {
+		return "", fmt.Errorf("list: %w", err)
+	}
+	for _, e := range entries {
+		if other, _, _ := strings.Cut(strings.TrimPrefix(e.Key, base), "/"); other != "" && other != id {
+			return other, nil
+		}
+	}
+	return "", nil
 }
 
 // cnpgStorageMoved reports whether the platform reaches its bucket at another

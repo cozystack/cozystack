@@ -30,6 +30,7 @@ import (
 type fakeS3Folder struct {
 	keys      []string
 	removeErr error
+	listErr   error
 	conn      s3Connection
 }
 
@@ -40,14 +41,25 @@ func (f *fakeS3Folder) ReadObject(context.Context, string, string, int64) ([]byt
 }
 
 func (f *fakeS3Folder) ListObjects(_ context.Context, bucket, prefix string, recursive bool) ([]s3ObjectInfo, error) {
-	if bucket != "bkt" || !recursive {
+	if bucket != "bkt" {
 		return nil, errors.New("unexpected listing")
+	}
+	if f.listErr != nil {
+		return nil, f.listErr
 	}
 	var out []s3ObjectInfo
 	for _, k := range f.keys {
-		if strings.HasPrefix(k, prefix) {
-			out = append(out, s3ObjectInfo{Key: k})
+		rest, ok := strings.CutPrefix(k, prefix)
+		if !ok {
+			continue
 		}
+		if dir, _, found := strings.Cut(rest, "/"); found && !recursive {
+			k = prefix + dir + "/"
+			if len(out) > 0 && out[len(out)-1].Key == k {
+				continue
+			}
+		}
+		out = append(out, s3ObjectInfo{Key: k})
 	}
 	return out, nil
 }
@@ -149,6 +161,9 @@ func pgBackupJob(phase backupsv1alpha1.BackupJobPhase) *backupsv1alpha1.BackupJo
 
 func TestCleanupCNPGBackup(t *testing.T) {
 	folderGone := []string{pgNeighbour}
+	lastKeys := func() []string {
+		return []string{pgOwnBase + "data.tar.gz", pgOwnBase + "backup.info", pgWAL, pgNeighbour}
+	}
 	baseGone := []string{pgOtherBase + "data.tar.gz", pgWAL, pgNeighbour}
 	edit := func(f func(*backupsv1alpha1.Backup)) *backupsv1alpha1.Backup {
 		b := pgCleanupBackup("bk")
@@ -157,29 +172,34 @@ func TestCleanupCNPGBackup(t *testing.T) {
 	}
 	recorded := edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgBackupIDKey] = "20261227T010000" })
 	cases := []struct {
-		name    string
-		backup  *backupsv1alpha1.Backup
-		objs    []client.Object
-		noOp    bool
-		opID    string
-		noCred  bool
-		dying   bool
-		missing string
-		keys    []string
-		moved   bool
-		fail    error
-		want    []string
-		held    bool
-		event   string
+		name     string
+		backup   *backupsv1alpha1.Backup
+		objs     []client.Object
+		noOp     bool
+		opID     string
+		noCred   bool
+		dying    bool
+		missing  string
+		keys     []string
+		moved    bool
+		fail     error
+		listFail error
+		want     []string
+		held     bool
+		event    string
 	}{
-		{name: "last backup of a deleted application: the whole folder goes", want: folderGone},
-		{name: "last backup without its operator Backup", noOp: true, want: folderGone},
+		{name: "last backup of a deleted application: the whole folder goes", keys: lastKeys(), want: folderGone},
+		{name: "last backup without its operator Backup", noOp: true, backup: recorded, keys: lastKeys(), want: folderGone},
+		{name: "last backup, its operator Backup and its base backup pruned by retention", noOp: true, keys: []string{pgWAL, pgNeighbour}, want: folderGone},
+		{name: "last backup that nothing names the base backup of", noOp: true, keys: lastKeys(), want: lastKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "a base backup of a Backup that is gone keeps the WAL", want: baseGone},
+		{name: "a folder that cannot be listed holds it", listFail: errors.New("denied"), want: pgKeys(), held: true, event: "Warning ArtifactCleanupFailed"},
 		{name: "another Backup in the folder keeps the WAL", objs: []client.Object{pgCleanupBackup("other")}, want: baseGone},
 		{name: "a Backup in another folder does not", objs: []client.Object{func() client.Object {
 			b := pgCleanupBackup("other")
 			b.Spec.DriverMetadata[cnpgServerNameKey] = "srv-restore-1"
 			return b
-		}()}, want: folderGone},
+		}()}, keys: lastKeys(), want: folderGone},
 		{name: "another Backup with an unreadable destination keeps it", objs: []client.Object{func() client.Object {
 			b := pgCleanupBackup("other")
 			b.Spec.DriverMetadata[cnpgDestinationPathKey] = ""
@@ -187,16 +207,16 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		}()}, want: baseGone},
 		{name: "a Cluster archiving into the folder keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, pgServer, "")}, want: baseGone},
 		{name: "a restored Cluster that will archive there keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "", pgServer)}, want: baseGone},
-		{name: "a restored Cluster archiving elsewhere does not", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")}, want: folderGone},
+		{name: "a restored Cluster archiving elsewhere does not", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")}, keys: lastKeys(), want: folderGone},
 		{name: "folder in use, the base backup pruned by retention", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "folder in use, the operator Backup gone but its base backup recorded", noOp: true, backup: recorded, objs: []client.Object{pgCleanupBackup("other")}, want: baseGone},
 		{name: "the recorded base backup wins over an operator Backup of the same name", opID: "20261227T020000", backup: recorded, objs: []client.Object{pgCleanupBackup("other")}, want: baseGone},
 		{name: "a running restore holds the Backup", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
 		{name: "a failed restore still recovering holds it", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed), pgRecovering("Setting up primary")}, want: pgKeys(), held: true},
-		{name: "a failed restore of a deleted application does not", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed)}, want: folderGone},
+		{name: "a failed restore of a deleted application does not", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed)}, keys: lastKeys(), want: folderGone},
 		{name: "an unfinished restore without its RestoreJob and its Cluster holds it", objs: []client.Object{pgRestoringApp(pgServer)}, want: pgKeys(), held: true},
 		{name: "a recovering Cluster with nothing else left holds it", objs: []client.Object{pgRecovering("Setting up primary")}, want: pgKeys(), held: true},
-		{name: "a recovered Cluster does not", objs: []client.Object{pgRecovering(cnpgClusterHealthyPhase)}, want: folderGone},
+		{name: "a recovered Cluster does not", objs: []client.Object{pgRecovering(cnpgClusterHealthyPhase)}, keys: lastKeys(), want: folderGone},
 		{name: "the healthy Cluster from before the restore is not its result", objs: []client.Object{func() client.Object {
 			a := pgRestoringApp(pgServer)
 			a.Spec.Bootstrap.NewServerName = "new"
@@ -223,10 +243,10 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			return c
 		}()}, want: baseGone},
 		{name: "storage moved without the data", moved: true, want: []string{}, event: "Warning ArtifactNotDeleted"},
-		{name: "a restore from another folder does not", objs: []client.Object{pgRestoringApp("other")}, want: folderGone},
-		{name: "a bootstrap left on by hand does not", objs: []client.Object{pgRestoringApp(pgServer), pgCluster(cnpgClusterHealthyPhase, "", "")}, want: folderGone},
+		{name: "a restore from another folder does not", objs: []client.Object{pgRestoringApp("other")}, keys: lastKeys(), want: folderGone},
+		{name: "a bootstrap left on by hand does not", objs: []client.Object{pgRestoringApp(pgServer), pgCluster(cnpgClusterHealthyPhase, "", "")}, keys: lastKeys(), want: folderGone},
 		{name: "a running BackupJob keeps the WAL", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning)}, want: baseGone},
-		{name: "a finished BackupJob does not", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseSucceeded)}, want: folderGone},
+		{name: "a finished BackupJob does not", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseSucceeded)}, keys: lastKeys(), want: folderGone},
 		{name: "storage error holds it", fail: errors.New("denied"), want: pgKeys(), held: true, event: "Warning ArtifactCleanupFailed"},
 		{name: "a tenant's own bucket is left alone", backup: edit(func(b *backupsv1alpha1.Backup) {
 			b.Spec.DriverMetadata[cnpgDestinationPathKey] = "s3://own/tenant/app/"
@@ -279,7 +299,7 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			}
 			c := newCNPGStrategyTestClient(t, objs...)
 			rec := record.NewFakeRecorder(5)
-			folder := &fakeS3Folder{keys: pgKeys(), removeErr: tc.fail}
+			folder := &fakeS3Folder{keys: pgKeys(), removeErr: tc.fail, listErr: tc.listFail}
 			r := &BackupReconciler{
 				Client: c, Scheme: c.Scheme(), Recorder: rec, CredentialsConfig: platformCredsConfig("https://s3.new.example"),
 				newS3ObjectLister:  func(conn s3Connection) (s3ObjectLister, error) { folder.conn = conn; return folder, nil },
