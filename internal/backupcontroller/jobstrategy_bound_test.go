@@ -2,12 +2,14 @@ package backupcontroller
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -138,6 +140,7 @@ func TestReconcileJob_NeverStartedJobIsBounded(t *testing.T) {
 		jobAge     time.Duration
 		jobStatus  batchv1.JobStatus
 		pods       []pod
+		jobLabel   string
 		wantFailed string
 	}{
 		{name: "unschedulable within the deadline", jobAge: within, pods: []pod{{within, unschedulable}}},
@@ -145,6 +148,7 @@ func TestReconcileJob_NeverStartedJobIsBounded(t *testing.T) {
 		{name: "image not pulled past the deadline", jobAge: past, pods: []pod{{past, waiting("ImagePullBackOff")}}, wantFailed: "ImagePullBackOff"},
 		{name: "no pod was ever created", jobAge: past, wantFailed: "no pod"},
 		{name: "running", jobAge: past, pods: []pod{{past, corev1.PodStatus{Phase: corev1.PodRunning}}}},
+		{name: "running, Job labelled after its pod", jobAge: past, jobLabel: "policy.example.com/checked", pods: []pod{{past, corev1.PodStatus{Phase: corev1.PodRunning}}}},
 		{name: "init container running", jobAge: past, pods: []pod{{past, initStatus(corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}})}}},
 		{name: "init container finished", jobAge: past, pods: []pod{{past, initStatus(corev1.ContainerStatus{State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}})}}},
 		{name: "init container restarting", jobAge: past, pods: []pod{{past, initStatus(corev1.ContainerStatus{
@@ -163,6 +167,10 @@ func TestReconcileJob_NeverStartedJobIsBounded(t *testing.T) {
 			objs := []client.Object{j, newJobStrategy("generic-strategy"), job}
 			for i, p := range tc.pods {
 				objs = append(objs, boundPod(job, "pod-"+string(rune('a'+i)), p.age, p.status))
+			}
+			if tc.jobLabel != "" {
+				job.Labels = maps.Clone(job.Labels)
+				job.Labels[tc.jobLabel] = "true"
 			}
 			// Another Job's pod under the same labels says nothing about this one.
 			stray := boundPod(job, "stray", past, corev1.PodStatus{Phase: corev1.PodRunning})
@@ -220,5 +228,37 @@ func TestReconcileJob_StartedPodMissedByCacheIsNotFailed(t *testing.T) {
 	got, live := reconcileBoundJob(t, r, j)
 	if got.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning || jobDeadline(live) != jobRunCeilingSeconds {
 		t.Fatalf("phase = %q (%s), activeDeadlineSeconds = %d, want the running Job left alone", got.Status.Phase, got.Status.Message, jobDeadline(live))
+	}
+}
+
+// TestReconcileJob_JobThatCompletesIsNotFailed: a Job that completes between
+// the last look at its pods and the write that ends it is recorded as a backup.
+func TestReconcileJob_JobThatCompletesIsNotFailed(t *testing.T) {
+	const past = jobStrategyStartDeadline + time.Minute
+	j := boundBackupJob()
+	job := boundBatchJob(j, past)
+	job.Spec.ActiveDeadlineSeconds = new(jobRunCeilingSeconds)
+	r, _ := newJobStrategyTestEnv(t, newJobStrategyApp("app-test", "tenant-test"),
+		clientfake.NewClientBuilder().WithObjects(j, newJobStrategy("generic-strategy"), job))
+	plain := r.Client
+	r.Client = interceptor.NewClient(plain.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			live := &batchv1.Job{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
+				return err
+			}
+			live.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			if err := c.Status().Update(ctx, live); err != nil {
+				return err
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	if _, err := r.reconcileJob(context.Background(), j, newJobStrategyResolved("generic-strategy", map[string]string{"bucketName": "b"})); !apierrors.IsConflict(err) {
+		t.Fatalf("reconcileJob error = %v, want the Conflict", err)
+	}
+	r.Client = plain
+	if got, _ := reconcileBoundJob(t, r, j); got.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded {
+		t.Fatalf("phase = %q (%s), want Succeeded", got.Status.Phase, got.Status.Message)
 	}
 }

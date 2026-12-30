@@ -300,7 +300,9 @@ func (r *BackupJobReconciler) waitOnJobStrategyJob(ctx context.Context, j *backu
 func (r *BackupJobReconciler) setJobDeadline(ctx context.Context, job *batchv1.Job, deadline time.Duration) error {
 	base := job.DeepCopy()
 	job.Spec.ActiveDeadlineSeconds = new(int64(deadline / time.Second))
-	if err := r.Patch(ctx, job, client.MergeFrom(base)); err != nil {
+	// Conditional on the Job as read: one that has completed since is recorded
+	// by the next pass instead of being failed by this one.
+	if err := r.Patch(ctx, job, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("set activeDeadlineSeconds of Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 	return nil
@@ -318,7 +320,9 @@ func jobNotStarted(ctx context.Context, reader client.Reader, job *batchv1.Job) 
 		return "", nil
 	}
 	pods := &corev1.PodList{}
-	if err := reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels(job.Labels)); err != nil {
+	// Not narrowed by the labels of the Job: one added to it later is not on
+	// its pods.
+	if err := reader.List(ctx, pods, client.InNamespace(job.Namespace)); err != nil {
 		return "", fmt.Errorf("list pods of Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 	attempted := job.Status.Failed > 0 || job.Status.Succeeded > 0
