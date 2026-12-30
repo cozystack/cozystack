@@ -1,0 +1,200 @@
+suite: vpc puts Valkey in a VPC
+
+templates:
+  - templates/valkeyfailover.yaml
+  - templates/service.yaml
+
+release:
+  name: my-valkey
+  namespace: tenant-test
+
+set:
+  _cluster: {}
+
+tests:
+  - it: annotates the Valkey and Sentinel pods and the Services the operator creates
+    template: templates/valkeyfailover.yaml
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    asserts:
+      - equal:
+          path: spec.redis.podAnnotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.sentinel.podAnnotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.redis.serviceAnnotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.sentinel.serviceAnnotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+
+  - it: attaches the pods, and not the Services, to SecurityGroups
+    template: templates/valkeyfailover.yaml
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+        securityGroups:
+          - db
+          - clients
+    asserts:
+      - equal:
+          path: spec.redis.podAnnotations["sdn.cozystack.io/security-groups"]
+          value: db,clients
+      - equal:
+          path: spec.sentinel.podAnnotations["sdn.cozystack.io/security-groups"]
+          value: db,clients
+      - notExists:
+          path: spec.redis.serviceAnnotations["sdn.cozystack.io/security-groups"]
+
+  - it: attaches the external load balancer Service to the VPC
+    template: templates/service.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      external: true
+      vpc:
+        name: net-a
+    asserts:
+      - equal:
+          path: metadata.annotations["sdn.cozystack.io/vpc"]
+          value: virtualprivatecloud-net-a
+
+  - it: leaves the instance on the default network without vpc
+    template: templates/valkeyfailover.yaml
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    asserts:
+      - notExists:
+          path: spec.redis.podAnnotations
+      - notExists:
+          path: spec.sentinel.podAnnotations
+      - notExists:
+          path: spec.redis.serviceAnnotations
+      - notExists:
+          path: spec.sentinel.serviceAnnotations
+
+  - it: leaves the external load balancer Service without annotations without vpc
+    template: templates/service.yaml
+    set:
+      external: true
+    asserts:
+      - notExists:
+          path: metadata.annotations
+
+  - it: refuses a VPC on a cluster without cozyplane
+    template: templates/valkeyfailover.yaml
+    set:
+      vpc:
+        name: net-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not serve sdn.cozystack.io"
+
+  - it: refuses moving a running instance into a VPC
+    template: templates/valkeyfailover.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "databases.spotahome.com/v1/RedisFailover":
+          gvr:
+            group: databases.spotahome.com
+            version: v1
+            resource: redisfailovers
+          namespaced: true
+      objects:
+        - apiVersion: databases.spotahome.com/v1
+          kind: RedisFailover
+          metadata:
+            name: my-valkey
+            namespace: tenant-test
+          spec:
+            redis:
+              image: example
+    asserts:
+      - failedTemplate:
+          errorPattern: "can only be set when the application is created: it runs on the default network and this change asks for it to run in VirtualPrivateCloud net-a"
+
+  - it: refuses moving a running instance out of its VPC
+    template: templates/valkeyfailover.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    kubernetesProvider:
+      scheme:
+        "databases.spotahome.com/v1/RedisFailover":
+          gvr:
+            group: databases.spotahome.com
+            version: v1
+            resource: redisfailovers
+          namespaced: true
+      objects:
+        - apiVersion: databases.spotahome.com/v1
+          kind: RedisFailover
+          metadata:
+            name: my-valkey
+            namespace: tenant-test
+          spec:
+            redis:
+              podAnnotations:
+                sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "it runs in VirtualPrivateCloud net-a and this change asks for it to run on the default network"
+
+  - it: keeps a running instance in its VPC
+    template: templates/valkeyfailover.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "databases.spotahome.com/v1/RedisFailover":
+          gvr:
+            group: databases.spotahome.com
+            version: v1
+            resource: redisfailovers
+          namespaced: true
+      objects:
+        - apiVersion: databases.spotahome.com/v1
+          kind: RedisFailover
+          metadata:
+            name: my-valkey
+            namespace: tenant-test
+          spec:
+            redis:
+              podAnnotations:
+                sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    asserts:
+      - notFailedTemplate: {}
