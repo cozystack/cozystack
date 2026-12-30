@@ -233,7 +233,7 @@ affinity:
 
 {{/*
 The identity a backup restore pinned on the PortClaim of the VM's pod
-interface. Call as (list $ <primaryNetwork>). A restore recreates the claim with the recorded
+interface. Call as (list $ <primary interface>). A restore recreates the claim with the recorded
 address and MAC in spec and marks it with the annotation
 sdn.cozystack.io/address-origin: restored. The values never named that
 address, so the chart renders the claim's spec back instead of reading it as
@@ -345,9 +345,9 @@ created with whatever names this chart gives new ones; see
 virtual-machine.claimName for those. "spec" is the live claim's spec, absent
 for a new one, and "restored" says a backup restore recreated it.
 
-Each network in the values gets an entry. So does a VPC the running
-VirtualMachineInstance still has an interface in after the network left the
-values: removing a network changes the VM's template, which takes effect at the
+Each additional interface in the values gets an entry. So does a VPC the
+running VirtualMachineInstance still has an interface in after it left the
+values: removing an interface changes the VM's template, which takes effect at the
 VM's restart, and until then the launcher pod, and the target pod of a live
 migration, still name that claim. Its entry carries "keep": true and the
 instance's UID, and the claim is rendered back as it is, owned by that
@@ -369,7 +369,7 @@ instance, so it is collected when the instance is gone.
 {{-     end -}}
 {{-   end -}}
 {{- end -}}
-{{- range $net := (.Values.networks | default .Values.subnets | default list) -}}
+{{- range $net := ((include "virtual-machine.interfaces" . | fromJson).additional | default list) -}}
 {{-   $vpc := printf "virtualprivatecloud-%s" $net.name -}}
 {{-   $_ := set $out $vpc (get $existing $vpc | default (dict "name" (include "virtual-machine.claimName" (list $vm $net.name)))) -}}
 {{- end -}}
@@ -479,15 +479,11 @@ name, cut to fit, and a hash of the parts. Call as (list <vm> <part>...).
 {{/*
 Refuses a render that would move the VM's pod interface to another network.
 cozyplane refuses any change to a claim's spec, so a changed network would
-otherwise fail the upgrade later, as an immutable-spec error. Included first
-by every template that reads the networks, so that this refusal is the one a
-VM created before primaryNetwork existed reports: migration 72 of the platform
-chart moves a release's network only once it sees that message on it.
+otherwise fail the upgrade later, as an immutable-spec error.
 */}}
-{{- define "virtual-machine.primaryNetworkGuard" -}}
+{{- define "virtual-machine.primaryInterfaceGuard" -}}
 {{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
-{{- $networks := .Values.networks | default .Values.subnets | default list -}}
-{{- $primary := .Values.primaryNetwork | default dict -}}
+{{- $primary := (include "virtual-machine.interfaces" . | fromJson).primary -}}
 {{- $vmName := include "virtual-machine.fullname" . -}}
 {{- $vpc := "" -}}
 {{- if $primary.name }}{{ $vpc = printf "virtualprivatecloud-%s" $primary.name }}{{ end -}}
@@ -499,16 +495,7 @@ chart moves a release's network only once it sees that message on it.
 {{- if $pinned }}{{ $_ := set $describe $pinned (printf "network %s" (trimPrefix "virtualprivatecloud-" $pinned)) }}{{ end -}}
 {{- if $vpc }}{{ $_ := set $describe $vpc (printf "network %s" $primary.name) }}{{ end -}}
 {{- $hint := "Delete the VM instance and create it again with the new network; its disks are separate vm-disk applications and are kept" -}}
-{{- /* Before primaryNetwork existed, the first entry of networks was the pod
-       interface's VPC. Such a VM now asks for the default network. */ -}}
-{{- if and $pinned (not $vpc) -}}
-{{- range $net := $networks -}}
-{{- if eq (printf "virtualprivatecloud-%s" $net.name) $pinned -}}
-{{- $hint = printf "networks lists only the VM's additional interfaces now: move network %s from networks to primaryNetwork to keep the VM's pod interface in it" $net.name -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- fail (printf "the VM's pod interface cannot change network on the cozyplane networking variant: its PortClaim %s pins it to %s, and primaryNetwork now asks for %s. %s" $vmName (index $describe $pinned) (index $describe $vpc) $hint) -}}
+{{- fail (printf "the VM's pod interface cannot change network on the cozyplane networking variant: its PortClaim %s pins it to %s, and primaryInterface now asks for %s. %s" $vmName (index $describe $pinned) (index $describe $vpc) $hint) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -561,4 +548,52 @@ claim, and a MAC requested there would replace the one the running guest has.
 {{-   $_ := set $out "known" $mac -}}
 {{- end -}}
 {{- $out | toJson -}}
+{{- end }}
+
+{{/*
+The VM's interfaces as the templates read them, as JSON: {"primary": {...},
+"additional": [...]}. Every interface is {"name", "ip", "extraAddresses",
+"securityGroups"}, and the primary carries "routeTable" too. "name" is what
+the interface attaches to, vpc.name or networkAttachment: KubeVirt names the
+interface after it, and on the cozyplane variant it is the VirtualPrivateCloud.
+
+Included first by every template that reads the interfaces, so that a release
+whose values still carry a key the chart no longer reads reports that refusal
+and no other: the platform's migration 73 moves a release's values only once it
+sees "values this chart no longer reads" on it, which an older chart, one that
+would drop the VM's network given the moved values, cannot say.
+*/}}
+{{- define "virtual-machine.interfaces" -}}
+{{- $legacy := list -}}
+{{- range $key := list "primaryNetwork" "networks" "subnets" "routeTable" -}}
+{{-   if index $.Values $key }}{{ $legacy = append $legacy $key }}{{ end -}}
+{{- end -}}
+{{- with $legacy -}}
+{{-   fail (printf "the release sets %s: values this chart no longer reads. The VM's pod interface is primaryInterface, with its VirtualPrivateCloud in primaryInterface.vpc.name and its route table in primaryInterface.vpc.routeTable; every further interface is an entry of additionalInterfaces, which names a VirtualPrivateCloud in vpc.name or a NetworkAttachmentDefinition in networkAttachment. The platform upgrade and a restore from a backup move the values of an existing VM by themselves; move any others by hand. Until they are moved the chart changes nothing" (join ", " .)) -}}
+{{- end -}}
+{{- $cozyplaneSDN := .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
+{{- $p := .Values.primaryInterface | default dict -}}
+{{- if $p.networkAttachment -}}
+{{-   fail "primaryInterface.networkAttachment is set, but the VM's pod interface attaches to the default network or to a VirtualPrivateCloud in primaryInterface.vpc.name: a NetworkAttachmentDefinition is an entry of additionalInterfaces" -}}
+{{- end -}}
+{{- $pvpc := $p.vpc | default dict -}}
+{{- $primary := dict "name" ($pvpc.name | default "") "ip" ($p.ip | default "") "extraAddresses" ($p.extraAddresses | default list) "securityGroups" ($pvpc.securityGroups | default list) "routeTable" ($pvpc.routeTable | default "") -}}
+{{- $additional := list -}}
+{{- range $i, $e := (.Values.additionalInterfaces | default list) -}}
+{{-   $vpc := $e.vpc | default dict -}}
+{{-   if and $vpc.name $e.networkAttachment -}}
+{{-     fail (printf "additionalInterfaces[%d] sets both vpc.name (%s) and networkAttachment (%s): an interface attaches to one of them" $i $vpc.name $e.networkAttachment) -}}
+{{-   end -}}
+{{-   if $vpc.routeTable -}}
+{{-     fail (printf "additionalInterfaces[%d].vpc.routeTable is set, but cozyplane routes an additional interface by its VPC's default table: a route table can be chosen for the pod interface only, in primaryInterface.vpc.routeTable" $i) -}}
+{{-   end -}}
+{{-   if and $e.networkAttachment $cozyplaneSDN -}}
+{{-     fail (printf "additionalInterfaces[%d].networkAttachment names a NetworkAttachmentDefinition, which the cozyplane networking variant does not attach: name a VirtualPrivateCloud in vpc.name" $i) -}}
+{{-   end -}}
+{{-   if and $vpc.name (not $cozyplaneSDN) -}}
+{{-     fail (printf "additionalInterfaces[%d].vpc.name attaches the interface to a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: it needs the cozyplane networking variant. On this cluster an additional interface names a NetworkAttachmentDefinition in networkAttachment" $i) -}}
+{{-   end -}}
+{{-   $additional = append $additional (dict "name" ($vpc.name | default $e.networkAttachment | default "") "ip" ($e.ip | default "") "extraAddresses" ($e.extraAddresses | default list) "securityGroups" ($vpc.securityGroups | default list)) -}}
+{{- end -}}
+{{- dict "primary" $primary "additional" $additional | toJson -}}
 {{- end }}

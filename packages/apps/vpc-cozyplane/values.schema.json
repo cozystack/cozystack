@@ -72,6 +72,21 @@
           "default": true
         }
       }
+    },
+    "endpoints": {
+      "description": "Platform services reachable from inside the VPC",
+      "type": "object",
+      "default": {},
+      "required": [
+        "kubernetesAPI"
+      ],
+      "properties": {
+        "kubernetesAPI": {
+          "description": "Give the Kubernetes API an address in the VPC, which `kubernetes.default.svc` resolves to there. Managed PostgreSQL and Kafka in the VPC need it: their pods call the API. Every pod and VM of the VPC can then open a connection to the API server; what it may do there is still decided by its credentials.",
+          "type": "boolean",
+          "default": false
+        }
+      }
     }
   }
 }

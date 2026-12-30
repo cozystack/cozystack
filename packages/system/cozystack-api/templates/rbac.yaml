@@ -70,7 +70,7 @@ rules:
   resources: ["backupclasses", "plans", "backups"]
   verbs: ["get", "watch", "list"]
 - apiGroups: ["apps.cozystack.io"]
-  resources: ["vmdisks"]
+  resources: ["vmdisks", "virtualprivateclouds"]
   verbs: ["get", "watch", "list"]
 # The sourceRef picker on a VMImportTask is an Option provider, which lists
 # the sources through the dynamic client under this ServiceAccount. Without

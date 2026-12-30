@@ -40,6 +40,7 @@ func listKinds() map[schema.GroupVersionResource]string {
 		gvrHelmReleases: "HelmReleaseList",
 		gvrStorageClass: "StorageClassList",
 		gvrVMDisks:      "VMDiskList",
+		gvrVPCs:         "VirtualPrivateCloudList",
 		gvrImportSource: "VMImportSourceList",
 		gvrConfigMaps:   "ConfigMapList",
 		gvrDataVolumes:  "DataVolumeList",
@@ -508,5 +509,23 @@ func TestVMDiskProviderShowsSizeInLabel(t *testing.T) {
 	}
 	if blank, ok := itemByValue(items, "blank"); !ok || blank.Label != "" {
 		t.Errorf("blank = %+v, want bare value with no size label", blank)
+	}
+}
+
+// The vpc source lists the VirtualPrivateCloud applications of the request
+// namespace: the names a chart's vpc.name takes.
+func TestVPCProvider_ListsTheNamespacesVPCs(t *testing.T) {
+	vpcGVK := gvrVPCs.GroupVersion().WithKind("VirtualPrivateCloud")
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(),
+		newObj(vpcGVK, "tenant-x", "prod", nil),
+		newObj(vpcGVK, "tenant-x", "mgmt", nil),
+		newObj(vpcGVK, "tenant-y", "other", nil),
+	)
+	items, err := DefaultProviders(dyn)["vpc"](context.Background(), "tenant-x")
+	if err != nil {
+		t.Fatalf("vpc provider: %v", err)
+	}
+	if len(items) != 2 || items[0].Value != "mgmt" || items[1].Value != "prod" {
+		t.Errorf("items = %+v, want mgmt and prod", items)
 	}
 }

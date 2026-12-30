@@ -341,7 +341,10 @@ VirtualPrivateCloud (the value of the sdn.cozystack.io/vpc annotation), or
 empty when the cluster runs on the default network.
 */}}
 {{- define "kubernetes.vpc" -}}
-{{- with dig "name" "" (.Values.network | default dict) -}}
+{{- if .Values.network -}}
+{{- fail "the release sets network: values this chart no longer reads. The VirtualPrivateCloud the cluster runs in is vpc.name, and its SecurityGroups are vpc.securityGroups. The platform upgrade and a restore from a backup move the values of an existing cluster by themselves; move any others by hand. Until they are moved the chart changes nothing" -}}
+{{- end -}}
+{{- with dig "name" "" (.Values.vpc | default dict) -}}
 {{- printf "virtualprivatecloud-%s" . -}}
 {{- end -}}
 {{- end }}
@@ -351,7 +354,7 @@ The value of the sdn.cozystack.io/security-groups annotation: the cozyplane
 SecurityGroups the cluster's pods are attached to, or empty.
 */}}
 {{- define "kubernetes.securityGroups" -}}
-{{- join "," (dig "securityGroups" list (.Values.network | default dict)) -}}
+{{- join "," (dig "securityGroups" list (.Values.vpc | default dict)) -}}
 {{- end }}
 
 {{- define "kubernetes.tenantServiceCIDR" -}}

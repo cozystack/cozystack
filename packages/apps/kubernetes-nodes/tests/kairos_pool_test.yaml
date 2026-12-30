@@ -504,7 +504,7 @@ tests:
         - cozystack.io/v1alpha1/WorkerClass
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     documentSelector:
       path: kind

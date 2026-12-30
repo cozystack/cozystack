@@ -29,7 +29,7 @@ tests:
   # DataStore from inside the VPC.
   - it: stamps the VPC on the EtcdCluster's additionalMetadata
     set:
-      network:
+      vpc:
         name: myvpc
     documentSelector:
       path: kind
@@ -44,7 +44,7 @@ tests:
 
   - it: attaches the etcd members to the security groups of the network
     set:
-      network:
+      vpc:
         name: myvpc
         securityGroups:
           - cluster-a
@@ -59,7 +59,7 @@ tests:
 
   - it: names no security groups on an etcd whose network asks for none
     set:
-      network:
+      vpc:
         name: myvpc
     documentSelector:
       path: kind
@@ -80,7 +80,7 @@ tests:
   # the control plane's own check has nothing to compare against.
   - it: refuses to move an existing etcd to another VPC
     set:
-      network:
+      vpc:
         name: othervpc
     kubernetesProvider:
       scheme: *scheme
@@ -100,7 +100,7 @@ tests:
 
   - it: keeps an existing etcd in its VPC
     set:
-      network:
+      vpc:
         name: myvpc
     kubernetesProvider:
       scheme: *scheme

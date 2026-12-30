@@ -1,4 +1,15 @@
 {{- $tlsEnabled := (include "rabbitmq.tls.enabled" .) | eq "true" }}
+{{- $vpcAnnotation := include "cozy-lib.vpc.annotation" $ }}
+{{- $liveCluster := lookup "rabbitmq.com/v1beta1" "RabbitmqCluster" .Release.Namespace .Release.Name }}
+{{- include "cozy-lib.vpc.validate" (list $ $liveCluster (dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCluster | default dict))) }}
+{{- /* Before 4.1 the Kubernetes peer discovery backend lists the cluster's
+     Endpoints through the Kubernetes API, which a pod in a VPC cannot reach;
+     after 30 failed attempts each node boots as a cluster of one and nothing
+     reports it. From 4.1 the backend derives the seed node from the pod's own
+     name and calls nothing. */}}
+{{- if and $vpcAnnotation (semverCompare "<4.1.0-0" (include "rabbitmq.versionMap" $)) }}
+{{-   fail (printf "vpc needs RabbitMQ 4.1 or newer, and version is %s: older nodes find each other through the Kubernetes API, which a pod in a VPC cannot reach. Choose version v4.1 or newer, or leave vpc empty" .Values.version) }}
+{{- end }}
 {{- $wantDisableNonTLS := dig "disableNonTLSListeners" false (.Values.tls | default dict) }}
 
 {{- /* Closing the plaintext listeners with TLS off would leave nothing listening.
@@ -63,7 +74,17 @@ metadata:
   labels:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-  {{- if and $tlsEnabled (not $disableNonTLS) }}
+  {{- $pinPlaintextManagement := and $tlsEnabled (not $disableNonTLS) }}
+  {{- if or $pinPlaintextManagement $vpcAnnotation }}
+  annotations:
+    {{- /* The operator copies the cluster's annotations onto its Services, the
+         headless one the nodes name each other by included, but not onto the
+         pods: those get it through the StatefulSet override below. */}}
+    {{- with $vpcAnnotation }}
+    {{- . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+  {{- if $pinPlaintextManagement }}
   {{- /* Pins messaging-topology-operator to the plaintext management port. Without
        it, spec.tls.secretName alone flips the operator to https://…:15671, where it
        verifies the per-release CA against x509.SystemCertPool() and every User,
@@ -75,7 +96,6 @@ metadata:
        Expect this key on tenant-visible objects: ReconcileAndFilterAnnotations
        strips only kubernetes.io / k8s.io keys, so the operator copies it onto every
        child it builds. See README "TLS scope". */}}
-  annotations:
     rabbitmq.com/operator-connection-uri: "http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc.{{ include "rabbitmq.clusterDomain" . }}:15672"
   {{- end }}
 spec:
@@ -122,6 +142,15 @@ spec:
           metadata:
             labels:
               policy.cozystack.io/allow-to-apiserver: "true"
+            {{- with include "cozy-lib.vpc.podAnnotations" $ }}
+            annotations:
+              {{- . | nindent 14 }}
+              {{- /* The operator merges these into the live StatefulSet and never
+                   drops a key, so groups taken away have to be written empty. */}}
+              {{- if not (dig "securityGroups" list ($.Values.vpc | default dict)) }}
+              sdn.cozystack.io/security-groups: ""
+              {{- end }}
+            {{- end }}
 
   persistence:
     {{- with .Values.storageClass }}

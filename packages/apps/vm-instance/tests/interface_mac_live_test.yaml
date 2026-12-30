@@ -27,14 +27,17 @@ set:
   _cluster:
     scheduling:
       dedicatedNodesForWindowsVMs: "false"
-  primaryNetwork:
-    name: front
+  primaryInterface:
+    vpc:
+      name: front
     extraAddresses:
       - name: web
         ip: 10.10.0.7
-  networks:
-    - name: back
-    - name: storage
+  additionalInterfaces:
+    - vpc:
+        name: back
+    - vpc:
+        name: storage
 kubernetesProvider:
   scheme:
     "sdn.cozystack.io/v1alpha1/PortClaim":
@@ -125,11 +128,13 @@ tests:
   - it: matches an interface by the MAC cozyplane gave its claim
     template: templates/secret-network-config.yaml
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses: []
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           extraAddresses:
             - name: db
               ip: 10.20.0.8

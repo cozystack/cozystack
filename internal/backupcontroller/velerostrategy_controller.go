@@ -869,6 +869,13 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 
 	// Step 4: On success
 	if phase == "Completed" {
+		ur := r.restoredUnderlyingResources(ctx, backup, veleroBackupName)
+		notMoved, err := r.moveRestoredVMValues(ctx, restoreJob, backup, ur, target)
+		if err != nil {
+			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "MoveValues", err.Error())
+			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+		}
+
 		// Post-restore: rename resources if target app name differs from source.
 		// Velero resource modifiers cannot change metadata.name, so we do it after restore.
 		if target.IsRenamed {
@@ -881,7 +888,6 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		// Clean up resource modifier ConfigMaps now that the restore is complete.
 		r.cleanupResourceModifierConfigMaps(ctx, restoreJob)
 
-		ur := r.restoredUnderlyingResources(ctx, backup, veleroBackupName)
 		waiting, err := r.resumeRestoredReleases(ctx, restoreJob, backup, ur, target)
 		if err != nil {
 			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", err.Error())
@@ -905,6 +911,11 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		leftovers := func() string {
 			return r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts) +
 				r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace)
+		}
+		if notMoved != "" {
+			// The releases are resumed by now, so the VM comes up once its
+			// values are moved.
+			return r.markPreparedRestoreFailed(ctx, restoreJob, "Velero restored the data, but "+notMoved+leftovers())
 		}
 		if done, res, err := r.awaitRestoredReleases(ctx, restoreJob, target.Namespace, restoredReleases(backup, ur, target), leftovers); !done {
 			return res, err

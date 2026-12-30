@@ -1,6 +1,6 @@
 #!/bin/sh
-# Fake kubectl for hack/migration-72-vm-primary-network.bats. It serves only
-# the calls migration 72 (and lib/cozystack-version.sh) make and appends one
+# Fake kubectl for hack/migration-73-vpc-values.bats. It serves only
+# the calls migration 73 (and lib/cozystack-version.sh) make and appends one
 # line per call to $FAKE_CMDLOG.
 #
 #   FAKE_CMDLOG           file to append a record of each call to
@@ -35,7 +35,8 @@ if [ -n "${FAKE_REQUIRE_CONTEXT:-}" ]; then
 fi
 
 args="$*"
-JOB=cozystack-vm-primary-network-migration-72
+JOB=cozystack-vpc-values-migration-73
+STALE=cozystack-vm-primary-network-migration-72
 
 case "$args" in
   "get --raw /apis/sdn.cozystack.io/v1alpha1")
@@ -96,6 +97,10 @@ case "$args" in
     ;;
   "get pod "*)
     printf '%s' "registry.example.org/cozystack/platform-migrations:test"
+    exit 0
+    ;;
+  "delete job $STALE "* | "delete serviceaccount $STALE "* | "delete clusterrolebinding $STALE "* | "delete clusterrole $STALE "*)
+    log "DELETE-STALE $2"
     exit 0
     ;;
   "delete job $JOB "*)
