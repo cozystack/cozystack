@@ -76,14 +76,14 @@ The full conventions, written for AI agents and equally valid for people, are in
 
 ## Holding a pull request
 
-A pull request that must not merge yet, because it waits for a second reviewer, a design decision or another change, is put on hold with a comment, the way Kubernetes projects do it:
+A pull request that must not merge yet, because it waits for a second reviewer, a design decision or another change, is put on hold with a comment in the conversation of the pull request, the way Kubernetes projects do it:
 
 ```text
 /hold waiting for the API review
 ```
 
-The comment adds the `do-not-merge/hold` label, and the `hold` status of the pull request turns red. The status names who held the pull request and why, and links to the comment. The command starts a line of the comment, and the reason is the rest of that line. `/hold cancel` or `/unhold` releases the hold.
+The comment adds the `do-not-merge/hold` label, and the `hold` status of the pull request turns red. The status names who held the pull request and why, and links to the comment. The command starts a line of the comment, and the reason is the rest of that line. `/hold cancel` or `/unhold` releases the hold. The commands are read from conversation comments only: in the body of a review or in an inline review comment they do nothing.
 
 Organization members and repository collaborators can hold and release. A command from anyone else changes nothing.
 
-Every `do-not-merge/*` label holds a pull request the same way: `do-not-merge/work-in-progress`, and a `do-not-merge/hold` set by hand or by Renovate, which opens all of its pull requests held. A label set by hand carries no reason, so prefer the comment.
+Every `do-not-merge/*` label holds a pull request the same way: `do-not-merge/work-in-progress`, and a `do-not-merge/hold` set by hand or by Renovate, which opens its pull requests held, except vulnerability fixes. A label set by hand carries no reason, so prefer the comment. On a pull request that already carries the label, `/hold <reason>` adds the reason to the status when GitHub shows the commenter as a member or collaborator, which it does not for a private organization member.
