@@ -1,0 +1,96 @@
+suite: vm-instance Service golden render where the load balancer delivers the address
+
+# Freezes the Service rendered for every external method where
+# _cluster.load-balancer-forwards-to-node-ports is "false" or absent, the
+# state of every cluster before that key. A VM there is served by cozy-proxy,
+# and any change to this Service changes the datapath of running VMs;
+# regenerate the snapshot with `helm unittest -u` only for a change meant to
+# reach them, or for the chart and app version labels it also carries.
+
+templates:
+  - templates/service.yaml
+
+release:
+  name: test-vm
+  namespace: tenant-test
+
+set:
+  fullnameOverride: test-vm
+
+tests:
+  - it: renders PortList without the platform signal
+    set:
+      external: true
+      externalMethod: PortList
+      externalPorts: [22, 443]
+    asserts:
+      - matchSnapshot: {}
+
+  - it: renders PortList
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "false"
+      external: true
+      externalMethod: PortList
+      externalPorts: [22, 443]
+    asserts:
+      - matchSnapshot: {}
+
+  - it: renders PortList with ICMP refused
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "false"
+      external: true
+      externalMethod: PortList
+      externalPorts: [22]
+      externalAllowICMP: false
+    asserts:
+      - matchSnapshot: {}
+
+  - it: renders PortList with no ports
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "false"
+      external: true
+      externalMethod: PortList
+      externalPorts: []
+    asserts:
+      - matchSnapshot: {}
+
+  - it: renders WholeIP with no ports
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "false"
+      external: true
+      externalMethod: WholeIP
+      externalPorts: []
+    asserts:
+      - matchSnapshot: {}
+
+  - it: renders WholeIP with ports
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "false"
+      external: true
+      externalMethod: WholeIP
+      externalPorts: [80]
+    asserts:
+      - matchSnapshot: {}
+
+  - it: renders an internal VM
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "false"
+      external: false
+    asserts:
+      - matchSnapshot: {}
+
+  # The signal concerns external access only.
+  - it: renders an internal VM where the load balancer forwards to node ports
+    set:
+      _cluster:
+        load-balancer-forwards-to-node-ports: "true"
+      external: false
+      externalMethod: WholeIP
+    asserts:
+      - matchSnapshot: {}

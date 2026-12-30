@@ -119,7 +119,7 @@ type cnpgWALState int
 
 const (
 	// cnpgWALMissing: not in the archive, or the archive did not answer. Worth
-	// another look, and never a reason to go on.
+	// another look, and never a reason for a restore to go on.
 	cnpgWALMissing cnpgWALState = iota
 	cnpgWALStored
 	// cnpgWALNotChecked: the controller has no way to read this archive. The
@@ -129,21 +129,22 @@ const (
 )
 
 // cnpgClosingWAL looks for the last WAL file of a backup, wal, in its archive
-// and says what it found.
-func (s objectStore) cnpgClosingWAL(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate, serverName, wal string) (cnpgWALState, string) {
+// and says what it found. noAnswer tells a cnpgWALMissing that only means the
+// archive could not be listed.
+func (s objectStore) cnpgClosingWAL(ctx context.Context, namespace string, store *strategyv1alpha1.BarmanObjectStoreTemplate, serverName, wal string) (state cnpgWALState, message string, noAnswer bool) {
 	if wal == "" {
-		return cnpgWALMissing, "CloudNativePG has not recorded the last WAL file of the backup yet"
+		return cnpgWALMissing, "CloudNativePG has not recorded the last WAL file of the backup yet", false
 	}
 	stored, err := s.cnpgWALStored(ctx, namespace, store, serverName, wal)
 	switch {
 	case errors.Is(err, errArchiveNotReadable):
-		return cnpgWALNotChecked, fmt.Sprintf("the archive was not checked for WAL file %s, the last one the backup needs: %v", wal, err)
+		return cnpgWALNotChecked, fmt.Sprintf("the archive was not checked for WAL file %s, the last one the backup needs: %v", wal, err), false
 	case err != nil:
-		return cnpgWALMissing, fmt.Sprintf("cannot check that WAL file %s, the last one the backup needs, is in the archive: %v", wal, err)
+		return cnpgWALMissing, fmt.Sprintf("cannot check that WAL file %s, the last one the backup needs, is in the archive: %v", wal, err), true
 	case !stored:
-		return cnpgWALMissing, fmt.Sprintf("WAL file %s, the last one the backup needs, is not in the archive yet", wal)
+		return cnpgWALMissing, fmt.Sprintf("WAL file %s, the last one the backup needs, is not in the archive yet", wal), false
 	}
-	return cnpgWALStored, fmt.Sprintf("WAL file %s, the last one the backup needs, is in the archive", wal)
+	return cnpgWALStored, fmt.Sprintf("WAL file %s, the last one the backup needs, is in the archive", wal), false
 }
 
 // closingWALCondition reports a state that lets the backup or the restore go on.
@@ -158,25 +159,42 @@ func closingWALCondition(conditionType string, state cnpgWALState, message strin
 // waitForCNPGClosingWAL holds a finished base backup until its last WAL file
 // is archived. Without that file the backup cannot be restored, and once the
 // Cluster is gone the file never comes. It reports true when the job can go on.
+//
+// Only an archive that was listed without the file fails the job. The database
+// pods can reach a bucket this controller cannot, so one that never answered
+// says nothing about the backup: the job goes on and says it was not checked.
 func (r *BackupJobReconciler) waitForCNPGClosingWAL(ctx context.Context, j *backupsv1alpha1.BackupJob, b *cnpgtypes.Backup, store *strategyv1alpha1.BarmanObjectStoreTemplate, serverName string) (bool, ctrl.Result, error) {
-	state, message := r.objectStore().cnpgClosingWAL(ctx, j.Namespace, store, serverName, b.Status.EndWal)
+	state, message, noAnswer := r.objectStore().cnpgClosingWAL(ctx, j.Namespace, store, serverName, b.Status.EndWal)
 	if state != cnpgWALMissing {
 		apimeta.SetStatusCondition(&j.Status.Conditions, closingWALCondition(backupCondClosingWALArchived, state, message))
 		return true, ctrl.Result{}, nil
 	}
+	reason := "WaitingForWAL"
+	if noAnswer {
+		reason = "ArchiveNotAnswering"
+		if was := apimeta.FindStatusCondition(j.Status.Conditions, backupCondClosingWALArchived); was != nil && was.Reason == "WaitingForWAL" {
+			// It answered before, and the file was not there.
+			noAnswer, reason, message = false, was.Reason, was.Message
+		}
+	}
 	apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 		Type:    backupCondClosingWALArchived,
 		Status:  metav1.ConditionFalse,
-		Reason:  "WaitingForWAL",
+		Reason:  reason,
 		Message: message,
 	})
 	since := apimeta.FindStatusCondition(j.Status.Conditions, backupCondClosingWALArchived).LastTransitionTime
 	if time.Since(since.Time) > cnpgClosingWALDeadline {
+		if noAnswer {
+			apimeta.SetStatusCondition(&j.Status.Conditions, closingWALCondition(backupCondClosingWALArchived, cnpgWALNotChecked, fmt.Sprintf(
+				"the archive did not answer for %s and was not checked, so the backup may be impossible to restore: %s", cnpgClosingWALDeadline, message)))
+			return true, ctrl.Result{}, nil
+		}
 		result, err := r.markBackupJobFailed(ctx, j, fmt.Sprintf(
 			"the backup cannot be restored: %s, %s after the base backup ended", message, cnpgClosingWALDeadline))
 		return false, result, err
 	}
-	result, err := r.waitCNPGBackupJob(ctx, j, "WaitingForWAL", message)
+	result, err := r.waitCNPGBackupJob(ctx, j, reason, message)
 	return false, result, err
 }
 

@@ -8,7 +8,7 @@
       "default": false
     },
     "externalMethod": {
-      "description": "Method to pass through traffic to the VM.",
+      "description": "Method to pass through traffic to the VM. WholeIP is refused on a cluster whose load balancer forwards to node ports.",
       "type": "string",
       "default": "PortList",
       "enum": [
@@ -17,7 +17,7 @@
       ]
     },
     "externalPorts": {
-      "description": "Ports to forward from outside the cluster.",
+      "description": "Ports to forward from outside the cluster. On a cluster whose load balancer forwards to node ports they carry TCP only, at least one is required, and the balancer may limit how many it exposes.",
       "type": "array",
       "default": [
         22
@@ -27,7 +27,7 @@
       }
     },
     "externalAllowICMP": {
-      "description": "Whether to accept ICMP traffic to the VM in PortList mode (preserves ping and PMTU discovery). No effect in WholeIP mode. Default true so ping behaves as users expect even when port filtering is in effect.",
+      "description": "Whether to accept ICMP traffic to the VM in PortList mode (preserves ping and PMTU discovery). No effect in WholeIP mode, nor on a cluster whose load balancer forwards to node ports. Default true so ping behaves as users expect even when port filtering is in effect.",
       "type": "boolean",
       "default": true
     },

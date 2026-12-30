@@ -46,6 +46,7 @@ func TestSupportedBackupStrategyKindsMatchesDispatch(t *testing.T) {
 		strategyv1alpha1.RedisStrategyKind,
 		strategyv1alpha1.KafkaStrategyKind,
 		strategyv1alpha1.KubernetesStrategyKind,
+		strategyv1alpha1.SnapshotStrategyKind,
 	}
 	sort.Strings(got)
 	sort.Strings(want)

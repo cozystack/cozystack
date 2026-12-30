@@ -1,0 +1,16 @@
+suite: the Kubernetes API is offered to VPCs
+templates:
+  - templates/kube-apiserver.yaml
+tests:
+  - it: offers the default/kubernetes Service under the name the VPC application asks for
+    asserts:
+      - isKind:
+          of: EndpointService
+      - equal:
+          path: metadata.name
+          value: kube-apiserver
+      - equal:
+          path: spec.serviceRef
+          value:
+            namespace: default
+            name: kubernetes

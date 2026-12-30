@@ -217,6 +217,46 @@ spec:
             name: etcd-probe-other-tenant
           status:
             phase: Succeeded
+    # A Kairos worker pool on the cluster the run_kubernetes_test op above left
+    # running and healthy, on the WorkerClass `e2e-kairos` the step publishes
+    # for the worker disk this tree pins. Chainsaw skips it when that op or any
+    # op after it failed, and the `finally` below reaps it with the cluster.
+    #
+    # The ceiling sits just above the worst path, a Node that never gets Ready:
+    # every wait passing just under its bound and every read taking its 20s. In
+    # seconds,
+    #     60 + 140  child HelmRelease existence + readiness (a 120s loop
+    #               whose last 20s read may start just before its end)
+    #   + 60 + 120  MachineDeployment existence + replicas
+    #   + 60 + 600  Machine existence + Running (disk import, boot, reset,
+    #               join)
+    #   + 60 + 90 + 60  tenant API LoadBalancer delete, address, healthz
+    #   + 180       Node Ready
+    #   + 200       the reads between them and the Node describe
+    #   + 160 + 75 + 175  the pool's state, its release history and its serial
+    #               console
+    #   = 2040s, 34.0m.
+    # It is an estimate: a read can run past its 20s, since --request-timeout
+    # bounds one HTTP request, and kubectl_wait_retry may re-attempt a wait
+    # after a transient apiserver error. A red step also runs the global
+    # error.catch of .chainsaw.yaml, up to 19m more, which .chainsaw.yaml
+    # accepts can push the job past its cap.
+    - description: "in-tree only: a Kairos worker pool joins the cluster"
+      script:
+        timeout: 35m
+        env:
+        # Not the test name: the op above already wrote its passing-path serial
+        # console baseline there, and a red pool's capture would overwrite it.
+        - name: COZY_SNAPSHOT_NAME
+          value: kubernetes-latest-kairos
+        content: |
+          set -eu
+          cd ../../..
+          . hack/e2e-chainsaw/_lib/run-kubernetes.sh
+          . hack/e2e-chainsaw/_lib/run-kubernetes-kairos.sh
+          run_kairos_pool_test 'test-latest-version'
+        check:
+          ($error == null): true
     finally:
     - description: "in-tree only: reclaim the guest etcd maintenance job"
       script:

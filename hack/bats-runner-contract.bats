@@ -37,6 +37,24 @@ brc_write_parallel_stub() {
   fi
 }
 
+# Some Bats files call helm unittest, so the docs-only lane needs the plugin too.
+@test "CI installs helm-unittest for a docs-only change" {
+  tmp=$(mktemp -d)
+  brc_toolchain_script > "$tmp/toolchain.sh"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" >> '$tmp/helm.log'" > "$tmp/helm"
+  printf '%s\n' '#!/bin/sh' 'echo "Bats 1.14.0"' > "$tmp/bats"
+  chmod +x "$tmp/helm" "$tmp/bats"
+
+  status=0
+  CODE_CHANGED=false HELM_UNITTEST_VERSION=9.9.9 BATS_VERSION=1.14.0 BATS_COMMIT=none RUNNER_TEMP="$tmp" \
+    PATH="$tmp:$PATH" bash "$tmp/toolchain.sh" || status=$?
+  calls=$(cat "$tmp/helm.log" 2>/dev/null || :)
+  rm -rf "$tmp"
+
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$calls" | grep -Fxq 'plugin install https://github.com/helm-unittest/helm-unittest --version v9.9.9'
+}
+
 @test "the job-count fallback accepts GNU Parallel only" {
   tmp=$(mktemp -d)
   mkdir -p "$tmp/bin"

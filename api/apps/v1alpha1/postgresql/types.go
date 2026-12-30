@@ -18,6 +18,9 @@ type Config struct {
 }
 
 type ConfigSpec struct {
+	// VirtualPrivateCloud the PostgreSQL pods run in. The Services of the instance get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. The pods call the Kubernetes API, so the VirtualPrivateCloud needs `endpoints.kubernetesAPI`, and SecurityGroups the pods are in have to let them reach that endpoint. With `external: true` the VPC must also admit load balancer traffic (`gateway.ingressLoadBalancer`). Needs the cozyplane networking variant.
+	// +kubebuilder:default:={}
+	Vpc VPC `json:"vpc,omitempty"`
 	// Number of Postgres replicas. Under active autoscaling this is the resting/seed count, not the live count — KEDA drives the live count via `/scale`. Disabling autoscaling does NOT automatically bring the live count back to `replicas`: the client-side merge writes `instances` only when the rendered value changes, so a cluster KEDA grew past `replicas` stays there with no autoscaler left to reduce it — lower `replicas` to the count you want and it rebases down (shedding the surplus replicas + PVCs). Lowering it below the live count, or disabling/dry-running while it sits below the live count, sheds in one step past the scaleDown pacing; stage it to the live count first (suspend the HelmRelease and `kubectl scale` if needed) to avoid a transient. Must stay greater than `quorum.maxSyncReplicas`.
 	// +kubebuilder:default:=2
 	Replicas int `json:"replicas"`
@@ -277,6 +280,15 @@ type User struct {
 	CreateRole bool `json:"createRole,omitempty"`
 	// Whether the user has replication privileges.
 	Replication bool `json:"replication,omitempty"`
+}
+
+type VPC struct {
+	// Name of a VirtualPrivateCloud in this namespace.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	Name string `json:"name,omitempty"`
+	// Names of SecurityGroups of that VirtualPrivateCloud to attach the pods to, at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists. The groups have to admit what the application needs: its pods to each other, its clients, and the cluster's pod range, from which the operator and monitoring connect. Can be changed later; the operator may restart the pods to apply it.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 // +kubebuilder:validation:Enum="postgresql";"postgis"

@@ -124,17 +124,27 @@ func TestReconcileCNPG_WaitsForTheClosingWAL(t *testing.T) {
 	}
 }
 
-func TestReconcileCNPG_ClosingWALThatNeverComesFailsTheJob(t *testing.T) {
+// The job fails only when the archive was listed and the file was not there. An
+// archive that never answered does not fail it: the database pods can reach a
+// bucket the controller cannot, and such a backup may well be good.
+func TestReconcileCNPG_ClosingWALAtTheDeadline(t *testing.T) {
+	refused := errors.New("connection refused")
 	for name, tc := range map[string]struct {
-		err  error
-		want string
+		first, last error
+		phase       backupsv1alpha1.BackupJobPhase
+		status      metav1.ConditionStatus
+		want        string
 	}{
-		"not archived":      {want: "is not in the archive"},
-		"bucket unreadable": {err: errors.New("connection refused"), want: "connection refused"},
+		"not archived":                            {phase: backupsv1alpha1.BackupJobPhaseFailed, status: metav1.ConditionFalse, want: "is not in the archive"},
+		"not archived, then the bucket is gone":   {last: refused, phase: backupsv1alpha1.BackupJobPhaseFailed, status: metav1.ConditionFalse, want: "is not in the archive"},
+		"the bucket answers at last without it":   {first: refused, phase: backupsv1alpha1.BackupJobPhaseFailed, status: metav1.ConditionFalse, want: "is not in the archive"},
+		"the bucket never answers the controller": {first: refused, last: refused, phase: backupsv1alpha1.BackupJobPhaseSucceeded, status: metav1.ConditionUnknown, want: "connection refused"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishedBackupFixture(t, archiveOf(tc.err))
-			f.pass()
+			f := newFinishedBackupFixture(t, archiveOf(tc.first))
+			if j, _ := f.pass(); j.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning {
+				t.Fatalf("phase = %q before the deadline, want Running", j.Status.Phase)
+			}
 			j := &backupsv1alpha1.BackupJob{}
 			if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: "bj"}, j); err != nil {
 				t.Fatal(err)
@@ -144,9 +154,14 @@ func TestReconcileCNPG_ClosingWALThatNeverComesFailsTheJob(t *testing.T) {
 			if err := f.c.Status().Update(context.Background(), j); err != nil {
 				t.Fatal(err)
 			}
+			f.r.newS3ObjectLister = archiveOf(tc.last)
 			j, _ = f.pass()
-			if j.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(j.Status.Message, tc.want) || f.artifact() != nil {
-				t.Fatalf("phase = %q (%s), want Failed naming %q and no artifact", j.Status.Phase, j.Status.Message, tc.want)
+			cond = apimeta.FindStatusCondition(j.Status.Conditions, backupCondClosingWALArchived)
+			if j.Status.Phase != tc.phase || cond.Status != tc.status || !strings.Contains(cond.Message, tc.want) {
+				t.Fatalf("phase = %q (%s), condition = %+v; want %s naming %q", j.Status.Phase, j.Status.Message, cond, tc.phase, tc.want)
+			}
+			if stored := f.artifact() != nil; stored != (tc.phase == backupsv1alpha1.BackupJobPhaseSucceeded) {
+				t.Fatalf("artifact exists = %v for a job that is %s", stored, tc.phase)
 			}
 		})
 	}

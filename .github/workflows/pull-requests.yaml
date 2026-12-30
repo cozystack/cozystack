@@ -153,12 +153,12 @@ jobs:
           # hack/pr-changed-paths.sh lists a stacked pull request's changes
           # against its fork point from main, so the images of the pull requests
           # below it are built too. When it cannot, nothing below may trust the
-          # lists: every image is built, every gated test runs and every package
-          # keeps its committed refs.
+          # lists: every image is built, every gated test runs and the overlay
+          # treats every package as edited.
           full=false
           if ! hack/pr-changed-paths.sh --renames "$BASE_REF" /tmp/changed.txt \
             || ! hack/pr-changed-paths.sh "$BASE_REF" /tmp/changed_norenames.txt; then
-            echo "::warning title=build-list::could not list the changed paths against the base; building every image and keeping every package's committed refs"
+            echo "::warning title=build-list::could not list the changed paths against the base; building every image and treating every package as edited"
             full=true
             : > /tmp/changed.txt
             : > /tmp/changed_norenames.txt
@@ -229,10 +229,11 @@ jobs:
           echo "Worker upgrade: $worker_upgrade"
           echo "worker_upgrade=$worker_upgrade" >> "$GITHUB_OUTPUT"
           # Package dirs the PR edited (packages/<area>/<name>). Their committed
-          # refs are the PR's intent and must survive the current-main overlay —
-          # otherwise an upstream image bump in a non-build-unit package would be
-          # silently reverted in e2e/the installer artifact (see
-          # hack/overlay-main-images.sh). Whitespace-separated, no trailing slash.
+          # refs are the PR's intent, so the current-main overlay skips them, with
+          # the one exception hack/overlay-main-images.sh names — otherwise an
+          # upstream image bump in a non-build-unit package would be silently
+          # reverted in e2e/the installer artifact. Whitespace-separated, no
+          # trailing slash.
           if [ "$full" = true ]; then
             touched="$(find packages -mindepth 2 -maxdepth 2 -type d | sort | tr '\n' ' ')"
           else
@@ -400,23 +401,21 @@ jobs:
             go-build-${{ runner.os }}-
       # Ephemeral runners don't carry the helm-unittest plugin the persistent
       # self-hosted runner accreted. The plugin embeds its own Helm, so its
-      # version is pinned: a plugin release must not change test results. Bats is
-      # installed whenever a Bats lane runs, docs-only ones included.
+      # version is pinned: a plugin release must not change test results. Both
+      # are installed whenever a Bats lane runs, docs-only ones included: some
+      # Bats files call helm unittest.
       - name: Set up test toolchain
         if: needs.plan.outputs.code == 'true' || needs.plan.outputs.docs == 'true'
         env:
-          CODE_CHANGED: ${{ needs.plan.outputs.code }}
           HELM_UNITTEST_VERSION: "1.1.2"
           BATS_VERSION: "1.14.0"
           BATS_COMMIT: eb7f42f8d608ac693d7a4b67474f6714ea68cfc5
         run: |
           set -euo pipefail
-          if [ "$CODE_CHANGED" = true ]; then
-            installed="$(helm plugin list 2>/dev/null | awk '$1 == "unittest" { print $2 }' || true)"
-            if [ "$installed" != "$HELM_UNITTEST_VERSION" ]; then
-              [ -z "$installed" ] || helm plugin uninstall unittest
-              helm plugin install https://github.com/helm-unittest/helm-unittest --version "v${HELM_UNITTEST_VERSION}"
-            fi
+          installed="$(helm plugin list 2>/dev/null | awk '$1 == "unittest" { print $2 }' || true)"
+          if [ "$installed" != "$HELM_UNITTEST_VERSION" ]; then
+            [ -z "$installed" ] || helm plugin uninstall unittest
+            helm plugin install https://github.com/helm-unittest/helm-unittest --version "v${HELM_UNITTEST_VERSION}"
           fi
           # Source archive bytes can change; verify the tag's commit before install.
           if ! bats --version 2>/dev/null | grep -qx "Bats $BATS_VERSION"; then
@@ -968,7 +967,8 @@ jobs:
           hack/overlay-main-images.sh _out/mainpkgs "$rebuilt" "$PR_TOUCHED"
         env:
           # The set of packages THIS PR rebuilt; their pr-<N>-<sha> refs are
-          # authoritative, so overlay-main-images.sh skips them. Computed by the
+          # authoritative, so overlay-main-images.sh skips them, with the one
+          # exception its header names. Computed by the
           # plan job from the Makefile (a JSON array of package dirs), not from
           # untrusted PR input — passed via env per workflow-injection hygiene.
           BUILD_MATRIX: ${{ needs.plan.outputs.matrix }}
@@ -981,8 +981,9 @@ jobs:
           # Packages THIS PR edited (changed-file dirs from the plan job's git
           # diff). Their committed refs are the PR's intent — an upstream image
           # bump in a non-build-unit package would otherwise be silently reverted
-          # by the overlay — so overlay-main-images.sh preserves them. Also
-          # env-passed, derived from the diff, not from untrusted PR input.
+          # by the overlay — so overlay-main-images.sh skips them, with the same
+          # exception. Also env-passed, derived from the diff, not from untrusted
+          # PR input.
           PR_TOUCHED: ${{ needs.plan.outputs.touched }}
       # buildkitd-config routes docker.io base-image pulls through mirror.gcr.io
       # (hack/buildkitd.toml) so the installer build dodges Docker Hub's

@@ -18,15 +18,16 @@
 # takes effect in e2e and the installer artifact, instead of the frozen
 # last-release refs committed in the repo (e.g. v1.5.0).
 #
-# Skipped:
+# Skipped, except for main's pin of the very disk tag the tree holds bare (see
+# bare_pin_of_same_tag):
 #   - units the PR itself rebuilt (BUILT_JSON, the plan job's matrix): their
 #     pr-<N>-<sha> refs, already applied in finalize, are authoritative.
 #   - packages the PR EDITED (TOUCHED, the plan job's changed-package dirs): the
 #     PR's committed refs are its intent (e.g. an upstream image bump in a
-#     non-build-unit package), so they must win over the artifact — never overlay.
+#     non-build-unit package), so they win over the artifact.
 #   - packages/core/talos and packages/core/installer: owned by dedicated jobs
 #     (the input-gated build-talos job / the finalize installer build), so their
-#     own files are never overlaid. A successful Talos job also adds its actual
+#     own files are skipped. A successful Talos job also adds its actual
 #     output package, packages/extra/bootbox, to BUILT_JSON at the call site,
 #     and a successful Kairos worker disk job adds packages/apps/kubernetes-nodes.
 #   - vendored charts/ subtrees: upstream chart values we do not build.
@@ -56,7 +57,7 @@
 #                             packages/).
 #        <built-matrix-json> = JSON array of package dirs the PR rebuilt (skipped).
 #        [touched-pkg-dirs]  = whitespace-separated package dirs the PR edited
-#                             (no trailing slash); their committed refs are kept.
+#                             (no trailing slash); skipped as well.
 #        (run from the repo root)
 set -eu
 
@@ -66,9 +67,9 @@ BUILT_JSON="${2:-[]}"
 # Package dirs the PR itself EDITED (whitespace-separated, no trailing slash).
 # Their committed refs ARE the PR's intent — e.g. an upstream image bump in a
 # package that is NOT a build unit (keycloak, cert-manager, ingress-nginx, …) —
-# so they must win over the artifact. Without this, such an edit differs from the
-# artifact only on image-reference lines, the drift check passes, and the overlay
-# would silently revert the PR's bump (e2e then tests the stale image). The plan
+# so the overlay skips them, bare_pin_of_same_tag aside. Without this, such an
+# edit differs from the artifact only on image-reference lines, the drift check
+# passes, and the overlay would silently revert the PR's bump (e2e then tests the stale image). The plan
 # job derives this from `git diff --name-only` and passes it via env, not from
 # untrusted PR input.
 TOUCHED="${3:-}"
@@ -81,9 +82,10 @@ fi
 # shellcheck source=hack/lib/image-refs.sh
 . "$(dirname "$0")/lib/image-refs.sh"
 
-# Dirs whose files must never be overlaid: the two units owned by dedicated
-# jobs, every unit the PR rebuilt, and every package the PR edited (its committed
-# refs are the PR's intent). Space-wrapped for whole-token matching.
+# Dirs whose files keep their refs, apart from bare_pin_of_same_tag: the two units
+# owned by dedicated jobs, every unit the PR rebuilt, and every package the PR
+# edited (its committed refs are the PR's intent). Space-wrapped for whole-token
+# matching.
 skip=" packages/core/talos packages/core/installer $(echo "$BUILT_JSON" | tr -d '[]"' | tr ',' ' ') $TOUCHED "
 
 # A changed line is image-reference-bearing if it carries a full ref (@sha256:),
@@ -234,6 +236,22 @@ skip_file() {
   return 1
 }
 
+# bare_pin_of_same_tag <cur> <new> succeeds when <cur> is an images/*.tag that
+# names, without a digest, an image a cluster pulls by tag, and <new> pins that
+# image under the same tag. Such a tag names one build, so both name the same
+# bytes, and the committed ref may name a registry the tag has not reached yet:
+# a new disk tag is in the public registry only from the next nightly or
+# release on.
+bare_pin_of_same_tag() {
+  case "$1" in *.tag) ;; *) return 1 ;; esac
+  _overlay_cur=$(cat "$1")
+  _overlay_new=$(cat "$2")
+  case "$_overlay_new" in *@sha256:*) ;; *) return 1 ;; esac
+  image_ref_tag_pulled "${_overlay_cur%:*}" || return 1
+  _overlay_new=${_overlay_new%%@*}
+  [ "${_overlay_cur##*/}" = "${_overlay_new##*/}" ]
+}
+
 ref_only_change() {
   _overlay_pattern="$img_line"
   case "$1" in *.tag) _overlay_pattern="($img_line)|($bare_ref_line)" ;; esac
@@ -317,12 +335,13 @@ for new in $(image_ref_files "$MAINPKGS"); do
   # Artifact root == contents of packages/, so map back by re-adding the prefix.
   cur="packages/${new#"$MAINPKGS"/}"
 
-  if skip_file "$cur"; then
+  [ -f "$cur" ] || continue           # not in the PR tree -> don't introduce it
+
+  if skip_file "$cur" && ! bare_pin_of_same_tag "$cur" "$new"; then
     skipped=$((skipped + 1))
     continue
   fi
 
-  [ -f "$cur" ] || continue           # not in the PR tree -> don't introduce it
   cmp -s "$cur" "$new" && { same=$((same + 1)); continue; }
 
   # Blank lines are dropped before the test. `yq -i` does not preserve them:

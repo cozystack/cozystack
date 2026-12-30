@@ -151,3 +151,25 @@ tests:
         equal:
           path: spec.loadBalancerClass
           value: metallb
+
+  - it: gives the Kubernetes API an address in the VPC only when asked
+    set:
+      cidrs: ["10.10.0.0/24"]
+      endpoints:
+        kubernetesAPI: true
+    asserts:
+      - documentSelector:
+          path: kind
+          value: VPCEndpoint
+        equal:
+          path: metadata.name
+          value: virtualprivatecloud-myvpc-kube-apiserver
+      - documentSelector:
+          path: kind
+          value: VPCEndpoint
+        equal:
+          path: spec
+          value:
+            vpcRef:
+              name: virtualprivatecloud-myvpc
+            endpointServiceName: kube-apiserver
