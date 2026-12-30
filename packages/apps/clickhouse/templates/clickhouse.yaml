@@ -88,6 +88,11 @@ spec:
         - {{ printf "chi-%s-clickhouse-%d-%d.%s.svc.%s" $.Release.Name $shard $replica $.Release.Namespace $clusterDomain | quote }}
         {{- end }}
         {{- end }}
+      {{- /*
+        The operator adds its own pod's address to these. A pod in a VPC sees it
+        by another one, see clickhouse.backupNetworks.
+      */}}
+      clickhouse_operator/networks/ip: ["169.254.1.1"]
       {{- end }}
       backup/password_sha256_hex: {{ sha256sum $backupPassword | quote }}
       backup/profile: default

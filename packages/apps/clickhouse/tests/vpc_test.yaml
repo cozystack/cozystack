@@ -209,6 +209,31 @@ tests:
       - notExists:
           path: spec.configuration.users["default/networks/host"]
 
+  - it: admits the operator to an installation in a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - equal:
+          path: spec.configuration.users["clickhouse_operator/networks/ip"]
+          value: ["169.254.1.1"]
+
+  - it: leaves the operator account to the operator without vpc
+    template: templates/clickhouse.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - notExists:
+          path: spec.configuration.users["clickhouse_operator/networks/ip"]
+
   - it: admits the backup CronJob, which a pod in a VPC sees as the gateway address
     capabilities:
       apiVersions:
