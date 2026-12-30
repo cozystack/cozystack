@@ -3,7 +3,6 @@ apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
 metadata:
   name: {{ $.Release.Name }}
-  namespace: {{ $.Release.Namespace }}
 spec:
   replicas: {{ .Values.replicas }}
   minReplicas: {{ div .Values.replicas 2 | add1 }}

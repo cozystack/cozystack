@@ -5,7 +5,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $.Release.Name }}-objectstorage-provisioner
-  namespace: {{ $.Release.Namespace }}
   labels:
     app.kubernetes.io/component: objectstorage-provisioner
     app.kubernetes.io/instance: seaweedfs

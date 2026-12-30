@@ -6,7 +6,6 @@ apiVersion: sdn.cozystack.io/v1alpha1
 kind: VPC
 metadata:
   name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
   labels:
     cozystack.io/vpcName: {{ .Release.Name }}
     cozystack.io/tenantName: {{ .Release.Namespace }}
@@ -22,7 +21,6 @@ apiVersion: sdn.cozystack.io/v1alpha1
 kind: VPCBinding
 metadata:
   name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
   labels:
     cozystack.io/vpcName: {{ .Release.Name }}
     cozystack.io/tenantName: {{ .Release.Namespace }}
@@ -39,7 +37,6 @@ kind: VPCPeering
 metadata:
   {{- /* The hash keeps (tenant-a, b-c) and (tenant-a-b, c) apart. */}}
   name: {{ printf "%s-to-%s-%s-%s" $.Release.Name .tenantNamespace .vpcName (printf "%s/%s" .tenantNamespace .vpcName | sha256sum | trunc 8) | quote }}
-  namespace: {{ $.Release.Namespace }}
   labels:
     cozystack.io/vpcName: {{ $.Release.Name }}
     cozystack.io/tenantName: {{ $.Release.Namespace }}
@@ -56,7 +53,6 @@ apiVersion: sdn.cozystack.io/v1alpha1
 kind: VPCGateway
 metadata:
   name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
   labels:
     cozystack.io/vpcName: {{ .Release.Name }}
     cozystack.io/tenantName: {{ .Release.Namespace }}
@@ -78,7 +74,6 @@ apiVersion: sdn.cozystack.io/v1alpha1
 kind: VPCEndpoint
 metadata:
   name: {{ .Release.Name }}-kube-apiserver
-  namespace: {{ .Release.Namespace }}
   labels:
     cozystack.io/vpcName: {{ .Release.Name }}
     cozystack.io/tenantName: {{ .Release.Namespace }}

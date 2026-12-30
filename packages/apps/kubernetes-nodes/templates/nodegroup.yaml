@@ -1179,7 +1179,6 @@ apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: {{ $machineTemplateKind }}
 metadata:
   name: {{ $kubevirtmachinetemplateName }}
-  namespace: {{ $.Release.Namespace }}
 spec:
   template:
     {{- $kubevirtmachinetemplate | nindent 4 }}
@@ -1189,7 +1188,6 @@ apiVersion: cluster.x-k8s.io/v1beta1
 kind: MachineDeployment
 metadata:
   name: {{ $clusterName }}-{{ $groupName }}
-  namespace: {{ $.Release.Namespace }}
   annotations:
     {{- /* What the chart renders for the pool, recorded for whoever compares
            it with what the pool runs. A recorded class spec larger than half
@@ -1379,7 +1377,6 @@ apiVersion: cluster.x-k8s.io/v1beta1
 kind: MachineHealthCheck
 metadata:
   name: {{ $clusterName }}-{{ $groupName }}
-  namespace: {{ $.Release.Namespace }}
 spec:
   clusterName: {{ $clusterName }}
   {{- /* MHC spec.maxUnhealthy is an IntOrString. CAPI admission accepts a
@@ -1414,7 +1411,6 @@ apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
 metadata:
   name: {{ $clusterName }}-{{ $groupName }}
-  namespace: {{ $.Release.Namespace }}
 spec:
   {{- /* The controller counts PODS matching the selector below and reports
          Operational=false while fewer than minReplicas of them are ready. On

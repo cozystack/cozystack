@@ -5,7 +5,6 @@ apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
   name: {{ .Release.Name }}-selfsigned
-  namespace: {{ .Release.Namespace }}
 spec:
   selfSigned: {}
 ---
@@ -13,7 +12,6 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: {{ .Release.Name }}-ca
-  namespace: {{ .Release.Namespace }}
 spec:
   {{- /* tenant-projection.yaml names this Secret as its sourceSecretName, and
        that is how the CA-extraction controller finds it: no label on this
@@ -47,7 +45,6 @@ apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
   name: {{ .Release.Name }}-ca
-  namespace: {{ .Release.Namespace }}
 spec:
   ca:
     secretName: {{ .Release.Name }}-ca
@@ -93,7 +90,6 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: {{ .Release.Name }}-tls
-  namespace: {{ .Release.Namespace }}
 spec:
   secretName: {{ .Release.Name }}-tls
   duration: 8760h

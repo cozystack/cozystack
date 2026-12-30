@@ -79,7 +79,6 @@ apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
 spec:
   endpointSelector:
     matchLabels:

@@ -266,7 +266,6 @@ apiVersion: cluster.x-k8s.io/v1beta1
 kind: Cluster
 metadata:
   name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
 spec:
   clusterNetwork:
     pods:
@@ -290,7 +289,6 @@ apiVersion: controlplane.cluster.x-k8s.io/v1alpha1
 kind: KamajiControlPlane
 metadata:
   name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
   labels:
     cluster.x-k8s.io/role: control-plane
   annotations:
@@ -866,7 +864,6 @@ apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor
 metadata:
   name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
 spec:
   replicas: 2
   minReplicas: 1
@@ -897,7 +894,6 @@ metadata:
     cluster.x-k8s.io/managed-by: kamaji
   {{- end }}
   name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
 {{- if $isProxmox }}
 spec:
   {{- /* KubevirtCluster needs no spec: its workers live in this cluster and

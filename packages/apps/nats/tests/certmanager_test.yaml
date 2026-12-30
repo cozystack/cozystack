@@ -63,9 +63,6 @@ tests:
       - equal:
           path: metadata.name
           value: my-nats-selfsigned
-      - equal:
-          path: metadata.namespace
-          value: tenant-test
       - isNotNull:
           path: spec.selfSigned
 
@@ -83,9 +80,6 @@ tests:
       - equal:
           path: metadata.name
           value: my-nats-ca
-      - equal:
-          path: metadata.namespace
-          value: tenant-test
       - equal:
           path: spec.secretName
           value: my-nats-ca
@@ -128,9 +122,6 @@ tests:
       - equal:
           path: metadata.name
           value: my-nats-tls
-      - equal:
-          path: metadata.namespace
-          value: tenant-test
       - equal:
           path: spec.secretName
           value: my-nats-tls
