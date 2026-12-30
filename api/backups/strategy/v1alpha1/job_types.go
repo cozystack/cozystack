@@ -62,6 +62,9 @@ type JobSpec struct {
 	//   - `.Backup` — only on restore runs: `.Backup.Name`, `.Backup.Namespace`
 	//     and `.Backup.ApplicationRef` describing the source backup.
 	//
+	// spec.activeDeadlineSeconds bounds the backup Job as a whole, across its
+	// retries, not each pod. Defaults to 48h.
+	//
 	// Stored schemaless: the apiserver keeps it as written rather than
 	// checking it against the pod schema, and it is validated when the
 	// driver creates the workload from it.

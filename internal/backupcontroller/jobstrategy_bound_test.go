@@ -2,6 +2,7 @@ package backupcontroller
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -260,5 +261,30 @@ func TestReconcileJob_JobThatCompletesIsNotFailed(t *testing.T) {
 	r.Client = plain
 	if got, _ := reconcileBoundJob(t, r, j); got.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded {
 		t.Fatalf("phase = %q (%s), want Succeeded", got.Status.Phase, got.Status.Message)
+	}
+}
+
+// TestReconcileJob_DeadlineOfTheTemplateIsUsed: activeDeadlineSeconds of the
+// strategy's pod template bounds the Job as a whole, above or below the
+// default, and also a Job created without a deadline.
+func TestReconcileJob_DeadlineOfTheTemplateIsUsed(t *testing.T) {
+	for _, want := range []int64{60, 3 * jobRunCeilingSeconds} {
+		for name, existing := range map[string]bool{"new Job": false, "Job without a deadline": true} {
+			t.Run(fmt.Sprintf("%s/%d", name, want), func(t *testing.T) {
+				j := boundBackupJob()
+				strategy := newJobStrategy("generic-strategy")
+				strategy.Spec.Template.Spec.ActiveDeadlineSeconds = new(want)
+				objs := []client.Object{j, strategy}
+				if existing {
+					job := boundBatchJob(j, time.Minute)
+					job.Spec.Template.Spec.ActiveDeadlineSeconds = new(want)
+					objs = append(objs, job)
+				}
+				r, _ := newJobStrategyTestEnv(t, newJobStrategyApp("app-test", "tenant-test"), clientfake.NewClientBuilder().WithObjects(objs...))
+				if _, job := reconcileBoundJob(t, r, j); jobDeadline(job) != want {
+					t.Errorf("activeDeadlineSeconds = %d, want %d", jobDeadline(job), want)
+				}
+			})
+		}
 	}
 }

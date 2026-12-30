@@ -51,10 +51,10 @@ const (
 	// that cannot be pulled, a quota that refuses the pod.
 	jobStrategyStartDeadline = 30 * time.Minute
 
-	// jobStrategyRunCeiling bounds a backup Job as a whole. The driver knows
-	// nothing of the tool it runs, so it cannot tell a slow dump from a wedged
-	// one, and the bound is as wide as psmdbRunningCeiling.
-	jobStrategyRunCeiling = 24 * time.Hour
+	// jobStrategyRunCeiling bounds a backup Job as a whole when the strategy
+	// sets no activeDeadlineSeconds. The driver knows nothing of the tool it
+	// runs, so it cannot tell a slow dump from a wedged one.
+	jobStrategyRunCeiling = 48 * time.Hour
 )
 
 // jobStrategyParameters extracts BackupClassStrategy parameters from a Backup's
@@ -268,7 +268,7 @@ func (r *BackupJobReconciler) reconcileJob(ctx context.Context, j *backupsv1alph
 func (r *BackupJobReconciler) waitOnJobStrategyJob(ctx context.Context, j *backupsv1alpha1.BackupJob, batchJob *batchv1.Job) (ctrl.Result, error) {
 	// A Job created by a release that set no deadline.
 	if batchJob.Spec.ActiveDeadlineSeconds == nil {
-		if err := r.setJobDeadline(ctx, batchJob, jobStrategyRunCeiling); err != nil {
+		if err := r.setJobDeadline(ctx, batchJob, jobStrategyRunDeadline(&batchJob.Spec.Template)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -295,6 +295,16 @@ func (r *BackupJobReconciler) waitOnJobStrategyJob(ctx context.Context, j *backu
 	}
 	return r.markBackupJobFailed(ctx, j, fmt.Sprintf("backup Job %s/%s did not start within %s: %s",
 		batchJob.Namespace, batchJob.Name, jobStrategyStartDeadline, stall))
+}
+
+// jobStrategyRunDeadline is the bound on the whole Job: activeDeadlineSeconds
+// of the strategy's pod template, as ensureBackupBatchJob takes it, or
+// jobStrategyRunCeiling.
+func jobStrategyRunDeadline(tmpl *corev1.PodTemplateSpec) time.Duration {
+	if d := tmpl.Spec.ActiveDeadlineSeconds; d != nil {
+		return time.Duration(*d) * time.Second
+	}
+	return jobStrategyRunCeiling
 }
 
 func (r *BackupJobReconciler) setJobDeadline(ctx context.Context, job *batchv1.Job, deadline time.Duration) error {
@@ -401,7 +411,7 @@ func (r *BackupJobReconciler) ensureJobStrategyJob(
 	maps.Copy(labels, ownerLabels)
 
 	desired := buildJobStrategyBatchJob(namespace, name, labels, rendered)
-	desired.Spec.ActiveDeadlineSeconds = new(int64(jobStrategyRunCeiling / time.Second))
+	desired.Spec.ActiveDeadlineSeconds = new(int64(jobStrategyRunDeadline(rendered) / time.Second))
 	if err := controllerutil.SetControllerReference(owner, desired, r.Scheme); err != nil {
 		return nil, fmt.Errorf("set controller reference on backup Job: %w", err)
 	}
