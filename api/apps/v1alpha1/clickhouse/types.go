@@ -17,7 +17,7 @@ type Config struct {
 }
 
 type ConfigSpec struct {
-	// VirtualPrivateCloud the ClickHouse and Keeper pods run in. Their Services get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. Needs the cozyplane networking variant.
+	// VirtualPrivateCloud the ClickHouse and Keeper pods run in. Their Services get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. Backups are uploaded by the ClickHouse pods themselves, so the VPC needs a route to the S3 endpoint: `gateway.enabled` with `gateway.nat` on the VirtualPrivateCloud, and SecurityGroups the pods are in need an egress rule to that endpoint. Needs the cozyplane networking variant.
 	// +kubebuilder:default:={}
 	Vpc VPC `json:"vpc,omitempty"`
 	// Number of ClickHouse replicas.
