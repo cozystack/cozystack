@@ -3102,7 +3102,7 @@ func (r *RestoreJobReconciler) cnpgBackupWAL(ctx context.Context, backup *backup
 	default:
 		endWal = cnpgBackup.Status.EndWal
 	}
-	state, message := r.objectStore().cnpgClosingWAL(ctx, backup.Namespace, store, backup.Spec.DriverMetadata[cnpgServerNameKey], endWal)
+	state, message, _ := r.objectStore().cnpgClosingWAL(ctx, backup.Namespace, store, backup.Spec.DriverMetadata[cnpgServerNameKey], endWal)
 	return state, message, nil
 }
 
