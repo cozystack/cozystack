@@ -197,9 +197,17 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// SourceSecretMalformed are operator-visible misconfigurations that
 	// will not self-heal — fail terminally so the tenant gets a clear
 	// message.
+	//
+	// A transient failure does not hold a run that has started: its Secret
+	// was projected before the driver first ran, and only the driver can
+	// finish or bound the work it has created.
 	if strategyUsesBucket(strategyRef.Kind) {
 		if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
-			return r.handleProjectionError(ctx, j, err)
+			if j.Status.StartedAt == nil || !IsTransient(err) {
+				return r.handleProjectionError(ctx, j, err)
+			}
+			credentialsProjectionFailures.WithLabelValues(j.Namespace, classifyReason(err)).Inc()
+			logger.Info("backup credentials projection transient failure, continuing the started run", "message", err.Error())
 		}
 	}
 	if err := r.endWaitBeforeStrategy(ctx, j, reasonCredentialsProjectionPending); err != nil {
@@ -366,7 +374,7 @@ func (r *BackupJobReconciler) waitBeforeStrategy(ctx context.Context, j *backups
 			// reason, which would count another wait into this one.
 			meta.RemoveStatusCondition(&j.Status.Conditions, "Ready")
 		} else if time.Since(ready.LastTransitionTime.Time) > StrategyNotReadyDeadline {
-			return r.markBackupJobFailed(ctx, j, failure)
+			return r.failWithoutDriver(ctx, j, failure)
 		}
 	}
 	if meta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
@@ -380,6 +388,25 @@ func (r *BackupJobReconciler) waitBeforeStrategy(ctx context.Context, j *backups
 		}
 	}
 	return ctrl.Result{RequeueAfter: CredentialsProjectionRequeue}, nil
+}
+
+// failWithoutDriver fails a BackupJob whose driver cannot be reached. A started
+// run may have left an unfinished cnpg.io/Backup, which CloudNativePG runs
+// ahead of every later backup of the Cluster, so that one is deleted. What
+// other drivers create holds nothing back.
+func (r *BackupJobReconciler) failWithoutDriver(ctx context.Context, j *backupsv1alpha1.BackupJob, failure string) (ctrl.Result, error) {
+	if j.Status.StartedAt == nil {
+		return r.markBackupJobFailed(ctx, j, failure)
+	}
+	b, err := r.findCNPGBackupForJob(ctx, j)
+	if err != nil && !meta.IsNoMatchError(err) {
+		return ctrl.Result{}, fmt.Errorf("find the cnpg.io/Backup of BackupJob %s/%s: %w", j.Namespace, j.Name, err)
+	}
+	if b == nil || b.Status.Phase == cnpgBackupPhaseComplete || b.Status.Phase == cnpgBackupPhaseFailed {
+		return r.markBackupJobFailed(ctx, j, failure)
+	}
+	return r.abandonCNPGBackup(ctx, j, b, fmt.Sprintf("%s; deleted cnpg.io/Backup %s/%s so it does not hold the next backup of the Cluster",
+		failure, b.Namespace, b.Name))
 }
 
 // endWaitBeforeStrategy removes the condition waitBeforeStrategy left under
