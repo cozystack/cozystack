@@ -497,8 +497,14 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if untracked != nil && cnpgForeignBackupOverrun(untracked) {
-			return r.markBackupJobFailed(ctx, j, cnpgForeignOverrunMessage(untracked))
+		if untracked != nil {
+			overran, err := r.cnpgForeignBackupOverrun(ctx, untracked)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if overran {
+				return r.markBackupJobFailed(ctx, j, cnpgForeignOverrunMessage(untracked))
+			}
 		}
 		if untracked != nil {
 			apimeta.RemoveStatusCondition(&j.Status.Conditions, backupCondDestinationApplied)
@@ -803,11 +809,15 @@ func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *ba
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if running != nil && cnpgForeignBackupOverrun(running) {
-		return r.abandonCNPGBackup(ctx, j, b, fmt.Sprintf("%s; deleted cnpg.io/Backup %s/%s, queued behind it",
-			cnpgForeignOverrunMessage(running), b.Namespace, b.Name))
-	}
 	if running != nil {
+		overran, err := r.cnpgForeignBackupOverrun(ctx, running)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if overran {
+			return r.abandonCNPGBackup(ctx, j, b, fmt.Sprintf("%s; deleted cnpg.io/Backup %s/%s, queued behind it",
+				cnpgForeignOverrunMessage(running), b.Namespace, b.Name))
+		}
 		waiting := fmt.Sprintf("cnpg.io/Backup %s/%s is queued behind cnpg.io/Backup %s/%s of the same Cluster, phase %q",
 			b.Namespace, b.Name, running.Namespace, running.Name, running.Status.Phase)
 		ended := endCNPGStall(j, "Queued", waiting)
@@ -905,9 +915,21 @@ func cnpgBackupRanFor(b *cnpgtypes.Backup) time.Duration {
 // cnpgForeignBackupOverrun reports whether a Backup of the Cluster this job
 // waits for has run so long that the job gives up. It allows more than
 // cnpgRunningCeiling, at which another BackupJob deletes a Backup of its own
-// and so releases this one.
-func cnpgForeignBackupOverrun(b *cnpgtypes.Backup) bool {
-	return cnpgBackupRanFor(b) > cnpgRunningCeiling+cnpgDefaultBackupDeadline
+// and so releases this one. The cache can still show running a Backup that has
+// finished, so an overrun is confirmed on a live read.
+func (r *BackupJobReconciler) cnpgForeignBackupOverrun(ctx context.Context, b *cnpgtypes.Backup) (bool, error) {
+	const limit = cnpgRunningCeiling + cnpgDefaultBackupDeadline
+	if cnpgBackupRanFor(b) <= limit {
+		return false, nil
+	}
+	live := &cnpgtypes.Backup{}
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(b), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("re-read cnpg.io/Backup %s/%s: %w", b.Namespace, b.Name, err)
+	}
+	return cnpgBackupExecuting(live.Status.Phase) && cnpgBackupRanFor(live) > limit, nil
 }
 
 func cnpgForeignOverrunMessage(b *cnpgtypes.Backup) string {

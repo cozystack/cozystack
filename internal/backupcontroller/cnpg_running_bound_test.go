@@ -2,12 +2,14 @@ package backupcontroller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -168,5 +170,54 @@ func TestReconcileCNPG_OverrunForeignBackupFailsTheWaitingJob(t *testing.T) {
 				t.Errorf("failure message %q does not name the Backup it waited for", j.Status.Message)
 			}
 		})
+	}
+}
+
+// TestReconcileCNPG_ForeignBackupMissedByCacheIsNotOverrun: the cache can still
+// show running a foreign Backup that has finished or been deleted, so giving up
+// on it is decided on a live read.
+func TestReconcileCNPG_ForeignBackupMissedByCacheIsNotOverrun(t *testing.T) {
+	for _, ownPending := range []bool{false, true} {
+		for _, live := range []string{"completed", "started again", "deleted"} {
+			t.Run(fmt.Sprintf("own Backup queued %v, %s", ownPending, live), func(t *testing.T) {
+				f := newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://bucket/")
+				f.seedCNPGBackup("scheduled", "", rolloutCluster, "running")
+				f.startedCNPGBackup("scheduled", cnpgRunningCeiling+2*cnpgDefaultBackupDeadline)
+				if ownPending {
+					f.create(newPendingBoundCNPGBackup("bj-cnpg", time.Now().Add(-time.Hour), "pending", map[string]string{
+						backupsv1alpha1.OwningJobNameLabel:      "bj",
+						backupsv1alpha1.OwningJobNamespaceLabel: rolloutNS,
+					}))
+				}
+				f.r.APIReader = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						b, ok := obj.(*cnpgtypes.Backup)
+						if !ok || key.Name != "scheduled" {
+							return cl.Get(ctx, key, obj, opts...)
+						}
+						if live == "deleted" {
+							return apierrors.NewNotFound(schema.GroupResource{Resource: "backups"}, key.Name)
+						}
+						if err := cl.Get(ctx, key, obj, opts...); err != nil {
+							return err
+						}
+						if live == "completed" {
+							b.Status.Phase = cnpgBackupPhaseComplete
+						} else {
+							now := metav1.Now()
+							b.Status.ReconciliationStartedAt = &now
+						}
+						return nil
+					},
+				})
+				j, backups, res := f.passResult()
+				if j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed || res.RequeueAfter == 0 {
+					t.Fatalf("phase = %q (%s), result = %+v, want a requeue", j.Status.Phase, j.Status.Message, res)
+				}
+				if want := map[bool]int{false: 1, true: 2}[ownPending]; len(backups) != want {
+					t.Fatalf("cnpg.io/Backups = %v, want %d left alone", cnpgBackupNames(backups), want)
+				}
+			})
+		}
 	}
 }
