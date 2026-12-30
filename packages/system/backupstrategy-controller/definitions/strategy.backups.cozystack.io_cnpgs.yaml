@@ -48,6 +48,15 @@ spec:
             description: CNPGSpec specifies the desired CloudNativePG-driven backup
               strategy.
             properties:
+              runTimeout:
+                description: |-
+                  RunTimeout bounds one backup, counted from when CloudNativePG starts it.
+                  A backup that runs longer is deleted, since it holds every later backup
+                  of the same Cluster, and its BackupJob fails. Defaults to 48h.
+                type: string
+                x-kubernetes-validations:
+                - message: runTimeout must be positive
+                  rule: duration(self) > duration('0s')
               template:
                 description: |-
                   Template carries the templated barmanObjectStore configuration applied

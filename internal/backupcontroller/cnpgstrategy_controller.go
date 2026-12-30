@@ -199,13 +199,13 @@ const (
 	// restore. It also caps how long a Backup that exists may stay stalled
 	// (see backupCondCNPGBackupStalled). A Backup queued behind a started or
 	// running backup of the same Cluster, or one that has started, is capped
-	// by cnpgRunningCeiling instead.
+	// by the strategy's runTimeout instead.
 	cnpgDefaultBackupDeadline = 30 * time.Minute
 
-	// cnpgRunningCeiling bounds a cnpg.io/Backup CloudNativePG has started. Its
-	// status does not change while the base backup streams, so a slow one and a
-	// wedged one look the same, and the bound is as wide as psmdbRunningCeiling.
-	cnpgRunningCeiling = 24 * time.Hour
+	// cnpgRunningCeiling bounds a cnpg.io/Backup CloudNativePG has started when
+	// the strategy sets no runTimeout. Its status does not change while the
+	// base backup streams, so a slow one and a wedged one look the same.
+	cnpgRunningCeiling = 48 * time.Hour
 
 	cnpgClusterHealthyPhase = "Cluster in healthy state"
 
@@ -420,6 +420,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template CNPG strategy: %v", err))
 	}
 
+	runTimeout := cnpgRunTimeout(strategy)
 	clusterName := cnpgClusterNameForApp(j.Spec.ApplicationRef.Name)
 	serverName := rendered.ServerName
 	if serverName == "" {
@@ -498,12 +499,12 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 			return ctrl.Result{}, err
 		}
 		if untracked != nil {
-			overran, err := r.cnpgForeignBackupOverrun(ctx, untracked)
+			overran, err := r.cnpgForeignBackupOverrun(ctx, untracked, runTimeout)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
 			if overran {
-				return r.markBackupJobFailed(ctx, j, cnpgForeignOverrunMessage(untracked))
+				return r.markBackupJobFailed(ctx, j, cnpgForeignOverrunMessage(untracked, runTimeout))
 			}
 		}
 		if untracked != nil {
@@ -771,13 +772,13 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		return r.markBackupJobFailed(ctx, j, failed)
 
 	case cnpgBackupPhasePending:
-		return r.waitOnPendingCNPGBackup(ctx, j, cnpgBackup, clusterName)
+		return r.waitOnPendingCNPGBackup(ctx, j, cnpgBackup, clusterName, runTimeout)
 
 	default:
-		if cnpgBackupRanFor(cnpgBackup) > cnpgRunningCeiling {
+		if cnpgBackupRanFor(cnpgBackup) > runTimeout {
 			return r.abandonCNPGBackup(ctx, j, cnpgBackup, fmt.Sprintf(
 				"cnpg.io/Backup %s/%s did not finish within %s, phase %q; deleted it so it does not hold the next backup of the Cluster",
-				cnpgBackup.Namespace, cnpgBackup.Name, cnpgRunningCeiling, phase))
+				cnpgBackup.Namespace, cnpgBackup.Name, runTimeout, phase))
 		}
 		waiting := fmt.Sprintf("waiting for cnpg.io/Backup %s/%s, phase %q",
 			cnpgBackup.Namespace, cnpgBackup.Name, phase)
@@ -804,19 +805,19 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 // not ready for as long as the Cluster is fenced. Which pending Backup
 // CloudNativePG lets through first is left to it: the decision reads only
 // whether a backup of the Cluster executes.
-func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *backupsv1alpha1.BackupJob, b *cnpgtypes.Backup, clusterName string) (ctrl.Result, error) {
+func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *backupsv1alpha1.BackupJob, b *cnpgtypes.Backup, clusterName string, runTimeout time.Duration) (ctrl.Result, error) {
 	running, pending, err := r.cnpgClusterBackups(ctx, r.Client, b, clusterName)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if running != nil {
-		overran, err := r.cnpgForeignBackupOverrun(ctx, running)
+		overran, err := r.cnpgForeignBackupOverrun(ctx, running, runTimeout)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if overran {
 			return r.abandonCNPGBackup(ctx, j, b, fmt.Sprintf("%s; deleted cnpg.io/Backup %s/%s, queued behind it",
-				cnpgForeignOverrunMessage(running), b.Namespace, b.Name))
+				cnpgForeignOverrunMessage(running, runTimeout), b.Namespace, b.Name))
 		}
 		waiting := fmt.Sprintf("cnpg.io/Backup %s/%s is queued behind cnpg.io/Backup %s/%s of the same Cluster, phase %q",
 			b.Namespace, b.Name, running.Namespace, running.Name, running.Status.Phase)
@@ -899,8 +900,18 @@ func (r *BackupJobReconciler) abandonCNPGBackup(ctx context.Context, j *backupsv
 	return r.markBackupJobFailed(ctx, j, failure)
 }
 
+// cnpgRunTimeout is how long a backup of strategy may run once started. The CRD
+// refuses a runTimeout that is not positive.
+func cnpgRunTimeout(strategy *strategyv1alpha1.CNPG) time.Duration {
+	if d := strategy.Spec.RunTimeout; d != nil && d.Duration > 0 {
+		return d.Duration
+	}
+	return cnpgRunningCeiling
+}
+
 // cnpgBackupRanFor is the time since CloudNativePG started b, or since b was
-// created when no start is recorded. Zero when neither is known.
+// created when no start is recorded, which then counts the queue as well: only
+// CloudNativePG before 1.29 records none. Zero when neither is known.
 func cnpgBackupRanFor(b *cnpgtypes.Backup) time.Duration {
 	since := b.Status.ReconciliationStartedAt
 	if since == nil {
@@ -913,12 +924,12 @@ func cnpgBackupRanFor(b *cnpgtypes.Backup) time.Duration {
 }
 
 // cnpgForeignBackupOverrun reports whether a Backup of the Cluster this job
-// waits for has run so long that the job gives up. It allows more than
-// cnpgRunningCeiling, at which another BackupJob deletes a Backup of its own
+// waits for has run so long that the job gives up. It allows more than the
+// run timeout, at which another BackupJob deletes a Backup of its own
 // and so releases this one. The cache can still show running a Backup that has
 // finished, so an overrun is confirmed on a live read.
-func (r *BackupJobReconciler) cnpgForeignBackupOverrun(ctx context.Context, b *cnpgtypes.Backup) (bool, error) {
-	const limit = cnpgRunningCeiling + cnpgDefaultBackupDeadline
+func (r *BackupJobReconciler) cnpgForeignBackupOverrun(ctx context.Context, b *cnpgtypes.Backup, runTimeout time.Duration) (bool, error) {
+	limit := runTimeout + cnpgDefaultBackupDeadline
 	if cnpgBackupRanFor(b) <= limit {
 		return false, nil
 	}
@@ -932,9 +943,9 @@ func (r *BackupJobReconciler) cnpgForeignBackupOverrun(ctx context.Context, b *c
 	return cnpgBackupExecuting(live.Status.Phase) && cnpgBackupRanFor(live) > limit, nil
 }
 
-func cnpgForeignOverrunMessage(b *cnpgtypes.Backup) string {
+func cnpgForeignOverrunMessage(b *cnpgtypes.Backup, runTimeout time.Duration) string {
 	return fmt.Sprintf("cnpg.io/Backup %s/%s holds the backups of the Cluster and did not finish within %s, phase %q; delete it if it is stuck",
-		b.Namespace, b.Name, cnpgRunningCeiling+cnpgDefaultBackupDeadline, b.Status.Phase)
+		b.Namespace, b.Name, runTimeout+cnpgDefaultBackupDeadline, b.Status.Phase)
 }
 
 // cnpgClusterBackups returns a started or running backup of the Cluster other

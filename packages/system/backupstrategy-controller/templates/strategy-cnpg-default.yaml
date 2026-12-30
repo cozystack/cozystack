@@ -8,6 +8,7 @@ metadata:
   annotations:
     backups.cozystack.io/endpoint: {{ include "backupstrategy-controller.endpoint" . | quote }}
 spec:
+  runTimeout: {{ .Values.backupStrategyController.cnpgBackupRunTimeout | quote }}
   template:
     {{- /*
       The uid keeps a Postgres deleted and recreated under the same name off

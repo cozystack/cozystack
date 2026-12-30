@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
 )
@@ -219,5 +220,54 @@ func TestReconcileCNPG_ForeignBackupMissedByCacheIsNotOverrun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestReconcileCNPG_RunTimeoutOfTheStrategy: runTimeout of the strategy
+// replaces the default bound, for the job's own Backup and for one it waits
+// for.
+func TestReconcileCNPG_RunTimeoutOfTheStrategy(t *testing.T) {
+	const c, m, slack = cnpgRunningCeiling, time.Minute, cnpgDefaultBackupDeadline
+	for _, tc := range []struct {
+		name       string
+		timeout    time.Duration
+		foreign    bool
+		ran        time.Duration
+		wantFailed string
+	}{
+		{name: "longer, within", timeout: 3 * c, ran: 3*c - m},
+		{name: "longer, past", timeout: 3 * c, ran: 3*c + m, wantFailed: (3 * c).String()},
+		{name: "shorter, past", timeout: time.Hour, ran: time.Hour + m, wantFailed: "1h0m0s"},
+		{name: "zero keeps the default", timeout: 0, ran: c - m},
+		{name: "foreign, longer, within", timeout: 3 * c, foreign: true, ran: 3*c + slack - m},
+		{name: "foreign, longer, past", timeout: 3 * c, foreign: true, ran: 3*c + slack + m, wantFailed: (3*c + slack).String()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			var f *cnpgRolloutFixture
+			if tc.foreign {
+				f = newAttachedObjectStoreFixture(t, time.Now().Add(-time.Hour), "s3://bucket/")
+				f.seedCNPGBackup("scheduled", "", rolloutCluster, "running")
+				f.startedCNPGBackup("scheduled", tc.ran)
+			} else {
+				f, _ = newPendingBoundFixture(t, "running", nil)
+				f.startedCNPGBackup("bj-cnpg", tc.ran)
+			}
+			strategy := &strategyv1alpha1.CNPG{}
+			if err := f.c.Get(ctx, client.ObjectKey{Name: f.resolved.StrategyRef.Name}, strategy); err != nil {
+				t.Fatalf("get strategy: %v", err)
+			}
+			strategy.Spec.RunTimeout = &metav1.Duration{Duration: tc.timeout}
+			if err := f.c.Update(ctx, strategy); err != nil {
+				t.Fatalf("update strategy: %v", err)
+			}
+			j, _ := f.pass()
+			if failed := j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed; failed != (tc.wantFailed != "") {
+				t.Fatalf("phase = %q (%s), want failed = %v", j.Status.Phase, j.Status.Message, tc.wantFailed != "")
+			}
+			if !strings.Contains(j.Status.Message, tc.wantFailed) {
+				t.Errorf("message %q does not mention %q", j.Status.Message, tc.wantFailed)
+			}
+		})
 	}
 }

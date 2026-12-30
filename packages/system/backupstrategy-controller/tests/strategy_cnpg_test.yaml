@@ -29,3 +29,17 @@ tests:
       - equal:
           path: spec.template.barmanObjectStore.destinationPath
           value: "s3://test-bucket/{{ .Application.metadata.namespace }}/{{ .Application.metadata.name }}/"
+
+  - it: "the run timeout defaults to two days"
+    asserts:
+      - equal:
+          path: spec.runTimeout
+          value: 48h
+
+  - it: "the run timeout follows the value"
+    set:
+      backupStrategyController.cnpgBackupRunTimeout: 96h
+    asserts:
+      - equal:
+          path: spec.runTimeout
+          value: 96h
