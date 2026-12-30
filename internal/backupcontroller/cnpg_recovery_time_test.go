@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
@@ -158,6 +159,41 @@ func TestReconcileCNPGRestore_RefusesRecoveryTimeBeforeTouchingTheTarget(t *test
 			}
 			if app := f.app(); app.Spec.Bootstrap.Enabled || app.Spec.Bootstrap.NewServerName != "" {
 				t.Fatalf("the app must not be patched, got bootstrap %+v", app.Spec.Bootstrap)
+			}
+		})
+	}
+}
+
+// An earlier pass suspends the HelmRelease before it patches the app. A
+// refusal that follows must not leave the application unreconciled.
+func TestReconcileCNPGRestore_RefusalResumesItsOwnSuspend(t *testing.T) {
+	for name, tc := range map[string]struct {
+		suspendedBy string
+		suspended   bool
+	}{
+		"suspended by this restore":  {suspendedBy: string(rtUID)},
+		"suspended by somebody else": {suspended: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecoveryTimeFixture(t, rtRestoreJob("yesterday"), newPostgresApp(rtApp, rtNS))
+			hr := rtHelmRelease(metav1.ConditionTrue)
+			_ = unstructured.SetNestedField(hr.Object, true, "spec", "suspend")
+			if tc.suspendedBy != "" {
+				hr.SetAnnotations(map[string]string{cnpgSuspendedByAnnotation: tc.suspendedBy})
+			}
+			if _, err := f.r.Resource(helmReleaseGVR).Namespace(rtNS).Create(f.ctx, hr, metav1.CreateOptions{}); err != nil {
+				t.Fatalf("create HelmRelease: %v", err)
+			}
+
+			if got := f.reconcile(); got.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
+				t.Fatalf("phase = %q (%s), want Failed", got.Status.Phase, got.Status.Message)
+			}
+			hr, err := f.r.Resource(helmReleaseGVR).Namespace(rtNS).Get(f.ctx, postgresAppPrefix+rtApp, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get HelmRelease: %v", err)
+			}
+			if suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend"); suspended != tc.suspended {
+				t.Fatalf("spec.suspend = %v after the refusal, want %v", suspended, tc.suspended)
 			}
 		})
 	}

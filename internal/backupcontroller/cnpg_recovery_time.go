@@ -280,6 +280,11 @@ func (r *RestoreJobReconciler) reconcileCNPGRecoveryTime(
 		if live.Spec.Bootstrap.NewServerName == mark {
 			return ctrl.Result{}, false, nil
 		}
+		// An earlier pass can have suspended the HelmRelease and stopped
+		// before it patched the app.
+		if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, hrName, restoreJob.UID); err != nil {
+			return ctrl.Result{}, true, err
+		}
 		res, err := r.markRestoreJobFailedReason(ctx, restoreJob, reason, message+"; the target was left untouched")
 		return res, true, err
 	}
