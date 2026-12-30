@@ -1288,7 +1288,7 @@ func TestCNPGBackupWAL(t *testing.T) {
 				store.DestinationPath = tc.path
 			}
 			r := &RestoreJobReconciler{Client: newCNPGStrategyTestClient(t, objs...), newS3ObjectLister: archiveOf(tc.listErr, tc.keys...)}
-			got, msg, err := r.cnpgBackupWAL(context.Background(), backup, store)
+			got, msg, err := r.cnpgBackupWAL(context.Background(), backup, store, "")
 			if err != nil || got != tc.want || msg == "" {
 				t.Errorf("got %v, %q, %v; want %v", got, msg, err, tc.want)
 			}
@@ -5281,14 +5281,20 @@ func TestReconcileCNPGRestore_MalformedOptionsWithRecoveryTime(t *testing.T) {
 		startedFor string
 		staleApp   bool
 		wantFailed bool
+		// wantMessage is what the failure must name, recoveryTime if empty.
+		wantMessage string
 	}{
 		{name: "timeout sent as a string", options: malformed, wantFailed: true},
 		{name: "key in another letter case", options: `{"RecoveryTime":"2026-05-01T12:00:00Z","restoreTimeoutSeconds":"7200"}`, wantFailed: true},
 		{name: "recoveryTime sent as a number", options: `{"recoveryTime":20260501}`, wantFailed: true},
+		{name: "targetImmediate lost with a malformed timeout", options: `{"targetImmediate":true,"restoreTimeoutSeconds":"7200"}`, wantFailed: true, wantMessage: "targetImmediate"},
+		{name: "targetImmediate next to a recoveryTime", options: `{"targetImmediate":true,"recoveryTime":"2026-05-01T12:00:00Z"}`, wantFailed: true, wantMessage: "use one of them"},
+		{name: "targetImmediate with a backup that has no barman id", options: `{"targetImmediate":true}`, wantFailed: true, wantMessage: "cannot be identified"},
 		{name: "no recoveryTime to lose", options: `{"restoreTimeoutSeconds":"7200"}`},
 		{name: "options broken after the restore started", options: malformed, startedFor: recoveryTime},
 		{name: "options broken after the restore started, the cache still has the app from before", options: malformed, startedFor: recoveryTime, staleApp: true},
 		{name: "options broken and the recoveryTime dropped after the restore started", options: `{"restoreTimeoutSeconds":"7200"}`, startedFor: recoveryTime},
+		{name: "another recoveryTime asked for after the restore started", options: `{"recoveryTime":"2026-06-01T12:00:00Z"}`, startedFor: recoveryTime},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rj := &backupsv1alpha1.RestoreJob{
@@ -5347,8 +5353,12 @@ func TestReconcileCNPGRestore_MalformedOptionsWithRecoveryTime(t *testing.T) {
 				}
 				return
 			}
-			if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(got.Status.Message, "recoveryTime") {
-				t.Errorf("phase = %q (%s), want Failed naming the recoveryTime", got.Status.Phase, got.Status.Message)
+			wantMessage := tc.wantMessage
+			if wantMessage == "" {
+				wantMessage = "recoveryTime"
+			}
+			if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(got.Status.Message, wantMessage) {
+				t.Errorf("phase = %q (%s), want Failed naming %q", got.Status.Phase, got.Status.Message, wantMessage)
 			}
 			if clusterErr != nil {
 				t.Errorf("target Cluster must stay in place, got err=%v", clusterErr)
@@ -6695,10 +6705,13 @@ func TestReconcileCNPGRestore_PinsTheRequestedBackup(t *testing.T) {
 		}
 		return rj
 	}
-	restoredBootstrap := func(t *testing.T, cnpgBackup *cnpgtypes.Backup, recoveryTime string) (postgresapp.Bootstrap, *record.FakeRecorder) {
+	restoredBootstrapFor := func(t *testing.T, cnpgBackup *cnpgtypes.Backup, restoreJob *backupsv1alpha1.RestoreJob) (postgresapp.Bootstrap, *record.FakeRecorder) {
 		t.Helper()
 		backup := mkBackupArtifact(t)
-		objs := []client.Object{backup, mkRestoreJob(recoveryTime), strategy, newPostgresApp(appName, ns)}
+		// An earlier restore of the same target stopped at its backup.
+		before := newPostgresApp(appName, ns)
+		before.Spec.Bootstrap.TargetImmediate = !strings.Contains(restoreJobOptions(restoreJob), "targetImmediate")
+		objs := []client.Object{backup, restoreJob, strategy, before}
 		if cnpgBackup != nil {
 			objs = append(objs, cnpgBackup)
 		}
@@ -6721,12 +6734,96 @@ func TestReconcileCNPGRestore_PinsTheRequestedBackup(t *testing.T) {
 		}
 		return app.Spec.Bootstrap, recorder
 	}
+	restoredBootstrap := func(t *testing.T, cnpgBackup *cnpgtypes.Backup, recoveryTime string) (postgresapp.Bootstrap, *record.FakeRecorder) {
+		t.Helper()
+		return restoredBootstrapFor(t, cnpgBackup, mkRestoreJob(recoveryTime))
+	}
 
 	t.Run("without recoveryTime the requested backup is pinned", func(t *testing.T) {
 		if b, _ := restoredBootstrap(t, mkCNPGBackup(backupID), ""); b.BackupID != backupID {
 			t.Errorf("bootstrap.backupID: got %q want %q", b.BackupID, backupID)
 		}
 	})
+
+	t.Run("without options the log is replayed to its end", func(t *testing.T) {
+		if b, _ := restoredBootstrap(t, mkCNPGBackup(backupID), ""); b.TargetImmediate {
+			t.Error("bootstrap.targetImmediate is set, want it only when the RestoreJob asks for it")
+		}
+	})
+
+	t.Run("targetImmediate stops at the requested backup", func(t *testing.T) {
+		rj := mkRestoreJob("")
+		rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"targetImmediate":true}`)}
+		b, _ := restoredBootstrapFor(t, mkCNPGBackup(backupID), rj)
+		if b.BackupID != backupID || !b.TargetImmediate || b.RecoveryTime != "" {
+			t.Errorf("bootstrap: got backupID %q targetImmediate %v recoveryTime %q, want %q, true and none", b.BackupID, b.TargetImmediate, b.RecoveryTime, backupID)
+		}
+	})
+
+	// The archive may hold a timeline of a cluster restored earlier.
+	t.Run("targetImmediate follows the timeline of the backup", func(t *testing.T) {
+		rj := mkRestoreJob("")
+		rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"targetImmediate":true}`)}
+		for beginWal, want := range map[string]string{"000000010000000000000003": "1", "0000001A0000000000000003": "", "": "", "garbage": ""} {
+			source := mkCNPGBackup(backupID)
+			source.Status.BeginWal = beginWal
+			if b, _ := restoredBootstrapFor(t, source, rj.DeepCopy()); b.TargetTLI != want {
+				t.Errorf("beginWal %q: bootstrap.targetTLI = %q, want %q", beginWal, b.TargetTLI, want)
+			}
+		}
+		source := mkCNPGBackup(backupID)
+		source.Status.BeginWal = "0000001A0000000000000003"
+		if b, _ := restoredBootstrap(t, source, ""); b.TargetTLI != "" {
+			t.Errorf("a restore to the latest state got targetTLI %q", b.TargetTLI)
+		}
+	})
+
+	// The target is being replaced already, so what the app carries stands.
+	for _, tc := range []struct {
+		name, options string
+		source        *cnpgtypes.Backup
+	}{
+		{name: "the cnpg.io/Backup is gone", options: `{"targetImmediate":true}`},
+		{name: "a recoveryTime was added", options: `{"targetImmediate":true,"recoveryTime":"2026-09-22T10:00:00Z"}`, source: mkCNPGBackup(backupID)},
+		{name: "the options broke", options: `{"targetImmediate":true,"restoreTimeoutSeconds":"7200"}`, source: mkCNPGBackup(backupID)},
+		{name: "the options were removed", options: `{}`, source: mkCNPGBackup(backupID)},
+	} {
+		t.Run("targetImmediate after the restore began: "+tc.name, func(t *testing.T) {
+			backup := mkBackupArtifact(t)
+			rj := mkRestoreJob("")
+			rj.UID = "rj-uid"
+			rj.Spec.Options = &runtime.RawExtension{Raw: []byte(tc.options)}
+			app := newPostgresApp(appName, ns)
+			want := postgresapp.Bootstrap{
+				Enabled: true, NewServerName: restoredServerName(clusterName, rj.UID),
+				BackupID: backupID, TargetImmediate: true, TargetTLI: "26",
+			}
+			app.Spec.Bootstrap = want
+			objs := []client.Object{backup, rj, strategy, app}
+			if tc.source != nil {
+				objs = append(objs, tc.source)
+			}
+			c := newCNPGStrategyTestClient(t, objs...)
+			r := &RestoreJobReconciler{Client: c, Interface: dynamicfake.NewSimpleDynamicClient(testCNPGScheme(t)), Recorder: record.NewFakeRecorder(10)}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(rj), rj); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.reconcileCNPGRestore(ctx, rj, backup); err != nil {
+				t.Fatal(err)
+			}
+			if rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
+				t.Fatalf("the restore failed: %s", rj.Status.Message)
+			}
+			got := &postgresapp.Postgres{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(app), got); err != nil {
+				t.Fatal(err)
+			}
+			b := got.Spec.Bootstrap
+			if b.BackupID != want.BackupID || !b.TargetImmediate || b.TargetTLI != want.TargetTLI || b.RecoveryTime != "" {
+				t.Errorf("bootstrap = %+v", b)
+			}
+		})
+	}
 
 	t.Run("a recoveryTime after the backup ended pins it", func(t *testing.T) {
 		b, _ := restoredBootstrap(t, mkCNPGBackup(backupID), "2026-09-22T10:00:00Z")
@@ -7934,4 +8031,11 @@ func TestReconcileCNPG_RefusesPredecessorsBackupArtifactBeforeWritingDestination
 			t.Errorf("a cnpg.io/Backup was created despite the existing Backup artifact: %+v", created)
 		}
 	}
+}
+
+func restoreJobOptions(rj *backupsv1alpha1.RestoreJob) string {
+	if rj.Spec.Options == nil {
+		return ""
+	}
+	return string(rj.Spec.Options.Raw)
 }

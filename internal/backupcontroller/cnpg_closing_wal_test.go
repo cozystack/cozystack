@@ -4,7 +4,9 @@ package backupcontroller
 import (
 	"context"
 	"errors"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,17 +26,20 @@ import (
 	"github.com/cozystack/cozystack/internal/backupcontroller/postgresapp"
 )
 
-// archive is a bucket that holds the given keys. everyWAL makes it answer for
-// any WAL file, for the tests that are not about the archive.
+// archive is a bucket that holds the given keys, with contents where a test
+// reads them. everyWAL makes it answer for any WAL file and base backup, for
+// the tests that are not about the archive.
 type archive struct {
 	keys     []string
+	contents map[string]string
 	err      error
+	readErr  error
 	everyWAL bool
 }
 
 func (a archive) ListObjects(_ context.Context, _, prefix string, _ bool) ([]s3ObjectInfo, error) {
 	var out []s3ObjectInfo
-	for _, k := range a.keys {
+	for _, k := range slices.Concat(a.keys, slices.Sorted(maps.Keys(a.contents))) {
 		if strings.HasPrefix(k, prefix) {
 			out = append(out, s3ObjectInfo{Key: k, Size: 1})
 		}
@@ -42,7 +47,14 @@ func (a archive) ListObjects(_ context.Context, _, prefix string, _ bool) ([]s3O
 	if a.everyWAL && path.Base(path.Dir(path.Dir(prefix))) == "wals" {
 		out = append(out, s3ObjectInfo{Key: prefix + ".gz", Size: 1})
 	}
+	if a.everyWAL && path.Base(prefix) == "backup.info" {
+		out = append(out, s3ObjectInfo{Key: prefix, Size: 1})
+	}
 	return out, a.err
+}
+
+func (a archive) ReadObject(_ context.Context, _, key string, _ int64) ([]byte, error) {
+	return []byte(a.contents[key]), a.readErr
 }
 
 func (a archive) StatObject(context.Context, string, string) (int64, error) { return 0, a.err }

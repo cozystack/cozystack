@@ -50,6 +50,10 @@ func (f *fakeS3Lister) StatObject(_ context.Context, bucket, key string) (int64,
 	return f.statSize, f.statErr
 }
 
+func (f *fakeS3Lister) ReadObject(context.Context, string, string, int64) ([]byte, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (f *fakeS3Lister) ListObjects(_ context.Context, bucket, prefix string, recursive bool) ([]s3ObjectInfo, error) {
 	f.calls++
 	f.bucket, f.prefix, f.recursive = bucket, prefix, recursive
@@ -174,6 +178,11 @@ func TestExistingBackup_ReadErrorIsNotFatal(t *testing.T) {
 type blockingLister struct{}
 
 func (blockingLister) ListObjects(ctx context.Context, _, _ string, _ bool) ([]s3ObjectInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (blockingLister) ReadObject(ctx context.Context, _, _ string, _ int64) ([]byte, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }

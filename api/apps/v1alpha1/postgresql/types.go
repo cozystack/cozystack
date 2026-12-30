@@ -188,6 +188,13 @@ type Bootstrap struct {
 	// Image of the cluster the backup was taken from. A restore of a backup taken on one of the bare Debian bullseye tags the chart used before standard-trixie comes back on that image (see `allowCollationChange`); any other value is ignored. The CNPG backup driver sets this on restore and clears it with `enabled`.
 	// +kubebuilder:default:=""
 	SourceImageName string `json:"sourceImageName,omitempty"`
+	// Stop the recovery as soon as the base backup is consistent, so the cluster holds what the backup holds and nothing written after it. Needs `backupID` and cannot be combined with `recoveryTime`. The CNPG backup driver sets this on restore.
+	// +kubebuilder:default:=false
+	TargetImmediate bool `json:"targetImmediate,omitempty"`
+	// Timeline to recover along, passed as `recoveryTarget.targetTLI`. Empty means the newest one in the archive. The CNPG backup driver sets this on restore together with `targetImmediate`.
+	// +kubebuilder:default:=""
+	// +kubebuilder:validation:Pattern="^[0-9]*$"
+	TargetTLI string `json:"targetTLI,omitempty"`
 }
 
 type Database struct {

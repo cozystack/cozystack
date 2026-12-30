@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -37,6 +38,9 @@ type s3ObjectInfo struct {
 type s3ObjectLister interface {
 	ListObjects(ctx context.Context, bucket, prefix string, recursive bool) ([]s3ObjectInfo, error)
 	StatObject(ctx context.Context, bucket, key string) (int64, error)
+	// ReadObject returns the contents of key, and an error if there are more
+	// than limit bytes.
+	ReadObject(ctx context.Context, bucket, key string, limit int64) ([]byte, error)
 }
 
 type s3ObjectRemover interface {
@@ -202,6 +206,22 @@ func (l *minioObjectLister) StatObject(ctx context.Context, bucket, key string) 
 		return 0, fmt.Errorf("object %s/%s: the endpoint reported no size", bucket, key)
 	}
 	return info.Size, nil
+}
+
+func (l *minioObjectLister) ReadObject(ctx context.Context, bucket, key string, limit int64) ([]byte, error) {
+	obj, err := l.client.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = obj.Close() }()
+	data, err := io.ReadAll(io.LimitReader(obj, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("object %s/%s is larger than %d bytes", bucket, key, limit)
+	}
+	return data, nil
 }
 
 func (l *minioObjectLister) RemoveObject(ctx context.Context, bucket, key string) error {
