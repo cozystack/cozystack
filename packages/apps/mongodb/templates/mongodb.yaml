@@ -37,6 +37,15 @@ EXTERNAL HOSTNAME SANs:
   crVersion ≥ 1.22.0, so external clients can verify the TLS hostname. The DNS
   names must resolve to the per-pod LoadBalancers (operational prerequisite).
 */}}
+{{- /*
+  The entrypoint of the image hands mongod and mongos a CA file, and with one
+  set MongoDB closes every TLS connection that comes without a client
+  certificate. Tenants are given the CA certificate and a password, never a
+  client certificate, so without this setting they could not use TLS at all.
+  The password is still required, and so is the certificate the members
+  authenticate to each other with.
+*/}}
+{{- $clientConfiguration := "net:\n  tls:\n    allowConnectionsWithoutCertificates: true\n" }}
 {{- $requestedStorage := dict }}
 {{- if .Values.sharding }}
 {{- $_ := set $requestedStorage "cfg" (toString .Values.shardingConfig.configServerSize) }}
@@ -140,6 +149,7 @@ spec:
         maxUnavailable: 1
     mongos:
       size: {{ .Values.shardingConfig.mongos | int }}
+      configuration: {{ $clientConfiguration | quote }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       affinity:
         antiAffinityTopologyKey: kubernetes.io/hostname
@@ -154,6 +164,7 @@ spec:
     {{- range .Values.shardingConfig.shards }}
     - name: {{ .name | quote }}
       size: {{ .replicas | int }}
+      configuration: {{ $clientConfiguration | quote }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list $.Values.resourcesPreset $.Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:
@@ -173,6 +184,7 @@ spec:
     {{- else }}
     - name: rs0
       size: {{ .Values.replicas | int }}
+      configuration: {{ $clientConfiguration | quote }}
       resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 8 }}
       volumeSpec:
         persistentVolumeClaim:

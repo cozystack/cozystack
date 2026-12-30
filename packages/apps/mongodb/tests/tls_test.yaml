@@ -61,6 +61,53 @@ tests:
           path: spec.tls.issuerConf
 
   ############################################################
+  # A TLS client needs no certificate of its own
+  ############################################################
+
+  - it: the replica set accepts TLS clients that have no certificate
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - equal:
+          path: spec.replsets[0].configuration
+          value: |
+            net:
+              tls:
+                allowConnectionsWithoutCertificates: true
+
+  - it: mongos and every shard accept TLS clients that have no certificate
+    set:
+      sharding: true
+      shardingConfig:
+        configServers: 3
+        configServerSize: 3Gi
+        mongos: 2
+        shards:
+          - name: rs0
+            replicas: 3
+            size: 10Gi
+          - name: rs1
+            replicas: 3
+            size: 10Gi
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - equal:
+          path: spec.sharding.mongos.configuration
+          value: &clientConfiguration |
+            net:
+              tls:
+                allowConnectionsWithoutCertificates: true
+      - equal:
+          path: spec.replsets[0].configuration
+          value: *clientConfiguration
+      - equal:
+          path: spec.replsets[1].configuration
+          value: *clientConfiguration
+
+  ############################################################
   # crVersion gates the operator's splitHorizons → SAN injection
   # (cr.CompareVersion("1.22.0") >= 0 in pkg/psmdb/tls/tls.go)
   ############################################################
