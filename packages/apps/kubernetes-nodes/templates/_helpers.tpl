@@ -230,7 +230,10 @@ first update, and that changes no template. So does an empty sshKeys, a field
 pools recorded their digest without and that no Talos pool can set, and so do
 empty labels and taints, which pools recorded their digest without too. Labels
 Cluster API syncs to the Nodes are left out: they go on the MachineDeployment
-alone, so changing one is no reason for new templates.
+alone, so changing one is no reason for new templates. The VPC is hashed
+as network and a top-level routeTable, the keys pools recorded their digest
+under before the values named it vpc: hashed as it is written now, every
+pool would get new templates, and roll its workers, at the upgrade.
 */}}
 {{- define "kubernetes-nodes.inputDigest" -}}
 {{- $values := omit .Values "templateRevision" "workerClassName" "talos" "kernelModules" "osImage" "_cluster" "_namespace" "cozy-lib" -}}
@@ -238,6 +241,10 @@ alone, so changing one is no reason for new templates.
 {{- $_ := unset $values $field -}}
 {{- end -}}
 {{- $_ := set $values "proxmox" (omit (.Values.proxmox | default dict) "templateTags") -}}
+{{- $vpc := .Values.vpc | default dict -}}
+{{- $_ := unset $values "vpc" -}}
+{{- $_ := set $values "network" (omit $vpc "routeTable") -}}
+{{- $_ := set $values "routeTable" (get $vpc "routeTable" | default "") -}}
 {{- $kubelet := deepCopy (.Values.kubelet | default dict) -}}
 {{- range $field, $default := include "kubernetes-nodes.kubeletEvictionDefaults" . | fromJson -}}
 {{- if eq (toString (get $kubelet $field)) $default -}}{{- $_ := unset $kubelet $field -}}{{- end -}}

@@ -54,6 +54,7 @@ var (
 	gvrStorageClass = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
 	gvrBackupClass  = schema.GroupVersionResource{Group: "backups.cozystack.io", Version: "v1alpha1", Resource: "backupclasses"}
 	gvrVMDisks      = schema.GroupVersionResource{Group: "apps.cozystack.io", Version: "v1alpha1", Resource: "vmdisks"}
+	gvrVPCs         = schema.GroupVersionResource{Group: "apps.cozystack.io", Version: "v1alpha1", Resource: "virtualprivateclouds"}
 	gvrPlans        = schema.GroupVersionResource{Group: "backups.cozystack.io", Version: "v1alpha1", Resource: "plans"}
 	gvrBackups      = schema.GroupVersionResource{Group: "backups.cozystack.io", Version: "v1alpha1", Resource: "backups"}
 	gvrImportSource = schema.GroupVersionResource{Group: "forklift.cozystack.io", Version: "v1alpha1", Resource: "vmimportsources"}
@@ -72,6 +73,7 @@ func DefaultProviders(dyn dynamic.Interface) map[string]providerFunc {
 		"instancetype":    nameListProvider(dyn, gvrInstancetype),
 		"instanceprofile": nameListProvider(dyn, gvrPreference),
 		"network":         nameListNamespacedProvider(dyn, gvrNADs),
+		"vpc":             nameListNamespacedProvider(dyn, gvrVPCs),
 		"image":           imageProvider(dyn),
 		"storagepool":     storagePoolProvider(dyn),
 		"storageclass":    storageClassProvider(dyn),

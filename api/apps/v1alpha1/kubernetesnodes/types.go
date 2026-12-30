@@ -21,14 +21,9 @@ type ConfigSpec struct {
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="cluster is immutable"
 	Cluster string `json:"cluster"`
-	// Joins this pool's worker VMs to a cozyplane VPC. Must match the parent Kubernetes cluster's `network`, which puts the control plane in the same VPC. Setting or changing it on an existing pool rolls every worker VM of the pool. Requires the cozyplane networking variant and `substrate: kubevirt`.
+	// Joins this pool's worker VMs to a cozyplane VPC. Must match the parent Kubernetes cluster's `vpc`, which puts the control plane in the same VPC. Setting or changing it on an existing pool rolls every worker VM of the pool. Requires the cozyplane networking variant and `substrate: kubevirt`.
 	// +kubebuilder:default:={}
-	Network Network `json:"network,omitempty"`
-	// Name of a cozyplane RouteTable in the VPC's namespace that routes this pool's worker VMs. Empty uses the VPC's default table. Requires `network.name` and the cozyplane networking variant. Like `network`, setting or changing it rolls every worker VM of the pool.
-	// +kubebuilder:default:=""
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
-	RouteTable string `json:"routeTable"`
+	Vpc VPC `json:"vpc,omitempty"`
 	// StorageClass for the worker node system disk. When empty, CDI picks the class: the one annotated `storageclass.kubevirt.io/is-default-virt-class`, else the cluster default. Worker VMs live-migrate, so their disks need ReadWriteMany — the RWX access mode is supplied by the chosen StorageClass's CDI StorageProfile — and linstor-csi rejects RWX volumes that are not on a DRBD-backed StorageClass, so prefer a replicated/DRBD class. On a pool whose WorkerClass clones a golden image (`osImage.builtin`) this field also decides whether the pool renders at all: the chart refuses a pool whose class differs from its golden's, because across classes CDI either falls back to a host-assisted copy over the pod network (different CSI drivers or volume modes) or leaves a clone into the other class to the CSI driver. Leaving it empty makes the same comparison against the class CDI would pick. On a `builtin` pool the resolved class is then written onto the worker disk rather than left for the cluster to fill in at bind time, so a pool that has already cloned keeps binding on the class its disks are on even after an admin moves the default annotation; on the HTTP path an empty class is still left to the cluster. Has no effect on `substrate: proxmox`, where the worker disk is cloned from the VM template onto the template's storage or `proxmox.storage`.
 	// +kubebuilder:default:="replicated"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
@@ -137,15 +132,6 @@ type Kubelet struct {
 	SystemReservedMemory string `json:"systemReservedMemory,omitempty"`
 }
 
-type Network struct {
-	// Name of the VirtualPrivateCloud (without the "virtualprivatecloud-" prefix) in this namespace
-	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
-	Name string `json:"name,omitempty"`
-	// Names of the cozyplane SecurityGroups, in that VirtualPrivateCloud, that the pool's worker VMs are attached to; cozyplane takes at most 16. Use the parent Kubernetes cluster's `network.securityGroups`, so that the workers and the control plane admit each other. Requires `name`. Like `name`, changing it rolls every worker VM of the pool.
-	SecurityGroups []string `json:"securityGroups,omitempty"`
-}
-
 type Proxmox struct {
 	// Nameservers written into the worker machineconfig. On kubevirt the workers use the management cluster's CoreDNS, which they reach over the pod network; an off-cluster Proxmox worker cannot, so it needs reachable resolvers of its own. Required when `substrate` is `proxmox`. Keep in sync with the parent kubernetes chart's `proxmox.dnsServers`.
 	// +kubebuilder:default:={}
@@ -189,6 +175,19 @@ type Taint struct {
 	Key string `json:"key"`
 	// Taint value.
 	Value string `json:"value,omitempty"`
+}
+
+type VPC struct {
+	// Name of a VirtualPrivateCloud in this namespace
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	Name string `json:"name,omitempty"`
+	// Name of a cozyplane RouteTable of that VirtualPrivateCloud that routes this pool's worker VMs. Empty uses the VPC's default table. Requires `name`. Like `name`, setting or changing it rolls every worker VM of the pool.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	RouteTable string `json:"routeTable,omitempty"`
+	// Names of the cozyplane SecurityGroups, in that VirtualPrivateCloud, that the pool's worker VMs are attached to; cozyplane takes at most 16. Use the parent Kubernetes cluster's `vpc.securityGroups`, so that the workers and the control plane admit each other. Requires `name`. Like `name`, changing it rolls every worker VM of the pool.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 // +kubebuilder:validation:Enum="NoSchedule";"PreferNoSchedule";"NoExecute"

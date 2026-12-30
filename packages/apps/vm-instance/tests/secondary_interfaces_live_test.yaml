@@ -23,8 +23,9 @@ set:
   _cluster:
     scheduling:
       dedicatedNodesForWindowsVMs: "false"
-  primaryNetwork:
-    name: front
+  primaryInterface:
+    vpc:
+      name: front
 kubernetesProvider:
   scheme:
     "sdn.cozystack.io/v1alpha1/VPC":
@@ -81,8 +82,9 @@ tests:
   - it: finds the claim it created before by its VPC and keeps its name
     template: templates/vm.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.15
     asserts:
       - equal:
@@ -94,10 +96,12 @@ tests:
   - it: publishes each network's claim on the VirtualMachine
     template: templates/vm.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.15
-        - name: storage
+        - vpc:
+            name: storage
     asserts:
       - equal:
           path: metadata.annotations["networking.cozystack.io/port-claims"]
@@ -109,8 +113,9 @@ tests:
       path: metadata.name
       value: test-vm-back
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.15
     asserts:
       - equal:
@@ -123,10 +128,12 @@ tests:
   - it: leaves another VM's claim alone when the names would collide
     template: templates/portclaim.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.15
-        - name: db
+        - vpc:
+            name: db
     asserts:
       - hasDocuments:
           count: 3
@@ -137,22 +144,24 @@ tests:
   - it: refuses a new address on a secondary interface
     template: templates/vm.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.16
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "back" holds 10\.20\.0\.15, and that PortClaim cannot be changed\. The interface keeps its address while the VM is in the network; to give it another one, remove the network, restart the VM, and add the network back'
+          errorPattern: 'additionalInterfaces\[0\]\.ip cannot change to 10\.20\.0\.16: the VM''s interface in VirtualPrivateCloud "back" holds 10\.20\.0\.15, and that PortClaim cannot be changed\. The interface keeps its address while the VM has it; to give it another one, remove the interface, restart the VM, and add it back'
 
   - it: checks the family of a secondary address against its VPC
     template: templates/vm.yaml
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: fd00:20::15
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip \(fd00:20::15\) is an IPv6 address, but VirtualPrivateCloud "back" gives interfaces IPv4 addresses'
+          errorPattern: 'additionalInterfaces\[0\]\.ip \(fd00:20::15\) is an IPv6 address, but VirtualPrivateCloud "back" gives interfaces IPv4 addresses'
 
   # Removing a network changes the VM's template, which takes effect at the
   # restart: the running instance, and the target pod of a live migration,
@@ -160,7 +169,7 @@ tests:
   - it: keeps the claim of a removed network while the running instance uses it
     template: templates/portclaim.yaml
     set:
-      networks: []
+      additionalInterfaces: []
     asserts:
       - hasDocuments:
           count: 2
@@ -194,10 +203,12 @@ tests:
       path: metadata.name
       value: test-vm-back
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
+            securityGroups:
+              - web
           ip: 10.20.0.15
-          securityGroups: [web]
     asserts:
       - equal:
           path: spec.securityGroups
@@ -209,8 +220,9 @@ tests:
       path: metadata.name
       value: test-vm-back
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.15
     asserts:
       - notExists:
@@ -222,8 +234,9 @@ tests:
       path: metadata.name
       value: test-vm-back
     set:
-      networks:
-        - name: back
+      additionalInterfaces:
+        - vpc:
+            name: back
           ip: 10.20.0.15
     asserts:
       - notExists:
@@ -232,7 +245,7 @@ tests:
   - it: drops the removed network from the VM's template at once
     template: templates/vm.yaml
     set:
-      networks: []
+      additionalInterfaces: []
     asserts:
       # A migration target of the running instance still has the interface.
       - equal:
@@ -252,7 +265,7 @@ tests:
       name: other-vm
     set:
       fullnameOverride: other-vm
-      networks: []
+      additionalInterfaces: []
     kubernetesProvider:
       scheme:
         "sdn.cozystack.io/v1alpha1/PortClaim":

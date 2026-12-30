@@ -19,14 +19,14 @@
 {{- if and (not .Values.instanceType) (not (and .Values.resources .Values.resources.cpu .Values.resources.sockets .Values.resources.memory)) }}
 {{-   fail "Either instanceType or resources (cpu, sockets, memory) must be specified" }}
 {{- end }}
-{{- $networks := .Values.networks | default .Values.subnets | default list }}
-{{- $primary := .Values.primaryNetwork | default dict }}
+{{- $interfaces := include "virtual-machine.interfaces" . | fromJson }}
+{{- $additional := $interfaces.additional | default list }}
+{{- $primary := $interfaces.primary }}
 {{- $primaryVPC := $primary.name | default "" }}
-{{- include "virtual-machine.primaryNetworkGuard" . }}
-{{- /* networks are the VM's additional interfaces on both networking
-       variants; the pod interface stays on the default network unless
-       primaryNetwork names a VPC. On the cozyplane variant the VM joins that
-       VPC through a pod annotation, and every entry of networks is a secondary
+{{- include "virtual-machine.primaryInterfaceGuard" . }}
+{{- /* The pod interface stays on the default network unless primaryInterface
+       names a VPC. On the cozyplane variant the VM joins that VPC through a
+       pod annotation, and every additional interface is a secondary
        interface the cozyplane CNI attaches itself: KubeVirt lists it as a
        multus network, and cozyplane reads the name as a VPC, so no
        NetworkAttachmentDefinition exists. cozyplane gives a pod one interface
@@ -34,43 +34,43 @@
        after the VM is created; the same limits are refused here first. */ -}}
 {{- $cozyplaneSDN := .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
 {{- if and (or $primaryVPC $primary.ip $primary.extraAddresses) (not $cozyplaneSDN) }}
-{{-   fail "primaryNetwork puts the VM's pod interface in a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: it needs the cozyplane networking variant. Leave primaryNetwork empty; networks lists the VM's additional interfaces" }}
+{{-   fail "primaryInterface puts the VM's pod interface in a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: it needs the cozyplane networking variant. Leave primaryInterface empty; additionalInterfaces lists the VM's further interfaces" }}
 {{- end }}
 {{- if and (not $primaryVPC) (or $primary.ip $primary.extraAddresses) }}
-{{-   fail "primaryNetwork sets an address but names no VirtualPrivateCloud: an address can be given only in a VPC. Name the VPC in primaryNetwork.name, or remove the address" }}
+{{-   fail "primaryInterface sets an address but names no VirtualPrivateCloud: an address can be given only in a VPC. Name the VPC in primaryInterface.vpc.name, or remove the address" }}
 {{- end }}
-{{- if and $cozyplaneSDN (gt (len $networks) 16) }}
-{{-   fail (printf "the cozyplane networking variant gives a VM at most 16 additional interfaces, got %d networks" (len $networks)) }}
+{{- if and $cozyplaneSDN (gt (len $additional) 16) }}
+{{-   fail (printf "the cozyplane networking variant gives a VM at most 16 additional interfaces, got %d" (len $additional)) }}
 {{- end }}
 {{- $seen := dict }}
-{{- if $primaryVPC }}{{ $_ := set $seen $primaryVPC "primaryNetwork" }}{{ end }}
-{{- range $i, $net := $networks }}
+{{- if $primaryVPC }}{{ $_ := set $seen $primaryVPC "primaryInterface" }}{{ end }}
+{{- range $i, $net := $additional }}
 {{-   if not $net.name }}
-{{-     fail (printf "networks[%d] has no name: an additional interface needs the network it joins" $i) }}
+{{-     fail (printf "additionalInterfaces[%d] names nothing to attach to: set vpc.name to a VirtualPrivateCloud, or networkAttachment to a NetworkAttachmentDefinition on a cluster without the cozyplane networking variant" $i) }}
 {{-   end }}
 {{-   if eq $net.name "default" }}
-{{-     fail (printf "networks[%d] is named default, which is the name of the VM's pod interface; an additional network needs another name" $i) }}
+{{-     fail (printf "additionalInterfaces[%d] attaches to default, which is the name of the VM's pod interface: an additional interface is named after what it attaches to, and needs another name" $i) }}
 {{-   end }}
 {{-   if and $cozyplaneSDN (hasKey $seen $net.name) }}
-{{-     fail (printf "networks[%d] repeats network %q, already in %s: the cozyplane networking variant joins a VM to a VPC through one interface" $i $net.name (get $seen $net.name)) }}
+{{-     fail (printf "additionalInterfaces[%d] repeats VirtualPrivateCloud %q, already in %s: the cozyplane networking variant joins a VM to a VPC through one interface" $i $net.name (get $seen $net.name)) }}
 {{-   end }}
-{{-   $_ := set $seen $net.name (printf "networks[%d]" $i) }}
+{{-   $_ := set $seen $net.name (printf "additionalInterfaces[%d]" $i) }}
 {{- end }}
-{{- range (prepend $networks $primary) }}
+{{- range (prepend $additional $primary) }}
 {{-   if and .securityGroups (not $cozyplaneSDN) }}
-{{-     fail (printf "securityGroups of network %q name cozyplane SecurityGroups, but the cluster does not serve sdn.cozystack.io: security groups need the cozyplane networking variant" (.name | default "")) }}
+{{-     fail (printf "vpc.securityGroups of the interface attached to %q name cozyplane SecurityGroups, but the cluster does not serve sdn.cozystack.io: security groups need the cozyplane networking variant" (.name | default "")) }}
 {{-   end }}
 {{- end }}
 {{- if and $primary.securityGroups (not $primaryVPC) }}
-{{-   fail "primaryNetwork.securityGroups names SecurityGroups of a VPC, but primaryNetwork names no VirtualPrivateCloud: name it in primaryNetwork.name" }}
+{{-   fail "primaryInterface.vpc.securityGroups names SecurityGroups of a VPC, but primaryInterface names no VirtualPrivateCloud: name it in primaryInterface.vpc.name" }}
 {{- end }}
-{{- $routeTable := .Values.routeTable | default "" }}
+{{- $routeTable := $primary.routeTable | default "" }}
 {{- if $routeTable }}
 {{-   if not $cozyplaneSDN }}
-{{-     fail (printf "routeTable %q names a cozyplane RouteTable, but the cluster does not serve sdn.cozystack.io: route tables need the cozyplane networking variant" $routeTable) }}
+{{-     fail (printf "primaryInterface.vpc.routeTable %q names a cozyplane RouteTable, but the cluster does not serve sdn.cozystack.io: route tables need the cozyplane networking variant" $routeTable) }}
 {{-   end }}
 {{-   if not $primaryVPC }}
-{{-     fail (printf "routeTable %q routes the VM's pod interface, which is on the default network: name the VirtualPrivateCloud in primaryNetwork" $routeTable) }}
+{{-     fail (printf "primaryInterface.vpc.routeTable %q routes the VM's pod interface, which is on the default network: name the VirtualPrivateCloud in primaryInterface.vpc.name" $routeTable) }}
 {{-   end }}
 {{- end }}
 {{- $secondaryClaims := include "virtual-machine.secondaryClaims" . | fromJson }}
@@ -88,8 +88,8 @@
        virtual-machine.restoredPortClaim. Naming the address the claim
        already holds is no change, see virtual-machine.pinsHeldAddress. */}}
 {{- $addressed := list }}
-{{- if $primaryVPC }}{{ $addressed = append $addressed (dict "field" "primaryNetwork" "net" $primary "primary" true) }}{{ end }}
-{{- range $i, $net := $networks }}{{ $addressed = append $addressed (dict "field" (printf "networks[%d]" $i) "net" $net "primary" false) }}{{ end }}
+{{- if $primaryVPC }}{{ $addressed = append $addressed (dict "field" "primaryInterface" "net" $primary "primary" true) }}{{ end }}
+{{- range $i, $net := $additional }}{{ $addressed = append $addressed (dict "field" (printf "additionalInterfaces[%d]" $i) "net" $net "primary" false) }}{{ end }}
 {{- range $entry := $addressed }}
 {{-   $net := $entry.net }}
 {{-   $field := $entry.field }}
@@ -97,7 +97,7 @@
 {{-   $vpcName := printf "virtualprivatecloud-%s" $net.name }}
 {{-   if $ip }}
 {{-     if not $cozyplaneSDN }}
-{{-       fail (printf "%s.ip (%s) pins the VM's address in VirtualPrivateCloud %q through a cozyplane PortClaim, but the cluster does not serve sdn.cozystack.io: a fixed address needs the cozyplane networking variant. Remove ip from the network." $field $ip $net.name) }}
+{{-       fail (printf "%s.ip (%s) pins the VM's address in VirtualPrivateCloud %q through a cozyplane PortClaim, but the cluster does not serve sdn.cozystack.io: a fixed address needs the cozyplane networking variant. Remove ip from the interface." $field $ip $net.name) }}
 {{-     end }}
 {{-     include "virtual-machine.checkAddress" (list $ (printf "%s.ip" $field) $ip $net.name) }}
 {{-   end }}
@@ -120,7 +120,7 @@
 {{-       if $entry.primary }}
 {{-         fail (printf "%s.ip %s: the VM's interface in VirtualPrivateCloud %q %s, and that PortClaim cannot be changed. The interface keeps its address for the life of the VM; to give it another one, delete the VM and create it again." $field $change $net.name $state) }}
 {{-       else }}
-{{-         fail (printf "%s.ip %s: the VM's interface in VirtualPrivateCloud %q %s, and that PortClaim cannot be changed. The interface keeps its address while the VM is in the network; to give it another one, remove the network, restart the VM, and add the network back with the new address." $field $change $net.name $state) }}
+{{-         fail (printf "%s.ip %s: the VM's interface in VirtualPrivateCloud %q %s, and that PortClaim cannot be changed. The interface keeps its address while the VM has it; to give it another one, remove the interface, restart the VM, and add it back with the new address." $field $change $net.name $state) }}
 {{-       end }}
 {{-     end }}
 {{-   end }}
@@ -136,7 +136,7 @@
 {{-   $net := $entry.net }}
 {{-   $addrs := $net.extraAddresses | default list }}
 {{-   if and $addrs (not $cozyplaneSDN) }}
-{{-     fail (printf "%s.extraAddresses adds addresses to the VM's interface in VirtualPrivateCloud %q through cozyplane PortClaims, but the cluster does not serve sdn.cozystack.io: further addresses need the cozyplane networking variant. Remove extraAddresses from the network." $entry.field $net.name) }}
+{{-     fail (printf "%s.extraAddresses adds addresses to the VM's interface in VirtualPrivateCloud %q through cozyplane PortClaims, but the cluster does not serve sdn.cozystack.io: further addresses need the cozyplane networking variant. Remove extraAddresses from the interface." $entry.field $net.name) }}
 {{-   end }}
 {{-   if gt (len $addrs) 8 }}
 {{-     fail (printf "%s.extraAddresses lists %d addresses; cozyplane adds at most 8 to an interface" $entry.field (len $addrs)) }}
@@ -178,7 +178,7 @@ metadata:
          from the pool, a new one at each migration. The lineage webhook reads
          this map, VPC to claim, off the VM when a launcher pod is created and
          names the claims of the networks that pod has. A claim the instance
-         still uses after its network left the values is listed too. */}}
+         still uses after its interface left the values is listed too. */}}
   {{- $claimsByNetwork := dict }}
   {{- range $vpcName, $claim := $secondaryClaims }}
   {{- $_ := set $claimsByNetwork (printf "%s/%s" $.Release.Namespace $vpcName) $claim.name }}
@@ -213,7 +213,7 @@ spec:
         {{- end }}
         {{- if $cozyplaneSDN }}
         sdn.cozystack.io/port-claim: {{ include "virtual-machine.fullname" . }}
-        {{- with $networks }}
+        {{- with $additional }}
         {{- $names := list }}
         {{- range $net := . }}
         {{- $names = append $names (get $secondaryClaims (printf "virtualprivatecloud-%s" $net.name)).name }}
@@ -317,7 +317,7 @@ spec:
           interfaces:
           - name: default
             bridge: {}
-          {{- range $net := $networks }}
+          {{- range $net := $additional }}
           - name: {{ $net.name | quote }}
             bridge: {}
           {{- end }}
@@ -372,7 +372,7 @@ spec:
       networks:
       - name: default
         pod: {}
-      {{- range $net := $networks }}
+      {{- range $net := $additional }}
       {{- if not $cozyplaneSDN }}
       - name: {{ $net.name | quote }}
         multus:

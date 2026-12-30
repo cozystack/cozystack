@@ -45,20 +45,12 @@ type ConfigSpec struct {
 	// List of disks to attach.
 	// +kubebuilder:default:={}
 	Disks []Disk `json:"disks,omitempty"`
-	// VirtualPrivateCloud for the VM's pod interface, the one with the default route. Empty keeps the pod interface on the default network. Needs the cozyplane networking variant, and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
+	// The VM's pod interface, the one with the default route. Empty keeps it on the default network; `vpc.name` puts it in a VirtualPrivateCloud, which needs the cozyplane networking variant and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
 	// +kubebuilder:default:={}
-	PrimaryNetwork Network `json:"primaryNetwork,omitempty"`
-	// Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches a network added to a running VM at once, through a live migration, with the address requested here; otherwise the network is attached at the VM's next restart.
+	PrimaryInterface Interface `json:"primaryInterface,omitempty"`
+	// Further interfaces of the VM next to the pod interface, each named after what it attaches to. On the cozyplane networking variant each entry names a VirtualPrivateCloud in `vpc.name`, each one once and not the one of primaryInterface, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). Otherwise each entry names a NetworkAttachmentDefinition in `networkAttachment`. An interface removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches an interface added to a running VM at once, through a live migration, with the address requested here; otherwise it is attached at the VM's next restart.
 	// +kubebuilder:default:={}
-	Networks []Network `json:"networks,omitempty"`
-	// Deprecated: use networks instead.
-	// +kubebuilder:default:={}
-	Subnets []Network `json:"subnets,omitempty"`
-	// Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `primaryNetwork`.
-	// +kubebuilder:default:=""
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
-	RouteTable string `json:"routeTable"`
+	AdditionalInterfaces []Interface `json:"additionalInterfaces,omitempty"`
 	// List of GPUs to attach (NVIDIA driver requires at least 4 GiB RAM).
 	// +kubebuilder:default:={}
 	Gpus []GPU `json:"gpus,omitempty"`
@@ -103,7 +95,7 @@ type ConfigSpec struct {
 type Address struct {
 	// Address to request, such as 10.0.0.6, written in canonical form. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
 	Ip string `json:"ip"`
-	// Address name, unique among the addresses of its network.
+	// Address name, unique among the addresses of its interface.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 	Name string `json:"name"`
@@ -145,17 +137,17 @@ type GPU struct {
 	Name string `json:"name,omitempty"`
 }
 
-type Network struct {
-	// Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<network>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.
+type Interface struct {
+	// Further addresses on the interface in its VirtualPrivateCloud, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<VPC>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once.
 	ExtraAddresses []Address `json:"extraAddresses,omitempty"`
-	// Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.
+	// Address to give the interface in its VirtualPrivateCloud, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the VPC assign one. The address must lie in the VPC's first range and be free, or the VM does not start. It cannot be changed while the VM has the interface: on primaryInterface it lasts as long as the VM, on an additional interface until the interface is removed from the VM and the VM restarted.
 	Ip string `json:"ip,omitempty"`
-	// Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.
+	// Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. Lowercase letters, digits and -: the interface is named after it.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
-	Name string `json:"name,omitempty"`
-	// Names of the cozyplane SecurityGroups, in the VirtualPrivateCloud this entry names, that the VM's interface is attached to; cozyplane takes at most 16. An interface attached to a group passes only what its groups admit, and a name no SecurityGroup of the VPC has closes it until one exists. Can change while the VM runs, without a restart. Requires the cozyplane networking variant.
-	SecurityGroups []string `json:"securityGroups,omitempty"`
+	NetworkAttachment string `json:"networkAttachment,omitempty"`
+	// VirtualPrivateCloud the interface attaches to. Requires the cozyplane networking variant, where an additional interface has to name one.
+	Vpc VPC `json:"vpc,omitempty"`
 }
 
 type Resources struct {
@@ -165,6 +157,19 @@ type Resources struct {
 	Memory resource.Quantity `json:"memory,omitempty"`
 	// Number of CPU sockets (vCPU topology), as a positive whole number such as `1`. Millicore or other unit-suffixed, fractional, zero, negative, above 4294967295 and quoted leading-zero values are rejected at render time, because the value becomes the VM's unsigned integer `domain.cpu.sockets`.
 	Sockets resource.Quantity `json:"sockets,omitempty"`
+}
+
+type VPC struct {
+	// Name of a VirtualPrivateCloud in this namespace. Lowercase letters, digits and -: an additional interface is named after it, and an interface name takes no dot.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
+	Name string `json:"name,omitempty"`
+	// Name of a cozyplane RouteTable of this VirtualPrivateCloud that routes the interface's traffic. Empty uses the VPC's default table. Only for primaryInterface: cozyplane routes an additional interface by the default table.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	RouteTable string `json:"routeTable,omitempty"`
+	// Names of the cozyplane SecurityGroups of this VirtualPrivateCloud that the VM's interface is attached to; cozyplane takes at most 16. An interface attached to a group passes only what its groups admit, and a name no SecurityGroup of the VPC has closes it until one exists. Can change while the VM runs, without a restart.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 // +kubebuilder:validation:Enum="PortList";"WholeIP"

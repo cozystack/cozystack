@@ -72,31 +72,37 @@
 {{-   fail (printf "minReplicas (%v) must not exceed maxReplicas (%v) on a pool with GPU class entries" .Values.minReplicas .Values.maxReplicas) }}
 {{- end }}
 {{- $isProxmox := eq $substrate "proxmox" }}
+{{- $legacy := list }}
+{{- if .Values.network }}{{ $legacy = append $legacy "network" }}{{ end }}
+{{- if .Values.routeTable }}{{ $legacy = append $legacy "routeTable" }}{{ end }}
+{{- with $legacy }}
+{{-   fail (printf "the release sets %s: values this chart no longer reads. The VirtualPrivateCloud the pool's workers join is vpc.name, with its SecurityGroups in vpc.securityGroups and its route table in vpc.routeTable. The platform upgrade and a restore from a backup move the values of an existing pool by themselves; move any others by hand. Until they are moved the chart changes nothing" (join ", " .)) }}
+{{- end }}
 {{- $vpc := "" }}
-{{- with dig "name" "" (.Values.network | default dict) }}
+{{- with dig "name" "" (.Values.vpc | default dict) }}
 {{-   $vpc = printf "virtualprivatecloud-%s" . }}
 {{- end }}
 {{- if $vpc }}
 {{-   if not (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") }}
-{{-     fail "network.name names a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: the cozyplane networking variant is required" }}
+{{-     fail "vpc.name names a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: the cozyplane networking variant is required" }}
 {{-   end }}
 {{-   if $isProxmox }}
-{{-     fail "network.name applies to kubevirt workers, which are pods; substrate proxmox workers are not" }}
+{{-     fail "vpc.name applies to kubevirt workers, which are pods; substrate proxmox workers are not" }}
 {{-   end }}
 {{- end }}
-{{- if and (dig "securityGroups" list (.Values.network | default dict)) (not $vpc) }}
-{{-   fail "network.securityGroups names cozyplane SecurityGroups of a VPC: name the VirtualPrivateCloud in network.name" }}
+{{- if and (dig "securityGroups" list (.Values.vpc | default dict)) (not $vpc) }}
+{{-   fail "vpc.securityGroups names cozyplane SecurityGroups of a VPC: name the VirtualPrivateCloud in vpc.name" }}
 {{- end }}
-{{- $routeTable := .Values.routeTable | default "" }}
+{{- $routeTable := dig "routeTable" "" (.Values.vpc | default dict) }}
 {{- if $routeTable }}
 {{-   if not (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") }}
-{{-     fail (printf "routeTable %q names a cozyplane RouteTable, but the cluster does not serve sdn.cozystack.io: route tables need the cozyplane networking variant" $routeTable) }}
+{{-     fail (printf "vpc.routeTable %q names a cozyplane RouteTable, but the cluster does not serve sdn.cozystack.io: route tables need the cozyplane networking variant" $routeTable) }}
 {{-   end }}
 {{-   if $isProxmox }}
-{{-     fail (printf "routeTable %q applies to kubevirt workers, which are pods; substrate proxmox workers are not" $routeTable) }}
+{{-     fail (printf "vpc.routeTable %q applies to kubevirt workers, which are pods; substrate proxmox workers are not" $routeTable) }}
 {{-   end }}
 {{-   if not $vpc }}
-{{-     fail (printf "routeTable %q needs the pool to join a VPC: name the VirtualPrivateCloud in network.name" $routeTable) }}
+{{-     fail (printf "vpc.routeTable %q needs the pool to join a VPC: name the VirtualPrivateCloud in vpc.name" $routeTable) }}
 {{-   end }}
 {{- end }}
 {{- /* A worker inside a VPC reaches only what is attached to that VPC, so its
@@ -105,7 +111,7 @@
 {{- with lookup "v1" "Service" $.Release.Namespace $clusterName }}
 {{-   $parentVPC := dig "metadata" "annotations" "sdn.cozystack.io/vpc" "" . }}
 {{-   if ne $parentVPC $vpc }}
-{{-     fail (printf "network.name must match the parent Kubernetes cluster's network: the control plane of %s is in VPC %q, this pool asks for %q" $clusterName $parentVPC $vpc) }}
+{{-     fail (printf "vpc.name must match the parent Kubernetes cluster's VPC: the control plane of %s is in VPC %q, this pool asks for %q" $clusterName $parentVPC $vpc) }}
 {{-   end }}
 {{- end }}
 {{- if $isProxmox }}
@@ -700,13 +706,13 @@ spec:
         metadata:
           annotations:
             kubevirt.io/allow-pod-bridge-network-live-migration: "true"
-            {{- with dig "name" "" (.Values.network | default dict) }}
+            {{- with dig "name" "" (.Values.vpc | default dict) }}
             sdn.cozystack.io/vpc: {{ printf "virtualprivatecloud-%s" . | quote }}
             {{- end }}
-            {{- with dig "securityGroups" list (.Values.network | default dict) }}
+            {{- with dig "securityGroups" list (.Values.vpc | default dict) }}
             sdn.cozystack.io/security-groups: {{ join "," . | quote }}
             {{- end }}
-            {{- with .Values.routeTable }}
+            {{- with dig "routeTable" "" (.Values.vpc | default dict) }}
             sdn.cozystack.io/route-table: {{ . | quote }}
             {{- end }}
             {{- with $gpus.classes }}

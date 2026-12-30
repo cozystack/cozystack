@@ -1,6 +1,13 @@
 {{- $tlsEnabled := (include "postgres.tls.enabled" .) | eq "true" -}}
 {{- $tlsRequired := (include "postgres.tls.required" .) | eq "true" -}}
 {{- $autoscaling := (include "postgres.autoscaling.active" .) | eq "true" -}}
+{{- /* CNPG copies inheritedMetadata onto the pods, the Jobs and the Services of
+     the Cluster, so the one annotation puts the instances in the VPC and gives
+     the -rw, -ro and -r Services their addresses and names there. */ -}}
+{{- $vpcAnnotation := include "cozy-lib.vpc.annotation" $ -}}
+{{- $liveCluster := lookup "postgresql.cnpg.io/v1" "Cluster" .Release.Namespace .Release.Name -}}
+{{- include "cozy-lib.vpc.validate" (list $ $liveCluster (dig "spec" "inheritedMetadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveCluster | default dict))) -}}
+{{- include "cozy-lib.vpc.requireKubernetesAPI" $ -}}
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -478,11 +485,39 @@ spec:
     storageClass: {{ . | quote }}
     {{- end }}
 
+  {{- if $vpcAnnotation }}
+  {{- /* The instance manager in every pod and Job reads Secrets and holds a
+       Lease through the Kubernetes API. In a VPC the API answers on the VPC's
+       endpoint, under the Service's name, not on the cluster address kubelet
+       puts in this variable. */}}
+  env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: {{ include "cozy-lib.vpc.kubernetesAPIHost" $ }}
+
+  {{- /* When the API is unreachable a primary asks the other instances whether
+       it is isolated, at the pod addresses the cluster status lists. Those are
+       not addresses of the VPC, so the check would always find it isolated and
+       restart it. */}}
+  probes:
+    liveness:
+      isolationCheck:
+        enabled: false
+  {{- end }}
+
   inheritedMetadata:
     labels:
       policy.cozystack.io/allow-to-apiserver: "true"
       app.kubernetes.io/name: postgres.apps.cozystack.io
       app.kubernetes.io/instance: {{ $.Release.Name }}
+    {{- with include "cozy-lib.vpc.podAnnotations" $ }}
+    annotations:
+      {{- . | nindent 6 }}
+      {{- /* CloudNativePG adds these to the running pods and never drops a key,
+           so groups taken away have to be written empty. */}}
+      {{- if not (dig "securityGroups" list ($.Values.vpc | default dict)) }}
+      sdn.cozystack.io/security-groups: ""
+      {{- end }}
+    {{- end }}
 ---
 apiVersion: cozystack.io/v1alpha1
 kind: WorkloadMonitor

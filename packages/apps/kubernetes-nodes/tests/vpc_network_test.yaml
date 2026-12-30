@@ -43,7 +43,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     documentSelector:
       path: kind
@@ -60,7 +60,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
         securityGroups:
           - cluster-a
@@ -79,7 +79,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     documentSelector:
       path: kind
@@ -91,12 +91,12 @@ tests:
   - it: refuses security groups without a VPC
     template: templates/nodegroup.yaml
     set:
-      network:
+      vpc:
         securityGroups:
           - web
     asserts:
       - failedTemplate:
-          errorPattern: 'name the VirtualPrivateCloud in network.name'
+          errorPattern: 'name the VirtualPrivateCloud in vpc.name'
 
   - it: renders no VPC annotation on the default network
     template: templates/nodegroup.yaml
@@ -110,7 +110,7 @@ tests:
   - it: refuses a VPC where sdn.cozystack.io is not served
     template: templates/nodegroup.yaml
     set:
-      network:
+      vpc:
         name: myvpc
     asserts:
       - failedTemplate:
@@ -122,7 +122,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
       substrate: proxmox
     asserts:
@@ -137,7 +137,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     kubernetesProvider:
       objects:
@@ -147,7 +147,7 @@ tests:
           spec: {type: ClusterIP}
     asserts:
       - failedTemplate:
-          errorPattern: 'must match the parent Kubernetes cluster''s network'
+          errorPattern: 'must match the parent Kubernetes cluster''s VPC'
 
   - it: refuses a default-network pool under a control plane in a VPC
     template: templates/nodegroup.yaml
@@ -163,7 +163,7 @@ tests:
           spec: {type: ClusterIP}
     asserts:
       - failedTemplate:
-          errorPattern: 'must match the parent Kubernetes cluster''s network'
+          errorPattern: 'must match the parent Kubernetes cluster''s VPC'
 
   - it: accepts a pool in the same VPC as its control plane
     template: templates/nodegroup.yaml
@@ -171,7 +171,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     kubernetesProvider:
       objects:
@@ -208,7 +208,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     documentSelector:
       path: kind
@@ -247,9 +247,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
-      routeTable: to-internet
+        routeTable: to-internet
     documentSelector:
       path: kind
       value: KubevirtMachineTemplate
@@ -268,7 +268,7 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
     documentSelector:
       path: kind
@@ -280,10 +280,11 @@ tests:
   - it: refuses a route table where sdn.cozystack.io is not served
     template: templates/nodegroup.yaml
     set:
-      routeTable: to-internet
+      vpc:
+        routeTable: to-internet
     asserts:
       - failedTemplate:
-          errorPattern: 'routeTable "to-internet" names a cozyplane RouteTable, but the cluster does not serve sdn.cozystack.io'
+          errorPattern: 'vpc.routeTable "to-internet" names a cozyplane RouteTable, but the cluster does not serve sdn.cozystack.io'
 
   - it: refuses a route table on the proxmox substrate
     template: templates/nodegroup.yaml
@@ -291,11 +292,12 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      routeTable: to-internet
       substrate: proxmox
+      vpc:
+        routeTable: to-internet
     asserts:
       - failedTemplate:
-          errorPattern: 'routeTable "to-internet" applies to kubevirt workers'
+          errorPattern: 'vpc.routeTable "to-internet" applies to kubevirt workers'
 
   - it: refuses a route table without a VPC to route
     template: templates/nodegroup.yaml
@@ -303,10 +305,11 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      routeTable: to-internet
+      vpc:
+        routeTable: to-internet
     asserts:
       - failedTemplate:
-          errorPattern: 'routeTable "to-internet" needs the pool to join a VPC'
+          errorPattern: 'vpc.routeTable "to-internet" needs the pool to join a VPC'
 
   - it: refuses a route table name that is not a DNS-1123 name
     template: templates/nodegroup.yaml
@@ -314,9 +317,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
+      vpc:
         name: myvpc
-      routeTable: To_Internet
+        routeTable: To_Internet
     asserts:
       - failedTemplate:
           errorPattern: 'routeTable.*does not match pattern'
@@ -327,8 +330,26 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      network:
-        name: "myvpc\n---\nkind: ClusterRoleBinding"
+      vpc:
+        name: |-
+          myvpc
+          ---
+          kind: ClusterRoleBinding
     asserts:
       - failedTemplate:
-          errorPattern: 'network.name.*does not match pattern'
+          errorPattern: 'vpc.name.*does not match pattern'
+
+  # An ignored key would render the pool's next workers outside the VPC, so
+  # the keys the chart stopped reading are refused.
+  - it: refuses the network and routeTable keys it no longer reads
+    template: templates/nodegroup.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      network:
+        name: mynet
+      routeTable: to-internet
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the release sets network, routeTable: values this chart no longer reads'

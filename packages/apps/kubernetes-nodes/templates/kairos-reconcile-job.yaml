@@ -123,7 +123,7 @@ spec:
 {{- $clusterName := include "kubernetes-nodes.clusterName" . }}
 {{- $groupName := include "kubernetes-nodes.groupName" . }}
 {{- $vpc := "" }}
-{{- with dig "name" "" ($.Values.network | default dict) }}
+{{- with dig "name" "" ($.Values.vpc | default dict) }}
 {{- $vpc = printf "virtualprivatecloud-%s" . }}
 {{- end }}
 {{- $probeName := printf "%s-%s-vip-probe" $clusterName $groupName | trunc 63 | trimSuffix "-" }}

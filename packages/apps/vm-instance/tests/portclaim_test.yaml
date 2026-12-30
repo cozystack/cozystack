@@ -27,8 +27,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
     asserts:
       - hasDocuments:
           count: 1
@@ -56,11 +57,12 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
-        securityGroups:
-          - web
-          - ssh
+      primaryInterface:
+        vpc:
+          name: mynet
+          securityGroups:
+            - web
+            - ssh
     asserts:
       - equal:
           path: spec.securityGroups
@@ -74,8 +76,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
     asserts:
       - notExists:
           path: spec.securityGroups
@@ -83,10 +86,11 @@ tests:
   - it: refuses security groups where sdn.cozystack.io is not served
     template: templates/vm.yaml
     set:
-      networks:
-        - name: mynet
-          securityGroups:
-            - web
+      additionalInterfaces:
+        - networkAttachment: mynet
+          vpc:
+            securityGroups:
+              - web
     asserts:
       - failedTemplate:
           errorPattern: 'security groups need the cozyplane networking variant'
@@ -94,9 +98,10 @@ tests:
   - it: refuses security groups of a primary network where sdn.cozystack.io is not served
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        securityGroups:
-          - web
+      primaryInterface:
+        vpc:
+          securityGroups:
+            - web
     asserts:
       - failedTemplate:
           errorPattern: 'security groups need the cozyplane networking variant'
@@ -107,12 +112,13 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        securityGroups:
-          - web
+      primaryInterface:
+        vpc:
+          securityGroups:
+            - web
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork names no VirtualPrivateCloud: name it in primaryNetwork.name'
+          errorPattern: 'primaryInterface names no VirtualPrivateCloud: name it in primaryInterface.vpc.name'
 
   # An EndpointAttachment binds a claim only to the application these labels
   # name, and the lineage webhook does not label PortClaims.
@@ -137,8 +143,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
     asserts:
       - equal:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claim"]
@@ -172,8 +179,8 @@ tests:
 
   - it: claims nothing on kube-ovn
     set:
-      networks:
-        - name: mynet
+      additionalInterfaces:
+        - networkAttachment: mynet
     asserts:
       - hasDocuments:
           count: 0
@@ -188,11 +195,12 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: "mynet\n---\nkind: ClusterRoleBinding"
+      primaryInterface:
+        vpc:
+          name: "mynet\n---\nkind: ClusterRoleBinding"
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork/name'
+          errorPattern: 'primaryInterface/vpc/name'
 
   # cozyplane refuses any change to a claim's spec, so the render refuses a
   # network change against the claim the VM already holds.
@@ -202,8 +210,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
     kubernetesProvider: &defaultClaim
       scheme:
         "sdn.cozystack.io/v1alpha1/PortClaim":
@@ -216,7 +225,7 @@ tests:
           spec: {}
     asserts:
       - failedTemplate:
-          errorPattern: 'PortClaim test-vm pins it to the default network, and primaryNetwork now asks for network mynet\. Delete the VM instance'
+          errorPattern: 'PortClaim test-vm pins it to the default network, and primaryInterface now asks for network mynet\. Delete the VM instance'
 
   - it: refuses moving a VM out of its VPC
     template: templates/vm.yaml
@@ -236,7 +245,7 @@ tests:
             vpcRef: {namespace: tenant-test, name: virtualprivatecloud-mynet}
     asserts:
       - failedTemplate:
-          errorPattern: 'PortClaim test-vm pins it to network mynet, and primaryNetwork now asks for the default network'
+          errorPattern: 'PortClaim test-vm pins it to network mynet, and primaryInterface now asks for the default network'
 
   - it: refuses moving a VM to another VPC
     template: templates/vm.yaml
@@ -244,12 +253,13 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: othernet
+      primaryInterface:
+        vpc:
+          name: othernet
     kubernetesProvider: *vpcClaim
     asserts:
       - failedTemplate:
-          errorPattern: 'PortClaim test-vm pins it to network mynet, and primaryNetwork now asks for network othernet'
+          errorPattern: 'PortClaim test-vm pins it to network mynet, and primaryInterface now asks for network othernet'
 
   - it: keeps a VPC VM's claim when its network is unchanged
     template: templates/portclaim.yaml
@@ -257,23 +267,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
-    kubernetesProvider: *vpcClaim
-    asserts:
-      - equal:
-          path: spec.vpcRef.name
-          value: virtualprivatecloud-mynet
-
-  # The deprecated subnets key names the same network.
-  - it: keeps a VPC VM's claim when subnets is renamed to networks
-    template: templates/portclaim.yaml
-    capabilities:
-      apiVersions:
-        - sdn.cozystack.io/v1alpha1/VPC
-    set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
     kubernetesProvider: *vpcClaim
     asserts:
       - equal:
@@ -290,18 +286,3 @@ tests:
       - equal:
           path: spec
           value: {}
-
-  # Before primaryNetwork, the first entry of networks was the pod
-  # interface's VPC. The refusal tells the user where that entry went.
-  - it: points a VM written for the old networks shape to primaryNetwork
-    template: templates/vm.yaml
-    capabilities:
-      apiVersions:
-        - sdn.cozystack.io/v1alpha1/VPC
-    set:
-      networks:
-        - name: mynet
-    kubernetesProvider: *vpcClaim
-    asserts:
-      - failedTemplate:
-          errorPattern: 'pins it to network mynet, and primaryNetwork now asks for the default network\. networks lists only the VM''s additional interfaces now: move network mynet from networks to primaryNetwork'

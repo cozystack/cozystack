@@ -1,12 +1,13 @@
 {{- if .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" }}
-{{- $networks := .Values.networks | default .Values.subnets | default list }}
-{{- $primary := .Values.primaryNetwork | default dict }}
+{{- $interfaces := include "virtual-machine.interfaces" . | fromJson }}
+{{- $additional := $interfaces.additional | default list }}
+{{- $primary := $interfaces.primary }}
 {{- $vmName := include "virtual-machine.fullname" . }}
 {{- $vpc := "" }}
 {{- if $primary.name }}
 {{- $vpc = printf "virtualprivatecloud-%s" $primary.name }}
 {{- end }}
-{{- include "virtual-machine.primaryNetworkGuard" . }}
+{{- include "virtual-machine.primaryInterfaceGuard" . }}
 {{- $existing := lookup "sdn.cozystack.io/v1alpha1" "PortClaim" .Release.Namespace $vmName }}
 {{- /* Named after the VM: cozyplane adopts the Port a VM had before
        PortClaims existed by the VM's name, so a running VM keeps its IP
@@ -48,12 +49,12 @@ spec: {}
        virtual-machine.secondaryClaims for how the chart finds them again. An
        existing claim's spec is rendered back as it is, so the requested address
        and the MAC it was given stay, and a claim the running VM still uses
-       after its network left the values stays until the VM restarts. */}}
+       after its interface left the values stays until the VM restarts. */}}
 {{- $claims := include "virtual-machine.secondaryClaims" . | fromJson }}
 {{- range $vpcName := (keys $claims | sortAlpha) }}
 {{- $claim := get $claims $vpcName }}
 {{- $net := dict }}
-{{- range $n := $networks }}{{ if eq (printf "virtualprivatecloud-%s" $n.name) $vpcName }}{{ $net = $n }}{{ end }}{{ end }}
+{{- range $n := $additional }}{{ if eq (printf "virtualprivatecloud-%s" $n.name) $vpcName }}{{ $net = $n }}{{ end }}{{ end }}
 ---
 apiVersion: sdn.cozystack.io/v1alpha1
 kind: PortClaim
@@ -61,7 +62,7 @@ metadata:
   name: {{ $claim.name }}
   labels:
     {{- include "virtual-machine.claimLabels" $ | nindent 4 }}
-  {{- /* A claim the running instance still uses after its network left the
+  {{- /* A claim the running instance still uses after its interface left the
          values goes with that instance: the next render no longer lists it,
          but nothing renders the release again when the VM restarts. */}}
   {{- with $claim.instanceUID }}
@@ -97,7 +98,7 @@ spec:
        the security groups of its parent, and cozyplane refuses its own. */}}
 {{- $parents := list }}
 {{- if $vpc }}{{ $parents = append $parents (dict "claim" $vmName "net" $primary) }}{{ end }}
-{{- range $net := $networks }}
+{{- range $net := $additional }}
 {{- $parents = append $parents (dict "claim" (get $claims (printf "virtualprivatecloud-%s" $net.name)).name "net" $net) }}
 {{- end }}
 {{- range $p := $parents }}

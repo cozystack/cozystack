@@ -36,12 +36,14 @@ The backup controller performs the following steps automatically:
 
 After the Velero Restore completes, the HelmReleases resume and the VM boots
 with the restored disk data while retaining its original IP and MAC addresses.
+The RestoreJob reports `Succeeded` only once every resumed HelmRelease is
+`Ready` again, and fails with the release's message if one is not.
 
 CDI adopts the restored PVC because the vm-disk chart sets `cdi.kubevirt.io/allowClaimAdoption=true` on the DataVolume that Flux recreates once the HelmRelease resumes.
 
 ### Reclaiming the kept disks
 
-With `keepOriginalPVC: true`, the default, step 3 switches each disk's PV to the `Retain` reclaim policy so that it outlives the PVC it is renamed from. Nothing removes the `-orig` PVCs or sets the policy back afterwards: they stay until an operator deletes them.
+Unless `keepOriginalPVC` is `false`, step 3 switches each disk's PV to the `Retain` reclaim policy so that it outlives the PVC it is renamed from. Once the restore succeeds, the controller sets each PV back to the policy it had and deletes the `-orig` PVCs, unless `keepOriginalPVC` is set to `true` explicitly. A restore that fails keeps them; so does an explicit `keepOriginalPVC: true`, and then they stay until an operator deletes them.
 
 The policy the PV had before the restore is recorded in the `backups.cozystack.io/original-reclaim-policy` annotation, on the PV and on the `-orig` PVC. Set it back on the PV before deleting the `-orig` PVC, or a PV that was `Delete` stays `Retain` once released and its volume is never reclaimed. A PVC renamed by an older controller carries no annotation; the snippet then leaves the PV on `Retain` for you to decide.
 
