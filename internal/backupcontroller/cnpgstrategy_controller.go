@@ -66,6 +66,7 @@ const (
 
 	// Driver metadata keys persisted on Cozystack Backup artifacts.
 	cnpgBackupNameKey      = "cnpg.io/backup-name"
+	cnpgBackupIDKey        = "cnpg.io/backup-id"
 	cnpgServerNameKey      = "cnpg.io/server-name"
 	cnpgDestinationPathKey = "cnpg.io/destination-path"
 	cnpgEndpointURLKey     = "cnpg.io/endpoint-url"
@@ -1881,6 +1882,11 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 	// the cnpg.io/Backup while the artifact can still be restored from.
 	if cnpgBackup.Status.MajorVersion > 0 {
 		driverMD[cnpgMajorVersionKey] = strconv.Itoa(cnpgBackup.Status.MajorVersion)
+	}
+	// The cleanup deletes this base backup. The cnpg.io/Backup that names it
+	// may be gone by then, or be another one under the same name.
+	if cnpgBackup.Status.BackupID != "" {
+		driverMD[cnpgBackupIDKey] = cnpgBackup.Status.BackupID
 	}
 
 	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters, flavor, imageName)

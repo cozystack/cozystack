@@ -6799,13 +6799,14 @@ func TestReconcileCNPGRestore_PinsTheRequestedBackup(t *testing.T) {
 	}
 }
 
-func TestCreateCNPGBackupArtifact_RecordsMajorVersion(t *testing.T) {
+func TestCreateCNPGBackupArtifact_RecordsWhatTheCNPGBackupSays(t *testing.T) {
 	apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
 	strategyGroup := strategyv1alpha1.GroupVersion.Group
 	for _, tc := range []struct {
 		major int
 		want  string
-	}{{major: 18, want: "18"}, {major: 0, want: ""}} {
+		id    string
+	}{{major: 18, want: "18", id: "20261227T010000"}, {major: 0, want: ""}} {
 		t.Run(fmt.Sprintf("majorVersion=%d", tc.major), func(t *testing.T) {
 			r := &BackupJobReconciler{Client: newCNPGStrategyTestClient(t)}
 			j := &backupsv1alpha1.BackupJob{
@@ -6819,7 +6820,7 @@ func TestCreateCNPGBackupArtifact_RecordsMajorVersion(t *testing.T) {
 			}
 			cnpgBk := &cnpgtypes.Backup{
 				ObjectMeta: metav1.ObjectMeta{Name: "cnpg-bk"},
-				Status:     cnpgtypes.BackupStatus{MajorVersion: tc.major},
+				Status:     cnpgtypes.BackupStatus{MajorVersion: tc.major, BackupID: tc.id},
 			}
 			rendered := &strategyv1alpha1.CNPGTemplate{
 				BarmanObjectStore: strategyv1alpha1.BarmanObjectStoreTemplate{DestinationPath: "s3://b/"},
@@ -6830,6 +6831,9 @@ func TestCreateCNPGBackupArtifact_RecordsMajorVersion(t *testing.T) {
 			}
 			if v, ok := got.Spec.DriverMetadata[cnpgMajorVersionKey]; v != tc.want || ok != (tc.want != "") {
 				t.Errorf("driverMetadata[%s]: got %q (present=%v), want %q", cnpgMajorVersionKey, v, ok, tc.want)
+			}
+			if v, ok := got.Spec.DriverMetadata[cnpgBackupIDKey]; v != tc.id || ok != (tc.id != "") {
+				t.Errorf("driverMetadata[%s]: got %q (present=%v), want %q", cnpgBackupIDKey, v, ok, tc.id)
 			}
 		})
 	}

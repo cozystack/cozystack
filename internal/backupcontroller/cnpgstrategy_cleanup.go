@@ -148,20 +148,13 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 
 	prefix := archive.prefix()
 	if user != "" {
-		op := &cnpgtypes.Backup{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: name}, op); err != nil {
-			if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
-				// The retention policy deletes it together with its base
-				// backup, but so can an administrator without it.
-				return r.releaseCNPGArchive(ctx, backup, name, archive.String(),
-					fmt.Sprintf("cnpg.io/Backup %s, which names its base backup, is gone, and %s uses the folder", name, user))
-			}
+		id, err := r.cnpgBaseBackupID(ctx, backup, name)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
-		id := op.Status.BackupID
-		if id == "" || strings.Contains(id, "/") {
+		if id == "" {
 			return r.releaseCNPGArchive(ctx, backup, name, archive.String(),
-				fmt.Sprintf("cnpg.io/Backup %s names no base backup, and %s uses the folder", name, user))
+				fmt.Sprintf("nothing names its base backup any more, and %s uses the folder", user))
 		}
 		prefix = barmanBaseBackupPrefix(archive.path, archive.serverName, id)
 	}
@@ -181,6 +174,26 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 	}
 	logger.Info("deleted the archive of a Postgres Backup", "backup", backup.Name, "location", location, "objects", deleted, "folderUsedBy", user)
 	return ctrl.Result{}, r.deleteCNPGBackup(ctx, backup, name)
+}
+
+// cnpgBaseBackupID returns the base backup of a Backup, or "" when nothing
+// names it. A Backup from before the driver recorded it is looked up by its
+// cnpg.io/Backup, which the retention policy or an administrator may have
+// deleted.
+func (r *BackupReconciler) cnpgBaseBackupID(ctx context.Context, backup *backupsv1alpha1.Backup, name string) (string, error) {
+	id := backup.Spec.DriverMetadata[cnpgBackupIDKey]
+	if id == "" {
+		op := &cnpgtypes.Backup{}
+		err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: name}, op)
+		if err != nil && !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err) {
+			return "", err
+		}
+		id = op.Status.BackupID
+	}
+	if strings.Contains(id, "/") {
+		return "", nil
+	}
+	return id, nil
 }
 
 // cnpgStorageMoved reports whether the platform reaches its bucket at another

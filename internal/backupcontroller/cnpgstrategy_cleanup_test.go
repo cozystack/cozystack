@@ -155,11 +155,13 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		f(b)
 		return b
 	}
+	recorded := edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgBackupIDKey] = "20261227T010000" })
 	cases := []struct {
 		name    string
 		backup  *backupsv1alpha1.Backup
 		objs    []client.Object
 		noOp    bool
+		opID    string
 		noCred  bool
 		dying   bool
 		missing string
@@ -187,6 +189,8 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "a restored Cluster that will archive there keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "", pgServer)}, want: baseGone},
 		{name: "a restored Cluster archiving elsewhere does not", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")}, want: folderGone},
 		{name: "folder in use, the base backup pruned by retention", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "folder in use, the operator Backup gone but its base backup recorded", noOp: true, backup: recorded, objs: []client.Object{pgCleanupBackup("other")}, want: baseGone},
+		{name: "the recorded base backup wins over an operator Backup of the same name", opID: "20261227T020000", backup: recorded, objs: []client.Object{pgCleanupBackup("other")}, want: baseGone},
 		{name: "a running restore holds the Backup", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
 		{name: "a failed restore still recovering holds it", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed), pgRecovering("Setting up primary")}, want: pgKeys(), held: true},
 		{name: "a failed restore of a deleted application does not", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed)}, want: folderGone},
@@ -264,7 +268,11 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			}
 			objs := append([]client.Object{backup, ns}, tc.objs...)
 			if !tc.noOp {
-				objs = append(objs, pgOperatorBackup("20261227T010000"))
+				id := tc.opID
+				if id == "" {
+					id = "20261227T010000"
+				}
+				objs = append(objs, pgOperatorBackup(id))
 			}
 			if !tc.noCred {
 				objs = append(objs, platformCredsSecret("bkt", "s3.new.example"))
