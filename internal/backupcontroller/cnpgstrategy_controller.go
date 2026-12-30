@@ -2098,6 +2098,10 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 
 	clusterName := cnpgClusterNameForApp(target.AppName)
 
+	if res, done, err := r.reconcileCNPGRecoveryTime(ctx, restoreJob, backup, target, targetApp, clusterName, &options); done {
+		return res, err
+	}
+
 	// CNPG forbids changing bootstrap on an initialized Cluster ("Only one
 	// bootstrap" CRD validation), so the only way to make it consume
 	// bootstrap.recovery is to delete the live Cluster + PVCs. The chart
