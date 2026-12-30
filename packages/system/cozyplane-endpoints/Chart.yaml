@@ -1,0 +1,7 @@
+apiVersion: v2
+name: cozyplane-endpoints
+description: |
+  The platform Services a tenant VPC can be given an address for, as cozyplane
+  EndpointService objects. Installed after the aggregated API server, which
+  serves the kind.
+version: 0.0.0 # Placeholder, the actual version will be automatically set during the build process

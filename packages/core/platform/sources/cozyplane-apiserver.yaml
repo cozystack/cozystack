@@ -34,3 +34,12 @@ spec:
         privileged: true
         namespace: cozy-cozyplane
         releaseName: cozyplane-apiserver
+    # The EndpointService objects are of a kind this server serves, so they
+    # cannot be part of the release that installs it.
+    - name: cozyplane-endpoints
+      path: system/cozyplane-endpoints
+      install:
+        namespace: cozy-cozyplane
+        releaseName: cozyplane-endpoints
+        dependsOn:
+        - cozyplane-apiserver
