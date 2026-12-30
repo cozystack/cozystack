@@ -71,6 +71,20 @@ spec:
     {{- $_ := set $out $sc.metadata.name (dict "infraStorageClass" $sc.metadata.name "default" false) }}
     {{- end }}
     {{- end }}
+    {{- /* A class of another driver is propagated only when this cluster was created with it as its
+           storageClass, which makes it the tenant default as well. A cluster whose release does not have
+           the class as its default yet is left as it is: its default would move, and the class may collide
+           with one made by hand in the tenant. The default is what tells, not the key: every cluster has a
+           "kubevirt" key, the alias below. A default missing from the infra cluster is kept, because a
+           StorageClass is changed by deleting and creating it, and a render in between would otherwise
+           drop the class from the tenant for good. */}}
+    {{- $infraClass := lookup "storage.k8s.io/v1" "StorageClass" "" $defaultName }}
+    {{- $release := lookup "helm.toolkit.fluxcd.io/v2" "HelmRelease" .Release.Namespace (printf "%s-csi" .Release.Name) | default dict }}
+    {{- $carried := dig "spec" "values" "storageClasses" $defaultName "default" false $release }}
+    {{- $foreign := and $infraClass (ne ($infraClass.provisioner | default "") "linstor.csi.linbit.com") }}
+    {{- if or (and $foreign (not $release)) (and $carried (or $foreign (not $infraClass))) }}
+    {{- $_ := set $out $defaultName (dict "infraStorageClass" $defaultName "default" false) }}
+    {{- end }}
     {{- /* Non-destructive fallback for dry-run/empty lookup: preserve the legacy mapping, never collapse to nothing. */}}
     {{- if not $out }}
     {{- $_ := set $out "replicated" (dict "infraStorageClass" "replicated" "default" false) }}
