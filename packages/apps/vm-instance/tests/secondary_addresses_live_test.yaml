@@ -64,8 +64,9 @@ tests:
   - it: keeps an address the network assigned once the values name it
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses:
           - name: web
             ip: 10.10.0.7
@@ -78,8 +79,9 @@ tests:
       path: metadata.name
       value: test-vm-web
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses:
           - name: web
             ip: 10.10.0.7
@@ -90,26 +92,28 @@ tests:
   - it: refuses pinning an address that already has a claim
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses:
           - name: web
             ip: 10.10.0.8
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.extraAddresses\[0\]\.ip cannot change: address "web" already has PortClaim test-vm-web, holding 10\.10\.0\.7'
+          errorPattern: 'primaryInterface\.extraAddresses\[0\]\.ip cannot change: address "web" already has PortClaim test-vm-web, holding 10\.10\.0\.7'
 
   - it: checks the family of a secondary address against its VPC
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses:
           - name: mail
             ip: fd00::9
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.extraAddresses\[0\]\.ip \(fd00::9\) is an IPv6 address, but VirtualPrivateCloud "front" gives interfaces IPv4 addresses'
+          errorPattern: 'primaryInterface\.extraAddresses\[0\]\.ip \(fd00::9\) is an IPv6 address, but VirtualPrivateCloud "front" gives interfaces IPv4 addresses'
 
   # The claim keeps the name it was created with; the chart finds it by its
   # parent and the address label.
@@ -119,8 +123,9 @@ tests:
       path: metadata.labels["vm-instance.cozystack.io/address"]
       value: web
     set:
-      primaryNetwork:
-        name: front
+      primaryInterface:
+        vpc:
+          name: front
         extraAddresses:
           - name: web
             ip: 10.10.0.7

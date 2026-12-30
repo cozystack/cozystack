@@ -88,7 +88,7 @@ kubernetesProvider:
           name: virtualprivatecloud-back
         ip: 10.40.0.21
         mac: 82:80:a7:37:a1:bf
-    # Another VM's claim, pinned by its user through primaryNetwork.ip: no mark.
+    # Another VM's claim, pinned by its user through primaryInterface.ip: no mark.
     - apiVersion: sdn.cozystack.io/v1alpha1
       kind: PortClaim
       metadata:
@@ -105,16 +105,18 @@ tests:
   - it: accepts a restored claim when the values name no address
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: four
+      primaryInterface:
+        vpc:
+          name: four
     asserts:
       - notFailedTemplate: {}
 
   - it: renders the restored identity back on the claim
     template: templates/portclaim.yaml
     set:
-      primaryNetwork:
-        name: four
+      primaryInterface:
+        vpc:
+          name: four
     asserts:
       - equal:
           path: spec
@@ -130,8 +132,9 @@ tests:
   - it: keeps the restored MAC when the values name the restored address
     template: templates/portclaim.yaml
     set:
-      primaryNetwork:
-        name: four
+      primaryInterface:
+        vpc:
+          name: four
         ip: 10.20.0.3
     asserts:
       - equal:
@@ -144,40 +147,44 @@ tests:
   - it: still refuses another address for a restored claim
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: four
+      primaryInterface:
+        vpc:
+          name: four
         ip: 10.20.0.4
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.ip cannot change to 10\.20\.0\.4: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.3'
+          errorPattern: 'primaryInterface\.ip cannot change to 10\.20\.0\.4: the VM''s interface in VirtualPrivateCloud "four" holds 10\.20\.0\.3'
 
   # A claim in another VPC is a network change, refused before any identity
   # is rendered back.
   - it: refuses a restored claim in another VPC as a network change
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: back
+      primaryInterface:
+        vpc:
+          name: back
     asserts:
       - failedTemplate:
-          errorPattern: 'the VM''s pod interface cannot change network on the cozyplane networking variant: its PortClaim test-vm pins it to network four, and primaryNetwork now asks for network back'
+          errorPattern: 'the VM''s pod interface cannot change network on the cozyplane networking variant: its PortClaim test-vm pins it to network four, and primaryInterface now asks for network back'
 
   - it: still refuses dropping an address the user pinned
     template: templates/vm.yaml
     set:
       fullnameOverride: pinned-vm
-      primaryNetwork:
-        name: back
+      primaryInterface:
+        vpc:
+          name: back
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.ip cannot be removed while the interface was created with 10\.40\.0\.9: the VM''s interface in VirtualPrivateCloud "back" holds 10\.40\.0\.9'
+          errorPattern: 'primaryInterface\.ip cannot be removed while the interface was created with 10\.40\.0\.9: the VM''s interface in VirtualPrivateCloud "back" holds 10\.40\.0\.9'
 
   - it: renders no restored identity for a claim the user pinned
     template: templates/portclaim.yaml
     set:
       fullnameOverride: pinned-vm
-      primaryNetwork:
-        name: back
+      primaryInterface:
+        vpc:
+          name: back
         ip: 10.40.0.9
     asserts:
       - equal:
@@ -191,10 +198,12 @@ tests:
   - it: accepts a restored secondary claim when the values name no address
     template: templates/vm.yaml
     set:
-      primaryNetwork:
-        name: four
-      networks:
-        - name: back
+      primaryInterface:
+        vpc:
+          name: four
+      additionalInterfaces:
+        - vpc:
+            name: back
     asserts:
       - equal:
           path: spec.template.metadata.annotations["sdn.cozystack.io/port-claims"]
@@ -206,10 +215,12 @@ tests:
       path: metadata.name
       value: test-vm-5e1c0a77d2
     set:
-      primaryNetwork:
-        name: four
-      networks:
-        - name: back
+      primaryInterface:
+        vpc:
+          name: four
+      additionalInterfaces:
+        - vpc:
+            name: back
     asserts:
       - equal:
           path: spec

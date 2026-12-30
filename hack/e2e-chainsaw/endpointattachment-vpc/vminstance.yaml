@@ -7,8 +7,9 @@ spec:
   runStrategy: Always
   instanceType: "u1.medium"
   instanceProfile: ubuntu
-  networks:
-  - name: ea-vpc
+  primaryInterface:
+    vpc:
+      name: ea-vpc
   disks:
     - name: ea-vpc-vm
   gpus: []

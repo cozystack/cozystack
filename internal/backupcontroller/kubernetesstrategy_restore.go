@@ -118,6 +118,8 @@ func kubernetesBackupDataVolumes(b *backupsv1alpha1.Backup) []string {
 	return strings.Split(raw, ",")
 }
 
+// kubernetesBackupHelmReleases returns the HelmReleases recorded with a backup,
+// the cluster's own first, with the values their charts read now.
 func kubernetesBackupHelmReleases(b *backupsv1alpha1.Backup) ([]map[string]any, error) {
 	var out []map[string]any
 	if err := json.Unmarshal([]byte(b.Spec.DriverMetadata[kubernetesHelmReleasesMetaKey]), &out); err != nil {
@@ -125,6 +127,11 @@ func kubernetesBackupHelmReleases(b *backupsv1alpha1.Backup) ([]map[string]any, 
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("the Backup records no HelmReleases")
+	}
+	for _, release := range out {
+		if err := moveKubernetesReleaseValues(release); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

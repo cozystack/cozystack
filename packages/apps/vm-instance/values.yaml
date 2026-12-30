@@ -18,17 +18,27 @@
 ## @minimum 1
 ## @field {bool} [hotpluggable] - Allow attaching and detaching the disk while the VM is running. Requires the DeclarativeHotplugVolumes feature gate on the cluster, and bus to be "scsi" or "virtio". Such a disk has no boot priority unless bootOrder is set, so set it on a disk the VM boots from.
 
-## @typedef {struct} Network - Network to attach the VM to.
-## @field {string} [name] - Network attachment name. Lowercase letters, digits and -: in networks it becomes the VM's interface name, which takes no dot.
+## @typedef {struct} VPC - A VirtualPrivateCloud an interface attaches to. Requires the cozyplane networking variant.
+## @field {string} [name] - Name of a VirtualPrivateCloud in this namespace. Lowercase letters, digits and -: an additional interface is named after it, and an interface name takes no dot.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
+## @x-cozystack-options {source: vpc}
+## @field {[]string} [securityGroups] - Names of the cozyplane SecurityGroups of this VirtualPrivateCloud that the VM's interface is attached to; cozyplane takes at most 16. An interface attached to a group passes only what its groups admit, and a name no SecurityGroup of the VPC has closes it until one exists. Can change while the VM runs, without a restart.
+## @field {string} [routeTable] - Name of a cozyplane RouteTable of this VirtualPrivateCloud that routes the interface's traffic. Empty uses the VPC's default table. Only for primaryInterface: cozyplane routes an additional interface by the default table.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+
+## @typedef {struct} Interface - A network interface of the VM and what it attaches to.
+## @field {VPC} [vpc] - VirtualPrivateCloud the interface attaches to. Requires the cozyplane networking variant, where an additional interface has to name one.
+## @field {string} [networkAttachment] - Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. Lowercase letters, digits and -: the interface is named after it.
 ## @maxLength 253
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
 ## @x-cozystack-options {source: network}
-## @field {string} [ip] - Address to give the VM in this network, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the network assign one. Needs the cozyplane networking variant, where the address must lie in the VPC's first range and be free, or the VM does not start. The address cannot be changed while the VM is in the network: in primaryNetwork it lasts as long as the VM, in networks until the network is removed from the VM and the VM restarted.
-## @field {[]Address} [extraAddresses] - Further addresses on the VM's interface in this network, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<network>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once. Needs the cozyplane networking variant.
-## @field {[]string} [securityGroups] - Names of the cozyplane SecurityGroups, in the VirtualPrivateCloud this entry names, that the VM's interface is attached to; cozyplane takes at most 16. An interface attached to a group passes only what its groups admit, and a name no SecurityGroup of the VPC has closes it until one exists. Can change while the VM runs, without a restart. Requires the cozyplane networking variant.
+## @field {string} [ip] - Address to give the interface in its VirtualPrivateCloud, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the VPC assign one. The address must lie in the VPC's first range and be free, or the VM does not start. It cannot be changed while the VM has the interface: on primaryInterface it lasts as long as the VM, on an additional interface until the interface is removed from the VM and the VM restarted.
+## @field {[]Address} [extraAddresses] - Further addresses on the interface in its VirtualPrivateCloud, at most 8. Each is a cozyplane PortClaim that is a child of the interface's claim, named <VM>.<VPC>.<address> after the VM's full name. KubeVirt's DHCP offers the guest one address per interface. With netplanDhcp the chart adds the further ones to the interface in cloud-init network-data, so a new VM has them from its first boot; any other guest adds them itself. An address added reaches a running VM at its next restart; one removed is released at once.
 
 ## @typedef {struct} Address - A further address on a VM's interface.
-## @field {string} name - Address name, unique among the addresses of its network.
+## @field {string} name - Address name, unique among the addresses of its interface.
 ## @maxLength 63
 ## @pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
 ## @field {string} ip - Address to request, such as 10.0.0.6, written in canonical form. It cannot be changed while the address exists: to use another, remove the address and add one under another name.
@@ -107,30 +117,28 @@ disks: []
 ##   bus: scsi
 ##   hotpluggable: true
 
-## @param {Network} [primaryNetwork] - VirtualPrivateCloud for the VM's pod interface, the one with the default route. Empty keeps the pod interface on the default network. Needs the cozyplane networking variant, and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
-primaryNetwork: {}
+## @param {Interface} [primaryInterface] - The VM's pod interface, the one with the default route. Empty keeps it on the default network; `vpc.name` puts it in a VirtualPrivateCloud, which needs the cozyplane networking variant and cannot change after the VM is created: to move a VM, delete it and create it again, keeping its disks.
+primaryInterface: {}
 ## Example:
-## primaryNetwork:
-##   name: subnet-84dbec17
+## primaryInterface:
+##   vpc:
+##     name: prod
+##     securityGroups:
+##       - web
+##     routeTable: via-firewall
 ##   ip: 10.10.0.5
 ##   extraAddresses:
 ##     - name: web
 ##       ip: 10.10.0.6
 
-## @param {[]Network} networks - Additional networks, each attached to the VM as an interface of its own next to the pod interface. The name becomes the interface name. On the cozyplane networking variant each entry names a VirtualPrivateCloud, each one once and not the one in primaryNetwork, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). A network removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches a network added to a running VM at once, through a live migration, with the address requested here; otherwise the network is attached at the VM's next restart.
-networks: []
+## @param {[]Interface} additionalInterfaces - Further interfaces of the VM next to the pod interface, each named after what it attaches to. On the cozyplane networking variant each entry names a VirtualPrivateCloud in `vpc.name`, each one once and not the one of primaryInterface, at most 16; the interface has no default route, and the guest configures it over DHCP (see netplanDhcp). Otherwise each entry names a NetworkAttachmentDefinition in `networkAttachment`. An interface removed from a running VM stays attached, with its address, until the VM restarts. When the cluster live-updates VMs, KubeVirt attaches an interface added to a running VM at once, through a live migration, with the address requested here; otherwise it is attached at the VM's next restart.
+additionalInterfaces: []
 ## Example:
-## networks:
-##   - name: subnet-aa8896b5
+## additionalInterfaces:
+##   - vpc:
+##       name: mgmt
 ##     ip: 10.20.0.15
-
-## @param {[]Network} subnets - Deprecated: use networks instead.
-subnets: []
-
-## @param {string} routeTable - Name of a cozyplane RouteTable in the VM's namespace that routes the VM's traffic. Empty uses the VPC's default table. Requires the cozyplane networking variant and a VPC in `primaryNetwork`.
-## @maxLength 253
-## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
-routeTable: ""
+##   - networkAttachment: subnet-aa8896b5
 
 ## @param {[]GPU} gpus - List of GPUs to attach (NVIDIA driver requires at least 4 GiB RAM).
 gpus: []
