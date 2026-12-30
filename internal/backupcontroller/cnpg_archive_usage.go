@@ -133,13 +133,12 @@ func (u *cnpgArchiveUsage) reader(archive cnpgArchive, namespace string) string 
 	return ""
 }
 
-// backupJob names a BackupJob that has not finished, of the given application
-// or, with app "", of any in the namespace: it attaches the archiver before
-// there is a Backup to find it by.
+// backupJob names a BackupJob of the application that has not finished: it
+// attaches the archiver before there is a Backup to find it by.
 func (u *cnpgArchiveUsage) backupJob(namespace, kind, app string) string {
 	for i := range u.jobs {
 		j := &u.jobs[i]
-		if j.Namespace != namespace || (app != "" && (j.Spec.ApplicationRef.Name != app || j.Spec.ApplicationRef.Kind != kind)) {
+		if j.Namespace != namespace || j.Spec.ApplicationRef.Name != app || j.Spec.ApplicationRef.Kind != kind {
 			continue
 		}
 		if j.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded && j.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {

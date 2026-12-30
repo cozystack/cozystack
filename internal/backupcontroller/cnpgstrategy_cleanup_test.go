@@ -164,7 +164,6 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		dying   bool
 		missing string
 		keys    []string
-		kept    bool
 		moved   bool
 		fail    error
 		want    []string
@@ -187,7 +186,7 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "a Cluster archiving into the folder keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, pgServer, "")}, want: baseGone},
 		{name: "a restored Cluster that will archive there keeps the WAL", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "", pgServer)}, want: baseGone},
 		{name: "a restored Cluster archiving elsewhere does not", objs: []client.Object{pgCluster(cnpgClusterHealthyPhase, "srv-restore-1", "srv-restore-1")}, want: folderGone},
-		{name: "folder in use, the base backup pruned by retention", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys()},
+		{name: "folder in use, the base backup pruned by retention", noOp: true, objs: []client.Object{pgCleanupBackup("other")}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a running restore holds the Backup", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
 		{name: "a failed restore still recovering holds it", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed), pgRecovering("Setting up primary")}, want: pgKeys(), held: true},
 		{name: "a failed restore of a deleted application does not", objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseFailed)}, want: folderGone},
@@ -219,7 +218,6 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			c.Namespace = "elsewhere"
 			return c
 		}()}, want: baseGone},
-		{name: "a folder marked as kept keeps the WAL", kept: true, want: baseGone},
 		{name: "storage moved without the data", moved: true, want: []string{}, event: "Warning ArtifactNotDeleted"},
 		{name: "a restore from another folder does not", objs: []client.Object{pgRestoringApp("other")}, want: folderGone},
 		{name: "a bootstrap left on by hand does not", objs: []client.Object{pgRestoringApp(pgServer), pgCluster(cnpgClusterHealthyPhase, "", "")}, want: folderGone},
@@ -234,20 +232,19 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "no server name", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a server name that is a path", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "../other" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a serverName a later application can reuse keeps the folder", backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), keys: []string{"tenant/app/plain/base/20261227T010000/data.tar.gz", "tenant/app/plain/wals/1.gz"}, want: []string{"tenant/app/plain/wals/1.gz"}},
-		{name: "a restore in a namespace going away does not hold it", dying: true, objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys()},
+		{name: "a restore in a namespace going away does not hold it", dying: true, objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a recovery in another namespace, in a namespace going away", dying: true, objs: []client.Object{func() client.Object {
 			c := pgRecovering("Setting up primary")
 			c.Namespace = "elsewhere"
 			return c
-		}()}, want: pgKeys()},
-		{name: "the same under a serverName the sweeper leaves", dying: true, backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), objs: []client.Object{pgRestore(backupsv1alpha1.RestoreJobPhaseRunning)}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		}()}, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "a recovery whose source the chart dropped holds it", objs: []client.Object{func() client.Object {
 			c := pgRecovering("Setting up primary")
 			c.Spec.Bootstrap.Recovery.Source, c.Spec.ExternalClusters = "", nil
 			return c
 		}()}, want: pgKeys(), held: true},
 		{name: "a kind that is not served keeps the WAL", missing: "PostgresList", want: baseGone},
-		{name: "no operator Backup under a serverName the sweeper leaves", noOp: true, backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
+		{name: "no operator Backup under a serverName a later application can reuse", noOp: true, backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "skip annotation", backup: edit(func(b *backupsv1alpha1.Backup) {
 			b.Annotations = map[string]string{cnpgSkipArtifactCleanupAnnotation: "true"}
 		}), want: pgKeys()},
@@ -279,7 +276,6 @@ func TestCleanupCNPGBackup(t *testing.T) {
 				newS3ObjectRemover: func(s3Connection) (s3ObjectRemover, error) { return folder, nil },
 			}
 
-			r.ArchiveRecordsNamespace = "cozy-backup-controller"
 			if tc.missing != "" {
 				r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 					List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
@@ -295,15 +291,6 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			}
 			if tc.moved {
 				folder.keys = []string{}
-			}
-			if tc.kept {
-				a, err := cnpgArchiveOf(backup)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := r.keepCNPGArchive(context.Background(), a, "tenant", "postgres-app"); err != nil {
-					t.Fatal(err)
-				}
 			}
 
 			res, err := r.cleanupCNPGBackup(context.Background(), backup)
@@ -393,5 +380,20 @@ func TestReconcileCNPGRestore_BackupBeingDeleted(t *testing.T) {
 				t.Fatalf("RestoreJob phase %q, message %q", rj.Status.Phase, rj.Status.Message)
 			}
 		})
+	}
+}
+
+func TestCNPGOneTimeServerName(t *testing.T) {
+	for name, want := range map[string]bool{
+		pgServer: true,
+		restoredServerName("postgres-app", "rj-uid"): true,
+		"postgres-app":                 false,
+		"tenant-app-":                  false,
+		"tenant-postgres-restore-test": false,
+		"":                             false,
+	} {
+		if got := cnpgOneTimeServerName.MatchString(name); got != want {
+			t.Errorf("%q: %v, want %v", name, got, want)
+		}
 	}
 }

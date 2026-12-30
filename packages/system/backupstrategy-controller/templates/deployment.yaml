@@ -52,8 +52,6 @@ spec:
           value: {{ .Values.backupStorage.endpointCASecretName | quote }}
         - name: BACKUP_STORAGE_INSECURE_SKIP_TLS_VERIFY
           value: {{ include "backupstrategy-controller.insecureSkipTLSVerify" . | quote }}
-        - name: BACKUP_ARCHIVE_RECORDS_NAMESPACE
-          value: {{ .Release.Namespace | quote }}
         - name: BACKUP_STORAGE_SYSTEM_NAMESPACES
           value: {{ .Values.backupStorage.systemNamespaces | join "," | quote }}
         {{- if .Values.backupStorage.reconcileDefaultObjects }}

@@ -42,9 +42,6 @@ type BackupReconciler struct {
 	// reads them to reach the platform bucket, and the Altinity cleanup reads
 	// from them the system bucket and when it last changed.
 	CredentialsConfig BackupCredentialsConfig
-	// ArchiveRecordsNamespace is where the CNPG archive folders still in use
-	// are recorded for CNPGArchiveSweeper; empty turns that off.
-	ArchiveRecordsNamespace string
 	// APIReader is the manager's uncached reader. The MariaDB cleanup lists
 	// the RestoreJobs and operator Restores of a Backup, and the operator
 	// Backups that may own its dump, through it: a restore that started
