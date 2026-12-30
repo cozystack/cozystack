@@ -8,6 +8,12 @@
 # inside your recoverable window - see 45-restorejob-pitr.yaml and
 # https://cozystack.io/docs/v1/operations/services/backup-classes/ ("Point-in-time recovery") for how to find
 # the earliest/latest restorable time.
+#
+# When no archived transaction follows recoveryTime, and two recovery attempts
+# confirm where the archived WAL ends, an in-place restore finishes there
+# instead of failing: the RestoreJob succeeds with condition
+# RecoveryTargetReached=False/RestoredToEndOfLog, and status.message says when
+# the last restored transaction ended.
 ---
 apiVersion: backups.cozystack.io/v1alpha1
 kind: RestoreJob

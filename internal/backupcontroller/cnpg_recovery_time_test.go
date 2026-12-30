@@ -5,8 +5,10 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
@@ -48,6 +50,70 @@ func TestCNPGRecoveryTimeRefusal(t *testing.T) {
 			}
 			if !strings.Contains(message, tc.message) {
 				t.Errorf("message = %q, want it to contain %q", message, tc.message)
+			}
+		})
+	}
+}
+
+// The lines as CloudNativePG's instance manager wraps them.
+const (
+	cnpgTestRedoDone        = `{"level":"info","logger":"postgres","msg":"record","record":{"message":"redo done at 0/50000A0 system usage: CPU: user: 0.00 s"}}`
+	cnpgTestLastTransaction = `{"level":"info","logger":"postgres","msg":"record","record":{"message":"last completed transaction was at log time 2026-12-30 10:07:41.123456+00"}}`
+	cnpgTestFatal           = `{"level":"info","logger":"postgres","msg":"record","record":{"error_severity":"FATAL","message":"recovery ended before configured recovery target was reached"}}`
+)
+
+func TestParseCNPGRecoveryEnd(t *testing.T) {
+	for name, tc := range map[string]struct {
+		log  string
+		ok   bool
+		want cnpgRecoveryEnd
+	}{
+		"ran out of WAL after a transaction": {
+			log: cnpgTestRedoDone + "\n" + cnpgTestLastTransaction + "\n" + cnpgTestFatal, ok: true,
+			want: cnpgRecoveryEnd{ranOutOfWAL: true, lsn: "0/50000A0", lastTransaction: "2026-12-30 10:07:41.123456+00"},
+		},
+		"ran out of WAL with no transaction replayed": {
+			log: cnpgTestRedoDone + "\n" + cnpgTestFatal, ok: true,
+			want: cnpgRecoveryEnd{ranOutOfWAL: true, lsn: "0/50000A0"},
+		},
+		"the last attempt in the log counts": {
+			log: strings.ReplaceAll(cnpgTestRedoDone, "0/50000A0", "0/4000000") + "\n" + cnpgTestRedoDone + "\n" + cnpgTestFatal, ok: true,
+			want: cnpgRecoveryEnd{ranOutOfWAL: true, lsn: "0/50000A0"},
+		},
+		"recovery reached its target":           {log: cnpgTestRedoDone + "\n" + cnpgTestLastTransaction},
+		"the position scrolled out of the tail": {log: cnpgTestFatal},
+		"another failure":                       {log: `FATAL:  could not locate required checkpoint record`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, ok := parseCNPGRecoveryEnd(tc.log)
+			if ok != tc.ok || got != tc.want {
+				t.Fatalf("parseCNPGRecoveryEnd = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestCNPGLogEndVerdict(t *testing.T) {
+	end := func(lsn string) cnpgRecoveryEnd { return cnpgRecoveryEnd{ranOutOfWAL: true, lsn: lsn} }
+	other := cnpgRecoveryEnd{}
+
+	// Newest first.
+	for name, tc := range map[string]struct {
+		attempts []cnpgRecoveryEnd
+		final    bool
+	}{
+		"no attempt ended":                              {},
+		"one attempt ran out of WAL":                    {attempts: []cnpgRecoveryEnd{end("0/5")}},
+		"two attempts ended at the same position":       {attempts: []cnpgRecoveryEnd{end("0/5"), end("0/5")}, final: true},
+		"two attempts ended at different positions":     {attempts: []cnpgRecoveryEnd{end("0/5"), end("0/4")}},
+		"an earlier attempt stopped short of the two":   {attempts: []cnpgRecoveryEnd{end("0/5"), end("0/5"), end("0/4")}},
+		"the newest attempt failed another way":         {attempts: []cnpgRecoveryEnd{other, end("0/5"), end("0/5")}},
+		"an attempt between the two failed another way": {attempts: []cnpgRecoveryEnd{end("0/5"), other, end("0/5")}},
+		"an earlier attempt failed another way":         {attempts: []cnpgRecoveryEnd{end("0/5"), end("0/5"), other}, final: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, final := cnpgLogEndVerdict(tc.attempts); final != tc.final {
+				t.Fatalf("final = %v, want %v", final, tc.final)
 			}
 		})
 	}
@@ -107,4 +173,190 @@ func TestReconcileCNPGRestore_DoesNotRefuseRecoveryTimeOnceBegun(t *testing.T) {
 	if got := f.reconcile(); got.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
 		t.Fatalf("phase = %q (%s), want Running", got.Status.Phase, got.Status.Message)
 	}
+}
+
+func TestReconcileCNPGRestore_InPlaceFinishesAtTheEndOfTheLog(t *testing.T) {
+	const recoveryTime = "2026-12-30T10:30:00Z"
+	mark := restoredServerName(rtCluster, rtUID)
+	fatal := cnpgTestRedoDone + "\n" + cnpgTestLastTransaction + "\n" + cnpgTestFatal
+
+	// As the first purge left it: pinned to the backup the RestoreJob names.
+	restored := rtRestoredApp(mark, recoveryTime)
+	restored.Spec.Bootstrap.BackupID = "20261230T100000"
+	f := newRecoveryTimeFixture(t, rtRestoreJob(recoveryTime, rtPurged(5*time.Minute)),
+		restored, rtRecoveryCluster(mark, recoveryTime, ""), rtPVC(),
+		rtRecoveryPod("postgres-app-1-full-recovery-aaaaa", 4*time.Minute))
+	f.logs["postgres-app-1-full-recovery-aaaaa"] = fatal
+
+	// One attempt is not taken at its word.
+	got := f.reconcile()
+	if cnpgRestoredToLogEnd(got) || !f.clusterExists() || f.app().Spec.Bootstrap.RecoveryTime != recoveryTime {
+		t.Fatal("a single attempt must change nothing")
+	}
+
+	// A second attempt ends at the same position.
+	second := rtRecoveryPod("postgres-app-1-full-recovery-bbbbb", time.Minute)
+	if err := f.c.Create(f.ctx, second); err != nil {
+		t.Fatalf("create second pod: %v", err)
+	}
+	f.logs[second.Name] = fatal
+
+	got = f.reconcile()
+	reached := apimeta.FindStatusCondition(got.Status.Conditions, restoreCondRecoveryTargetReached)
+	if reached == nil || reached.Status != metav1.ConditionFalse || reached.Reason != cnpgReasonRestoredToLogEnd {
+		t.Fatalf("RecoveryTargetReached = %+v, want False/%s", reached, cnpgReasonRestoredToLogEnd)
+	}
+	for _, want := range []string{recoveryTime, "2026-12-30 10:07:41.123456+00", "0/50000A0", "not restored"} {
+		if !strings.Contains(got.Status.Message, want) {
+			t.Errorf("status.message = %q, want it to contain %q", got.Status.Message, want)
+		}
+	}
+	if apimeta.IsStatusConditionTrue(got.Status.Conditions, restoreCondTargetPurged) {
+		t.Fatal("TargetPurged must be cleared so the purge and the deadline start over")
+	}
+
+	// The Cluster rendered with the abandoned target goes, with its volumes.
+	got = f.reconcile()
+	if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase = %q (%s), want Running", got.Status.Phase, got.Status.Message)
+	}
+	if f.clusterExists() || f.pvcExists() {
+		t.Fatal("the Cluster rendered with the abandoned recoveryTime must be purged")
+	}
+	app := f.app()
+	if app.Spec.Bootstrap.RecoveryTime != "" || !app.Spec.Bootstrap.Enabled || app.Spec.Bootstrap.NewServerName != mark {
+		t.Fatalf("the app must keep the restore and lose only its recoveryTime, got %+v", app.Spec.Bootstrap)
+	}
+
+	// The plain flow takes over: it records the purge again.
+	for i := 0; i < 3 && !apimeta.IsStatusConditionTrue(got.Status.Conditions, restoreCondTargetPurged); i++ {
+		got = f.reconcile()
+	}
+	if !apimeta.IsStatusConditionTrue(got.Status.Conditions, restoreCondTargetPurged) {
+		t.Fatalf("TargetPurged was not recorded again: %+v", got.Status.Conditions)
+	}
+	if app := f.app(); app.Spec.Bootstrap.RecoveryTime != "" || app.Spec.Bootstrap.BackupID != "20261230T100000" {
+		t.Fatalf("the second purge must keep the recoveryTime cleared and the backup pinned, got %+v", app.Spec.Bootstrap)
+	}
+
+	// The second recovery gets a restore deadline of its own.
+	if got = f.reconcile(); got.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase = %q (%s), want Running while the second recovery runs", got.Status.Phase, got.Status.Message)
+	}
+
+	// The chart renders a Cluster without the target; it becomes healthy.
+	if err := f.c.Create(f.ctx, rtRecoveryCluster(mark, "", cnpgClusterHealthyPhase)); err != nil {
+		t.Fatalf("create recovered Cluster: %v", err)
+	}
+	for i := 0; i < 3 && got.Status.Phase == backupsv1alpha1.RestoreJobPhaseRunning; i++ {
+		got = f.reconcile()
+	}
+	if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("phase = %q (%s), want Succeeded", got.Status.Phase, got.Status.Message)
+	}
+	if !strings.Contains(got.Status.Message, "restoring to the end of the archived WAL instead") || !cnpgRestoredToLogEnd(got) {
+		t.Fatalf("a Succeeded restore must still say it did not stop at the recoveryTime, got message %q", got.Status.Message)
+	}
+	if !f.clusterExists() {
+		t.Fatal("the recovered Cluster must not be purged")
+	}
+}
+
+func TestReconcileCNPGRestore_InPlaceLogEndCases(t *testing.T) {
+	const recoveryTime = "2026-12-30T10:30:00Z"
+	mark := restoredServerName(rtCluster, rtUID)
+	fatal := cnpgTestRedoDone + "\n" + cnpgTestFatal
+	fixture := func(t *testing.T, pods ...client.Object) *recoveryTimeFixture {
+		return newRecoveryTimeFixture(t, rtRestoreJob(recoveryTime, rtPurged(10*time.Minute)),
+			append([]client.Object{rtRestoredApp(mark, recoveryTime), rtRecoveryCluster(mark, recoveryTime, "")}, pods...)...)
+	}
+	untouched := func(t *testing.T, f *recoveryTimeFixture, why string) {
+		t.Helper()
+		if got := f.reconcile(); cnpgRestoredToLogEnd(got) || !f.clusterExists() {
+			t.Fatal(why)
+		}
+	}
+
+	t.Run("two attempts that agree move the restore to the end of the log", func(t *testing.T) {
+		f := fixture(t, rtRecoveryPod("p1", 4*time.Minute), rtRecoveryPod("p2", time.Minute))
+		f.logs["p1"], f.logs["p2"] = fatal, fatal
+		got := f.reconcile()
+		if !cnpgRestoredToLogEnd(got) {
+			t.Fatalf("want the restore moved to the end of the log, conditions %+v", got.Status.Conditions)
+		}
+		if !strings.Contains(got.Status.Message, "holds no transaction after the base backup") {
+			t.Errorf("message = %q", got.Status.Message)
+		}
+	})
+
+	t.Run("a single attempt is left to the deadline, however old", func(t *testing.T) {
+		f := fixture(t, rtRecoveryPod("p1", 4*time.Minute))
+		f.logs["p1"] = fatal
+		untouched(t, f, "one attempt can have stopped short of WAL that is in the archive")
+	})
+
+	t.Run("a newer attempt that failed another way leaves it unconfirmed", func(t *testing.T) {
+		f := fixture(t, rtRecoveryPod("p1", 4*time.Minute), rtRecoveryPod("p2", 3*time.Minute), rtRecoveryPod("p3", time.Minute))
+		f.logs["p1"], f.logs["p2"] = fatal, fatal
+		f.logs["p3"] = "FATAL: could not connect to the object store"
+		untouched(t, f, "the archive may not be what the two earlier attempts saw")
+	})
+
+	t.Run("an attempt still running is not counted", func(t *testing.T) {
+		running := rtRecoveryPod("p3", time.Minute)
+		running.Status.Phase = corev1.PodRunning
+		f := fixture(t, rtRecoveryPod("p1", 4*time.Minute), rtRecoveryPod("p2", 3*time.Minute), running)
+		f.logs["p1"], f.logs["p2"] = fatal, fatal
+		f.logs["p3"] = "LOG: starting point-in-time recovery"
+		if got := f.reconcile(); !cnpgRestoredToLogEnd(got) {
+			t.Fatalf("two attempts that agree are enough while a third runs, conditions %+v", got.Status.Conditions)
+		}
+	})
+
+	t.Run("pods older than the Cluster belong to an earlier restore", func(t *testing.T) {
+		f := fixture(t, rtRecoveryPod("p1", rtClusterAge+time.Hour), rtRecoveryPod("p2", time.Minute))
+		f.logs["p1"], f.logs["p2"] = fatal, fatal
+		untouched(t, f, "an attempt of an earlier restore must not confirm this one")
+	})
+
+	t.Run("attempts that ended at different positions are not trusted", func(t *testing.T) {
+		f := fixture(t, rtRecoveryPod("p1", 4*time.Minute), rtRecoveryPod("p2", time.Minute))
+		f.logs["p1"] = strings.ReplaceAll(fatal, "0/50000A0", "0/4000000")
+		f.logs["p2"] = fatal
+		untouched(t, f, "a recovery that stopped short once must be left to the deadline")
+	})
+
+	t.Run("a healthy Cluster is left alone", func(t *testing.T) {
+		f := newRecoveryTimeFixture(t, rtRestoreJob(recoveryTime, rtPurged(10*time.Minute)),
+			rtRestoredApp(mark, recoveryTime), rtRecoveryCluster(mark, recoveryTime, cnpgClusterHealthyPhase),
+			rtRecoveryPod("p1", 4*time.Minute), rtRecoveryPod("p2", time.Minute))
+		f.logs["p1"], f.logs["p2"] = fatal, fatal
+		got := f.reconcile()
+		if cnpgRestoredToLogEnd(got) || !f.clusterExists() {
+			t.Fatal("a recovery that converged must not be replaced")
+		}
+	})
+
+	t.Run("a restore into another application keeps its target", func(t *testing.T) {
+		const copyApp, copyCluster = "copy", "postgres-copy"
+		copyMark := restoredServerName(copyCluster, rtUID)
+		rj := rtRestoreJob(recoveryTime, rtPurged(10*time.Minute))
+		apiGroup := backupsv1alpha1.DefaultApplicationAPIGroup
+		rj.Spec.TargetApplicationRef = &corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: postgresAppKind, Name: copyApp}
+		app := newPostgresApp(copyApp, rtNS)
+		app.Spec.Bootstrap.Enabled, app.Spec.Bootstrap.NewServerName, app.Spec.Bootstrap.RecoveryTime = true, copyMark, recoveryTime
+		cluster := rtRecoveryCluster(copyMark, recoveryTime, "")
+		cluster.Name = copyCluster
+		p1, p2 := rtRecoveryPod("p1", 4*time.Minute), rtRecoveryPod("p2", time.Minute)
+		p1.Labels[cnpgClusterLabel], p2.Labels[cnpgClusterLabel] = copyCluster, copyCluster
+		f := newRecoveryTimeFixture(t, rj, app, cluster, p1, p2)
+		f.logs["p1"], f.logs["p2"] = fatal, fatal
+		got := f.reconcile()
+		if cnpgRestoredToLogEnd(got) {
+			t.Fatal("the source of a copy restore still archives, so the end of its log is not the requested moment")
+		}
+		if err := f.c.Get(f.ctx, client.ObjectKey{Namespace: rtNS, Name: copyCluster}, &cnpgtypes.Cluster{}); err != nil {
+			t.Fatalf("the copy's Cluster must stay: %v", err)
+		}
+	})
 }
