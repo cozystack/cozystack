@@ -135,11 +135,13 @@ When the MongoDB release is uninstalled, the operator finalizers reclaim release
 - `<release>-user-<username>` — per-user passwords
 - `<release>-s3-creds` — backup destination credentials (if backups are configured)
 
+**Reclaimed by the post-delete hook:**
+
+- TLS secrets `<release>-ssl`, `<release>-ssl-internal`, and `<release>-ca-cert`, along with the cert-manager `Certificate` objects of the same names. The operator makes the CR the owner of both, so garbage collection usually removes them first, but in no fixed order: when a Secret goes before its `Certificate`, cert-manager issues it again, and the new Secret, which for `<release>-ca-cert` holds the CA private key, has no owner. The hook deletes the `Certificate` objects, waits until they are gone, and then deletes the Secrets by name, including any that never got an ownerReference. If a delete fails, the hook fails and its Job stays in the namespace with the log.
+
 **Reclaimed by ownerReference garbage collection:**
 
-- TLS secrets `<release>-ssl`, `<release>-ssl-internal`, and `<release>-ca-cert`, along with the cert-manager `Issuer` and `Certificate` objects the operator creates. The cascade works out either way on the `--enable-certificate-owner-ref` fork: with the flag the Certificate owns the Secret and the CR owns the Certificate; without it (the default Cozystack ships) the operator makes the CR the direct owner of the Secret.
-
-  > **The Secret ownerReference is applied at reconcile time, not at creation.** cert-manager creates these Secrets unowned, and the operator patches the CR reference on afterwards, in `WaitForCerts`. Two paths skip the patch: a dry-run reconcile returns before it, and a Secret already present under the same name whose `cert-manager.io/certificate-name` annotation does not match is counted toward success and returned on without being patched. So a Secret that predates the release at one of these names — from a restore-from-backup, a rename, or a manual recreate — can stay unowned and survive uninstall. The finalizer does not cover the gap: it enumerates only the users, `internal-<release>`, `internal-<release>-users`, and encryption-key Secrets, and no TLS Secret is on that list. After deleting a release, confirm `<release>-ca-cert` is gone rather than assuming it — it holds the CA private key, and an orphan of it is the one leak this chart's TLS posture exists to prevent.
+- The cert-manager `Issuer` objects the operator creates.
 - The `<release>.tenant-ca` projection, where the CA-extraction controller is present to publish it, since it is owner-referenced to the `TenantProjection` the chart renders.
 
 **Not reclaimed automatically:**
