@@ -192,15 +192,17 @@ func cnpgRestoredToLogEnd(restoreJob *backupsv1alpha1.RestoreJob) bool {
 }
 
 func cnpgRestoredToLogEndMessage(recoveryTime string, end cnpgRecoveryEnd) string {
-	last := "the archived WAL holds no transaction after the base backup"
+	last := "no transaction after the base backup was read"
 	if end.lastTransaction != "" {
-		last = "its last transaction ended at " + end.lastTransaction
+		last = "the last transaction read ended at " + end.lastTransaction
 	}
+	// Two attempts that stop at one position show where the archive stops
+	// being readable, not why: it ends there, or a later file is missing.
 	return fmt.Sprintf(
-		"no transaction later than spec.options.recoveryTime %s is in the archived WAL, and PostgreSQL stops at a moment only before a later transaction; "+
-			"restoring to the end of the archived WAL instead (%s; redo ended at %s). "+
+		"the archived WAL could not be read past %s, and no transaction later than spec.options.recoveryTime %s was found up to there; "+
+			"PostgreSQL stops at a moment only before a later transaction, so the restore goes to the end of the readable archived WAL instead (%s). "+
 			"Transactions that had not been archived when the previous Cluster was deleted are not restored, including any made before the requested time",
-		recoveryTime, last, end.lsn)
+		end.lsn, recoveryTime, last)
 }
 
 // reconcileCNPGRecoveryTime handles a restore's recoveryTime where the plain

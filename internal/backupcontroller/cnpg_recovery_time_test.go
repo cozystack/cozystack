@@ -242,7 +242,7 @@ func TestReconcileCNPGRestore_InPlaceFinishesAtTheEndOfTheLog(t *testing.T) {
 	if reached == nil || reached.Status != metav1.ConditionFalse || reached.Reason != cnpgReasonRestoredToLogEnd {
 		t.Fatalf("RecoveryTargetReached = %+v, want False/%s", reached, cnpgReasonRestoredToLogEnd)
 	}
-	for _, want := range []string{recoveryTime, "2026-12-30 10:07:41.123456+00", "0/50000A0", "not restored"} {
+	for _, want := range []string{recoveryTime, "2026-12-30 10:07:41.123456+00", "could not be read past 0/50000A0", "not restored"} {
 		if !strings.Contains(got.Status.Message, want) {
 			t.Errorf("status.message = %q, want it to contain %q", got.Status.Message, want)
 		}
@@ -290,7 +290,7 @@ func TestReconcileCNPGRestore_InPlaceFinishesAtTheEndOfTheLog(t *testing.T) {
 	if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
 		t.Fatalf("phase = %q (%s), want Succeeded", got.Status.Phase, got.Status.Message)
 	}
-	if !strings.Contains(got.Status.Message, "restoring to the end of the archived WAL instead") || !cnpgRestoredToLogEnd(got) {
+	if !strings.Contains(got.Status.Message, "the end of the readable archived WAL instead") || !cnpgRestoredToLogEnd(got) {
 		t.Fatalf("a Succeeded restore must still say it did not stop at the recoveryTime, got message %q", got.Status.Message)
 	}
 	if !f.clusterExists() {
@@ -320,7 +320,7 @@ func TestReconcileCNPGRestore_InPlaceLogEndCases(t *testing.T) {
 		if !cnpgRestoredToLogEnd(got) {
 			t.Fatalf("want the restore moved to the end of the log, conditions %+v", got.Status.Conditions)
 		}
-		if !strings.Contains(got.Status.Message, "holds no transaction after the base backup") {
+		if !strings.Contains(got.Status.Message, "no transaction after the base backup was read") {
 			t.Errorf("message = %q", got.Status.Message)
 		}
 	})
