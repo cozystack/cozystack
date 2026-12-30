@@ -18,6 +18,9 @@ type Config struct {
 }
 
 type ConfigSpec struct {
+	// VirtualPrivateCloud the Redis and Sentinel pods run in. The Services of the instance get addresses and DNS names in the VPC, so clients in it connect by the usual names. Sentinel then names the master by its address in the VPC, which a client outside the VPC cannot use: such a client connects through the master Service or the external load balancer. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. The pods replicate over IPv4, so the VPC needs an IPv4 range. With `external: true` the VPC must also admit load balancer traffic (`gateway.ingressLoadBalancer`). Needs the cozyplane networking variant.
+	// +kubebuilder:default:={}
+	Vpc VPC `json:"vpc,omitempty"`
 	// Number of Redis replicas. Three Sentinels watch them, or a single one when `replicas` is 1, since a lone pod has no replica to fail over to.
 	// +kubebuilder:default:=2
 	Replicas int `json:"replicas"`
@@ -102,6 +105,15 @@ type TLS struct {
 	AuthClients AuthClients `json:"authClients,omitempty"`
 	// Enable TLS for Redis and Sentinel connections. Disabled unless set. TLS is chosen when the instance is created and cannot be switched on or off for a running instance: the operator refuses the change and the HelmRelease fails while the instance keeps serving what it served before. With TLS on, Redis and Sentinel serve only on a TLS listener, so plaintext clients cannot connect. Encryption is provided by the redis-operator fork that mounts the certificate Secret into both Redis and Sentinel pods at `/tls`.
 	Enabled *bool `json:"enabled,omitempty"`
+}
+
+type VPC struct {
+	// Name of a VirtualPrivateCloud in this namespace.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+	Name string `json:"name,omitempty"`
+	// Names of SecurityGroups of that VirtualPrivateCloud to attach the pods to, at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists. The groups have to admit what the application needs: its pods to each other, its clients, and the cluster's pod range, from which the operator and monitoring connect. Can be changed later; the operator restarts the pods to apply it.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 // +kubebuilder:validation:Enum="no";"optional";"yes"
