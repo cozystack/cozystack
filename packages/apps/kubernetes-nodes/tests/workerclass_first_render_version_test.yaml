@@ -1,0 +1,82 @@
+suite: a pool whose Kubernetes minor changed before the first render after an upgrade gets new templates
+
+templates:
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  storageClass: replicated
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: KubevirtMachineTemplate
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+      metadata: {name: kubernetes-myk8s-md0-ignored, namespace: tenant-test}
+      spec: {template: {spec: {live: "true"}}}
+
+# The MachineDeployments below record neither a revision nor a digest, as an
+# earlier chart left them.
+tests:
+  - it: moves the pool to the Kubernetes minor its values ask for
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.34.3
+    asserts:
+      - matchRegex: {path: spec.template.spec.version, pattern: '^v1\.35\.[0-9]+$'}
+      - matchRegex: {path: spec.template.spec.bootstrap.configRef.name, pattern: '^kubernetes-myk8s-md0-[0-9a-f]{6}$'}
+      - notEqual: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - notEqual: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}
+      - notExists: {path: 'metadata.annotations["workerclasses.cozystack.io/held"]'}
+      - matchRegex: {path: 'metadata.annotations["workerclasses.cozystack.io/input-digest"]', pattern: '^[0-9a-f]{64}$'}
+
+  - it: keeps the templates and the release of a pool that differs only by the Kubernetes patch release
+    documentSelector: {path: kind, value: MachineDeployment}
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-bbbbbb}
+                version: v1.35.0
+    asserts:
+      - equal: {path: spec.template.spec.version, value: v1.35.0}
+      - equal: {path: spec.template.spec.bootstrap.configRef.name, value: kubernetes-myk8s-md0-aaaaaa}
+      - equal: {path: spec.template.spec.infrastructureRef.name, value: kubernetes-myk8s-md0-bbbbbb}

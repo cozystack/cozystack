@@ -347,7 +347,8 @@ record. It gets new ones when it has no MachineDeployment, when its writer
 asks with another templateRevision, when a template input changes, its own
 value or the chart default of one it does not set, and when it moves from
 one class to another. A MachineDeployment an earlier chart rendered records
-nothing; the pool keeps its templates and records what it has now, unless
+nothing; the pool keeps its templates and records what it has now, unless it
+runs another Kubernetes minor than its values ask for or
 kubernetes-nodes.capacityDiffers: the digest recorded would then hide that change
 from every later render. Kept, the state carries the live references and
 Kubernetes release.
@@ -369,7 +370,9 @@ Kubernetes release.
 {{- $asks := or (ne $recordedRevision $revision) (ne $recordedDigest $state.digest) (and $recordedClass $class (ne $recordedClass $class)) -}}
 {{- $keep := not $asks -}}
 {{- if $recordsNothing -}}
-{{- $keep = not (include "kubernetes-nodes.capacityDiffers" (dict "root" . "ref" (dig "infrastructureRef" dict $refs) "bootstrapRef" (dig "bootstrap" "configRef" dict $refs))) -}}
+{{- $minor := regexFind "^v[0-9]+\\.[0-9]+" (dig "version" "" $refs | toString) -}}
+{{- $otherMinor := and $minor (ne $minor (toString .Values.version)) -}}
+{{- $keep = not (or $otherMinor (include "kubernetes-nodes.capacityDiffers" (dict "root" . "ref" (dig "infrastructureRef" dict $refs) "bootstrapRef" (dig "bootstrap" "configRef" dict $refs)))) -}}
 {{- end -}}
 {{- if $keep -}}
 {{- $_ := set $state "keep" true -}}
