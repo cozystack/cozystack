@@ -243,7 +243,9 @@ func TestCleanupCNPGBackup(t *testing.T) {
 			c.Spec.Bootstrap.Recovery.Source, c.Spec.ExternalClusters = "", nil
 			return c
 		}()}, want: pgKeys(), held: true},
-		{name: "a kind that is not served keeps the WAL", missing: "PostgresList", want: baseGone},
+		{name: "applications that are not served hold it", missing: "PostgresList", want: pgKeys(), held: true, event: "Normal ArtifactCleanupWaiting"},
+		{name: "BackupJobs that are not served hold it", missing: "BackupJobList", want: pgKeys(), held: true},
+		{name: "in a namespace going away they leave the data", missing: "PostgresList", dying: true, want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "no operator Backup under a serverName a later application can reuse", noOp: true, backup: edit(func(b *backupsv1alpha1.Backup) { b.Spec.DriverMetadata[cnpgServerNameKey] = "plain" }), want: pgKeys(), event: "Warning ArtifactNotDeleted"},
 		{name: "skip annotation", backup: edit(func(b *backupsv1alpha1.Backup) {
 			b.Annotations = map[string]string{cnpgSkipArtifactCleanupAnnotation: "true"}

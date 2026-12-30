@@ -61,9 +61,6 @@ func (r *BackupReconciler) readCNPGArchiveUsage(ctx context.Context) (*cnpgArchi
 // in it other than except, a Cluster that archives into it, or anything that
 // reads it. Clusters are matched by serverName alone, in every namespace.
 func (u *cnpgArchiveUsage) user(archive cnpgArchive, namespace string, except *backupsv1alpha1.Backup) string {
-	if u.unknown != "" {
-		return u.unknown
-	}
 	for i := range u.backups {
 		b := &u.backups[i]
 		if except != nil && b.Namespace == except.Namespace && b.Name == except.Name {
@@ -81,10 +78,14 @@ func (u *cnpgArchiveUsage) user(archive cnpgArchive, namespace string, except *b
 	return u.reader(archive, namespace)
 }
 
-// reader names a restore that has not finished and reads the folder, or "".
+// reader names a restore that has not finished and reads the folder, or "". A
+// kind that was not served may hide one, so it counts as a restore.
 // namespace is where the folder's Backups live: a RestoreJob there whose
 // Backup is not found may have named one in the folder.
 func (u *cnpgArchiveUsage) reader(archive cnpgArchive, namespace string) string {
+	if u.unknown != "" {
+		return u.unknown
+	}
 	for i := range u.restores {
 		rj := &u.restores[i]
 		if rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded || rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
