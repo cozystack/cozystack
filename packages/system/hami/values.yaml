@@ -1,4 +1,12 @@
 hami:
+  # The upstream default, /usr/local, is read-only on Talos. The device plugin
+  # mounts <gpuHookPath>/vgpu/libvgpu.so and <gpuHookPath>/vgpu/containers/<pod>_<container>
+  # into GPU containers, and ld.so.preload names <libPath>/libvgpu.so, so libPath
+  # and monitor.ctrPath have to stay those two directories of gpuHookPath.
+  # A ConfigMap set through devicePlugin.nodeConfiguration.externalConfigName
+  # replaces the generated ld.so.preload, so it has to name <libPath>/libvgpu.so too.
+  global:
+    gpuHookPath: /var/lib/hami
   scheduler:
     kubeScheduler:
       image:
@@ -6,8 +14,11 @@ hami:
         repository: kube-scheduler
   devicePlugin:
     runtimeClassName: nvidia
+    libPath: /var/lib/hami/vgpu
     updateStrategy:
       type: RollingUpdate
+    monitor:
+      ctrPath: /var/lib/hami/vgpu/containers
     # See https://github.com/Project-HAMi/HAMi/blob/v2.9.0/deployments/charts/hami/values.yaml
     # Each entry: {"name": "node-name", "operatingmode": "hami-core", "devicesplitcount": N, ...}
     nodeConfiguration:
