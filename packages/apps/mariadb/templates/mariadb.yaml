@@ -64,6 +64,17 @@ spec:
     labels:
       "policy.cozystack.io/allow-to-apiserver": "true"
 
+  # Works around MariaDB/mariadb-docker#722 until every image in versions.yaml
+  # carries #723; files/entrypoint-tls-shim.sh says when to drop this.
+  command:
+  - bash
+  - -c
+  - {{ .Files.Get "files/entrypoint-tls-bootstrap.sh" | toJson }}
+  - entrypoint-tls-bootstrap
+  env:
+  - name: COZYSTACK_ENTRYPOINT_TLS_SHIM
+    value: {{ .Files.Get "files/entrypoint-tls-shim.sh" | trimSuffix "\n" | toJson }}
+
   metrics:
     enabled: true
     exporter:

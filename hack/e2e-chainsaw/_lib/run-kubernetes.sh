@@ -182,7 +182,7 @@ cozy_wait_etcd_reaped() {
   local release="kubernetes-$1"
   local _timeout="${2:-180}"
   local _deadline=$(( $(date +%s) + _timeout ))
-  local _left
+  local _left _seen=""
   while :; do
     # Each query exits the subshell on failure by hand: errexit is off inside a
     # function its caller runs under ||, which cozy_cleanup does. A query that
@@ -201,9 +201,16 @@ cozy_wait_etcd_reaped() {
       echo "» ${release} etcd, DataStore, PVCs and Secrets are gone"
       return 0
     fi
+    # The pass that crosses the deadline can fail on its first read, which
+    # leaves only "(a query failed)". Remember the last pass that read
+    # everything so the error still names what was left.
+    case "${_left}" in
+      *"(a query failed)") ;;
+      *) _seen="${_left}" ;;
+    esac
     if [ "$(date +%s)" -ge "${_deadline}" ]; then
       echo "» ERROR: ${release} etcd leftovers after ${_timeout}s:" >&2
-      printf '%s\n' "${_left}" | sed 's/^/  etcd-leftover: /' >&2
+      printf '%s\n' "${_seen:+${_seen}$'\n'}${_left}" | awk 'NF && !seen[$0]++' | sed 's/^/  etcd-leftover: /' >&2
       return 1
     fi
     sleep 5
