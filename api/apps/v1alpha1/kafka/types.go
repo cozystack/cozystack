@@ -27,7 +27,10 @@ type ConfigSpec struct {
 	// Kafka version to deploy. Upgrade-only: once a cluster's KRaft metadata is at a given version, Strimzi refuses an in-place downgrade, so lowering this on a running cluster (e.g. v4.3 back to v4.2) leaves the Kafka CR stuck in a reconcile error. Pick the target version at creation and only ever raise it.
 	// +kubebuilder:default:="v4.3"
 	Version Version `json:"version"`
-	// Users allowed on the external listener. Each key `<name>` (lowercase letters, digits and `-`) becomes the SCRAM-SHA-512 username `<release>.<name>`, where `<release>` is `kafka-<application name>`, and its generated password is written to the Secret of the same name (keys `password` and `sasl.jaas.config`). Every user can read and write every topic.
+	// Accept only clients that authenticate with SCRAM-SHA-512 as one of the `users`, on the internal listeners (9092 and 9093) too, and allow each user only what its `acls` allow. When false, the internal listeners accept any client without a password, and every client can read and write every topic. Turning it on for a running cluster restarts the brokers one by one, and clients without credentials stop connecting: create their `users` and hand out the passwords first, then set this together with the `acls`.
+	// +kubebuilder:default:=false
+	RequireAuthentication bool `json:"requireAuthentication"`
+	// Users that can authenticate: on the external listener, and on every listener with `requireAuthentication`. Each key `<name>` (lowercase letters, digits and `-`) becomes the SCRAM-SHA-512 username `<release>.<name>`, where `<release>` is `kafka-<application name>`, and its generated password is written to the Secret of the same name (keys `password` and `sasl.jaas.config`). Without `requireAuthentication` every user can read and write every topic.
 	// +kubebuilder:default:={}
 	Users map[string]User `json:"users,omitempty"`
 	// Topics configuration.
@@ -40,6 +43,17 @@ type ConfigSpec struct {
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=63
 	SchedulingClass string `json:"schedulingClass"`
+}
+
+type ACL struct {
+	// Name of the topic, consumer group or transactional id, its prefix when `patternType` is `prefix`, or `*` for all. Required unless `resource` is `cluster`.
+	Name string `json:"name,omitempty"`
+	// Operations the rule allows. A consumer needs `Read` on its topics and on its group, a producer `Write` on its topics.
+	Operations []ACLOperation `json:"operations,omitempty"`
+	// `literal` (the default) matches the name exactly, `prefix` every name that starts with it.
+	PatternType ACLPatternType `json:"patternType,omitempty"`
+	// Kind of resource the rule covers.
+	Resource ACLResource `json:"resource"`
 }
 
 type Kafka struct {
@@ -95,7 +109,18 @@ type Topic struct {
 }
 
 type User struct {
+	// Access rules of the user. Used only with `requireAuthentication`, and a user without rules is then denied everything.
+	Acls []ACL `json:"acls,omitempty"`
 }
+
+// +kubebuilder:validation:Enum="Read";"Write";"Create";"Delete";"Alter";"Describe";"ClusterAction";"AlterConfigs";"DescribeConfigs";"IdempotentWrite";"All"
+type ACLOperation string
+
+// +kubebuilder:validation:Enum="literal";"prefix"
+type ACLPatternType string
+
+// +kubebuilder:validation:Enum="topic";"group";"cluster";"transactionalId"
+type ACLResource string
 
 // +kubebuilder:validation:Enum="t1.nano";"t1.micro";"t1.small";"t1.medium";"t1.large";"t1.xlarge";"t1.2xlarge";"t1.4xlarge";"c1.nano";"c1.micro";"c1.small";"c1.medium";"c1.large";"c1.xlarge";"c1.2xlarge";"c1.4xlarge";"s1.nano";"s1.micro";"s1.small";"s1.medium";"s1.large";"s1.xlarge";"s1.2xlarge";"s1.4xlarge";"u1.nano";"u1.micro";"u1.small";"u1.medium";"u1.large";"u1.xlarge";"u1.2xlarge";"u1.4xlarge";"m1.nano";"m1.micro";"m1.small";"m1.medium";"m1.large";"m1.xlarge";"m1.2xlarge";"m1.4xlarge";"nano";"micro";"small";"medium";"large";"xlarge";"2xlarge"
 type ResourcesPreset string

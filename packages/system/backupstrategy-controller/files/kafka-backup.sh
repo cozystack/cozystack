@@ -134,6 +134,23 @@ if [ "${MODE}" = cleanup ]; then
   esac
 fi
 
+# A cluster with requireAuthentication lets no anonymous client in. Its chart
+# then creates a user for this Job, whose login line arrives here; without one
+# the cluster takes the Job as it is.
+CLIENT=()
+if [ -n "${KAFKA_JAAS_CONFIG:-}" ]; then
+  client_file=$(mktemp)
+  printf 'security.protocol=SASL_PLAINTEXT\nsasl.mechanism=SCRAM-SHA-512\nsasl.jaas.config=%s\n' \
+    "${KAFKA_JAAS_CONFIG}" > "${client_file}"
+  CLIENT=(--command-config "${client_file}")
+fi
+# kafka topics|configs [args...] runs that CLI against the cluster.
+kafka() {
+  local tool=$1
+  shift
+  "${BIN}/kafka-${tool}.sh" --bootstrap-server "${BOOTSTRAP}" ${CLIENT[@]+"${CLIENT[@]}"} "$@"
+}
+
 # Extract PartitionCount / ReplicationFactor from a --describe summary line;
 # empty output means an unparsable describe.
 describe_field() { printf '%s' "$1" | grep -oE "$2: [0-9]+" | awk '{print $2}'; }
@@ -143,7 +160,7 @@ if [ "${MODE}" = backup ]; then
   # Fail closed: a failed --list must abort, not read as "no topics" and upload
   # an empty backup that reports success. An empty list after a SUCCESSFUL call
   # is a legitimate "no user topics" state.
-  if ! all=$("${BIN}"/kafka-topics.sh --bootstrap-server "${BOOTSTRAP}" --list --exclude-internal); then
+  if ! all=$(kafka topics --list --exclude-internal); then
     echo "cannot list topics on ${BOOTSTRAP}" >&2; exit 1
   fi
   : > "${file}"
@@ -156,7 +173,7 @@ if [ "${MODE}" = backup ]; then
     # "audit.events" would also match "audit-events". Wrap the name in \Q...\E
     # so it matches exactly the one topic (a missing topic still yields exit 1 /
     # empty, preserved).
-    if ! desc=$("${BIN}"/kafka-topics.sh --bootstrap-server "${BOOTSTRAP}" --describe --topic "\Q${t}\E"); then
+    if ! desc=$(kafka topics --describe --topic "\Q${t}\E"); then
       echo "cannot describe topic ${t}" >&2; exit 1
     fi
     line=${desc%%$'\n'*}
@@ -168,7 +185,7 @@ if [ "${MODE}" = backup ]; then
     # ("  key=value sensitive=... synonyms=..."), so a value that contains a
     # comma stays in its own tab-separated field — the comma-joined "Configs:"
     # summary cannot be split unambiguously.
-    if ! cfgout=$("${BIN}"/kafka-configs.sh --bootstrap-server "${BOOTSTRAP}" --describe --entity-type topics --entity-name "${t}"); then
+    if ! cfgout=$(kafka configs --describe --entity-type topics --entity-name "${t}"); then
       echo "cannot describe configs for ${t}" >&2; exit 1
     fi
     # Fail closed like the --list guard: grep exit 1 is "no non-default configs"
@@ -198,7 +215,7 @@ else
   # for both, and the distinguishing text goes to stdout). --list instead fails
   # the whole restore when the broker is unreachable, so a transient outage is
   # never misread as "absent" and routed into --create.
-  if ! live=$("${BIN}"/kafka-topics.sh --bootstrap-server "${BOOTSTRAP}" --list); then
+  if ! live=$(kafka topics --list); then
     echo "cannot list topics on ${BOOTSTRAP}" >&2; exit 1
   fi
   # Redirect (not a pipe) so an exit inside aborts the whole script.
@@ -220,7 +237,7 @@ else
       # list, which pipefail turns into a false "not found" that misroutes an
       # existing topic into --create.
       if grep -qxF -- "${t}" <<<"${live}"; then
-        if ! desc=$("${BIN}"/kafka-topics.sh --bootstrap-server "${BOOTSTRAP}" --describe --topic "\Q${t}\E"); then
+        if ! desc=$(kafka topics --describe --topic "\Q${t}\E"); then
           echo "cannot describe existing topic ${t}" >&2; exit 1
         fi
         line=${desc%%$'\n'*}
@@ -236,12 +253,12 @@ else
           echo "topic ${t}: replication factor differs (live=${lrf} backup=${rf}); cannot reconcile" >&2; exit 1
         fi
         if [ "${lp}" -lt "${parts}" ]; then
-          "${BIN}"/kafka-topics.sh --bootstrap-server "${BOOTSTRAP}" --alter --topic "\Q${t}\E" --partitions "${parts}"
+          kafka topics --alter --topic "\Q${t}\E" --partitions "${parts}"
         elif [ "${lp}" -gt "${parts}" ]; then
           echo "topic ${t}: live has ${lp} partitions, backup ${parts}; Kafka cannot decrease partitions" >&2; exit 1
         fi
       else
-        "${BIN}"/kafka-topics.sh --bootstrap-server "${BOOTSTRAP}" --create --topic "${t}" --partitions "${parts}" --replication-factor "${rf}"
+        kafka topics --create --topic "${t}" --partitions "${parts}" --replication-factor "${rf}"
       fi
       echo "  topic ${t}: partitions=${parts} rf=${rf}"
       ;;
@@ -272,7 +289,7 @@ else
         *,*) add="${k}=[${v}]" ;;
         *)   add="${k}=${v}" ;;
       esac
-      "${BIN}"/kafka-configs.sh --bootstrap-server "${BOOTSTRAP}" --alter --entity-type topics --entity-name "${t}" --add-config "${add}"
+      kafka configs --alter --entity-type topics --entity-name "${t}" --add-config "${add}"
       echo "    config ${t}: ${k}"
       ;;
     *)

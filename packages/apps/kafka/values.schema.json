@@ -32,12 +32,73 @@
         "v4.2"
       ]
     },
+    "requireAuthentication": {
+      "description": "Accept only clients that authenticate with SCRAM-SHA-512 as one of the `users`, on the internal listeners (9092 and 9093) too, and allow each user only what its `acls` allow. When false, the internal listeners accept any client without a password, and every client can read and write every topic. Turning it on for a running cluster restarts the brokers one by one, and clients without credentials stop connecting: create their `users` and hand out the passwords first, then set this together with the `acls`.",
+      "type": "boolean",
+      "default": false
+    },
     "users": {
-      "description": "Users allowed on the external listener. Each key `\u003cname\u003e` (lowercase letters, digits and `-`) becomes the SCRAM-SHA-512 username `\u003crelease\u003e.\u003cname\u003e`, where `\u003crelease\u003e` is `kafka-\u003capplication name\u003e`, and its generated password is written to the Secret of the same name (keys `password` and `sasl.jaas.config`). Every user can read and write every topic.",
+      "description": "Users that can authenticate: on the external listener, and on every listener with `requireAuthentication`. Each key `\u003cname\u003e` (lowercase letters, digits and `-`) becomes the SCRAM-SHA-512 username `\u003crelease\u003e.\u003cname\u003e`, where `\u003crelease\u003e` is `kafka-\u003capplication name\u003e`, and its generated password is written to the Secret of the same name (keys `password` and `sasl.jaas.config`). Without `requireAuthentication` every user can read and write every topic.",
       "type": "object",
       "default": {},
       "additionalProperties": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "acls": {
+            "description": "Access rules of the user. Used only with `requireAuthentication`, and a user without rules is then denied everything.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "resource"
+              ],
+              "properties": {
+                "name": {
+                  "description": "Name of the topic, consumer group or transactional id, its prefix when `patternType` is `prefix`, or `*` for all. Required unless `resource` is `cluster`.",
+                  "type": "string"
+                },
+                "operations": {
+                  "description": "Operations the rule allows. A consumer needs `Read` on its topics and on its group, a producer `Write` on its topics.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "Read",
+                      "Write",
+                      "Create",
+                      "Delete",
+                      "Alter",
+                      "Describe",
+                      "ClusterAction",
+                      "AlterConfigs",
+                      "DescribeConfigs",
+                      "IdempotentWrite",
+                      "All"
+                    ]
+                  }
+                },
+                "patternType": {
+                  "description": "`literal` (the default) matches the name exactly, `prefix` every name that starts with it.",
+                  "type": "string",
+                  "enum": [
+                    "literal",
+                    "prefix"
+                  ]
+                },
+                "resource": {
+                  "description": "Kind of resource the rule covers.",
+                  "type": "string",
+                  "enum": [
+                    "topic",
+                    "group",
+                    "cluster",
+                    "transactionalId"
+                  ]
+                }
+              }
+            }
+          }
+        }
       }
     },
     "topics": {
