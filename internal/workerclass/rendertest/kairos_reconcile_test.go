@@ -277,7 +277,7 @@ func TestTheJobAppliesNothingWhenARuntimeAddressIsNotAnIP(t *testing.T) {
 // resolver answers with, not by the ClusterIP, and the tenant's own endpoint
 // has to advertise that VIP too.
 func TestAPoolInsideAVPCWritesTheAPIServerVIPAndAdvertisesIt(t *testing.T) {
-	job := renderReconcileJob(t, "      network: {name: myvpc}")
+	job := renderReconcileJob(t, "      vpc: {name: myvpc}")
 	job.stub(t, "sleep", "exit 0\n")
 	for _, parent := range []string{"virtualprivatecloud-myvpc", ""} {
 		t.Run("parent="+parent, func(t *testing.T) {

@@ -36,7 +36,7 @@ tests:
       # command, which is what makes this separator load-bearing.
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: "kubectl delete secret -n \\S+[\\s\\\\]+mariadb-test-metrics-password mariadb-test-repl-password[\\s\\\\]+mariadb-test\\.ca-tls mariadb-test\\.tls --ignore-not-found"
+          pattern: "kubectl delete secret -n \\S+[\\s\\\\]+mariadb-test-metrics-password mariadb-test-repl-password[\\s\\\\]+mariadb-test-agent-auth[\\s\\\\]+mariadb-test\\.ca-tls mariadb-test\\.tls --ignore-not-found"
 
   - it: "cleanup Job fails (exits non-zero) when a real delete error occurs, so orphaned resources don't pass silently"
     documentSelector:
@@ -102,6 +102,7 @@ tests:
             resourceNames:
               - mariadb-test-metrics-password
               - mariadb-test-repl-password
+              - mariadb-test-agent-auth
               - mariadb-test.ca-tls
               - mariadb-test.tls
             verbs: ["get", "delete"]

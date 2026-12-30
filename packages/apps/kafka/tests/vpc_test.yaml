@@ -1,0 +1,228 @@
+suite: vpc puts Kafka in a VPC
+
+templates:
+  - templates/kafka.yaml
+
+release:
+  name: kafka-test
+  namespace: tenant-test
+
+tests:
+  - it: annotates the pods and the Services the nodes and clients address them by
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    asserts:
+      - equal:
+          path: spec.kafka.template.pod.metadata.annotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.kafka.template.bootstrapService.metadata.annotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.kafka.template.brokersService.metadata.annotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - notExists:
+          path: spec.kafka.template.perPodService
+      - notExists:
+          path: spec.entityOperator.template.pod.metadata.annotations
+
+  - it: annotates the Services of the external listener
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      external: true
+      vpc:
+        name: net-a
+    asserts:
+      - equal:
+          path: spec.kafka.template.externalBootstrapService.metadata.annotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+      - equal:
+          path: spec.kafka.template.perPodService.metadata.annotations
+          value:
+            sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+
+  - it: points the nodes at the VPC's endpoint for the Kubernetes API
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    asserts:
+      - equal:
+          path: spec.kafka.template.kafkaContainer.env
+          value:
+            - name: KUBERNETES_SERVICE_HOST
+              value: kubernetes.default.svc
+
+  - it: attaches the pods, and not the Services, to SecurityGroups
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+        securityGroups: [mq, monitored]
+    asserts:
+      - equal:
+          path: spec.kafka.template.pod.metadata.annotations["sdn.cozystack.io/security-groups"]
+          value: mq,monitored
+      - notExists:
+          path: spec.kafka.template.brokersService.metadata.annotations["sdn.cozystack.io/security-groups"]
+
+  - it: leaves the cluster on the default network without vpc
+    asserts:
+      - notExists:
+          path: spec.kafka.template.pod.metadata.annotations
+      - notExists:
+          path: spec.kafka.template.bootstrapService
+      - notExists:
+          path: spec.kafka.template.brokersService
+      - notExists:
+          path: spec.kafka.template.kafkaContainer
+
+  - it: refuses a VPC on a cluster without cozyplane
+    set:
+      vpc:
+        name: net-a
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not serve sdn.cozystack.io"
+
+  - it: refuses a VPC that has no endpoint for the Kubernetes API
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "sdn.cozystack.io/v1alpha1/VPC":
+          gvr:
+            group: sdn.cozystack.io
+            version: v1alpha1
+            resource: vpcs
+          namespaced: true
+        "sdn.cozystack.io/v1alpha1/VPCEndpoint":
+          gvr:
+            group: sdn.cozystack.io
+            version: v1alpha1
+            resource: vpcendpoints
+          namespaced: true
+      objects:
+        - apiVersion: sdn.cozystack.io/v1alpha1
+          kind: VPC
+          metadata:
+            name: virtualprivatecloud-net-a
+            namespace: tenant-test
+    asserts:
+      - failedTemplate:
+          errorPattern: "VirtualPrivateCloud net-a has no endpoint for it: set endpoints.kubernetesAPI"
+
+  - it: accepts a VPC that has the endpoint
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "sdn.cozystack.io/v1alpha1/VPC":
+          gvr:
+            group: sdn.cozystack.io
+            version: v1alpha1
+            resource: vpcs
+          namespaced: true
+        "sdn.cozystack.io/v1alpha1/VPCEndpoint":
+          gvr:
+            group: sdn.cozystack.io
+            version: v1alpha1
+            resource: vpcendpoints
+          namespaced: true
+      objects:
+        - apiVersion: sdn.cozystack.io/v1alpha1
+          kind: VPC
+          metadata:
+            name: virtualprivatecloud-net-a
+            namespace: tenant-test
+        - apiVersion: sdn.cozystack.io/v1alpha1
+          kind: VPCEndpoint
+          metadata:
+            name: virtualprivatecloud-net-a-kube-apiserver
+            namespace: tenant-test
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses moving a running cluster into a VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "kafka.strimzi.io/v1/Kafka":
+          gvr:
+            group: kafka.strimzi.io
+            version: v1
+            resource: kafkas
+          namespaced: true
+      objects:
+        - apiVersion: kafka.strimzi.io/v1
+          kind: Kafka
+          metadata:
+            name: kafka-test
+            namespace: tenant-test
+          spec:
+            kafka:
+              template:
+                pod:
+                  metadata:
+                    labels: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: "can only be set when the application is created: it runs on the default network and this change asks for it to run in VirtualPrivateCloud net-a"
+
+  - it: keeps a running cluster in its VPC
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "kafka.strimzi.io/v1/Kafka":
+          gvr:
+            group: kafka.strimzi.io
+            version: v1
+            resource: kafkas
+          namespaced: true
+      objects:
+        - apiVersion: kafka.strimzi.io/v1
+          kind: Kafka
+          metadata:
+            name: kafka-test
+            namespace: tenant-test
+          spec:
+            kafka:
+              template:
+                pod:
+                  metadata:
+                    annotations:
+                      sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+    asserts:
+      - notFailedTemplate: {}

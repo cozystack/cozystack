@@ -22,9 +22,9 @@ import (
 // On the cozyplane networking variant a VM keeps its VPC address and MAC
 // through PortClaims rather than through OVN pod annotations. The vm-instance
 // chart renders one claim per network: the claim of the pod interface
-// (spec.primaryNetwork) is named after the VM, that of each entry in
-// spec.networks gets a name of its own, and each points at the VPC of its
-// network. cozyplane pins the identity in status.ip/status.mac
+// (spec.primaryInterface) is named after the VM, that of each entry in
+// spec.additionalInterfaces gets a name of its own, and each points at the VPC
+// of its interface. cozyplane pins the identity in status.ip/status.mac
 // at first bind, and a claim created with spec.ip/spec.mac pins exactly those.
 // The chart never sets spec.ip/spec.mac, so a claim Velero recreates would get
 // a fresh identity; the restore writes the recorded one into its spec instead.
@@ -53,46 +53,61 @@ const (
 type portClaimResource struct {
 	// Name of the PortClaim.
 	Name string `json:"name"`
-	// Network is the VMInstance network (spec.primaryNetwork.name or
-	// spec.networks[].name) the claim serves.
+	// Network is the VirtualPrivateCloud (vpc.name of the interface) the claim
+	// serves.
 	Network string `json:"network"`
 	IP      string `json:"ip,omitempty"`
 	MAC     string `json:"mac,omitempty"`
 	// Pinned records that the VMInstance values at backup time set
-	// ip for this network: the address is the user's, and the
+	// the interface's ip: the address is the user's, and the
 	// restored values name it again. A Backup taken before this was recorded
 	// reads as not pinned.
 	Pinned bool `json:"pinned,omitempty"`
 }
 
-// vmNetwork is a VMInstance's spec.primaryNetwork or an entry of its
-// spec.networks.
+// vmNetwork is the VirtualPrivateCloud of one interface of a VMInstance.
 type vmNetwork struct {
 	Name string
 	// IP is the address the values pin, empty to let the network assign one.
 	IP string
 }
 
-// vmNetworks returns the networks of a VMInstance, that of the pod interface
-// first: spec.primaryNetwork, then spec.networks. A VMInstance from before
-// primaryNetwork existed has none, and the first entry of its networks is the
-// pod interface. spec.subnets is the deprecated spelling of networks the chart
-// still falls back to.
+// vmNetworks returns the VPCs a VMInstance's interfaces attach to, that of
+// the pod interface (spec.primaryInterface) first, then those of
+// spec.additionalInterfaces. An interface on the default network or on a
+// NetworkAttachmentDefinition has no PortClaim and is left out.
+//
+// A VM whose values the platform's migration 73 has not moved yet, such as one
+// with a suspended release, still names its VPCs in primaryNetwork, networks or
+// subnets. They are read too: a claim is matched by its VPC, so which interface
+// an entry stands for does not matter, and without them the backup would record
+// no identity for the VM.
 func vmNetworks(app *unstructured.Unstructured) []vmNetwork {
-	list, found, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
-	if !found || len(list) == 0 {
-		list, _, _ = unstructured.NestedSlice(app.Object, "spec", "subnets")
+	var interfaces []any
+	if primary, found, _ := unstructured.NestedMap(app.Object, "spec", "primaryInterface"); found {
+		interfaces = append(interfaces, primary)
 	}
-	if primary, ok, _ := unstructured.NestedMap(app.Object, "spec", "primaryNetwork"); ok {
-		list = append([]any{primary}, list...)
+	additional, _, _ := unstructured.NestedSlice(app.Object, "spec", "additionalInterfaces")
+	interfaces = append(interfaces, additional...)
+	if primary, found, _ := unstructured.NestedMap(app.Object, "spec", "primaryNetwork"); found {
+		interfaces = append(interfaces, primary)
 	}
+	legacy, _, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
+	if len(legacy) == 0 {
+		legacy, _, _ = unstructured.NestedSlice(app.Object, "spec", "subnets")
+	}
+	interfaces = append(interfaces, legacy...)
 	var networks []vmNetwork
-	for _, item := range list {
+	for _, item := range interfaces {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if name, ok := m["name"].(string); ok && name != "" {
+		name, _, _ := unstructured.NestedString(m, "vpc", "name")
+		if name == "" {
+			name, _ = m["name"].(string)
+		}
+		if name != "" {
 			ip, _ := m["ip"].(string)
 			networks = append(networks, vmNetwork{Name: name, IP: ip})
 		}

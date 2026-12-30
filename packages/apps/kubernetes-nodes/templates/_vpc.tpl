@@ -10,7 +10,7 @@ if ! PARENT_VPC=$(kubectl -n "$NS" get svc "$RELEASE" -o jsonpath='{.metadata.an
   exit 1
 fi
 if [ "$PARENT_VPC" != {{ .vpc | quote }} ]; then
-  echo "[$(date -u +%H:%M:%S)] network.name must match the parent Kubernetes cluster's network: the control plane of ${RELEASE} is in VPC '${PARENT_VPC}', this pool asks for '{{ .vpc }}'"
+  echo "[$(date -u +%H:%M:%S)] vpc.name must match the parent Kubernetes cluster's VPC: the control plane of ${RELEASE} is in VPC '${PARENT_VPC}', this pool asks for '{{ .vpc }}'"
   exit 1
 fi
 {{- if .vpc }}

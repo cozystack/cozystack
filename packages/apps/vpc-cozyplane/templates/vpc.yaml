@@ -71,3 +71,19 @@ spec:
   ingress:
     loadBalancer: {{ .Values.gateway.ingressLoadBalancer }}
 {{- end }}
+{{- if .Values.endpoints.kubernetesAPI }}
+---
+# Names the kube-apiserver EndpointService of the cozyplane-endpoints package.
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: VPCEndpoint
+metadata:
+  name: {{ .Release.Name }}-kube-apiserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    cozystack.io/vpcName: {{ .Release.Name }}
+    cozystack.io/tenantName: {{ .Release.Namespace }}
+spec:
+  vpcRef:
+    name: {{ .Release.Name }}
+  endpointServiceName: kube-apiserver
+{{- end }}

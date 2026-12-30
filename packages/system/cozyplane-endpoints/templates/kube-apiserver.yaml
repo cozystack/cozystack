@@ -1,0 +1,11 @@
+# The Kubernetes API, for the applications whose pods call it: PostgreSQL and
+# Kafka. A VPC gets an address for it through a VPCEndpoint that names this
+# offer, which the VPC application creates with endpoints.kubernetesAPI.
+apiVersion: sdn.cozystack.io/v1alpha1
+kind: EndpointService
+metadata:
+  name: kube-apiserver
+spec:
+  serviceRef:
+    namespace: default
+    name: kubernetes

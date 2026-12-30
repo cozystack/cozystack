@@ -266,7 +266,7 @@
       "sdn.cozystack.io/v1alpha1/VPC"
     ],
     "values": {
-      "network": {
+      "vpc": {
         "name": "myvpc"
       }
     }
@@ -277,10 +277,10 @@
       "sdn.cozystack.io/v1alpha1/VPC"
     ],
     "values": {
-      "network": {
-        "name": "myvpc"
-      },
-      "routeTable": "to-internet"
+      "vpc": {
+        "name": "myvpc",
+        "routeTable": "to-internet"
+      }
     }
   },
   {

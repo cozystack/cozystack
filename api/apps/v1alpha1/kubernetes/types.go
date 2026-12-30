@@ -38,7 +38,7 @@ type ConfigSpec struct {
 	Substrate string `json:"substrate"`
 	// Runs the whole cluster inside a cozyplane VPC: the control plane, its etcd, and, through the same value on each KubernetesNodes pool, the worker VMs. Set it when the cluster is created; it cannot be changed afterwards. Requires the cozyplane networking variant, `substrate: kubevirt` and the cluster's own etcd.
 	// +kubebuilder:default:={}
-	Network Network `json:"network,omitempty"`
+	Vpc VPC `json:"vpc,omitempty"`
 	// Proxmox substrate settings.
 	// +kubebuilder:default:={}
 	Proxmox Proxmox `json:"proxmox"`
@@ -243,15 +243,6 @@ type MonitoringAgentsAddon struct {
 	ValuesOverride k8sRuntime.RawExtension `json:"valuesOverride"`
 }
 
-type Network struct {
-	// Name of the VirtualPrivateCloud (without the "virtualprivatecloud-" prefix) in this namespace
-	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
-	Name string `json:"name,omitempty"`
-	// Names of the cozyplane SecurityGroups, in that VirtualPrivateCloud, that the control plane and etcd pods are attached to; cozyplane takes at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists, so the groups have to admit what the cluster itself needs: its pods to each other, the API, konnectivity and trustd ports, and etcd from the management cluster's pod network. Set it when the cluster is created, together with `name`; it cannot be changed afterwards. Give each KubernetesNodes pool the same value.
-	SecurityGroups []string `json:"securityGroups,omitempty"`
-}
-
 type OIDC struct {
 	// Tenant-supplied AuthenticationConfiguration; consumed only when `mode: CustomConfig`.
 	// +kubebuilder:default:={}
@@ -379,6 +370,15 @@ type Scheduler struct {
 	// Preset if `resources` omitted.
 	// +kubebuilder:default:="t1.micro"
 	ResourcesPreset ResourcesPreset `json:"resourcesPreset"`
+}
+
+type VPC struct {
+	// Name of a VirtualPrivateCloud in this namespace
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	Name string `json:"name,omitempty"`
+	// Names of the cozyplane SecurityGroups, in that VirtualPrivateCloud, that the control plane and etcd pods are attached to; cozyplane takes at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists, so the groups have to admit what the cluster itself needs: its pods to each other, the API, konnectivity and trustd ports, and etcd from the management cluster's pod network. Set it when the cluster is created, together with `name`; it cannot be changed afterwards. Give each KubernetesNodes pool the same value.
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 }
 
 type VeleroAddon struct {

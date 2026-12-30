@@ -56,25 +56,32 @@ func testPortClaim(ns, name, release, network, ip, mac string) *unstructured.Uns
 	return pc
 }
 
-func testVMInstance(ns, name string, networks ...string) *unstructured.Unstructured {
-	nets := []any{}
-	for _, n := range networks {
-		nets = append(nets, map[string]any{"name": n})
+// testVMInstance returns a VMInstance whose pod interface is in the first of
+// vpcs and whose additional interfaces are in the rest.
+func testVMInstance(ns, name string, vpcs ...string) *unstructured.Unstructured {
+	spec := map[string]any{"disks": []any{map[string]any{"name": "system"}}}
+	additional := []any{}
+	for i, n := range vpcs {
+		iface := map[string]any{"vpc": map[string]any{"name": n}}
+		if i == 0 {
+			spec["primaryInterface"] = iface
+			continue
+		}
+		additional = append(additional, iface)
 	}
+	spec["additionalInterfaces"] = additional
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps.cozystack.io/v1alpha1",
 		"kind":       "VMInstance",
 		"metadata":   map[string]any{"name": name, "namespace": ns},
-		"spec": map[string]any{
-			"disks":    []any{map[string]any{"name": "system"}},
-			"networks": nets,
-		},
+		"spec":       spec,
 	}}
 }
 
 // The primary claim is named after the VM, a secondary one may carry a hashed
 // name; both are found by release label and matched to their network by VPC,
-// in the order of spec.networks. Another VM's claim and a claim that pinned
+// the pod interface's first. An interface on a NetworkAttachmentDefinition has
+// no claim. Another VM's claim and a claim that pinned
 // nothing yet are left out.
 func TestCollectPortClaims_MatchesClaimsToNetworks(t *testing.T) {
 	ns := "tenant-root"
@@ -89,9 +96,10 @@ func TestCollectPortClaims_MatchesClaimsToNetworks(t *testing.T) {
 
 	// The values pin the address of "back" and leave "front" to the network.
 	app := testVMInstance(ns, "test", "front", "back", "idle")
-	nets, _, _ := unstructured.NestedSlice(app.Object, "spec", "networks")
-	nets[1].(map[string]any)["ip"] = "10.1.0.7"
-	_ = unstructured.SetNestedSlice(app.Object, nets, "spec", "networks")
+	nets, _, _ := unstructured.NestedSlice(app.Object, "spec", "additionalInterfaces")
+	nets[0].(map[string]any)["ip"] = "10.1.0.7"
+	nets = append(nets, map[string]any{"networkAttachment": "front"})
+	_ = unstructured.SetNestedSlice(app.Object, nets, "spec", "additionalInterfaces")
 
 	got, err := r.collectPortClaims(context.Background(), app, ns)
 	if err != nil {
@@ -103,6 +111,57 @@ func TestCollectPortClaims_MatchesClaimsToNetworks(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("collectPortClaims = %+v, want %+v", got, want)
+	}
+}
+
+// A further address on an interface is a child claim in the same VPC as its
+// parent. It never stands in for the interface's own claim, whichever of the
+// two the list returns last.
+func TestCollectPortClaims_SkipsChildClaims(t *testing.T) {
+	ns := "tenant-root"
+	release := vmNamePrefix + "test"
+	parent := testPortClaim(ns, release, release, "front", "10.0.0.5", "02:00:00:00:00:01")
+	child := testPortClaim(ns, release+".front.web", release, "front", "10.0.0.6", "02:00:00:00:00:01")
+	_ = unstructured.SetNestedField(child.Object, "10.0.0.6", "spec", "ip")
+	_ = unstructured.SetNestedField(child.Object, release, "spec", "parentRef", "name")
+	want := []portClaimResource{{Name: release, Network: "front", IP: "10.0.0.5", MAC: "02:00:00:00:00:01"}}
+
+	for _, items := range [][]unstructured.Unstructured{{*parent, *child}, {*child, *parent}} {
+		dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds())
+		dc.PrependReactor("list", "portclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
+			list := &unstructured.UnstructuredList{Items: items}
+			list.SetAPIVersion("sdn.cozystack.io/v1alpha1")
+			list.SetKind("PortClaimList")
+			return true, list, nil
+		})
+		r := &BackupJobReconciler{Interface: dc}
+		got, err := r.collectPortClaims(context.Background(), testVMInstance(ns, "test", "front"), ns)
+		if err != nil {
+			t.Fatalf("collectPortClaims: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s listed last: collectPortClaims = %+v, want %+v", items[1].GetName(), got, want)
+		}
+	}
+}
+
+// A VM backed up before the platform moved its values to primaryInterface and
+// additionalInterfaces keeps its recorded identity.
+func TestVMNetworks_ReadsValuesNotMovedYet(t *testing.T) {
+	want := []vmNetwork{{Name: "front", IP: "10.0.0.5"}, {Name: "back"}}
+	front := map[string]any{"name": "front", "ip": "10.0.0.5"}
+	back := map[string]any{"name": "back"}
+	for name, spec := range map[string]map[string]any{
+		"networks":       {"networks": []any{front, back}, "primaryInterface": map[string]any{}},
+		"subnets":        {"networks": []any{}, "subnets": []any{front, back}},
+		"primaryNetwork": {"primaryNetwork": front, "networks": []any{back}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := vmNetworks(&unstructured.Unstructured{Object: map[string]any{"spec": spec}})
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("vmNetworks = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 
@@ -386,7 +445,7 @@ func TestCreateResourceModifiersConfigMap_RestoreOverRestoredClaimsKeepsTheMark(
 	}
 }
 
-// A claim whose address the backed-up values pinned (networks[].ip) is the
+// A claim whose address the backed-up values pinned (the interface's ip) is the
 // user's: the restored values name it again and the chart must keep guarding
 // it, so the restore leaves it without the mark, whether Velero creates the claim or
 // updates a live one. The unpinned claim next to it is marked either way.
@@ -435,76 +494,6 @@ func TestCreateResourceModifiersConfigMap_PinnedClaimGetsNoMark(t *testing.T) {
 				t.Errorf("pinned claim spec = %+v, want %s/%s", patch.Spec, pinned.IP, pinned.MAC)
 			}
 		})
-	}
-}
-
-// A VM in a VPC names its pod network in spec.primaryNetwork, and networks
-// lists only the additional interfaces. Both identities are recorded, also for
-// a VM that has the pod network alone.
-func TestCollectPortClaims_PrimaryNetwork(t *testing.T) {
-	ns := "tenant-root"
-	release := vmNamePrefix + "test"
-	front := testPortClaim(ns, release, release, "front", "10.0.0.5", "02:00:00:00:00:01")
-	back := testPortClaim(ns, release+".back", release, "back", "10.1.0.7", "02:00:00:00:00:02")
-	wantFront := portClaimResource{Name: release, Network: "front", IP: "10.0.0.5", MAC: "02:00:00:00:00:01"}
-	wantBack := portClaimResource{Name: release + ".back", Network: "back", IP: "10.1.0.7", MAC: "02:00:00:00:00:02"}
-	pinned := wantFront
-	pinned.Pinned = true
-
-	for _, tc := range []struct {
-		name     string
-		primary  map[string]any
-		networks []string
-		want     []portClaimResource
-	}{
-		{"primary and additional", map[string]any{"name": "front"}, []string{"back"}, []portClaimResource{wantFront, wantBack}},
-		{"primary alone", map[string]any{"name": "front"}, nil, []portClaimResource{wantFront}},
-		{"primary with a pinned address", map[string]any{"name": "front", "ip": "10.0.0.5"}, nil, []portClaimResource{pinned}},
-		{"empty primary", map[string]any{}, []string{"back"}, []portClaimResource{wantBack}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			app := testVMInstance(ns, "test", tc.networks...)
-			_ = unstructured.SetNestedMap(app.Object, tc.primary, "spec", "primaryNetwork")
-			r := &BackupJobReconciler{Interface: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds(), front.DeepCopy(), back.DeepCopy())}
-			got, err := r.collectPortClaims(context.Background(), app, ns)
-			if err != nil {
-				t.Fatalf("collectPortClaims: %v", err)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("collectPortClaims = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-}
-
-// A further address on an interface is a child claim in the same VPC as its
-// parent. It never stands in for the interface's own claim, whichever of the
-// two the list returns last.
-func TestCollectPortClaims_SkipsChildClaims(t *testing.T) {
-	ns := "tenant-root"
-	release := vmNamePrefix + "test"
-	parent := testPortClaim(ns, release, release, "front", "10.0.0.5", "02:00:00:00:00:01")
-	child := testPortClaim(ns, release+".front.web", release, "front", "10.0.0.6", "02:00:00:00:00:01")
-	_ = unstructured.SetNestedField(child.Object, "10.0.0.6", "spec", "ip")
-	_ = unstructured.SetNestedField(child.Object, release, "spec", "parentRef", "name")
-	want := []portClaimResource{{Name: release, Network: "front", IP: "10.0.0.5", MAC: "02:00:00:00:00:01"}}
-
-	for _, items := range [][]unstructured.Unstructured{{*parent, *child}, {*child, *parent}} {
-		dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds())
-		dc.PrependReactor("list", "portclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
-			list := &unstructured.UnstructuredList{Items: items}
-			list.SetAPIVersion("sdn.cozystack.io/v1alpha1")
-			list.SetKind("PortClaimList")
-			return true, list, nil
-		})
-		r := &BackupJobReconciler{Interface: dc}
-		got, err := r.collectPortClaims(context.Background(), testVMInstance(ns, "test", "front"), ns)
-		if err != nil {
-			t.Fatalf("collectPortClaims: %v", err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s listed last: collectPortClaims = %+v, want %+v", items[1].GetName(), got, want)
-		}
 	}
 }
 

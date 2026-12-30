@@ -1,6 +1,6 @@
 suite: a VM pins its address in a cozyplane VPC through PortClaim.spec.ip
 
-# networks[i].ip becomes the spec.ip of the PortClaim that holds the VM's
+# An interface's ip becomes the spec.ip of the PortClaim that holds the VM's
 # interface in that VPC. cozyplane's API server accepts only a canonical IP
 # there and keeps the claim's spec immutable; its CNI then refuses an address
 # outside the VPC's first range, below its first usable address, or held by
@@ -32,8 +32,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: 10.20.0.15
     asserts:
       - equal:
@@ -51,8 +52,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: one
+      primaryInterface:
+        vpc:
+          name: one
         ip: fd00:20::15
     asserts:
       - hasDocuments:
@@ -67,26 +69,13 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: ""
     asserts:
       - notExists:
           path: spec.ip
-
-  - it: takes the address from the deprecated subnets too
-    template: templates/portclaim.yaml
-    capabilities:
-      apiVersions:
-        - sdn.cozystack.io/v1alpha1/VPC
-    set:
-      primaryNetwork:
-        name: mynet
-        ip: 10.20.0.15
-    asserts:
-      - equal:
-          path: spec.ip
-          value: 10.20.0.15
 
   - it: refuses a string that is no IP address
     template: templates/vm.yaml
@@ -94,12 +83,13 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: vm-one
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.ip \(vm-one\) must be an IPv4 or IPv6 address'
+          errorPattern: 'primaryInterface\.ip \(vm-one\) must be an IPv4 or IPv6 address'
 
   - it: refuses an address with a prefix length
     template: templates/vm.yaml
@@ -107,12 +97,13 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: one
+      primaryInterface:
+        vpc:
+          name: one
         ip: 10.20.0.15/24
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.ip \(10\.20\.0\.15/24\) must be an IPv4 or IPv6 address'
+          errorPattern: 'primaryInterface\.ip \(10\.20\.0\.15/24\) must be an IPv4 or IPv6 address'
 
   - it: refuses an IPv4 address with leading zeros, which cozyplane cannot parse
     template: templates/vm.yaml
@@ -120,12 +111,13 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: 10.20.0.015
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.ip \(10\.20\.0\.015\) must be an IPv4 or IPv6 address'
+          errorPattern: 'primaryInterface\.ip \(10\.20\.0\.015\) must be an IPv4 or IPv6 address'
 
   # cozyplane's API server compares the address with Go's own rendering of it,
   # so a valid but differently written IPv6 address would fail the upgrade.
@@ -135,12 +127,13 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: FD00:20:0:0:0:0:0:015
     asserts:
       - failedTemplate:
-          errorPattern: 'primaryNetwork\.ip \(FD00:20:0:0:0:0:0:015\) must be written in canonical form, as fd00:20::15'
+          errorPattern: 'primaryInterface\.ip \(FD00:20:0:0:0:0:0:015\) must be written in canonical form, as fd00:20::15'
 
   - it: refuses an IPv4-mapped address and names its IPv4 form
     template: templates/vm.yaml
@@ -148,8 +141,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: ::ffff:10.20.0.15
     asserts:
       - failedTemplate:
@@ -161,8 +155,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: 2001:db8:0:0:1::1
     asserts:
       - failedTemplate:
@@ -174,8 +169,9 @@ tests:
       apiVersions:
         - sdn.cozystack.io/v1alpha1/VPC
     set:
-      primaryNetwork:
-        name: mynet
+      primaryInterface:
+        vpc:
+          name: mynet
         ip: 2001:db8::1:0:0:1
     asserts:
       - notFailedTemplate: {}
@@ -185,29 +181,29 @@ tests:
   - it: refuses an address outside the cozyplane variant
     template: templates/vm.yaml
     set:
-      networks:
-        - name: mynet
+      additionalInterfaces:
+        - networkAttachment: mynet
           ip: 10.20.0.15
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.ip \(10\.20\.0\.15\) pins the VM''s address in VirtualPrivateCloud "mynet" through a cozyplane PortClaim, but the cluster does not serve sdn\.cozystack\.io'
+          errorPattern: 'additionalInterfaces\[0\]\.ip \(10\.20\.0\.15\) pins the VM''s address in VirtualPrivateCloud "mynet" through a cozyplane PortClaim, but the cluster does not serve sdn\.cozystack\.io'
 
   - it: refuses extra addresses outside the cozyplane variant
     template: templates/vm.yaml
     set:
-      networks:
-        - name: mynet
+      additionalInterfaces:
+        - networkAttachment: mynet
           extraAddresses:
             - name: web
               ip: 10.20.0.8
     asserts:
       - failedTemplate:
-          errorPattern: 'networks\[0\]\.extraAddresses adds addresses .* but the cluster does not serve sdn\.cozystack\.io'
+          errorPattern: 'additionalInterfaces\[0\]\.extraAddresses adds addresses .* but the cluster does not serve sdn\.cozystack\.io'
 
-  - it: renders networks without an address outside the cozyplane variant
+  - it: renders additional interfaces without an address outside the cozyplane variant
     template: templates/vm.yaml
     set:
-      networks:
-        - name: mynet
+      additionalInterfaces:
+        - networkAttachment: mynet
     asserts:
       - notFailedTemplate: {}
