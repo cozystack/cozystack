@@ -1,3 +1,16 @@
+{{- /* A load balancer that forwards to node ports reaches the VM through a TCP
+node port on the node's own address. cozy-proxy matches on the Service address
+and serves no node ports, so the Service stays with the cluster's own proxy,
+and a method that needs the address delivered cannot work at all. */}}
+{{- $forwardsToNodePorts := and .Values.external (eq (include "cozy-lib.network.loadBalancerForwardsToNodePorts" $) "true") }}
+{{- if $forwardsToNodePorts }}
+{{-   if eq .Values.externalMethod "WholeIP" }}
+{{-     fail "externalMethod WholeIP is not available on this cluster: its load balancer forwards to node ports and never delivers the VM's address. Use externalMethod PortList with the TCP ports to expose in externalPorts" }}
+{{-   end }}
+{{-   if not .Values.externalPorts }}
+{{-     fail "externalPorts is empty: this cluster's load balancer forwards to node ports, so external access needs at least one TCP port listed; set external to false to expose nothing" }}
+{{-   end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -6,7 +19,7 @@ metadata:
   labels:
     apps.cozystack.io/user-service: "true"
     {{- include "virtual-machine.labels" . | nindent 4 }}
-{{- if .Values.external }}
+{{- if and .Values.external (not $forwardsToNodePorts) }}
     service.kubernetes.io/service-proxy-name: "cozy-proxy"
   annotations:
     networking.cozystack.io/wholeIP: {{ ternary "true" "false" (eq .Values.externalMethod "WholeIP") | quote }}
@@ -18,7 +31,7 @@ spec:
   type: {{ ternary "LoadBalancer" "ClusterIP" .Values.external }}
 {{- if .Values.external }}
   externalTrafficPolicy: Local
-    {{- if ((include "cozy-lib.network.disableLoadBalancerNodePorts" $) | fromYaml) }}
+    {{- if and (not $forwardsToNodePorts) ((include "cozy-lib.network.disableLoadBalancerNodePorts" $) | fromYaml) }}
   allocateLoadBalancerNodePorts: false
     {{- end }}
 {{- else }}

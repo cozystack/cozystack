@@ -75,7 +75,10 @@ tests:
           path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.cozyProxyContractImplemented
           value: false
 
-  - it: allocates node ports when Hetzner RobotLB is enabled
+  # The declaration follows cozy-proxy alone: attachment addresses come from
+  # IPAddressClaims, bound in-tree by MetalLB's driver, and MetalLB delivers
+  # them to the address cozy-proxy matches on.
+  - it: allocates node ports and keeps the declaration when cozystack.hetzner-robotlb replaces MetalLB
     set:
       bundles:
         system:
@@ -83,6 +86,8 @@ tests:
           variant: isp-full
         enabledPackages:
           - cozystack.hetzner-robotlb
+        disabledPackages:
+          - cozystack.metallb
     documentSelector:
       path: metadata.name
       value: cozystack.cozystack-engine
@@ -90,6 +95,75 @@ tests:
       - equal:
           path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.allocateLoadBalancerNodePorts
           value: true
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.cozyProxyContractImplemented
+          value: true
+
+  # An attachment's Service has no class by default, so hetzner-robotlb serves
+  # it beside MetalLB and needs its node ports.
+  - it: allocates node ports when cozystack.hetzner-robotlb runs beside MetalLB and its address driver
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        enabledPackages:
+          - cozystack.hetzner-robotlb
+          - cozystack.address-controller
+          - cozystack.metallb-iad
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.allocateLoadBalancerNodePorts
+          value: true
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.cozyProxyContractImplemented
+          value: true
+
+  - it: follows an explicit forwardsToNodePorts true and keeps the declaration on isp-slim with cozy-proxy
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-slim
+        enabledPackages:
+          - cozystack.cozy-proxy
+      networking:
+        loadBalancer:
+          forwardsToNodePorts: true
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.allocateLoadBalancerNodePorts
+          value: true
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.cozyProxyContractImplemented
+          value: true
+
+  - it: follows an explicit forwardsToNodePorts false beside cozystack.hetzner-robotlb
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        enabledPackages:
+          - cozystack.hetzner-robotlb
+        disabledPackages:
+          - cozystack.metallb
+      networking:
+        loadBalancer:
+          forwardsToNodePorts: false
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.cozystack-controller.values.cozystackController.endpointAttachments.allocateLoadBalancerNodePorts
+          value: false
 
   - it: keeps the telemetry opt-out beside the declaration
     set:

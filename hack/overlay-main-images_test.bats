@@ -337,6 +337,44 @@ provider_overlay_fixture() {
   rm -rf "$w"
 }
 
+@test "an edited or rebuilt package takes main's pin of a disk pulled by tag it holds bare" {
+  root=$(pwd)
+  w=$(mktemp -d)
+  mkdir -p "$w/packages/apps/kn/images" "$w/main/apps/kn/images"
+  # <file> <committed ref> <main's ref> <whose ref the overlay must leave>.
+  # Only the first is a disk main has and the committed ref does not pin; the
+  # others are another disk, a pinned one, one main has not stamped, and an
+  # image pulled by digest.
+  cat > "$w/cases" <<'EOF'
+same ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aa ci.example.org/kairos-worker:v1.35.6-aa@sha256:11 main
+other-tag ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-bb ci.example.org/kairos-worker:v1.35.6-aa@sha256:22 committed
+pinned ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aa@sha256:33 ci.example.org/kairos-worker:v1.35.6-aa@sha256:44 committed
+unstamped ghcr.io/cozystack/cozystack/kairos-worker:v1.35.6-aa ci.example.org/kairos-worker:v1.35.6-aa committed
+by-digest ghcr.io/cozystack/cozystack/other:v1 ci.example.org/other:v1@sha256:55 committed
+EOF
+  cd "$w"
+  # A fork's disk job succeeds without stamping the ref, so a rebuilt package can
+  # hold a bare one too.
+  for mode in edited rebuilt; do
+    while read -r name committed main whose; do
+      printf '%s\n' "$committed" > "packages/apps/kn/images/$name.tag"
+      printf '%s\n' "$main" > "main/apps/kn/images/$name.tag"
+    done < cases
+    case $mode in
+      edited) "$root/hack/overlay-main-images.sh" main '[]' 'packages/apps/kn' ;;
+      rebuilt) "$root/hack/overlay-main-images.sh" main '["packages/apps/kn"]' ;;
+    esac
+    while read -r name committed main whose; do
+      want=$committed
+      if [ "$whose" = main ]; then want=$main; fi
+      got=$(cat "packages/apps/kn/images/$name.tag")
+      [ "$got" = "$want" ] || { echo "$mode $name: got $got, want $want" >&2; exit 1; }
+    done < cases
+  done
+  cd "$root"
+  rm -rf "$w"
+}
+
 @test "recognizes a --…-image= arg line (no @sha256, no image key) as an image ref" {
   root=$(pwd)
   w=$(mktemp -d)

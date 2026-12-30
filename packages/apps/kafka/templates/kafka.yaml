@@ -23,6 +23,15 @@
 {{- $showExternal := .Values.external -}}
 {{- $kafkaVersion := include "kafka.versionMap" . -}}
 {{- $entityOperatorMemory := "512Mi" -}}
+{{- /* Nodes and clients address the nodes by the per-pod names of the brokers
+     Service, and clients start from the bootstrap Service, so the VPC
+     annotation goes on the pods and on those Services alike. The entity
+     operator stays on the default network, from where it reaches the nodes at
+     their pod addresses. */ -}}
+{{- $vpcAnnotation := include "cozy-lib.vpc.annotation" $ -}}
+{{- $liveKafka := lookup "kafka.strimzi.io/v1" "Kafka" .Release.Namespace .Release.Name -}}
+{{- include "cozy-lib.vpc.validate" (list $ $liveKafka (dig "spec" "kafka" "template" "pod" "metadata" "annotations" "sdn.cozystack.io/vpc" "" ($liveKafka | default dict))) -}}
+{{- include "cozy-lib.vpc.requireKubernetesAPI" $ -}}
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka
 metadata:
@@ -80,6 +89,36 @@ spec:
             # The nodes read their certificates from Secrets through the
             # Kubernetes API (Strimzi's strimzisecrets config provider).
             policy.cozystack.io/allow-to-apiserver: "true"
+          {{- with include "cozy-lib.vpc.podAnnotations" $ }}
+          annotations:
+            {{- . | nindent 12 }}
+          {{- end }}
+      {{- with $vpcAnnotation }}
+      {{- /* In a VPC the API answers on the VPC's endpoint, under the Service's
+           name, not on the cluster address kubelet puts in this variable. */}}
+      kafkaContainer:
+        env:
+          - name: KUBERNETES_SERVICE_HOST
+            value: {{ include "cozy-lib.vpc.kubernetesAPIHost" $ }}
+      bootstrapService:
+        metadata:
+          annotations:
+            {{- . | nindent 12 }}
+      brokersService:
+        metadata:
+          annotations:
+            {{- . | nindent 12 }}
+      {{- if $showExternal }}
+      externalBootstrapService:
+        metadata:
+          annotations:
+            {{- . | nindent 12 }}
+      perPodService:
+        metadata:
+          annotations:
+            {{- . | nindent 12 }}
+      {{- end }}
+      {{- end }}
     metricsConfig:
       type: jmxPrometheusExporter
       valueFrom:

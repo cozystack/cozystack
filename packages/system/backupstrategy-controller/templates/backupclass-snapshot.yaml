@@ -1,0 +1,29 @@
+{{/*
+  A class of its own rather than routes in cozy-default: a snapshot stays in
+  the storage it was taken from, so it is not a backup, and the platform
+  default class must not route to it. Behind snapshot.enabled, and not behind
+  the CRD: once an administrator turns snapshots on, the class tenants see
+  does not wait for it.
+*/}}
+{{- if .Values.snapshot.enabled }}
+apiVersion: backups.cozystack.io/v1alpha1
+kind: BackupClass
+metadata:
+  name: snapshot
+spec:
+  strategies:
+    - application:
+        apiGroup: apps.cozystack.io
+        kind: VMInstance
+      strategyRef:
+        apiGroup: strategy.backups.cozystack.io
+        kind: Snapshot
+        name: cozy-default-snapshot
+    - application:
+        apiGroup: apps.cozystack.io
+        kind: VMDisk
+      strategyRef:
+        apiGroup: strategy.backups.cozystack.io
+        kind: Snapshot
+        name: cozy-default-snapshot
+{{- end }}

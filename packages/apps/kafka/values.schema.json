@@ -12,6 +12,29 @@
       "type": "boolean",
       "default": false
     },
+    "vpc": {
+      "description": "VirtualPrivateCloud the Kafka pods run in. The Services of the cluster get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. The pods call the Kubernetes API, so the VirtualPrivateCloud needs `endpoints.kubernetesAPI`, and SecurityGroups the pods are in have to let them reach that endpoint. With `external: true` the VPC must also admit load balancer traffic (`gateway.ingressLoadBalancer`). Needs the cozyplane networking variant.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "name": {
+          "description": "Name of a VirtualPrivateCloud in this namespace.",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "x-cozystack-options": {
+            "source": "network"
+          }
+        },
+        "securityGroups": {
+          "description": "Names of SecurityGroups of that VirtualPrivateCloud to attach the pods to, at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists. The groups have to admit what the application needs: its pods to each other, its clients, and the cluster's pod range, from which the operator and monitoring connect. Can be changed later; the operator may restart the pods to apply it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "tls": {
       "description": "TLS configuration. Strimzi manages the cluster PKI automatically (no cert-manager is involved for this chart): the operator auto-creates `\u003crelease\u003e-cluster-ca-cert` and `\u003crelease\u003e-clients-ca-cert` secrets, both exposed for client trust setup. The internal TLS listener on 9093 is always on; this toggle only controls the external listener on 9094.",
       "type": "object",

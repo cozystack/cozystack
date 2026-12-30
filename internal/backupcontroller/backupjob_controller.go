@@ -40,6 +40,11 @@ type BackupJobReconciler struct {
 	// SetupWithManager.
 	APIReader client.Reader
 
+	// SnapshotsPerApplication is the most in-storage snapshots kept of one
+	// application; a BackupJob that would take another one fails. Zero sets no
+	// limit.
+	SnapshotsPerApplication int
+
 	// newS3ObjectLister overrides the S3 client used to measure artifact
 	// sizes; nil means a real minio client. Set by unit tests.
 	newS3ObjectLister func(conn s3Connection) (s3ObjectLister, error)
@@ -68,10 +73,10 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// re-running dispatch on every requeue, which would otherwise
 	// materialise cozy-backups-creds in tenant namespaces long after the
 	// BackupJob is done and pin needless work on the apiserver. A Failed
-	// one only has the failed Velero backups it left behind deleted.
+	// one only has what its run left behind deleted.
 	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
-		logger.V(1).Info("BackupJob already terminal, cleaning up its Velero Backups", "phase", j.Status.Phase)
-		return r.deleteFailedJobVeleroBackups(ctx, j)
+		logger.V(1).Info("BackupJob already terminal, cleaning up what its run left behind", "phase", j.Status.Phase)
+		return r.sweepFailedJob(ctx, j)
 	}
 	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseSucceeded {
 		logger.V(1).Info("BackupJob already terminal, skipping", "phase", j.Status.Phase)
@@ -194,8 +199,10 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// SourceSecretMalformed are operator-visible misconfigurations that
 	// will not self-heal — fail terminally so the tenant gets a clear
 	// message.
-	if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
-		return r.handleProjectionError(ctx, j, err)
+	if strategyUsesBucket(strategyRef.Kind) {
+		if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
+			return r.handleProjectionError(ctx, j, err)
+		}
 	}
 
 	logger.Info("processing BackupJob", "backupjob", j.Name, "strategyKind", strategyRef.Kind, "backupClassName", j.Spec.BackupClassName)
@@ -224,6 +231,8 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.reconcileKafka(ctx, j, resolved)
 	case strategyv1alpha1.KubernetesStrategyKind:
 		return r.reconcileKubernetes(ctx, j, resolved)
+	case strategyv1alpha1.SnapshotStrategyKind:
+		return r.reconcileSnapshot(ctx, j, resolved)
 	default:
 		logger.V(1).Info("BackupJob resolved StrategyRef.Kind not supported, skipping",
 			"backupjob", j.Name,
@@ -251,7 +260,28 @@ func supportedBackupStrategyKinds() []string {
 		strategyv1alpha1.RedisStrategyKind,
 		strategyv1alpha1.KafkaStrategyKind,
 		strategyv1alpha1.KubernetesStrategyKind,
+		strategyv1alpha1.SnapshotStrategyKind,
 	}
+}
+
+// strategyUsesBucket reports whether a strategy reads or writes S3 at all. A
+// Snapshot stays in the storage it was taken from, so a missing or malformed
+// bucket Secret must not stop it, and its namespace gets no credentials.
+func strategyUsesBucket(kind string) bool {
+	return kind != strategyv1alpha1.SnapshotStrategyKind
+}
+
+// sweepFailedJob removes what the run of a Failed job left behind. The class
+// may have changed or gone since the job failed, so it does not say which
+// driver ran; both cleanups are offered the job, and each removes only what
+// carries this job's identity.
+func (r *BackupJobReconciler) sweepFailedJob(ctx context.Context, j *backupsv1alpha1.BackupJob) (ctrl.Result, error) {
+	snapshotErr := r.deleteFailedJobSnapshot(ctx, j)
+	result, err := r.deleteFailedJobVeleroBackups(ctx, j)
+	if err := errors.Join(snapshotErr, err); err != nil {
+		return ctrl.Result{}, err
+	}
+	return result, nil
 }
 
 // SetupWithManager registers our controller with the Manager and sets up watches.
