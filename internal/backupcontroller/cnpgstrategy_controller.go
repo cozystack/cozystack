@@ -72,6 +72,7 @@ const (
 	cnpgClusterNameKey     = "cnpg.io/cluster-name"
 	cnpgS3SecretRefKey     = "cnpg.io/s3-secret-ref"
 	cnpgMajorVersionKey    = "cnpg.io/major-version"
+	cnpgEndWALKey          = "cnpg.io/end-wal"
 	cnpgArchiveAccessKey   = "cnpg.io/archive-access"
 
 	// Annotation the postgres chart renders on the Cluster from
@@ -91,12 +92,11 @@ const (
 	// Cluster + PVCs for it. Subsequent reconciles skip the purge step.
 	restoreCondTargetPurged = "TargetPurged"
 
-	// Condition Type recorded on a RestoreJob while we wait for the source
-	// Cluster's LastArchivedWAL to reach the Backup's EndWal. Without this
-	// gate the in-place purge can race the source primary's archive_command
-	// and ship the destructive Cluster+PVC delete before the WALs needed to
-	// replay the backup land in object storage - recovery pods then loop
-	// with "WAL not found" and the source data is gone with the PVC.
+	// Condition Type recorded on a RestoreJob while we wait for the last WAL
+	// file of its backup to appear in the archive. Without this gate the
+	// in-place purge deletes the Cluster before that file is shipped:
+	// recovery pods then loop with "WAL not found" and the source data is
+	// gone with the PVC.
 	restoreCondWALArchiveReady = "WALArchiveReady"
 
 	// Condition Type recorded on a RestoreJob when the chart-rendered
@@ -140,21 +140,11 @@ const (
 	// would fail restores that a slightly longer one rides out.
 	cnpgBootstrapDisableGrace = 30 * time.Minute
 
-	// Wall-clock cap on how long the WALArchiveReady gate can stay False
-	// before the RestoreJob is marked Failed. The gate fires before the
-	// destructive purge to confirm the backup's endWal is in object
-	// storage; if the source's lastArchivedWAL never advances, WAL
-	// archiving on the source is broken (no barman-cloud plugin wired on
-	// the Cluster, S3 outage, bad credentials, etc.) - waiting longer won't
-	// fix it. This is independent of cnpgDefaultRestoreDeadline because
-	// archive lag and recovery time scale with completely different
-	// inputs: the gate clears in seconds for any healthy cluster
-	// regardless of DB size, while pg_basebackup download + WAL replay
-	// time scales linearly with the data and is what restoreTimeoutSeconds
-	// covers. Failing fast here surfaces the real misconfiguration to
-	// the user instead of burning the whole 30-minute restore budget on
-	// a problem that won't self-resolve.
-	cnpgWALArchiveDeadline = 3 * time.Minute
+	// How long a restore waits for the last WAL file of its backup to appear
+	// in the archive before it is marked Failed. The wait comes before the
+	// destructive purge. It is as long as the one a new backup gets: a backup
+	// from a controller that did not wait can still be shipping that file.
+	cnpgWALArchiveDeadline = cnpgClosingWALDeadline
 
 	// Both constants below couple to CNPG/PostgreSQL internals. Verified
 	// against CNPG 1.28.1 + barman-cloud plugin (postgresql:18.1) on a test
@@ -512,6 +502,12 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 	attemptedAt := metav1.Now()
 	attachment, err := r.applyClusterPluginBackup(ctx, j.Namespace, clusterName, rendered, serverName, existingBackup != nil || awaitingRollout, writeDestination, j.Name, j.UID)
 	if err != nil {
+		if apierrors.IsNotFound(err) && existingBackup != nil {
+			// Only a delete leaves a Backup without its Cluster. The WAL that
+			// was not archived is gone with it.
+			return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
+				"cnpg.io/Cluster %s/%s was deleted before its backup was stored in full", j.Namespace, clusterName))
+		}
 		if apierrors.IsNotFound(err) {
 			// HelmRelease has not yet rendered the Cluster (fresh app, or
 			// the operator restart wiped its informer cache). Surface the
@@ -729,6 +725,9 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		// between the backup and this pass.
 		if destination.ServerName != "" {
 			serverName = destination.ServerName
+		}
+		if archived, result, err := r.waitForCNPGClosingWAL(ctx, j, cnpgBackup, cnpgProbeStore(&rendered.BarmanObjectStore, destination), serverName); !archived {
+			return result, err
 		}
 		artifact, err := r.createCNPGBackupArtifact(ctx, j, resolved, cnpgBackup, clusterName, serverName, attachment.flavor, attachment.imageName, destination, rendered, app)
 		if err != nil {
@@ -1468,8 +1467,13 @@ func (r *BackupJobReconciler) ensureCNPGBackup(ctx context.Context, j *backupsv1
 			Annotations: annotations,
 		},
 		Spec: cnpgtypes.BackupSpec{
-			Method:              cnpgtypes.BackupMethodPlugin,
-			Cluster:             cnpgtypes.ClusterReference{Name: clusterName},
+			Method:  cnpgtypes.BackupMethodPlugin,
+			Cluster: cnpgtypes.ClusterReference{Name: clusterName},
+			// Ending a backup on the primary makes PostgreSQL close the WAL
+			// file the backup ends in, so it is archived right away. A
+			// standby cannot do that, and on an idle database the file could
+			// stay open for good.
+			Target:              cnpgtypes.BackupTargetPrimary,
 			PluginConfiguration: &cnpgtypes.BackupPluginConfiguration{Name: cnpgtypes.PluginName},
 		},
 	}
@@ -1890,6 +1894,9 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 	}
 	// Copied rather than read back at restore time: barman retention deletes
 	// the cnpg.io/Backup while the artifact can still be restored from.
+	if cnpgBackup.Status.EndWal != "" {
+		driverMD[cnpgEndWALKey] = cnpgBackup.Status.EndWal
+	}
 	if cnpgBackup.Status.MajorVersion > 0 {
 		driverMD[cnpgMajorVersionKey] = strconv.Itoa(cnpgBackup.Status.MajorVersion)
 	}
@@ -2169,63 +2176,80 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 				backup.Namespace, backup.Name, backupMajor, target.Namespace, target.AppName, targetMajor, targetApp.Spec.Version))
 		}
 
-		// Gate the destructive flow on the source cluster having shipped
-		// the backup's required WALs to object storage. archive_command runs
-		// on the source primary; once we delete the Cluster + PVCs, any
-		// unshipped WALs on the primary's pg_wal are gone for good and the
-		// recovery driver fails with "WAL not found" against the empty
-		// archive.
-		//
-		// The gate runs BEFORE patchPostgresAppForRestore: flipping
-		// bootstrap.enabled on the Postgres app triggers Flux to upgrade
-		// the HelmRelease, and CNPG admission rejects the live Cluster's
-		// bootstrap.initdb -> bootstrap.recovery swap with "Only one
-		// bootstrap". helm-controller then drops into an UpgradeFailed /
-		// RollbackFailed loop whose rollbacks strip the SSA-applied
-		// spec.plugins (and its ObjectStore) - which stops WAL archiving
-		// and pins lastArchivedWAL at "" forever. By gating before the
-		// patch, the HelmRelease stays untouched while we wait, the
-		// source primary keeps archiving, and the chart's failure-loop
-		// race only happens once we already have everything we need.
-		walReady, walMessage, err := r.cnpgBackupWALArchived(ctx, backup)
-		if err != nil {
-			return ctrl.Result{}, err
+		if !apiequality.Semantic.DeepEqual(sourceCredentials, rendered.BarmanObjectStore.S3Credentials) ||
+			!apiequality.Semantic.DeepEqual(sourceEndpointCA, rendered.BarmanObjectStore.EndpointCA) {
+			// The postgres chart renders a recovery only with a credentials
+			// Secret, so recorded access without one cannot restore.
+			missing := "it names no credentials Secret"
+			if sourceCredentials != nil && sourceCredentials.SecretRef.Name != "" {
+				missing, err = r.cnpgArchiveAccessMissing(ctx, target.Namespace, sourceCredentials, sourceEndpointCA)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			// The recorded access cannot work without its Secrets. The
+			// strategy's is what a restore used before the record existed, and
+			// credentials wider than one bucket can still read the old one.
+			// Both settings fall back together: once part of what was
+			// recorded is missing or unusable, the strategy's pair is the
+			// one known to belong together.
+			if missing != "" {
+				r.Recorder.Eventf(restoreJob, corev1.EventTypeWarning, "RecordedArchiveAccessUnavailable",
+					"the access Backup %s/%s was written with is unusable (%s); reaching its archive with the strategy's instead",
+					backup.Namespace, backup.Name, missing)
+				sourceCredentials, sourceEndpointCA = rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA
+			}
 		}
-		if !walReady {
-			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
-				Type:    restoreCondWALArchiveReady,
-				Status:  metav1.ConditionFalse,
-				Reason:  "WaitingForArchive",
-				Message: walMessage,
-			})
-			if err := r.Status().Update(ctx, restoreJob); err != nil {
+		// The two waits below end before anything of the target is touched. Once
+		// the app carries this restore's server name the Cluster is already
+		// being replaced, and stopping there would leave it half-deleted.
+		//
+		// They also run before patchPostgresAppForRestore: with
+		// bootstrap.enabled flipped, Flux upgrades the HelmRelease against the
+		// live Cluster, CloudNativePG refuses the second bootstrap method, and
+		// the rollbacks strip the plugin that archives the WAL waited for.
+		if targetApp.Spec.Bootstrap.NewServerName != restoredServerName(clusterName, restoreJob.UID) {
+			archive := rendered.BarmanObjectStore.DeepCopy()
+			archive.DestinationPath, archive.EndpointURL = sourceDestinationPath, sourceEndpointURL
+			archive.S3Credentials, archive.EndpointCA = sourceCredentials, sourceEndpointCA
+			walState, walMessage, err := r.cnpgBackupWAL(ctx, backup, archive)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
-			// Fail fast if the gate has been False past the dedicated
-			// archive deadline. apimeta.SetStatusCondition only
-			// touches LastTransitionTime when Status changes, so once
-			// the in-memory slice has been updated by the call above
-			// it carries the same persisted timestamp that an operator
-			// inspecting the CR would see - the elapsed window
-			// measures from the first observation, and a gate that
-			// briefly cleared then re-failed gets a fresh budget.
-			walDeadline := options.effectiveWALArchiveDeadline()
-			if cond := apimeta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondWALArchiveReady); cond != nil &&
-				time.Since(cond.LastTransitionTime.Time) > walDeadline {
-				return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
-					"WAL archive did not catch up to the backup endWal within %s: %s "+
-						"(check that the source cnpg.io/Cluster has the barman-cloud plugin wired - spec.plugins referencing an ObjectStore - and is shipping WALs to object storage; override via spec.options.walArchiveTimeoutSeconds)",
-					walDeadline, walMessage))
+			if walState == cnpgWALMissing {
+				apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+					Type:    restoreCondWALArchiveReady,
+					Status:  metav1.ConditionFalse,
+					Reason:  "WaitingForArchive",
+					Message: walMessage,
+				})
+				if err := r.Status().Update(ctx, restoreJob); err != nil {
+					return ctrl.Result{}, err
+				}
+				// SetStatusCondition moves LastTransitionTime only when the
+				// status changes, so the window counts from the first pass.
+				walDeadline := options.effectiveWALArchiveDeadline()
+				if cond := apimeta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondWALArchiveReady); cond != nil &&
+					time.Since(cond.LastTransitionTime.Time) > walDeadline {
+					// A previous pass may have suspended the HelmRelease and
+					// stopped before patching the app.
+					if err := r.resumeCNPGRestoreOwnSuspend(ctx, target.Namespace, postgresAppPrefix+target.AppName, restoreJob.UID); err != nil {
+						return ctrl.Result{}, err
+					}
+					return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+						"the backup cannot be restored after %s of waiting: %s; the target was left untouched (override via spec.options.walArchiveTimeoutSeconds)",
+						walDeadline, walMessage))
+				}
+				return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
 			}
-			return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
-		}
-		if !apimeta.IsStatusConditionTrue(restoreJob.Status.Conditions, restoreCondWALArchiveReady) {
-			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
-				Type:    restoreCondWALArchiveReady,
-				Status:  metav1.ConditionTrue,
-				Reason:  "ArchiveCaughtUp",
-				Message: walMessage,
-			})
+			apimeta.SetStatusCondition(&restoreJob.Status.Conditions, closingWALCondition(restoreCondWALArchiveReady, walState, walMessage))
+			finished, err := r.waitForTargetCNPGBackups(ctx, restoreJob, target.Namespace, clusterName)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !finished {
+				return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+			}
 		}
 		// Suspending a HelmRelease stops helm-controller from starting
 		// a new action but does not abort one already running. A copy
@@ -2299,30 +2323,6 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 		if backupID == "" {
 			logger.Info("restore does not pin its base backup; the barman-cloud plugin picks one from the catalog",
 				"backup", backup.Name, "recoveryTime", options.RecoveryTime)
-		}
-		if !apiequality.Semantic.DeepEqual(sourceCredentials, rendered.BarmanObjectStore.S3Credentials) ||
-			!apiequality.Semantic.DeepEqual(sourceEndpointCA, rendered.BarmanObjectStore.EndpointCA) {
-			// The postgres chart renders a recovery only with a credentials
-			// Secret, so recorded access without one cannot restore.
-			missing := "it names no credentials Secret"
-			if sourceCredentials != nil && sourceCredentials.SecretRef.Name != "" {
-				missing, err = r.cnpgArchiveAccessMissing(ctx, target.Namespace, sourceCredentials, sourceEndpointCA)
-				if err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			// The recorded access cannot work without its Secrets. The
-			// strategy's is what a restore used before the record existed, and
-			// credentials wider than one bucket can still read the old one.
-			// Both settings fall back together: once part of what was
-			// recorded is missing or unusable, the strategy's pair is the
-			// one known to belong together.
-			if missing != "" {
-				r.Recorder.Eventf(restoreJob, corev1.EventTypeWarning, "RecordedArchiveAccessUnavailable",
-					"the access Backup %s/%s was written with is unusable (%s); reaching its archive with the strategy's instead",
-					backup.Namespace, backup.Name, missing)
-				sourceCredentials, sourceEndpointCA = rendered.BarmanObjectStore.S3Credentials, rendered.BarmanObjectStore.EndpointCA
-			}
 		}
 		hrName := postgresAppPrefix + target.AppName
 		if err := r.setCNPGRestoreHRSuspended(ctx, target.Namespace, hrName, true, restoreJob.UID); err != nil {
@@ -2540,8 +2540,14 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 	// restore. The FATAL is used only to explain a failure the deadline has
 	// already declared. Tenants who want a fast rejection set a short
 	// spec.options.restoreTimeoutSeconds.
+	// Counted from the purge: the waits before it are bounded on their own and
+	// must not take the time the recovery needs.
 	deadline := options.effectiveRestoreDeadline()
-	if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+	recoverySince := restoreJob.Status.StartedAt
+	if purged := apimeta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondTargetPurged); purged != nil && purged.Status == metav1.ConditionTrue {
+		recoverySince = &purged.LastTransitionTime
+	}
+	if recoverySince != nil && time.Since(recoverySince.Time) > deadline {
 		classificationForbidden := false
 		if options.RecoveryTime != "" {
 			unreachable, pod, forbidden, uerr := r.recoveryTargetUnreachable(ctx, target.Namespace, clusterName)
@@ -3069,54 +3075,35 @@ func (r *RestoreJobReconciler) cnpgClusterFullyGone(ctx context.Context, namespa
 	return len(pvcList.Items) == 0, nil
 }
 
-// cnpgBackupWALArchived returns true once the underlying cnpg.io/Backup is
-// in a state that guarantees the closing WAL of the backup has been shipped
-// to object storage - i.e. the backup is restorable. CNPG's barman-cloud-
-// backup driver only flips Backup.status.phase to "completed" after it has
-// confirmed the post-stop WAL is archived, and only writes endWal when the
-// upload finished, so checking those two fields together is the most direct
-// signal we can get without re-implementing the archive verification ourselves.
+// cnpgBackupWAL looks for the last WAL file of the backup in the archive store
+// points at. The restore does it before it deletes the Cluster, whose volumes
+// may hold the only other copy.
 //
-// Why not Cluster.status.lastArchivedWAL: that field is not present on
-// CNPG 1.27.x cluster status (the available archive-related fields are
-// firstRecoverabilityPoint, firstRecoverabilityPointByMethod,
-// lastSuccessfulBackup{,ByMethod}, lastFailedBackup). An earlier version
-// of this gate read lastArchivedWAL and silently treated the missing field
-// as the empty string, so the gate never cleared even when archive was
-// healthy and the backup had completed. The Backup-CR signal is the same
-// invariant CNPG itself relies on internally and matches what tenants see
-// in `kubectl get backups.postgresql.cnpg.io` output.
-//
-// Conservative on missing data:
-//   - underlying cnpg.io/Backup gone (e.g., retention policy ran): treat
-//     as ready and let recovery surface a clearer error if the WALs are
-//     actually missing - retention drops backups whose WAL chain is no
-//     longer needed, so refusing to proceed would deadlock the restore.
-//   - cnpg.io/Backup carries an empty EndWal: treat as not-ready - we
-//     don't have a fix point to compare against, and recovery without a
-//     stable end WAL is unsafe.
-//   - cnpg.io/Backup has phase != "completed" (still running, mid-retry,
-//     or stuck in failed): treat as not-ready - the closing WAL may not
-//     be archived yet.
-func (r *RestoreJobReconciler) cnpgBackupWALArchived(ctx context.Context, backup *backupsv1alpha1.Backup) (bool, string, error) {
+// A cnpg.io/Backup that is gone, usually through retention, left that file's
+// name in the artifact. An artifact from a controller that did not record it
+// has nothing to check and goes on: waiting would never end.
+func (r *RestoreJobReconciler) cnpgBackupWAL(ctx context.Context, backup *backupsv1alpha1.Backup, store *strategyv1alpha1.BarmanObjectStoreTemplate) (cnpgWALState, string, error) {
 	backupName := backup.Spec.DriverMetadata[cnpgBackupNameKey]
 	if backupName == "" {
-		return false, "Backup driverMetadata is missing cnpg.io/backup-name", nil
+		return cnpgWALMissing, "Backup driverMetadata is missing cnpg.io/backup-name", nil
 	}
 	cnpgBackup := &cnpgtypes.Backup{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backupName}, cnpgBackup); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, fmt.Sprintf("cnpg.io/Backup %s/%s no longer exists; skipping archive gate", backup.Namespace, backupName), nil
+	endWal := backup.Spec.DriverMetadata[cnpgEndWALKey]
+	err := r.Get(ctx, types.NamespacedName{Namespace: backup.Namespace, Name: backupName}, cnpgBackup)
+	switch {
+	case apierrors.IsNotFound(err):
+		if endWal == "" {
+			return cnpgWALNotChecked, fmt.Sprintf("cnpg.io/Backup %s/%s no longer exists and its last WAL file was not recorded; the archive was not checked", backup.Namespace, backupName), nil
 		}
-		return false, "", err
+	case err != nil:
+		return cnpgWALMissing, "", err
+	case cnpgBackup.Status.Phase != cnpgBackupPhaseComplete:
+		return cnpgWALMissing, fmt.Sprintf("waiting for cnpg.io/Backup %s/%s to complete (current phase=%q)", backup.Namespace, backupName, cnpgBackup.Status.Phase), nil
+	default:
+		endWal = cnpgBackup.Status.EndWal
 	}
-	if phase := cnpgBackup.Status.Phase; phase != cnpgBackupPhaseComplete {
-		return false, fmt.Sprintf("waiting for cnpg.io/Backup %s/%s to complete (current phase=%q)", backup.Namespace, backupName, phase), nil
-	}
-	if cnpgBackup.Status.EndWal == "" {
-		return false, fmt.Sprintf("cnpg.io/Backup %s/%s has phase=completed but has not recorded status.endWal yet", backup.Namespace, backupName), nil
-	}
-	return true, fmt.Sprintf("cnpg.io/Backup %s/%s phase=completed, endWal=%q", backup.Namespace, backupName, cnpgBackup.Status.EndWal), nil
+	state, message, _ := r.objectStore().cnpgClosingWAL(ctx, backup.Namespace, store, backup.Spec.DriverMetadata[cnpgServerNameKey], endWal)
+	return state, message, nil
 }
 
 // cnpgSourceBackup returns the cnpg.io/Backup behind a Backup artifact, or
@@ -3623,14 +3610,10 @@ type CNPGRestoreOptions struct {
 	// +optional
 	RestoreTimeoutSeconds int64 `json:"restoreTimeoutSeconds,omitempty"`
 
-	// WALArchiveTimeoutSeconds caps the time the driver waits for the
-	// source Cluster's lastArchivedWAL to catch up to the backup's endWal
-	// before it marks the RestoreJob Failed. Zero or unset falls back to
-	// cnpgWALArchiveDeadline. Independent from RestoreTimeoutSeconds so
-	// big-DB restores keep their full recovery budget while a stuck
-	// archive_command surfaces fast - the gate clears in seconds for any
-	// healthy cluster regardless of DB size, so a long timeout here is
-	// almost always wrong.
+	// WALArchiveTimeoutSeconds caps the time the driver waits for the last
+	// WAL file of the backup to appear in the archive before it marks the
+	// RestoreJob Failed. Zero or unset falls back to cnpgWALArchiveDeadline.
+	// Independent from RestoreTimeoutSeconds, which bounds the recovery.
 	// +optional
 	WALArchiveTimeoutSeconds int64 `json:"walArchiveTimeoutSeconds,omitempty"`
 }

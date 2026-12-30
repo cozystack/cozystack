@@ -59,7 +59,7 @@ func newPendingBoundCNPGBackup(name string, created time.Time, phase string, lab
 			Labels:            labels,
 		},
 		Spec:   cnpgtypes.BackupSpec{Cluster: cnpgtypes.ClusterReference{Name: rolloutCluster}},
-		Status: cnpgtypes.BackupStatus{Phase: phase},
+		Status: cnpgtypes.BackupStatus{Phase: phase, EndWal: "000000010000000000000003"},
 	}
 }
 
@@ -96,7 +96,7 @@ func (f *cnpgRolloutFixture) setCNPGPhase(name, phase string) {
 	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: rolloutNS, Name: name}, b); err != nil {
 		f.t.Fatalf("get cnpg.io/Backup %s: %v", name, err)
 	}
-	b.Status.Phase = phase
+	b.Status.Phase, b.Status.EndWal = phase, "000000010000000000000003"
 	if err := f.c.Update(context.Background(), b); err != nil {
 		f.t.Fatalf("update cnpg.io/Backup %s: %v", name, err)
 	}

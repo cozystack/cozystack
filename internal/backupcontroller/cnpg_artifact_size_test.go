@@ -374,7 +374,7 @@ func TestReconcileCNPG_UnreadableBackupIsRetried(t *testing.T) {
 	}
 	ctx := context.Background()
 	completed := backups[0].DeepCopy()
-	completed.Status.Phase = cnpgBackupPhaseComplete
+	completed.Status.Phase, completed.Status.EndWal = cnpgBackupPhaseComplete, "000000010000000000000003"
 	completed.Status.BackupID = "20261021T100000"
 	if err := f.c.Update(ctx, completed); err != nil {
 		t.Fatalf("complete cnpg.io/Backup: %v", err)
@@ -436,7 +436,7 @@ func TestReconcileCNPG_RejectedCreateFailsTheJob(t *testing.T) {
 	}
 	ctx := context.Background()
 	completed := backups[0].DeepCopy()
-	completed.Status.Phase = cnpgBackupPhaseComplete
+	completed.Status.Phase, completed.Status.EndWal = cnpgBackupPhaseComplete, "000000010000000000000003"
 	if err := f.c.Update(ctx, completed); err != nil {
 		t.Fatalf("complete cnpg.io/Backup: %v", err)
 	}
