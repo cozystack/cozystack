@@ -2,6 +2,17 @@ altinity-clickhouse-operator:
   # templates/credentials.yaml creates the Secret instead.
   secret:
     create: false
+  # The variable itself is not used. The operator reads the Secret only at
+  # start, and the reference makes the pod wait until the Secret exists.
+  operator:
+    env: &credentialsRequired
+      - name: CREDENTIALS_REQUIRED
+        valueFrom:
+          secretKeyRef:
+            name: clickhouse-operator-credentials
+            key: username
+  metrics:
+    env: *credentialsRequired
   serviceMonitor:
     enabled: true
     clickhouseMetrics:

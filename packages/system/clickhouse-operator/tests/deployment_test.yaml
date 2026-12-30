@@ -1,0 +1,28 @@
+suite: clickhouse-operator Deployment
+
+# The Deployment includes the ConfigMap templates for its checksums.
+templates:
+  - charts/altinity-clickhouse-operator/templates/generated/*.yaml
+
+release:
+  name: clickhouse-operator
+  namespace: cozy-clickhouse-operator
+
+tests:
+  - it: starts neither container without the credentials Secret
+    template: charts/altinity-clickhouse-operator/templates/generated/Deployment-clickhouse-operator.yaml
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 2
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: &required
+            name: CREDENTIALS_REQUIRED
+            valueFrom:
+              secretKeyRef:
+                name: clickhouse-operator-credentials
+                key: username
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content: *required
