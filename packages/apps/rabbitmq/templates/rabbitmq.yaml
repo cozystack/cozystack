@@ -150,6 +150,10 @@ spec:
               {{- if not (dig "securityGroups" list ($.Values.vpc | default dict)) }}
               sdn.cozystack.io/security-groups: ""
               {{- end }}
+              {{- /* The same goes for a route table taken away. */}}
+              {{- with include "cozy-lib.vpc.clearedRouteTable" (list $ (dig "spec" "override" "statefulSet" "spec" "template" "metadata" "annotations" dict ($liveCluster | default dict))) }}
+              {{- . | nindent 14 }}
+              {{- end }}
             {{- end }}
 
   persistence:

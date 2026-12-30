@@ -61,6 +61,9 @@
 ## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 ## @x-cozystack-options {source: network}
 ## @field {[]string} [securityGroups] - Names of SecurityGroups of that VirtualPrivateCloud to attach the pods to, at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists. The groups have to admit what the application needs: its pods to each other, its clients, and the cluster's pod range, from which the operator and monitoring connect. Can be changed later; the operator may restart the pods to apply it.
+## @field {string} [routeTable] - Name of a cozyplane RouteTable of that VirtualPrivateCloud that routes what the pods send out of the VPC, such as backups to an S3 endpoint. Empty uses the VPC's default table. Requires `name`. A name no RouteTable of the VPC has leaves the pods with no routes out of the VPC until one exists. cozyplane reads the table when a pod is created. Can be set, changed or removed later; the operator then restarts the pods one at a time, the primary last.
+## @maxLength 253
+## @pattern ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
 
 ## @param {VPC} [vpc] - VirtualPrivateCloud the MongoDB pods run in. The Services of the replica sets get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. With `external: true` the VPC must also admit load balancer traffic (`gateway.ingressLoadBalancer`). Needs the cozyplane networking variant.
 vpc: {}
