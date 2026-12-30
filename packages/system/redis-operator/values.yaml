@@ -9,3 +9,14 @@ redis-operator:
   extraEnvVars:
     - name: OPERATOR_GROUP_ID
       value: "cozystack"
+    # A pod in a cozyplane VPC is dialled on status.podIP but reached by the
+    # other pods of its RedisFailover on its VPC address, which the CNI writes
+    # into the second annotation. With both named, the operator points
+    # replicas and Sentinels at that address for the pods that carry the
+    # first, and refuses one that has no address there. A RedisFailover whose
+    # pods carry neither is handled as before; no pod does on a cluster
+    # without cozyplane.
+    - name: POD_DATA_NETWORK_ANNOTATION
+      value: sdn.cozystack.io/vpc
+    - name: POD_DATA_ADDRESS_ANNOTATION
+      value: sdn.cozystack.io/vpc-ip
