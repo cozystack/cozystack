@@ -20,6 +20,8 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"strconv"
+	"strings"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -230,6 +232,7 @@ func main() {
 			Client:          mgr.GetClient(),
 			Config:          credentialsConfig,
 			BackupClassName: os.Getenv("BACKUP_DEFAULT_OBJECTS_BACKUPCLASS"),
+			Strategies:      defaultStrategies(os.Getenv("BACKUP_DEFAULT_OBJECTS_STRATEGIES")),
 			HelmRelease: types.NamespacedName{
 				Namespace: os.Getenv("BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAMESPACE"),
 				Name:      hrName,
@@ -253,11 +256,20 @@ func main() {
 		}
 	}
 
+	var snapshotsPerApplication int
+	if v := os.Getenv("BACKUP_SNAPSHOTS_PER_APPLICATION"); v != "" {
+		if snapshotsPerApplication, err = strconv.Atoi(v); err != nil {
+			setupLog.Error(err, "invalid BACKUP_SNAPSHOTS_PER_APPLICATION")
+			os.Exit(1)
+		}
+	}
+
 	if err = (&backupcontroller.BackupJobReconciler{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		Recorder:          mgr.GetEventRecorderFor("backup-controller"),
-		CredentialsConfig: credentialsConfig,
+		Client:                  mgr.GetClient(),
+		Scheme:                  mgr.GetScheme(),
+		Recorder:                mgr.GetEventRecorderFor("backup-controller"),
+		CredentialsConfig:       credentialsConfig,
+		SnapshotsPerApplication: snapshotsPerApplication,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BackupJob")
 		os.Exit(1)
@@ -299,4 +311,22 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// defaultStrategies parses a comma-separated list of <Kind>/<name> default
+// Strategy objects.
+func defaultStrategies(csv string) []corev1.TypedLocalObjectReference {
+	var refs []corev1.TypedLocalObjectReference
+	for _, item := range strings.Split(csv, ",") {
+		kind, name, ok := strings.Cut(strings.TrimSpace(item), "/")
+		if !ok || kind == "" || name == "" {
+			continue
+		}
+		refs = append(refs, corev1.TypedLocalObjectReference{
+			APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+			Kind:     kind,
+			Name:     name,
+		})
+	}
+	return refs
 }
