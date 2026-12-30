@@ -124,10 +124,12 @@ func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backup
 		busy = "something that could not be read (" + err.Error() + ")"
 	default:
 		busy = usage.reader(archive, backup.Namespace)
-		if busy == "" {
-			busy = usage.backupJob(backup.Namespace, backup.Spec.ApplicationRef.Kind, backup.Spec.ApplicationRef.Name)
-		}
 		user = usage.user(archive, backup.Namespace, backup)
+		// It needs the WAL, but not the base backup of another BackupJob, so
+		// one that hangs does not hold the Backup.
+		if user == "" {
+			user = usage.backupJob(backup.Namespace, backup.Spec.ApplicationRef.Kind, backup.Spec.ApplicationRef.Name)
+		}
 	}
 	if busy != "" && terminating {
 		return r.releaseCNPGArchive(ctx, backup, name, archive.String(), "the namespace is terminating while "+busy+" may read it")

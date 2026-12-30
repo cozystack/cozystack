@@ -221,7 +221,7 @@ func TestCleanupCNPGBackup(t *testing.T) {
 		{name: "storage moved without the data", moved: true, want: []string{}, event: "Warning ArtifactNotDeleted"},
 		{name: "a restore from another folder does not", objs: []client.Object{pgRestoringApp("other")}, want: folderGone},
 		{name: "a bootstrap left on by hand does not", objs: []client.Object{pgRestoringApp(pgServer), pgCluster(cnpgClusterHealthyPhase, "", "")}, want: folderGone},
-		{name: "a running BackupJob holds it", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning)}, want: pgKeys(), held: true},
+		{name: "a running BackupJob keeps the WAL", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseRunning)}, want: baseGone},
 		{name: "a finished BackupJob does not", objs: []client.Object{pgBackupJob(backupsv1alpha1.BackupJobPhaseSucceeded)}, want: folderGone},
 		{name: "storage error holds it", fail: errors.New("denied"), want: pgKeys(), held: true, event: "Warning ArtifactCleanupFailed"},
 		{name: "a tenant's own bucket is left alone", backup: edit(func(b *backupsv1alpha1.Backup) {
