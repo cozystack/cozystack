@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -151,6 +152,139 @@ func TestReconcileKubernetes_UnfinishedVeleroBackupIsBounded(t *testing.T) {
 	}
 	if err := env.client.Get(ctx, client.ObjectKey{Namespace: k8sTestNS, Name: "bj3-discard"}, &batchv1.Job{}); err != nil {
 		t.Fatalf("the etcd dump is not scheduled for deletion: %v", err)
+	}
+}
+
+// TestReconcileKubernetes_DiscardedDumpIsNeverPublished: once the deletion of
+// the etcd dump may have been scheduled, a run whose Failed status was lost
+// still fails, even if Velero has completed its Backup or could now create it.
+// Nothing is deleted until that decision is stored.
+func TestReconcileKubernetes_DiscardedDumpIsNeverPublished(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// cause makes the first pass give up, and recover undoes it.
+		cause, recover func(t *testing.T, env *kubernetesTestEnv, refuseCreate *bool)
+		want           string
+	}{
+		{
+			name: "Velero completes the overdue Backup",
+			cause: func(t *testing.T, env *kubernetesTestEnv, _ *bool) {
+				setKubernetesVeleroPhase(t, env, "bj4", velerov1.BackupPhaseInProgress, 1000*time.Hour)
+			},
+			recover: func(t *testing.T, env *kubernetesTestEnv, _ *bool) {
+				setKubernetesVeleroPhase(t, env, "bj4", velerov1.BackupPhaseCompleted, 1000*time.Hour)
+			},
+			want: "did not finish",
+		},
+		{
+			name:    "the Velero Backup can be created again",
+			cause:   func(_ *testing.T, _ *kubernetesTestEnv, refuse *bool) { *refuse = true },
+			recover: func(_ *testing.T, _ *kubernetesTestEnv, refuse *bool) { *refuse = false },
+			want:    "failed to create Velero Backup",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			bj := &backupsv1alpha1.BackupJob{
+				ObjectMeta: metav1.ObjectMeta{Namespace: k8sTestNS, Name: "bj4"},
+				Spec: backupsv1alpha1.BackupJobSpec{ApplicationRef: corev1.TypedLocalObjectReference{
+					APIGroup: new(backupsv1alpha1.DefaultApplicationAPIGroup), Kind: kubernetesAppKind, Name: k8sTestApp,
+				}},
+			}
+			env := newKubernetesTestEnv(t, bj)
+			var refuseCreate, loseAll, loseFailed bool
+			env.backup.Client = interceptor.NewClient(env.client.(client.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*velerov1.Backup); ok && refuseCreate {
+						return apierrors.NewForbidden(schema.GroupResource{Resource: "backups"}, obj.GetName(), nil)
+					}
+					return cl.Create(ctx, obj, opts...)
+				},
+				SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if j, ok := obj.(*backupsv1alpha1.BackupJob); ok && (loseAll || loseFailed && j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed) {
+						return apierrors.NewConflict(schema.GroupResource{Resource: "backupjobs"}, obj.GetName(), nil)
+					}
+					return cl.SubResource(sub).Update(ctx, obj, opts...)
+				},
+			})
+			got := &backupsv1alpha1.BackupJob{}
+			step := func() error {
+				t.Helper()
+				if err := env.client.Get(ctx, client.ObjectKeyFromObject(bj), got); err != nil {
+					t.Fatal(err)
+				}
+				_, err := env.backup.reconcileKubernetes(ctx, got, k8sResolved())
+				if gerr := env.client.Get(ctx, client.ObjectKeyFromObject(bj), got); gerr != nil {
+					t.Fatal(gerr)
+				}
+				return err
+			}
+			for range 3 {
+				if err := step(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dump := &batchv1.Job{}
+			if err := env.client.Get(ctx, client.ObjectKey{Namespace: k8sTestNS, Name: "bj4-backup"}, dump); err != nil {
+				t.Fatal(err)
+			}
+			dump.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			if err := env.client.Status().Update(ctx, dump); err != nil {
+				t.Fatal(err)
+			}
+			refuseCreate = tc.want == "failed to create Velero Backup"
+			if !refuseCreate {
+				if err := step(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.cause(t, env, &refuseCreate)
+			discard := client.ObjectKey{Namespace: k8sTestNS, Name: "bj4-discard"}
+			loseAll = true
+			if err := step(); !apierrors.IsConflict(err) {
+				t.Fatalf("error = %v, want the decision not stored", err)
+			}
+			if err := env.client.Get(ctx, discard, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("discard Job lookup = %v, want none before the decision is stored", err)
+			}
+			loseAll, loseFailed = false, true
+			if err := step(); !apierrors.IsConflict(err) || got.Status.Phase != backupsv1alpha1.BackupJobPhaseRunning {
+				t.Fatalf("phase = %q, error = %v, want the Failed write lost", got.Status.Phase, err)
+			}
+			if err := env.client.Get(ctx, discard, &batchv1.Job{}); err != nil {
+				t.Fatalf("the etcd dump is not scheduled for deletion: %v", err)
+			}
+
+			loseFailed = false
+			tc.recover(t, env, &refuseCreate)
+			if err := step(); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed || !strings.Contains(got.Status.Message, tc.want) {
+				t.Fatalf("phase = %q (%s), want Failed with %q", got.Status.Phase, got.Status.Message, tc.want)
+			}
+			artifacts := &backupsv1alpha1.BackupList{}
+			if err := env.client.List(ctx, artifacts, client.InNamespace(k8sTestNS)); err != nil {
+				t.Fatal(err)
+			}
+			if len(artifacts.Items) != 0 || got.Status.BackupRef != nil {
+				t.Fatalf("published %d Backup(s) of a dump that is being deleted", len(artifacts.Items))
+			}
+		})
+	}
+}
+
+func setKubernetesVeleroPhase(t *testing.T, env *kubernetesTestEnv, job string, phase velerov1.BackupPhase, startedAgo time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	vbs := &velerov1.BackupList{}
+	if err := env.client.List(ctx, vbs, client.MatchingLabels{backupsv1alpha1.OwningJobNameLabel: job}); err != nil || len(vbs.Items) != 1 {
+		t.Fatalf("Velero Backups: %d %v", len(vbs.Items), err)
+	}
+	at := metav1.NewTime(time.Now().Add(-startedAgo))
+	vbs.Items[0].Status.Phase, vbs.Items[0].Status.StartTimestamp = phase, &at
+	if err := env.client.Update(ctx, &vbs.Items[0]); err != nil {
+		t.Fatal(err)
 	}
 }
 
