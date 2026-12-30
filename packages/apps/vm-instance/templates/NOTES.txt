@@ -38,8 +38,8 @@ kubevirt; where Proxmox has no exact counterpart, the nearest one is used:
 - externalAllowICMP is honoured by the Service annotation as on kubevirt.
 {{- end }}
 {{- end }}
-{{- if and (not .Values.networks) (not .Values.subnets) }}
-- networks is empty, so the machine sits in the platform's default tenant
+{{- if and (not .Values.additionalInterfaces) (not .Values.proxmox.noNetwork) }}
+- additionalInterfaces is empty, so the machine sits in the platform's default tenant
   network, the counterpart of the pod network.
 {{- end }}
 {{- end }}

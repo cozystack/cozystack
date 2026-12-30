@@ -15,8 +15,8 @@ set:
   fullnameOverride: vm-instance-web
   disks:
     - name: web-system
-  networks:
-    - name: lan
+  additionalInterfaces:
+    - networkAttachment: lan
   sshKeys:
     - ssh-ed25519 AAAATEST
   _cluster:
@@ -309,8 +309,8 @@ tests:
     template: templates/proxmox-vm.yaml
     set:
       runStrategy: Halted
-      networks:
-        - name: tenant
+      additionalInterfaces:
+        - networkAttachment: tenant
     asserts:
       - documentSelector:
           path: kind
@@ -364,7 +364,7 @@ tests:
   - it: puts a machine without networks into the platform's default network, as the pod network would
     template: templates/proxmox-vm.yaml
     set:
-      networks: []
+      additionalInterfaces: []
     asserts:
       - documentSelector:
           path: kind
@@ -381,7 +381,7 @@ tests:
   - it: renders no network card and no address claim with proxmox.noNetwork
     template: templates/proxmox-vm.yaml
     set:
-      networks: []
+      additionalInterfaces: []
       proxmox:
         noNetwork: true
     asserts:
@@ -393,12 +393,14 @@ tests:
           value: VirtualMachine
         notExists:
           path: spec.vmSpec.network
-  - it: takes the deprecated subnets as networks
+  - it: attaches to a catalog network on a cluster that serves cozyplane too
     template: templates/proxmox-vm.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
     set:
-      networks: []
-      subnets:
-        - name: tenant
+      additionalInterfaces:
+        - networkAttachment: tenant
     documentSelector:
       path: kind
       value: VirtualMachine

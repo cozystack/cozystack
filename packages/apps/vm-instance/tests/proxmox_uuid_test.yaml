@@ -11,8 +11,8 @@ set:
   fullnameOverride: vm-instance-web
   disks:
     - name: web-system
-  networks:
-    - name: lan
+  additionalInterfaces:
+    - networkAttachment: lan
   _cluster:
     vm-substrate: proxmox
     scheduling:

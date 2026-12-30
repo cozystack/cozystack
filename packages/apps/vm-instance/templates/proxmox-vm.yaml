@@ -3,29 +3,29 @@
 {{- $name := include "virtual-machine.fullname" . }}
 {{- /* Any values that work on kubevirt work here: what has no 1:1 on Proxmox
        maps to the nearest thing and says so in NOTES.txt, never silently. */}}
-{{- /* subnets is the deprecated spelling of networks, as on kubevirt. */}}
-{{- $networks := concat (.Values.networks | default list) (.Values.subnets | default list) }}
+{{- /* networkAttachment names a network of the platform's Proxmox catalog. */}}
+{{- $interfaces := include "virtual-machine.interfaces" . | fromJson }}
+{{- $networks := $interfaces.additional | default list }}
 {{- /* The cozyplane settings have no counterpart here. Dropped silently they
        would leave a machine its owner believes is filtered or addressed, so
        they are refused, as on kubevirt without cozyplane. */}}
-{{- if .Values.primaryNetwork }}
-{{-   fail "primaryNetwork is not available on the proxmox substrate: a Proxmox machine has no pod interface to put in a VPC. Remove it and list the machine's networks in networks" }}
+{{- range $field, $value := $interfaces.primary }}
+{{-   if $value }}
+{{-     fail (printf "primaryInterface is not available on the proxmox substrate (it sets %s): a Proxmox machine has no pod interface to put in a VPC. Remove it and list the machine's networks in additionalInterfaces" $field) }}
+{{-   end }}
 {{- end }}
-{{- if .Values.routeTable }}
-{{-   fail "routeTable is not available on the proxmox substrate: it needs the cozyplane networking variant. Remove it" }}
-{{- end }}
-{{- range $net := $networks }}
+{{- range $i, $net := $networks }}
 {{-   range $field := list "ip" "extraAddresses" "securityGroups" }}
 {{-     if index $net $field }}
-{{-       fail (printf "%s of network %q is not available on the proxmox substrate: it needs the cozyplane networking variant, and would have no effect here. Remove it" $field (toString $net.name)) }}
+{{-       fail (printf "%s of additionalInterfaces[%d] (network %q) is not available on the proxmox substrate: it needs the cozyplane networking variant, and would have no effect here. Remove it" $field $i $net.name) }}
 {{-     end }}
 {{-   end }}
 {{- end }}
 {{- if and (not $networks) (not .Values.proxmox.noNetwork) }}
-{{- /* A kubevirt machine without networks sits in the pod network; the
+{{- /* A kubevirt machine without additional interfaces sits in the pod network; the
        platform names the tenant network that stands in for it. */}}
 {{-   if not $catalog.defaultNetwork }}
-{{-     fail "networks is empty and the platform's Proxmox catalog has no defaultNetwork: a machine without networks gets the pod network on kubevirt, and the platform has to name the network that stands in for it here (catalog.defaultNetwork in the proxmox-vm package)" }}
+{{-     fail "additionalInterfaces is empty and the platform's Proxmox catalog has no defaultNetwork: a machine without networks gets the pod network on kubevirt, and the platform has to name the network that stands in for it here (catalog.defaultNetwork in the proxmox-vm package)" }}
 {{-   end }}
 {{-   $networks = list (dict "name" $catalog.defaultNetwork) }}
 {{- end }}

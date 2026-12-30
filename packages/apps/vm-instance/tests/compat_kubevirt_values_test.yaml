@@ -127,10 +127,9 @@ tests:
       disks:
         - name: system
           bus: sata
-      networks:
-        - name: lan
-      subnets:
-        - name: tenant
+      additionalInterfaces:
+        - networkAttachment: lan
+        - networkAttachment: tenant
       gpus:
         - name: nvidia.com/GA102GL_A10
       cpuModel: EPYC-Rome

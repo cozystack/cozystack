@@ -571,7 +571,10 @@ would drop the VM's network given the moved values, cannot say.
 {{- with $legacy -}}
 {{-   fail (printf "the release sets %s: values this chart no longer reads. The VM's pod interface is primaryInterface, with its VirtualPrivateCloud in primaryInterface.vpc.name and its route table in primaryInterface.vpc.routeTable; every further interface is an entry of additionalInterfaces, which names a VirtualPrivateCloud in vpc.name or a NetworkAttachmentDefinition in networkAttachment. The platform upgrade and a restore from a backup move the values of an existing VM by themselves; move any others by hand. Until they are moved the chart changes nothing" (join ", " .)) -}}
 {{- end -}}
-{{- $cozyplaneSDN := .Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC" -}}
+{{- /* A Proxmox machine has no pod interface, so cozyplane never attaches it,
+       whatever the cluster serves. */ -}}
+{{- $proxmox := eq (include "virtual-machine.substrate" .) "proxmox" -}}
+{{- $cozyplaneSDN := and (not $proxmox) (.Capabilities.APIVersions.Has "sdn.cozystack.io/v1alpha1/VPC") -}}
 {{- $p := .Values.primaryInterface | default dict -}}
 {{- if $p.networkAttachment -}}
 {{-   fail "primaryInterface.networkAttachment is set, but the VM's pod interface attaches to the default network or to a VirtualPrivateCloud in primaryInterface.vpc.name: a NetworkAttachmentDefinition is an entry of additionalInterfaces" -}}
@@ -589,6 +592,9 @@ would drop the VM's network given the moved values, cannot say.
 {{-   end -}}
 {{-   if and $e.networkAttachment $cozyplaneSDN -}}
 {{-     fail (printf "additionalInterfaces[%d].networkAttachment names a NetworkAttachmentDefinition, which the cozyplane networking variant does not attach: name a VirtualPrivateCloud in vpc.name" $i) -}}
+{{-   end -}}
+{{-   if and $vpc.name $proxmox -}}
+{{-     fail (printf "additionalInterfaces[%d].vpc.name is not available on the proxmox substrate: it needs the cozyplane networking variant. Name one of the platform's Proxmox networks in networkAttachment" $i) -}}
 {{-   end -}}
 {{-   if and $vpc.name (not $cozyplaneSDN) -}}
 {{-     fail (printf "additionalInterfaces[%d].vpc.name attaches the interface to a cozyplane VPC, but the cluster does not serve sdn.cozystack.io: it needs the cozyplane networking variant. On this cluster an additional interface names a NetworkAttachmentDefinition in networkAttachment" $i) -}}

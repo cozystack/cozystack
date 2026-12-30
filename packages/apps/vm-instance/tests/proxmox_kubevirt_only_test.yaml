@@ -10,8 +10,8 @@ templates:
   - templates/workloadmonitor.yaml
 set:
   fullnameOverride: test-vm
-  networks:
-    - name: mynet
+  additionalInterfaces:
+    - networkAttachment: mynet
   _cluster:
     vm-substrate: proxmox
     scheduling:
