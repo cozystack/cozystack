@@ -77,6 +77,168 @@ spec:
           status:
             readyReplicas: 2
 ---
+# TLS on. The redis suite's redis-tls covers what the two charts share in the
+# operator and the CA-extraction controller; this one proves the part that is
+# Valkey's own: the operator drives the Valkey binaries over TLS, and the
+# valkey ApplicationDefinition hands the tenant the trust anchor and no key.
+# readyReplicas is the handshake witness: the probes dial the pod's own
+# listener with --tls, so a pod still answering plaintext never becomes Ready.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: valkey-tls
+spec:
+  catch:
+  - events: {}
+  - describe:
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: valkey-secure
+  - describe:
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+      name: valkey-secure-tls
+  - describe:
+      apiVersion: databases.spotahome.com/v1
+      kind: RedisFailover
+      name: valkey-secure
+  - podLogs:
+      selector: app.kubernetes.io/instance=valkey-secure
+      tail: 50
+  - podLogs:
+      namespace: cozy-redis-operator
+      selector: app.kubernetes.io/name=redis-operator
+      tail: 100
+  steps:
+  - name: create-valkey-tls
+    try:
+    - apply:
+        file: valkey-tls.yaml
+
+  - name: wait-helmrelease-ready
+    try:
+    # Same 11m as valkey above.
+    - assert:
+        timeout: 11m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: valkey-secure
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+
+  - name: verify-workloads-serve-tls
+    try:
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: valkey-secure-tls
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: rfr-valkey-secure
+          status:
+            readyReplicas: 2
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: rfs-valkey-secure
+          status:
+            (conditions[?type == 'Available']):
+            - status: "True"
+
+  - name: verify-tenant-secrets
+    try:
+    # Positive control first: the negatives below are satisfied by an absent
+    # label too, which is what a webhook that stamped nothing looks like.
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: valkey-secure.tenant-ca
+            labels:
+              internal.cozystack.io/tenant-ca: "true"
+              internal.cozystack.io/tenantresource: "true"
+          type: Opaque
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: valkey-secure.ca-tls
+          (metadata.labels."internal.cozystack.io/tenantresource" != 'true'): true
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: valkey-secure.tls
+          (metadata.labels."internal.cozystack.io/tenantresource" != 'true'): true
+    - assert:
+        timeout: 2m
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: valkey-secure.ca-cert
+          (metadata.labels."internal.cozystack.io/tenantresource" != 'true'): true
+
+  - name: verify-listener
+    try:
+    # The outer timeouts bound a kubectl whose exec stream never establishes
+    # and the inner ones a dial that never answers; the two calls sum to 70s
+    # with their kill grace, below the op, so the script's own message prints.
+    # pinger is the ping-only ACL user the operator writes into every config
+    # it generates.
+    - script:
+        timeout: 2m
+        content: |
+          set -eu
+          pong=$(timeout -k 5 30 kubectl -n "$NAMESPACE" exec rfr-valkey-secure-0 -c redis -- \
+            timeout 15 valkey-cli --tls --cacert /tls/ca.crt -h "rfr-valkey-secure.$NAMESPACE.svc" -p 6379 \
+            --user pinger --pass pingpass --no-auth-warning ping) \
+            || pong='(no reply: valkey-cli failed or hit the 15s cap)'
+          if [ "$pong" != "PONG" ]; then
+            echo "TLS dial did not answer PONG: $pong" >&2
+            exit 1
+          fi
+
+          # TLS replaces plaintext. The verdict is the listener's refusal, not
+          # the absence of PONG, which a missing pod or a failed exec prints too.
+          rc=0
+          pong=$(timeout -k 5 30 kubectl -n "$NAMESPACE" exec rfr-valkey-secure-0 -c redis -- \
+            timeout 15 valkey-cli -h "rfr-valkey-secure.$NAMESPACE.svc" -p 6379 \
+            --user pinger --pass pingpass --no-auth-warning ping 2>&1) || rc=$?
+          case "$pong" in
+            *PONG*)
+              echo "the plaintext listener still answers on an instance with TLS on" >&2
+              exit 1 ;;
+            *"I/O error"*) ;;
+            *)
+              echo "cannot determine whether the plaintext listener is off (exit $rc): $pong" >&2
+              exit 1 ;;
+          esac
+        check:
+          ($error == null): true
+---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
