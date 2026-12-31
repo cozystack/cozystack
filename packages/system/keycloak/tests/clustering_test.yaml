@@ -1,0 +1,40 @@
+suite: keycloak replicas find each other through the database
+templates:
+  - templates/sts.yaml
+
+release:
+  name: keycloak
+  namespace: cozy-keycloak
+
+set:
+  _cluster:
+    root-host: example.org
+    cluster-domain: cozy.local
+
+# The kubernetes stack discovers peers through DNS, which hides pods that are not
+# Ready, so replicas starting together each form a cluster of their own. With the
+# default stack, jdbc-ping, readiness also reports such a split.
+tests:
+  - it: leaves the cache stack at the Keycloak default
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KC_CACHE
+            value: ispn
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KC_CACHE_STACK
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: JAVA_OPTS_APPEND
+          any: true

@@ -75,6 +75,61 @@ tests:
           path: spec.config.uploadProxyURLOverride
           value: https://cdi-uploadproxy.example.com
 
+  # With an Ingress CDI derives the URL itself, and an override would hide a
+  # later change of the Ingress host.
+  - it: leaves the upload-proxy URL to CDI when the gateway is off
+    template: cdi-cr.yaml
+    documentSelector:
+      path: kind
+      value: CDI
+      matchMany: false
+    asserts:
+      - notExists:
+          path: spec.config.uploadProxyURLOverride
+
+  - it: sets the published hostname as the upload-proxy URL when the gateway is on
+    template: cdi-cr.yaml
+    documentSelector:
+      path: kind
+      value: CDI
+      matchMany: false
+    set:
+      _cluster:
+        gateway-enabled: "true"
+    asserts:
+      - equal:
+          path: spec.config.uploadProxyURLOverride
+          value: cdi-uploadproxy.example.com
+
+  - it: keeps an explicit upload-proxy URL when the gateway is on
+    template: cdi-cr.yaml
+    documentSelector:
+      path: kind
+      value: CDI
+      matchMany: false
+    set:
+      uploadProxyURL: https://upload.example.net
+      _cluster:
+        gateway-enabled: "true"
+    asserts:
+      - equal:
+          path: spec.config.uploadProxyURLOverride
+          value: https://upload.example.net
+
+  - it: sets no upload-proxy URL when the gateway is on and the service is not exposed
+    template: cdi-cr.yaml
+    documentSelector:
+      path: kind
+      value: CDI
+      matchMany: false
+    set:
+      _cluster:
+        expose-services: api
+        gateway-enabled: "true"
+    asserts:
+      - notExists:
+          path: spec.config.uploadProxyURLOverride
+
   # What lets a tenant service account clone from the golden-image namespace.
   # `any: true` on both: a bare containsDocument holds every document in the
   # template to the match, and this template renders three.

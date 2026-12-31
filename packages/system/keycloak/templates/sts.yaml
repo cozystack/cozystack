@@ -150,8 +150,6 @@ spec:
               value: "info"
             - name: KC_CACHE
               value: "ispn"
-            - name: KC_CACHE_STACK
-              value: "kubernetes"
             - name: KC_PROXY_HEADERS
               value: "xforwarded"
             - name: KC_HTTP_ENABLED
@@ -209,8 +207,6 @@ spec:
             - name: KC_HOSTNAME_ADMIN
               value: https://{{ . }}
             {{- end }}
-            - name: JAVA_OPTS_APPEND
-              value: "-Djgroups.dns.query=keycloak-headless.cozy-keycloak.svc.{{ $clusterDomain }}"
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

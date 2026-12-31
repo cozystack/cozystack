@@ -6,9 +6,7 @@ release:
   name: linstor-gui
   namespace: cozy-linstor-gui
 
-# linstor-gui has no gateway guard (it only publishes under
-# expose-services + oidc-enabled), so it exercises the drop-cert path
-# for the no-gateway-guard convention. In wildcard mode the controller
+# In wildcard mode the controller
 # serves the default SSL cert, so the per-host cert-manager annotation
 # and per-host tls secretName are dropped; the tls section stays so
 # the HTTPS redirect keeps working against the default SSL certificate.

@@ -58,6 +58,34 @@ tests:
         hasDocuments:
           count: 0
 
+  - it: redirects the old /openapi-ui path and leaves streams unbounded in Gateway mode
+    set:
+      _cluster:
+        root-host: example.org
+        expose-services: "dashboard"
+        gateway-enabled: "true"
+    asserts:
+      - template: templates/httproute.yaml
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path:
+                    type: PathPrefix
+                    value: /openapi-ui
+              filters:
+                - type: RequestRedirect
+                  requestRedirect:
+                    path:
+                      type: ReplaceFullPath
+                      replaceFullPath: /
+                    statusCode: 301
+            - backendRefs:
+                - name: incloud-web-gatekeeper
+                  port: 8000
+              timeouts:
+                request: 0s
+
   - it: dashboard not in expose-services renders neither
     set:
       _cluster:

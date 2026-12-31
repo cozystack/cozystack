@@ -6,13 +6,11 @@ release:
   name: keycloak
   namespace: cozy-keycloak
 
-# keycloak wraps its cert-manager annotations inside
-# `with .Values.ingress.annotations`; the chart ships default
-# session-cookie annotations, so the block always renders. In wildcard
-# mode the cert-manager + http01 annotations and the per-host tls
-# secretName are dropped (the tls section stays so the HTTPS redirect
-# keeps working against the default SSL certificate); the user
-# annotations are preserved.
+# In wildcard mode the cert-manager + http01 annotations and the per-host
+# tls secretName are dropped (the tls section stays so the HTTPS redirect
+# keeps working against the default SSL certificate); the user annotations
+# are preserved. The cert-manager annotations do not depend on the user ones:
+# clearing ingress.annotations must not cost the hosts their certificates.
 
 tests:
   - it: drops cert-manager annotation and tls secretName when wildcard secret is set
@@ -102,3 +100,39 @@ tests:
           path: metadata.annotations["cert-manager.io/cluster-issuer"]
       - notExists:
           path: spec.tls[0].secretName
+
+  - it: keeps the cert-manager annotations on both Ingresses when ingress.annotations is cleared
+    set:
+      ingress.annotations: null
+      ingress.adminHost: keycloak-admin.example.org
+      _cluster:
+        root-host: example.org
+        issuer-name: letsencrypt-prod
+        solver: http01
+        expose-ingress: tenant-root
+        expose-ingress-admin: cozy-private
+        gateway-enabled: "false"
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: metadata.annotations
+          value:
+            cert-manager.io/cluster-issuer: letsencrypt-prod
+            acme.cert-manager.io/http01-ingress-ingressclassname: tenant-root
+      - documentIndex: 1
+        equal:
+          path: metadata.annotations
+          value:
+            cert-manager.io/cluster-issuer: letsencrypt-prod
+            acme.cert-manager.io/http01-ingress-ingressclassname: cozy-private
+
+  - it: renders no annotations in wildcard mode when ingress.annotations is cleared
+    set:
+      ingress.annotations: null
+      _cluster:
+        root-host: example.org
+        gateway-enabled: "false"
+        wildcard-secret-name: wildcard-tls
+    asserts:
+      - notExists:
+          path: metadata.annotations

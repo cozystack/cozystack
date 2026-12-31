@@ -1,0 +1,81 @@
+suite: linstor-gui ingress vs HTTPRoute mode switch
+templates:
+  - templates/httproute.yaml
+  - templates/ingress.yaml
+
+release:
+  name: linstor-gui
+  namespace: cozy-linstor
+
+# The LINSTOR API proxy has no authentication of its own, so the route needs
+# the same two conditions as the Ingress: the service is exposed and OIDC is on.
+set:
+  _cluster:
+    root-host: example.org
+    oidc-enabled: "true"
+    expose-services: "dashboard,linstor-gui"
+    expose-ingress: tenant-public
+    gateway-enabled: "true"
+
+tests:
+  - it: gateway-enabled=false renders Ingress only
+    set:
+      _cluster:
+        gateway-enabled: "false"
+    asserts:
+      - template: templates/ingress.yaml
+        isKind:
+          of: Ingress
+      - template: templates/httproute.yaml
+        hasDocuments:
+          count: 0
+
+  - it: gateway-enabled=true renders an HTTPRoute to the gatekeeper only
+    asserts:
+      - template: templates/ingress.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/httproute.yaml
+        isKind:
+          of: HTTPRoute
+      - template: templates/httproute.yaml
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: Gateway
+                name: cozystack
+                namespace: tenant-public
+            hostnames:
+              - linstor-gui.example.org
+            rules:
+              - backendRefs:
+                  - name: linstor-gui-gatekeeper
+                    port: 8000
+                timeouts:
+                  request: 3600s
+
+  - it: renders neither when OIDC is disabled cluster-wide
+    set:
+      _cluster:
+        oidc-enabled: "false"
+    asserts:
+      - template: templates/ingress.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/httproute.yaml
+        hasDocuments:
+          count: 0
+
+  - it: renders neither when linstor-gui is not in expose-services
+    set:
+      _cluster:
+        expose-services: "dashboard,api"
+    asserts:
+      - template: templates/ingress.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/httproute.yaml
+        hasDocuments:
+          count: 0
