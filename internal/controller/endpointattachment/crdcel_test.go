@@ -19,6 +19,7 @@ package endpointattachment
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
@@ -281,6 +282,88 @@ func TestWholeResourceAdmission(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := a.rejects(t, tt.obj, tt.old); got != tt.wantReject {
+				t.Fatalf("rejects=%v, want %v", got, tt.wantReject)
+			}
+		})
+	}
+}
+
+func gatewaySpec(hostname, protocol string) map[string]interface{} {
+	s := spec(nil)
+	gw := map[string]interface{}{}
+	if hostname != "" {
+		gw["hostname"] = hostname
+	}
+	if protocol != "" {
+		gw["protocol"] = protocol
+	}
+	s["gateway"] = gw
+	return s
+}
+
+func TestGatewayCreateAdmission(t *testing.T) {
+	a := specValidator(t)
+	both := gatewaySpec("mydb.example.org", "TCP")
+	both["loadBalancer"] = map[string]interface{}{}
+	claimed := gatewaySpec("box.tenant-a.example.org", "TCP")
+	claimed["endpoint"] = map[string]interface{}{"portClaimRef": map[string]interface{}{"name": "box"}}
+	tests := []struct {
+		name       string
+		spec       map[string]interface{}
+		wantReject bool
+	}{
+		{name: "TLSPassthrough", spec: gatewaySpec("mydb.tenant-a.example.org", "TLSPassthrough")},
+		{name: "TCP", spec: gatewaySpec("mydb.tenant-a.example.org", "TCP")},
+		{name: "both members", spec: both, wantReject: true},
+		{name: "portClaimRef", spec: claimed, wantReject: true},
+		{name: "protocol outside the enum", spec: gatewaySpec("mydb.example.org", "HTTP"), wantReject: true},
+		{name: "protocol missing", spec: gatewaySpec("mydb.example.org", ""), wantReject: true},
+		{name: "hostname missing", spec: gatewaySpec("", "TCP"), wantReject: true},
+		{name: "wildcard hostname", spec: gatewaySpec("*.example.org", "TLSPassthrough"), wantReject: true},
+		{name: "uppercase hostname", spec: gatewaySpec("MyDB.example.org", "TLSPassthrough"), wantReject: true},
+		{name: "hostname with a trailing dot", spec: gatewaySpec("mydb.example.org.", "TLSPassthrough"), wantReject: true},
+		{name: "hostname with a port", spec: gatewaySpec("mydb.example.org:5432", "TLSPassthrough"), wantReject: true},
+		{name: "IPv4 literal", spec: gatewaySpec("203.0.113.7", "TLSPassthrough"), wantReject: true},
+		{name: "IPv4 literal with TCP", spec: gatewaySpec("203.0.113.7", "TCP"), wantReject: true},
+		{name: "IPv4 address inside a name", spec: gatewaySpec("203.0.113.7.example.org", "TLSPassthrough")},
+		{name: "hostname over 253 characters", spec: gatewaySpec(strings.Repeat("a", 254), "TLSPassthrough"), wantReject: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := a.rejects(t, tt.spec, nil); got != tt.wantReject {
+				t.Fatalf("rejects=%v, want %v", got, tt.wantReject)
+			}
+		})
+	}
+}
+
+// TestGatewayUpdateAdmission: the member, the hostname and the protocol are
+// what a client's connection string is made of, so only the endpoint behind
+// them may change.
+func TestGatewayUpdateAdmission(t *testing.T) {
+	a := specValidator(t)
+	retargeted := gatewaySpec("mydb.example.org", "TCP")
+	retargeted["endpoint"] = map[string]interface{}{"serviceName": "postgres-mydb-rw"}
+	claimed := gatewaySpec("mydb.example.org", "TCP")
+	claimed["endpoint"] = map[string]interface{}{"portClaimRef": map[string]interface{}{"name": "box"}}
+	lb := spec(map[string]interface{}{})
+	tests := []struct {
+		name       string
+		new, old   map[string]interface{}
+		wantReject bool
+	}{
+		{name: "unchanged", new: gatewaySpec("mydb.example.org", "TCP"), old: gatewaySpec("mydb.example.org", "TCP")},
+		{name: "endpoint retargets", new: retargeted, old: gatewaySpec("mydb.example.org", "TCP")},
+		{name: "endpoint moves to a PortClaim", new: claimed, old: gatewaySpec("mydb.example.org", "TCP"), wantReject: true},
+		{name: "hostname changes", new: gatewaySpec("other.example.org", "TCP"), old: gatewaySpec("mydb.example.org", "TCP"), wantReject: true},
+		{name: "protocol changes", new: gatewaySpec("mydb.example.org", "TLSPassthrough"), old: gatewaySpec("mydb.example.org", "TCP"), wantReject: true},
+		{name: "gateway to loadBalancer", new: lb, old: gatewaySpec("mydb.example.org", "TCP"), wantReject: true},
+		{name: "loadBalancer to gateway", new: gatewaySpec("mydb.example.org", "TCP"), old: lb, wantReject: true},
+		{name: "member removed", new: spec(nil), old: gatewaySpec("mydb.example.org", "TCP"), wantReject: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := a.rejects(t, tt.new, tt.old); got != tt.wantReject {
 				t.Fatalf("rejects=%v, want %v", got, tt.wantReject)
 			}
 		})

@@ -1,0 +1,35 @@
+suite: cozystack-controller ClusterRole grants the Gateway API writes of EndpointAttachment
+templates:
+  - templates/rbac.yaml
+
+release:
+  name: cozystack-controller
+  namespace: cozy-system
+
+# The EndpointAttachment reconciler creates, updates and withdraws the
+# ListenerSets and routes it owns, which the read-only catch-all rule does not
+# allow.
+tests:
+  - it: grants the ClusterRole write access to ListenerSets and TCPRoutes
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["gateway.networking.k8s.io"]
+            resources: ["listenersets", "tcproutes"]
+            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - it: grants the ClusterRole write access to TLSRoutes
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["gateway.networking.k8s.io"]
+            resources: ["gateways", "httproutes", "tlsroutes"]
+            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

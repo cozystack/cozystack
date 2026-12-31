@@ -44,6 +44,12 @@ rules:
 - apiGroups: ["sdn.cozystack.io"]
   resources: ["floatingips"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# EndpointAttachmentReconciler publishes a gateway attachment through a
+# ListenerSet and one TLSRoute or TCPRoute per port, which it owns and
+# withdraws; the tlsroutes grant is in the TenantGatewayReconciler rule above.
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources: ["listenersets", "tcproutes"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # TenantGatewayReconciler renders the per-tenant Issuer and the
 # wildcard / per-listener Certificates the Gateway listeners reference.
 - apiGroups: ["cert-manager.io"]

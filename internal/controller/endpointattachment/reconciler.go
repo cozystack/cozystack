@@ -15,10 +15,12 @@ limitations under the License.
 */
 
 // Package endpointattachment reconciles EndpointAttachment objects: it
-// resolves one tenant-facing Service of a managed application, draws an
-// address through the address substrate, and renders one additive
-// LoadBalancer Service that mirrors the endpoint. It is engine-agnostic and
-// knows nothing about TLS, hostnames or the CNI in use.
+// resolves one tenant-facing Service of a managed application and publishes
+// it through the mechanism the attachment names. With loadBalancer it draws an
+// address through the address substrate and renders one additive LoadBalancer
+// Service that mirrors the endpoint; with gateway it renders a ListenerSet and
+// routes on the Gateway that serves the namespace. It terminates no TLS and
+// knows nothing about the CNI in use.
 package endpointattachment
 
 import (
@@ -47,6 +49,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	cozyv1alpha1 "github.com/cozystack/cozystack/api/localsdn/v1alpha1"
 	appsv1alpha1 "github.com/cozystack/cozystack/pkg/apis/apps/v1alpha1"
@@ -108,6 +112,9 @@ type Reconciler struct {
 	claimWatched      bool
 	floatingIPWatched bool
 	portClaimWatched  bool
+	// gatewayWatched is the same for the Gateway API kinds, set only when all
+	// of them are watched.
+	gatewayWatched bool
 }
 
 // settled is the result of a reconcile that reached its goal. Without a watch
@@ -149,7 +156,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment) (ctrl.Result, error) {
 	lb := ea.Spec.LoadBalancer
-	if lb == nil {
+	if lb == nil && ea.Spec.Gateway == nil {
 		setUnresolved(ea, cozyv1alpha1.ReasonRenderFailed, "no mechanism member is set")
 		return ctrl.Result{}, r.withdrawAll(ctx, ea)
 	}
@@ -178,6 +185,11 @@ func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAtt
 	}
 
 	if ea.Spec.Endpoint.PortClaimRef != nil {
+		// Admission refuses this; the PortClaim path reads the member.
+		if lb == nil {
+			setUnresolved(ea, cozyv1alpha1.ReasonRenderFailed, "endpoint.portClaimRef requires loadBalancer.method WholeIP")
+			return r.detach(ctx, ea, cozyv1alpha1.ReasonRenderFailed)
+		}
 		return r.reconcilePortClaimEndpoint(ctx, ea)
 	}
 
@@ -196,6 +208,9 @@ func (r *Reconciler) reconcile(ctx context.Context, ea *cozyv1alpha1.EndpointAtt
 	}
 	setResolved(ea, cozyv1alpha1.ReasonResolved,
 		fmt.Sprintf("Service %s is a tenant-facing endpoint of %s %s", endpoint.Name, ea.Spec.ApplicationRef.Kind, ea.Spec.ApplicationRef.Name))
+	if ea.Spec.Gateway != nil {
+		return r.reconcileGatewayAttachment(ctx, ea, endpoint)
+	}
 
 	own, err := r.ownedService(ctx, ea)
 	if err != nil {
@@ -613,6 +628,9 @@ func (r *Reconciler) foreignHolder(ctx context.Context, view claimView, own *cor
 // the claim (minted or referenced) is kept so the address survives, and the
 // Provisioned reason records that an address is held with nothing published.
 func (r *Reconciler) detach(ctx context.Context, ea *cozyv1alpha1.EndpointAttachment, reason string) (ctrl.Result, error) {
+	if ea.Spec.Gateway != nil {
+		return r.detachGateway(ctx, ea, reason)
+	}
 	own, err := r.ownedService(ctx, ea)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -782,7 +800,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.mapService)).
 		Watches(&discoveryv1.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(r.mapEndpointSlice)).
 		Watches(&helmv2.HelmRelease{}, handler.EnqueueRequestsFromMapFunc(r.mapHelmRelease)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPod), builder.WithPredicates(vpcAnnotationsChanged()))
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPod), builder.WithPredicates(vpcAnnotationsChanged())).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespace), builder.WithPredicates(gatewayLabelsChanged()))
 
 	// These kinds are optional, and the manager runs every other controller
 	// too: a discovery failure for either is logged and left to the requeue
@@ -807,6 +826,27 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		mgr.GetLogger().Error(err, "IPAddressClaim discovery failed; claim changes are picked up by periodic requeue", "kind", claimGVK.String())
 	} else {
 		mgr.GetLogger().Info("address substrate not served; claim changes are picked up by periodic requeue", "kind", claimGVK.String())
+	}
+	r.gatewayWatched = true
+	for _, k := range []struct {
+		gvk schema.GroupVersionKind
+		obj client.Object
+	}{
+		{listenerSetGVK, &gatewayv1.ListenerSet{}},
+		{tlsRouteGVK, &gatewayv1.TLSRoute{}},
+		{tcpRouteGVK, &gatewayv1alpha2.TCPRoute{}},
+	} {
+		served, err := kindServed(mgr.GetRESTMapper(), k.gvk)
+		if served {
+			b = b.Owns(k.obj)
+			continue
+		}
+		r.gatewayWatched = false
+		if err != nil {
+			mgr.GetLogger().Error(err, "Gateway API discovery failed; changes are picked up by periodic requeue", "kind", k.gvk.String())
+		} else {
+			mgr.GetLogger().Info("Gateway API kind not served; gateway attachments that need it are not rendered", "kind", k.gvk.String())
+		}
 	}
 	return b.Complete(r)
 }
