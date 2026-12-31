@@ -1,0 +1,37 @@
+suite: ingress-nginx controller node placement
+templates:
+  - templates/helmreleases/ingress-nginx.yaml
+values:
+  - values-ci.yaml
+set:
+  addons:
+    ingressNginx:
+      enabled: true
+tests:
+  # The upstream ingress-nginx chart reads only controller.nodeSelector, so a
+  # selector next to controller never reaches the DaemonSet and the controller
+  # lands on every Linux node instead of the pool with roles: [ingress-nginx].
+  - it: pins the controller to nodes with the ingress-nginx role
+    asserts:
+      - equal:
+          path: spec.values.ingress-nginx.controller.nodeSelector
+          value:
+            node-role.kubernetes.io/ingress-nginx: ""
+      - notExists:
+          path: spec.values.ingress-nginx.nodeSelector
+
+  - it: lets valuesOverride add to the controller nodeSelector
+    set:
+      addons:
+        ingressNginx:
+          valuesOverride:
+            ingress-nginx:
+              controller:
+                nodeSelector:
+                  topology.kubernetes.io/zone: a
+    asserts:
+      - equal:
+          path: spec.values.ingress-nginx.controller.nodeSelector
+          value:
+            node-role.kubernetes.io/ingress-nginx: ""
+            topology.kubernetes.io/zone: a
