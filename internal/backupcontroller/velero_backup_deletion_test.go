@@ -339,8 +339,8 @@ func TestReconcile_FailedJobVeleroBackupSweep(t *testing.T) {
 			wantRequeue: failedJobRunningBackupRequeue,
 		},
 		{
-			name:        "new backup",
-			veleroPhase: "",
+			name:        "backup about to start",
+			veleroPhase: velerov1.BackupPhaseReadyToStart,
 			jobPhase:    backupsv1alpha1.BackupJobPhaseFailed,
 			wantRequeue: failedJobRunningBackupRequeue,
 		},
@@ -476,8 +476,8 @@ func TestReconcile_FailedJobWaitingOnVeleroBacksOff(t *testing.T) {
 			existing: []client.Object{agedRequest(now.Add(-3 * time.Hour))}},
 		{name: "request just created", veleroPhase: velerov1.BackupPhaseFailed, want: failedJobSweepRequeue,
 			existing: []client.Object{agedRequest(now)}},
-		{name: "backup new for 3h", veleroPhase: velerov1.BackupPhaseNew, backupAge: 3 * time.Hour, want: failedJobSweepMaxRequeue},
-		{name: "backup new for 10m", veleroPhase: "", backupAge: 10 * time.Minute, want: 10 * time.Minute},
+		{name: "backup running for 3h", veleroPhase: velerov1.BackupPhaseInProgress, backupAge: 3 * time.Hour, want: failedJobSweepMaxRequeue},
+		{name: "backup about to start for 10m", veleroPhase: velerov1.BackupPhaseReadyToStart, backupAge: 10 * time.Minute, want: 10 * time.Minute},
 		{name: "backup just started", veleroPhase: velerov1.BackupPhaseInProgress, want: failedJobRunningBackupRequeue},
 	}
 	for _, tc := range cases {

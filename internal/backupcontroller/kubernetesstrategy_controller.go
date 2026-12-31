@@ -66,6 +66,11 @@ const (
 	// inside the warning window.
 	kubernetesCondCertificates = "CertificatesExpiring"
 
+	// kubernetesCondDumpDiscarded is set on the BackupJob before the etcd dump
+	// of a run that has failed is scheduled for deletion, with the failure as
+	// its message. Such a run only ever fails, whatever Velero does later.
+	kubernetesCondDumpDiscarded = "DumpDiscarded"
+
 	kubernetesPollInterval = 5 * time.Second
 	// Leaf certificates are rotated by Kamaji and cert-manager, so a near
 	// expiry is only worth a warning when it is this close.
@@ -484,6 +489,10 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 		return ctrl.Result{RequeueAfter: kubernetesPollInterval}, nil
 	}
 
+	if discarded := apimeta.FindStatusCondition(j.Status.Conditions, kubernetesCondDumpDiscarded); discarded != nil {
+		return r.failKubernetesBackupAfterDump(ctx, j, strategy, *ds, objectKey, resolved, discarded.Message)
+	}
+
 	veleroBackups := &velerov1.BackupList{}
 	if err := r.List(ctx, veleroBackups, client.InNamespace(veleroNamespace), client.MatchingLabels{
 		backupsv1alpha1.OwningJobNamespaceLabel: j.Namespace,
@@ -509,6 +518,9 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 	case velerov1.BackupPhaseFailed, velerov1.BackupPhasePartiallyFailed, velerov1.BackupPhaseFailedValidation:
 		return r.failKubernetesBackupAfterDump(ctx, j, strategy, *ds, objectKey, resolved, formatVeleroBackupFailureMessageForBackupJob(ctx, r.Client, vb))
 	default:
+		if overdue := veleroBackupOverdue(vb, r.clock()); overdue != "" {
+			return r.failKubernetesBackupAfterDump(ctx, j, strategy, *ds, objectKey, resolved, overdue)
+		}
 		return ctrl.Result{RequeueAfter: kubernetesPollInterval}, nil
 	}
 
@@ -536,8 +548,20 @@ func (r *BackupJobReconciler) reconcileKubernetes(ctx context.Context, j *backup
 
 // failKubernetesBackupAfterDump fails a run whose etcd dump is already in the
 // bucket. No Backup will own the dump, so a cleanup-mode Job owned by the
-// BackupJob removes it; the dump holds every Secret of the cluster.
+// BackupJob removes it; the dump holds every Secret of the cluster. The
+// decision is stored first: were only the Failed status lost, the next pass
+// could find the Velero Backup completed and publish a run without its dump.
 func (r *BackupJobReconciler) failKubernetesBackupAfterDump(ctx context.Context, j *backupsv1alpha1.BackupJob, strategy *strategyv1alpha1.Kubernetes, ds kubernetesDatastore, objectKey string, resolved *ResolvedBackupConfig, msg string) (ctrl.Result, error) {
+	if apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+		Type:    kubernetesCondDumpDiscarded,
+		Status:  metav1.ConditionTrue,
+		Reason:  "BackupFailed",
+		Message: msg,
+	}) {
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, fmt.Errorf("record that BackupJob %s/%s discards its etcd dump: %w", j.Namespace, j.Name, err)
+		}
+	}
 	rendered, err := renderKubernetesTemplate(strategy.Spec.Template, j.Spec.ApplicationRef.Name, j.Namespace, kubernetesModeCleanup, objectKey, ds, resolved.Parameters)
 	if err == nil {
 		_, err = ensureBackupBatchJob(ctx, r.Client, r.Scheme, j, j.Namespace, j.Name+"-discard",

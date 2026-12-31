@@ -102,6 +102,35 @@ func requestVeleroBackupDeletion(ctx context.Context, c client.Client, namespace
 	return res, nil
 }
 
+// veleroBackupCeiling bounds a Velero Backup nobody finishes: the wait for
+// Velero to start it, and, on top of its itemOperationTimeout, the run.
+const veleroBackupCeiling = 24 * time.Hour
+
+// veleroBackupOverdue says why vb, which has not reached a terminal phase, is
+// not waited for any longer, or returns "" while it still is. A run is allowed
+// its itemOperationTimeout as well, since Velero lets a slow data upload take
+// that long and then ends the Backup itself. Velero writes its default into
+// the spec when it starts a Backup that sets none.
+func veleroBackupOverdue(vb *velerov1.Backup, now time.Time) string {
+	phase := vb.Status.Phase
+	if phase == "" {
+		phase = velerov1.BackupPhaseNew
+	}
+	if started := vb.Status.StartTimestamp; started != nil {
+		limit := veleroBackupCeiling + vb.Spec.ItemOperationTimeout.Duration
+		if now.Sub(started.Time) <= limit {
+			return ""
+		}
+		return fmt.Sprintf("Velero did not finish Backup %s/%s within %s, phase %s; it is left to Velero, which deletes no running Backup",
+			vb.Namespace, vb.Name, limit, phase)
+	}
+	if now.Sub(vb.CreationTimestamp.Time) <= veleroBackupCeiling {
+		return ""
+	}
+	return fmt.Sprintf("Velero did not start Backup %s/%s within %s, phase %s; check that the Velero server is running and what is ahead in its queue",
+		vb.Namespace, vb.Name, veleroBackupCeiling, phase)
+}
+
 const (
 	// failedJobSweepRequeue is the first interval at which a Failed
 	// BackupJob is reconciled again while one of its Velero backups waits
@@ -128,7 +157,8 @@ const (
 )
 
 // deleteFailedJobVeleroBackups requests deletion of the failed Velero backups
-// a Failed BackupJob left behind. A failed run creates no Backup, and the
+// a Failed BackupJob left behind, and deletes the ones Velero has not started.
+// A failed run creates no Backup, and the
 // Backup finalizer is the only other path that deletes Velero data, so without
 // this the backup and its objects stay in the bucket until Velero's TTL
 // expires them. It runs on every reconcile of a Failed job, which also clears
@@ -175,6 +205,21 @@ func (r *BackupJobReconciler) deleteFailedJobVeleroBackups(ctx context.Context, 
 			// copy of good data, so a job-level failure never removes it: a
 			// Backup that references it deletes it with the Backup, and one
 			// that no Backup references stays until Velero's TTL expires it.
+			continue
+		case "", velerov1.BackupPhaseNew, velerov1.BackupPhaseQueued:
+			// Velero would run it later for a job that is over. Nothing is in
+			// the object store yet, so the object alone is deleted, and only
+			// as read: one that has started since holds data. ReadyToStart is
+			// not in this list, because Velero counts such a Backup as running
+			// until it processes it, and never would once it is gone.
+			err := r.Delete(ctx, vb, client.Preconditions{UID: &vb.UID, ResourceVersion: &vb.ResourceVersion})
+			switch {
+			case err == nil, apierrors.IsNotFound(err):
+			case apierrors.IsConflict(err):
+				requeueAfter = shorterRequeue(requeueAfter, failedJobRunningBackupRequeue)
+			default:
+				return ctrl.Result{}, fmt.Errorf("failed to delete unstarted Velero Backup %s/%s: %w", vb.Namespace, vb.Name, err)
+			}
 			continue
 		default:
 			requeueAfter = shorterRequeue(requeueAfter,

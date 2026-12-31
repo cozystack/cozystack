@@ -356,10 +356,6 @@ func (r *BackupJobReconciler) reconcileVelero(ctx context.Context, j *backupsv1a
 
 	// Check Velero Backup status
 	phase := string(veleroBackup.Status.Phase)
-	if phase == "" {
-		// Still in progress, requeue
-		return ctrl.Result{RequeueAfter: defaultActiveJobPollingInterval}, nil
-	}
 
 	// Step 4: On success - Create Backup resource and update status
 	if phase == "Completed" {
@@ -392,6 +388,9 @@ func (r *BackupJobReconciler) reconcileVelero(ctx context.Context, j *backupsv1a
 	}
 
 	// Still in progress (InProgress, New, etc.)
+	if overdue := veleroBackupOverdue(veleroBackup, r.clock()); overdue != "" {
+		return r.markBackupJobFailed(ctx, j, overdue)
+	}
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
