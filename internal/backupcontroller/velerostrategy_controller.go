@@ -879,9 +879,22 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		// Post-restore: rename resources if target app name differs from source.
 		// Velero resource modifiers cannot change metadata.name, so we do it after restore.
 		if target.IsRenamed {
-			if err := r.postRestoreRename(ctx, restoreJob, backup, target); err != nil {
-				r.cleanupResourceModifierConfigMaps(ctx, restoreJob)
-				return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("post-restore rename failed: %v", err))
+			waiting, err := r.postRestoreRename(ctx, restoreJob, backup, ur, target)
+			if err != nil || waiting != "" {
+				reason, eventType := "waiting for "+waiting, corev1.EventTypeNormal
+				if err != nil {
+					reason, eventType = err.Error(), corev1.EventTypeWarning
+				}
+				if done := veleroRestore.Status.CompletionTimestamp; done != nil && time.Since(done.Time) > restoreReleasesDeadline {
+					r.cleanupResourceModifierConfigMaps(ctx, restoreJob)
+					return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
+						"Velero restored the data, but the VM it restored as %s was not replaced by %s within %s of the restore: %s; "+
+							"HelmRelease %s is not resumed, so that two VMs never run on the same disks: resume it once nothing uses them",
+						vmNamePrefix+backup.Spec.ApplicationRef.Name, vmNamePrefix+target.AppName, restoreReleasesDeadline, reason, vmNamePrefix+target.AppName)+
+						r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace))
+				}
+				r.Recorder.Event(restoreJob, eventType, "PostRestoreRename", reason)
+				return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 			}
 		}
 
@@ -1257,6 +1270,139 @@ func shortHash(input string) string {
 	return hex.EncodeToString(h[:])[:4]
 }
 
+// postRestoreRename moves a restored VMInstance to its target name once the
+// Velero Restore completes. Velero resource modifiers cannot change
+// metadata.name, so a new HelmRelease replaces the restored one, and Flux
+// creates the VM under the new name from it.
+//
+// Velero restores the VirtualMachine itself, running, so by now a VM under the
+// source name may be using the disks. It cannot be restored halted: the data
+// mover waits for a Pod to consume a claim of a WaitForFirstConsumer class,
+// and that Pod is this VM's. So the new release is created suspended, and
+// stays so until the old release, its VM and the Pods on the disks are gone.
+// It is created first because it holds the values once the old one is deleted.
+//
+// It returns what it is waiting for, or "" once the new release is resumed.
+// Each pass starts from the cluster state, so it can be interrupted anywhere.
+func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, target restoreTarget) (waiting string, err error) {
+	ns := target.Namespace
+	sourceName := vmNamePrefix + backup.Spec.ApplicationRef.Name
+	targetName := vmNamePrefix + target.AppName
+	hrClient := r.Resource(helmReleaseGVR).Namespace(ns)
+
+	targetHR, err := hrClient.Get(ctx, targetName, metav1.GetOptions{})
+	if err != nil && !errors.IsNotFound(err) {
+		return "", fmt.Errorf("failed to get HelmRelease %s: %w", targetName, err)
+	}
+	targetExists := err == nil
+	if targetExists {
+		// Already renamed and resumed by this restore. From here on the source
+		// name is free for the user to take.
+		if forced, ok := targetHR.GetAnnotations()["reconcile.fluxcd.io/forceAt"]; ok && forced == string(restoreJob.UID) {
+			return "", nil
+		}
+	}
+
+	sourceHR, err := hrClient.Get(ctx, sourceName, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		if targetExists {
+			err = r.suspendHelmRelease(ctx, ns, targetName)
+		} else {
+			err = r.createRenamedRelease(ctx, restoreJob, sourceHR, target.AppName)
+		}
+		if err != nil {
+			return "", fmt.Errorf("failed to prepare HelmRelease %s: %w", targetName, err)
+		}
+		if err := hrClient.Delete(ctx, sourceName, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
+			return "", fmt.Errorf("failed to delete HelmRelease %s: %w", sourceName, err)
+		}
+		// Until it is gone helm-controller may still be applying the VM.
+		return fmt.Sprintf("HelmRelease %s to be deleted", sourceName), nil
+	case !errors.IsNotFound(err):
+		return "", fmt.Errorf("failed to get HelmRelease %s: %w", sourceName, err)
+	case !targetExists:
+		getLogger(ctx).Debug("no HelmRelease was restored, skipping rename", "name", sourceName)
+		return "", nil
+	}
+
+	// The uninstall removes the VM only if Flux had installed the restored
+	// release, which it may not have managed to do yet.
+	err = r.Resource(virtualMachineGVR).Namespace(ns).Delete(ctx, sourceName, metav1.DeleteOptions{})
+	if err == nil {
+		return fmt.Sprintf("VirtualMachine %s to shut down", sourceName), nil
+	}
+	if !errors.IsNotFound(err) {
+		return "", fmt.Errorf("failed to delete VirtualMachine %s: %w", sourceName, err)
+	}
+	_, err = r.Resource(vmiGVR).Namespace(ns).Get(ctx, sourceName, metav1.GetOptions{})
+	if err == nil {
+		return fmt.Sprintf("VirtualMachineInstance %s to shut down", sourceName), nil
+	}
+	if !errors.IsNotFound(err) {
+		return "", fmt.Errorf("failed to get VirtualMachineInstance %s: %w", sourceName, err)
+	}
+
+	// Once the new release is resumed, the Pod on the disks is its own VM's.
+	if suspended, _, _ := unstructured.NestedBool(targetHR.Object, "spec", "suspend"); !suspended {
+		return "", nil
+	}
+	if disks := restoreDisks(backup, ur); disks != nil {
+		inUse, leaving, err := r.podsMountingDisks(ctx, ns, disks.DataVolumes)
+		if err != nil {
+			return "", fmt.Errorf("failed to check whether the disks are in use: %w", err)
+		}
+		if holders := append(inUse, leaving...); len(holders) > 0 {
+			return fmt.Sprintf("%s to release the disks", strings.Join(holders, ", ")), nil
+		}
+	}
+	return "", r.setHelmReleaseSuspended(ctx, ns, targetName, false)
+}
+
+// createRenamedRelease creates a suspended copy of a restored VMInstance
+// HelmRelease under the name of appName.
+func (r *RestoreJobReconciler) createRenamedRelease(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, sourceHR *unstructured.Unstructured, appName string) error {
+	targetName := vmNamePrefix + appName
+	newHR := sourceHR.DeepCopy()
+	newHR.SetName(targetName)
+	newHR.SetResourceVersion("")
+	newHR.SetUID("")
+	newHR.SetCreationTimestamp(metav1.Time{})
+	newHR.SetManagedFields(nil)
+	newHR.SetGeneration(0)
+
+	labels := newHR.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[appNameLabel] = appName
+	labels["app.kubernetes.io/instance"] = targetName
+	labels["helm.toolkit.fluxcd.io/name"] = targetName
+	newHR.SetLabels(labels)
+
+	annotations := newHR.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	// Ties the object to the Velero restore.
+	delete(annotations, "velero.io/restore-name")
+	annotations[suspendedByRestoreAnnotation] = "true"
+	newHR.SetAnnotations(annotations)
+
+	// Clear status so Flux reconciles fresh
+	unstructured.RemoveNestedField(newHR.Object, "status")
+	if err := unstructured.SetNestedField(newHR.Object, true, "spec", "suspend"); err != nil {
+		return err
+	}
+
+	if _, err := r.Resource(helmReleaseGVR).Namespace(sourceHR.GetNamespace()).Create(ctx, newHR, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+	r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "PostRestoreRename",
+		fmt.Sprintf("Created HelmRelease %s from %s, suspended until the disks are free", targetName, sourceHR.GetName()))
+	return nil
+}
+
 // prepareForRestore performs graceful pre-restore cleanup:
 //  1. Suspends HelmReleases that belong to the backup scope.
 //  2. Halts the VirtualMachine (sets spec.runStrategy=Halted).
@@ -1274,79 +1420,6 @@ func shortHash(input string) string {
 // restore, since Velero would skip the claim left in place. Each action emits
 // a Kubernetes Event on the RestoreJob for observability.
 //
-// postRestoreRename renames VMInstance HelmRelease after Velero Restore completes.
-// Velero resource modifiers cannot change metadata.name, so this step creates
-// a new HelmRelease with the target name and deletes the old one.
-// Flux will reconcile the renamed HelmRelease and recreate downstream resources
-// (VM, VMI) with the new name.
-func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, target restoreTarget) error {
-	logger := getLogger(ctx)
-	sourceAppName := backup.Spec.ApplicationRef.Name
-	sourceHRName := vmNamePrefix + sourceAppName
-	targetHRName := vmNamePrefix + target.AppName
-
-	logger.Debug("post-restore rename", "from", sourceHRName, "to", targetHRName, "namespace", target.Namespace)
-
-	// Get the restored HelmRelease with the original name
-	hrClient := r.Resource(helmReleaseGVR).Namespace(target.Namespace)
-	oldHR, err := hrClient.Get(ctx, sourceHRName, metav1.GetOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			logger.Debug("source HelmRelease not found, skipping rename", "name", sourceHRName)
-			return nil
-		}
-		return fmt.Errorf("failed to get HelmRelease %s: %w", sourceHRName, err)
-	}
-
-	// Create new HelmRelease with the target name
-	newHR := oldHR.DeepCopy()
-	newHR.SetName(targetHRName)
-	newHR.SetResourceVersion("")
-	newHR.SetUID("")
-	newHR.SetCreationTimestamp(metav1.Time{})
-	newHR.SetManagedFields(nil)
-	newHR.SetGeneration(0)
-
-	// Update labels
-	labels := newHR.GetLabels()
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	labels[appNameLabel] = target.AppName
-	labels["app.kubernetes.io/instance"] = targetHRName
-	labels["helm.toolkit.fluxcd.io/name"] = targetHRName
-	newHR.SetLabels(labels)
-
-	// Remove Velero restore annotations/labels that tie it to the old restore
-	annotations := newHR.GetAnnotations()
-	delete(annotations, "velero.io/restore-name")
-	newHR.SetAnnotations(annotations)
-
-	// Clear status so Flux reconciles fresh
-	unstructured.RemoveNestedField(newHR.Object, "status")
-
-	if _, err := hrClient.Create(ctx, newHR, metav1.CreateOptions{}); err != nil {
-		if errors.IsAlreadyExists(err) {
-			logger.Debug("target HelmRelease already exists, skipping create", "name", targetHRName)
-		} else {
-			return fmt.Errorf("failed to create renamed HelmRelease %s: %w", targetHRName, err)
-		}
-	} else {
-		r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "PostRestoreRename",
-			fmt.Sprintf("Created renamed HelmRelease %s (from %s)", targetHRName, sourceHRName))
-	}
-
-	// Delete the old HelmRelease
-	if err := hrClient.Delete(ctx, sourceHRName, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("failed to delete old HelmRelease %s: %w", sourceHRName, err)
-	}
-	r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "PostRestoreRename",
-		fmt.Sprintf("Deleted old HelmRelease %s", sourceHRName))
-
-	logger.Debug("post-restore rename complete", "from", sourceHRName, "to", targetHRName)
-	return nil
-}
-
 // Returns true when preparation is complete and the Velero Restore can be created.
 // Returns false (with a requeue) when still waiting for VM shutdown.
 func (r *RestoreJobReconciler) prepareForRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, target restoreTarget, opts RestoreOptions) (ready bool, result ctrl.Result, err error) {

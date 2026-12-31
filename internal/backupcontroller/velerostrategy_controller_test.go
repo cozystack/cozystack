@@ -1089,10 +1089,7 @@ func TestPostRestoreRename_RenamesHelmRelease(t *testing.T) {
 	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{sourceHR}, restoreJob, backup)
 	ctx := context.Background()
 
-	err := reconciler.postRestoreRename(ctx, restoreJob, backup, target)
-	if err != nil {
-		t.Fatalf("postRestoreRename() error = %v", err)
-	}
+	renameToEnd(t, reconciler, restoreJob, backup, target)
 
 	hrClient := reconciler.Resource(helmReleaseGVR).Namespace(ns)
 
@@ -1150,9 +1147,9 @@ func TestPostRestoreRename_SkipsWhenSourceNotFound(t *testing.T) {
 	reconciler := newTestRestoreJobReconcilerWithDynamic(t, nil, restoreJob, backup)
 	ctx := context.Background()
 
-	err := reconciler.postRestoreRename(ctx, restoreJob, backup, target)
-	if err != nil {
-		t.Fatalf("postRestoreRename() should skip gracefully when source HR not found, got error: %v", err)
+	waiting, err := reconciler.postRestoreRename(ctx, restoreJob, backup, nil, target)
+	if err != nil || waiting != "" {
+		t.Fatalf("postRestoreRename() should skip gracefully when source HR not found, got waiting %q, error: %v", waiting, err)
 	}
 }
 
@@ -1193,15 +1190,12 @@ func TestPostRestoreRename_IdempotentWhenTargetExists(t *testing.T) {
 	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{sourceHR, targetHR}, restoreJob, backup)
 	ctx := context.Background()
 
-	err := reconciler.postRestoreRename(ctx, restoreJob, backup, target)
-	if err != nil {
-		t.Fatalf("postRestoreRename() should be idempotent, got error: %v", err)
-	}
+	renameToEnd(t, reconciler, restoreJob, backup, target)
 
 	hrClient := reconciler.Resource(helmReleaseGVR).Namespace(ns)
 
 	// Target should still exist
-	_, err = hrClient.Get(ctx, "vm-instance-test-new", metav1.GetOptions{})
+	_, err := hrClient.Get(ctx, "vm-instance-test-new", metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("target HelmRelease should exist: %v", err)
 	}

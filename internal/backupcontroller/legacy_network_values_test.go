@@ -237,6 +237,11 @@ func TestReconcileVeleroRestore_MovesLegacyValues(t *testing.T) {
 				}
 
 				rj := f.reconcile()
+				if target.app != "a" {
+					// A rename first waits for the old release, then for its VM.
+					f.reconcile()
+					rj = f.reconcile()
+				}
 				hr, err := f.dyn.Resource(helmReleaseGVR).Namespace(target.namespace).Get(ctx, vmNamePrefix+target.app, metav1.GetOptions{})
 				if err != nil {
 					t.Fatalf("get the restored release: %v (RestoreJob: %+v)", err, rj.Status)

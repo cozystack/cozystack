@@ -57,6 +57,11 @@ rules:
 - apiGroups: ["kubevirt.io"]
   resources: ["virtualmachineinstances"]
   verbs: ["get"]
+# A VM restored into another namespace under a new name first comes up under
+# its old one; that copy is deleted before the new VM may use the disks.
+- apiGroups: ["kubevirt.io"]
+  resources: ["virtualmachines"]
+  verbs: ["delete"]
 # CDI DataVolumes: pre-restore deletes DVs so CDI doesn't recreate PVCs after rename,
 # and reads each one back to hold the restore until it is gone (a point Get
 # through the dynamic client, so no list/watch)

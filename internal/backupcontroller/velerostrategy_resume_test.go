@@ -381,9 +381,7 @@ func TestReconcileVeleroRestore_CompletedRenamedVMInstanceForcesTargetRelease(t 
 		suspendedHelmRelease(resumeTestNS, "vm-instance-a", false))
 	f.createDataVolume("vm-disk-sys")
 	target := restoreTarget{Namespace: resumeTestNS, AppName: "b", AppKind: vmInstanceKind, IsRenamed: true}
-	if err := f.r.postRestoreRename(context.Background(), &backupsv1alpha1.RestoreJob{ObjectMeta: metav1.ObjectMeta{Name: "rj", Namespace: resumeTestNS}}, f.backup, target); err != nil {
-		t.Fatalf("postRestoreRename: %v", err)
-	}
+	renameToEnd(t, f.r, &backupsv1alpha1.RestoreJob{ObjectMeta: metav1.ObjectMeta{Name: "rj", Namespace: resumeTestNS, UID: "rj-uid"}}, f.backup, target)
 	waiting, err := f.r.resumeRestoredReleases(context.Background(),
 		&backupsv1alpha1.RestoreJob{ObjectMeta: metav1.ObjectMeta{Name: "rj", Namespace: resumeTestNS, UID: "rj-uid"}},
 		f.backup, f.backup.Status.UnderlyingResources, target)
