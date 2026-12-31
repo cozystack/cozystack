@@ -33,7 +33,7 @@ spec:
         {{- /*
           checksum/tls-secret trips pod rotation whenever tls-secret.yaml
           renders a different sha. Under the legacy path that Secret's
-          content depends on `genCA`/`genSignedCert` which produce a
+          content depended on `genCA`/`genSignedCert` which produced a
           fresh CA on every render — so this annotation was the amplifier
           that turned a single-chart-race into a rolling-ReplicaSet
           storm. When cert-manager owns the TLS Secret it's stable

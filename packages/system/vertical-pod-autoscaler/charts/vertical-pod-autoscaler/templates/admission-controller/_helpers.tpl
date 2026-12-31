@@ -48,12 +48,12 @@ Create the name of the service account to use
 {{- end -}}
 
 {{/*
-Create the name of the tls secret to use
+Create the name of the tls secret to use (one per mode, because `Secret.type` is immutable)
 */}}
 {{- define "vertical-pod-autoscaler.admissionController.tls.secretName" -}}
 {{- if .Values.admissionController.tls.existingSecret -}}
     {{ .Values.admissionController.tls.existingSecret }}
 {{- else -}}
-    {{- printf "%s-%s" (include "vertical-pod-autoscaler.admissionController.fullname" .) "tls" | trunc 63 | trimSuffix "-" -}}
+    {{- printf "%s-%s" (include "vertical-pod-autoscaler.admissionController.fullname" .) (ternary "tls" "generated-tls" .Values.admissionController.tls.certManagerEnabled) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end -}}
