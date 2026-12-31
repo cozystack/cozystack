@@ -40,11 +40,9 @@ GRANT=cozy:tenant:admin:http-cache-frozen
 
 run_migration() {
   _run_migration_rc=0
-  docker run --rm --network none \
+  docker_run_copied "$MIG_DIR:/migrations:ro" "$FAKEBIN:/fakebin:ro" "$WORK:/work" -- \
+    --network none \
     --user "$(id -u):$(id -g)" \
-    -v "$MIG_DIR:/migrations:ro" \
-    -v "$FAKEBIN:/fakebin:ro" \
-    -v "$WORK:/work" \
     -e PATH=/fakebin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -e FAKE_CMDLOG=/work/cmdlog \
     -e NAMESPACE="${NAMESPACE-}" \

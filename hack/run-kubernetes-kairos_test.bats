@@ -8,6 +8,9 @@
 # Machines or Node) leaves the pool's disk import, machines, health check and
 # events in the log before the run ends, and the pool is held to the identity
 # a Machine-linked Node carries.
+#
+# rm takes short options because BSD rm, the one macOS ships, rejects the long
+# ones: -r recursive, -f force.
 
 load test_helper
 
@@ -125,7 +128,7 @@ diagnostics_collected() {
     [ ! -e "${KSTUB_LOG}.applied" ]
     unset KSTUB_K8S_FAIL KSTUB_K8S_VERSION
     cd "${REPO_ROOT}"
-    rm --recursive --force "${stub_dir}" "${workdir}"
+    rm -rf "${stub_dir}" "${workdir}"
   done
 }
 
@@ -139,7 +142,7 @@ diagnostics_collected() {
   if grep -qF 'get secret' "${KSTUB_LOG}"; then echo "FAIL: read the tenant kubeconfig without a node"; false; fi
   unset KSTUB_NODEREF
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "the Kairos node wait addresses the tenant context" {
@@ -149,7 +152,7 @@ diagnostics_collected() {
   [ "${rc}" -eq 0 ]
   grep --quiet --fixed-strings -- '--context tenant-integration node kairos-node-0' "${KSTUB_LOG}"
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "a Ready probe placed on another node cannot prove the Kairos worker" {
@@ -160,7 +163,7 @@ diagnostics_collected() {
   [ "${rc}" -ne 0 ]
   grep --quiet --fixed-strings 'Kairos probe was scheduled on another-node, want kairos-node-0' "${workdir}/output"
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "an unassigned probe cannot prove Kairos scheduling even if the Ready wait succeeds" {
@@ -171,7 +174,7 @@ diagnostics_collected() {
   [ "${rc}" -ne 0 ]
   grep --quiet --fixed-strings 'Kairos probe was not scheduled' "${workdir}/output"
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "a Kairos node without a hostname fails before probe creation" {
@@ -183,7 +186,7 @@ diagnostics_collected() {
   grep --quiet --fixed-strings 'Kairos node kairos-node-0 has no hostname label' "${workdir}/output"
   [ ! -f "${KSTUB_LOG}.probe" ]
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "a probe that does not become Ready cannot prove the Kairos worker" {
@@ -194,7 +197,7 @@ diagnostics_collected() {
   [ "${rc}" -ne 0 ]
   grep --quiet --fixed-strings 'describe pod kairos-probe' "${KSTUB_LOG}"
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "a machine that never joins fails with the disk import and machine state collected" {
@@ -311,7 +314,7 @@ virt-launcher-kubernetes-t-kairos-abcde-z2'
   grep -qF 'logs virt-launcher-kubernetes-t-kairos-abcde-z2 -c guest-console-log' "${KSTUB_LOG}"
   if grep -qF 'logs virt-launcher-a-foreign-vm-x1' "${KSTUB_LOG}"; then echo "FAIL: read the console of a VM outside the pool"; false; fi
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "a pool that failed before its VM existed reads no other VM's console" {
@@ -326,7 +329,7 @@ virt-launcher-kubernetes-t-md0-abcde-x1'
   if grep -qF 'logs virt-launcher-' "${KSTUB_LOG}"; then echo "FAIL: read the console of a VM outside the pool"; false; fi
   grep -qF 'no virt-launcher Pod matching kubernetes-t-kairos' "${COZY_REPORT_DIR}/snapshots/${COZY_SNAPSHOT_NAME:-kubernetes}/tenant-serial-console/setup-error.log"
   cd "${REPO_ROOT}"
-  rm --recursive --force "${stub_dir}" "${workdir}"
+  rm -rf "${stub_dir}" "${workdir}"
 }
 
 @test "the Kairos pool is applied with logSerialConsole: true" {

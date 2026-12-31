@@ -60,8 +60,10 @@ if [ "$linstor_drbd_enabled" = false ]; then
   disabled="cozystack.linstor cozystack.kubevirt-cdi"
 fi
 for pkg in ${COZY_DISABLED_PACKAGES:-}; do
+  # Letters spelled out: in some shells, macOS's /bin/sh among them, a range
+  # such as a-z follows the locale's collation and also matches upper case.
   case "$pkg" in
-    cozystack.*[!a-z0-9.-]* | cozystack.)
+    cozystack.*[!abcdefghijklmnopqrstuvwxyz0123456789.-]* | cozystack.)
       echo "COZY_DISABLED_PACKAGES: invalid package name: $pkg" >&2
       exit 2
       ;;

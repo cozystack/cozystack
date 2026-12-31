@@ -2,6 +2,9 @@
 
 load test_helper
 
+# rm and mkdir take short options because BSD rm and mkdir, the ones macOS
+# ships, reject the long ones: -r recursive, -f force, -p create parents.
+
 @test "worker upgrade selection fails closed without changed paths" {
   tmp=$(mktemp -d)
   rc=0; output=$(bash hack/worker-upgrade-needed.sh "$tmp/missing" 2>&1) || rc=$?
@@ -1300,7 +1303,7 @@ order_rejected_on() {
   lib="$PWD/hack/e2e-chainsaw/_lib/run-kubernetes-upgrade.sh"
   rc=0; output=$(bash -c '. "$1"; cozy_worker_upgrade_timeout 5s sh -c "kill -KILL \$\$"' _ "$lib" 2>&1) || rc=$?
   [ "$rc" -eq 137 ]
-  rc=0; output=$(bash -c '. "$1"; mkdir --parents _out/cozyreport/snapshots/worker-upgrade; cozy_worker_upgrade_run_bounded 5 sh -c "kill -KILL \$\$"' _ "$lib" 2>&1) || rc=$?
+  rc=0; output=$(bash -c '. "$1"; mkdir -p _out/cozyreport/snapshots/worker-upgrade; cozy_worker_upgrade_run_bounded 5 sh -c "kill -KILL \$\$"' _ "$lib" 2>&1) || rc=$?
   [ "$rc" -eq 137 ]
   case "$output" in *"ran out"*) false ;; esac
   rc=0; output=$(bash -c '. "$1"; cozy_worker_upgrade_timeout 1s sleep 5' _ "$lib" 2>&1) || rc=$?
@@ -1321,7 +1324,7 @@ order_rejected_on() {
 
 @test "a stopped inherited phase scope refuses payload admission" {
   tmp=$(mktemp --directory)
-  mkdir --parents "$tmp/groups" "$tmp/bin"
+  mkdir -p "$tmp/groups" "$tmp/bin"
   printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/timeout"
   chmod +x "$tmp/bin/timeout"
   printf '%s\n' stopped > "$tmp/state"
@@ -1329,12 +1332,12 @@ order_rejected_on() {
   [ "$rc" -eq 125 ]
   [ -f "$tmp/state" ]
   case "$output" in *payload-started*) false ;; esac
-  rm --recursive --force "$tmp"
+  rm -rf "$tmp"
 }
 
 @test "an inherited phase scope refuses missing or recursive native timeout bindings" {
   tmp=$(mktemp --directory)
-  mkdir --parents "$tmp/groups" "$tmp/bin"
+  mkdir -p "$tmp/groups" "$tmp/bin"
   printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/timeout"
   chmod +x "$tmp/bin/timeout"
   printf '%s\n' running > "$tmp/state"
@@ -1343,7 +1346,7 @@ order_rejected_on() {
     [ "$rc" -eq 125 ]
     case "$output" in *payload-started*) false ;; esac
   done
-  rm --recursive --force "$tmp"
+  rm -rf "$tmp"
 }
 
 @test "phase helper preserves piped stdin and explicit EOF" {

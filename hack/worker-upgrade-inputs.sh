@@ -79,13 +79,14 @@ case "$command" in
     fork=$(git merge-base HEAD "$source")
     cherry=$(git cherry HEAD "$source" "$fork")
     unrecorded=''
+    # sed -n, not --quiet, below: BSD sed, the one macOS ships, rejects the long option.
     while read -r commit; do
       jq --exit-status --arg commit "$commit" '.releasePreparation | index($commit)' "$bundle" >/dev/null && continue
       counterpart=$(jq --raw-output --arg commit "$commit" '.counterparts[$commit] // empty' "$bundle")
       [ -n "$counterpart" ] && git merge-base --is-ancestor "$counterpart" HEAD 2>/dev/null \
         && ! git merge-base --is-ancestor "$counterpart" "$source" && continue
       unrecorded="$unrecorded $commit"
-    done < <(sed --quiet 's/^+ //p' <<< "$cherry")
+    done < <(sed -n 's/^+ //p' <<< "$cherry")
     [ -z "$unrecorded" ] || {
       echo "baseline $tag has commits the candidate lacks, unrecorded or recorded with a counterpart that is not the candidate's own:$unrecorded" >&2
       exit 1
@@ -101,7 +102,8 @@ case "$command" in
       echo "baseline $tag has merges that change more than their parents merge to, or merge more than two: $changed" >&2
       exit 1
     }
-    mkdir --parents "$output"
+    # -p, not --parents: BSD mkdir, the one macOS ships, rejects the long option.
+    mkdir -p "$output"
     git archive --format=tar --output="$output/installer.tar" "$source" packages/core/installer packages/apps/kubernetes/values.yaml packages/apps/kubernetes-nodes/values.yaml packages/apps/kubernetes-nodes/files/versions.yaml
     tar --extract --file="$output/installer.tar" --directory="$output"
     cp "$bundle" "$output/bundle.json"
@@ -110,7 +112,7 @@ case "$command" in
     # The baseline's pool chart with the library it renders through, which
     # the restore tool proves restored values against.
     output=${3:?expected output directory}
-    mkdir --parents "$output"
+    mkdir -p "$output"
     git archive --format=tar "$(jq --raw-output .source "$bundle")" packages/apps/kubernetes-nodes packages/library/cozy-lib | tar --extract --directory="$output"
     ;;
   *) echo "unsupported worker upgrade input command: $command" >&2; exit 1 ;;

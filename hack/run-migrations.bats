@@ -54,12 +54,10 @@ prep() {
 # run_pod <CURRENT_VERSION> <TARGET_VERSION> -- one pod of the hook Job.
 run_pod() {
   _run_pod_rc=0
-  docker run --rm --network none \
+  docker_run_copied "$RUNNER:/usr/bin/run-migrations.sh:ro" "$FAKEBIN:/fakebin:ro" \
+    "$WORK:/work" "$WORK/migrations:/migrations" -- \
+    --network none \
     --user "$(id -u):$(id -g)" \
-    -v "$RUNNER:/usr/bin/run-migrations.sh:ro" \
-    -v "$WORK/migrations:/migrations" \
-    -v "$FAKEBIN:/fakebin:ro" \
-    -v "$WORK:/work" \
     -e PATH=/fakebin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -e FAKE_STATE=/work/state \
     -e FAKE_FAIL_AT="${FAKE_FAIL_AT-}" \

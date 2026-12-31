@@ -14,6 +14,9 @@
 # the suite reads green. The removal is therefore reached only on a passing run;
 # a failing one leaves its temp directory behind, which is what you want when
 # reading the rendered script and the captured output afterwards.
+#
+# rm takes short options because BSD rm, the one macOS ships, has no long
+# ones: -r recursive, -f force.
 
 load test_helper
 
@@ -186,7 +189,7 @@ run_hook() {
   # Truncated per call, not appended to: the "stub was reached" check below is
   # vacuous on a second run against a log the first run already filled.
   : > "$tmp/kubectl.log"
-  rm --recursive --force "$tmp/state" && mkdir "$tmp/state"
+  rm -rf "$tmp/state" && mkdir "$tmp/state"
   KUBECONFIG=/dev/null \
   KUBECTL_LOG="$tmp/kubectl.log" \
   KUBECTL_STATE="$tmp/state" \
@@ -323,7 +326,7 @@ run_hook() {
     return 1
   fi
 
-  rm --recursive --force "$tmp"
+  rm -rf "$tmp"
 }
 
 @test "a TenantControlPlane on its own etcd outliving Step 4 is released and the run completes" {
@@ -341,7 +344,7 @@ run_hook() {
   grep --quiet --fixed-strings 'delete secrets test-k8s-etcd-peer-ca-tls test-k8s-etcd-ca-tls test-k8s-etcd-server-tls test-k8s-etcd-peer-tls test-k8s-etcd-client-tls' "$tmp/kubectl.log"
   grep --quiet --fixed-strings 'Cleanup completed successfully' "$tmp/out"
 
-  rm --recursive --force "$tmp"
+  rm -rf "$tmp"
 }
 
 @test "a rejected release of a TenantControlPlane on its own etcd fails before its etcd PKI goes" {
@@ -524,7 +527,7 @@ run_hook() {
     return 1
   fi
 
-  rm --recursive --force "$tmp"
+  rm -rf "$tmp"
 }
 
 @test "fails before its etcd PKI goes when every remedy failed on a cluster's own etcd" {

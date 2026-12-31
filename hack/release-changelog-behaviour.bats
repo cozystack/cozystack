@@ -607,7 +607,8 @@ EOF
       *)
         cmp -s "$tmp/out.$c/body.1" "$tmp/$c/$want" || {
           echo "$c: the body is not $want byte for byte" >&2; exit 1; }
-        grep -qF "Release body from $want ($(wc -c < "$tmp/$c/$want") bytes)" "$tmp/out.$c/log" || {
+        # $(( )) drops the leading blanks BSD wc pads its count with.
+        grep -qF "Release body from $want ($(( $(wc -c < "$tmp/$c/$want") )) bytes)" "$tmp/out.$c/log" || {
           echo "$c: the log does not give the body's source and byte length:" >&2
           sed 's/^/  /' "$tmp/out.$c/log" >&2; exit 1; } ;;
     esac
@@ -801,7 +802,11 @@ ok"
     return 0
   }
 
-  out="$(cd "$REPO_ROOT" && act push -W "$fixture" -P "ubuntu-latest=$image" --pull=false 2>&1 || true)"
+  # act bind-mounts the client's docker socket into each job container by
+  # default, and under Colima that host path does not exist in the VM; the
+  # fixture jobs never call docker, so no socket is mounted. act keeps the
+  # container of a failed job unless told --rm, and the fixture fails one.
+  out="$(cd "$REPO_ROOT" && act push -W "$fixture" -P "ubuntu-latest=$image" --pull=false --container-daemon-socket - --rm 2>&1 || true)"
 
   printf '%s\n' "$out" | grep -q 'OPEN_PR_RAN=yes' || {
     echo "open-pr did NOT run after the changelog job failed. The non-blocking" >&2
