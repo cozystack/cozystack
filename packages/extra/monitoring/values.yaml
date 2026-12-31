@@ -263,7 +263,7 @@ grafana:
 ##
 
 ## @typedef {struct} VmagentRemoteWrite - Remote write configuration.
-## @typedef {stringSlice} VmagentRemoteWriteURLs - List of remoteWrite endpoint URLs.
+## @field {[]string} [urls] - List of remoteWrite endpoint URLs.
 
 ## @typedef {struct} VmagentExternalLabels - External labels for metrics.
 ## @field {string} [<key>] - Label value for the given key.
