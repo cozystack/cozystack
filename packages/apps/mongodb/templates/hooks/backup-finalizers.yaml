@@ -1,0 +1,210 @@
+{{- /*
+  Releases the backups of the own-bucket flow from the operator's
+  percona.com/delete-backup finalizer once the release is gone.
+
+  The operator puts that finalizer on every scheduled backup while the task's
+  retention has deleteFromStorage set, as mongodb.yaml does, so that pruning a
+  backup also removes its archive. Once the PerconaServerMongoDB is gone the
+  operator can only reach the archive through the credentials Secret named in
+  the backup's status, and for this flow that is <release>-s3-creds, which
+  helm uninstall has just deleted. The backups are not owned by anything, so
+  they stay behind, and the first delete of one, by hand or by the namespace
+  controller when the tenant goes, waits on a finalizer that can no longer run.
+  The operator retries it without end, and a tenant namespace stays
+  Terminating.
+
+  Only the finalizer goes: the PerconaServerMongoDBBackup records and their
+  archives in the bucket stay, as every app's backups outlive the app.
+  Backups the backup driver created are left alone, whatever Secret they
+  name: they carry its backups.cozystack.io/owned-by.BackupJobName label, the
+  driver alone decides which of them prune their archive, and it releases them
+  when their namespace goes. The label is checked in the listing and again when
+  each backup is read.
+
+  Rendered whatever the backup values are now: a release that had backups and
+  then turned them off still has backups pointing at its old Secret.
+
+  The hook's objects share one name, cut to the 63 characters a Job name
+  allows: a release name can be up to 53.
+*/}}
+{{- $name := printf "%s-backup-finalizers" .Release.Name | trunc 63 | trimSuffix "-" }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  activeDeadlineSeconds: 270
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        policy.cozystack.io/allow-to-apiserver: "true"
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: release-backups
+          image: {{ include "cozy-lib.image" (list "clastix/kubectl:v1.32@sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c" $) }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: CREDENTIALS_SECRET
+              value: {{ printf "%s-s3-creds" .Release.Name | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -u
+              kind=perconaservermongodbbackups.psmdb.percona.com
+              # stderr goes to its own file, so a warning kubectl prints on
+              # success never ends up in the names or the uid parsed below.
+              err=$(mktemp) || exit 1
+              trap 'rm -f "$err"' EXIT
+              # A listing that failed must not read as one that found nothing,
+              # or the hook passes and the backups keep the finalizer.
+              if ! names=$(kubectl -n "$NAMESPACE" get "$kind" -l '!backups.cozystack.io/owned-by.BackupJobName' \
+                    -o jsonpath="{range .items[?(@.status.s3.credentialsSecret==\"$CREDENTIALS_SECRET\")]}{.metadata.name}{'\n'}{end}" 2>"$err"); then
+                case "$(cat "$err")" in
+                  *"the server doesn't have a resource type"*|*"no matches for kind"*)
+                    echo "PerconaServerMongoDBBackup CRD absent; nothing to release"
+                    exit 0 ;;
+                esac
+                echo "ERROR: listing backups failed: $(cat "$err")" >&2
+                exit 1
+              fi
+              failed=0
+              for name in $names; do
+                if ! backup=$(kubectl -n "$NAMESPACE" get "$kind" "$name" -o jsonpath='{.metadata.uid}|{.status.s3.credentialsSecret}|{.metadata.labels.backups\.cozystack\.io/owned-by\.BackupJobName}|{.metadata.finalizers[*]}' 2>"$err"); then
+                  case "$(cat "$err")" in
+                    *NotFound*) continue ;;
+                  esac
+                  echo "ERROR: reading $name failed: $(cat "$err")" >&2
+                  failed=1
+                  continue
+                fi
+                uid=${backup%%|*}
+                backup=${backup#*|}
+                if [ "${backup%%|*}" != "$CREDENTIALS_SECRET" ]; then
+                  echo "$name no longer points at $CREDENTIALS_SECRET; left as it is"
+                  continue
+                fi
+                backup=${backup#*|}
+                # The listing skipped the driver's backups, but one could have
+                # taken this name since then.
+                if [ -n "${backup%%|*}" ]; then
+                  echo "$name was created by the backup driver; left as it is"
+                  continue
+                fi
+                finalizers=${backup#*|}
+                # Highest index first, so a removal does not shift the ones
+                # still to come, and each removal is guarded by a test of the
+                # value it expects, so a list that changed since it was read
+                # fails the patch instead of losing someone else's finalizer.
+                # The patch also tests the uid and the Secret read here, so a
+                # backup recreated under the same name or pointed elsewhere
+                # since then keeps its finalizer.
+                # delete-backup without the prefix is the deprecated spelling,
+                # which the operator still runs the same way.
+                guard="{\"op\":\"test\",\"path\":\"/metadata/uid\",\"value\":\"$uid\"},{\"op\":\"test\",\"path\":\"/status/s3/credentialsSecret\",\"value\":\"$CREDENTIALS_SECRET\"}"
+                ops=""
+                i=0
+                for f in $finalizers; do
+                  case "$f" in
+                    percona.com/delete-backup|delete-backup)
+                      ops="{\"op\":\"test\",\"path\":\"/metadata/finalizers/$i\",\"value\":\"$f\"},{\"op\":\"remove\",\"path\":\"/metadata/finalizers/$i\"}${ops:+,}$ops" ;;
+                  esac
+                  i=$((i + 1))
+                done
+                [ -n "$ops" ] || continue
+                if out=$(kubectl -n "$NAMESPACE" patch "$kind" "$name" --type=json -p "[$guard,$ops]" 2>&1); then
+                  echo "released $name from the delete-backup finalizer"
+                else
+                  case "$out" in
+                    *NotFound*) continue ;;
+                  esac
+                  echo "ERROR: releasing $name failed: $out" >&2
+                  failed=1
+                fi
+              done
+              exit "$failed"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["psmdb.percona.com"]
+    resources: ["perconaservermongodbbackups"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
