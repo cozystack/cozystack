@@ -434,6 +434,23 @@ stringData:
             EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO %I', schema_record.schema_name, '{{ $database }}_readonly');
         END LOOP;
     END$$;
+    {{- /*
+      Default privileges cover only objects the role they name creates, and
+      the ones above name none, so they cover this Job's superuser alone. An
+      object an admin user creates belongs to that user, or to <db>_admin
+      after SET ROLE, so both get defaults of their own, for <db>_admin and
+      <db>_readonly alike. They are set for the whole database, not per
+      schema, to cover schemas created later as well.
+      A user CNPG has not created yet is skipped until the next run.
+    */}}
+    {{- $roles := $d.roles | default dict }}
+    {{- $creators := list (printf "%s_admin" $database) }}
+    {{- range $user, $u := $.Values.users }}
+    {{- if has $user $roles.admin }}
+    {{- $creators = append $creators $user }}
+    {{- end }}
+    {{- end }}
+    SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT ALL ON TABLES TO %I', r, '{{ $database }}_admin'), format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT ALL ON SEQUENCES TO %I', r, '{{ $database }}_admin'), format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT ALL ON FUNCTIONS TO %I', r, '{{ $database }}_admin'), format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT SELECT ON TABLES TO %I', r, '{{ $database }}_readonly'), format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT USAGE ON SEQUENCES TO %I', r, '{{ $database }}_readonly'), format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT EXECUTE ON FUNCTIONS TO %I', r, '{{ $database }}_readonly') FROM unnest(ARRAY['{{ join "', '" $creators }}']) AS r WHERE EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = r)\gexec
     EOT
 
     echo "== setup event trigger for schema creation"
