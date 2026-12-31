@@ -29,7 +29,8 @@
 {{- if ne (include "clickhouse.tls.enabled" .) "true" -}}
 ["::/0"]
 {{- else if and .Values.backup.enabled .Values.backup.schedule (not .Values.backup.useSystemBucket) -}}
-["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"]
+{{- /* A pod in a VPC sees every client on the default network as 169.254.1.1. */ -}}
+["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"{{ if include "cozy-lib.vpc.objectName" . }}, "169.254.1.1"{{ end }}]
 {{- else -}}
 ["127.0.0.1", "::1"]
 {{- end -}}

@@ -2,6 +2,29 @@
   "title": "Chart Values",
   "type": "object",
   "properties": {
+    "vpc": {
+      "description": "VirtualPrivateCloud the ClickHouse and Keeper pods run in. Their Services get addresses and DNS names in the VPC, so clients in it connect by the usual names. Empty keeps the pods on the default network. The VPC is chosen when the application is created and cannot be changed afterwards. Backups are uploaded by the ClickHouse pods themselves, so the VPC needs a route to the S3 endpoint: `gateway.enabled` with `gateway.nat` on the VirtualPrivateCloud, and SecurityGroups the pods are in need an egress rule to that endpoint. Needs the cozyplane networking variant.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "name": {
+          "description": "Name of a VirtualPrivateCloud in this namespace.",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "x-cozystack-options": {
+            "source": "network"
+          }
+        },
+        "securityGroups": {
+          "description": "Names of SecurityGroups of that VirtualPrivateCloud to attach the pods to, at most 16. Attached pods pass only what their groups admit, and a name no SecurityGroup of the VPC has closes them until one exists. The groups have to admit what the application needs: its pods to each other, its clients, and the cluster's pod range, from which the operator and monitoring connect. Can be changed later; the operator may restart the pods to apply it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "replicas": {
       "description": "Number of ClickHouse replicas.",
       "type": "integer",
