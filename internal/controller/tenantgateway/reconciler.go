@@ -307,13 +307,13 @@ func (r *Reconciler) runReconcileSteps(ctx context.Context, tgw *gatewayv1alpha1
 		// reason withdrawnNoSuchSection keeps it: the listener this ref
 		// named says nothing about who holds the name.
 		//
-		// Two more verdicts are reached in the same place, because each
+		// More verdicts are reached in the same place, because each
 		// is a property of the claim itself rather than of what else
 		// claims or answers the name, so each is settled before the
 		// race and the overlap are consulted: a wildcard, which HTTP-01
-		// can terminate for nobody, and a parentRef port the terminate
-		// listener is not published on. judgeHTTPRouteClaim carries
-		// the three and says which of them keeps a loss.
+		// can terminate for nobody, a parentRef port the terminate
+		// listener is not published on, and a hostname outside the apex.
+		// judgeHTTPRouteClaim carries them and says which of them keeps a loss.
 		refused := map[routeRef]struct{}{}
 		claimants := refs[:0:0]
 		// plain holds the HTTPRoutes served on the port-80 listener as
@@ -1411,7 +1411,7 @@ func (r *Reconciler) renderGateway(tgw *gatewayv1alpha1.TenantGateway, dynHostna
 	switch tgw.Spec.CertMode {
 	case gatewayv1alpha1.CertModeEdge:
 		// TLS ends at the class provider's edge, so the apex, its
-		// wildcard and every inheriting child apex are plain HTTP
+		// wildcard and every inheriting child apex under it are plain HTTP
 		// listeners: same hostnames and the same label-based
 		// allowedRoutes as the HTTPS listeners of the other modes, so
 		// app HTTPRoutes attach by hostname unchanged, but no
@@ -1494,7 +1494,7 @@ func (r *Reconciler) renderGateway(tgw *gatewayv1alpha1.TenantGateway, dynHostna
 			},
 		)
 		// Per-child-apex wildcard listeners — every inheriting
-		// tenant gets a `*.<child-apex>` listener so routes deeper
+		// tenant under the apex gets a `*.<child-apex>` listener so routes deeper
 		// than the parent's single-label wildcard can attach. The
 		// parent wildcard Certificate's SAN list (see
 		// renderWildcardCertificate) covers the child apex too, so
@@ -1673,12 +1673,16 @@ func (r *Reconciler) renderGateway(tgw *gatewayv1alpha1.TenantGateway, dynHostna
 //
 // Used by reconcileWildcardCertificate to add child apex SANs to
 // the parent's DNS-01 wildcard Certificate (parent's *.<apex>
-// covers a single label, so harbor.alice.example.com — two labels
-// past alice.example.org — needs its own *.alice.example.org SAN).
+// covers a single label, so harbor.alice.example.org — two labels
+// past example.org — needs its own *.alice.example.org SAN).
 //
 // Apexes equal to tgw.Spec.Apex are filtered (defensive against a
 // mis-labelled namespace duplicating the parent apex in the SAN
 // list — cert-manager rejects duplicates).
+//
+// Hosts outside tgw.Spec.Apex are skipped: the hostname policy on
+// tenant Gateways admits no listener outside the namespace host, which
+// is the apex.
 func (r *Reconciler) collectInheritingChildApexes(ctx context.Context, tgw *gatewayv1alpha1.TenantGateway) ([]string, error) {
 	list := &corev1.NamespaceList{}
 	selector := labels.SelectorFromSet(labels.Set{namespaceGatewayLabel: tgw.Namespace})
@@ -1693,7 +1697,10 @@ func (r *Reconciler) collectInheritingChildApexes(ctx context.Context, tgw *gate
 			continue
 		}
 		host := nsObj.Labels["namespace.cozystack.io/host"]
-		if host == "" {
+		// Byte-exact, unlike judgeHTTPRouteClaim: the modes that read this
+		// list render the apex itself as a listener, and the Gateway CRD
+		// hostname pattern refuses a mixed-case one.
+		if host == "" || !hostnameWithinApex(host, tgw.Spec.Apex) {
 			continue
 		}
 		if _, dup := seen[host]; dup {

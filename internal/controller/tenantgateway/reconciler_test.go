@@ -1731,7 +1731,7 @@ func TestReconcile_DNS01IssuerCloudflareSolver(t *testing.T) {
 // a namespace that carries namespace.cozystack.io/gateway=<owner> but
 // is NOT in tgw.Spec.AttachedNamespaces must still be collected by
 // collectHostnameClaims so the controller renders a per-listener
-// HTTPS listener + Certificate for its hostname.
+// HTTPS listener + Certificate for its hostname under the apex.
 //
 // Without this, the e2e flow "child tenant's HTTPRoute attaches to
 // parent's Gateway via inheritance label" deadlocks: the apps/tenant
@@ -1807,13 +1807,13 @@ func TestReconcile_HTTP01CollectsHostnamesFromInheritingChildNamespaces(t *testi
 }
 
 // TestReconcile_DNS01WildcardCertCoversInheritingChildApexes pins
-// the SAN-expansion contract: when a tenant inherits this Gateway's
+// the SAN-expansion contract: when a tenant under the apex inherits this Gateway's
 // publishing layer (its namespace is labelled namespace.cozystack.
 // io/gateway=<owner>), the wildcard Certificate that the owner
 // issues for DNS-01 mode must also cover the child's apex and
 // *.<child-apex>. Let's Encrypt wildcards are single-level, so the
 // parent's `*.<apex>` does not match a child
-// hostname `harbor.alice.example.com` (two labels deep). Without
+// hostname `harbor.alice.example.org` (two labels deep). Without
 // SAN expansion the inheritance flow renders Gateway listeners
 // referencing a cert that fails the SNI handshake — silently in
 // some implementations, with a TLS error on the client side.
@@ -1893,6 +1893,348 @@ func TestReconcile_DNS01WildcardCertCoversInheritingChildApexes(t *testing.T) {
 	}
 	if containsString(cert.Spec.DNSNames, "alice.example.org") {
 		t.Errorf("cert.spec.dnsNames=%v lists alice.example.org, which *.example.org already covers; Let's Encrypt refuses such an order", cert.Spec.DNSNames)
+	}
+}
+
+// gatewayHostnamePolicy refuses a Gateway write with a listener hostname
+// outside host, as the platform's admission policy on tenant Gateways
+// does.
+func gatewayHostnamePolicy(host string) interceptor.Funcs {
+	check := func(obj client.Object) error {
+		gw, isGateway := obj.(*gatewayv1.Gateway)
+		if !isGateway {
+			return nil
+		}
+		for _, l := range gw.Spec.Listeners {
+			if l.Hostname == nil {
+				continue
+			}
+			h, apex := strings.ToLower(string(*l.Hostname)), strings.ToLower(host)
+			if h != apex && !strings.HasSuffix(h, "."+apex) {
+				return apierrors.NewForbidden(gatewayv1.Resource("gateways"), gw.Name, errors.New("listener hostname "+h+" is not "+host+" or a subdomain of it"))
+			}
+		}
+		return nil
+	}
+	return interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := check(obj); err != nil {
+				return err
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if err := check(obj); err != nil {
+				return err
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	}
+}
+
+func inheritingNamespace(name, host, owner string) *corev1.Namespace {
+	return &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name,
+			Labels: map[string]string{
+				"namespace.cozystack.io/host":    host,
+				"namespace.cozystack.io/gateway": owner,
+			},
+		},
+	}
+}
+
+// TestReconcile_ChildApexOutsideOwnerApexIsLeftOut pins, in dns01,
+// existingSecret and edge, that on an example.org Gateway the namespaces
+// with hosts shop.example.net and myexample.org get no listener in
+// either reconcile and no certificate name, while alice.example.org, added
+// between them, gets its listener and, in dns01, its certificate names.
+func TestReconcile_ChildApexOutsideOwnerApexIsLeftOut(t *testing.T) {
+	const apex = "example.org"
+	for _, mode := range []gatewayv1alpha1.CertMode{gatewayv1alpha1.CertModeDNS01, gatewayv1alpha1.CertModeExistingSecret, gatewayv1alpha1.CertModeEdge} {
+		t.Run(string(mode), func(t *testing.T) {
+			s := newScheme(t)
+			tgw := &gatewayv1alpha1.TenantGateway{
+				ObjectMeta: metav1.ObjectMeta{Name: "cozystack", Namespace: "tenant-root"},
+				Spec: gatewayv1alpha1.TenantGatewaySpec{
+					Apex:             apex,
+					CertMode:         mode,
+					GatewayClassName: "cilium",
+				},
+			}
+			switch mode {
+			case gatewayv1alpha1.CertModeDNS01:
+				tgw.Spec.DNS01 = &gatewayv1alpha1.DNS01Config{
+					Provider: "cloudflare",
+					Cloudflare: &gatewayv1alpha1.CloudflareDNS01{
+						APITokenSecretRef: corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: "cf-token"},
+							Key:                  "api-token",
+						},
+					},
+				}
+			case gatewayv1alpha1.CertModeExistingSecret:
+				tgw.Spec.WildcardSecretRef = &corev1.LocalObjectReference{Name: "wildcard"}
+			}
+			c := fake.NewClientBuilder().
+				WithScheme(s).
+				WithObjects(
+					tgw,
+					inheritingNamespace("tenant-root", apex, "tenant-root"),
+					inheritingNamespace("tenant-root-shop", "shop.example.net", "tenant-root"),
+					// Ends in the apex without being under it.
+					inheritingNamespace("tenant-root-my", "myexample.org", "tenant-root"),
+				).
+				WithStatusSubresource(tgw).
+				WithInterceptorFuncs(gatewayHostnamePolicy(apex)).
+				Build()
+			r := &Reconciler{Client: c, Scheme: s}
+			key := types.NamespacedName{Name: "cozystack", Namespace: "tenant-root"}
+			if _, err := r.Reconcile(context.TODO(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatalf("first reconcile: %v", err)
+			}
+			if err := c.Create(context.TODO(), inheritingNamespace("tenant-root-alice", "alice."+apex, "tenant-root")); err != nil {
+				t.Fatalf("create in-apex child: %v", err)
+			}
+			if _, err := r.Reconcile(context.TODO(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatalf("reconcile after an in-apex child joined: %v", err)
+			}
+
+			gw := &gatewayv1.Gateway{}
+			if err := c.Get(context.TODO(), key, gw); err != nil {
+				t.Fatalf("get Gateway: %v", err)
+			}
+			var hostnames []string
+			for _, l := range gw.Spec.Listeners {
+				if l.Hostname != nil {
+					hostnames = append(hostnames, string(*l.Hostname))
+				}
+			}
+			if !slices.Contains(hostnames, "*.alice."+apex) {
+				t.Errorf("no listener for the in-apex child, listener hostnames: %v", hostnames)
+			}
+			for _, h := range hostnames {
+				if h != apex && !strings.HasSuffix(h, "."+apex) {
+					t.Errorf("listener hostname %s is outside the apex %s", h, apex)
+				}
+			}
+
+			if mode != gatewayv1alpha1.CertModeDNS01 {
+				return
+			}
+			cert := &cmv1.Certificate{}
+			if err := c.Get(context.TODO(), types.NamespacedName{Name: "cozystack-gateway-tls", Namespace: "tenant-root"}, cert); err != nil {
+				t.Fatalf("get Certificate: %v", err)
+			}
+			if want := []string{apex, "*." + apex, "*.alice." + apex}; !reflect.DeepEqual(cert.Spec.DNSNames, want) {
+				t.Errorf("cert.spec.dnsNames = %v, want %v", cert.Spec.DNSNames, want)
+			}
+		})
+	}
+}
+
+// TestReconcile_HTTP01HostnameOutsideOwnerApexIsRefused pins, route by
+// route on an example.org Gateway, which HTTPRoutes are served and which
+// are refused, with which reason and message.
+func TestReconcile_HTTP01HostnameOutsideOwnerApexIsRefused(t *testing.T) {
+	const apex = "example.org"
+	s := newScheme(t)
+	tgw := &gatewayv1alpha1.TenantGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "cozystack", Namespace: "tenant-root"},
+		Spec: gatewayv1alpha1.TenantGatewaySpec{
+			Apex:                   apex,
+			CertMode:               gatewayv1alpha1.CertModeHTTP01,
+			GatewayClassName:       "cilium",
+			AttachedNamespaces:     []string{"cozy-shop"},
+			TLSPassthroughServices: []string{"api"},
+		},
+	}
+	pinned := func(name, hostname, section string, port gatewayv1.PortNumber) *gatewayv1.HTTPRoute {
+		route := httpRouteAttachedTo(name, "tenant-root-shop", hostname, "tenant-root")
+		sectionName := gatewayv1.SectionName(section)
+		route.Spec.ParentRefs[0].SectionName = &sectionName
+		if port != 0 {
+			route.Spec.ParentRefs[0].Port = &port
+		}
+		return route
+	}
+	mixed := httpRouteAttachedTo("mixed", "cozy-shop", "mixed.example.org", "tenant-root")
+	mixed.Spec.Hostnames = append(mixed.Spec.Hostnames, "mixed.example.net")
+	byPort := httpRouteAttachedTo("plain-child", "tenant-root-shop", "plain.shop.example.net", "tenant-root")
+	port := gatewayv1.PortNumber(httpListenerPort)
+	byPort.Spec.ParentRefs[0].Port = &port
+	byOtherPort := httpRouteAttachedTo("shop-port", "tenant-root-shop", "port.shop.example.net", "tenant-root")
+	otherPort := gatewayv1.PortNumber(8443)
+	byOtherPort.Spec.ParentRefs[0].Port = &otherPort
+	multi := httpRouteAttachedTo("shop-multi", "tenant-root-shop", "b.shop.example.net", "tenant-root")
+	multi.Spec.Hostnames = append(multi.Spec.Hostnames, "a.shop.example.net", "a.shop.example.net")
+	bySection := httpRouteAttachedTo("plain-own", "tenant-root", "plain.example.net", "tenant-root")
+	section := gatewayv1.SectionName(httpListenerName)
+	bySection.Spec.ParentRefs[0].SectionName = &section
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(
+			tgw,
+			inheritingNamespace("tenant-root", apex, "tenant-root"),
+			inheritingNamespace("tenant-root-shop", "shop.example.net", "tenant-root"),
+			inheritingNamespace("tenant-root-my", "myexample.org", "tenant-root"),
+			httpRouteAttachedTo("apex", "tenant-root", apex, "tenant-root"),
+			httpRouteAttachedTo("app", "tenant-root", "app."+apex, "tenant-root"),
+			httpRouteAttachedTo("shop", "tenant-root-shop", "www.shop.example.net", "tenant-root"),
+			httpRouteAttachedTo("rival", "cozy-shop", "www.shop.example.net", "tenant-root"),
+			httpRouteAttachedTo("shop-wildcard", "tenant-root-shop", "*.shop.example.net", "tenant-root"),
+			httpRouteAttachedTo("my", "tenant-root-my", "www.myexample.org", "tenant-root"),
+			byPort,
+			bySection,
+			byOtherPort,
+			multi,
+			mixed,
+			pinned("pin-tls", "tls.shop.example.net", passthroughListenerPrefix+"api", 0),
+			pinned("pin-absent", "absent.shop.example.net", passthroughListenerPrefix+"absent", 0),
+			pinned("pin-mismatch", "mismatch.shop.example.net", httpListenerName, httpsListenerPort),
+		).
+		WithStatusSubresource(tgw, &gatewayv1.HTTPRoute{}).
+		WithInterceptorFuncs(gatewayHostnamePolicy(apex)).
+		Build()
+	r := &Reconciler{Client: c, Scheme: s}
+	key := types.NamespacedName{Name: "cozystack", Namespace: "tenant-root"}
+	if _, err := r.Reconcile(context.TODO(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	gw := &gatewayv1.Gateway{}
+	if err := c.Get(context.TODO(), key, gw); err != nil {
+		t.Fatalf("get Gateway: %v", err)
+	}
+	certs := &cmv1.CertificateList{}
+	if err := c.List(context.TODO(), certs); err != nil {
+		t.Fatalf("list Certificates: %v", err)
+	}
+
+	for _, served := range []struct{ route, hostname string }{{"apex", apex}, {"app", "app." + apex}} {
+		if terminate, _ := listenerNamesByProtocol(gw, served.hostname); !reflect.DeepEqual(terminate, []string{perListenerName(served.hostname)}) {
+			t.Errorf("terminate listeners for %s = %v, want %v", served.hostname, terminate, []string{perListenerName(served.hostname)})
+		}
+		if got, want := certNamesOrdering(certs, served.hostname), []string{perListenerCertName(tgw, served.hostname)}; !reflect.DeepEqual(got, want) {
+			t.Errorf("Certificates for %s = %v, want %v", served.hostname, got, want)
+		}
+		if cond := acceptedCondition(t, c, served.route, "tenant-root"); cond.Status != metav1.ConditionTrue {
+			t.Errorf("route %s on %s reads Accepted=%s reason=%s: %q", served.route, served.hostname, cond.Status, cond.Reason, cond.Message)
+		}
+	}
+
+	for _, refused := range []struct{ route, ns, hostname string }{
+		{"shop", "tenant-root-shop", "www.shop.example.net"},
+		{"rival", "cozy-shop", "www.shop.example.net"},
+		{"shop-wildcard", "tenant-root-shop", "*.shop.example.net"},
+		{"my", "tenant-root-my", "www.myexample.org"},
+	} {
+		if terminate, _ := listenerNamesByProtocol(gw, refused.hostname); len(terminate) != 0 {
+			t.Errorf("terminate listeners %v rendered for %s, outside the apex %s", terminate, refused.hostname, apex)
+		}
+		if got := certNamesOrdering(certs, refused.hostname); len(got) != 0 {
+			t.Errorf("Certificates %v ordered for %s, outside the apex %s", got, refused.hostname, apex)
+		}
+		cond := acceptedCondition(t, c, refused.route, refused.ns)
+		if cond.Status != metav1.ConditionFalse {
+			t.Errorf("route %s on %s reads Accepted=%s, want False: %q", refused.route, refused.hostname, cond.Status, cond.Message)
+			continue
+		}
+		if cond.Reason != string(gatewayv1.RouteReasonNoMatchingListenerHostname) {
+			t.Errorf("route %s: reason %s, want %s: %q", refused.route, cond.Reason, gatewayv1.RouteReasonNoMatchingListenerHostname, cond.Message)
+		}
+		if !strings.Contains(cond.Message, refused.hostname) || !strings.Contains(cond.Message, "outside the apex "+apex) {
+			t.Errorf("route %s: message does not say %s is outside the apex %s: %q", refused.route, refused.hostname, apex, cond.Message)
+		}
+		if strings.Contains(cond.Message, "already claimed") {
+			t.Errorf("route %s: message carries a lost race over a name no route is served on: %q", refused.route, cond.Message)
+		}
+		if strings.Contains(cond.Message, "are wildcards") {
+			t.Errorf("route %s: message refuses %s for being a wildcard, which no certMode would serve outside the apex: %q", refused.route, refused.hostname, cond.Message)
+		}
+	}
+
+	if terminate, _ := listenerNamesByProtocol(gw, "plain.example.net"); len(terminate) != 0 {
+		t.Errorf("terminate listeners %v rendered for a route that selected the port-80 listener", terminate)
+	}
+	if cond := acceptedCondition(t, c, "plain-own", "tenant-root"); cond.Status != metav1.ConditionTrue {
+		t.Errorf("route on the port-80 listener from a namespace it admits reads Accepted=%s reason=%s: %q", cond.Status, cond.Reason, cond.Message)
+	}
+	if cond := acceptedCondition(t, c, "plain-child", "tenant-root-shop"); cond.Status != metav1.ConditionFalse || cond.Reason != string(gatewayv1.RouteReasonNotAllowedByListeners) {
+		t.Errorf("route on the port-80 listener from a namespace it does not admit reads Accepted=%s reason=%s, want False/%s: %q", cond.Status, cond.Reason, gatewayv1.RouteReasonNotAllowedByListeners, cond.Message)
+	}
+
+	if cond := acceptedCondition(t, c, "shop-port", "tenant-root-shop"); !strings.Contains(cond.Message, "outside the apex "+apex) || strings.Contains(cond.Message, "port 8443") {
+		t.Errorf("route pinned to port 8443 outside the apex is not told about the apex alone: Accepted=%s reason=%s %q", cond.Status, cond.Reason, cond.Message)
+	}
+
+	for _, decided := range []struct{ route, reason string }{
+		{"pin-tls", string(gatewayv1.RouteReasonNotAllowedByListeners)},
+		{"pin-absent", string(gatewayv1.RouteReasonNoMatchingParent)},
+		{"pin-mismatch", string(gatewayv1.RouteReasonNoMatchingParent)},
+	} {
+		if cond := acceptedCondition(t, c, decided.route, "tenant-root-shop"); cond.Status != metav1.ConditionFalse || cond.Reason != decided.reason || strings.Contains(cond.Message, "outside the apex") {
+			t.Errorf("route %s reads Accepted=%s reason=%s, want False/%s about its sectionName, not the apex: %q", decided.route, cond.Status, cond.Reason, decided.reason, cond.Message)
+		}
+	}
+
+	if terminate, _ := listenerNamesByProtocol(gw, "mixed.example.org"); !reflect.DeepEqual(terminate, []string{perListenerName("mixed.example.org")}) {
+		t.Errorf("terminate listeners for mixed.example.org = %v, want %v", terminate, []string{perListenerName("mixed.example.org")})
+	}
+	if cond := acceptedCondition(t, c, "mixed", "cozy-shop"); cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "mixed.example.net are outside the apex") || strings.Contains(cond.Message, "mixed.example.org") {
+		t.Errorf("route with one name outside the apex reads Accepted=%s reason=%s: %q", cond.Status, cond.Reason, cond.Message)
+	}
+
+	const named = "hostname(s) a.shop.example.net, b.shop.example.net are outside the apex " + apex
+	for pass := 1; ; pass++ {
+		if cond := acceptedCondition(t, c, "shop-multi", "tenant-root-shop"); !strings.Contains(cond.Message, named) {
+			t.Fatalf("pass %d: message does not name each hostname once, sorted: %q", pass, cond.Message)
+		}
+		if pass == 10 {
+			break
+		}
+		if _, err := r.Reconcile(context.TODO(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatalf("pass %d: %v", pass+1, err)
+		}
+	}
+}
+
+// TestReconcile_HTTP01HostnameUnderMixedCaseApexIsServed pins that
+// harbor.alice.example.org under the apex alice.Example.org gets its
+// terminate listener.
+func TestReconcile_HTTP01HostnameUnderMixedCaseApexIsServed(t *testing.T) {
+	const apex = "alice.Example.org"
+	const hostname = "harbor.alice.example.org"
+	s := newScheme(t)
+	tgw := &gatewayv1alpha1.TenantGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "cozystack", Namespace: "tenant-alice"},
+		Spec: gatewayv1alpha1.TenantGatewaySpec{
+			Apex:             apex,
+			CertMode:         gatewayv1alpha1.CertModeHTTP01,
+			GatewayClassName: "cilium",
+		},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(
+			tgw,
+			inheritingNamespace("tenant-alice", apex, "tenant-alice"),
+			httpRouteAttachedTo("harbor", "tenant-alice", hostname, "tenant-alice"),
+		).
+		WithStatusSubresource(tgw, &gatewayv1.HTTPRoute{}).
+		WithInterceptorFuncs(gatewayHostnamePolicy(apex)).
+		Build()
+	r := &Reconciler{Client: c, Scheme: s}
+	key := types.NamespacedName{Name: "cozystack", Namespace: "tenant-alice"}
+	if _, err := r.Reconcile(context.TODO(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	gw := &gatewayv1.Gateway{}
+	if err := c.Get(context.TODO(), key, gw); err != nil {
+		t.Fatalf("get Gateway: %v", err)
+	}
+	if terminate, _ := listenerNamesByProtocol(gw, hostname); !reflect.DeepEqual(terminate, []string{perListenerName(hostname)}) {
+		t.Errorf("terminate listeners for %s = %v, want %v", hostname, terminate, []string{perListenerName(hostname)})
 	}
 }
 
@@ -1976,7 +2318,7 @@ func TestReconcile_DNS01WildcardCertDeduplicatesChildApexEqualToParent(t *testin
 // TestReconcile_HTTP01WildcardCertNeverRendered guards the inverse:
 // HTTP-01 mode never renders a wildcard Certificate, regardless of
 // how many child tenants inherit. Per-listener certs (rendered
-// elsewhere) handle child hostnames in that mode.
+// elsewhere) handle child hostnames under the apex in that mode.
 func TestReconcile_HTTP01WildcardCertNeverRendered(t *testing.T) {
 	s := newScheme(t)
 	tgw := &gatewayv1alpha1.TenantGateway{
@@ -2018,7 +2360,7 @@ func TestReconcile_HTTP01WildcardCertNeverRendered(t *testing.T) {
 
 // TestReconcile_DNS01GatewayHasListenerPerChildApex pins the
 // listener-expansion contract: in DNS-01 mode, every inheriting
-// child apex gets a dedicated `*.<child-apex>` listener on the
+// child apex under the apex gets a dedicated `*.<child-apex>` listener on the
 // parent Gateway, referencing the parent's wildcard Certificate
 // (SANs cover the child apex via the cert-side expansion). Without
 // the listener, an HTTPRoute with hostname harbor.alice.example.org
@@ -8854,7 +9196,7 @@ func TestReconcile_Port443ListenersShareKinds(t *testing.T) {
 // TestReconcile_ExistingSecretModeRendersChildApexListenerWithOperatorSecret
 // pins the inheritance shape in existingSecret mode: like DNS-01, the
 // controller renders a `*.<child-apex>` listener for every inheriting
-// child tenant, all referencing the single operator-supplied Secret.
+// child tenant under the apex, all referencing the single operator-supplied Secret.
 //
 // This is a deliberately-degraded behavior worth pinning: unlike DNS-01
 // (where the controller mints a wildcard cert with child-apex SANs), in
@@ -8934,7 +9276,7 @@ func TestReconcile_ExistingSecretModeRendersChildApexListenerWithOperatorSecret(
 // TestReconcile_EdgeModeRendersPlainHTTPListeners pins the edge cert
 // mode, where TLS ends upstream of the Gateway (a Cloudflare Tunnel
 // class terminates at the Cloudflare edge). The Gateway carries the
-// apex, its wildcard and every inheriting child apex as plain HTTP
+// apex, its wildcard and every inheriting child apex under it as plain HTTP
 // listeners so app HTTPRoutes attach by hostname exactly as they do to
 // the HTTPS listeners in the other modes; nothing carries a
 // certificateRef; TLS-passthrough services are not rendered because a

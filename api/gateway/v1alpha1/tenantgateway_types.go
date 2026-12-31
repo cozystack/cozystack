@@ -56,7 +56,7 @@ const (
 	// upstream of the Gateway (a Cloudflare Tunnel ends TLS at the
 	// Cloudflare edge and reaches the Gateway over the tunnel). The
 	// Gateway carries the apex, its wildcard and every inheriting child
-	// apex as plain HTTP listeners; no Issuer, no Certificate and no
+	// apex under it as plain HTTP listeners; no Issuer, no Certificate and no
 	// http->https redirect route are minted, and
 	// Spec.TLSPassthroughServices is not rendered because a TLS
 	// listener cannot be served by an HTTP-only edge.

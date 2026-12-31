@@ -289,6 +289,14 @@ func judgeHTTPRouteClaim(ref routeRef, h string, tgw *gatewayv1alpha1.TenantGate
 		}
 		w.cause = withdrawnHTTPListenerNamespace
 		return w, httpClaimRefused
+	case !hostnameWithinApex(strings.ToLower(h), strings.ToLower(tgw.Spec.Apex)):
+		// After the branches above, which answer the listener the route
+		// named or the port-80 listener, which carries no hostname.
+		// Before the cases below, whose messages point at a listener that
+		// would carry the hostname: none carries one outside the apex.
+		// Lowercased as the hostname policy compares them.
+		w.cause = withdrawnOutsideApex
+		return w, httpClaimRefused
 	case !hasPort || port == httpsListenerPort:
 		// Reached only once the route is judged to want the terminate
 		// listener, which is the one HTTP-01 cannot carry a wildcard
@@ -437,7 +445,7 @@ const (
 	// above are reached by TLSRoutes, whose kind a passthrough listener
 	// does take.
 	withdrawnKindNotAdmitted
-	// withdrawnWildcardHostname: an HTTPRoute claimed a wildcard under
+	// withdrawnWildcardHostname: an HTTPRoute claimed a wildcard in the apex under
 	// certMode http01, whose terminate listener would carry a
 	// certificate the HTTP-01 challenge cannot issue for a wildcard
 	// name. Refused before any overlap is read, because no listener
@@ -456,6 +464,8 @@ const (
 	// requires both to match one listener when both are given, so the
 	// route attaches to nothing, whatever answers its hostname.
 	withdrawnSectionPortMismatch
+	// withdrawnOutsideApex: an HTTPRoute claimed a hostname outside the apex.
+	withdrawnOutsideApex
 )
 
 // withdrawnHostname pairs a hostname the controller declined to serve
@@ -489,9 +499,11 @@ type withdrawnHostname struct {
 // Each cause is rendered separately, because a route hit by more than
 // one of them has to be told about each.
 func describeWithdrawn(hostnames []withdrawnHostname) withdrawnByCause {
-	var withListener, without, elsewhere, wrongSection, onAnotherPort, noSuchSection, refusedKind, wildcard, httpRefused, sectionPort []string
+	var withListener, without, elsewhere, wrongSection, onAnotherPort, noSuchSection, refusedKind, wildcard, httpRefused, sectionPort, outsideApex []string
 	for _, h := range hostnames {
 		switch h.cause {
+		case withdrawnOutsideApex:
+			outsideApex = append(outsideApex, h.hostname)
 		case withdrawnHTTPListenerNamespace:
 			httpRefused = append(httpRefused, h.hostname)
 		case withdrawnSectionPortMismatch:
@@ -531,6 +543,7 @@ func describeWithdrawn(hostnames []withdrawnHostname) withdrawnByCause {
 	sort.Strings(wildcard)
 	sort.Strings(httpRefused)
 	sort.Strings(sectionPort)
+	sort.Strings(outsideApex)
 	return withdrawnByCause{
 		answered:      strings.Join(slices.Compact(withListener), ", "),
 		unserved:      strings.Join(slices.Compact(without), ", "),
@@ -542,6 +555,7 @@ func describeWithdrawn(hostnames []withdrawnHostname) withdrawnByCause {
 		wildcard:      strings.Join(slices.Compact(wildcard), ", "),
 		httpRefused:   strings.Join(slices.Compact(httpRefused), ", "),
 		sectionPort:   strings.Join(slices.Compact(sectionPort), ", "),
+		outsideApex:   strings.Join(slices.Compact(outsideApex), ", "),
 	}
 }
 
@@ -561,6 +575,7 @@ type withdrawnByCause struct {
 	wildcard      string
 	httpRefused   string
 	sectionPort   string
+	outsideApex   string
 }
 
 // updateRouteStatuses writes RouteParentStatus entries under our
@@ -699,6 +714,9 @@ func (r *Reconciler) updateRouteStatuses(
 				}
 				if desc.unserved != "" {
 					causes = append(causes, fmt.Sprintf("hostname(s) %s claimed only by a TLSRoute, which needs a passthrough listener this Gateway does not declare", desc.unserved))
+				}
+				if desc.outsideApex != "" {
+					causes = append(causes, fmt.Sprintf("hostname(s) %s are outside the apex %s, and no listener on this Gateway is rendered outside it", desc.outsideApex, tgw.Spec.Apex))
 				}
 				if desc.wildcard != "" {
 					causes = append(causes, fmt.Sprintf("hostname(s) %s are wildcards, which certMode http01 cannot terminate: the HTTP-01 challenge issues no wildcard certificate, so no HTTPS listener is rendered for them", desc.wildcard))
