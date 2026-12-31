@@ -5,7 +5,8 @@ admission webhook that stamps "lineage" labels onto tenant workloads, linking
 each resource back to the Cozystack `Application` that ultimately owns it.
 
 The webhook intercepts CREATE and UPDATE on `pods`, `secrets`, `services`,
-`persistentvolumeclaims`, `ingresses.networking.k8s.io`, and
+`persistentvolumeclaims`, `ingresses.networking.k8s.io`, the `httproutes`,
+`tlsroutes`, `tcproutes` and `listenersets` of `gateway.networking.k8s.io`, and
 `workloadmonitors.cozystack.io` outside system namespaces. For each request it
 walks the ownership graph upward (Kubernetes `ownerReferences`, then the
 `HelmRelease` Flux installed the resource with, then the Cozystack

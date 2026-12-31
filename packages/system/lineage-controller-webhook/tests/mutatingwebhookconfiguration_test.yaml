@@ -1,0 +1,39 @@
+suite: lineage-controller-webhook intercepted kinds
+templates:
+  - templates/mutatingwebhookconfiguration.yaml
+
+release:
+  name: lineage-controller-webhook
+  namespace: cozy-system
+
+tests:
+  # The dashboard finds an application's routes by the labels this webhook
+  # writes, so a kind missing here is a kind the dashboard cannot show.
+  - it: labels the Gateway API objects an application is published with
+    asserts:
+      - contains:
+          path: webhooks[0].rules
+          content:
+            operations: ["CREATE", "UPDATE"]
+            apiGroups: ["gateway.networking.k8s.io"]
+            apiVersions: ["v1"]
+            resources: ["httproutes", "tlsroutes", "tcproutes", "listenersets"]
+
+  # With failurePolicy Fail, an unscoped rule would let a webhook outage block
+  # the platform's own routes, the dashboard's and Keycloak's among them.
+  - it: leaves system namespaces and already labelled objects alone
+    asserts:
+      - equal:
+          path: webhooks[0].failurePolicy
+          value: Fail
+      - contains:
+          path: webhooks[0].namespaceSelector.matchExpressions
+          content:
+            key: cozystack.io/system
+            operator: NotIn
+            values: ["true"]
+      - contains:
+          path: webhooks[0].objectSelector.matchExpressions
+          content:
+            key: internal.cozystack.io/managed-by-cozystack
+            operator: DoesNotExist

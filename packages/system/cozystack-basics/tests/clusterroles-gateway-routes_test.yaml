@@ -1,0 +1,71 @@
+suite: cozystack-basics tenant ClusterRoles read Gateway API routes and never write them
+
+templates:
+  - templates/clusterroles.yaml
+
+release:
+  name: cozystack-basics
+  namespace: cozy-system
+
+# cozy:tenant:base is the tenant ServiceAccount, cozy:tenant:view:base reaches
+# every human tier from view upward. Neither aggregates the other, so each needs
+# its own rule.
+tests:
+  - it: grants the tenant ServiceAccount read on routes and ListenerSets
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["gateway.networking.k8s.io"]
+            resources: ["httproutes", "tlsroutes", "tcproutes", "listenersets"]
+            verbs: ["get", "list", "watch"]
+
+  - it: grants the view tier read on routes and ListenerSets
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:view:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["gateway.networking.k8s.io"]
+            resources: ["httproutes", "tlsroutes", "tcproutes", "listenersets"]
+            verbs: ["get", "list", "watch"]
+
+  # Charts and controllers render these objects; a tenant that could write one
+  # would bypass the application API that validates its hostnames.
+  - it: adds no Gateway API rule to the use tier
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:use:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["gateway.networking.k8s.io"]
+          any: true
+
+  - it: adds no Gateway API rule to the admin tier
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:admin:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["gateway.networking.k8s.io"]
+          any: true
+
+  - it: adds no Gateway API rule to the super-admin tier
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:super-admin:base
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["gateway.networking.k8s.io"]
+          any: true

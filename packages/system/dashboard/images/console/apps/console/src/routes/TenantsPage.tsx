@@ -13,7 +13,7 @@ import {
   relativeTenantName,
   type TenantTreeNode,
 } from "../lib/tenant-tree.ts"
-import { ROOT_TENANT_NAMESPACE, TENANT_NAMESPACE_PREFIX } from "../lib/constants.ts"
+import { ROOT_TENANT_NAMESPACE, TENANT_HOST_LABEL, TENANT_NAMESPACE_PREFIX } from "../lib/constants.ts"
 import { navigatesThisTab } from "../lib/links.ts"
 import { formatAge } from "../lib/status.ts"
 import { TenantQuotaCompact } from "../components/QuotaDisplay.tsx"
@@ -28,7 +28,6 @@ interface TenantModule {
   }
 }
 
-const HOST_LABEL = "namespace.cozystack.io/host"
 
 type TreeNode = TenantTreeNode
 
@@ -197,7 +196,7 @@ export function TenantsPage() {
                 const ns = node.tn.metadata.name
                 const modules = modulesByNamespace.get(ns) ?? []
                 const tenantQuotas = quotasByNamespace.get(ns) ?? []
-                const host = node.tn.metadata.labels?.[HOST_LABEL]
+                const host = node.tn.metadata.labels?.[TENANT_HOST_LABEL]
                 const route = tenantRoute(node)
                 return (
                   <tr key={ns} className="hover:bg-slate-50">

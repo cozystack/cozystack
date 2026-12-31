@@ -15,3 +15,6 @@ export function tenantNamespace(tenantName: string): string {
  * Local storage key for remembering the tenant the user last selected.
  */
 export const SELECTED_TENANT_KEY = "cozystack-ui:selected-tenant"
+
+/** Namespace label with the domain a tenant publishes under. */
+export const TENANT_HOST_LABEL = "namespace.cozystack.io/host"
