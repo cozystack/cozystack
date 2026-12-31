@@ -130,9 +130,17 @@ The maintainers pick the day, a weekday other than Friday.
 
 ## Tracking an advisory
 
-Each draft advisory has a tracking issue in the security mirror. A workflow of the mirror opens it once the report is accepted, which turns a privately reported advisory from triage into a draft, with the advisory's summary as its title, a link to the advisory, and a label for the advisory, and keeps the title and the link in step with the advisory. It copies nothing else, and nothing goes from the issue back to the advisory: the advisory stays the channel with the reporter and holds its own text, severity, CVE, affected and patched versions and credits.
+Each draft advisory has a tracking issue in the security mirror. A workflow of the mirror opens it once the report is accepted, which turns a privately reported advisory from triage into a draft, with the advisory's summary as its title, a link to the advisory, and a label for the advisory, and keeps the title and the link in step with the advisory. Its first comment is the advisory's description as it is then, the report, because the advisory's own description is rewritten for publication. Nothing else is copied, and nothing goes from the issue back to the advisory: the advisory stays the channel with the reporter and holds its own text, severity, CVE, affected and patched versions and credits.
 
-The issue is where the maintainers discuss the advisory and its fix, read only by people with access to the mirror. Its description links the advisory, the fix pull requests carry its label, and the transfer adds the public pull requests next to the mirror's. Once the releases are out, the mirror adds the versions that carry the fix and the date the advisory is to be published, and labels the issue `ready-to-disclose`. The issue is closed when the advisory is published, and as not planned when the advisory is closed.
+The issue is where the maintainers discuss the advisory and its fix, read only by people with access to the mirror. Its description links the advisory, the fix pull requests carry its label, and the transfer adds the public pull requests next to the mirror's. Once the releases are out, the mirror adds the versions that carry the fix and the date the advisory is to be published. The issue is closed when the advisory is published, and as not planned when the advisory is closed.
+
+A `state/` label shows where the advisory is:
+
+- `state/not-started`: nobody works on the fix yet; a maintainer takes it by assigning themselves.
+- `state/in-progress`: someone is assigned and no fix pull request is open yet.
+- `state/in-review`: the fix pull requests are open in the mirror.
+- `state/transferred`: the fix pull requests are open in `cozystack/cozystack`.
+- `state/ready-to-disclose`: the releases with the fix are out and the advisory waits for its publication date.
 
 The advisory itself shows the same state: a draft whose patched versions are set for every affected range has its fix released and waits for publication. These drafts are listed with:
 
