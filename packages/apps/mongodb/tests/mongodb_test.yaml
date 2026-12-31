@@ -198,6 +198,54 @@ tests:
           value: "1.22.0"
         documentIndex: 0
 
+  ####################
+  # Volume expansion #
+  ####################
+
+  # From crVersion 1.18.0 the operator keeps the existing PVC size when
+  # volume scaling is off, so a raised size would never reach the PVC.
+  - it: enables volume scaling in replica set mode
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: false
+    asserts:
+      - equal:
+          path: spec.storageScaling
+          value:
+            enableVolumeScaling: true
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
+  - it: enables volume scaling in sharded mode
+    release:
+      name: test-mongodb
+      namespace: tenant-test
+    set:
+      _cluster:
+        cluster-domain: cozy.local
+      sharding: true
+      shardingConfig:
+        configServers: 3
+        configServerSize: 3Gi
+        mongos: 2
+        shards:
+          - name: rs0
+            replicas: 3
+            size: 10Gi
+    asserts:
+      - equal:
+          path: spec.storageScaling
+          value:
+            enableVolumeScaling: true
+        documentSelector:
+          path: kind
+          value: PerconaServerMongoDB
+
   #####################
   # Cluster DNS       #
   #####################

@@ -78,7 +78,6 @@
 {{- if $usersMapActive }}
 {{-   $chartForcedOidc = dict
         "skip_org_role_sync" "true"
-        "oauth_allow_insecure_email_lookup" "true"
         "allow_sign_up" "false"
 }}
 {{- end }}
@@ -95,6 +94,10 @@ spec:
       mode: "console"
     auth:
       disable_login_form: "false"
+      {{- if and $usersMapActive (or (eq $oidcMode "System") $useCustomInline) }}
+      # Grafana reads this key from [auth] only, not from [auth.generic_oauth].
+      oauth_allow_insecure_email_lookup: "true"
+      {{- end }}
     database:
       type: postgres
       name: ${GF_DATABASE_NAME}
@@ -110,7 +113,7 @@ spec:
     {{- /*
       $chartForcedOidc is prepared above at file scope — it is a non-empty
       dict when the users-map is active (skip_org_role_sync +
-      oauth_allow_insecure_email_lookup + allow_sign_up=false) and an
+      allow_sign_up=false) and an
       empty dict otherwise. Merged on top of System's generated block AND
       on top of the operator's inline map in CustomConfig, so the users-
       Job contract holds regardless of mode. In CustomConfig secretRef
@@ -168,7 +171,7 @@ spec:
       {{- /* $chartForcedOidc wins over $customInline via `merge` semantics:
              merge lhs rhs = lhs values kept, rhs fills only missing keys.
              So the operator can NOT override skip_org_role_sync=true or
-             oauth_allow_insecure_email_lookup=true — those are contract. */}}
+             allow_sign_up=false — those are contract. */}}
       {{- toYaml (merge $chartForcedOidc $customInline) | nindent 6 }}
     {{- end }}
   deployment:
