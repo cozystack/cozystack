@@ -782,6 +782,23 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 			}
 		}
 
+		// A renamed copy first comes back under the source name and is then
+		// removed from it, so an application of that name in the target
+		// namespace would be overwritten and deleted with it.
+		if target.IsRenamed {
+			sourceHRName := vmNamePrefix + backup.Spec.ApplicationRef.Name
+			exists, err := r.targetHelmReleaseExists(ctx, target.AppKind, sourceHRName, target.Namespace)
+			if err != nil {
+				return ctrl.Result{}, fmt.Errorf("failed to check whether HelmRelease %s exists: %w", sourceHRName, err)
+			}
+			if exists {
+				return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
+					"application %q exists in namespace %q, and a copy restored as %q would replace and delete it: "+
+						"the copy first comes back under the source name; delete that application or restore into another namespace",
+					backup.Spec.ApplicationRef.Name, target.Namespace, target.AppName))
+			}
+		}
+
 		// The Backup artifact outlives the Velero Backup it points to, which
 		// Velero garbage-collects once its TTL expires. Checked on every pass
 		// before prepareForRestore halts the application and deletes its disks,
@@ -806,6 +823,20 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 
 		if unrestorable != "" {
 			return failBeforeRestore(unrestorable)
+		}
+
+		// Velero leaves an existing PVC alone and starts the restored VM on it,
+		// next to the VM that already uses it.
+		if disks := restoreDisks(backup, ur); target.IsRenamed && disks != nil {
+			inUse, leaving, err := r.podsMountingDisks(ctx, target.Namespace, disks.DataVolumes)
+			if err != nil {
+				return ctrl.Result{}, fmt.Errorf("failed to check whether the disks are in use: %w", err)
+			}
+			if holders := append(inUse, leaving...); len(holders) > 0 {
+				return failBeforeRestore(fmt.Sprintf(
+					"disks of the same names are in use in namespace %q by %s; stop the VM that uses them or restore into another namespace",
+					target.Namespace, strings.Join(holders, ", ")))
+			}
 		}
 
 		// Pre-restore: graceful shutdown, suspend HRs, rename PVCs (skipped for copy)

@@ -302,3 +302,50 @@ func (f *resumeFixture) setCompletedAgo(ago time.Duration) {
 		f.t.Fatal(err)
 	}
 }
+
+// Velero would restore over an application that already has the source name, or
+// start the restored VM on disks a running VM uses, so both are refused before
+// a Velero Restore exists, whatever failIfTargetExists says.
+func TestReconcileVeleroRestore_RenameRefusesATakenNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		free       func(f *resumeFixture)
+	}{
+		{name: "source name taken", want: `application "a" exists in namespace "tenant-root-copy"`, free: func(f *resumeFixture) {
+			if err := f.c.Delete(context.Background(), diskPod("virt-launcher-vm-instance-a-abcde")); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		{name: "disks in use", want: "pod/virt-launcher-vm-instance-a-abcde (PVC vm-disk-data)", free: func(f *resumeFixture) {
+			f.remove(helmReleaseGVR, "vm-instance-a")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRenameFixture(t, time.Minute)
+			rj := &backupsv1alpha1.RestoreJob{}
+			if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: resumeTestNS, Name: "rj"}, rj); err != nil {
+				t.Fatal(err)
+			}
+			rj.Spec.Options = &runtime.RawExtension{Raw: []byte(`{"targetNamespace":"` + renameTestNS + `","failIfTargetExists":false}`)}
+			if err := f.c.Update(context.Background(), rj); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.c.DeleteAllOf(context.Background(), &velerov1.Restore{}, client.InNamespace(veleroNamespace)); err != nil {
+				t.Fatal(err)
+			}
+			tc.free(f)
+
+			rj = f.reconcile()
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, tc.want) {
+				t.Errorf("phase = %q, message = %q, want Failed naming %q", rj.Status.Phase, rj.Status.Message, tc.want)
+			}
+			restores := &velerov1.RestoreList{}
+			if err := f.c.List(context.Background(), restores); err != nil {
+				t.Fatal(err)
+			}
+			if len(restores.Items) != 0 {
+				t.Error("a Velero Restore was created")
+			}
+		})
+	}
+}
