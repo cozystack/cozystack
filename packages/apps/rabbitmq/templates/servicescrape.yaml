@@ -1,0 +1,48 @@
+{{- $tlsEnabled := (include "rabbitmq.tls.enabled" .) | eq "true" }}
+{{- /* Scrapes the rabbitmq_prometheus plugin through the client Service the
+     operator builds. That Service carries prometheus (15692, plaintext) or
+     prometheus-tls (15691), never both, and the switch keys off TLS alone, so
+     the endpoint follows tls.enabled rather than disableNonTLSListeners. The
+     headless <release>-nodes Service carries the same labels but neither port,
+     so it contributes no targets.
+
+     Over TLS the scrape verifies the broker against ca.crt from the leaf
+     Secret: the operator copies only the referenced key into vmagent, and
+     <release>-ca would point it at the Secret holding the CA private key. The
+     target is a pod IP, which no SAN covers, hence serverName. */}}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Release.Name }}
+      app.kubernetes.io/component: rabbitmq
+  endpoints:
+    {{- if $tlsEnabled }}
+    - port: prometheus-tls
+      scheme: https
+      tlsConfig:
+        serverName: {{ .Release.Name }}.{{ .Release.Namespace }}.svc
+        ca:
+          secret:
+            name: {{ .Release.Name }}-tls
+            key: ca.crt
+    {{- else }}
+    - port: prometheus
+      scheme: http
+    {{- end }}
+      relabelConfigs:
+        - replacement: rabbitmq
+          targetLabel: job
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+        - targetLabel: service
+          replacement: {{ .Release.Name }}

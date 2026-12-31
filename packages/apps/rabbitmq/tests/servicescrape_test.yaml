@@ -1,0 +1,101 @@
+suite: RabbitMQ metrics scrape
+
+templates:
+  - templates/servicescrape.yaml
+
+release:
+  name: myrabbitmq
+  namespace: tenant-test
+
+# The operator publishes prometheus (15692) or prometheus-tls (15691) on the
+# client Service, never both, keyed off TLS alone. A scrape pinned to the
+# plaintext name stops matching the moment TLS goes on.
+tests:
+  - it: selects only this release's operator-built Services
+    asserts:
+      - isKind:
+          of: VMServiceScrape
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: myrabbitmq
+            app.kubernetes.io/component: rabbitmq
+      - equal:
+          path: spec.namespaceSelector.matchNames
+          value:
+            - tenant-test
+
+  - it: scrapes the plaintext port with the chart defaults
+    values:
+      - fixtures/tls_default_values.yaml
+    asserts:
+      - lengthEqual:
+          path: spec.endpoints
+          count: 1
+      - equal:
+          path: spec.endpoints[0].port
+          value: prometheus
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: http
+      - notExists:
+          path: spec.endpoints[0].tlsConfig
+
+  - it: survives tls null
+    set:
+      tls: null
+    asserts:
+      - equal:
+          path: spec.endpoints[0].port
+          value: prometheus
+
+  - it: moves to the TLS port when tls.enabled is true
+    set:
+      tls.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.endpoints
+          count: 1
+      - equal:
+          path: spec.endpoints[0].port
+          value: prometheus-tls
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: https
+
+  - it: verifies the broker against the leaf Secret's CA, not the CA key Secret
+    set:
+      tls.enabled: true
+    asserts:
+      - equal:
+          path: spec.endpoints[0].tlsConfig
+          value:
+            serverName: myrabbitmq.tenant-test.svc
+            ca:
+              secret:
+                name: myrabbitmq-tls
+                key: ca.crt
+      - notExists:
+          path: spec.endpoints[0].tlsConfig.insecureSkipVerify
+
+  - it: keeps the TLS port when the plaintext listeners are closed too
+    set:
+      tls.enabled: true
+      tls.disableNonTLSListeners: true
+    asserts:
+      - equal:
+          path: spec.endpoints[0].port
+          value: prometheus-tls
+
+  - it: labels every series with the job and the release
+    asserts:
+      - contains:
+          path: spec.endpoints[0].relabelConfigs
+          content:
+            replacement: rabbitmq
+            targetLabel: job
+      - contains:
+          path: spec.endpoints[0].relabelConfigs
+          content:
+            targetLabel: service
+            replacement: myrabbitmq

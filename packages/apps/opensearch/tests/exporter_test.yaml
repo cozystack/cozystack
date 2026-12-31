@@ -1,0 +1,133 @@
+suite: OpenSearch metrics exporter
+
+templates:
+  - templates/exporter.yaml
+
+release:
+  name: test-os
+  namespace: tenant-test
+
+tests:
+  - it: renders the exporter, its Service and the scrape
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: Deployment
+        documentIndex: 0
+      - isKind:
+          of: Service
+        documentIndex: 1
+      - isKind:
+          of: VMServiceScrape
+        documentIndex: 2
+
+  - it: reaches the cluster through the client Service name both certificates carry
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --es.uri=https://test-os.tenant-test.svc:9200
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --es.ca=/etc/opensearch-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --es.all
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --es.ssl-skip-verify
+
+  - it: logs in with the chart's admin credentials
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ES_USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: test-os-admin-credentials
+                key: username
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: test-os-admin-credentials
+                key: password
+
+  - it: trusts the operator CA under the default issuer
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].secret
+          value:
+            secretName: test-os-http-cert
+            items:
+              - key: ca.crt
+                path: ca.crt
+
+  - it: trusts the cert-manager CA when the release is published
+    documentIndex: 0
+    set:
+      external: true
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].secret.secretName
+          value: test-os-http-server
+
+  - it: follows an explicit issuer over external
+    documentIndex: 0
+    set:
+      external: true
+      tls.issuer: operator
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].secret.secretName
+          value: test-os-http-cert
+
+  - it: stays on the operator CA below the cert-manager version floor
+    documentIndex: 0
+    set:
+      external: true
+      version: v1
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].secret.secretName
+          value: test-os-http-cert
+
+  - it: does not select the OpenSearch nodes
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/instance: test-os
+            app.kubernetes.io/component: metrics-exporter
+
+  - it: scrapes only this release's exporter and labels the series
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app: test-os-metrics
+      - equal:
+          path: spec.namespaceSelector.matchNames
+          value:
+            - tenant-test
+      - equal:
+          path: spec.endpoints[0].port
+          value: metrics
+      - contains:
+          path: spec.endpoints[0].relabelConfigs
+          content:
+            replacement: opensearch
+            targetLabel: job
+      - contains:
+          path: spec.endpoints[0].relabelConfigs
+          content:
+            targetLabel: service
+            replacement: test-os
