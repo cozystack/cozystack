@@ -41,6 +41,16 @@ stringData:
     */}}
     mariadb-operator:
       clusterName: {{ .Values.networking.clusterDomain | quote }}
+    {{- /*
+      CloudNativePG puts <service>.<ns>.svc.<KUBERNETES_CLUSTER_DOMAIN> into
+      every server certificate and defaults the domain to cluster.local, so on
+      any other domain a client verifying the certificate rejects the name it
+      dialled. The operator reissues certificates whose names changed.
+    */}}
+    cloudnative-pg:
+      config:
+        data:
+          KUBERNETES_CLUSTER_DOMAIN: {{ .Values.networking.clusterDomain | quote }}
     _cluster:
       root-host: {{ $rootHost | quote }}
       bundle-name: {{ .Values.bundles.system.variant | quote }}
