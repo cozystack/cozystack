@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -225,7 +226,7 @@ func TestWatch_SendInitialEvents_ResumedFromResourceVersion_ReplaysEveryObject(t
 	fc := fake.NewClientBuilder().WithScheme(scheme).Build()
 	r := NewREST(fc, fc)
 
-	ctx, cancel := context.WithCancel(request.WithNamespace(context.Background(), testNamespace))
+	ctx, cancel := context.WithCancel(request.WithUser(request.WithNamespace(context.Background(), testNamespace), &user.DefaultInfo{Name: "admin"}))
 	defer cancel()
 
 	sendInitialEvents := true
