@@ -27,10 +27,10 @@ tests:
           content: min-replicas-to-write 1
       - matchRegex:
           path: spec.redis.customConfig[0]
-          pattern: ^tcp-keepalive 0$
+          pattern: ^tcp-keepalive 300$
       - lengthEqual:
           path: spec.redis.customConfig
-          count: 5
+          count: 6
 
   - it: "renders min-replicas-to-write when set"
     set:

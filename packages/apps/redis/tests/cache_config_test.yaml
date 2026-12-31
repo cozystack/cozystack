@@ -143,8 +143,30 @@ tests:
       value: RedisFailover
     asserts:
       - equal:
-          path: spec.redis.customConfig[3]
+          path: spec.redis.customConfig[4]
           value: maxmemory-policy allkeys-lru
       - equal:
-          path: spec.redis.customConfig[4]
+          path: spec.redis.customConfig[5]
           value: maxmemory 1073741824
+
+  - it: "caps maxclients by the memory limit on a small preset"
+    set:
+      resourcesPreset: t1.nano
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: maxclients 1024
+
+  - it: "keeps the Redis default of 10000 clients on a large preset"
+    set:
+      resourcesPreset: t1.large
+    documentSelector:
+      path: kind
+      value: RedisFailover
+    asserts:
+      - contains:
+          path: spec.redis.customConfig
+          content: maxclients 10000
