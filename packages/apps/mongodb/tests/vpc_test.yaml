@@ -225,3 +225,43 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "vpc.securityGroups names SecurityGroups of a VirtualPrivateCloud, but vpc.name is empty"
+
+  - it: names the route table on the pods, and not on the Services
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+        routeTable: via-nat
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - equal:
+          path: spec.replsets[0].annotations["sdn.cozystack.io/route-table"]
+          value: via-nat
+      - notExists:
+          path: spec.replsets[0].expose.annotations["sdn.cozystack.io/route-table"]
+
+  - it: leaves the VPC's default route table to cozyplane when routeTable is empty
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    documentSelector:
+      path: kind
+      value: PerconaServerMongoDB
+    asserts:
+      - notExists:
+          path: spec.replsets[0].annotations["sdn.cozystack.io/route-table"]
+
+  - it: refuses a route table without a VPC to route
+    set:
+      vpc:
+        routeTable: via-nat
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vpc.routeTable "via-nat" names a RouteTable of a VirtualPrivateCloud, but vpc.name is empty'

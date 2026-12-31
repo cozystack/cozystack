@@ -245,3 +245,64 @@ tests:
                 sdn.cozystack.io/vpc: virtualprivatecloud-net-a
     asserts:
       - notFailedTemplate: {}
+
+  - it: names the route table on the pods
+    template: templates/db.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+        routeTable: via-nat
+    documentSelector:
+      path: kind
+      value: Cluster
+    asserts:
+      - equal:
+          path: spec.inheritedMetadata.annotations["sdn.cozystack.io/route-table"]
+          value: via-nat
+
+  - it: refuses a route table without a VPC to route
+    template: templates/db.yaml
+    set:
+      vpc:
+        routeTable: via-nat
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vpc.routeTable "via-nat" names a RouteTable of a VirtualPrivateCloud, but vpc.name is empty'
+
+  - it: writes the route table empty once it is taken away from a running instance
+    template: templates/db.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: postgresql.cnpg.io
+            version: v1
+            resource: clusters
+          namespaced: true
+      objects:
+        - apiVersion: postgresql.cnpg.io/v1
+          kind: Cluster
+          metadata:
+            name: pg-test
+            namespace: tenant-test
+          spec:
+            inheritedMetadata:
+              annotations:
+                sdn.cozystack.io/vpc: virtualprivatecloud-net-a
+                sdn.cozystack.io/route-table: via-nat
+    documentSelector:
+      path: kind
+      value: Cluster
+    asserts:
+      - equal:
+          path: spec.inheritedMetadata.annotations["sdn.cozystack.io/route-table"]
+          value: ""

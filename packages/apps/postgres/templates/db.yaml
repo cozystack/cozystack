@@ -517,6 +517,11 @@ spec:
       {{- if not (dig "securityGroups" list ($.Values.vpc | default dict)) }}
       sdn.cozystack.io/security-groups: ""
       {{- end }}
+      {{- /* A pod CloudNativePG keeps may get its network set up again, after
+           a node reboot, and would then read the table it once had. */}}
+      {{- with include "cozy-lib.vpc.clearedRouteTable" (list $ (dig "spec" "inheritedMetadata" "annotations" dict ($liveCluster | default dict))) }}
+      {{- . | nindent 6 }}
+      {{- end }}
     {{- end }}
 ---
 apiVersion: cozystack.io/v1alpha1

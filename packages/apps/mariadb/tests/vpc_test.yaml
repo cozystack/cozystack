@@ -191,3 +191,38 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "vpc.securityGroups names SecurityGroups of a VirtualPrivateCloud, but vpc.name is empty"
+
+  - it: names the route table on the pods
+    template: templates/mariadb.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+        routeTable: via-nat
+    asserts:
+      - equal:
+          path: spec.inheritMetadata.annotations["sdn.cozystack.io/route-table"]
+          value: via-nat
+
+  - it: leaves the VPC's default route table to cozyplane when routeTable is empty
+    template: templates/mariadb.yaml
+    capabilities:
+      apiVersions:
+        - sdn.cozystack.io/v1alpha1/VPC
+    set:
+      vpc:
+        name: net-a
+    asserts:
+      - notExists:
+          path: spec.inheritMetadata.annotations["sdn.cozystack.io/route-table"]
+
+  - it: refuses a route table without a VPC to route
+    template: templates/mariadb.yaml
+    set:
+      vpc:
+        routeTable: via-nat
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vpc.routeTable "via-nat" names a RouteTable of a VirtualPrivateCloud, but vpc.name is empty'
