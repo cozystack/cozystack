@@ -41,8 +41,9 @@ const (
 // Restore is a MERGE, not a reset: it POSTs the definitions to /api/definitions,
 // which creates or updates what is in the export and never deletes anything, so
 // objects created after the backup survive the restore and the broker is not
-// returned to its exact backup-time state. A to-copy restore also imports the
-// source's users (with password hashes) into the target.
+// returned to its exact backup-time state. What a restore does with the users in
+// the export is up to the template: the default strategy keeps the users,
+// passwords and permissions of the broker being restored into.
 type Rabbitmq struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

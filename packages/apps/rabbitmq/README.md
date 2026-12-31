@@ -15,7 +15,9 @@ The service utilizes official RabbitMQ operator. This ensures the reliability an
 
 RabbitMQ is bound out-of-the-box by the platform `cozy-default` BackupClass, so a `Plan` or an ad-hoc `BackupJob` referencing `cozy-default` backs the instance up with no per-release wiring — see [Backup Classes](https://cozystack.io/docs/v1/operations/services/backup-classes/).
 
-The scope is **definitions only** — vhosts, users, permissions, queues, exchanges, bindings, policies and parameters, exported through the management API. **Message payloads are not included**, and there is no point-in-time recovery; back up the messages on disk with a Velero volume snapshot instead if you need them. Restore is a **merge**, not a reset: importing definitions creates or updates what the backup contains and never deletes, so anything created after the backup survives a restore, and a to-copy restore into a separate instance imports the source's users (with their password hashes) into the target.
+The scope is **definitions only** — vhosts, users, permissions, queues, exchanges, bindings, policies and parameters, exported through the management API. **Message payloads are not included**, and there is no point-in-time recovery; back up the messages on disk with a Velero volume snapshot instead if you need them. Restore is a **merge**, not a reset: importing definitions creates or updates what the backup contains and never deletes, so anything created after the backup survives a restore.
+
+A restore keeps the current passwords. Users, and permissions on the vhosts that exist, stay as they are in the instance being restored into: a password changed after the backup keeps working, a user removed after it does not come back, and a separate instance gets no users from the source. A vhost that the restore brings back gets its permissions back for the users the instance has. Users created with `rabbitmqctl` are not restored either, so create them again in a new instance.
 
 ## Parameters
 
