@@ -145,7 +145,7 @@ backup:
   retentionPolicy: "7d"
 
 ## @typedef {struct} Monitoring - Monitoring configuration.
-## @field {bool} enabled - Enable WorkloadMonitor integration.
+## @field {bool} enabled - Has no effect. Retained so that existing values stay valid; the WorkloadMonitor is always created.
 
 ## @param {Monitoring} monitoring - Monitoring configuration.
 monitoring:

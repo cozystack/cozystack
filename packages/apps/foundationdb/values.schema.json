@@ -297,7 +297,7 @@
       ],
       "properties": {
         "enabled": {
-          "description": "Enable WorkloadMonitor integration.",
+          "description": "Has no effect. Retained so that existing values stay valid; the WorkloadMonitor is always created.",
           "type": "boolean",
           "default": true
         }

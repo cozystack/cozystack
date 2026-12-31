@@ -136,7 +136,7 @@ type ClusterProcessCounts struct {
 }
 
 type Monitoring struct {
-	// Enable WorkloadMonitor integration.
+	// Has no effect. Retained so that existing values stay valid; the WorkloadMonitor is always created.
 	// +kubebuilder:default:=true
 	Enabled bool `json:"enabled"`
 }
