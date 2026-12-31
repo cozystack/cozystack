@@ -29,6 +29,15 @@ velero:
       volumeMounts:
       - mountPath: /target
         name: plugins
+    # Keeps a Helm release record out of a namespace other than the one it
+    # names, as a restore with namespaceMapping would otherwise place it:
+    # helm-controller adopts such a record and then uninstalls the release.
+    - image: ghcr.io/cozystack/cozystack/cozystack-velero-plugin:v0.0.0
+      name: cozystack-velero-plugin
+      imagePullPolicy: IfNotPresent
+      volumeMounts:
+      - mountPath: /target
+        name: plugins
 
   deployNodeAgent: true
   nodeAgent:
