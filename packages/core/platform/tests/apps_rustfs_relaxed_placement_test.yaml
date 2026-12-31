@@ -1,0 +1,22 @@
+suite: apps.yaml writes rustfs.relaxedPlacement into _cluster only when set
+templates:
+  - templates/apps.yaml
+
+release:
+  name: cozy-platform
+  namespace: cozy-system
+
+tests:
+  - it: omits the key by default
+    asserts:
+      - notMatchRegex:
+          path: stringData["values.yaml"]
+          pattern: 'rustfs-relaxed-placement'
+
+  - it: writes the key when relaxedPlacement is true
+    set:
+      rustfs.relaxedPlacement: true
+    asserts:
+      - matchRegex:
+          path: stringData["values.yaml"]
+          pattern: '(?m)^\s*rustfs-relaxed-placement:\s*"true"'

@@ -328,6 +328,11 @@ stringData:
       {{- if dig "tenantRouting" false (.Values.monitoring | default dict) }}
       monitoring-tenant-routing: "true"
       {{- end }}
+      {{- /* Written only when set: every release in every tenant reads this
+             Secret, and a key appearing would upgrade all of them. */}}
+      {{- if eq (toString (dig "relaxedPlacement" false (.Values.rustfs | default dict))) "true" }}
+      rustfs-relaxed-placement: "true"
+      {{- end }}
       {{- /* The rate each shared-central tracing tenant's collector holds it
              to. Only written when set: every release in every tenant reads
              this Secret, and a key appearing would upgrade all of them. */}}
