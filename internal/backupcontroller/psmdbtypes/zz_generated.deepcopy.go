@@ -95,6 +95,13 @@ func (in *PerconaServerMongoDBSpec) DeepCopyInto(out *PerconaServerMongoDBSpec) 
 		out.Sharding = new(PerconaServerMongoDBSharding)
 		*out.Sharding = *in.Sharding
 	}
+	if in.Users != nil {
+		in, out := &in.Users, &out.Users
+		*out = make([]PerconaServerMongoDBUser, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 }
 
 func (in *PerconaServerMongoDBSpec) DeepCopy() *PerconaServerMongoDBSpec {
@@ -395,6 +402,23 @@ func (in *PITRSpec) DeepCopy() *PITRSpec {
 		return nil
 	}
 	out := new(PITRSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+func (in *PerconaServerMongoDBUser) DeepCopyInto(out *PerconaServerMongoDBUser) {
+	*out = *in
+	if in.PasswordSecretRef != nil {
+		out.PasswordSecretRef = new(PerconaServerMongoDBUserSecretRef)
+		*out.PasswordSecretRef = *in.PasswordSecretRef
+	}
+}
+
+func (in *PerconaServerMongoDBUser) DeepCopy() *PerconaServerMongoDBUser {
+	if in == nil {
+		return nil
+	}
+	out := new(PerconaServerMongoDBUser)
 	in.DeepCopyInto(out)
 	return out
 }

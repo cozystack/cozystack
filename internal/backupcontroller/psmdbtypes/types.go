@@ -96,6 +96,19 @@ type PerconaServerMongoDBSpec struct {
 	// server-side apply of spec.backup.storages never sends a sharding key and
 	// never takes ownership of it.
 	Sharding *PerconaServerMongoDBSharding `json:"sharding,omitempty"`
+	// Users is read after an in-place restore only and, like Sharding, never sent.
+	Users []PerconaServerMongoDBUser `json:"users,omitempty"`
+}
+
+// PerconaServerMongoDBUser mirrors the psmdb .spec.users fields that say where
+// the password of a user comes from.
+type PerconaServerMongoDBUser struct {
+	Name              string                             `json:"name,omitempty"`
+	PasswordSecretRef *PerconaServerMongoDBUserSecretRef `json:"passwordSecretRef,omitempty"`
+}
+
+type PerconaServerMongoDBUserSecretRef struct {
+	Name string `json:"name,omitempty"`
 }
 
 type PerconaServerMongoDBSecrets struct {

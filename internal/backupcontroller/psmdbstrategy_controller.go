@@ -124,6 +124,16 @@ const (
 	// PerconaServerMongoDB the backup was replayed into.
 	psmdbRestoreCondTarget = "OperatorRestoreTarget"
 
+	// psmdbRestoreCondAccess follows the users of the target after a full
+	// replay: False while the operator and the chart put them back, True once
+	// they did. The message of the False condition is the stamp of the forced
+	// release.
+	psmdbRestoreCondAccess = "CurrentUsersKept"
+
+	// psmdbRestoreAccessDeadline bounds that wait. It has to outlive a Helm
+	// upgrade with its hooks.
+	psmdbRestoreAccessDeadline = 15 * time.Minute
+
 	psmdbReasonFullReplayed      = "FullRestoreReplayed"
 	psmdbReasonSelectiveReplayed = "SelectiveRestoreReplayed"
 	psmdbReasonWaitingForTarget  = "WaitingForTargetReady"
@@ -1790,8 +1800,9 @@ func (r *RestoreJobReconciler) reconcileMongoDBRestore(ctx context.Context, rest
 		}
 	}
 
-	// An in-place restore puts the cluster back as the backup has it, users
-	// included. A to-copy restore must not, see mongodbToCopySelective.
+	// An in-place restore replays the users of the backup too, and
+	// keepMongoDBUsers puts the current ones back after it. A to-copy restore
+	// must not touch them at all, see mongodbToCopySelective.
 	var selective *psmdbtypes.SelectiveRestoreOpts
 	if existingRestore == nil && toCopy {
 		app := &mongodbapp.MongoDB{}
@@ -1902,6 +1913,12 @@ func (r *RestoreJobReconciler) awaitMongoDBTargetReady(ctx context.Context, rj *
 	}
 	replayed := apimeta.FindStatusCondition(rj.Status.Conditions, psmdbRestoreCondReplayed)
 
+	restored := fmt.Sprintf("%s, and %s reports ready with a successful authenticated health check", replayed.Message, clusterRef)
+	if apimeta.FindStatusCondition(rj.Status.Conditions, psmdbRestoreCondAccess) != nil {
+		// The target passed its check already, and this wait has its own limit.
+		return r.keepMongoDBUsers(ctx, rj, cluster, restored)
+	}
+
 	deadline := options.effectiveRestoreDeadline()
 	expires := replayed.LastTransitionTime.Add(psmdbRestoreTargetGrace)
 	if rj.Status.StartedAt != nil && rj.Status.StartedAt.Add(deadline).After(expires) {
@@ -1919,23 +1936,158 @@ func (r *RestoreJobReconciler) awaitMongoDBTargetReady(ctx context.Context, rj *
 		return r.markRestoreJobFailedReason(ctx, rj, psmdbReasonTargetNotReady, "MongoDB post-restore health check failed: "+jobFailureMessage(check))
 	}
 	if jobConditionState(check) == batchv1.JobComplete && cluster.Status.State == psmdbtypes.StateReady {
-		now := metav1.Now()
-		rj.Status.CompletedAt = &now
-		rj.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
-		apimeta.SetStatusCondition(&rj.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionTrue,
-			Reason:  "RestoreCompleted",
-			Message: fmt.Sprintf("%s, and %s reports ready with a successful authenticated health check", replayed.Message, clusterRef),
-		})
-		if err := r.Status().Update(ctx, rj); err != nil {
-			return ctrl.Result{}, err
+		if replayed.Reason == psmdbReasonFullReplayed {
+			return r.keepMongoDBUsers(ctx, rj, cluster, restored)
 		}
-		return ctrl.Result{}, nil
+		return r.completeMongoDBRestore(ctx, rj, restored)
 	}
 
 	return r.requeueMongoDBRestoreWaiting(ctx, rj, psmdbReasonWaitingForTarget, fmt.Sprintf(
 		"%s, waiting for %s and its authenticated health check (state now %s)", replayed.Message, clusterRef, state))
+}
+
+func (r *RestoreJobReconciler) completeMongoDBRestore(ctx context.Context, rj *backupsv1alpha1.RestoreJob, message string) (ctrl.Result, error) {
+	now := metav1.Now()
+	rj.Status.CompletedAt = &now
+	rj.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
+	apimeta.SetStatusCondition(&rj.Status.Conditions, metav1.Condition{
+		Type:    "Ready",
+		Status:  metav1.ConditionTrue,
+		Reason:  "RestoreCompleted",
+		Message: message,
+	})
+	return ctrl.Result{}, r.Status().Update(ctx, rj)
+}
+
+// keepMongoDBUsers finishes a full restore once the users of the target are the
+// ones it declares, with their current passwords. The replay put back the users
+// and passwords of the backup, and neither owner of the users notices that: the
+// operator updates a password only when its hash differs from the one it noted
+// on the account Secret, and the chart drops a removed user in a post-upgrade
+// hook. So the note is taken off, for the operator to apply the password again,
+// and the release is upgraded once more.
+func (r *RestoreJobReconciler) keepMongoDBUsers(ctx context.Context, rj *backupsv1alpha1.RestoreJob, cluster *psmdbtypes.PerconaServerMongoDB, restored string) (ctrl.Result, error) {
+	cond := apimeta.FindStatusCondition(rj.Status.Conditions, psmdbRestoreCondAccess)
+	if cond == nil {
+		for _, user := range cluster.Spec.Users {
+			if err := r.forgetMongoDBPasswordHash(ctx, cluster, user); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		stamp, reason := "", "Reapplying"
+		switch s, err := forceHelmRelease(ctx, r.Interface, types.NamespacedName{Namespace: cluster.Namespace, Name: cluster.Name}, time.Now()); {
+		case err == nil:
+			stamp = s
+		case errors.Is(err, errHelmReleaseSuspended), apierrors.IsNotFound(err):
+			reason = "ReapplyingPasswordsOnly"
+		default:
+			return ctrl.Result{}, err
+		}
+		apimeta.SetStatusCondition(&rj.Status.Conditions, metav1.Condition{
+			Type: psmdbRestoreCondAccess, Status: metav1.ConditionFalse, Reason: reason, Message: stamp,
+		})
+		return r.requeueMongoDBRestoreWaiting(ctx, rj, psmdbReasonWaitingForTarget, restored+", putting back the current users and passwords")
+	}
+
+	pending, err := r.mongoDBUsersPending(ctx, cluster, cond.Message)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if pending != "" {
+		if time.Since(cond.LastTransitionTime.Time) > psmdbRestoreAccessDeadline {
+			return r.markRestoreJobFailedReason(ctx, rj, "CurrentUsersNotKept", fmt.Sprintf(
+				"%s, but the current users and passwords were not put back within %s, so those of the backup may work: %s", restored, psmdbRestoreAccessDeadline, pending))
+		}
+		return r.requeueMongoDBRestoreWaiting(ctx, rj, psmdbReasonWaitingForTarget, restored+", waiting for the current users and passwords: "+pending)
+	}
+
+	note := ", its users have their current passwords"
+	if cond.Reason == "ReapplyingPasswordsOnly" {
+		note += "; its HelmRelease is suspended or missing, so a user removed after the backup stays until the next upgrade"
+	}
+	apimeta.SetStatusCondition(&rj.Status.Conditions, metav1.Condition{
+		Type: psmdbRestoreCondAccess, Status: metav1.ConditionTrue, Reason: "Reapplied", Message: strings.TrimPrefix(note, ", "),
+	})
+	return r.completeMongoDBRestore(ctx, rj, restored+note)
+}
+
+// psmdbPasswordHashAnnotation is where the operator notes the hash of the
+// password it applied last (its pkg/controller/perconaservermongodb/custom_users.go).
+func psmdbPasswordHashAnnotation(cluster, user string) string {
+	return fmt.Sprintf("percona.com/%s-%s-hash", cluster, user)
+}
+
+func (r *RestoreJobReconciler) mongoDBUserSecret(ctx context.Context, cluster *psmdbtypes.PerconaServerMongoDB, user psmdbtypes.PerconaServerMongoDBUser) (*corev1.Secret, error) {
+	if user.PasswordSecretRef == nil || user.PasswordSecretRef.Name == "" {
+		return nil, nil
+	}
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: user.PasswordSecretRef.Name}, secret); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return secret, nil
+}
+
+func (r *RestoreJobReconciler) forgetMongoDBPasswordHash(ctx context.Context, cluster *psmdbtypes.PerconaServerMongoDB, user psmdbtypes.PerconaServerMongoDBUser) error {
+	secret, err := r.mongoDBUserSecret(ctx, cluster, user)
+	if err != nil || secret == nil {
+		return err
+	}
+	key := psmdbPasswordHashAnnotation(cluster.Name, user.Name)
+	if _, noted := secret.Annotations[key]; !noted {
+		return nil
+	}
+	patched := secret.DeepCopy()
+	delete(patched.Annotations, key)
+	return r.Patch(ctx, patched, client.MergeFrom(secret))
+}
+
+// forcedSince reports whether helm-controller handled the force stamped with
+// stamp or a later one, which upgrades the release just as well. The times are
+// parsed because RFC3339Nano drops trailing zeros and does not sort as text.
+func forcedSince(handled, stamp string) bool {
+	h, err := time.Parse(time.RFC3339Nano, handled)
+	if err != nil {
+		return false
+	}
+	s, err := time.Parse(time.RFC3339Nano, stamp)
+	return err == nil && !h.Before(s)
+}
+
+// mongoDBUsersPending says what the restored cluster still waits for, "" once
+// every password is applied and the release forced with stamp is upgraded.
+func (r *RestoreJobReconciler) mongoDBUsersPending(ctx context.Context, cluster *psmdbtypes.PerconaServerMongoDB, stamp string) (string, error) {
+	for _, user := range cluster.Spec.Users {
+		secret, err := r.mongoDBUserSecret(ctx, cluster, user)
+		if err != nil {
+			return "", err
+		}
+		if user.PasswordSecretRef == nil || user.PasswordSecretRef.Name == "" {
+			continue
+		}
+		if secret == nil {
+			return fmt.Sprintf("Secret %s of user %s is missing", user.PasswordSecretRef.Name, user.Name), nil
+		}
+		if _, noted := secret.Annotations[psmdbPasswordHashAnnotation(cluster.Name, user.Name)]; !noted {
+			return fmt.Sprintf("the operator has not applied the password of user %s", user.Name), nil
+		}
+	}
+	if stamp == "" {
+		return "", nil
+	}
+	hr, err := r.Resource(helmReleaseGVR).Namespace(cluster.Namespace).Get(ctx, cluster.Name, metav1.GetOptions{})
+	if err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	if handled, _, _ := unstructured.NestedString(hr.Object, "status", "lastHandledForceAt"); forcedSince(handled, stamp) {
+		conditions, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
+		for _, c := range conditions {
+			if cond, ok := c.(map[string]any); ok && cond["type"] == "Ready" && cond["status"] == string(metav1.ConditionTrue) {
+				return "", nil
+			}
+		}
+	}
+	return fmt.Sprintf("HelmRelease %s/%s has not finished the upgrade that removes the users it no longer declares", cluster.Namespace, cluster.Name), nil
 }
 
 // mongodbRestoredDatabasesNote names what a selective restore copied.

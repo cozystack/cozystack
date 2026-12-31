@@ -555,7 +555,7 @@ func (g *DefaultObjectsGate) force(ctx context.Context, target types.NamespacedN
 	if !last.IsZero() && now.Sub(*last) < g.MinForceInterval {
 		return missing, false, nil
 	}
-	if err := g.forceHelmRelease(ctx, target, now); err != nil {
+	if _, err := forceHelmRelease(ctx, g.Interface, target, now); err != nil {
 		switch {
 		case apierrors.IsNotFound(err):
 			// Not a Flux-managed install (a plain `helm install` for local
@@ -720,16 +720,19 @@ func (g *DefaultObjectsGate) inspectStrategies(ctx context.Context, state *defau
 // and inflate the force counter, which the runbook reads as a render that
 // keeps failing — the wrong diagnosis. The Get needs no RBAC beyond the
 // `get` on helmreleases the chart already grants.
-func (g *DefaultObjectsGate) forceHelmRelease(ctx context.Context, target types.NamespacedName, now time.Time) error {
-	hr, err := g.Resource(helmReleaseGVR).Namespace(target.Namespace).Get(ctx, target.Name, metav1.GetOptions{})
+//
+// It returns the stamp, which helm-controller repeats in
+// status.lastHandledForceAt.
+func forceHelmRelease(ctx context.Context, dyn dynamic.Interface, target types.NamespacedName, now time.Time) (string, error) {
+	hr, err := dyn.Resource(helmReleaseGVR).Namespace(target.Namespace).Get(ctx, target.Name, metav1.GetOptions{})
 	if err != nil {
-		return err
+		return "", err
 	}
 	// A malformed spec.suspend (wrong type) is reported by NestedBool as an
 	// error; treat it as not suspended and let the patch proceed, rather
 	// than silently disabling the repair on a field we could not parse.
 	if suspended, found, err := unstructured.NestedBool(hr.Object, "spec", "suspend"); err == nil && found && suspended {
-		return errHelmReleaseSuspended
+		return "", errHelmReleaseSuspended
 	}
 
 	stamp := now.UTC().Format(time.RFC3339Nano)
@@ -737,7 +740,7 @@ func (g *DefaultObjectsGate) forceHelmRelease(ctx context.Context, target types.
 		`{"metadata":{"annotations":{"reconcile.fluxcd.io/forceAt":%q,"reconcile.fluxcd.io/requestedAt":%q}}}`,
 		stamp, stamp,
 	)
-	_, err = g.Resource(helmReleaseGVR).Namespace(target.Namespace).
+	_, err = dyn.Resource(helmReleaseGVR).Namespace(target.Namespace).
 		Patch(ctx, target.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{})
-	return err
+	return stamp, err
 }
