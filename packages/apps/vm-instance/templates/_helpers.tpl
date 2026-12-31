@@ -71,6 +71,22 @@ Generate a stable UUID for cloud-init re-initialization upon upgrade.
 {{- end }}
 
 {{/*
+Hostname of the guest: `hostname` from the values, or the name of the VMInstance.
+
+A VM that exists without a hostname keeps none unless the values set one: a
+hostname added to a running VM sets RestartRequired, and KubeVirt then applies no
+change of CPU or memory until the restart.
+*/}}
+{{- define "virtual-machine.hostname" -}}
+{{- $vm := lookup "kubevirt.io/v1" "VirtualMachine" .Release.Namespace (include "virtual-machine.fullname" .) -}}
+{{- if .Values.hostname -}}
+{{-   .Values.hostname -}}
+{{- else if or (not $vm) (dig "spec" "template" "spec" "hostname" "" ($vm | default dict)) -}}
+{{-   .Release.Name | trimPrefix "vm-instance-" -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Domain resources (cpu, memory) as a JSON object.
 Used in vm.yaml for rendering and in the update hook for merge patches.
 

@@ -421,7 +421,7 @@ spec:
             namespace: tenant-test-gpu
             labels:
               kubevirt.io: virt-launcher
-              vm.kubevirt.io/name: vm-instance-gpu
+              app.kubernetes.io/instance: vm-instance-gpu
               cozystack.io/gpu-reference: "true"
             (annotations."kubevirt.io/ephemeral-provisioning" == null): true
           spec:
@@ -440,7 +440,7 @@ spec:
         content: |
           set -eu
           node=$(kubectl get nodes --selector=e2e.cozystack.io/fake-gpu=true --output=jsonpath='{.items[*].metadata.name}' --request-timeout=2s)
-          kubectl --namespace tenant-test-gpu get pods --selector=kubevirt.io=virt-launcher,vm.kubevirt.io/name=vm-instance-gpu --output=json --request-timeout=2s |
+          kubectl --namespace tenant-test-gpu get pods --selector=kubevirt.io=virt-launcher,app.kubernetes.io/instance=vm-instance-gpu --output=json --request-timeout=2s |
             jq --exit-status --arg node "$node" '
               [.items[] | select(.metadata.annotations["kubevirt.io/ephemeral-provisioning"] == null)] |
               length == 1 and .[0].spec.nodeName == $node'

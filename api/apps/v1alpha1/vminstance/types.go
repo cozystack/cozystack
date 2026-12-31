@@ -65,6 +65,11 @@ type ConfigSpec struct {
 	// Resource configuration for the virtual machine. Set whole-number cpu and sockets together with memory to size the VM directly, which overrides `instanceType`. Alongside an `instanceType`, a block that sizes only part of the VM is rejected; a whole-number cpu or sockets on its own sizes nothing and is ignored.
 	// +kubebuilder:default:={}
 	Resources Resources `json:"resources,omitempty"`
+	// Hostname of the guest. Empty uses the name of the VMInstance; a VM created before this field existed keeps `vm-instance-<name>` until it is set here. A change takes effect after the VM's next restart, and until then a running VM takes no change of CPU or memory.
+	// +kubebuilder:default:=""
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
+	Hostname string `json:"hostname"`
 	// List of SSH public keys for authentication.
 	// +kubebuilder:default:={}
 	SshKeys []string `json:"sshKeys,omitempty"`

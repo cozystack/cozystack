@@ -44,7 +44,7 @@ program='
     elif $s.waiting != null then "waiting"
     else "unreported" end;
 '
-selector=kubevirt.io=virt-launcher,vm.kubevirt.io/name=vm-instance-gpu
+selector=kubevirt.io=virt-launcher,app.kubernetes.io/instance=vm-instance-gpu
 
 if [ "$mode" = record ]; then
   pods=$(kube get pods --selector="$selector" --output=json) || {
