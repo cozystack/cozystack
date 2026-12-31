@@ -1,0 +1,336 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  - name: the volume of a database fills up
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-orders-1", node="node-a"}'
+        values: '50x9 15x19 5x29 15x19'
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-orders-1", node="node-a"}'
+        values: '50x9 85x19 95x29 85x19'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-orders-1-pod", volume="data", persistentvolumeclaim="postgres-orders-1"}'
+        values: '1x80'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-orders-1-pod", label_apps_cozystack_io_application_kind="Postgres", label_apps_cozystack_io_application_name="orders"}'
+        values: '1x80'
+      # Not a managed service: the disk of a VM is the business of its owner.
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="vm-disk-web", node="node-a"}'
+        values: '1x60'
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="vm-disk-web", node="node-a"}'
+        values: '99x60'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="vm-disk-web-pod", volume="data", persistentvolumeclaim="vm-disk-web"}'
+        values: '1x60'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="vm-disk-web-pod", label_apps_cozystack_io_application_kind="VMDisk", label_apps_cozystack_io_application_name="web"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 9m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+      - eval_time: 20m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-orders-1
+              application_kind: Postgres
+              application_name: orders
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/postgres-orders-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume postgres-orders-1 of Postgres tenant-a/orders is 85% full.
+      - eval_time: 20m
+        groupname: managed-services
+        alertname: ManagedServiceDiskAlmostFull
+      - eval_time: 50m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-orders-1
+              application_kind: Postgres
+              application_name: orders
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/postgres-orders-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume postgres-orders-1 of Postgres tenant-a/orders is 95% full.
+      # Half cleaned: the same alert goes on, it is not a new one.
+      - eval_time: 62m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-orders-1
+              application_kind: Postgres
+              application_name: orders
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/postgres-orders-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume postgres-orders-1 of Postgres tenant-a/orders is 85% full.
+      - eval_time: 40m
+        groupname: managed-services
+        alertname: ManagedServiceDiskAlmostFull
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-orders-1
+              application_kind: Postgres
+              application_name: orders
+              severity: critical
+              service: managed-services
+              exported_instance: tenant-a/postgres-orders-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 90% full.
+              description: Volume postgres-orders-1 of Postgres tenant-a/orders is 95% full.
+
+  - name: the reserve of the filesystem is not free space
+    interval: 1m
+    input_series:
+      # 88 of 100 bytes are used, but only 7 are left for the service.
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-billing-1", node="node-a"}'
+        values: '100x20'
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-billing-1", node="node-a"}'
+        values: '7x20'
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="postgres-billing-1", node="node-a"}'
+        values: '88x20'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-billing-1-pod", volume="data", persistentvolumeclaim="postgres-billing-1"}'
+        values: '1x20'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="postgres-billing-1-pod", label_apps_cozystack_io_application_kind="Postgres", label_apps_cozystack_io_application_name="billing"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-billing-1
+              application_kind: Postgres
+              application_name: billing
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/postgres-billing-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume postgres-billing-1 of Postgres tenant-a/billing is 92.63% full.
+      - eval_time: 10m
+        groupname: managed-services
+        alertname: ManagedServiceDiskAlmostFull
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: postgres-billing-1
+              application_kind: Postgres
+              application_name: billing
+              severity: critical
+              service: managed-services
+              exported_instance: tenant-a/postgres-billing-1
+            exp_annotations:
+              summary: A volume of a managed service is more than 90% full.
+              description: Volume postgres-billing-1 of Postgres tenant-a/billing is 92.63% full.
+
+  - name: a short dip below the threshold does not end the alert
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="data-kafka-0", node="node-a"}'
+        values: '15x9 21x4 15x4 21x40'
+      - series: 'kubelet_volume_stats_used_bytes{job="kubelet", metrics_path="/metrics", cluster="cozystack", namespace="tenant-a", persistentvolumeclaim="data-kafka-0", node="node-a"}'
+        values: '85x9 79x4 85x4 79x40'
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="data-kafka-0-pod", volume="data", persistentvolumeclaim="data-kafka-0"}'
+        values: '1x60'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="data-kafka-0-pod", label_apps_cozystack_io_application_kind="Kafka", label_apps_cozystack_io_application_name="events"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 13m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: data-kafka-0
+              application_kind: Kafka
+              application_name: events
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/data-kafka-0
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume data-kafka-0 of Kafka tenant-a/events is 85% full.
+      - eval_time: 16m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              persistentvolumeclaim: data-kafka-0
+              application_kind: Kafka
+              application_name: events
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/data-kafka-0
+            exp_annotations:
+              summary: A volume of a managed service is more than 80% full.
+              description: Volume data-kafka-0 of Kafka tenant-a/events is 85% full.
+      - eval_time: 40m
+        groupname: managed-services
+        alertname: ManagedServiceDiskFillingUp
+
+  - name: memory stays close to the limit
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", image="redis", node="node-a"}'
+        values: '95x40'
+      # The cgroup of the whole pod has no container label.
+      - series: 'container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="", image="", node="node-a"}'
+        values: '99x40'
+      - series: 'container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="redis", image="redis", node="node-a"}'
+        values: '40x40'
+      - series: 'container_memory_total_active_file_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", image="redis", node="node-a"}'
+        values: '2x40'
+      # Near the limit with the file cache it reads, not without it.
+      - series: 'container_memory_working_set_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="chi-clickhouse-events-0-0-0", container="clickhouse", image="clickhouse", node="node-a"}'
+        values: '98x40'
+      - series: 'container_memory_total_active_file_bytes{job="cadvisor", metrics_path="/metrics/cadvisor", cluster="cozystack", namespace="tenant-a", pod="chi-clickhouse-events-0-0-0", container="clickhouse", image="clickhouse", node="node-a"}'
+        values: '50x40'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="chi-clickhouse-events-0-0-0", container="clickhouse", resource="memory", unit="byte", node="node-a"}'
+        values: '100x40'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="chi-clickhouse-events-0-0-0", label_apps_cozystack_io_application_kind="ClickHouse", label_apps_cozystack_io_application_name="events"}'
+        values: '1x40'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", container="redis", resource="memory", unit="byte", node="node-a"}'
+        values: '100x40'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", container="redis", resource="memory", unit="byte", node="node-a"}'
+        values: '100x40'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-0", label_apps_cozystack_io_application_kind="Valkey", label_apps_cozystack_io_application_name="cache"}'
+        values: '1x40'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-valkey-cache-1", label_apps_cozystack_io_application_kind="Valkey", label_apps_cozystack_io_application_name="cache"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        groupname: managed-services
+        alertname: ManagedServiceMemoryHigh
+      - eval_time: 20m
+        groupname: managed-services
+        alertname: ManagedServiceMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              pod: rfr-valkey-cache-0
+              application_kind: Valkey
+              application_name: cache
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/rfr-valkey-cache-0
+            exp_annotations:
+              summary: A managed service uses more than 90% of its memory limit.
+              description: Pod rfr-valkey-cache-0 of Valkey tenant-a/cache has used more than 90% of its memory limit for 15 minutes.
+
+  - name: one replica is down, the other and a job are not of interest
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-rs0-0", condition="true"}'
+        values: '1x40'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-rs0-1", condition="true"}'
+        values: '1x4 0x35'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-done", condition="true"}'
+        values: '0x40'
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-backup", condition="true"}'
+        values: '0x40'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-rs0-0", phase="Running"}'
+        values: '1x40'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-rs0-1", phase="Running"}'
+        values: '0x40'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-rs0-1", phase="Pending"}'
+        values: '1x40'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-done", phase="Running"}'
+        values: '0x40'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-done", phase="Succeeded"}'
+        values: '1x40'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-backup", phase="Running"}'
+        values: '1x40'
+      - series: 'kube_pod_owner{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-backup", owner_kind="Job", owner_name="mongodb-docs-backup"}'
+        values: '1x40'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-rs0-0", label_apps_cozystack_io_application_kind="MongoDB", label_apps_cozystack_io_application_name="docs"}'
+        values: '1x40'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-rs0-1", label_apps_cozystack_io_application_kind="MongoDB", label_apps_cozystack_io_application_name="docs"}'
+        values: '1x40'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-done", label_apps_cozystack_io_application_kind="MongoDB", label_apps_cozystack_io_application_name="docs"}'
+        values: '1x40'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="mongodb-docs-backup", label_apps_cozystack_io_application_kind="MongoDB", label_apps_cozystack_io_application_name="docs"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 15m
+        groupname: managed-services
+        alertname: ManagedServiceReplicaUnavailable
+      - eval_time: 25m
+        groupname: managed-services
+        alertname: ManagedServiceReplicaUnavailable
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              pod: mongodb-docs-rs0-1
+              application_kind: MongoDB
+              application_name: docs
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/mongodb-docs-rs0-1
+            exp_annotations:
+              summary: A replica of a managed service is unavailable.
+              description: Pod mongodb-docs-rs0-1 of MongoDB tenant-a/docs has not been ready, or only for moments, for 15 minutes.
+
+  - name: a pod in a crash loop is down, a pod that came back is not
+    interval: 1m
+    input_series:
+      # Ready for a minute in every six.
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-0", condition="true"}'
+        values: '1x19 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0 0x4 1x0'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-0", phase="Running"}'
+        values: '1x61'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-0", label_apps_cozystack_io_application_kind="Redis", label_apps_cozystack_io_application_name="cart"}'
+        values: '1x61'
+      # Down for 11 minutes, ready since.
+      - series: 'kube_pod_status_ready{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-1", condition="true"}'
+        values: '1x19 0x10 1x30'
+      - series: 'kube_pod_status_phase{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-1", phase="Running"}'
+        values: '1x61'
+      - series: 'kube_pod_labels{job="kube-state-metrics", cluster="cozystack", namespace="tenant-a", pod="rfr-redis-cart-1", label_apps_cozystack_io_application_kind="Redis", label_apps_cozystack_io_application_name="cart"}'
+        values: '1x61'
+    alert_rule_test:
+      - eval_time: 30m
+        groupname: managed-services
+        alertname: ManagedServiceReplicaUnavailable
+      - eval_time: 59m
+        groupname: managed-services
+        alertname: ManagedServiceReplicaUnavailable
+        exp_alerts:
+          - exp_labels:
+              cluster: cozystack
+              namespace: tenant-a
+              pod: rfr-redis-cart-0
+              application_kind: Redis
+              application_name: cart
+              severity: warning
+              service: managed-services
+              exported_instance: tenant-a/rfr-redis-cart-0
+            exp_annotations:
+              summary: A replica of a managed service is unavailable.
+              description: Pod rfr-redis-cart-0 of Redis tenant-a/cart has not been ready, or only for moments, for 15 minutes.

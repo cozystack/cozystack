@@ -224,7 +224,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route Route) *HTT
 			return herr
 		}
 	}
-	if route.Kind == NamespaceMetrics || route.Kind == ApplicationMetrics {
+	if route.Kind == NamespaceMetrics || route.Kind == ApplicationMetrics || route.Kind == NamespaceAlerts {
 		return s.serveMetrics(w, r, route, user, kind)
 	}
 	endpoint, ok := strings.CutPrefix(route.Endpoint, "select/logsql/")
@@ -316,7 +316,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route Route) *HTT
 }
 
 // serveMetrics scopes to the namespace, or with kind set to the application
-// route.Name of that kind within it.
+// route.Name of that kind within it. The alerts root reads the root tenant's
+// short-term store whatever the namespace's own is: the platform's VMAlert
+// writes there.
 func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Route, user, kind string) *HTTPError {
 	release, ok := s.limits.acquire(user)
 	if !ok {
@@ -327,7 +329,12 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 		return herr
 	}
 	now := s.now()
-	req, herr := BuildMetricsParams(route.Endpoint, r.Form, s.cfg.Metrics.namespaceScope(route.Namespace), now, s.cfg.Metrics.Limits)
+	alerts := route.Kind == NamespaceAlerts
+	scope := s.cfg.Metrics.namespaceScope(route.Namespace)
+	if alerts {
+		scope = alertScope(route.Namespace)
+	}
+	req, herr := BuildMetricsParams(route.Endpoint, r.Form, scope, now, s.cfg.Metrics.Limits)
 	if herr != nil {
 		return herr
 	}
@@ -340,16 +347,20 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 	}
 	// Resolved with tenant stores off as well: a namespace without a store
 	// is refused rather than read from the root tenant's, save for its VMs.
-	tenant, err := s.stores.Resolve(route.Namespace)
-	vmsFromRoot := false
+	tenant, err := s.cfg.Metrics.RootTenant, error(nil)
+	if !alerts {
+		tenant, err = s.stores.Resolve(route.Namespace)
+	}
+	fromRoot := alerts
 	if errors.Is(err, ErrNoStore) && kind == "" {
-		if vmsFromRoot, herr = req.asksOnlyForVMs(); herr != nil {
+		vms, herr := req.asksOnlyForVMs()
+		if herr != nil {
 			return herr
 		}
-	}
-	if vmsFromRoot {
-		tenant, err = s.cfg.Metrics.RootTenant, nil
-		req.setScope(vmScope(route.Namespace))
+		if vms {
+			tenant, err, fromRoot = s.cfg.Metrics.RootTenant, nil, true
+			req.setScope(vmScope(route.Namespace))
+		}
 	}
 	if err != nil {
 		return storeError(route.Namespace, "metrics", err)
@@ -357,6 +368,9 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 	store := metricsStore{tenant: s.cfg.Metrics.RootTenant, name: s.cfg.Metrics.store(req.start, now)}
 	if s.cfg.Metrics.TenantStores {
 		store.tenant = tenant
+	}
+	if alerts {
+		store.name = s.cfg.Metrics.ShortTermStore
 	}
 	if kind != "" {
 		selectors, herr := s.applicationScope(ctx, r, store, req, route.Namespace, kind, route.Name)
@@ -369,12 +383,12 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 	if req.path == exportEndpoint {
 		maxSeries = s.cfg.Metrics.Limits.MaxExportSeries
 		if herr := s.checkExportSeries(ctx, r, store, req, maxSeries); herr != nil {
-			return s.noRootStore(ctx, herr, store, vmsFromRoot)
+			return s.noRootStore(ctx, herr, store, fromRoot)
 		}
 	}
 	resp, herr := s.post(ctx, r, s.cfg.Metrics.url(store)+"/"+req.path, req.params, "metrics store", nil)
 	if herr != nil {
-		return s.noRootStore(ctx, herr, store, vmsFromRoot)
+		return s.noRootStore(ctx, herr, store, fromRoot)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -409,14 +423,14 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, route Rout
 	return nil
 }
 
-// noRootStore answers a VM request sent to the root tenant's stores as one
+// noRootStore answers a VM or alerts request sent to the root tenant's stores as one
 // without a store where the root tenant runs no Monitoring: its namespaces
 // carry the same label as where it does, and only the missing Services tell
 // them apart. The vmselect Service is headless, so its name is also gone
 // while no vmselect pod runs; vminsert's has an address of its own and is
 // asked instead, or an outage would read as a project without a store.
-func (s *Server) noRootStore(ctx context.Context, herr *HTTPError, store metricsStore, vmsFromRoot bool) *HTTPError {
-	if vmsFromRoot && herr.noSuchHost && s.hostAbsent(ctx, fmt.Sprintf("vminsert-%s.%s.svc.%s", store.name, store.tenant, s.cfg.ClusterDomain)) {
+func (s *Server) noRootStore(ctx context.Context, herr *HTTPError, store metricsStore, fromRoot bool) *HTTPError {
+	if fromRoot && herr.noSuchHost && s.hostAbsent(ctx, fmt.Sprintf("vminsert-%s.%s.svc.%s", store.name, store.tenant, s.cfg.ClusterDomain)) {
 		return errorf(http.StatusConflict, "%s", ErrNoStore)
 	}
 	return herr

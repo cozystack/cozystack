@@ -690,3 +690,48 @@ func TestLineCap(t *testing.T) {
 	}
 	t.Fatalf("third line accepted: %q", out.String())
 }
+
+const alertsRoot = "/apis/cozystack.io/v1alpha1/namespaces/tenant-a/alerts/"
+
+// The alerts root reads the platform's VMAlert, whatever store the
+// namespace has of its own and however far back the window reaches.
+func TestServerAlertsReadsTheRootShortTermStore(t *testing.T) {
+	cfg := Config{Metrics: MetricsConfig{
+		RootTenant: "tenant-root", TenantStores: true,
+		ShortTermStore: "shortterm", LongTermStore: "longterm", ShortTermRetention: 72 * time.Hour,
+	}}
+	h := newHarness(t, cfg, promUpstream)
+	want := []string{`{__name__=~"ALERTS|ALERTS_FOR_STATE",alertgroup="managed-services",namespace="tenant-a"}`}
+	hostile := "&extra_filters[]=" + url.QueryEscape(`{namespace="tenant-b"}`)
+	for _, path := range []string{
+		"api/v1/query?query=ALERTS" + hostile,
+		"api/v1/query_range?query=ALERTS&step=600&start=" + unix(testNow.Add(-7*24*time.Hour)) + "&end=" + unix(testNow) + hostile,
+	} {
+		if got := h.status(http.MethodGet, alertsRoot+path, "good"); got != http.StatusOK {
+			t.Fatalf("%s answered %d", path, got)
+		}
+	}
+	for _, r := range h.requests() {
+		if got := r.form["extra_filters[]"]; !slices.Equal(got, want) {
+			t.Errorf("extra_filters[] = %q, want %q", got, want)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.tenants, []string{"tenant-root", "tenant-root"}) || !slices.Equal(h.stores, []string{"shortterm", "shortterm"}) {
+		t.Fatalf("read from %v %v", h.tenants, h.stores)
+	}
+	if got := *h.kube.lastSAR.Load().ResourceAttributes; got.Resource != "metrics" || got.Namespace != "tenant-a" {
+		t.Fatalf("SubjectAccessReview = %+v", got)
+	}
+}
+
+func TestServerAlertsRefusesAnotherNamespace(t *testing.T) {
+	h := newHarness(t, Config{}, promUpstream)
+	if got := h.status(http.MethodGet, strings.Replace(alertsRoot, "tenant-a", "tenant-b", 1)+"api/v1/query?query=ALERTS", "good"); got != http.StatusForbidden {
+		t.Fatalf("answered %d, want 403", got)
+	}
+	if n := len(h.requests()); n != 0 {
+		t.Fatalf("upstream saw %d requests", n)
+	}
+}

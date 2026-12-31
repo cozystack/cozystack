@@ -47,6 +47,11 @@ func TestParseRoute(t *testing.T) {
 			want: Route{Kind: NamespaceMetrics, Namespace: "tenant-a", Endpoint: "api/v1/query"},
 		},
 		{
+			name: "namespace alerts",
+			path: "/apis/cozystack.io/v1alpha1/namespaces/tenant-a/alerts/api/v1/query",
+			want: Route{Kind: NamespaceAlerts, Namespace: "tenant-a", Endpoint: "api/v1/query"},
+		},
+		{
 			name: "application log",
 			path: "/apis/apps.cozystack.io/v1alpha1/namespaces/tenant-a/postgreses/db.main/log/select/logsql/tail",
 			want: Route{Kind: ApplicationLog, Namespace: "tenant-a", Plural: "postgreses", Name: "db.main", Endpoint: "select/logsql/tail"},
