@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Guards the "Downstream Repositories" trigger map in docs/agents/contributing.md.
+# Guards the "Satellite Repositories" trigger map in docs/agents/contributing.md.
 #
 # The map tells a contributor which change in this repo forces a follow-up in a
 # satellite repository. Each trigger names a file on this side: hack/update-crd.sh,
@@ -11,8 +11,8 @@
 #
 # The three tests pin, in order: every in-repo path the map cites to a file that
 # exists; the workflow guarantee that Bats contracts run on every docs-only PR;
-# and the map and the PR-template checklist to the same repository list, so a
-# repository cannot be listed in one and forgotten in the other.
+# and the map and the PR template's satellite section to the same repository
+# list, so a repository cannot be listed in one and forgotten in the other.
 #
 # WHAT THIS DOES NOT CHECK, so nobody mistakes a green tick for a correct map:
 #
@@ -45,18 +45,25 @@ REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
 MAP_FILE="$REPO_ROOT/docs/agents/contributing.md"
 TEMPLATE_FILE="$REPO_ROOT/.github/PULL_REQUEST_TEMPLATE.md"
 
-# Body of the "## Downstream Repositories" section, up to the next h2.
+# Body of the "## Satellite Repositories" section, up to the next h2.
 map_section() {
-  awk '/^## Downstream Repositories$/ { inside = 1; next }
+  awk '/^## Satellite Repositories$/ { inside = 1; next }
        /^## / { inside = 0 }
        inside' "$MAP_FILE"
 }
 
-@test "every in-repo path cited by the downstream trigger map exists" {
+# Body of the template's "### Satellite repositories" section, up to the next heading.
+template_section() {
+  awk '/^### Satellite repositories$/ { inside = 1; next }
+       /^##/ { inside = 0 }
+       inside' "$TEMPLATE_FILE"
+}
+
+@test "every in-repo path cited by the satellite trigger map exists" {
   [ -f "$MAP_FILE" ] || { echo "missing $MAP_FILE" >&2; exit 1; }
 
   section="$(map_section)"
-  [ -n "$section" ] || { echo "Could not locate the '## Downstream Repositories' section in $MAP_FILE" >&2; exit 1; }
+  [ -n "$section" ] || { echo "Could not locate the '## Satellite Repositories' section in $MAP_FILE" >&2; exit 1; }
 
   # Backticked tokens rooted at a top-level directory of THIS repo. Satellite
   # paths cited by the map (scripts/package.mk, content/en/docs/...) do not match
@@ -81,7 +88,7 @@ map_section() {
   [ "$count" -ge 20 ] || {
     echo "Extracted only $count in-repo path(s) from the trigger map; expected at least 20." >&2
     echo "Either the extraction broke and this test is verifying nothing, or the map genuinely" >&2
-    echo "shrank - if a downstream repository went away, lower this floor deliberately." >&2
+    echo "shrank - if a satellite repository went away, lower this floor deliberately." >&2
     exit 1
   }
 
@@ -96,7 +103,7 @@ map_section() {
   done
 
   if [ -n "$missing" ]; then
-    echo "The downstream trigger map in docs/agents/contributing.md cites paths that do not exist:" >&2
+    echo "The satellite trigger map in docs/agents/contributing.md cites paths that do not exist:" >&2
     for path in $missing; do echo "  - $path" >&2; done
     echo "Fix: update the map to the new path, or drop the trigger if it no longer applies." >&2
     echo "The map is read by contributors from inside the PR template; a stale path there sends them to a dead end." >&2
@@ -133,11 +140,12 @@ map_section() {
   [ "$toolchain_if" = "needs.plan.outputs.code == 'true' || needs.plan.outputs.docs == 'true'" ]
 }
 
-@test "the trigger map and the PR-template checklist list the same repositories" {
+@test "the trigger map and the PR template list the same repositories" {
   [ -f "$TEMPLATE_FILE" ] || { echo "missing $TEMPLATE_FILE" >&2; exit 1; }
 
-  # Checklist lines look like: - [ ] [cozystack/website](https://...) - follow-up:
-  template_repos="$(grep -oE '^- \[ \] \[cozystack/[a-z0-9.-]+\]' "$TEMPLATE_FILE" \
+  # List lines, inside the section's HTML comment, look like: - cozystack/website
+  template_repos="$(template_section \
+    | grep -oE '^- cozystack/[a-z0-9.-]+$' \
     | grep -oE 'cozystack/[a-z0-9.-]+' \
     | sort -u)"
 
@@ -148,18 +156,18 @@ map_section() {
     | sort -u)"
 
   template_count="$(printf '%s\n' "$template_repos" | grep -c . || true)"
-  [ "$template_count" -ge 1 ] || { echo "Found no cozystack/* checklist entries in $TEMPLATE_FILE - extraction is broken" >&2; exit 1; }
+  [ "$template_count" -ge 1 ] || { echo "Found no cozystack/* list entries in the satellite section of $TEMPLATE_FILE - extraction is broken" >&2; exit 1; }
 
   if [ "$template_repos" != "$map_repos" ]; then
-    echo "The PR-template checklist and the trigger map disagree on which repositories are downstream." >&2
-    echo "In the checklist (.github/PULL_REQUEST_TEMPLATE.md):" >&2
+    echo "The PR template and the trigger map disagree on which repositories are satellites." >&2
+    echo "In the template (.github/PULL_REQUEST_TEMPLATE.md, '### Satellite repositories' section):" >&2
     printf '%s\n' "$template_repos" | sed 's/^/  /' >&2
     echo "In the map (docs/agents/contributing.md, '### cozystack/<repo>' headings):" >&2
     printf '%s\n' "$map_repos" | sed 's/^/  /' >&2
     echo "Fix: add the repository to both, or remove it from both." >&2
-    echo "A repository listed in only one of them gets ticked with no guidance, or documented with no box to tick." >&2
+    echo "A repository listed in only one of them is named with no guidance, or documented with no reminder in the template." >&2
     exit 1
   fi
 
-  echo "Checklist and trigger map agree on $template_count repositories"
+  echo "Template and trigger map agree on $template_count repositories"
 }
