@@ -8,7 +8,7 @@ LINSTOR_VERSION ?= 1.35.3
 # The golden-image clone guard in packages/apps/vm-disk/templates/dv.yaml
 # reads allowRemoteVolumeAccess and layerList the way this release does and
 # has to be re-checked against the new one.
-LINSTOR_CSI_VERSION ?= v1.13.2
+LINSTOR_CSI_VERSION ?= v1.13.4
 
 # blockstor's CRDs are copied unmodified from the release its images are pinned
 # to, so the schema and the binaries that read it always come from one tag.
