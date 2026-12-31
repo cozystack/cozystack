@@ -62,3 +62,16 @@ tests:
           value:
             storage: prometheus
             prometheus-address: http://example.invalid/
+
+  - it: takes the webhook certificate from the chart without the cert-manager addon
+    asserts:
+      - equal:
+          path: spec.values.vertical-pod-autoscaler.admissionController.tls.certManagerEnabled
+          value: false
+
+  - it: leaves the webhook certificate to cert-manager when the addon is on
+    set:
+      addons.certManager.enabled: true
+    asserts:
+      - notExists:
+          path: spec.values.vertical-pod-autoscaler.admissionController

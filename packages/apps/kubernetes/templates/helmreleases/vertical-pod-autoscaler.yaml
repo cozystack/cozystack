@@ -3,6 +3,11 @@
 {{- $targetTenant := include "kubernetes.monitoringStore" . }}
 vpaForVPA: false
 vertical-pod-autoscaler:
+  {{- if not .Values.addons.certManager.enabled }}
+  admissionController:
+    tls:
+      certManagerEnabled: false
+  {{- end }}
   recommender:
     extraArgs:
       {{- if not $targetTenant }}

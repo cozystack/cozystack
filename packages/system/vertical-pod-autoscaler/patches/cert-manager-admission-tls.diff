@@ -1,3 +1,27 @@
+Upstream: https://github.com/cowboysysop/charts/pull/827 (cert-manager, open) and
+https://github.com/cowboysysop/charts/issues/768 (new certificate on every render,
+closed without a change to that). Drop this patch once the chart keeps
+its certificate across renders and can take one from cert-manager.
+
+diff --git a/charts/vertical-pod-autoscaler/templates/admission-controller/_helpers.tpl b/charts/vertical-pod-autoscaler/templates/admission-controller/_helpers.tpl
+index 86421da..d2092a4 100644
+--- a/charts/vertical-pod-autoscaler/templates/admission-controller/_helpers.tpl
++++ b/charts/vertical-pod-autoscaler/templates/admission-controller/_helpers.tpl
+@@ -48,12 +48,12 @@ Create the name of the service account to use
+ {{- end -}}
+ 
+ {{/*
+-Create the name of the tls secret to use
++Create the name of the tls secret to use (one per mode, because `Secret.type` is immutable)
+ */}}
+ {{- define "vertical-pod-autoscaler.admissionController.tls.secretName" -}}
+ {{- if .Values.admissionController.tls.existingSecret -}}
+     {{ .Values.admissionController.tls.existingSecret }}
+ {{- else -}}
+-    {{- printf "%s-%s" (include "vertical-pod-autoscaler.admissionController.fullname" .) "tls" | trunc 63 | trimSuffix "-" -}}
++    {{- printf "%s-%s" (include "vertical-pod-autoscaler.admissionController.fullname" .) (ternary "tls" "generated-tls" .Values.admissionController.tls.certManagerEnabled) | trunc 63 | trimSuffix "-" -}}
+ {{- end -}}
+ {{- end -}}
 diff --git a/charts/vertical-pod-autoscaler/templates/admission-controller/certificate.yaml b/charts/vertical-pod-autoscaler/templates/admission-controller/certificate.yaml
 new file mode 100644
 index 0000000..ad99d64
@@ -144,7 +168,7 @@ index 0000000..ad99d64
 +*/}}
 +{{- end }}
 diff --git a/charts/vertical-pod-autoscaler/templates/admission-controller/deployment.yaml b/charts/vertical-pod-autoscaler/templates/admission-controller/deployment.yaml
-index b7a9237..b067196 100644
+index b7a9237..2afa0a6 100644
 --- a/charts/vertical-pod-autoscaler/templates/admission-controller/deployment.yaml
 +++ b/charts/vertical-pod-autoscaler/templates/admission-controller/deployment.yaml
 @@ -30,9 +30,103 @@ spec:
@@ -155,7 +179,7 @@ index b7a9237..b067196 100644
 +        {{- /*
 +          checksum/tls-secret trips pod rotation whenever tls-secret.yaml
 +          renders a different sha. Under the legacy path that Secret's
-+          content depends on `genCA`/`genSignedCert` which produce a
++          content depended on `genCA`/`genSignedCert` which produced a
 +          fresh CA on every render — so this annotation was the amplifier
 +          that turned a single-chart-race into a rolling-ReplicaSet
 +          storm. When cert-manager owns the TLS Secret it's stable
@@ -253,10 +277,10 @@ index b7a9237..b067196 100644
          {{- include "common.tplvalues.render" ( dict "value" .Values.admissionController.podAnnotations "context" $ ) | nindent 8 }}
          {{- end }}
 diff --git a/charts/vertical-pod-autoscaler/templates/admission-controller/tls-secret.yaml b/charts/vertical-pod-autoscaler/templates/admission-controller/tls-secret.yaml
-index f36b4d8..0bab86e 100644
+index f36b4d8..0d8c4a8 100644
 --- a/charts/vertical-pod-autoscaler/templates/admission-controller/tls-secret.yaml
 +++ b/charts/vertical-pod-autoscaler/templates/admission-controller/tls-secret.yaml
-@@ -1,5 +1,16 @@
+@@ -1,8 +1,24 @@
 +{{- /*
 +  Legacy in-chart genCA/genSignedCert path — kept for the escape hatch
 +  `admissionController.tls.certManagerEnabled=false`. Superseded by
@@ -269,24 +293,34 @@ index f36b4d8..0bab86e 100644
 +*/ -}}
  {{- if .Values.admissionController.enabled }}
  {{- if not .Values.admissionController.tls.existingSecret }}
+-{{- $ca := genCA (include "vertical-pod-autoscaler.admissionController.fullname" .) 365 }}
 +{{- if not .Values.admissionController.tls.certManagerEnabled }}
- {{- $ca := genCA (include "vertical-pod-autoscaler.admissionController.fullname" .) 365 }}
++{{- $ca := genCA (include "vertical-pod-autoscaler.admissionController.fullname" .) 3650 }}
  {{- $cn := printf "%s.%s.svc" "vpa-webhook" (include "common.names.namespace" .) }}
- {{- $cert := genSignedCert $cn nil (list $cn) 365 $ca }}
-@@ -23,3 +34,4 @@ data:
+-{{- $cert := genSignedCert $cn nil (list $cn) 365 $ca }}
++{{- $cert := genSignedCert $cn nil (list $cn) 3650 $ca }}
++{{- /* Reuse the live certificate: a new one on every render would roll the pods. */}}
++{{- with (lookup "v1" "Secret" (include "common.names.namespace" .) (include "vertical-pod-autoscaler.admissionController.tls.secretName" .)).data }}
++{{- $ca = dict "Cert" (index . "ca.crt" | b64dec) }}
++{{- $cert = dict "Cert" (index . "tls.crt" | b64dec) "Key" (index . "tls.key" | b64dec) }}
++{{- end }}
+ apiVersion: v1
+ kind: Secret
+ metadata:
+@@ -23,3 +39,4 @@ data:
    tls.key: {{ default $cert.Key .Values.admissionController.tls.key | b64enc | quote }}
  {{- end }}
  {{- end }}
 +{{- end }}
 diff --git a/charts/vertical-pod-autoscaler/values.yaml b/charts/vertical-pod-autoscaler/values.yaml
-index 7d9ac33..3b731ce 100644
+index 7d9ac33..c76aee6 100644
 --- a/charts/vertical-pod-autoscaler/values.yaml
 +++ b/charts/vertical-pod-autoscaler/values.yaml
 @@ -323,6 +323,9 @@ admissionController:
        relabelings: []
  
    tls:
-+    ## @param admissionController.tls.certManagerEnabled Provision the admission-controller webhook TLS via cert-manager Issuer + Certificate. When true, `caCert` / `cert` / `key` below are ignored, no in-chart `genCA` Secret is rendered, and the `checksum/tls-secret` podAnnotation that used to rotate the ReplicaSet on every reconcile is dropped. Requires cert-manager installed in the cluster. See `certificate.yaml` header for rationale. Note: switching this back to `false` after a cluster has migrated to cert-manager is effectively one-way — cert-manager writes the Secret with `type: kubernetes.io/tls`, and `Secret.type` is immutable, so the legacy Opaque Secret template cannot overwrite it in place. To roll back the operator must first `kubectl delete` the cert-manager-owned Secret.
++    ## @param admissionController.tls.certManagerEnabled Provision the admission-controller webhook TLS via cert-manager Issuer + Certificate. When true, `caCert` / `cert` / `key` below are ignored, no in-chart `genCA` Secret is rendered, and the `checksum/tls-secret` podAnnotation that used to rotate the ReplicaSet on every reconcile is dropped. Requires cert-manager installed in the cluster. See `certificate.yaml` header for rationale. When false, the chart generates a ten-year certificate once and reuses it.
 +    certManagerEnabled: true
 +
      ## @param admissionController.tls.caCert TLS CA certificate (Generated using the `genCA` function if not set)
