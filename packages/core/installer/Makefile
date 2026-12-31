@@ -21,7 +21,7 @@ test:
 image: pre-checks image-operator image-packages chart
 
 image-operator:
-	docker buildx build -f images/cozystack-operator/Dockerfile ../../.. \
+	../../../hack/retry-throttled.sh docker buildx build -f images/cozystack-operator/Dockerfile ../../.. \
 		$(call image-tags,cozystack-operator,v$(COZYSTACK_VERSION)) \
 		--build-arg VERSION=v$(COZYSTACK_VERSION) \
 		$(call cache-args,cozystack-operator) \
@@ -44,17 +44,19 @@ image-packages:
 	echo $$(git rev-parse HEAD; git diff HEAD; git ls-files --others --exclude-standard) | shasum -a 256 > ../platform/.build-revision
 # The stamped digest is what the operator hands Flux to pull from the registry,
 # so a build that pushes nothing keeps the committed ref instead.
+# The push log stays out of packages/, which the push archives: a retried push
+# would otherwise ship the throttle errors of the attempts before it.
 ifeq ($(PUSH),1)
-	flux push artifact \
+	../../../hack/retry-throttled.sh flux push artifact \
 		oci://$(REGISTRY)/cozystack-packages:$(IMAGE_TAG) \
 		--path=../../../packages \
 		--ignore-paths='$(PACKAGES_IGNORE_PATHS)' \
 		--source=https://github.com/cozystack/cozystack \
 		--revision="$$(git describe --tags):$$(git rev-parse HEAD)" \
-		2>&1 | tee images/cozystack-packages.log
+		2>&1 | tee ../../../_out/cozystack-packages.log
 	export REPO="oci://$(REGISTRY)/cozystack-packages" \
-	export DIGEST=$$(awk -F @ '/artifact successfully pushed/ {print $$2}' images/cozystack-packages.log) && \
-		rm -f images/cozystack-packages.log && \
+	export DIGEST=$$(awk -F @ '/artifact successfully pushed/ {print $$2}' ../../../_out/cozystack-packages.log) && \
+		rm -f ../../../_out/cozystack-packages.log && \
 		test -n "$$DIGEST" && \
 		yq -i '.cozystackOperator.platformSourceUrl = strenv(REPO)' values.yaml && \
 		yq -i '.cozystackOperator.platformSourceRef = "digest=" + strenv(DIGEST)' values.yaml
@@ -66,4 +68,4 @@ chart:
 	set -e; \
 	PKG=$$(helm package . --version $(COZYSTACK_VERSION) | awk '{print $$NF}'); \
 	trap 'rm -f "$$PKG"' EXIT; \
-	if [ "$(PUSH)" = "1" ]; then helm push "$$PKG" oci://$(REGISTRY); fi
+	if [ "$(PUSH)" = "1" ]; then ../../../hack/retry-throttled.sh helm push "$$PKG" oci://$(REGISTRY); fi
