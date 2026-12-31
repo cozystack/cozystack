@@ -25,7 +25,6 @@ apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
   name: {{ .Release.Name }}-ca
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" . | nindent 4 }}
 spec:
@@ -38,7 +37,6 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: {{ $client }}
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" . | nindent 4 }}
 spec:
@@ -69,7 +67,6 @@ apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:
   name: {{ .Release.Name }}-control-plane
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" . | nindent 4 }}
 spec:

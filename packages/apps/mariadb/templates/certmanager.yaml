@@ -8,7 +8,6 @@ apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
   name: {{ .Release.Name }}-selfsigned
-  namespace: {{ .Release.Namespace }}
 spec:
   selfSigned: {}
 ---
@@ -18,7 +17,6 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: {{ .Release.Name }}-ca
-  namespace: {{ .Release.Namespace }}
 spec:
   isCA: true
   commonName: {{ .Release.Name }}-ca
@@ -64,7 +62,6 @@ apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
   name: {{ .Release.Name }}-ca
-  namespace: {{ .Release.Namespace }}
 spec:
   ca:
     secretName: {{ .Release.Name }}.ca-tls
@@ -101,7 +98,6 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: {{ .Release.Name }}-tls
-  namespace: {{ .Release.Namespace }}
 spec:
   # Dotted for the same reason as the CA Secret above.
   secretName: {{ .Release.Name }}.tls

@@ -59,9 +59,6 @@ tests:
       - equal:
           path: metadata.name
           value: myrabbitmq-selfsigned
-      - equal:
-          path: metadata.namespace
-          value: tenant-test
       - exists:
           path: spec.selfSigned
 
@@ -79,9 +76,6 @@ tests:
       - equal:
           path: metadata.name
           value: myrabbitmq-ca
-      - equal:
-          path: metadata.namespace
-          value: tenant-test
       - equal:
           path: spec.secretName
           value: myrabbitmq-ca
@@ -107,9 +101,6 @@ tests:
           path: metadata.name
           value: myrabbitmq-ca
       - equal:
-          path: metadata.namespace
-          value: tenant-test
-      - equal:
           path: spec.ca.secretName
           value: myrabbitmq-ca
 
@@ -127,9 +118,6 @@ tests:
       - equal:
           path: metadata.name
           value: myrabbitmq-tls
-      - equal:
-          path: metadata.namespace
-          value: tenant-test
       - equal:
           path: spec.secretName
           value: myrabbitmq-tls

@@ -4,7 +4,6 @@ matches the golden render of a GPU pool:
     kind: KubevirtMachineTemplate
     metadata:
       name: kubernetes-myk8s-md0-fd6695
-      namespace: tenant-test
     spec:
       template:
         spec:
@@ -99,7 +98,6 @@ matches the golden render of a GPU pool:
         workerclasses.cozystack.io/kubernetes-minor: v1.35
         workerclasses.cozystack.io/template-revision: ""
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       clusterName: kubernetes-myk8s
       selector:
@@ -136,7 +134,6 @@ matches the golden render of a GPU pool:
     kind: MachineHealthCheck
     metadata:
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       clusterName: kubernetes-myk8s
       maxUnhealthy: 50%
@@ -157,7 +154,6 @@ matches the golden render of a GPU pool:
     kind: WorkloadMonitor
     metadata:
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       kind: kubernetes
       minReplicas: 0
@@ -172,7 +168,6 @@ matches the golden render of a kubelet-override pool:
     kind: KubevirtMachineTemplate
     metadata:
       name: kubernetes-myk8s-md0-9375f9
-      namespace: tenant-test
     spec:
       template:
         spec:
@@ -262,7 +257,6 @@ matches the golden render of a kubelet-override pool:
         workerclasses.cozystack.io/kubernetes-minor: v1.35
         workerclasses.cozystack.io/template-revision: ""
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       clusterName: kubernetes-myk8s
       selector:
@@ -299,7 +293,6 @@ matches the golden render of a kubelet-override pool:
     kind: MachineHealthCheck
     metadata:
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       clusterName: kubernetes-myk8s
       maxUnhealthy: 50%
@@ -320,7 +313,6 @@ matches the golden render of a kubelet-override pool:
     kind: WorkloadMonitor
     metadata:
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       kind: kubernetes
       minReplicas: 0
@@ -335,7 +327,6 @@ matches the golden render of the pool objects:
     kind: KubevirtMachineTemplate
     metadata:
       name: kubernetes-myk8s-md0-0a98fc
-      namespace: tenant-test
     spec:
       template:
         spec:
@@ -427,7 +418,6 @@ matches the golden render of the pool objects:
         workerclasses.cozystack.io/kubernetes-minor: v1.35
         workerclasses.cozystack.io/template-revision: ""
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       clusterName: kubernetes-myk8s
       selector:
@@ -465,7 +455,6 @@ matches the golden render of the pool objects:
     kind: MachineHealthCheck
     metadata:
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       clusterName: kubernetes-myk8s
       maxUnhealthy: 50%
@@ -486,7 +475,6 @@ matches the golden render of the pool objects:
     kind: WorkloadMonitor
     metadata:
       name: kubernetes-myk8s-md0
-      namespace: tenant-test
     spec:
       kind: kubernetes
       minReplicas: 0

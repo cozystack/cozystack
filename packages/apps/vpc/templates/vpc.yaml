@@ -51,7 +51,6 @@ apiVersion: k8s.cni.cncf.io/v1
 kind: NetworkAttachmentDefinition
 metadata:
   name: {{ $subnetId }}
-  namespace: {{ $.Release.Namespace }}
   labels:
     cozystack.io/subnetName: {{ .name | quote }}
     cozystack.io/vpcId: {{ $vpcId }}

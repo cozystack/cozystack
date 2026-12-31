@@ -285,7 +285,6 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ .Release.Name }}-talos-reconcile
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" . | nindent 4 }}
 ---
@@ -293,7 +292,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ .Release.Name }}-talos-reconcile
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" . | nindent 4 }}
 rules:
@@ -352,7 +350,6 @@ apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: {{ .Release.Name }}-talos-reconcile
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" . | nindent 4 }}
 spec:
@@ -377,7 +374,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ .Release.Name }}-talos-reconcile
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" . | nindent 4 }}
 roleRef:
@@ -443,7 +439,6 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $jobName }}-{{ $jobHash }}
-  namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "kubernetes.labels" $ | nindent 4 }}
 {{ $jobSpec }}

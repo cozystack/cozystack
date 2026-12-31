@@ -78,7 +78,6 @@ apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:
   name: {{ .Release.Name }}-keeper
-  namespace: {{ .Release.Namespace }}
 spec:
   selector:
     matchLabels:
