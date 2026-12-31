@@ -265,10 +265,13 @@ func (e *Evaluator) run(c compiled, bindings cel.ProgramOption, activation map[s
 
 // instancetypeZeroKeys are present, at zero, in every instanceType() result,
 // so that a declaration can read any class of a type without guarding it.
-var instancetypeZeroKeys = []string{
-	KeyCPU, KeyDedicatedCPU, KeyMemory, KeyOvercommittedMemory,
-	KeyHugepagesPrefix + "2Mi", KeyHugepagesPrefix + "1Gi",
-}
+var instancetypeZeroKeys = func() []string {
+	keys := []string{KeyCPU, KeyDedicatedCPU, KeyMemory, KeyOvercommittedMemory}
+	for _, size := range countedHugepageSizes {
+		keys = append(keys, KeyHugepagesPrefix+size)
+	}
+	return keys
+}()
 
 func lookup(resolve func(string) (ResourceList, error), zeroKeys []string) functions.UnaryOp {
 	return func(arg ref.Val) ref.Val {
