@@ -894,6 +894,18 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 			return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 		}
 		if len(waiting) > 0 {
+			// A release whose upgrade failed creates no DataVolume, so there
+			// is nothing to wait for.
+			name, message, err := r.failedRestoredRelease(ctx, target.Namespace, waiting, string(restoreJob.UID))
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if name != "" {
+				return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
+					"Velero restored the data, but HelmRelease %s failed after the restore: %s", name, message)+
+					r.preparationLeftovers(ctx, restoreJob, backup, ur, target, restoreOpts)+
+					r.restoredLeftovers(ctx, restoreJob, veleroRestore, target.Namespace))
+			}
 			if done := veleroRestore.Status.CompletionTimestamp; done != nil && time.Since(done.Time) > restoreReleasesDeadline {
 				return r.markPreparedRestoreFailed(ctx, restoreJob, fmt.Sprintf(
 					"Velero restored the data, but HelmRelease %s did not recreate its DataVolume within %s of the restore; the VM cannot start until it does",
@@ -1125,7 +1137,7 @@ func (r *RestoreJobReconciler) createResourceModifiersConfigMap(ctx context.Cont
 
 	// PortClaim spec.ip/spec.mac, the cozyplane counterpart of the OVN
 	// annotations above. Never for a copy, which must not take the source
-	// VM's address.
+	// VM's address and restores no PortClaims, see withoutPortClaims.
 	if keepsPortClaims(backup, target, opts) {
 		if vmRes := getVMInstanceResources(ur); vmRes != nil && len(vmRes.PortClaims) > 0 {
 			pcRules, err := r.portClaimModifierRules(ctx, targetNS, vmRes.PortClaims)
@@ -2057,6 +2069,9 @@ func (r *RestoreJobReconciler) createVeleroRestore(ctx context.Context, restoreJ
 		}
 		veleroRestoreSpec.NamespaceMapping[backup.Namespace] = target.Namespace
 		logger.Debug("set namespaceMapping on Velero Restore", "from", backup.Namespace, "to", target.Namespace)
+		if backup.Spec.ApplicationRef.Kind == vmInstanceKind {
+			withoutPortClaims(&veleroRestoreSpec)
+		}
 	}
 
 	// Match backup: add OR selectors for each underlying VMDisk so restore applies the same

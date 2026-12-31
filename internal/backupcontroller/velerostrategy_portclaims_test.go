@@ -302,7 +302,7 @@ func TestCreateResourceModifiersConfigMap_InPlace_PinsPortClaims(t *testing.T) {
 
 type portClaimPatchData struct {
 	Metadata struct {
-		Annotations map[string]string `json:"annotations"`
+		Annotations map[string]any `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
 		IP  string `json:"ip"`
@@ -447,7 +447,7 @@ func TestCreateResourceModifiersConfigMap_RestoreOverRestoredClaimsKeepsTheMark(
 
 // A claim whose address the backed-up values pinned (the interface's ip) is the
 // user's: the restored values name it again and the chart must keep guarding
-// it, so the restore never marks it, whether Velero creates the claim or
+// it, so the restore leaves it without the mark, whether Velero creates the claim or
 // updates a live one. The unpinned claim next to it is marked either way.
 func TestCreateResourceModifiersConfigMap_PinnedClaimGetsNoMark(t *testing.T) {
 	ns := "tenant-root"
@@ -485,11 +485,70 @@ func TestCreateResourceModifiersConfigMap_PinnedClaimGetsNoMark(t *testing.T) {
 				t.Errorf("unpinned claim %s = %q, want %q", addressOriginAnnotation, got, addressOriginRestored)
 			}
 			patch := portClaimPatch(t, rules[1])
-			if patch.Metadata.Annotations != nil {
-				t.Errorf("pinned claim patch sets annotations %v, want none", patch.Metadata.Annotations)
+			// A null in the merge patch also drops the mark a backed-up claim
+			// carries from a restore made before the user pinned the address.
+			if got, ok := patch.Metadata.Annotations[addressOriginAnnotation]; !ok || got != nil {
+				t.Errorf("pinned claim patch annotations = %v, want %s removed", patch.Metadata.Annotations, addressOriginAnnotation)
 			}
 			if patch.Spec.IP != pinned.IP || patch.Spec.MAC != pinned.MAC {
 				t.Errorf("pinned claim spec = %+v, want %s/%s", patch.Spec, pinned.IP, pinned.MAC)
+			}
+		})
+	}
+}
+
+// A copy goes to another namespace, and a backed-up claim names the source's
+// VPC and may hold the source's address in its spec. The copy restores no
+// claims and leaves them to the chart; an in-place restore keeps them.
+func TestCreateVeleroRestore_CopyLeavesPortClaimsOut(t *testing.T) {
+	ns := "tenant-root"
+	for _, tc := range []struct {
+		name         string
+		target       restoreTarget
+		wantIncluded []string
+		wantExcluded []string
+	}{
+		{
+			name:         "copy",
+			target:       restoreTarget{Namespace: "tenant-copy", AppName: "new", AppKind: vmInstanceKind, IsCopy: true, IsRenamed: true},
+			wantIncluded: []string{"virtualmachines.kubevirt.io", "secrets"},
+			wantExcluded: []string{"datavolumes.cdi.kubevirt.io", portClaimGroupResource},
+		},
+		{
+			name:         "in place",
+			target:       restoreTarget{Namespace: ns, AppName: "test", AppKind: vmInstanceKind},
+			wantIncluded: []string{"virtualmachines.kubevirt.io", portClaimGroupResource, "secrets"},
+			wantExcluded: []string{"datavolumes.cdi.kubevirt.io"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := vmDiskTestScheme()
+			c := clientfake.NewClientBuilder().WithScheme(s).Build()
+			r := &RestoreJobReconciler{
+				Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10),
+				Interface: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), portClaimListKinds()),
+			}
+			strategy := &strategyv1alpha1.Velero{
+				ObjectMeta: metav1.ObjectMeta{Name: "s"},
+				Spec: strategyv1alpha1.VeleroSpec{Template: strategyv1alpha1.VeleroTemplate{RestoreSpec: &velerov1.RestoreSpec{
+					IncludedResources: []string{"virtualmachines.kubevirt.io", portClaimGroupResource, "secrets"},
+					ExcludedResources: []string{"datavolumes.cdi.kubevirt.io"},
+				}}},
+			}
+			if err := r.createVeleroRestore(context.Background(), makeTestRestoreJob(ns, "rj"), makeTestBackup(ns, "test", vmInstanceKind),
+				strategy, "velero-bk", makePortClaimUR(primaryClaim), tc.target, RestoreOptions{}); err != nil {
+				t.Fatalf("createVeleroRestore: %v", err)
+			}
+			restores := &velerov1.RestoreList{}
+			if err := c.List(context.Background(), restores, client.InNamespace(veleroNamespace)); err != nil || len(restores.Items) != 1 {
+				t.Fatalf("list Velero Restores: %v (%d items)", err, len(restores.Items))
+			}
+			spec := restores.Items[0].Spec
+			if !reflect.DeepEqual(spec.IncludedResources, tc.wantIncluded) {
+				t.Errorf("includedResources = %v, want %v", spec.IncludedResources, tc.wantIncluded)
+			}
+			if !reflect.DeepEqual(spec.ExcludedResources, tc.wantExcluded) {
+				t.Errorf("excludedResources = %v, want %v", spec.ExcludedResources, tc.wantExcluded)
 			}
 		})
 	}

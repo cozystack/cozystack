@@ -32,3 +32,14 @@ tests:
             apiGroups: ["sdn.cozystack.io"]
             resources: ["portclaims"]
             verbs: ["get", "list", "delete"]
+
+  # A failed restore names what Velero left behind, and a list it may not make
+  # is skipped, so the VM would be missing from the message.
+  - it: "ClusterRole can read, list and update VirtualMachines"
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachines"]
+            verbs: ["get", "list", "update"]

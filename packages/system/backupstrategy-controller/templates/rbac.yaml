@@ -50,10 +50,11 @@ rules:
 - apiGroups: ["apps.cozystack.io"]
   resources: ["postgreses"]
   verbs: ["patch", "update"]
-# KubeVirt: pre-restore halts VMs and checks VMI shutdown
+# KubeVirt: pre-restore halts VMs and checks VMI shutdown. list: a failed
+# restore names the VMs Velero restored, found by its restore-name label.
 - apiGroups: ["kubevirt.io"]
   resources: ["virtualmachines"]
-  verbs: ["get", "update"]
+  verbs: ["get", "list", "update"]
 - apiGroups: ["kubevirt.io"]
   resources: ["virtualmachineinstances"]
   verbs: ["get"]

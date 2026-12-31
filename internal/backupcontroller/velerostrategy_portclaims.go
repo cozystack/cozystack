@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 
+	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -19,9 +21,10 @@ import (
 
 // On the cozyplane networking variant a VM keeps its VPC address and MAC
 // through PortClaims rather than through OVN pod annotations. The vm-instance
-// chart renders one claim per network: the claim of the first network is named
-// after the VM, every further one gets a name of its own, and each points at
-// the VPC of its network. cozyplane pins the identity in status.ip/status.mac
+// chart renders one claim per network: the claim of the pod interface
+// (spec.primaryInterface) is named after the VM, that of each entry in
+// spec.additionalInterfaces gets a name of its own, and each points at the VPC
+// of its interface. cozyplane pins the identity in status.ip/status.mac
 // at first bind, and a claim created with spec.ip/spec.mac pins exactly those.
 // The chart never sets spec.ip/spec.mac, so a claim Velero recreates would get
 // a fresh identity; the restore writes the recorded one into its spec instead.
@@ -188,6 +191,20 @@ func keepsPortClaims(backup *backupsv1alpha1.Backup, target restoreTarget, opts 
 	return opts.GetKeepOriginalIpAndMac() && !target.IsCopy && backup.Spec.ApplicationRef.Kind == vmInstanceKind
 }
 
+// withoutPortClaims leaves PortClaims out of a Velero Restore. Velero maps the
+// namespace of a restored object but not the one its spec.vpcRef names, and a
+// claim that an earlier in-place restore recreated, or whose values pin the
+// address, holds the source VM's address in its spec. Restored into another
+// namespace it would ask for that address in the source's VPC, and the chart
+// could not correct it, since the spec is immutable. The chart creates the
+// claims of the copy instead.
+func withoutPortClaims(spec *velerov1.RestoreSpec) {
+	spec.IncludedResources = slices.DeleteFunc(spec.IncludedResources, func(r string) bool { return r == portClaimGroupResource })
+	if !slices.Contains(spec.ExcludedResources, portClaimGroupResource) {
+		spec.ExcludedResources = append(spec.ExcludedResources, portClaimGroupResource)
+	}
+}
+
 // portClaimIdentity returns the identity a live claim holds: the pinned status,
 // or the requested spec of a claim that has not been bound yet.
 func portClaimIdentity(pc *unstructured.Unstructured) (ip, mac string) {
@@ -284,12 +301,16 @@ func (r *RestoreJobReconciler) portClaimModifierRules(ctx context.Context, ns st
 		// update applies the backed-up metadata, which predates any earlier
 		// restore, so a claim marked by that restore would otherwise lose the
 		// mark and keep its spec.ip, and the chart would refuse the VM from
-		// then on. A claim the values pinned gets none: the restored values
-		// name the address again, and the chart keeps guarding it.
-		if !want.Pinned {
-			data["metadata"] = map[string]any{
-				"annotations": map[string]any{addressOriginAnnotation: addressOriginRestored},
-			}
+		// then on. A claim the values pinned loses it: the restored values
+		// name the address again, and the chart keeps guarding it. The
+		// backed-up claim may still carry a mark from an earlier restore,
+		// made before the user pinned the address.
+		var origin any = addressOriginRestored
+		if want.Pinned {
+			origin = nil
+		}
+		data["metadata"] = map[string]any{
+			"annotations": map[string]any{addressOriginAnnotation: origin},
 		}
 		patch, err := marshalPatchData(data)
 		if err != nil {
