@@ -1561,7 +1561,9 @@ func filterInternalKeys(values *apiextv1.JSON) *apiextv1.JSON {
 	if values == nil || len(values.Raw) == 0 {
 		return values
 	}
-	var data map[string]any
+	// PATCH reuses the read result, so decoding values as float64 can
+	// persist a rounded integer even when only metadata changes.
+	var data map[string]json.RawMessage
 	if err := json.Unmarshal(values.Raw, &data); err != nil {
 		return values
 	}

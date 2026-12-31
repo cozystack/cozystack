@@ -461,7 +461,8 @@ func TestUpdateMissingWithoutCreateRemainsNotFound(t *testing.T) {
 func TestUpdateDiscardsEqualPublicSnapshots(t *testing.T) {
 	existing := optionsTestHelmRelease()
 	existing.UID, existing.ResourceVersion = "original", "7"
-	existing.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"counter":10.0}`)}
+	// A change to an internal key advances the release version without changing the public spec.
+	existing.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"counter":10,"_revision":1}`)}
 	reads, writes := 0, 0
 	var publicSnapshots [][]byte
 	r := newOptionsTestREST(t, interceptor.Funcs{
@@ -472,7 +473,7 @@ func TestUpdateDiscardsEqualPublicSnapshots(t *testing.T) {
 				if err := c.Get(ctx, key, live); err != nil {
 					return err
 				}
-				live.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"counter":1e1}`)}
+				live.Spec.Values = &apiextv1.JSON{Raw: []byte(`{"counter":10,"_revision":2}`)}
 				if err := c.Update(ctx, live); err != nil {
 					return err
 				}
