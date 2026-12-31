@@ -1,0 +1,40 @@
+suite: MariaDB User maxUserConnections is optional
+
+release:
+  name: mariadb-test
+  namespace: tenant-test
+
+templates:
+  - templates/user.yaml
+
+tests:
+  - it: renders a user declared without maxUserConnections with the default of 10
+    set:
+      users:
+        app: {}
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.maxUserConnections
+          value: 10
+
+  - it: keeps an explicit 0 instead of replacing it with the default
+    set:
+      users:
+        app:
+          maxUserConnections: 0
+    asserts:
+      - equal:
+          path: spec.maxUserConnections
+          value: 0
+
+  - it: keeps an explicit value
+    set:
+      users:
+        app:
+          maxUserConnections: 250
+    asserts:
+      - equal:
+          path: spec.maxUserConnections
+          value: 250
