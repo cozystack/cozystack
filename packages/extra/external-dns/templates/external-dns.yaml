@@ -56,6 +56,10 @@ spec:
   values:
     external-dns:
       namespaced: true
+      {{- /* external-dns watches the Kubernetes API, and the tenant
+             allow-to-apiserver policy admits only pods carrying this label. */}}
+      podLabels:
+        policy.cozystack.io/allow-to-apiserver: "true"
       txtOwnerId: {{ .Release.Namespace | quote }}
       policy: {{ .Values.policy | quote }}
       {{- if .Values.annotationPrefix }}
