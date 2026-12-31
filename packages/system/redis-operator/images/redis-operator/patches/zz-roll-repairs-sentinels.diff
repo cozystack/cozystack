@@ -1,0 +1,329 @@
+# Downstream: repair the Sentinels before asking one for a failover.
+#
+# zz-password-rotation.diff rolls a stale master by moving its role to the
+# replica with SENTINEL FAILOVER. A change that replaces the Sentinel pods too,
+# such as new resources, can leave the Sentinel it asks on the placeholder
+# monitor 127.0.0.1. That one answers NOGOODSLAVE, the error ends the pass
+# before the step that repairs Sentinel monitors, and the master stays on the
+# old revision on every later pass. Now the roll checks the monitors first and
+# leaves the failover to a later pass when it had to repair one. A Sentinel
+# that does not answer, or refuses, is passed over for the next one as long as
+# a quorum of them is usable.
+#
+# There is no upstream change to carry: v3.3.5 deletes the stale master and
+# sends no failover. It applies after zz-password-rotation.diff and retires
+# with it.
+diff --git a/operator/redisfailover/checker.go b/operator/redisfailover/checker.go
+index 4cdb318..33bcaaa 100644
+--- a/operator/redisfailover/checker.go
++++ b/operator/redisfailover/checker.go
+@@ -20,8 +20,9 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
+ 	}
+ 
+ 	masterIP := ""
++	var masterErr error
+ 	if !rf.Bootstrapping() {
+-		masterIP, _ = r.rfChecker.GetMasterIP(rf)
++		masterIP, masterErr = r.rfChecker.GetMasterIP(rf)
+ 	}
+ 	// No perform updates when nodes are syncing, still not connected, etc.
+ 	for _, rip := range redises {
+@@ -78,6 +79,28 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
+ 			// over, move the role first: the old master is then rolled as a
+ 			// replica on a later pass.
+ 			if rf.SentinelsAllowed() && rf.Spec.Redis.Replicas > 1 {
++				if masterErr != nil {
++					return masterErr
++				}
++				// A Sentinel pod that was just replaced monitors the
++				// placeholder address and refuses the failover. Returning
++				// that error would end every pass before CheckAndHeal
++				// reaches the Sentinels, so nothing would ever repair it.
++				// Repair first and fail over on a later pass, once the
++				// Sentinel has found the replicas and its peers.
++				sentinels, err := r.rfChecker.GetSentinelsIPs(rf)
++				if err != nil {
++					return err
++				}
++				repaired, broken, err := r.healSentinelMonitors(rf, sentinels, masterIP)
++				if repaired > 0 {
++					return nil
++				}
++				// One Sentinel that does not answer must not hold the roll
++				// back while the others can still agree on a master.
++				if len(sentinels)-broken < int(rf.Spec.Sentinel.Replicas/2+1) {
++					return err
++				}
+ 				if err := r.rfHealer.FailoverMaster(rf); err != nil {
+ 					return err
+ 				}
+@@ -242,19 +265,31 @@ func (r *RedisFailoverHandler) CheckAndHeal(rf *redisfailoverv1.RedisFailover) e
+ 	if err != nil {
+ 		return err
+ 	}
++	if _, _, err := r.healSentinelMonitors(rf, sentinels, master); err != nil {
++		return err
++	}
++	return r.checkAndHealSentinels(rf, sentinels)
++}
+ 
++// healSentinelMonitors points every one of the Sentinels that monitors
++// another address at master. It reports how many it repaired and how many it
++// could not repair, with their errors; one failure does not stop the rest.
++func (r *RedisFailoverHandler) healSentinelMonitors(rf *redisfailoverv1.RedisFailover, sentinels []string, master string) (repaired, broken int, errs error) {
+ 	port := getRedisPort(rf.Spec.Redis.Port)
+ 	for _, sip := range sentinels {
+-		err = r.rfChecker.CheckSentinelMonitor(rf, sip, master, port)
++		err := r.rfChecker.CheckSentinelMonitor(rf, sip, master, port)
+ 		setRedisCheckerMetrics(r.mClient, "sentinel", rf.Namespace, rf.Name, metrics.SENTINEL_WRONG_MASTER, sip, err)
+ 		if err != nil {
+ 			r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Fixing sentinel not monitoring expected master: %s", err.Error())
+ 			if err := r.rfHealer.NewSentinelMonitor(sip, master, rf); err != nil {
+-				return err
++				broken++
++				errs = errors.Join(errs, fmt.Errorf("sentinel %s: %w", sip, err))
++				continue
+ 			}
++			repaired++
+ 		}
+ 	}
+-	return r.checkAndHealSentinels(rf, sentinels)
++	return repaired, broken, errs
+ }
+ 
+ func (r *RedisFailoverHandler) checkAndHealBootstrapMode(rf *redisfailoverv1.RedisFailover) error {
+diff --git a/operator/redisfailover/checker_test.go b/operator/redisfailover/checker_test.go
+index 01d613a..a9c8246 100644
+--- a/operator/redisfailover/checker_test.go
++++ b/operator/redisfailover/checker_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/mock"
+ 
+ 	appsv1 "k8s.io/api/apps/v1"
+ 	corev1 "k8s.io/api/core/v1"
+@@ -1169,6 +1170,8 @@ func TestUpdate(t *testing.T) {
+ 						if pod.master && !test.bootstrapping {
+ 							// A stale master with a replica to take over is
+ 							// failed over, not deleted.
++							mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"2.2.2.2", "2.2.2.3", "2.2.2.4"}, nil)
++							mrfc.On("CheckSentinelMonitor", rf, mock.Anything, "1.1.1.1", mock.Anything).Times(3).Return(nil)
+ 							mrfh.On("FailoverMaster", rf).Once().Return(nil)
+ 							moved = true
+ 							break
+diff --git a/operator/redisfailover/service/password.go b/operator/redisfailover/service/password.go
+index 9108e10..69ff8b2 100644
+--- a/operator/redisfailover/service/password.go
++++ b/operator/redisfailover/service/password.go
+@@ -1025,14 +1025,31 @@ func (r *RedisFailoverHealer) FailoverMaster(rf *redisfailoverv1.RedisFailover)
+ 	if len(sentinels) == 0 {
+ 		return errors.New("no running Sentinel to fail the master over")
+ 	}
+-	sip := sentinels[0].Status.PodIP
+-	old, _, err := r.redisClient.GetSentinelMonitor(sip, rf.MasterName(), tlsConfig)
+-	if err != nil {
+-		return err
++	// Ask the first Sentinel that answers and accepts. Only a refusal moves
++	// on to the next one: after any other error the failover may be running.
++	sip, old := "", ""
++	var refused error
++	for _, sentinel := range sentinels {
++		ip := sentinel.Status.PodIP
++		monitored, _, err := r.redisClient.GetSentinelMonitor(ip, rf.MasterName(), tlsConfig)
++		if err != nil {
++			refused = errors.Join(refused, fmt.Errorf("sentinel %s: %w", ip, err))
++			continue
++		}
++		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Infof("Moving the master role off %s before rolling it", monitored)
++		err = r.redisClient.SentinelFailover(ip, rf.MasterName(), tlsConfig)
++		if err != nil && strings.Contains(err.Error(), "NOGOODSLAVE") {
++			refused = errors.Join(refused, fmt.Errorf("sentinel %s: %w", ip, err))
++			continue
++		}
++		if err != nil && !strings.Contains(err.Error(), "INPROG") {
++			return err
++		}
++		sip, old = ip, monitored
++		break
+ 	}
+-	r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Infof("Moving the master role off %s before rolling it", old)
+-	if err := r.redisClient.SentinelFailover(sip, rf.MasterName(), tlsConfig); err != nil && !strings.Contains(err.Error(), "INPROG") {
+-		return err
++	if sip == "" {
++		return refused
+ 	}
+ 	current := old
+ 	for deadline := time.Now().Add(failoverTimeout); current == old; {
+diff --git a/operator/redisfailover/service/password_test.go b/operator/redisfailover/service/password_test.go
+index a5e2f50..f04f352 100644
+--- a/operator/redisfailover/service/password_test.go
++++ b/operator/redisfailover/service/password_test.go
+@@ -381,6 +381,33 @@ func TestFailoverMasterMovesTheRoleThenTheLabels(t *testing.T) {
+ 	ms.AssertNotCalled(t, "DeletePod", mock.Anything, mock.Anything)
+ }
+ 
++// A Sentinel that does not answer or knows no replica yet is passed over.
++func TestFailoverMasterAsksTheNextSentinel(t *testing.T) {
++	for name, first := range map[string]func(*mRedisService.Client, string){
++		"no answer": func(mr *mRedisService.Client, master string) {
++			mr.On("GetSentinelMonitor", "10.0.1.1", master, mock.Anything).Return("", "", errors.New("i/o timeout"))
++		},
++		"refusal": func(mr *mRedisService.Client, master string) {
++			mr.On("GetSentinelMonitor", "10.0.1.1", master, mock.Anything).Return("10.0.0.1", "6379", nil)
++			mr.On("SentinelFailover", "10.0.1.1", master, mock.Anything).Once().Return(errors.New("NOGOODSLAVE No suitable replica to promote"))
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			defer rfservice.SetFailoverTiming(time.Second, time.Millisecond)()
++			rf := authRF()
++			ms := authServices(rf, newPassword, internalPassword, redisConf(rf, newPassword, internalPassword))
++			ms.On("UpdatePodLabels", namespace, mock.Anything, mock.Anything).Return(nil)
++			mr := &mRedisService.Client{}
++			first(mr, rf.MasterName())
++			mr.On("GetSentinelMonitor", "10.0.1.2", rf.MasterName(), mock.Anything).Once().Return("10.0.0.1", "6379", nil)
++			mr.On("SentinelFailover", "10.0.1.2", rf.MasterName(), mock.Anything).Once().Return(nil)
++			mr.On("GetSentinelMonitor", "10.0.1.2", rf.MasterName(), mock.Anything).Return("10.0.0.2", "6379", nil)
++			assert.NoError(t, rfservice.NewRedisFailoverHealer(ms, mr, log.Dummy).FailoverMaster(rf))
++			mr.AssertNumberOfCalls(t, "SentinelFailover", map[string]int{"no answer": 1, "refusal": 2}[name])
++		})
++	}
++}
++
+ func TestFailoverMasterGivesUpWhenTheRoleDoesNotMove(t *testing.T) {
+ 	defer rfservice.SetFailoverTiming(20*time.Millisecond, time.Millisecond)()
+ 	rf := authRF()
+diff --git a/operator/redisfailover/splitbrain_test.go b/operator/redisfailover/splitbrain_test.go
+index d4ff2af..facf91d 100644
+--- a/operator/redisfailover/splitbrain_test.go
++++ b/operator/redisfailover/splitbrain_test.go
+@@ -23,6 +23,7 @@ func TestCheckAndHealEndsThePassWhenTheRollMovesTheMaster(t *testing.T) {
+ 	const oldMaster, replica = "10.244.0.128", "10.244.0.122"
+ 	rf := generateRF(false, false, false)
+ 	rf.Spec.Redis.Replicas = 2
++	rf.Spec.Sentinel.Replicas = 1
+ 
+ 	mrfc := &mRFService.RedisFailoverCheck{}
+ 	mrfh := &mRFService.RedisFailoverHeal{}
+@@ -40,7 +41,12 @@ func TestCheckAndHealEndsThePassWhenTheRollMovesTheMaster(t *testing.T) {
+ 	mrfc.On("GetRedisRevisionHash", "rfr-1", rf).Return("new", nil)
+ 	mrfc.On("GetRedisesMasterPod", rf).Return("rfr-0", nil)
+ 	mrfc.On("GetRedisRevisionHash", "rfr-0", rf).Return("old", nil)
+-	mrfh.On("FailoverMaster", rf).Once().Return(nil)
++	failedOver := false
++	mrfc.On("GetSentinelsIPs", rf).Return([]string{"10.244.0.130"}, nil)
++	mrfc.On("CheckSentinelMonitor", rf, "10.244.0.130", oldMaster, mock.Anything).Run(func(mock.Arguments) {
++		assert.False(failedOver, "the Sentinels were checked against the stale master after the failover")
++	}).Return(nil)
++	mrfh.On("FailoverMaster", rf).Run(func(mock.Arguments) { failedOver = true }).Once().Return(nil)
+ 
+ 	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+ 	assert.NoError(handler.CheckAndHeal(rf))
+@@ -48,11 +54,104 @@ func TestCheckAndHealEndsThePassWhenTheRollMovesTheMaster(t *testing.T) {
+ 	mrfh.AssertCalled(t, "FailoverMaster", rf)
+ 	mrfh.AssertNotCalled(t, "DeletePod", mock.Anything, mock.Anything)
+ 	// Nothing after the failover may act on the stale master.
+-	mrfc.AssertNotCalled(t, "GetSentinelsIPs", mock.Anything)
+-	mrfc.AssertNotCalled(t, "CheckSentinelMonitor", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
++	mrfc.AssertNumberOfCalls(t, "GetSentinelsIPs", 1)
+ 	mrfh.AssertNotCalled(t, "NewSentinelMonitor", mock.Anything, mock.Anything, mock.Anything)
+ }
+ 
++// A resize that also replaces the Sentinel pods: the replica is on the new
++// revision, the master is not, and one new Sentinel still monitors the
++// placeholder. Asking it for a failover got NOGOODSLAVE on every pass and
++// ended the pass before the Sentinel checks, so the master was never rolled.
++// The pass must repair the Sentinel and leave the failover to the next one.
++func TestCheckAndHealRepairsAFreshSentinelBeforeTheFailover(t *testing.T) {
++	assert := assert.New(t)
++	const master, replica = "10.244.0.128", "10.244.0.122"
++	const healthy, fresh = "10.244.0.130", "10.244.0.131"
++	rf := generateRF(false, false, false)
++	rf.Spec.Redis.Replicas = 2
++	rf.Spec.Sentinel.Replicas = 2
++
++	mrfc := &mRFService.RedisFailoverCheck{}
++	mrfh := &mRFService.RedisFailoverHeal{}
++	mrfc.On("IsRedisRunning", rf).Return(true)
++	mrfc.On("IsSentinelRunning", rf).Return(true)
++	mrfc.On("GetNumberMasters", rf).Return(1, nil)
++	mrfc.On("GetMasterIP", rf).Return(master, nil)
++	mrfc.On("CheckAllSlavesFromMaster", master, rf).Return(nil)
++	mrfc.On("GetRedisesIPs", rf).Return([]string{master, replica}, nil)
++	mrfh.On("SetRedisCustomConfig", mock.Anything, rf).Return(nil)
++	mrfc.On("CheckRedisSlavesReady", replica, rf).Return(true, nil)
++	mrfc.On("GetStatefulSetUpdateRevision", rf).Return("new", nil)
++	mrfc.On("GetRedisesSlavesPods", rf).Return([]string{"rfr-1"}, nil)
++	mrfc.On("GetRedisRevisionHash", "rfr-1", rf).Return("new", nil)
++	mrfc.On("GetRedisesMasterPod", rf).Return("rfr-0", nil)
++	mrfc.On("GetRedisRevisionHash", "rfr-0", rf).Return("old", nil)
++
++	mrfc.On("GetSentinelsIPs", rf).Return([]string{healthy, fresh}, nil)
++	mrfc.On("CheckSentinelMonitor", rf, healthy, master, mock.Anything).Return(nil)
++	mrfc.On("CheckSentinelMonitor", rf, fresh, master, mock.Anything).Once().Return(errors.New("sentinel monitoring 127.0.0.1:6379"))
++	mrfc.On("CheckSentinelMonitor", rf, fresh, master, mock.Anything).Return(nil)
++	mrfh.On("NewSentinelMonitor", fresh, master, rf).Once().Return(nil)
++	mrfc.On("CheckSentinelNumberInMemory", mock.Anything, rf).Return(nil)
++	mrfc.On("CheckSentinelSlavesNumberInMemory", mock.Anything, rf).Return(nil)
++	mrfh.On("SetSentinelCustomConfig", mock.Anything, rf).Return(nil)
++
++	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
++	assert.NoError(handler.CheckAndHeal(rf))
++	mrfh.AssertCalled(t, "NewSentinelMonitor", fresh, master, rf)
++	mrfh.AssertNotCalled(t, "FailoverMaster", mock.Anything)
++	// The rest of the pass still runs for every Sentinel.
++	mrfc.AssertNumberOfCalls(t, "CheckSentinelNumberInMemory", 2)
++
++	mrfh.On("FailoverMaster", rf).Once().Return(nil)
++	assert.NoError(handler.CheckAndHeal(rf))
++	mrfh.AssertNumberOfCalls(t, "FailoverMaster", 1)
++	mrfh.AssertNotCalled(t, "DeletePod", mock.Anything, mock.Anything)
++}
++
++// One dead Sentinel of three does not stop the roll, two do.
++func TestUpdateRedisesPodsFailsOverPastADeadSentinel(t *testing.T) {
++	for name, tc := range map[string]struct {
++		dead []string
++		want int
++	}{"one dead": {[]string{"10.244.0.132"}, 1}, "two dead": {[]string{"10.244.0.131", "10.244.0.132"}, 0}} {
++		t.Run(name, func(t *testing.T) {
++			const master, replica = "10.244.0.128", "10.244.0.122"
++			rf := generateRF(false, false, false)
++			rf.Spec.Redis.Replicas = 2
++
++			mrfc := &mRFService.RedisFailoverCheck{}
++			mrfh := &mRFService.RedisFailoverHeal{}
++			mrfc.On("IsRedisRunning", rf).Return(true)
++			mrfc.On("IsSentinelRunning", rf).Return(true)
++			mrfc.On("GetNumberMasters", rf).Return(1, nil)
++			mrfc.On("GetMasterIP", rf).Return(master, nil)
++			mrfc.On("CheckAllSlavesFromMaster", master, rf).Return(nil)
++			mrfc.On("GetRedisesIPs", rf).Return([]string{master, replica}, nil)
++			mrfh.On("SetRedisCustomConfig", mock.Anything, rf).Return(nil)
++			mrfc.On("CheckRedisSlavesReady", replica, rf).Return(true, nil)
++			mrfc.On("GetStatefulSetUpdateRevision", rf).Return("new", nil)
++			mrfc.On("GetRedisesSlavesPods", rf).Return([]string{"rfr-1"}, nil)
++			mrfc.On("GetRedisRevisionHash", "rfr-1", rf).Return("new", nil)
++			mrfc.On("GetRedisesMasterPod", rf).Return("rfr-0", nil)
++			mrfc.On("GetRedisRevisionHash", "rfr-0", rf).Return("old", nil)
++			rf.Spec.Sentinel.Replicas = 3
++			all := []string{"10.244.0.130", "10.244.0.131", "10.244.0.132"}
++			mrfc.On("GetSentinelsIPs", rf).Return(all, nil)
++			for _, ip := range tc.dead {
++				mrfc.On("CheckSentinelMonitor", rf, ip, master, mock.Anything).Return(errors.New("i/o timeout"))
++				mrfh.On("NewSentinelMonitor", ip, master, rf).Return(errors.New("i/o timeout"))
++			}
++			mrfc.On("CheckSentinelMonitor", rf, mock.Anything, master, mock.Anything).Return(nil)
++			mrfh.On("FailoverMaster", rf).Return(nil)
++
++			handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
++			assert.Error(t, handler.UpdateRedisesPods(rf)) // ErrMasterMoved, or the dead Sentinels
++			mrfh.AssertNumberOfCalls(t, "FailoverMaster", tc.want)
++		})
++	}
++}
++
+ // Two masters: the healer settles them on the one the Sentinel quorum
+ // names, instead of asking for a manual fix; without a quorum it still
+ // reports the manual fix.
