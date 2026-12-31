@@ -2098,6 +2098,10 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 
 	clusterName := cnpgClusterNameForApp(target.AppName)
 
+	if res, done, err := r.reconcileCNPGRecoveryTime(ctx, restoreJob, backup, target, targetApp, clusterName, &options); done {
+		return res, err
+	}
+
 	// CNPG forbids changing bootstrap on an initialized Cluster ("Only one
 	// bootstrap" CRD validation), so the only way to make it consume
 	// bootstrap.recovery is to delete the live Cluster + PVCs. The chart
@@ -2529,8 +2533,14 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 	// restore. The FATAL is used only to explain a failure the deadline has
 	// already declared. Tenants who want a fast rejection set a short
 	// spec.options.restoreTimeoutSeconds.
+	// Counted from the purge: the waits before it are bounded on their own and
+	// must not take the time the recovery needs.
 	deadline := options.effectiveRestoreDeadline()
-	if restoreJob.Status.StartedAt != nil && time.Since(restoreJob.Status.StartedAt.Time) > deadline {
+	recoverySince := restoreJob.Status.StartedAt
+	if purged := apimeta.FindStatusCondition(restoreJob.Status.Conditions, restoreCondTargetPurged); purged != nil && purged.Status == metav1.ConditionTrue {
+		recoverySince = &purged.LastTransitionTime
+	}
+	if recoverySince != nil && time.Since(recoverySince.Time) > deadline {
 		classificationForbidden := false
 		if options.RecoveryTime != "" {
 			unreachable, pod, forbidden, uerr := r.recoveryTargetUnreachable(ctx, target.Namespace, clusterName)
