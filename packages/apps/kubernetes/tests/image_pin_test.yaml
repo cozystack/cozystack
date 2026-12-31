@@ -74,3 +74,25 @@ tests:
           path: spec.template.spec.containers[0].image
           pattern: '^registry\.airgap\.example\.test/docker\.io/alpine/k8s:'
         documentIndex: 4
+  - it: uses a digest-pinned kubectl image in the pre-delete cleanup Job
+    template: templates/delete.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: clastix/kubectl:v1.32@sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c
+
+  - it: routes the pre-delete cleanup image through _cluster.images-registry
+    template: templates/delete.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      _cluster:
+        images-registry: registry.airgap.example.test
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.airgap.example.test/clastix/kubectl:v1.32@sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c
