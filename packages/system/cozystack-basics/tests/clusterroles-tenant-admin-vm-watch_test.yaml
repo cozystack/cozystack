@@ -1,0 +1,24 @@
+suite: cozystack-basics tenant admin can watch its VirtualMachines
+
+templates:
+  - templates/clusterroles.yaml
+
+release:
+  name: cozystack-basics
+  namespace: cozy-system
+
+# The dashboard lists a VirtualMachine and then watches it. With list but no
+# watch it lists again a second after every denied watch, for as long as the VM
+# page stays open.
+tests:
+  - it: lets tenant admins watch kubevirt.io virtualmachines, not only list them
+    documentSelector:
+      path: metadata.name
+      value: cozy:tenant:admin:base
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachines"]
+            verbs: ["get", "list", "watch"]

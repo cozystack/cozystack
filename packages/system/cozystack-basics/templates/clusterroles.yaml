@@ -294,6 +294,7 @@ rules:
   verbs:
   - get
   - list
+  - watch
 - apiGroups: ["apps.cozystack.io"]
   resources:
   - buckets
