@@ -8,10 +8,9 @@ name: Backport batch
 # from this repository's main.
 #
 # The batch runs as the cozystack-backport App, with a token minted for this
-# repository alone with Contents and Pull requests write. It has no
-# workflows permission, so an original that changes .github/workflows/
-# waits on the batch for a maintainer. Its pushes, unlike GITHUB_TOKEN's,
-# start CI on the batch pull request.
+# repository alone with Contents, Pull requests and Workflows write, the last
+# so that the batch can push an original that changes .github/workflows/.
+# Its pushes, unlike GITHUB_TOKEN's, start CI on the batch pull request.
 #
 # A pull request that changes .github/backport-policy.yaml, or this workflow,
 # where the release-tools pins move, gets the policy job instead: the pinned
@@ -76,13 +75,15 @@ jobs:
           repositories: cozystack
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: write
 
       - name: Run the batch
-        uses: cozystack/release-tools/.github/actions/batch@b2a009397b420a5e09f2685e461ca7bdbe2b924e # v0.2.0
+        uses: cozystack/release-tools/.github/actions/batch@8f687c3f9f7d12e6e2f1930b2971a1d22efcfdcd # v0.3.0
         with:
           token: ${{ steps.app-token.outputs.token }}
           app-slug: ${{ steps.app-token.outputs.app-slug }}
           alert-team: ${{ vars.BACKPORT_ALERT_TEAM }}
+          workflow-files: true
 
   policy:
     name: Backport policy
@@ -92,4 +93,4 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: cozystack/release-tools/.github/actions/policy@b2a009397b420a5e09f2685e461ca7bdbe2b924e # v0.2.0
+      - uses: cozystack/release-tools/.github/actions/policy@8f687c3f9f7d12e6e2f1930b2971a1d22efcfdcd # v0.3.0
