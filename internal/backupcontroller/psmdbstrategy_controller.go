@@ -1394,6 +1394,10 @@ func (r *BackupJobReconciler) createMongoDBBackupArtifact(
 // is left untouched, the pre-existing no-op contract for the operator-backed
 // drivers.
 //
+// A Backup deleted while its cluster is being deleted waits for the cluster to
+// be gone first, and says so in an event. A namespace being deleted does not
+// wait: its release comes first.
+//
 // The wait has give-up conditions so a wedged operator does not, on its own,
 // keep this driver holding the Backup in Terminating: the escape-hatch
 // annotation (honoured before any apiserver read, so it still frees a Backup
@@ -1469,6 +1473,25 @@ func (r *BackupReconciler) cleanupMongoDBBackup(ctx context.Context, backup *bac
 	}
 
 	if live.DeletionTimestamp.IsZero() {
+		// While its cluster is being deleted the operator cannot connect to it,
+		// and after its retries it marks the backup as failed. It deletes the
+		// files of ready backups only, so they would stay in the bucket. Once
+		// the cluster is gone it deletes them without a connection.
+		cluster := &psmdbtypes.PerconaServerMongoDB{}
+		cerr := r.apiReader().Get(ctx, types.NamespacedName{Namespace: live.Namespace, Name: live.Spec.ClusterName}, cluster)
+		if cerr != nil && !apierrors.IsNotFound(cerr) && !apimeta.IsNoMatchError(cerr) {
+			return ctrl.Result{}, fmt.Errorf("read PerconaServerMongoDB %s/%s: %w", live.Namespace, live.Spec.ClusterName, cerr)
+		}
+		if cerr == nil && !cluster.DeletionTimestamp.IsZero() {
+			getLogger(ctx).Debug("waiting for the PerconaServerMongoDB to be gone before deleting its backup",
+				"backup", backup.Name, "sourceBackup", sourceBackupName, "cluster", cluster.Name)
+			if r.Recorder != nil {
+				r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactCleanupWaiting",
+					"PerconaServerMongoDB %s is being deleted; the files of this Backup are deleted once it is gone. Annotate the Backup %s=true to release it now and leave the files",
+					cluster.Name, psmdbSkipArtifactCleanupAnnotation)
+			}
+			return ctrl.Result{RequeueAfter: psmdbPollInterval}, nil
+		}
 		if derr := r.Delete(ctx, live); derr != nil && !apierrors.IsNotFound(derr) {
 			return ctrl.Result{}, derr
 		}
