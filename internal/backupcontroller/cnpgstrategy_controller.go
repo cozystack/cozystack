@@ -66,6 +66,7 @@ const (
 
 	// Driver metadata keys persisted on Cozystack Backup artifacts.
 	cnpgBackupNameKey      = "cnpg.io/backup-name"
+	cnpgBackupIDKey        = "cnpg.io/backup-id"
 	cnpgServerNameKey      = "cnpg.io/server-name"
 	cnpgDestinationPathKey = "cnpg.io/destination-path"
 	cnpgEndpointURLKey     = "cnpg.io/endpoint-url"
@@ -1882,6 +1883,11 @@ func (r *BackupJobReconciler) createCNPGBackupArtifact(
 	if cnpgBackup.Status.MajorVersion > 0 {
 		driverMD[cnpgMajorVersionKey] = strconv.Itoa(cnpgBackup.Status.MajorVersion)
 	}
+	// The cleanup deletes this base backup. The cnpg.io/Backup that names it
+	// may be gone by then, or be another one under the same name.
+	if cnpgBackup.Status.BackupID != "" {
+		driverMD[cnpgBackupIDKey] = cnpgBackup.Status.BackupID
+	}
 
 	underlyingResources, err := marshalCNPGBackupSnapshot(sourceApp, resolved.Parameters, flavor, imageName)
 	if err != nil {
@@ -2129,6 +2135,18 @@ func (r *RestoreJobReconciler) reconcileCNPGRestore(ctx context.Context, restore
 	// restore silently no-ops.
 	freshlyRecovered := cnpgClusterFreshlyRecovered(clusterState, restoredServerName(clusterName, restoreJob.UID), targetApp.Spec.Bootstrap.NewServerName, restoreJob.Status.StartedAt)
 	if cnpgPurgeNeeded(purgedCondition, freshlyRecovered) {
+		// The cleanup of a Backup deletes its base backup first and waits only
+		// for the RestoreJobs that existed when the deletion began. Any later
+		// one would purge the target with nothing to recover it from.
+		live := &backupsv1alpha1.Backup{}
+		if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(backup), live); err != nil {
+			return ctrl.Result{}, fmt.Errorf("read Backup %s/%s before the purge: %w", backup.Namespace, backup.Name, err)
+		}
+		if d := live.DeletionTimestamp; d != nil && !d.After(restoreJob.CreationTimestamp.Time) {
+			return r.markRestoreJobFailedReason(ctx, restoreJob, "BackupBeingDeleted", fmt.Sprintf(
+				"Backup %s/%s is being deleted and can no longer be restored; the target was left untouched", backup.Namespace, backup.Name))
+		}
+
 		// A physical restore only opens on the major version that wrote the
 		// data files. Across majors the recovery pods loop on "database files
 		// are incompatible with server" until the deadline, with the target

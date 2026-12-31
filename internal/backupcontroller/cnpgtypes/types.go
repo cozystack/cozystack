@@ -85,6 +85,15 @@ type ClusterSpec struct {
 	// driver SSA-patches exactly this field for the platform-managed backup
 	// flow, replacing the deprecated spec.backup.barmanObjectStore path.
 	Plugins []PluginConfiguration `json:"plugins,omitempty"`
+	// ExternalClusters is read, never patched: it says which archive a
+	// recovering Cluster reads.
+	ExternalClusters []ExternalCluster `json:"externalClusters,omitempty"`
+}
+
+type ExternalCluster struct {
+	Name              string                          `json:"name"`
+	Plugin            *PluginConfiguration            `json:"plugin,omitempty"`
+	BarmanObjectStore *BarmanObjectStoreConfiguration `json:"barmanObjectStore,omitempty"`
 }
 
 // PluginConfiguration references a CNPG-I plugin from a Cluster. For

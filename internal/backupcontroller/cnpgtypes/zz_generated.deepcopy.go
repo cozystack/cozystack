@@ -80,6 +80,24 @@ func (in *ClusterSpec) DeepCopyInto(out *ClusterSpec) {
 			in.Plugins[i].DeepCopyInto(&out.Plugins[i])
 		}
 	}
+	if in.ExternalClusters != nil {
+		out.ExternalClusters = make([]ExternalCluster, len(in.ExternalClusters))
+		for i := range in.ExternalClusters {
+			in.ExternalClusters[i].DeepCopyInto(&out.ExternalClusters[i])
+		}
+	}
+}
+
+func (in *ExternalCluster) DeepCopyInto(out *ExternalCluster) {
+	*out = *in
+	if in.Plugin != nil {
+		out.Plugin = new(PluginConfiguration)
+		in.Plugin.DeepCopyInto(out.Plugin)
+	}
+	if in.BarmanObjectStore != nil {
+		out.BarmanObjectStore = new(BarmanObjectStoreConfiguration)
+		in.BarmanObjectStore.DeepCopyInto(out.BarmanObjectStore)
+	}
 }
 
 func (in *PluginConfiguration) DeepCopyInto(out *PluginConfiguration) {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -16,7 +15,6 @@ import (
 
 	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 )
 
@@ -122,7 +120,7 @@ func (r *BackupReconciler) cleanupOnDelete(ctx context.Context, backup *backupsv
 	logger.V(1).Info("dispatching Backup cleanup", "backup", backup.Name, "strategy", kind)
 	switch kind {
 	case strategyv1alpha1.CNPGStrategyKind:
-		return ctrl.Result{}, r.cleanupCNPGBackup(ctx, backup)
+		return r.cleanupCNPGBackup(ctx, backup)
 	case strategyv1alpha1.JobStrategyKind:
 		// Nothing to clean up: Job-strategy Backups own no namespace-scoped
 		// artifacts that survive Backup deletion.
@@ -255,36 +253,6 @@ func (r *BackupReconciler) cleanupVeleroBackup(ctx context.Context, backup *back
 	} else {
 		logger.V(1).Info("deletion of Velero backup already requested", "backup", veleroBackupName)
 	}
-	return nil
-}
-
-// cleanupCNPGBackup deletes the postgresql.cnpg.io/Backup CR that the CNPG
-// driver created for this Cozystack Backup. It does NOT purge the Barman
-// archive in S3 - CNPG itself does not expose a "delete this archive"
-// surface, and removing only the CR matches the operator's expectation that
-// archive lifecycle is governed by spec.backup.retentionPolicy on the
-// Cluster. Tenants who need point-in-time deletion must do it through the
-// object store directly.
-func (r *BackupReconciler) cleanupCNPGBackup(ctx context.Context, backup *backupsv1alpha1.Backup) error {
-	logger := log.FromContext(ctx)
-
-	cnpgBackupName, ok := backup.Spec.DriverMetadata[cnpgBackupNameKey]
-	if !ok || cnpgBackupName == "" {
-		logger.V(1).Info("no cnpg.io backup name in driverMetadata, nothing to clean up")
-		return nil
-	}
-
-	cnpgBackup := &cnpgtypes.Backup{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: backup.Namespace,
-			Name:      cnpgBackupName,
-		},
-	}
-	if err := r.Delete(ctx, cnpgBackup); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("failed to delete cnpg.io/Backup %s/%s: %w", backup.Namespace, cnpgBackupName, err)
-	}
-	logger.Info("deleted cnpg.io/Backup (or already absent)",
-		"name", cnpgBackupName, "namespace", backup.Namespace)
 	return nil
 }
 
