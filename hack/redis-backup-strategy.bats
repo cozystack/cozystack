@@ -133,6 +133,9 @@ s3_env() {
   # object per run.
   grep -q -- '-X PUT' "$tmp/curl.log"
   grep -q 'tenant-x/myapp/bkp-42.rdb' "$tmp/curl.log"
+  # A master that answers is used at the address the Sentinel gave.
+  grep -q -- '-h 127.0.0.1 -p 6379 --rdb' "$tmp/rc.log"
+  if grep -q 'rfrm-' "$tmp/rc.log"; then echo "FAIL: a reachable master must not be replaced by the master Service"; false; fi
   # Backup must never wipe the source.
   if grep -qi 'FLUSHALL' "$tmp/rc.log"; then echo "FAIL: backup must not flush the source"; false; fi
 }
@@ -146,6 +149,56 @@ s3_env() {
   grep -q -- '-h rfs-valkey-myapp -p 26379' "$tmp/rc.log"
   grep -q -- '-X PUT' "$tmp/curl.log"
   if grep -q 'rfs-redis-' "$tmp/rc.log"; then echo "FAIL: a Valkey backup must not query the redis sentinel"; false; fi
+}
+
+# A redis-cli stub for an instance in a VPC, seen from the default network:
+# the Sentinel names an address nothing answers on, and the master Service
+# answers INFO replication with the role in $4. sleep is stubbed so the wait
+# for the Service costs no time.
+make_vpc_stubs() {
+  bin=$1; rclog=$2; curllog=$3; role=$4
+  make_stubs "$bin" "$rclog" "$curllog"
+  cat > "$bin/redis-cli" <<STUB
+#!/bin/sh
+echo "\$*" >> "$rclog"
+case "\$*" in
+  *"get-master-addr-by-name"*) printf '10.90.0.5\n6379\n' ;;
+  *"-h 10.90.0.5 "*) exit 1 ;;
+  *"INFO replication"*) printf 'role:$role\r\n' ;;
+  *"INFO persistence"*) printf 'aof_rewrite_in_progress:0\naof_last_bgrewrite_status:ok\n' ;;
+esac
+exit 0
+STUB
+  printf '#!/bin/sh\nexit 0\n' > "$bin/sleep"
+  chmod 0755 "$bin/redis-cli" "$bin/sleep"
+}
+
+@test "a restore reaches a master the Sentinel names by an unreachable address through rfrm-<prefix><app>" {
+  tmp=$(mktemp -d)
+  make_vpc_stubs "$tmp/bin" "$tmp/rc.log" "$tmp/curl.log" master
+  render_script "$tmp/s.sh" restore myapp "tenant-x/myapp/bkp-42.rdb" "$tmp/sb" valkey-
+  mkdir -p "$tmp/sb/restore/appendonlydir"
+  : > "$tmp/sb/restore/appendonlydir/dump.aof.1.base.aof"
+  # The curl stub downloads nothing.
+  : > "$tmp/sb/dump.rdb"
+  s3_env
+  PATH="$tmp/bin:$PATH" bash "$tmp/s.sh"
+  grep -q -- '-h rfrm-valkey-myapp -p 6379 FLUSHALL' "$tmp/rc.log"
+  grep -q -- '-h rfrm-valkey-myapp -p 6379 --pipe' "$tmp/rc.log"
+  if grep -q -- '-h 10.90.0.5 -p 6379 FLUSHALL' "$tmp/rc.log"; then echo "FAIL: the restore wrote to the unreachable address"; false; fi
+}
+
+@test "a restore writes nothing while the master Service leads to a replica" {
+  tmp=$(mktemp -d)
+  make_vpc_stubs "$tmp/bin" "$tmp/rc.log" "$tmp/curl.log" slave
+  render_script "$tmp/s.sh" restore myapp "tenant-x/myapp/bkp-42.rdb" "$tmp/sb"
+  s3_env
+  if PATH="$tmp/bin:$PATH" bash "$tmp/s.sh" 2>"$tmp/err"; then
+    echo "FAIL: a restore through a Service that leads to a replica must fail"
+    false
+  fi
+  grep -q 'rfrm-redis-myapp does not lead to a master (role: slave)' "$tmp/err"
+  if grep -qi 'FLUSHALL' "$tmp/rc.log"; then echo "FAIL: nothing may be flushed through a replica"; false; fi
 }
 
 @test "an unrecognised mode exits non-zero without touching the master" {

@@ -262,6 +262,31 @@ spec:
                 fi
               }
 
+              {{- /*
+              In a cozyplane VPC the Sentinels name the master by its address in
+              the VPC, which this Pod, on the default network, cannot connect to.
+              The master Service answers on both networks, but follows a failover
+              only when the operator's next reconcile moves the role label, so
+              wait until what it reaches says it is the master before anything
+              is written through it. An instance outside a VPC answers the PING
+              and never takes this path.
+              */}}
+              if ! tgt -t 5 PING >/dev/null 2>&1; then
+                echo "master ${MHOST}:${MPORT} named by sentinel is not reachable from here, using the master Service"
+                MHOST="rfrm-{{ printf `{{ .Release.Prefix | default "redis-" }}{{ .Release.Name }}` }}"
+                MPORT=6379
+                role=""
+                for _ in $(seq 1 60); do
+                  role=$(tgt -t 5 INFO replication 2>/dev/null | tr -d '\r' | sed -n 's/^role://p' || true)
+                  if [ "${role}" = "master" ]; then break; fi
+                  sleep 2
+                done
+                if [ "${role}" != "master" ]; then
+                  echo "the master Service ${MHOST} does not lead to a master (role: ${role:-none})" >&2
+                  exit 1
+                fi
+              fi
+
               # Explicit modes only — an unrecognised MODE must NOT fall into the
               # destructive restore branch (FLUSHALL + replay into the master).
               if [ "${MODE}" = "backup" ]; then

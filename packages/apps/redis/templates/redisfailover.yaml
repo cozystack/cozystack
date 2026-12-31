@@ -30,6 +30,11 @@
 {{- if or $sentinel.resources $sentinel.resourcesPreset -}}
 {{-   $sentinelResources = $sentinel.resources | default dict -}}
 {{- end -}}
+{{- /* Where the pods run is read from the redis pod annotations of the running
+       RedisFailover, which the operator copies onto the pods it creates. */}}
+{{- $vpcAnnotation := include "cozy-lib.vpc.annotation" $ -}}
+{{- $liveFailover := lookup "databases.spotahome.com/v1" "RedisFailover" .Release.Namespace .Release.Name -}}
+{{- include "cozy-lib.vpc.validate" (list $ $liveFailover (dig "spec" "redis" "podAnnotations" "sdn.cozystack.io/vpc" "" ($liveFailover | default dict))) -}}
 
 ---
 
@@ -68,6 +73,14 @@ spec:
     # on every start, so a chart rollback to an older engine is safe here.
     image: {{ $redisImage | quote }}
     replicas: {{ $sentinelReplicas }}
+    {{- with include "cozy-lib.vpc.podAnnotations" $ }}
+    podAnnotations:
+      {{- . | nindent 6 }}
+    {{- end }}
+    {{- with $vpcAnnotation }}
+    serviceAnnotations:
+      {{- . | nindent 6 }}
+    {{- end }}
     {{- if eq $sentinelReplicas 1 }}
     disablePodDisruptionBudget: true
     {{- end }}
@@ -95,6 +108,14 @@ spec:
     {{- end }}
   redis:
     image: {{ $redisImage | quote }}
+    {{- with include "cozy-lib.vpc.podAnnotations" $ }}
+    podAnnotations:
+      {{- . | nindent 6 }}
+    {{- end }}
+    {{- with $vpcAnnotation }}
+    serviceAnnotations:
+      {{- . | nindent 6 }}
+    {{- end }}
     resources: {{- include "cozy-lib.resources.defaultingSanitize" (list .Values.resourcesPreset .Values.resources $) | nindent 6 }}
     {{- with (.Values.affinity).redis }}
     affinity: {{- include "cozy-lib.affinity.toYaml" (list . "affinity.redis") | nindent 6 }}
