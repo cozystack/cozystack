@@ -6,34 +6,41 @@ env:
 on:
   pull_request:
     # `labeled` makes the promote PR's release-candidate verification and manual
-    # full-e2e opt-in actionable after the bot opens it. The plan/resolve guards
+    # e2e/full opt-in actionable after the bot opens it. The plan/resolve guards
     # below discard every other label event before it can launch work.
     types: [opened, synchronize, reopened, labeled]
+  # The E2E suite starts on an approving review, not on every push. Anyone can
+  # review a public repository, so `plan` filters the submissions. A draft gets
+  # the suite through the `e2e/run` label; `ready_for_review` changes no code and
+  # starts nothing. docs/agents/e2e-testing.md §10 has the rules.
+  pull_request_review:
+    types: [submitted]
 
 # Cancel in‑flight runs for the same PR when a new push arrives.
 #
-# A `labeled` event that `plan` discards gets its OWN group, so labelling an
-# open PR cannot cancel a live opened/synchronize run. Any label other than
-# full-e2e/release makes `plan` skip, and `e2e-report` skips with it, so without the
-# split the pair "cancel the real run, then skip" left the head SHA with no
-# "E2E Tests" status at all — and an unposted required status stays "Expected",
-# blocking the merge until someone pushes again or re-runs the cancelled run.
+# An event that `plan` discards gets its OWN group, so it cannot cancel a live
+# opened/synchronize run: a label other than e2e/full, e2e/run or release, or a
+# review that is not an approval `plan` admits. `e2e-report` skips with `plan`,
+# so without the split the pair "cancel the real run, then skip" left the head
+# SHA with no "E2E Tests" status at all — and an unposted required status stays
+# "Expected", blocking the merge until someone pushes again or re-runs the
+# cancelled run.
 # Observed on live CI: run 30614258694 (cancelled) followed by 30614280603
 # (skipped) on the same SHA, 24s apart, from a maintainer adding kind/* labels
 # just after a push. (`pr-labeler` cannot cause this — it labels with the
 # default GITHUB_TOKEN, which by design triggers no further workflow runs.)
 #
 # The condition is the exact complement of `plan`'s guard, so only a run that
-# will publish NOTHING is moved aside. A `labeled` run carrying full-e2e or
+# will publish NOTHING is moved aside. A `labeled` run carrying e2e/full or
 # release does publish, so it stays in the main group and supersedes the head
 # run the way a push does. That keeps exactly one publisher of the `E2E Tests`
 # context alive per head SHA, which the status depends on: two live publishers are latest-wins
-# per context, and the full suite is the superset, so a full-e2e run that fails
+# per context, and the full suite is the superset, so an e2e/full run that fails
 # early — a build flake, a suite failing at minute twenty — would finish before
 # the narrower head run it was meant to widen, and that run's later green would
 # erase the failure. Cancelling also means opting into the full suite costs one
 # suite rather than two, and a second label landing afterwards cannot cancel the
-# full-e2e run, because it is no longer in the same group as it.
+# e2e/full run, because it is no longer in the same group as it.
 #
 # `release` publishes on the SAME-REPO lane only, hence the fork term. A promote
 # PR is opened same-repo by the release bot, so the label on a fork PR is always
@@ -48,7 +55,7 @@ on:
 # F)) is (NOT A) AND (NOT B) AND (NOT C OR F), and for a same-repo PR F is false
 # and both sides reduce to exactly what they were.
 concurrency:
-  group: pr-${{ github.workflow }}-${{ github.event.pull_request.number }}${{ (github.event.action == 'labeled' && github.event.label.name != 'full-e2e' && (github.event.label.name != 'release' || github.event.pull_request.head.repo.fork)) && '-label' || '' }}
+  group: pr-${{ github.workflow }}-${{ github.event.pull_request.number }}${{ ((github.event.action == 'labeled' && github.event.label.name != 'e2e/full' && github.event.label.name != 'e2e/run' && (github.event.label.name != 'release' || github.event.pull_request.head.repo.fork)) || (github.event_name == 'pull_request_review' && (github.event.review.state != 'approved' || github.event.pull_request.state != 'open' || !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)))) && '-noop' || '' }}
   cancel-in-progress: true
 
 # Top-level token defaults to read-only. A job-level block replaces this one
@@ -69,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     # Exact complement of the concurrency key above; see the reasoning there,
     # including why `release` is admitted for same-repo PRs only.
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork)
+    if: (github.event_name != 'pull_request_review' || (github.event.review.state == 'approved' && github.event.pull_request.state == 'open' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))) && (github.event.action != 'labeled' || github.event.label.name == 'e2e/full' || github.event.label.name == 'e2e/run' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork))
     permissions:
       contents: read
       # For the opening `E2E Tests` status below; e2e-report writes the terminal
@@ -78,6 +85,10 @@ jobs:
     outputs:
       code: ${{ steps.p.outputs.code }}
       docs: ${{ steps.p.outputs.docs }}
+      # Whether this run starts the suite, whether the head keeps the green it has,
+      # and what the statuses of this run end in. See the step below.
+      heavy: ${{ steps.heavy.outputs.heavy }}
+      marker: ${{ steps.heavy.outputs.marker }}
       matrix: ${{ steps.p.outputs.matrix }}
       any: ${{ steps.p.outputs.any }}
       touched: ${{ steps.p.outputs.touched }}
@@ -85,15 +96,86 @@ jobs:
       kairos-worker: ${{ steps.p.outputs.kairos-worker }}
       worker_upgrade: ${{ steps.p.outputs.worker_upgrade }}
     steps:
+      # Decides whether this run starts the suite. Ahead of the opener below, which
+      # overwrites the status this reads.
+      #
+      # A label counts when it is applied, not while it is on: `e2e/run` then works
+      # once per press, and nothing has to strip it.
+      #
+      # An approval does not repeat a green this pull request already has. A status
+      # belongs to a SHA, which another pull request, or this one before its base
+      # was changed, can share. So the statuses end in `[pr N BASE]`, and only a
+      # green with the same ending is kept. BASE is the branch name, because its SHA
+      # moves with every merge, and a long name is hashed, because GitHub refuses a
+      # description over 140 characters.
+      - name: Decide whether this run earns the E2E lane
+        id: heavy
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        with:
+          script: |
+            const { HEAD_SHA, PR_NUMBER, BASE_REF } = process.env;
+            const base = BASE_REF.length <= 40 ? BASE_REF
+              : `${BASE_REF.slice(0, 27)}~${require('crypto').createHash('sha256').update(BASE_REF).digest('hex').slice(0, 12)}`;
+            const marker = `[pr ${PR_NUMBER} ${base}]`;
+            core.setOutput('marker', marker);
+            let found = null;
+            try {
+              const { data } = await github.rest.repos.getCombinedStatusForRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: HEAD_SHA,
+                per_page: 100,
+              });
+              found = data.statuses.find((st) => st.context === 'E2E Tests') || null;
+            } catch (err) {
+              core.warning(`Could not read the E2E Tests status for ${HEAD_SHA}: ${err}`);
+            }
+            core.info(`E2E Tests on ${HEAD_SHA}: ${found ? `${found.state} "${found.description}"` : 'unset'}`);
+            const own = found !== null && (found.description || '').endsWith(` ${marker}`);
+            const reuse = own && found.state === 'success';
+            // The suite of another run on this head. Runs of one pull request share a
+            // concurrency group, so this run has cancelled it and starts it again.
+            const interrupted = own && found.state === 'pending' && found.description.startsWith('e2e in progress');
+
+            const { action, label, review } = context.payload;
+            const labelled = action === 'labeled' && ['e2e/run', 'e2e/full'].includes(label.name);
+            const approved = async () => {
+              if (context.eventName !== 'pull_request_review' || review.commit_id !== HEAD_SHA) return false;
+              // The `if:` above can only read `author_association`, which does not
+              // imply write access. A failed lookup starts nothing.
+              try {
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  username: review.user.login,
+                });
+                return ['admin', 'write'].includes(data.permission);
+              } catch (err) {
+                core.warning(`Could not read the reviewer's permission: ${err}`);
+                return false;
+              }
+            };
+            const heavy = labelled || interrupted || (!reuse && await approved());
+            core.setOutput('heavy', String(heavy));
+            core.setOutput('reuse', String(reuse));
+            core.info(`heavy=${heavy} reuse=${reuse} interrupted=${interrupted} (${context.eventName}/${action}, ${marker})`);
+
       # Claim the required context for THIS run before anything can be merged on
       # the strength of the last one. Commit statuses are latest-wins per (sha,
       # context) and nothing expires them, so a head SHA that already went green
       # keeps reading green while a newly started run works — re-run all jobs, a
-      # full-e2e label, a reopen — and the PR stays mergeable through a suite
+      # e2e/full label, a reopen — and the PR stays mergeable through a suite
       # that may be about to fail. While the gate was a job, GitHub created a
       # fresh non-success check run each time and that window did not exist.
       # Overwriting with `pending` here restores it: the run that owns the
       # status says so at the start and concludes it in e2e-report.
+      #
+      # Skipped when this run will not start the suite and the head keeps its green:
+      # nothing would ever conclude the `pending`.
       #
       # Same-repo only. A fork's `pull_request` token is read-only, so this call
       # would 403 and fail `plan` on every fork PR, and that read-only token is
@@ -107,9 +189,9 @@ jobs:
       # oversight, since a read-only token cannot post a status at any point in
       # the run, and bounded by the build. §10 records it.
       - name: Open the "E2E Tests" status for this run
-        if: ${{ !github.event.pull_request.head.repo.fork }}
+        if: ${{ !github.event.pull_request.head.repo.fork && !(steps.heavy.outputs.heavy != 'true' && steps.heavy.outputs.reuse == 'true') }}
         # A transient status-API failure here must not take the run with it.
-        # This step is the first in `plan`, and `plan` is what `checks`,
+        # This step is one of the first in `plan`, and `plan` is what `checks`,
         # `build`, `build-talos`, `build-kairos-worker`, `finalize` and `e2e`
         # all hang off, so a failure costs a full rebuild for nothing.
         # Skipping the opener only degrades to the behaviour that preceded
@@ -119,17 +201,21 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAVY: ${{ steps.heavy.outputs.heavy }}
+          MARKER: ${{ steps.heavy.outputs.marker }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            const { HEAD_SHA, RUN_URL } = process.env;
+            const { HEAD_SHA, HEAVY, MARKER, RUN_URL } = process.env;
             await github.rest.repos.createCommitStatus({
               owner: context.repo.owner,
               repo: context.repo.repo,
               sha: HEAD_SHA,
               state: 'pending',
               context: 'E2E Tests',
-              description: 'e2e in progress — this run has not reported yet',
+              description: (HEAVY === 'true'
+                ? 'e2e in progress — this run has not reported yet'
+                : 'waiting for an approving review (or the e2e/run or e2e/full label)') + ` ${MARKER}`,
               target_url: RUN_URL,
             });
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -148,7 +234,9 @@ jobs:
       - name: Compute changed files and build matrix
         id: p
         env:
-          BASE_REF: ${{ github.base_ref }}
+          # Not `github.base_ref`, here and below: it is empty on a review event, and
+          # so is `github.head_ref`.
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           # hack/pr-changed-paths.sh lists a stacked pull request's changes
           # against its fork point from main, so the images of the pull requests
@@ -269,7 +357,8 @@ jobs:
     if: |
       contains(github.event.pull_request.labels.*.name, 'release')
       && contains(fromJSON('["cozystack-release[bot]", "cozystack-ci[bot]"]'), github.event.pull_request.user.login)
-      && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'release')
+      && (github.event.action != 'labeled' || github.event.label.name == 'e2e/full' || github.event.label.name == 'e2e/run' || github.event.label.name == 'release')
+      && (github.event_name != 'pull_request_review' || (github.event.review.state == 'approved' && github.event.pull_request.state == 'open' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)))
     permissions:
       contents: read
       packages: read
@@ -329,7 +418,7 @@ jobs:
       - name: Verify stable packages candidate
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/.docker
-          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
           STABLE_VERSION="${HEAD_BRANCH#release-}"
           .release-tooling/hack/verify-promoted-packages.sh "$STABLE_VERSION"
@@ -945,7 +1034,7 @@ jobs:
           # Env-passed, not interpolated into the script: base_ref is repo-controlled
           # here (a branch name in this repo), but the workflow-injection hygiene
           # applies uniformly.
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
       - name: Overlay base-branch refs for unbuilt packages
         # Missing artifacts, broken base payloads and non-reference drift keep
         # committed refs inside the overlay script. A payload-integrity failure
@@ -1047,7 +1136,7 @@ jobs:
       # needs: continue-on-error absorbs an error and the timeouts a hang.
       - name: Build the worker upgrade candidates
         id: worker_upgrade_candidates
-        if: needs.plan.outputs.worker_upgrade == 'required' && !github.event.pull_request.head.repo.fork
+        if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.worker_upgrade == 'required' && !github.event.pull_request.head.repo.fork
         continue-on-error: true
         timeout-minutes: 12
         env:
@@ -1083,8 +1172,8 @@ jobs:
     # In lockstep with `plan`, fork term included: this job is on `e2e`'s
     # release arm, so a label event `plan` runs for and this job skips for
     # leaves `e2e` with both arms false while `e2e-report` still runs. On a
-    # promote PR already carrying full-e2e that reaches the final `else` — the
-    # "e2e not repeated" branch is bypassed by full-e2e — and posts `E2E Tests`
+    # promote PR already carrying e2e/full that reaches the final `else` — the
+    # "e2e not repeated" branch is bypassed by e2e/full — and posts `E2E Tests`
     # = failure over a green one, unclearable without a push because
     # `unlabeled` is not a trigger. The fork term keeps a `release` label on a
     # fork PR as inert as it was before promotion used the label: without it
@@ -1093,7 +1182,8 @@ jobs:
     # pre-existing behaviour on a push to such a PR is unchanged.
     if: |
       contains(github.event.pull_request.labels.*.name, 'release')
-      && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork))
+      && (github.event.action != 'labeled' || github.event.label.name == 'e2e/full' || github.event.label.name == 'e2e/run' || (github.event.label.name == 'release' && !github.event.pull_request.head.repo.fork))
+      && (github.event_name != 'pull_request_review' || (github.event.review.state == 'approved' && github.event.pull_request.state == 'open' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)))
     # A draft release is listed only to a token with push access, so the
     # workflow token gets contents: write here; a pull request run has no
     # access to the release App's key, which only the release environment holds.
@@ -1190,10 +1280,10 @@ jobs:
       contents: read
       packages: read
       checks: write
-    needs: ["finalize", "resolve_assets", "verify-release-candidate"]
+    needs: ["plan", "finalize", "resolve_assets", "verify-release-candidate"]
     # Regular PRs still enter through finalize. A release-labelled promote PR
     # enters through resolve_assets only when a maintainer explicitly adds
-    # full-e2e; without that label the immutable rc's already-green suite is not
+    # e2e/full or e2e/run; without them the immutable rc's already-green suite is not
     # repeated. The labeled trigger above makes that post-open opt-in start a run.
     #
     # Fork PRs never enter here: their build exports OCI archives instead of
@@ -1203,13 +1293,17 @@ jobs:
     if: |
       !cancelled()
       && !github.event.pull_request.head.repo.fork
+      && needs.plan.outputs.heavy == 'true'
       && (
         needs.finalize.result == 'success'
         || (
           needs.resolve_assets.result == 'success'
           && needs.verify-release-candidate.result == 'success'
           && contains(github.event.pull_request.labels.*.name, 'release')
-          && contains(github.event.pull_request.labels.*.name, 'full-e2e')
+          && (
+            contains(github.event.pull_request.labels.*.name, 'e2e/full')
+            || contains(github.event.pull_request.labels.*.name, 'e2e/run')
+          )
         )
       )
 
@@ -1305,7 +1399,7 @@ jobs:
 
       # Test Impact Analysis (TIA): walk the PackageSource graph for the PR
       # diff and select only the Chainsaw suites affected. Runs by default; opt
-      # out via the `full-e2e` label to run the full suite.
+      # out via the `e2e/full` label to run the full suite.
       #
       # `skip=true` means every changed path was matched by one of select-e2e.sh's
       # rules that select nothing — docs and dashboards, a disabled Chainsaw
@@ -1320,9 +1414,9 @@ jobs:
       # sees it.
       - name: Select E2E tests
         id: select
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'e2e/full') }}
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           git diff --name-only "origin/${BASE_REF}...HEAD" > /tmp/changed.txt
           apps=$(./hack/select-e2e.sh /tmp/changed.txt)
@@ -1357,7 +1451,7 @@ jobs:
           # install leaves it off but still seeds its local-storage override, so
           # a run that turns it on does not create a replicated PVC.
           COZY_E2E_STORAGE_CLASS: local
-          # Empty on the full-e2e label and on an empty selection, which keeps
+          # Empty on the e2e/full label and on an empty selection, which keeps
           # the full install.
           COZY_DISABLED_PACKAGES: ${{ steps.select.outputs.disabled }}
         run: |
@@ -1386,7 +1480,7 @@ jobs:
       # ▸ Run E2E tests (Chainsaw, scoped by Test Impact Analysis)
       #
       #   The "Select E2E tests" step above picks the suites impacted by the PR
-      #   diff. With the `full-e2e` label that step is skipped, so FULL_E2E is
+      #   diff. With the `e2e/full` label that step is skipped, so FULL_E2E is
       #   the only way to reach this step with no selection and we run the whole
       #   suite; an all-inert selection skips this step entirely (the
       #   skip != 'true' guard).
@@ -1404,9 +1498,9 @@ jobs:
           # remote-propagation and RWX assertions while running the same suites.
           COZY_E2E_STORAGE_CLASS: local
           SELECTED_APPS: ${{ steps.select.outputs.apps }}
-          FULL_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
+          FULL_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'e2e/full') }}
         run: |
-          # Only the full-e2e label can get here with an empty selection: when
+          # Only the e2e/full label can get here with an empty selection: when
           # `select` runs, an empty result sets skip=true and this step never
           # starts. Testing FULL_E2E alone keeps that invariant visible.
           if [ "$FULL_E2E" = "true" ]; then
@@ -1619,6 +1713,7 @@ jobs:
       && !github.event.pull_request.head.repo.fork
       && !contains(github.event.pull_request.labels.*.name, 'release')
       && needs.finalize.result == 'success'
+      && needs.plan.outputs.heavy == 'true'
       && needs.plan.outputs.worker_upgrade == 'required'
     env:
       COZY_WORKER_UPGRADE_MODE: required
@@ -1829,7 +1924,8 @@ jobs:
   #   • plan failed              → failure
   #   • docs-only PR (code!=true)→ success (e2e not required)
   #   • in-tree e2e succeeded     → success
-  #   • otherwise (skipped/failed/cancelled with code changes) → failure
+  #   • suite not due yet         → pending, or the verdict this PR already has
+  #   • otherwise (due, but skipped/failed/cancelled) → failure
   # Fork PRs skip this job; e2e-fork.yaml concludes "E2E Tests" for them, so a
   # fork PR stays "Expected"/not-mergeable until the privileged run reports.
   #
@@ -1851,11 +1947,11 @@ jobs:
   # REQUIRES main branch protection to require the "E2E Tests" status context —
   # see docs/agents/e2e-testing.md §10.
   #
-  # The `labeled` guard must stay in lockstep with `plan`'s: this job runs if and
-  # only if `plan` runs. `labeled` events other than full-e2e/release are
-  # discarded there, so without the same guard this job would run with plan *skipped*, read
-  # PLAN_RESULT != 'success', and post "E2E Tests" = failure — clobbering an
-  # already-green required status every time anyone labels an open PR.
+  # The label and review guards must stay in lockstep with `plan`'s: this job runs if
+  # and only if `plan` runs. Events discarded there would otherwise run it with
+  # plan *skipped*, read PLAN_RESULT != 'success', and post "E2E Tests" = failure —
+  # clobbering an already-green required status every time anyone labels or reviews
+  # an open PR.
   e2e-report:
     name: "Report E2E status"
     needs: ["plan", "e2e", "verify-release-candidate"]
@@ -1866,12 +1962,12 @@ jobs:
     # deliberately posts nothing, leaving nothing to flip it back. A cancelled
     # run must report nothing.
     #
-    # Cancellation still reaches this job from a push, from a `full-e2e` label
+    # Cancellation still reaches this job from a push, from an `e2e/full` label
     # run superseding the head run, and from a manual cancel. It no longer
-    # reaches it from a label the workflow discards: those run in their own
+    # reaches it from an event the workflow discards: those run in their own
     # concurrency group (see the key at the top of this file) precisely so they
     # cannot cancel a live run.
-    if: ${{ !cancelled() && !github.event.pull_request.head.repo.fork && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e' || github.event.label.name == 'release') }}
+    if: ${{ !cancelled() && !github.event.pull_request.head.repo.fork && (github.event.action != 'labeled' || github.event.label.name == 'e2e/full' || github.event.label.name == 'e2e/run' || github.event.label.name == 'release') && (github.event_name != 'pull_request_review' || (github.event.review.state == 'approved' && github.event.pull_request.state == 'open' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1883,15 +1979,21 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           CODE: ${{ needs.plan.outputs.code }}
           E2E_RESULT: ${{ needs.e2e.result }}
+          HEAVY: ${{ needs.plan.outputs.heavy }}
           CANDIDATE_RESULT: ${{ needs.verify-release-candidate.result }}
           IS_RELEASE: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
-          IS_FULL_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
+          # The labels that open `e2e`'s release arm.
+          E2E_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'e2e/full') || contains(github.event.pull_request.labels.*.name, 'e2e/run') }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MARKER: ${{ needs.plan.outputs.marker }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            const { PLAN_RESULT, CODE, E2E_RESULT, CANDIDATE_RESULT, IS_RELEASE, IS_FULL_E2E, HEAD_SHA, RUN_URL } = process.env;
+            const { PLAN_RESULT, CODE, E2E_RESULT, CANDIDATE_RESULT, IS_RELEASE, E2E_REQUESTED, HEAVY, MARKER, HEAD_SHA, RUN_URL } = process.env;
             let state, description;
+            // A green with no suite behind it goes without the marker, so the next
+            // run classifies the diff again instead of keeping it.
+            let exempt = false;
             if (PLAN_RESULT !== 'success') {
               state = 'failure';
               description = `plan job did not succeed (result: ${PLAN_RESULT})`;
@@ -1900,8 +2002,9 @@ jobs:
               description = `release packages candidate did not verify (result: ${CANDIDATE_RESULT})`;
             } else if (CODE !== 'true') {
               state = 'success';
+              exempt = true;
               description = 'no code changed (docs, metadata or CI-only tools) — e2e not required';
-            } else if (IS_RELEASE === 'true' && IS_FULL_E2E !== 'true') {
+            } else if (IS_RELEASE === 'true' && E2E_REQUESTED !== 'true') {
               // Release promotion PRs deliberately do not repeat e2e: the rc was
               // already verified against the immutable candidate whose digests
               // this tree pins, which is the whole point of the rc gate. The `e2e`
@@ -1910,7 +2013,30 @@ jobs:
               // the skip has to be reported explicitly or every promotion needs a
               // full suite re-run or an admin override.
               state = 'success';
-              description = 'release promotion — verified at rc, e2e not repeated (add full-e2e to force a run)';
+              exempt = true;
+              description = 'release promotion — verified at rc, e2e not repeated (add e2e/full to force a run)';
+            } else if (HEAVY !== 'true') {
+              // Not `failure`: that reads as a broken suite. The opener wrote the same
+              // `pending`, but it is allowed to fail. The status is read again rather
+              // than taken from `plan`: a re-run of a single job keeps the outputs of a
+              // `plan` that ran before the approval.
+              try {
+                const { data } = await github.rest.repos.getCombinedStatusForRef({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  ref: HEAD_SHA,
+                  per_page: 100,
+                });
+                const now = data.statuses.find((st) => st.context === 'E2E Tests');
+                if (now && now.state !== 'pending' && (now.description || '').endsWith(` ${MARKER}`)) {
+                  core.info(`E2E Tests left as it was: this head already has a verdict (${now.state})`);
+                  return;
+                }
+              } catch (err) {
+                core.warning(`Could not read the E2E Tests status for ${HEAD_SHA}: ${err}`);
+              }
+              state = 'pending';
+              description = 'waiting for an approving review (or the e2e/run or e2e/full label)';
             } else if (E2E_RESULT === 'success') {
               state = 'success';
               description = 'in-tree e2e passed';
@@ -1925,7 +2051,7 @@ jobs:
                 sha: HEAD_SHA,
                 state,
                 context: 'E2E Tests',
-                description,
+                description: exempt ? description : `${description} ${MARKER}`,
                 target_url: RUN_URL,
               });
             } catch (err) {
