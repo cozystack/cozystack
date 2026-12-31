@@ -111,7 +111,7 @@ func (s objectStore) secretValue(ctx context.Context, namespace, name, key strin
 }
 
 func (r *BackupJobReconciler) objectStore() objectStore {
-	return objectStore{reader: r.Client, newLister: r.newS3ObjectLister}
+	return objectStore{reader: r.Client, newLister: r.newS3ObjectLister, newRemover: r.newS3ObjectRemover}
 }
 
 func (r *RestoreJobReconciler) objectStore() objectStore {

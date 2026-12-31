@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,6 +23,24 @@ import (
 // pod's clock and is truncated to seconds, and its LastModified comes from
 // the object store's clock, neither of which is the apiserver's.
 const mariadbSizeProbeClockSkew = time.Minute
+
+// mariadbOwnFolderAnnotation marks an operator Backup whose S3 prefix no other
+// run writes under. Runs created before that share the prefix of their
+// application and are told apart by time.
+// The Backup made of the run carries it in driverMetadata, since the operator
+// Backup can be gone before it. The value is the name of the folder.
+const mariadbOwnFolderAnnotation = "backups.cozystack.io/own-folder"
+
+// isOwnMariaDBFolder reports whether prefix is the folder that folder, a value
+// of mariadbOwnFolderAnnotation, names. All dumps of such a folder are deleted
+// at once, so a value that does not match the prefix counts as none.
+func isOwnMariaDBFolder(folder, prefix string) bool {
+	return folder != "" && strings.HasSuffix("/"+mariadbOperatorS3Prefix(prefix), "/"+folder+"/")
+}
+
+// mariadbDumpListingGrace is how long a completed run may go without its dump
+// in the listing of the bucket.
+const mariadbDumpListingGrace = 2 * time.Minute
 
 var (
 	errMariaDBDumpNotFound  = errors.New("no dump in the bucket belongs to the operator Backup")
@@ -40,18 +61,18 @@ type mariadbDump struct {
 }
 
 // attributedMariaDBDump returns the dump mariadb-operator uploaded for
-// mdbBackup. ok is false when the dump cannot be found or told apart, and
-// the Backup then reports neither a size nor a dump: an unknown dump must
-// not be reported as a measured one.
-func (r *BackupJobReconciler) attributedMariaDBDump(ctx context.Context, mdbBackup *mariadbtypes.Backup, completedAt time.Time) (dump mariadbDump, ok bool) {
+// mdbBackup. An error other than errMariaDBDumpNotFound and
+// errMariaDBDumpAmbiguous means that the storage could not be read, and the
+// Backup then reports neither a size nor a dump: an unknown dump must not be
+// reported as a measured one.
+func (r *BackupJobReconciler) attributedMariaDBDump(ctx context.Context, mdbBackup *mariadbtypes.Backup, completedAt time.Time) (mariadbDump, error) {
 	ctx, cancel := context.WithTimeout(ctx, artifactSizeProbeTimeout)
 	defer cancel()
 	dump, err := findMariaDBDump(ctx, r.objectStore(), mdbBackup, completedAt)
 	if err != nil {
 		getLogger(ctx).Info("MariaDB dump not attributed; leaving its size and name unset", "backup", mdbBackup.Name, "error", err)
-		return mariadbDump{}, false
 	}
-	return dump, true
+	return dump, err
 }
 
 // findMariaDBDump lists the bucket mdbBackup wrote to and returns the one
@@ -76,9 +97,13 @@ func findMariaDBDumpWith(ctx context.Context, lister s3ObjectLister, reader clie
 	if s3 == nil {
 		return mariadbDump{}, errors.New("the operator Backup does not store to S3")
 	}
-	others, err := neighbourMariaDBRuns(ctx, reader, mdbBackup, withUnfinished)
-	if err != nil {
-		return mariadbDump{}, fmt.Errorf("list operator Backups: %w", err)
+	ownFolder := isOwnMariaDBFolder(mdbBackup.Annotations[mariadbOwnFolderAnnotation], s3.Prefix)
+	var others []mariadbRun
+	if !ownFolder {
+		var err error
+		if others, err = neighbourMariaDBRuns(ctx, reader, mdbBackup, withUnfinished); err != nil {
+			return mariadbDump{}, fmt.Errorf("list operator Backups: %w", err)
+		}
 	}
 	// Non-recursive, as mariadb-operator lists it: the default prefix is also
 	// the default CNPG destinationPath, so an app of each kind with the same
@@ -88,8 +113,56 @@ func findMariaDBDumpWith(ctx context.Context, lister s3ObjectLister, reader clie
 	if err != nil {
 		return mariadbDump{}, fmt.Errorf("list s3://%s/%s: %w", s3.Bucket, prefix, err)
 	}
+	if ownFolder {
+		return newestMariaDBDump(objects, prefix)
+	}
 	own := newMariaDBRun(mdbBackup, mdbBackup.CreationTimestamp.Time, completedAt)
 	return matchMariaDBDump(objects, prefix, own, others)
+}
+
+// newestMariaDBDump returns the last dump in the folder of one run. There is
+// more than one when the backup pod failed after its upload and was run again.
+func newestMariaDBDump(objects []s3ObjectInfo, prefix string) (mariadbDump, error) {
+	var newest mariadbDump
+	for _, obj := range objects {
+		name := strings.TrimPrefix(obj.Key, prefix)
+		if ts, ok := parseMariaDBLogicalBackupFile(name); ok && (newest.Key == "" || ts.After(newest.Timestamp)) {
+			newest = mariadbDump{Key: obj.Key, Name: name, Timestamp: ts, Size: obj.Size, LastModified: obj.LastModified}
+		}
+	}
+	if newest.Key == "" {
+		return mariadbDump{}, errMariaDBDumpNotFound
+	}
+	return newest, nil
+}
+
+// removeMariaDBFolder deletes every dump in the folder of one run and returns
+// how many there were.
+func removeMariaDBFolder(ctx context.Context, store objectStore, conn s3Connection, s3 *mariadbtypes.S3Storage) (int, error) {
+	lister, err := store.lister(conn)
+	if err != nil {
+		return 0, fmt.Errorf("build S3 client: %w", err)
+	}
+	remover, err := store.remover(conn)
+	if err != nil {
+		return 0, fmt.Errorf("build S3 client: %w", err)
+	}
+	prefix := mariadbOperatorS3Prefix(s3.Prefix)
+	objects, err := lister.ListObjects(ctx, s3.Bucket, prefix, false)
+	if err != nil {
+		return 0, fmt.Errorf("list s3://%s/%s: %w", s3.Bucket, prefix, err)
+	}
+	removed := 0
+	for _, obj := range objects {
+		if _, ok := parseMariaDBLogicalBackupFile(strings.TrimPrefix(obj.Key, prefix)); !ok {
+			continue
+		}
+		if err := remover.RemoveObject(ctx, s3.Bucket, obj.Key); err != nil {
+			return removed, fmt.Errorf("delete s3://%s/%s: %w", s3.Bucket, obj.Key, err)
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // mariadbDumpExists reports whether the dump file name is still in the
@@ -224,16 +297,51 @@ func neighbourMariaDBRuns(ctx context.Context, reader client.Reader, b *mariadbt
 		if s3 == nil || s3.Bucket != b.Spec.Storage.S3.Bucket || mariadbOperatorS3Prefix(s3.Prefix) != mariadbOperatorS3Prefix(b.Spec.Storage.S3.Prefix) {
 			continue
 		}
-		cond := apimeta.FindStatusCondition(other.Status.Conditions, mariadbtypes.ConditionTypeComplete)
-		if cond == nil || cond.Status != metav1.ConditionTrue {
+		outcome, end, err := mariadbRunOutcome(ctx, reader, other)
+		if err != nil {
+			return nil, err
+		}
+		if outcome == "" {
 			if withUnfinished {
 				runs = append(runs, newMariaDBRun(other, other.CreationTimestamp.Time, mariadbUnfinishedRunEnd))
 			}
 			continue
 		}
-		runs = append(runs, newMariaDBRun(other, other.CreationTimestamp.Time, cond.LastTransitionTime.Time))
+		runs = append(runs, newMariaDBRun(other, other.CreationTimestamp.Time, end))
 	}
 	return runs, nil
+}
+
+// mariadbRunOutcome returns the reason a run finished with, JobComplete or
+// JobFailed, and when, or "" for one that has not. Once its MariaDB is gone,
+// mariadb-operator puts a finished run back to Complete=False the next time it
+// reconciles it, so the Job of the run, which has its name, is asked then.
+func mariadbRunOutcome(ctx context.Context, reader client.Reader, b *mariadbtypes.Backup) (string, time.Time, error) {
+	if cond := apimeta.FindStatusCondition(b.Status.Conditions, mariadbtypes.ConditionTypeComplete); cond != nil && cond.Status == metav1.ConditionTrue {
+		return cond.Reason, cond.LastTransitionTime.Time, nil
+	}
+	job := &batchv1.Job{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(b), job); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", time.Time{}, nil
+		}
+		return "", time.Time{}, fmt.Errorf("read Job %s/%s: %w", b.Namespace, b.Name, err)
+	}
+	if !metav1.IsControlledBy(job, b) {
+		return "", time.Time{}, nil
+	}
+	for _, cond := range job.Status.Conditions {
+		if cond.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch cond.Type {
+		case batchv1.JobComplete:
+			return mariadbtypes.ConditionReasonJobComplete, cond.LastTransitionTime.Time, nil
+		case batchv1.JobFailed:
+			return mariadbtypes.ConditionReasonJobFailed, cond.LastTransitionTime.Time, nil
+		}
+	}
+	return "", time.Time{}, nil
 }
 
 // mariadbS3Connection resolves the Secrets and TLS settings of the operator

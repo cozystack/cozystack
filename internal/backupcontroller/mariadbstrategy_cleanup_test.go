@@ -7,15 +7,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1696,6 +1700,223 @@ func TestCleanupMariaDBBackup_GoneOperatorBackupReleasesWhatItCannotReach(t *tes
 			}
 			if events := drainEvents(rec); !hasEvent(events, "Warning ArtifactNotDeleted") {
 				t.Errorf("events = %v, want a Warning ArtifactNotDeleted", events)
+			}
+		})
+	}
+}
+
+// A backup pod that failed after its upload and was run again leaves a second
+// dump in the folder of the run. Nothing else would delete it.
+func TestCleanupMariaDBBackup_OwnFolderGoesWhole(t *testing.T) {
+	const folder = "tenant/db/uid-a/"
+	retried := folder + "backup." + cleanupCreated.Add(2*time.Minute).Format(time.RFC3339) + ".gzip.sql"
+	objects := []s3ObjectInfo{{Key: folder + cleanupDumpName}, {Key: retried}, {Key: folder + "notes.txt"}}
+	want := []string{"bkt/" + folder + cleanupDumpName, "bkt/" + retried}
+
+	t.Run("with its operator Backup", func(t *testing.T) {
+		for _, recorded := range []string{cleanupDumpName, ""} {
+			op := cleanupOperatorBackup(t)
+			op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
+			op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+			bucket := &fakeS3Bucket{objects: objects}
+			r, _ := cleanupReconciler(t, bucket, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
+			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(recorded))
+			if err != nil || requeues(res) {
+				t.Fatalf("recorded %q: res %+v, err %v", recorded, res, err)
+			}
+			if !slices.Equal(bucket.removed, want) {
+				t.Errorf("recorded %q: removed %v, want %v", recorded, bucket.removed, want)
+			}
+			if operatorBackupExists(t, r.Client) {
+				t.Errorf("recorded %q: the operator Backup is left", recorded)
+			}
+		}
+	})
+
+	t.Run("a failed delete keeps the operator Backup and retries", func(t *testing.T) {
+		op := cleanupOperatorBackup(t)
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
+		op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+		bucket := &fakeS3Bucket{objects: objects, removeErr: errors.New("SlowDown")}
+		r, _ := cleanupReconciler(t, bucket, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
+		res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+		if err != nil || !requeues(res) || !operatorBackupExists(t, r.Client) {
+			t.Fatalf("res %+v, err %v, operator Backup exists %v; want a retry", res, err, operatorBackupExists(t, r.Client))
+		}
+	})
+
+	t.Run("without its operator Backup", func(t *testing.T) {
+		for _, tc := range []struct {
+			prefix string
+			want   []string
+		}{
+			{prefix: "tenant/db/uid-a", want: want},
+			// Never the shared folder, which holds the dumps of other Backups.
+			{prefix: "tenant/db", want: []string{"bkt/tenant/db/" + cleanupDumpName}},
+		} {
+			s3 := cleanupStorage()
+			s3.Prefix = tc.prefix
+			listed := objects
+			if tc.prefix == "tenant/db" {
+				listed = []s3ObjectInfo{{Key: "tenant/db/" + cleanupDumpName}, {Key: "tenant/db/backup.2026-10-20T10:00:00Z.gzip.sql"}}
+			}
+			bucket := &fakeS3Bucket{objects: listed}
+			r, _ := cleanupReconciler(t, bucket, tenantNamespace(), platformCredsSecret("bkt", "s3.new.example"))
+			r.CredentialsConfig = platformCredsConfig("https://s3.new.example")
+			backup := orphanedCleanupBackup(t, s3, cleanupDumpName)
+			backup.Spec.DriverMetadata[mariadbOwnFolderAnnotation] = "uid-a"
+			res, err := r.cleanupMariaDBBackup(context.Background(), backup)
+			if err != nil || requeues(res) {
+				t.Fatalf("%s: res %+v, err %v", tc.prefix, res, err)
+			}
+			if !slices.Equal(bucket.removed, tc.want) {
+				t.Errorf("%s: removed %v, want %v", tc.prefix, bucket.removed, tc.want)
+			}
+		}
+	})
+
+	t.Run("an empty folder is reported", func(t *testing.T) {
+		op := cleanupOperatorBackup(t)
+		op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
+		op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+		r, rec := cleanupReconciler(t, &fakeS3Bucket{}, op, s3CredsSecret("tenant", "creds"), tenantNamespace())
+		if _, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName)); err != nil {
+			t.Fatal(err)
+		}
+		if events := drainEvents(rec); !hasEvent(events, "Normal ArtifactAlreadyAbsent") {
+			t.Errorf("events %v, want ArtifactAlreadyAbsent", events)
+		}
+	})
+}
+
+// Failing a BackupJob deletes the dumps of its runs that made no Backup, and
+// of no other run.
+func TestFailMariaDBBackupJob_OwnFolder(t *testing.T) {
+	const folder = "tenant/db/uid-a/"
+	complete := func(status metav1.ConditionStatus, reason string) []metav1.Condition {
+		return []metav1.Condition{{Type: mariadbtypes.ConditionTypeComplete, Status: status, Reason: reason, LastTransitionTime: metav1.NewTime(cleanupCompleted)}}
+	}
+	for _, tc := range []struct {
+		name        string
+		conditions  []metav1.Condition
+		shared      bool
+		conflict    bool
+		hasBackup   bool
+		wantRemoved bool
+	}{
+		{name: "its Job failed", conditions: complete(metav1.ConditionTrue, mariadbtypes.ConditionReasonJobFailed), wantRemoved: true},
+		{name: "unfinished and deleted", conditions: complete(metav1.ConditionFalse, "JobRunning"), wantRemoved: true},
+		{name: "it succeeded, and its Backup can exist", conditions: complete(metav1.ConditionTrue, mariadbtypes.ConditionReasonJobComplete)},
+		{name: "it finished after it was listed", conditions: complete(metav1.ConditionFalse, "JobRunning"), conflict: true},
+		{name: "unfinished, but its Backup exists", conditions: complete(metav1.ConditionFalse, "Failed"), hasBackup: true},
+		{name: "it shares the prefix", conditions: complete(metav1.ConditionTrue, mariadbtypes.ConditionReasonJobFailed), shared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := cleanupOperatorBackup(t)
+			op.Status.Conditions = tc.conditions
+			op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+			op.Labels = map[string]string{backupsv1alpha1.OwningJobNameLabel: "bj", backupsv1alpha1.OwningJobNamespaceLabel: "tenant"}
+			if !tc.shared {
+				op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
+			}
+			job := &backupsv1alpha1.BackupJob{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"}}
+			objs := []client.Object{op, job, s3CredsSecret("tenant", "creds")}
+			if tc.hasBackup {
+				objs = append(objs, &backupsv1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "bj"}})
+			}
+			c := interceptor.NewClient(newMariaDBStrategyTestClient(t, objs...).(client.WithWatch), interceptor.Funcs{
+				Delete: func(ctx context.Context, w client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if tc.conflict {
+						return apierrors.NewConflict(schema.GroupResource{Resource: "backups"}, obj.GetName(), errors.New("changed"))
+					}
+					return w.Delete(ctx, obj, opts...)
+				},
+			})
+			bucket := &fakeS3Bucket{objects: []s3ObjectInfo{{Key: folder + cleanupDumpName}}}
+			r := &BackupJobReconciler{
+				Client: c, Scheme: c.Scheme(),
+				newS3ObjectLister:  func(s3Connection) (s3ObjectLister, error) { return bucket, nil },
+				newS3ObjectRemover: func(s3Connection) (s3ObjectRemover, error) { return bucket, nil },
+			}
+			if _, err := r.failMariaDBBackupJob(context.Background(), job, "failed"); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(bucket.removed) > 0; got != tc.wantRemoved {
+				t.Errorf("removed %v, want removed: %v", bucket.removed, tc.wantRemoved)
+			}
+		})
+	}
+}
+
+// mariadbRunJob is the Job of an operator Backup, which completed at end.
+func mariadbRunJob(op *mariadbtypes.Backup, condition batchv1.JobConditionType, end time.Time) *batchv1.Job {
+	yes := true
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: op.Namespace, Name: op.Name,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "k8s.mariadb.com/v1alpha1", Kind: "Backup", Name: op.Name, UID: op.UID, Controller: &yes}},
+		},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: condition, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(end)}}},
+	}
+}
+
+// mariadb-operator puts a finished run back to Complete=False once its
+// MariaDB is gone, which is when a user deletes the copies of a service.
+func TestCleanupMariaDBBackup_DeletesTheDumpAfterItsMariaDBIsGone(t *testing.T) {
+	gone := []metav1.Condition{{
+		Type: mariadbtypes.ConditionTypeComplete, Status: metav1.ConditionFalse,
+		Reason: "Failed", Message: "MariaDB not found", LastTransitionTime: metav1.NewTime(cleanupCompleted.Add(5 * time.Hour)),
+	}}
+	run := func(name string, created time.Time) *mariadbtypes.Backup {
+		op := cleanupOperatorBackup(t)
+		op.Name, op.UID = name, types.UID(name)
+		op.CreationTimestamp = metav1.NewTime(created)
+		op.Status.Conditions = gone
+		return op
+	}
+	dump := s3ObjectInfo{Key: cleanupPrefix + cleanupDumpName, LastModified: cleanupCreated.Add(time.Minute)}
+	dayBefore := cleanupCreated.Add(-24 * time.Hour)
+
+	for _, tc := range []struct {
+		name        string
+		ownFolder   bool
+		job         batchv1.JobConditionType
+		neighbour   bool
+		wantRemoved bool
+	}{
+		{name: "in the shared folder", job: batchv1.JobComplete, wantRemoved: true},
+		{name: "in the shared folder, after an earlier run that lost its MariaDB too", job: batchv1.JobComplete, neighbour: true, wantRemoved: true},
+		{name: "in the shared folder, a failed run", job: batchv1.JobFailed},
+		{name: "in the shared folder, with its Job gone"},
+		{name: "in its own folder", ownFolder: true, wantRemoved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := run("op-bk", cleanupCreated)
+			dump := dump
+			if tc.ownFolder {
+				op.Spec.Storage.S3.Prefix = "tenant/db/uid-a"
+				dump.Key = "tenant/db/uid-a/" + cleanupDumpName
+				op.Annotations = map[string]string{mariadbOwnFolderAnnotation: "uid-a"}
+			}
+			objs := []client.Object{op, s3CredsSecret("tenant", "creds"), tenantNamespace()}
+			if tc.job != "" {
+				objs = append(objs, mariadbRunJob(op, tc.job, cleanupCompleted))
+			}
+			if tc.neighbour {
+				other := run("op-earlier", dayBefore)
+				objs = append(objs, other, mariadbRunJob(other, batchv1.JobComplete, dayBefore.Add(time.Minute)))
+			}
+			bucket := &fakeS3Bucket{objects: []s3ObjectInfo{dump}}
+			r, rec := cleanupReconciler(t, bucket, objs...)
+			res, err := r.cleanupMariaDBBackup(context.Background(), cleanupBackup(cleanupDumpName))
+			if err != nil || requeues(res) {
+				t.Fatalf("res %+v, err %v", res, err)
+			}
+			if got := len(bucket.removed) == 1; got != tc.wantRemoved {
+				t.Errorf("removed %v, want removed: %v; events %v", bucket.removed, tc.wantRemoved, drainEvents(rec))
+			}
+			if operatorBackupExists(t, r.Client) == tc.wantRemoved {
+				t.Errorf("operator Backup exists: %v, want the opposite", tc.wantRemoved)
 			}
 		})
 	}

@@ -48,6 +48,9 @@ type BackupJobReconciler struct {
 	// newS3ObjectLister overrides the S3 client used to measure artifact
 	// sizes; nil means a real minio client. Set by unit tests.
 	newS3ObjectLister func(conn s3Connection) (s3ObjectLister, error)
+	// newS3ObjectRemover overrides the S3 client used to delete the dumps of
+	// a failed MariaDB run.
+	newS3ObjectRemover func(conn s3Connection) (s3ObjectRemover, error)
 
 	// now is a test seam for the clock that paces Velero deletion retries.
 	now func() time.Time

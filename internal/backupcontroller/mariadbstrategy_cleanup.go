@@ -37,9 +37,11 @@ const (
 var mariadbDumpCleanupTimeout = 10 * time.Second
 
 // cleanupMariaDBBackup deletes the dump a MariaDB Backup was taken as, then
-// the operator Backup that wrote it. Every run of an application writes
-// under one prefix, so the only key deleted is one proven to be this
-// Backup's: the dump it records, unless contestedMariaDBDump finds another
+// the operator Backup that wrote it. A run with a folder of its own has all
+// dumps in it deleted: a backup pod that failed after its upload and was run
+// again leaves more than one. Runs created before that, and those with
+// maxRetention, share the prefix of the application, so there the only key
+// deleted is one proven to be this Backup's: the dump it records, unless contestedMariaDBDump finds another
 // run that could have written it, or, for a Backup taken before dumps were
 // recorded, the one findMariaDBDump attributes to its operator Backup. When
 // no dump is proven the Backup is released with a Warning and nothing is
@@ -98,16 +100,23 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	prefix := mariadbOperatorS3Prefix(s3.Prefix)
 	location := fmt.Sprintf("s3://%s/%s", s3.Bucket, prefix)
 
-	// A failed Job is Complete=True too, with reason JobFailed, and wrote no
-	// dump: whatever its window holds is another run's.
-	if cond := apimeta.FindStatusCondition(op.Status.Conditions, mariadbtypes.ConditionTypeComplete); cond == nil ||
-		cond.Status != metav1.ConditionTrue || cond.Reason != mariadbtypes.ConditionReasonJobComplete {
-		return r.releaseMariaDBCleanup(ctx, backup, location,
-			fmt.Sprintf("k8s.mariadb.com/Backup %s did not complete successfully, so no dump is its own", opName)), nil
+	ownFolder := isOwnMariaDBFolder(op.Annotations[mariadbOwnFolderAnnotation], s3.Prefix)
+
+	// A failed run wrote no dump: whatever its window holds is another run's.
+	// Nothing in its own folder is.
+	if !ownFolder {
+		outcome, _, err := mariadbRunOutcome(ctx, r.apiReader(), op)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if outcome != mariadbtypes.ConditionReasonJobComplete {
+			return r.releaseMariaDBCleanup(ctx, backup, location,
+				fmt.Sprintf("k8s.mariadb.com/Backup %s did not complete successfully, so no dump is its own", opName)), nil
+		}
 	}
 
 	name := backup.Spec.DriverMetadata[mariadbDumpFileKey]
-	if name != "" {
+	if name != "" && !ownFolder {
 		if _, ok := parseMariaDBLogicalBackupFile(name); !ok {
 			return r.releaseMariaDBCleanup(ctx, backup, location,
 				fmt.Sprintf("driverMetadata %s=%q is not the name of a mariadb-operator dump", mariadbDumpFileKey, name)), nil
@@ -122,6 +131,18 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	s3ctx, cancel := context.WithTimeout(ctx, mariadbDumpCleanupTimeout)
 	defer cancel()
 	store := r.objectStore()
+	if ownFolder {
+		removed, err := removeMariaDBFolder(s3ctx, store, conn, s3)
+		if err != nil {
+			return r.retryMariaDBCleanup(ctx, backup, location, err)
+		}
+		if err := r.deleteMariaDBOperatorBackup(ctx, op); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.reportEmptyMariaDBFolder(backup, removed, location, conn.Endpoint)
+		logger.Info("deleted the folder of a MariaDB backup and its operator Backup", "backup", backup.Name, "folder", location, "dumps", removed, "operatorBackup", opName)
+		return ctrl.Result{}, nil
+	}
 	lister, err := store.lister(conn)
 	if err != nil {
 		return r.retryMariaDBCleanup(ctx, backup, location, fmt.Errorf("build S3 client: %w", err))
@@ -164,9 +185,8 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	if err := remover.RemoveObject(s3ctx, s3.Bucket, prefix+name); err != nil {
 		return r.retryMariaDBCleanup(ctx, backup, location+name, err)
 	}
-	policy := metav1.DeletePropagationBackground
-	if err := r.Delete(ctx, op, &client.DeleteOptions{PropagationPolicy: &policy}); err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("delete k8s.mariadb.com/Backup %s/%s: %w", op.Namespace, op.Name, err)
+	if err := r.deleteMariaDBOperatorBackup(ctx, op); err != nil {
+		return ctrl.Result{}, err
 	}
 	if absent {
 		logger.Info("MariaDB dump already absent; deleted its operator Backup", "backup", backup.Name, "dump", location+name, "endpoint", conn.Endpoint, "operatorBackup", opName)
@@ -181,24 +201,41 @@ func (r *BackupReconciler) cleanupMariaDBBackup(ctx context.Context, backup *bac
 	return ctrl.Result{}, nil
 }
 
+func (r *BackupReconciler) reportEmptyMariaDBFolder(backup *backupsv1alpha1.Backup, removed int, location, endpoint string) {
+	if removed == 0 && r.Recorder != nil {
+		r.Recorder.Eventf(backup, corev1.EventTypeNormal, "ArtifactAlreadyAbsent",
+			"no dump was found in %s when listed through %s, so it was deleted earlier or never reached that storage", location, endpoint)
+	}
+}
+
+func (r *BackupReconciler) deleteMariaDBOperatorBackup(ctx context.Context, op *mariadbtypes.Backup) error {
+	policy := metav1.DeletePropagationBackground
+	if err := r.Delete(ctx, op, &client.DeleteOptions{PropagationPolicy: &policy}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete k8s.mariadb.com/Backup %s/%s: %w", op.Namespace, op.Name, err)
+	}
+	return nil
+}
+
 // cleanupOrphanedMariaDBDump deletes the recorded dump of a Backup whose
 // operator Backup is gone, as it can be by the time a namespace being torn
 // down reaches the Backup's finalizer: mariadb-operator puts none on its
 // Backup. The storage comes from the snapshot the Backup was made with.
 // Only a dump on the platform bucket is deleted, since the platform
 // credentials are the only ones that do not go with the namespace, and only
-// a recorded one: attributing a dump needs the operator Backup's lifetime.
+// a recorded one: attributing a dump needs the operator Backup's lifetime. A
+// folder of its own is deleted without a record.
 func (r *BackupReconciler) cleanupOrphanedMariaDBDump(ctx context.Context, backup *backupsv1alpha1.Backup, opName string) (ctrl.Result, error) {
 	gone := fmt.Sprintf("k8s.mariadb.com/Backup %s is gone", opName)
 	name := backup.Spec.DriverMetadata[mariadbDumpFileKey]
-	if name == "" {
+	storage, err := mariadbSnapshotStorage(backup)
+	ownFolder := err == nil && storage.S3 != nil && isOwnMariaDBFolder(backup.Spec.DriverMetadata[mariadbOwnFolderAnnotation], storage.S3.Prefix)
+	if name == "" && !ownFolder {
 		return r.releaseMariaDBCleanup(ctx, backup, "the dump", gone+" and the Backup records no dump, so none can be attributed to it"), nil
 	}
-	if _, ok := parseMariaDBLogicalBackupFile(name); !ok {
+	if _, ok := parseMariaDBLogicalBackupFile(name); !ok && !ownFolder {
 		return r.releaseMariaDBCleanup(ctx, backup, "the dump",
 			fmt.Sprintf("driverMetadata %s=%q is not the name of a mariadb-operator dump", mariadbDumpFileKey, name)), nil
 	}
-	storage, err := mariadbSnapshotStorage(backup)
 	if err != nil {
 		return r.releaseMariaDBCleanup(ctx, backup, "the dump", fmt.Sprintf("%s and its storage cannot be read from the Backup: %v", gone, err)), nil
 	}
@@ -223,6 +260,15 @@ func (r *BackupReconciler) cleanupOrphanedMariaDBDump(ctx context.Context, backu
 	s3ctx, cancel := context.WithTimeout(ctx, mariadbDumpCleanupTimeout)
 	defer cancel()
 	store := r.objectStore()
+	if ownFolder {
+		removed, err := removeMariaDBFolder(s3ctx, store, conn, storage.S3)
+		if err != nil {
+			return r.retryMariaDBCleanup(ctx, backup, location, err)
+		}
+		r.reportEmptyMariaDBFolder(backup, removed, location, conn.Endpoint)
+		getLogger(ctx).Info("deleted the folder of a gone MariaDB operator Backup", "backup", backup.Name, "folder", location, "dumps", removed, "operatorBackup", opName)
+		return ctrl.Result{}, nil
+	}
 	lister, err := store.lister(conn)
 	if err != nil {
 		return r.retryMariaDBCleanup(ctx, backup, location, fmt.Errorf("build S3 client: %w", err))
