@@ -21,12 +21,12 @@ test:
 # in lockstep with templates/providers.yaml (BootstrapProvider spec.version)
 # and templates/configmaps.yaml (ConfigMap name) — clusterctl matches the
 # bundle by tag.
-CABPT_UPSTREAM_VERSION = v0.6.13
+CABPT_UPSTREAM_VERSION = v0.7.0
 CABPT_URL=https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/releases/download/$(CABPT_UPSTREAM_VERSION)
 # SHA-256 of the two CABPT release assets at CABPT_UPSTREAM_VERSION, as
 # downloaded, before patches/ is applied.
-CABPT_SHA256_COMPONENTS=1e721ad294bdd5c8994aa957017cb94ad6e0cfd4ba52a52b45ed456d93efd4f8
-CABPT_SHA256_METADATA=f2069963ae63593a795a7d134bb35999e372fd36240219a539f123c9387507ed
+CABPT_SHA256_COMPONENTS=db5585274621b136b6df1ab388aaaa90807cab16328e8284bf41af8e3d179c61
+CABPT_SHA256_METADATA=d5774698bf60bd884217a24870366979b5c2ba9dc90fb1bf94e5edc13a7fe152
 
 # Providers share a namespace. Keep CABPT's permissions off that namespace's
 # default service account by retaining its dedicated account and bindings.
