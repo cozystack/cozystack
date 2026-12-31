@@ -27,10 +27,10 @@ tests:
 
   # Pins the rendered document count, so a change in what the kustomization
   # emits is visible here rather than only in whichever case happens to break.
-  - it: renders twelve CRDs and the admission policy pair
+  - it: renders fourteen CRDs and the admission policy pair
     asserts:
       - hasDocuments:
-          count: 14
+          count: 16
 
   # Pins the vendored bundle version. Nothing else in the tree names it
   # outside the Makefile ref, so `make update` against a different ref
@@ -43,7 +43,7 @@ tests:
     asserts:
       - equal:
           path: metadata.annotations["gateway.networking.k8s.io/bundle-version"]
-          value: v1.6.1
+          value: v1.7.0
 
   - it: keeps the backendtlspolicies CRD
     documentSelector:
@@ -148,6 +148,24 @@ tests:
     documentSelector:
       path: metadata.name
       value: xmeshes.gateway.networking.x-k8s.io
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+
+  - it: keeps the xbackends CRD
+    documentSelector:
+      path: metadata.name
+      value: xbackends.gateway.networking.x-k8s.io
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+
+  - it: keeps the xtelemetrypolicies CRD
+    documentSelector:
+      path: metadata.name
+      value: xtelemetrypolicies.gateway.networking.x-k8s.io
     asserts:
       - equal:
           path: metadata.annotations["helm.sh/resource-policy"]
