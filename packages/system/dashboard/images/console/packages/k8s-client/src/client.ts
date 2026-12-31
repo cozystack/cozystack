@@ -207,6 +207,7 @@ export class K8sClient {
    * subresources.kubevirt.io virtualmachines/{name}/start|stop|restart).
    * Defaults to PUT, which is what the KubeVirt action subresources expect;
    * pass an empty object as body when the subresource takes no options.
+   * GET reads a subresource that only returns data, such as guestosinfo.
    */
   subresource<T>(
     apiGroup: string,
@@ -216,7 +217,7 @@ export class K8sClient {
     subresource: string,
     namespace?: string,
     body?: unknown,
-    method: "PUT" | "POST" = "PUT",
+    method: "GET" | "PUT" | "POST" = "PUT",
   ): Promise<T> {
     const path = `${this.buildPath(apiGroup, apiVersion, plural, namespace, name)}/${subresource}`
     return this.request<T>(path, {

@@ -5,14 +5,16 @@ import type {
   ApplicationInstance,
 } from "@cozystack/types"
 import { formatAge, readyCondition } from "../../lib/status.ts"
+import { VMGuestInfo } from "./VMGuestInfo.tsx"
 
 interface OverviewTabProps {
   ad: ApplicationDefinition
   instance: ApplicationInstance
 }
 
-export function OverviewTab({ instance }: OverviewTabProps) {
+export function OverviewTab({ ad, instance }: OverviewTabProps) {
   const ready = readyCondition(instance)
+  const isVM = ad.spec?.application.kind === "VMInstance"
   return (
     <div className="grid gap-4 p-6 md:grid-cols-3">
       <Section title="Details" className="md:col-span-1">
@@ -56,7 +58,12 @@ export function OverviewTab({ instance }: OverviewTabProps) {
           </p>
         )}
       </Section>
-      <Section title="Spec" className="md:col-span-2" bodyClassName="p-0">
+      {isVM && <VMGuestInfo ad={ad} instance={instance} />}
+      <Section
+        title="Spec"
+        className={isVM ? "md:col-span-3" : "md:col-span-2"}
+        bodyClassName="p-0"
+      >
         <pre className="max-h-[60vh] overflow-auto p-5 text-xs leading-relaxed text-slate-800">
           {yaml.dump(instance.spec ?? {})}
         </pre>
