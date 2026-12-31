@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternal "k8s.io/apimachinery/pkg/apis/meta/internalversion"
@@ -98,6 +99,24 @@ func decodeStringData(d map[string][]byte) map[string]string {
 	return out
 }
 
+// uidSpace is the namespace of the name-based UUIDs tenantUID returns. Changing it
+// gives every TenantSecret a new identity.
+var uidSpace = uuid.MustParse("6f0c2c3e-6d4b-4a52-9a51-0d5a7f0b7c9e")
+
+// tenantUID is the UID a TenantSecret reports for its Secret. The garbage collector
+// watches both resources and keeps one record per UID. Under the Secret's own UID a
+// TenantSecret, which shows no owners, erased the owners of the Secret from that
+// record, or was the object the collector checked in place of the Secret; one that
+// left the view erased the record itself. Either way the Secret outlived its owner.
+// A UID of its own keeps the two apart. Showing the owners would name internal
+// objects to the tenant and not help in the last case.
+func tenantUID(uid types.UID) types.UID {
+	if uid == "" {
+		return ""
+	}
+	return types.UID(uuid.NewSHA1(uidSpace, []byte(uid)).String())
+}
+
 func secretToTenant(sec *corev1.Secret) *corev1alpha1.TenantSecret {
 	return &corev1alpha1.TenantSecret{
 		TypeMeta: metav1.TypeMeta{
@@ -107,7 +126,7 @@ func secretToTenant(sec *corev1.Secret) *corev1alpha1.TenantSecret {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              sec.Name,
 			Namespace:         sec.Namespace,
-			UID:               sec.UID,
+			UID:               tenantUID(sec.UID),
 			ResourceVersion:   sec.ResourceVersion,
 			CreationTimestamp: sec.CreationTimestamp,
 			Labels:            stripTenantMarker(sec.Labels),
@@ -456,7 +475,13 @@ func (r *REST) Delete(
 		}
 	}
 
-	err = r.c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, registry.ClientDeleteOptions(opts))
+	deleteOpts := registry.ClientDeleteOptions(opts)
+	// The caller names the UID it was shown. The Secret's own one, which this API
+	// reported before, still passes through as it is.
+	if p := deleteOpts.Preconditions; p != nil && p.UID != nil && *p.UID == tenantUID(current.UID) {
+		p.UID = &current.UID
+	}
+	err = r.c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, deleteOpts)
 	return nil, err == nil, err
 }
 
