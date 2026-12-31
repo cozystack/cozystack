@@ -1988,6 +1988,7 @@ func TestApplyClusterPluginBackup_PreservesLiveServerName(t *testing.T) {
 	cases := []struct {
 		name       string
 		plugins    []cnpgtypes.PluginConfiguration
+		restored   string
 		wantServer string
 	}{
 		{
@@ -2013,6 +2014,21 @@ func TestApplyClusterPluginBackup_PreservesLiveServerName(t *testing.T) {
 			plugins:    nil,
 			wantServer: "strategy-name",
 		},
+		{
+			name:       "restored, no plugin attached: the restore's own serverName applies",
+			restored:   "postgres-app-restore-0123456789abcdef",
+			wantServer: "postgres-app-restore-0123456789abcdef",
+		},
+		{
+			name: "restored and already archiving: the live serverName stays",
+			plugins: []cnpgtypes.PluginConfiguration{{
+				Name:          cnpgtypes.PluginName,
+				IsWALArchiver: &explicit,
+				Parameters:    map[string]string{barmanObjectNameParam: "postgres-app", barmanServerNameParam: "strategy-name"},
+			}},
+			restored:   "postgres-app-restore-0123456789abcdef",
+			wantServer: "strategy-name",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2020,6 +2036,9 @@ func TestApplyClusterPluginBackup_PreservesLiveServerName(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "postgres-app", UID: "cluster-uid-123"},
 			}
 			cluster.Spec.Plugins = tc.plugins
+			if tc.restored != "" {
+				cluster.Annotations = map[string]string{cnpgRestoredServerNameAnnotation: tc.restored}
+			}
 			c := newCNPGStrategyTestClient(t, cluster)
 			r := &BackupJobReconciler{Client: c, Interface: cnpgDynamicFor(t, cluster)}
 			tmpl := &strategyv1alpha1.CNPGTemplate{
