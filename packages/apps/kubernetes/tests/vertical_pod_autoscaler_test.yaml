@@ -47,6 +47,24 @@ tests:
           value:
             storage: checkpoint
 
+  - it: waits for cert-manager when the addon is on
+    set:
+      addons.certManager.enabled: true
+    asserts:
+      - contains:
+          path: spec.dependsOn
+          content:
+            name: kubernetes-clusterprod-cert-manager
+            namespace: tenant-a
+
+  - it: does not wait for cert-manager when the addon is off
+    asserts:
+      - equal:
+          path: spec.dependsOn
+          value:
+            - name: kubernetes-clusterprod-monitoring-agents
+              namespace: tenant-a
+
   - it: lets valuesOverride point the recommender at a store
     set:
       _namespace.monitoring: tenant-root
