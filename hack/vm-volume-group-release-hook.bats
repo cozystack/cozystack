@@ -16,6 +16,11 @@
 
 load test_helper
 
+setup() {
+  strict_setup
+  export NAMESPACE=tenant-test
+}
+
 VM_CHART=packages/apps/vm-instance
 
 # render_release_hook <release> <out>
@@ -237,5 +242,62 @@ KEOF
     cat "$tmp/out" "$tmp/err"
     false
   fi
+  rm -rf "$tmp"
+}
+
+@test "a hook restored into another namespace releases claims only in the current namespace" {
+  tmp=$(mktemp -d)
+  write_fake_kubectl "$tmp"
+  render_release_hook vm-instance-old "$tmp/hook.sh"
+  export KLOG="$tmp/calls" CLAIMS="$tmp/claims"
+  mkdir "$CLAIMS"
+  printf 'vm-instance-old' > "$CLAIMS/vm-disk-a"
+  printf 'vm-instance-old' > "$CLAIMS/vm-disk-b"
+  export BEFORE_PATCH="printf vm-instance-new > '$CLAIMS/vm-disk-a'"
+
+  mv "$tmp/kubectl" "$tmp/kubectl-base"
+  cat > "$tmp/kubectl" <<'KEOF'
+#!/bin/sh
+echo "$*" >> "$KLOG.namespace"
+ns=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = -n ]; then ns=$arg; fi
+  prev=$arg
+done
+if [ "$ns" != tenant-restored ]; then
+  echo "Error from server (Forbidden): persistentvolumeclaims is forbidden" >&2
+  exit 1
+fi
+exec "${0}-base" "$@"
+KEOF
+  chmod 0755 "$tmp/kubectl"
+
+  rc=0
+  NAMESPACE=tenant-restored PATH="$tmp:$PATH" sh -e "$tmp/hook.sh" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: hook exited $rc in the restored namespace"
+    cat "$tmp/out" "$tmp/err"
+    false
+  fi
+  if [ -s "$CLAIMS/vm-disk-b" ]; then
+    echo "FAIL: vm-disk-b still carries its volume group"
+    false
+  fi
+  if [ "$(cat "$CLAIMS/vm-disk-a")" != vm-instance-new ]; then
+    echo "FAIL: another VM's group was removed"
+    false
+  fi
+  if [ "$(wc -l < "$KLOG.namespace")" -ne 4 ]; then
+    echo "FAIL: expected list, two patches and one read"
+    cat "$KLOG.namespace"
+    false
+  fi
+  while IFS= read -r call; do
+    case " $call " in
+      *" -n tenant-restored "*) ;;
+      *) echo "FAIL: unexpected namespace in: $call"; false ;;
+    esac
+  done < "$KLOG.namespace"
   rm -rf "$tmp"
 }

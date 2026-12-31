@@ -23,10 +23,10 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: 'kubectl get persistentvolumeclaims -n tenant-test -l velero\.io/volume-group=vm-instance-win -o name'
+          pattern: 'kubectl get persistentvolumeclaims -n "\${NAMESPACE}" -l velero\.io/volume-group=vm-instance-win -o name'
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: 'kubectl patch "\$claim" -n tenant-test --type=json -p ''\[\{"op":"test","path":"/metadata/labels/velero.io~1volume-group","value":"vm-instance-win"\},\{"op":"remove","path":"/metadata/labels/velero.io~1volume-group"\}\]'''
+          pattern: 'kubectl patch "\$claim" -n "\${NAMESPACE}" --type=json -p ''\[\{"op":"test","path":"/metadata/labels/velero.io~1volume-group","value":"vm-instance-win"\},\{"op":"remove","path":"/metadata/labels/velero.io~1volume-group"\}\]'''
 
   - it: lets the hook list and patch claims it cannot name in advance
     documentSelector: {path: kind, value: Role}
@@ -65,3 +65,20 @@ tests:
       - equal:
           path: spec.template.metadata.labels["policy.cozystack.io/allow-to-apiserver"]
           value: "true"
+
+  - it: takes the namespace from the pod running the stored hook
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'tenant-test'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'kubectl get "\$claim" -n "\${NAMESPACE}" -o jsonpath='
