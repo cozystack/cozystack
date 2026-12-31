@@ -76,6 +76,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-unpin
     namespace: {{ .Release.Namespace }}
+{{- if include "kubernetes-nodes.ciliumPolicies" . }}
 ---
 {{- /* The tenant-root chart installs a default-deny egress policy on every pod
        in the tenant namespace; allow this Job to reach the management-cluster
@@ -99,6 +100,7 @@ spec:
   egress:
     - toEntities:
         - kube-apiserver
+{{- end }}
 ---
 apiVersion: batch/v1
 kind: Job
