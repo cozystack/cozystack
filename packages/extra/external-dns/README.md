@@ -4,14 +4,14 @@
 
 ### Common parameters
 
-| Name               | Description                                                                                                                                      | Type       | Value         |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- | ------------- |
-| `provider`         | DNS provider name.                                                                                                                               | `string`   | `{}`          |
-| `domainFilters`    | List of domains this external-dns instance can manage. Each must be a DNS name such as `example.com`, optionally with a leading or trailing dot. | `[]string` | `[]`          |
-| `policy`           | How DNS records are synchronized.                                                                                                                | `string`   | `upsert-only` |
-| `extraArgs`        | Extra arguments for external-dns, each passed to it as written.                                                                                  | `[]string` | `[]`          |
-| `gatewayAPI`       | Enable Gateway API HTTPRoute and TLSRoute as sources for DNS records.                                                                            | `bool`     | `false`       |
-| `annotationPrefix` | Custom annotation prefix for external-dns (useful for running multiple instances): a DNS name followed by `/`, such as `dns.example.com/`.       | `string`   | `""`          |
+| Name               | Description                                                                                                                                          | Type       | Value         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------- |
+| `provider`         | DNS provider name.                                                                                                                                   | `string`   | `{}`          |
+| `domainFilters`    | List of domains this external-dns instance can manage. Each must be a DNS name such as `example.com`, optionally with a leading or trailing dot.     | `[]string` | `[]`          |
+| `policy`           | How DNS records are synchronized.                                                                                                                    | `string`   | `upsert-only` |
+| `extraArgs`        | Extra arguments for external-dns, each passed to it as written.                                                                                      | `[]string` | `[]`          |
+| `gatewayAPI`       | Enable Gateway API HTTPRoute and TLSRoute as sources for DNS records. Has an effect only when the tenant has a Gateway, its own or an inherited one. | `bool`     | `false`       |
+| `annotationPrefix` | Custom annotation prefix for external-dns (useful for running multiple instances): a DNS name followed by `/`, such as `dns.example.com/`.           | `string`   | `""`          |
 
 
 ### Cloudflare

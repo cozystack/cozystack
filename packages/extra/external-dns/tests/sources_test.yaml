@@ -14,10 +14,90 @@ tests:
           path: spec.values.external-dns.sources
           value: [ingress]
 
-  - it: adds the Gateway API route sources when gatewayAPI is on
+  - it: ignores the Gateway of the tenant while gatewayAPI is off
+    set:
+      _namespace:
+        gateway: tenant-root
+    asserts:
+      - equal:
+          path: spec.values.external-dns.sources
+          value: [ingress]
+      - notExists:
+          path: spec.values.external-dns.gatewayNamespace
+      - notExists:
+          path: spec.values.external-dns.fullnameOverride
+
+  - it: reads routes, and Gateways only in the namespace of the one that serves the tenant
+    release:
+      name: external-dns
+      namespace: tenant-a
     set:
       gatewayAPI: true
+      _namespace:
+        gateway: tenant-root
     asserts:
       - equal:
           path: spec.values.external-dns.sources
           value: [ingress, gateway-httproute, gateway-tlsroute]
+      - equal:
+          path: spec.values.external-dns.gatewayNamespace
+          value: tenant-root
+      - equal:
+          path: spec.values.external-dns.fullnameOverride
+          value: tenant-a-external-dns-4acb75a5
+
+  - it: names the RBAC of a second tenant with the same release name differently
+    release:
+      name: external-dns
+      namespace: tenant-b
+    set:
+      gatewayAPI: true
+      _namespace:
+        gateway: tenant-root
+    asserts:
+      - equal:
+          path: spec.values.external-dns.gatewayNamespace
+          value: tenant-root
+      - equal:
+          path: spec.values.external-dns.fullnameOverride
+          value: tenant-b-external-dns-0b1def4b
+
+  - it: keeps the RBAC name unique and within 63 characters for a long tenant namespace
+    release:
+      name: external-dns
+      namespace: tenant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    set:
+      gatewayAPI: true
+      _namespace:
+        gateway: tenant-root
+    asserts:
+      - equal:
+          path: spec.values.external-dns.fullnameOverride
+          value: tenant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-13774fa2
+
+  - it: leaves the Gateway API sources off when the tenant has no Gateway
+    set:
+      gatewayAPI: true
+      _namespace:
+        gateway: ""
+    asserts:
+      - equal:
+          path: spec.values.external-dns.sources
+          value: [ingress]
+      - notExists:
+          path: spec.values.external-dns.gatewayNamespace
+
+  - it: does not repeat a gateway namespace already set through extraArgs
+    set:
+      gatewayAPI: true
+      extraArgs: ["--gateway-namespace=tenant-a"]
+      _namespace:
+        gateway: tenant-a
+    asserts:
+      - equal:
+          path: spec.values.external-dns.sources
+          value: [ingress, gateway-httproute, gateway-tlsroute]
+      - notExists:
+          path: spec.values.external-dns.gatewayNamespace
+      - notExists:
+          path: spec.values.external-dns.fullnameOverride

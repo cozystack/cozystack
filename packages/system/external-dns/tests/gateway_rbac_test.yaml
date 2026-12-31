@@ -1,0 +1,97 @@
+suite: external-dns access to a Gateway in another namespace
+templates:
+  - charts/external-dns/templates/clusterrole.yaml
+  - charts/external-dns/templates/clusterrolebinding.yaml
+  - charts/external-dns/templates/deployment.yaml
+
+release:
+  name: external-dns-system
+  namespace: tenant-a
+
+# The values the tenant application hands on when a Gateway serves the tenant.
+set:
+  external-dns:
+    namespaced: true
+    provider:
+      name: inmemory
+    sources: [ingress, gateway-httproute, gateway-tlsroute]
+    gatewayNamespace: tenant-root
+    fullnameOverride: tenant-a-external-dns-0a1b2c3d
+
+tests:
+  - it: limits the Gateway informer to the namespace of the Gateway
+    template: charts/external-dns/templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace=tenant-a
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --gateway-namespace=tenant-root
+
+  - it: grants reading Gateways in that namespace only
+    template: charts/external-dns/templates/clusterrole.yaml
+    documentSelector:
+      path: metadata.name
+      value: tenant-a-external-dns-0a1b2c3d-gateway
+    asserts:
+      - isKind:
+          of: Role
+      - equal:
+          path: metadata.namespace
+          value: tenant-root
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [gateway.networking.k8s.io]
+              resources: [gateways]
+              verbs: [get, watch, list]
+
+  # The Gateway sources start a Namespace informer whatever namespaces they are
+  # limited to, and external-dns exits when it does not sync
+  # (kubernetes-sigs/external-dns#6815). Namespaces are cluster-scoped, so only
+  # a ClusterRole can grant it.
+  - it: grants listing namespaces and nothing else cluster-wide
+    template: charts/external-dns/templates/clusterrole.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: metadata.name
+          value: tenant-a-external-dns-0a1b2c3d-namespaces
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [namespaces]
+              verbs: [get, watch, list]
+
+  - it: binds both to the ServiceAccount in the tenant namespace
+    template: charts/external-dns/templates/clusterrolebinding.yaml
+    documentSelector:
+      path: metadata.name
+      value: tenant-a-external-dns-0a1b2c3d-gateway
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: tenant-root
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: tenant-a-external-dns-0a1b2c3d
+              namespace: tenant-a
+
+  - it: binds the namespace read to the same ServiceAccount
+    template: charts/external-dns/templates/clusterrolebinding.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: tenant-a-external-dns-0a1b2c3d-namespaces
+      - equal:
+          path: subjects[0].namespace
+          value: tenant-a
