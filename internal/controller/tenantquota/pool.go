@@ -40,6 +40,7 @@ import (
 	"sort"
 	"strings"
 
+	"gopkg.in/inf.v0"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	quota "k8s.io/apiserver/pkg/quota/v1"
@@ -228,11 +229,22 @@ func ScaleResourceList(rl corev1.ResourceList, percent int64) corev1.ResourceLis
 	if percent == 100 || len(rl) == 0 {
 		return rl.DeepCopy()
 	}
+	// percent/100 as a decimal: the product overflows the int64 milli-value
+	// arithmetic byte budgets reach at about 70Ti, where it wrapped around to a
+	// negative pool.
+	ratio := inf.NewDec(percent, 2)
 	out := make(corev1.ResourceList, len(rl))
 	for name, qty := range rl {
-		// MilliValue keeps sub-unit precision (e.g. CPU millicores) intact.
-		milli := qty.MilliValue() * percent / 100
-		out[name] = *resource.NewMilliQuantity(milli, qty.Format)
+		// Round the input up to milli precision first: the old milli-value path
+		// rounded up (ceil) before scaling, so sub-milli remainders are charged
+		// conservatively and the scaled pool matches the pre-buffer behaviour
+		// (e.g. a 10-cpu pool with an 8.999999999 remainder scales to 10800m at
+		// 120%, not 10799m). Then scale and truncate the product back to milli,
+		// all on a fresh decimal so the caller's ResourceList is untouched.
+		dec := new(inf.Dec).Round(qty.AsDec(), 3, inf.RoundCeil)
+		dec.Mul(dec, ratio)
+		dec.Round(dec, 3, inf.RoundDown)
+		out[name] = *resource.NewDecimalQuantity(*dec, qty.Format)
 	}
 	return out
 }
