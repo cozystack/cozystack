@@ -67,4 +67,8 @@ spec:
   dependsOn:
   - name: {{ .Release.Name }}-monitoring-agents
     namespace: {{ .Release.Namespace }}
+  {{- if .Values.addons.certManager.enabled }}
+  - name: {{ .Release.Name }}-cert-manager
+    namespace: {{ .Release.Namespace }}
+  {{- end }}
 {{- end }}
