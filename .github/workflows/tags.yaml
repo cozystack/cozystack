@@ -774,7 +774,7 @@ jobs:
 
       # Read-only token for the AI step. Minting a separate scoped token
       # means the Generate changelog using AI step cannot push branches,
-      # open PRs, or mutate any repository even with --allow-all-tools,
+      # open PRs, or mutate any repository with this token,
       # regardless of whether the agent follows the prompt's instructions.
       - name: Generate read-only GitHub App token
         id: app-token-read
@@ -866,31 +866,40 @@ jobs:
             echo "at_tag=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Setup Node.js
-        if: steps.check_changelog.outputs.exists == 'false' && steps.check_changelog.outputs.at_tag == 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-
-      - name: Install GitHub Copilot CLI
-        if: steps.check_changelog.outputs.exists == 'false' && steps.check_changelog.outputs.at_tag == 'false'
-        run: npm i -g @github/copilot
+      - name: Load changelog helpers
+        id: changelog_tools
+        uses: cozystack/release-tools/.github/actions/changelog@3580e24694a4fd996ae809e4ffe4cf3ffab17641
 
       - name: Generate changelog using AI
+        id: generate
         if: steps.check_changelog.outputs.exists == 'false' && steps.check_changelog.outputs.at_tag == 'false'
-        timeout-minutes: 30
+        timeout-minutes: ${{ endsWith(steps.tag.outputs.version, '.0') && 62 || 32 }}
+        uses: cozystack/release-tools/.github/actions/changelog@3580e24694a4fd996ae809e4ffe4cf3ffab17641
         env:
-          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
-          GH_TOKEN: ${{ steps.app-token-read.outputs.token }}
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          copilot \
-            --prompt "Generate the release changelog for tag v${VERSION}. The repository is checked out at the v${VERSION} tag commit. Use v${VERSION} as the upper bound when comparing against the previous version — never use HEAD, because if the tag is missing locally HEAD may diverge from the release commit. Follow the instructions in @docs/agents/changelog.md exactly, including the 'Scope and boundaries' section at the top. Your deliverable is the single file docs/changelogs/v${VERSION}.md — write it and exit; this workflow handles branching, committing, pushing, and opening the PR." \
-            --allow-all-tools --allow-all-paths < /dev/null
+          CHANGELOG_MODEL: ${{ vars.CHANGELOG_MODEL }}
+          CHANGELOG_REASONING_EFFORT: ${{ vars.CHANGELOG_REASONING_EFFORT }}
+          CHANGELOG_REVIEW_MODEL: ${{ vars.CHANGELOG_REVIEW_MODEL }}
+          CHANGELOG_REVIEW_REASONING_EFFORT: ${{ vars.CHANGELOG_REVIEW_REASONING_EFFORT }}
+          CHANGELOG_DEBUG_DIR: ${{ runner.temp }}/changelog-debug-v${{ steps.tag.outputs.version }}
+        with:
+          version: ${{ steps.tag.outputs.version }}
+          upper: v${{ steps.tag.outputs.version }}
+          read-token: ${{ steps.app-token-read.outputs.token }}
+          copilot-token: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+
+      - name: Upload changelog diagnostics
+        if: always() && (steps.generate.outcome == 'success' || steps.generate.outcome == 'failure')
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changelog-debug-v${{ steps.tag.outputs.version }}
+          path: ${{ runner.temp }}/changelog-debug-v${{ steps.tag.outputs.version }}
+          retention-days: 7
 
       - name: Create changelog branch and commit
         if: steps.check_changelog.outputs.exists == 'false'
         env:
+          CHANGELOG_TOOLS: ${{ steps.changelog_tools.outputs.root }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
@@ -907,10 +916,10 @@ jobs:
             exit 1
           fi
           # Same validator promote-rc uses: a ported file came from the tag and a
-          # generated one from a step allowed to fail, so neither has been checked
+          # generated one from the action, so neither has been checked
           # here. update-releasenotes.yaml will push whatever this PR merges into
           # the published release body, so a fragment must not get that far.
-          if ! REASON="$(hack/validate-changelog.sh "$CHANGELOG_FILE" "${VERSION}" 2>&1)"; then
+          if ! REASON="$("$CHANGELOG_TOOLS/hack/validate-changelog.sh" "$CHANGELOG_FILE" "${VERSION}" 2>&1)"; then
             echo "::error::Changelog file $CHANGELOG_FILE is not usable: ${REASON}"
             exit 1
           fi

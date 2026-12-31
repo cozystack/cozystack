@@ -321,8 +321,6 @@ Its contributor onboarding, `contributors/README.md`, restates this repository's
 
 The rest of the organisation's repositories do not restate anything this one owns: they are either consumed by it or independent of it, so a change here does not reach them.
 
-The release process keeps a **separate** list of repositories, in [`changelog.md`](./changelog.md), checked for tags cut during a release window. That list exists to assemble release notes; this one exists to catch code coupling. They overlap but are not interchangeable, and neither replaces the other.
-
 ## New Tests and Checks
 
 A test proves something only if it can fail. Before committing a test that covers a change in behaviour, see it fail without that change: revert the fix, or break the one line the test is about, and run it. A test that pins behaviour which is not changing has no change to revert: a `FIXME(#N)` test pinning a known bug (rule 5 of [Test first, failure path first](./overview.md#test-first-failure-path-first)), or a test written before a refactor to hold what the refactor must keep. Such a test shows it can fail by mutating the behaviour it pins. Either way, put the result in the commit body as one line, with what was reverted or mutated and the failure message. This is the line on how the change was tested that [What Goes in the Commit](#what-goes-in-the-commit-what-goes-in-the-pr-body) asks for, and the one place where the body says how. A test that stays green under that revert or mutation checks nothing and blocks the PR.

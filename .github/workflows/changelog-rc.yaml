@@ -185,18 +185,9 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      # The rc staging branch predates this change and does not carry
-      # hack/validate-changelog.sh. Overlay the current tooling from the dispatch
-      # ref, exactly as promote-rc and changelog-generate do. Gitignored.
-      - name: Checkout release tooling from the dispatch ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.ref_name }}
-          path: .release-tooling
-          sparse-checkout: |
-            hack
-            docs/agents
-          persist-credentials: false
+      - name: Load changelog helpers
+        id: changelog_tools
+        uses: cozystack/release-tools/.github/actions/changelog@3580e24694a4fd996ae809e4ffe4cf3ffab17641
 
       - name: Download changelog artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -209,9 +200,10 @@ jobs:
       # Same script the reusable workflow's Verify step and open-pr use.
       - name: Verify changelog on disk
         env:
+          CHANGELOG_TOOLS: ${{ steps.changelog_tools.outputs.root }}
           STABLE_VERSION: ${{ needs.parse.outputs.stable_version }}
         run: |
-          .release-tooling/hack/validate-changelog.sh "docs/changelogs/v${STABLE_VERSION}.md" "${STABLE_VERSION}"
+          "$CHANGELOG_TOOLS/hack/validate-changelog.sh" "docs/changelogs/v${STABLE_VERSION}.md" "${STABLE_VERSION}"
 
       # Compare-before-push idempotency: if release-X.Y.Z-rc.N already carries an
       # identical docs/changelogs/vX.Y.Z.md, `git diff --cached --quiet` sees no

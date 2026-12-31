@@ -2,7 +2,7 @@
 
 ### Where the canonical process lives
 
-[`agents/changelog.md`](../agents/changelog.md) is the source of truth. Read it end-to-end before generating; do not infer the process from past commits or memory. The CI runs it under Copilot via the reusable `changelog-generate.yaml` — called by `promote-rc.yaml::changelog` at promote time and by the optional `changelog-rc.yaml` at rc time — and, as a backstop, `tags.yaml::generate-changelog`; locally the same prompt is replayable by following the doc directly.
+Follow [the local instructions](../agents/changelog.md) to run the same generator as the release workflows. The pinned release-tools action supplies the [prompt](https://github.com/cozystack/release-tools/blob/main/prompts/generate.md) and validator. Review the draft against the checks below.
 
 ### Common changelog failure modes
 
@@ -19,7 +19,7 @@ grep -E 'backport #[0-9]+' docs/changelogs/v<new>.md | grep -v '#[0-9]*, backpor
 
 Output should be empty.
 
-**3. Wrong PR author.** The squash-merge commit's author is whoever clicked "Merge" — not the person who wrote the code. **Always** resolve via `gh pr view <N> --json author --jq .author.login`, never `git log --format=%an`. This bites hardest for website-repo entries where the same merger handles most PRs.
+**3. Wrong PR author.** The squash-merge commit's author is whoever clicked "Merge" — not the person who wrote the code. **Always** resolve via `gh pr view <N> --json author --jq .author.login`, never `git log --format=%an`.
 
 **4. Superseding patch, stale changelog.** Tags are write-once, so a critical fix after `vX.Y.Z` ships as the next patch `vX.Y.(Z+1)` rather than moving the tag. If a changelog PR already exists for a tag you are superseding, the changelog work transfers to the new patch. Compare `git log <prev>..<new>` against what the existing `changelog-vX.Y.Z` branch already documents; only add/remove the deltas. If the only new commits are CI-internal or a revert of a feature that never reached a stable tag, no changelog edit is needed.
 
@@ -77,18 +77,12 @@ grep -oE 'https://[^)" ]+' docs/changelogs/$NEW.md | sort -u | xargs -P 10 -I{} 
   if [ "$code" != "200" ]; then echo "$code {}"; fi
 '
 
-# E. Website PR authors are PR authors, not commit authors
-grep -oE 'cozystack/website#[0-9]+' docs/changelogs/$NEW.md | sort -u | sed 's|cozystack/website#||' | while read n; do
-  pr_author=$(gh pr view $n --repo cozystack/website --json author --jq .author.login)
-  echo "website#$n -> @$pr_author"
-done
-
-# F. Working tree clean except for the changelog
+# E. Working tree clean except for the changelog
 git status --porcelain | grep -v "docs/changelogs/$NEW.md"
 # Should output nothing.
 ```
 
-Ship criterion: every chart bump surfaced, no issue-cited-as-PR, no 404 URLs, every website entry attributed via `gh pr view` (not commit author), `git status` shows only the changelog.
+Ship criterion: every chart bump surfaced, no issue-cited-as-PR, no 404 URLs, `git status` shows only the changelog.
 
 ### Cozystack-specific URL quirks
 

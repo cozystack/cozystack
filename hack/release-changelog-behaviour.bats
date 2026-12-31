@@ -9,11 +9,7 @@
 #
 # What is genuinely covered:
 #
-#   * hack/changelog-preserve.sh against real remotes — a branch that exists, one
-#     that does not, one with no changelog, one with an empty changelog, and the
-#     full force-push cycle promote actually performs.
-#   * hack/validate-changelog.sh against every current-era changelog in the tree
-#     plus hand-built truncated / wrong-version / whitespace inputs.
+#   * The generation outcome gate, including drafts left by failed reviews.
 #   * The github-script steps that set a release body, finalize's and
 #     update-releasenotes', taken verbatim from the workflows and run under node
 #     against fixture trees.
@@ -35,10 +31,7 @@
 load test_helper
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)"
-PRESERVE="$REPO_ROOT/hack/changelog-preserve.sh"
-VALIDATE="$REPO_ROOT/hack/validate-changelog.sh"
 PARSE_RC="$REPO_ROOT/hack/parse-rc-tag.sh"
-SELECT="$REPO_ROOT/hack/select-changelog-source.sh"
 PROMOTE="$REPO_ROOT/.github/workflows/promote-rc.yaml"
 FINALIZE="$REPO_ROOT/.github/workflows/pull-requests-release.yaml"
 SYNC="$REPO_ROOT/.github/workflows/update-releasenotes.yaml"
@@ -70,29 +63,6 @@ code_lines() {
   [ "$rc" -le 1 ]
 }
 
-# A bare "remote" plus a working clone, wired the way promote-rc.yaml sees them.
-# Everything lives under one temp dir the caller removes.
-make_fixture() {
-  root="$1"
-  mkdir -p "$root/remote" "$root/work"
-  git init -q --bare "$root/remote"
-  git init -q "$root/work"
-  (
-    cd "$root/work"
-    git config user.email ci@example.invalid
-    git config user.name  CI
-    git config commit.gpgsign false
-    git remote add origin "$root/remote"
-    mkdir -p docs/changelogs
-    echo "seed" > README.md
-    git add -A
-    git commit -qm "seed"
-    git push -q origin HEAD:refs/heads/main
-  )
-}
-
-# A changelog that hack/validate-changelog.sh accepts, so fixtures exercise the
-# preserve path rather than tripping validation for unrelated reasons.
 write_changelog() {
   dest="$1"; version="$2"
   mkdir -p "$(dirname "$dest")"
@@ -110,23 +80,6 @@ Fixture changelog.
 * **Something**: description ([**@someone**](https://github.com/someone) in #1).
 
 **Full Changelog**: https://github.com/cozystack/cozystack/compare/v1.0.0...v${version}
-EOF
-}
-
-# A changelog that hack/validate-changelog.sh REJECTS: header + release-link
-# comment but no '## ' section and no compare link — the realistic shape of a
-# truncated AI run or a botched hand-commit.
-write_invalid_changelog() {
-  dest="$1"; version="$2"
-  mkdir -p "$(dirname "$dest")"
-  cat > "$dest" <<EOF
-<!--
-https://github.com/cozystack/cozystack/releases/tag/v${version}
--->
-
-# v${version} (2026-07-24)
-
-Truncated fixture — no sections, no compare link.
 EOF
 }
 
@@ -263,241 +216,22 @@ rc_branch=release-1.6.0-rc.2"
   done
 }
 
-@test "preserve: rescues a hand-written changelog from an existing staging branch" {
-  tmp="$(mktemp -d)"
-  make_fixture "$tmp"
-
-  # A maintainer commits a changelog onto release-1.6.0 — the documented recovery
-  # when generation fails.
-  (
-    cd "$tmp/work"
-    git checkout -qb release-1.6.0
-    write_changelog docs/changelogs/v1.6.0.md 1.6.0
-    echo "HAND-WRITTEN MARKER" >> docs/changelogs/v1.6.0.md
-    git add -A && git commit -qm "hand-written changelog"
-    git push -q origin HEAD:refs/heads/release-1.6.0
-    git checkout -q main
-    rm -f docs/changelogs/v1.6.0.md
-  )
-
-  out="$tmp/preserved.md"
-  ( cd "$tmp/work" && "$PRESERVE" release-1.6.0 1.6.0 "$out" ) || {
-    echo "preserve reported nothing to preserve, but the branch has a changelog" >&2
-    exit 1
-  }
-  [ -s "$out" ] || { echo "preserve exited 0 but wrote no file" >&2; exit 1; }
-  grep -q 'HAND-WRITTEN MARKER' "$out" || {
-    echo "preserved file is not the maintainer's version" >&2; exit 1; }
-  rm -rf "$tmp"
-}
-
-@test "preserve: survives promote's full force-push rebuild cycle" {
-  tmp="$(mktemp -d)"
-  make_fixture "$tmp"
-
-  (
-    cd "$tmp/work"
-    git checkout -qb release-1.6.0
-    write_changelog docs/changelogs/v1.6.0.md 1.6.0
-    echo "HAND-WRITTEN MARKER" >> docs/changelogs/v1.6.0.md
-    git add -A && git commit -qm "hand-written changelog"
-    git push -q origin HEAD:refs/heads/release-1.6.0
-    git checkout -q main
-    rm -f docs/changelogs/v1.6.0.md
-  )
-
-  # Replay the exact sequence from `Prepare stable branch`: preserve, reset the
-  # branch onto the rc tree (-B), restore, commit, force-push.
-  (
-    cd "$tmp/work"
-    PRESERVED="$(mktemp)"
-    if "$PRESERVE" release-1.6.0 1.6.0 "$PRESERVED"; then :; else PRESERVED=""; fi
-    git checkout -qB release-1.6.0 main
-    if [ -n "$PRESERVED" ]; then
-      mkdir -p docs/changelogs
-      cp "$PRESERVED" docs/changelogs/v1.6.0.md
-    fi
-    git add -A
-    git commit -qm "Prepare release v1.6.0" || true
-    git push -qf origin HEAD:refs/heads/release-1.6.0
-  )
-
-  # The maintainer's file must still be on the rebuilt remote branch.
-  content="$( cd "$tmp/work" && git fetch -q origin release-1.6.0 && git show FETCH_HEAD:docs/changelogs/v1.6.0.md )"
-  printf '%s\n' "$content" | grep -q 'HAND-WRITTEN MARKER' || {
-    echo "The force-push rebuild destroyed the hand-written changelog — the exact" >&2
-    echo "regression the preserve step exists to prevent." >&2
-    exit 1
-  }
-  rm -rf "$tmp"
-}
-
-@test "preserve: reports nothing to preserve for absent branch, absent file, empty file" {
-  tmp="$(mktemp -d)"
-  make_fixture "$tmp"
-
-  # No such branch — the ordinary first-promotion case.
-  ( cd "$tmp/work" && "$PRESERVE" release-9.9.9 9.9.9 "$tmp/a.md" ) && {
-    echo "preserve claimed success for a branch that does not exist" >&2; exit 1; }
-  [ ! -f "$tmp/a.md" ] || { echo "preserve wrote a file for a missing branch" >&2; exit 1; }
-
-  # Branch exists, carries no changelog.
-  (
-    cd "$tmp/work"
-    git checkout -qb release-1.7.0
-    echo x > other.txt && git add -A && git commit -qm "no changelog"
-    git push -q origin HEAD:refs/heads/release-1.7.0
-    git checkout -q main
-  )
-  ( cd "$tmp/work" && "$PRESERVE" release-1.7.0 1.7.0 "$tmp/b.md" ) && {
-    echo "preserve claimed success for a branch with no changelog" >&2; exit 1; }
-
-  # Branch exists, changelog is empty — must NOT be preserved, or it would
-  # suppress generation while being useless as release notes.
-  (
-    cd "$tmp/work"
-    git checkout -q release-1.7.0
-    mkdir -p docs/changelogs && : > docs/changelogs/v1.7.0.md
-    git add -A && git commit -qm "empty changelog"
-    git push -qf origin HEAD:refs/heads/release-1.7.0
-    git checkout -q main
-  )
-  ( cd "$tmp/work" && "$PRESERVE" release-1.7.0 1.7.0 "$tmp/c.md" ) && {
-    echo "preserve carried over an EMPTY changelog; it would suppress generation" >&2
-    echo "and then publish as blank release notes." >&2
-    exit 1
-  }
-  [ ! -f "$tmp/c.md" ] || { echo "preserve left an empty artefact behind" >&2; exit 1; }
-  rm -rf "$tmp"
-  return 0
-}
-
-@test "pickup: changelog-preserve.sh fetches an rc-time changelog from the rc staging branch" {
-  tmp="$(mktemp -d)"
-  make_fixture "$tmp"
-
-  # changelog-rc.yaml committed the changelog onto the rc staging branch
-  # release-1.6.0-rc.2 at rc time (docs/changelogs/vX.Y.Z.md — the stable name).
-  (
-    cd "$tmp/work"
-    git checkout -qb release-1.6.0-rc.2
-    write_changelog docs/changelogs/v1.6.0.md 1.6.0
-    echo "RC-TIME MARKER" >> docs/changelogs/v1.6.0.md
-    git add -A && git commit -qm "docs: add changelog for v1.6.0"
-    git push -q origin HEAD:refs/heads/release-1.6.0-rc.2
-    git checkout -q main
-    rm -f docs/changelogs/v1.6.0.md
-  )
-
-  # The generation core (changelog-generate.yaml) does exactly this to COPY the
-  # rc-time changelog into the deliverable path instead of regenerating it — it
-  # runs `mkdir -p docs/changelogs` first (git prunes the emptied dir on the
-  # `checkout main` above), so mirror that.
-  out="$tmp/work/docs/changelogs/v1.6.0.md"
-  ( cd "$tmp/work" && mkdir -p docs/changelogs && "$PRESERVE" release-1.6.0-rc.2 1.6.0 docs/changelogs/v1.6.0.md ) || {
-    echo "pickup reported nothing to fetch, but the rc staging branch has a changelog" >&2
-    exit 1
-  }
-  [ -s "$out" ] || { echo "pickup exited 0 but wrote no file" >&2; exit 1; }
-  grep -q 'RC-TIME MARKER' "$out" || {
-    echo "picked-up file is not the rc-time changelog" >&2; exit 1; }
-  # And it must be publishable — the generation core validates it next.
-  "$VALIDATE" "$out" 1.6.0 >/dev/null 2>&1 || {
-    echo "picked-up changelog does not pass the validator" >&2; exit 1; }
-  rm -rf "$tmp"
-}
-
-# hack/select-changelog-source.sh is the validate-then-fall-through the reusable
-# core delegates to. Execute it for real against the three cases that matter, so a
-# regression (e.g. dropping a validation, or letting an invalid source win) is
-# caught by outcome rather than by a grep that a dead block could satisfy.
-@test "select-source: a valid rc-tag-tree changelog wins over the staging branch" {
-  tmp="$(mktemp -d)"
-  make_fixture "$tmp"
-
-  # A DIFFERENT valid changelog on the rc staging branch, to prove the tag tree wins.
-  (
-    cd "$tmp/work"
-    git checkout -qb release-1.6.0-rc.2
-    write_changelog docs/changelogs/v1.6.0.md 1.6.0
-    echo "BRANCH MARKER" >> docs/changelogs/v1.6.0.md
-    git add -A && git commit -qm "branch changelog"
-    git push -q origin HEAD:refs/heads/release-1.6.0-rc.2
-    git checkout -q main
-    rm -f docs/changelogs/v1.6.0.md
-  )
-  # A valid changelog in the working tree (the rc tag tree).
-  ( cd "$tmp/work" && write_changelog docs/changelogs/v1.6.0.md 1.6.0 && echo "TAG-TREE MARKER" >> docs/changelogs/v1.6.0.md )
-
-  out="$( cd "$tmp/work" && "$SELECT" 1.6.0 release-1.6.0-rc.2 )" || { echo "select-source failed" >&2; exit 1; }
-  src="$(printf '%s\n' "$out" | sed -n 's/^source=//p' | tail -n1)"
-  [ "$src" = rc-tag ] || {
-    echo "expected source=rc-tag; got '$src'. Full output:" >&2; printf '%s\n' "$out" | sed 's/^/  /' >&2; exit 1; }
-  grep -q 'TAG-TREE MARKER' "$tmp/work/docs/changelogs/v1.6.0.md" || {
-    echo "the rc-tag-tree changelog was not the one selected" >&2; exit 1; }
-  rm -rf "$tmp"
-}
-
-@test "select-source: an invalid rc-tag-tree changelog falls through to a valid staging branch" {
-  tmp="$(mktemp -d)"
-  make_fixture "$tmp"
-
-  # A VALID changelog on the rc staging branch.
-  (
-    cd "$tmp/work"
-    git checkout -qb release-1.6.0-rc.2
-    write_changelog docs/changelogs/v1.6.0.md 1.6.0
-    echo "BRANCH MARKER" >> docs/changelogs/v1.6.0.md
-    git add -A && git commit -qm "branch changelog"
-    git push -q origin HEAD:refs/heads/release-1.6.0-rc.2
-    git checkout -q main
-    rm -f docs/changelogs/v1.6.0.md
-  )
-  # An INVALID changelog in the working tree — must be discarded, not win.
-  ( cd "$tmp/work" && write_invalid_changelog docs/changelogs/v1.6.0.md 1.6.0 )
-
-  out="$( cd "$tmp/work" && "$SELECT" 1.6.0 release-1.6.0-rc.2 )" || { echo "select-source failed" >&2; exit 1; }
-  src="$(printf '%s\n' "$out" | sed -n 's/^source=//p' | tail -n1)"
-  [ "$src" = rc-branch ] || {
-    echo "expected source=rc-branch (invalid tag tree must fall through); got '$src'." >&2
-    printf '%s\n' "$out" | sed 's/^/  /' >&2; exit 1; }
-  printf '%s\n' "$out" | grep -q '::warning::' || {
-    echo "no loud ::warning:: for the discarded invalid tag-tree changelog" >&2; exit 1; }
-  grep -q 'BRANCH MARKER' "$tmp/work/docs/changelogs/v1.6.0.md" || {
-    echo "the valid rc-staging-branch changelog was not copied into place" >&2; exit 1; }
-  rm -rf "$tmp"
-}
-
-@test "select-source: invalid in both the tag tree and the staging branch falls through to generate" {
-  tmp="$(mktemp -d)"
-  make_fixture "$tmp"
-
-  # An INVALID changelog on the rc staging branch.
-  (
-    cd "$tmp/work"
-    git checkout -qb release-1.6.0-rc.2
-    write_invalid_changelog docs/changelogs/v1.6.0.md 1.6.0
-    git add -A && git commit -qm "invalid branch changelog"
-    git push -q origin HEAD:refs/heads/release-1.6.0-rc.2
-    git checkout -q main
-    rm -f docs/changelogs/v1.6.0.md
-  )
-  # An INVALID changelog in the working tree too.
-  ( cd "$tmp/work" && write_invalid_changelog docs/changelogs/v1.6.0.md 1.6.0 )
-
-  out="$( cd "$tmp/work" && "$SELECT" 1.6.0 release-1.6.0-rc.2 )" || { echo "select-source failed" >&2; exit 1; }
-  src="$(printf '%s\n' "$out" | sed -n 's/^source=//p' | tail -n1)"
-  [ "$src" = none ] || {
-    echo "expected source=none (both invalid -> generate); got '$src'." >&2
-    printf '%s\n' "$out" | sed 's/^/  /' >&2; exit 1; }
-  # Both discards must be reported loudly.
-  [ "$(printf '%s\n' "$out" | grep -c '::warning::')" -eq 2 ] || {
-    echo "expected exactly two ::warning:: lines (one per discarded invalid source)." >&2
-    printf '%s\n' "$out" | sed 's/^/  /' >&2; exit 1; }
-  # The invalid file must not be left behind to poison a later step.
-  [ ! -f "$tmp/work/docs/changelogs/v1.6.0.md" ] || {
-    echo "an invalid changelog was left on disk instead of being discarded" >&2; exit 1; }
-  rm -rf "$tmp"
+@test "a failed generation cannot publish a draft that passes structural validation" {
+  export STABLE_VERSION=1.8.1
+  export CHANGELOG_TOOLS="$BATS_TEST_TMPDIR"
+  export GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output"
+  mkdir -p "$CHANGELOG_TOOLS/hack"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$CHANGELOG_TOOLS/hack/validate-changelog.sh"
+  chmod +x "$CHANGELOG_TOOLS/hack/validate-changelog.sh"
+  step="$(yq -r '.jobs.changelog.steps[] | select(.id == "changelog_status") | .run' "$REPO_ROOT/.github/workflows/changelog-generate.yaml")"
+  for pair in failure:false cancelled:false success:true skipped:true; do
+    : > "$GITHUB_OUTPUT"
+    GENERATION_OUTCOME="${pair%:*}" bash -eu -c "$step"
+    [ "$(cat "$GITHUB_OUTPUT")" = "present=${pair#*:}" ] || {
+      echo "${pair%:*} reported $(cat "$GITHUB_OUTPUT")" >&2
+      exit 1
+    }
+  done
 }
 
 # promote-rc.yaml's rc-tag parse is github-script (JS), so mirror its exact policy
