@@ -1,0 +1,156 @@
+suite: kubernetes API proxy behind the Gateway
+templates:
+  - templates/api-proxy.yaml
+  - templates/api-tlsroute.yaml
+
+release:
+  name: cozystack-api
+  namespace: cozy-system
+
+# Cilium's Envoy cannot complete a connection to an API server on its own
+# node when Cilium is chained behind kube-ovn (see templates/api-proxy.yaml).
+# A route pointed back at default/kubernetes still renders, attaches and
+# answers most requests, so these cases are what notices.
+
+tests:
+  - it: routes api.<host> to the proxy and grants the cross-namespace reference
+    set:
+      _cluster:
+        root-host: example.org
+        expose-services: "dashboard,api"
+        gateway-enabled: "true"
+    asserts:
+      - template: templates/api-tlsroute.yaml
+        equal:
+          path: spec.rules[0].backendRefs
+          value:
+            - name: kubernetes-api-proxy
+              namespace: cozy-system
+              port: 443
+      - template: templates/api-proxy.yaml
+        documentSelector:
+          path: kind
+          value: ReferenceGrant
+        equal:
+          path: spec
+          value:
+            from:
+              - group: gateway.networking.k8s.io
+                kind: TLSRoute
+                namespace: default
+            to:
+              - group: ""
+                kind: Service
+                name: kubernetes-api-proxy
+      - template: templates/api-proxy.yaml
+        documentSelector:
+          path: kind
+          value: ReferenceGrant
+        equal:
+          path: metadata.namespace
+          value: cozy-system
+      - template: templates/api-proxy.yaml
+        documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: spec.ports[0].port
+          value: 443
+
+  - it: runs the proxy as spread non-root pods on the pod network
+    template: templates/api-proxy.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      _cluster:
+        root-host: example.org
+        expose-services: "api"
+        gateway-enabled: "true"
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - equal:
+          path: spec.template.spec.hostNetwork
+          value: false
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].topologyKey
+          value: kubernetes.io/hostname
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --bind-address=0.0.0.0
+      # The first seed sets the port of every discovered API server.
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --endpoints=$(NODE_IP):6443,$(KUBERNETES_SERVICE_HOST):$(KUBERNETES_SERVICE_PORT)
+
+  - it: keeps a stopping proxy serving until its endpoint is removed
+    template: templates/api-proxy.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      _cluster:
+        root-host: example.org
+        expose-services: "api"
+        gateway-enabled: "true"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop
+          value:
+            sleep:
+              seconds: 10
+      # The sleep counts against the grace period.
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 30
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 0
+
+  - it: lets the proxy read EndpointSlices in default only
+    template: templates/api-proxy.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    set:
+      _cluster:
+        root-host: example.org
+        expose-services: "api"
+        gateway-enabled: "true"
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: default
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["discovery.k8s.io"]
+              resources: ["endpointslices"]
+              verbs: ["get", "list", "watch"]
+
+  - it: renders no proxy on the Ingress path
+    template: templates/api-proxy.yaml
+    set:
+      _cluster:
+        root-host: example.org
+        expose-services: "api"
+        gateway-enabled: "false"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no proxy when api is not exposed
+    template: templates/api-proxy.yaml
+    set:
+      _cluster:
+        root-host: example.org
+        expose-services: "dashboard"
+        gateway-enabled: "true"
+    asserts:
+      - hasDocuments:
+          count: 0

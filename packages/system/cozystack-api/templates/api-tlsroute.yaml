@@ -19,6 +19,8 @@ spec:
   - {{ printf "api.%s" $host | quote }}
   rules:
   - backendRefs:
-    - name: kubernetes
+    # Not default/kubernetes: see api-proxy.yaml.
+    - name: kubernetes-api-proxy
+      namespace: {{ .Release.Namespace }}
       port: 443
 {{- end }}

@@ -1,0 +1,209 @@
+{{- /*
+  This proxy looks redundant next to the "kubernetes" Service and is not.
+  Cilium's Envoy opens backend connections from a per-node ingress IP. Where
+  Cilium is chained behind kube-ovn, nothing routes that IP back to the node.
+  When Envoy picks the API server of its own node, the SYN-ACK is generated
+  locally, leaves through ovn0 and is dropped, because no OVN port owns the
+  address. With three control-plane nodes a third of the connections to
+  api.<host> time out. Pointing the route at a Service with a ClusterIP does
+  not help: Cilium replaces the ClusterIP with a node IP inside connect(), so
+  Envoy still dials the host network. A pod has an OVN port, so replies reach
+  it from every API server, its own node's included. The proxy forwards plain
+  TCP: TLS and client certificates are still handled by the API server.
+
+  Two costs cannot be ordered away inside this chart. Helm switches the route
+  without waiting for the Deployment, so api.<host> is down until the first
+  proxy pod is Ready, once per cluster, when the proxy is first installed. And
+  a connection lives in one proxy pod: when that pod stops, its open watches,
+  execs and log streams end and the client has to reconnect.
+*/}}
+{{- $exposeServices := splitList "," ((index .Values._cluster "expose-services") | default "") }}
+{{- $gatewayEnabled := (index .Values._cluster "gateway-enabled") | default "false" }}
+{{- if and (has "api" $exposeServices) (eq $gatewayEnabled "true") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubernetes-api-proxy
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubernetes-api-proxy
+  namespace: default
+rules:
+- apiGroups: ["discovery.k8s.io"]
+  resources: ["endpointslices"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kubernetes-api-proxy
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubernetes-api-proxy
+subjects:
+- kind: ServiceAccount
+  name: kubernetes-api-proxy
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubernetes-api-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: kubernetes-api-proxy
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: kubernetes-api-proxy
+  template:
+    metadata:
+      labels:
+        app: kubernetes-api-proxy
+    spec:
+      serviceAccountName: kubernetes-api-proxy
+      # Covers the preStop sleep plus the proxy's own 5s shutdown.
+      terminationGracePeriodSeconds: 30
+      # On the host network the proxy would sit where the replies get lost.
+      hostNetwork: false
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        # A drained node must not hold the replacement pod in Pending.
+        nodeTaintsPolicy: Honor
+        labelSelector:
+          matchLabels:
+            app: kubernetes-api-proxy
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: proxy
+        image: ghcr.io/lexfrei/extractedprism:v0.6.0@sha256:c620f1f1e161a64055c770c483f555a660b4c8578683b243c54f90c8da974dbd
+        args:
+        - --bind-address=0.0.0.0
+        - --bind-port=7445
+        - --health-port=7446
+        # Seeds for the first EndpointSlice read, after which the API servers
+        # are discovered. Order matters: discovery takes the port for every
+        # discovered address from the first entry, so the node address leads
+        # with 6443 even though it only answers on a control-plane node.
+        - --endpoints=$(NODE_IP):6443,$(KUBERNETES_SERVICE_HOST):$(KUBERNETES_SERVICE_PORT)
+        - --enable-discovery=true
+        # A failed dial closes the client connection, so an API server that
+        # went away has to be excluded in seconds rather than the default 20s.
+        - --health-interval=5s
+        - --health-timeout=2s
+        - --health-check=readyz
+        - --health-check-ca-file=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        - --health-check-token-file=/var/run/secrets/kubernetes.io/serviceaccount/token
+        env:
+        - name: NODE_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
+        ports:
+        - containerPort: 7445
+          name: proxy
+        - containerPort: 7446
+          name: health
+        # On SIGTERM the proxy closes its listener and every open connection at
+        # once (--drain-timeout covers removed API servers only), while Envoy
+        # keeps sending new connections until it sees the endpoint removed. The
+        # image has no shell; the native sleep is on by default since
+        # Kubernetes 1.30.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 10
+        # Every second, because the route already points here on first install.
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 1
+          failureThreshold: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kubernetes-api-proxy
+  namespace: {{ .Release.Namespace }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: kubernetes-api-proxy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kubernetes-api-proxy
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    app: kubernetes-api-proxy
+  ports:
+  - name: https
+    port: 443
+    protocol: TCP
+    targetPort: proxy
+---
+# The TLSRoute stays in default, where it already lives on installed clusters,
+# and a backend in another namespace is refused without this grant.
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: kubernetes-api-proxy
+  namespace: {{ .Release.Namespace }}
+spec:
+  from:
+  - group: gateway.networking.k8s.io
+    kind: TLSRoute
+    namespace: default
+  to:
+  - group: ""
+    kind: Service
+    name: kubernetes-api-proxy
+{{- end }}
