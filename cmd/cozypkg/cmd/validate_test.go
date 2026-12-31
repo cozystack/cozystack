@@ -394,6 +394,23 @@ spec:
 	}
 }
 
+func TestValidateRepo_HelmLintMissingBinary(t *testing.T) {
+	root := validRepo(t)
+	t.Setenv("PATH", t.TempDir())
+	rep, err := ValidateRepo(ValidateOptions{RepoRoot: root, RunHelmLint: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !rep.HasErrors() {
+		t.Fatal("expected errors when the helm binary is absent")
+	}
+	for _, f := range rep.Findings {
+		if f.Code == "helm-lint" && !strings.Contains(f.Message, "needs the helm binary in PATH") {
+			t.Errorf("expected the finding to name the missing helm binary, got %q", f.Message)
+		}
+	}
+}
+
 func TestArtifactName(t *testing.T) {
 	got := artifactName("cozystack.postgres-application", "default", "postgres")
 	want := "cozystack-postgres-application-default-postgres"

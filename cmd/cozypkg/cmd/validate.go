@@ -438,6 +438,10 @@ func checkAppDefs(ads []loadedAppDef, expected map[string]bool, r *Report) {
 // ArtifactGenerator copy operations so library-dependent charts lint the same
 // way they are assembled at reconcile time.
 func helmLint(artRoot string, v cozyv1alpha1.Variant, c cozyv1alpha1.Component, chartDir string, r *Report, file string) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		r.add(SeverityError, "helm-lint", file, "component %q: --helm-lint needs the helm binary in PATH: %v", c.Name, err)
+		return
+	}
 	stageDir := chartDir
 	if len(c.Libraries) > 0 {
 		tmp, err := os.MkdirTemp("", "cozypkg-lint-")
