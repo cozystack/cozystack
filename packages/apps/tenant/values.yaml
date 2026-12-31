@@ -51,3 +51,24 @@ resourceQuotas: {}
 ## @param {GPU} gpu - GPU settings of the tenant.
 gpu:
   vgpu: false
+
+## @enum {string} EncryptionMode - Who writes the tenant's volume encryption key, the Secret `default.encryption-key` in the tenant's namespace.
+## @value platform
+## @value external
+
+## @enum {string} EncryptionState - What the key controller does with a platform key.
+## @value Active
+## @value Locked
+## @value Destroyed
+
+## @typedef {struct} Encryption - The volume encryption key of the tenant, for volumes in StorageClasses labelled `encryption.cozystack.io/mode: tenant-key`. The chart renders it into the ConfigMap `volume-encryption` in the tenant's namespace, which only the key controller of the cozystack-encryption package reads.
+## @field {EncryptionMode} mode - `platform`: the key controller writes the key on the tenant's first tenant-key volume and carries out `state`. `external`: someone else writes the key Secret, and the key controller never touches it. Changing the mode while a key exists is refused.
+## @field {EncryptionState} state - For a platform key. `Active`: volumes open with the key. `Locked`: the key Secret is moved aside, so no volume opens again until `Active`; volumes open now stay open until their pod stops. `Destroyed`: moved aside at once and deleted after the cozystack-encryption package's grace period, 7 days by default, but never while a volume under it is open; `Active` within the grace period cancels it. Only `Active` is supported in the `external` mode.
+## @field {int} keyGeneration - Raise it to ask for a new key once the old one is destroyed. The key controller mints no key while a volume or snapshot still records a key of this generation or a later one.
+## @minimum 1
+
+## @param {Encryption} encryption - Volume encryption key of the tenant. Set by the owner of the Tenant, in the parent tenant's namespace.
+encryption:
+  mode: platform
+  state: Active
+  keyGeneration: 1

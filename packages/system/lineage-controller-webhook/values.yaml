@@ -14,3 +14,8 @@ lineageControllerWebhook:
   # Empty by default: no resources block is rendered, so requests and limits are
   # opt-in. Idle usage (measured) is ~35Mi — keep a limit above that.
   resources: {}
+  # Storage drivers that encrypt volumes under a tenant's key. The platform
+  # sets blockstor-csi where blockstor serves the storage API; then
+  # DataVolume clones across keys are made host-assisted copies and snapshot
+  # restores across keys are refused. Empty serves neither webhook.
+  encryptionKeyDrivers: []

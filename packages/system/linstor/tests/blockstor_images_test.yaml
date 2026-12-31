@@ -9,8 +9,10 @@ set:
 
 # Every image this package ships must be pinned by digest (tag@sha256:...) so a
 # moving upstream tag can never silently change what runs. blockstor-* are the
-# published ghcr.io/cozystack/blockstor-* release images; linstor-csi is reused
-# unchanged and pinned on the LinstorCluster CSI podTemplates.
+# published ghcr.io/cozystack/blockstor-* release images. blockstor-csi and
+# its provisioner replace linstor-csi on the LinstorCluster CSI podTemplates;
+# they run pull-request builds, pinned the same way, until the fork publishes
+# a release.
 tests:
   - it: pins blockstor-apiserver by digest
     template: templates/blockstor-apiserver.yaml
@@ -42,7 +44,7 @@ tests:
           path: spec.template.spec.containers[0].image
           pattern: '^ghcr\.io/cozystack/blockstor-satellite:[^@]+@sha256:[0-9a-f]{64}$'
 
-  - it: pins the reused linstor-csi by digest on the LinstorCluster
+  - it: ships blockstor-csi on every CSI podTemplate of the LinstorCluster
     template: templates/cluster.yaml
     documentSelector:
       path: kind
@@ -50,4 +52,241 @@ tests:
     asserts:
       - matchRegex:
           path: spec.csiController.podTemplate.spec.containers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:'
+      - matchRegex:
+          path: spec.csiController.podTemplate.spec.initContainers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:'
+      - matchRegex:
+          path: spec.csiNode.podTemplate.spec.containers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:[^@]+@sha256:[0-9a-f]{64}$'
+      - matchRegex:
+          path: spec.nfsServer.podTemplate.spec.initContainers[0].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi:'
+
+  # While blockstor adopts a LINSTOR cluster's volumes, CSI stays on LINSTOR,
+  # and so does its image.
+  - it: keeps linstor-csi while a blockstorMigration is in progress
+    template: templates/cluster.yaml
+    set:
+      blockstorMigration: adopt
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - matchRegex:
+          path: spec.csiController.podTemplate.spec.containers[0].image
           pattern: '^ghcr\.io/cozystack/cozystack/linstor-csi:[^@]+@sha256:[0-9a-f]{64}$'
+
+  # The patched external-provisioner is what writes a golden-image clone's or
+  # a Velero restore's PV with the tenant's Secret instead of the platform
+  # namespace's.
+  - it: runs the patched provisioner with the namespaces it resolves
+    template: templates/cluster.yaml
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - matchRegex:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].image
+          pattern: '^ghcr\.io/cozystack/blockstor-csi-provisioner:[^@]+@sha256:[0-9a-f]{64}$'
+      - contains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --driver-resolved-secret-namespaces=cozy-public,cozy-velero
+      - contains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --driver-resolved-secret-namespace-key=linstor.csi.linbit.com/secret-namespace
+      - contains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --extra-create-metadata=true
+
+  - it: keeps the patched provisioner's flags with strict topology off
+    template: templates/cluster.yaml
+    set:
+      linstorCSI.strictTopology: false
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - lengthEqual:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          count: 13
+      - notContains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --strict-topology
+
+  # The controller resolves the owner namespace of claims CDI and Velero
+  # create in these namespaces; the list is the provisioner's too.
+  - it: tells the CSI controller the platform namespaces
+    template: templates/cluster.yaml
+    set:
+      blockstorCSI.platformNamespaces: [cozy-public, cozy-velero, cozy-extra]
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - equal:
+          path: spec.csiController.podTemplate.spec.containers[0].args
+          value:
+            - --csi-endpoint=unix://$(ADDRESS)
+            - --property-namespace=$(PROPERTY_NAMESPACE)
+            - --label-by-storage-pool=$(LABEL_BY_STORAGE_POOL)
+            - --enable-rwx=$(ENABLE_RWX)
+            - --enable-consistency-groups=$(ENABLE_CONSISTENCY_GROUPS)
+            - --nfs-reactor-config-map-name=$(NFS_REACTOR_CONFIG_MAP_NAME)
+            - --encryption-platform-namespaces=cozy-public,cozy-velero,cozy-extra
+      - contains:
+          path: spec.csiController.podTemplate.spec.containers[?(@.name=="csi-provisioner")].args
+          content: --driver-resolved-secret-namespaces=cozy-public,cozy-velero,cozy-extra
+
+  # A node never uses the controller-side watchers, and with them off the
+  # node RBAC below is all it needs. Empty KMS addresses refuse every
+  # KMS-source key.
+  - it: runs the node plugin without watchers and with no KMS by default
+    template: templates/cluster.yaml
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - equal:
+          path: spec.csiNode.podTemplate.spec.containers[0].args
+          value:
+            - --csi-endpoint=unix://$(ADDRESS)
+            - --node=$(KUBE_NODE_NAME)
+            - --property-namespace=$(PROPERTY_NAMESPACE)
+            - --label-by-storage-pool=$(LABEL_BY_STORAGE_POOL)
+            - --disable-rwx-block-validation
+            - --enable-volume-snapshot-classes=false
+            - --kms-allowed-addresses=
+      - equal:
+          path: spec.csiNode.podTemplate.spec.dnsPolicy
+          value: ClusterFirstWithHostNet
+      - equal:
+          path: spec.csiNode.podTemplate.spec.automountServiceAccountToken
+          value: true
+      - contains:
+          path: spec.csiNode.podTemplate.spec.volumes
+          content:
+            name: run-cryptsetup
+            hostPath:
+              path: /run/cryptsetup
+              type: DirectoryOrCreate
+
+  - it: passes the KMS addresses the package allows
+    template: templates/cluster.yaml
+    set:
+      blockstorCSI.kmsAllowedAddresses: ["https://bao.example.org:8200", "https://vault.example.net"]
+    documentSelector:
+      path: kind
+      value: LinstorCluster
+    asserts:
+      - contains:
+          path: spec.csiNode.podTemplate.spec.containers[0].args
+          content: --kms-allowed-addresses=https://bao.example.org:8200,https://vault.example.net
+
+  - it: refuses a KMS address that is not https
+    template: templates/cluster.yaml
+    set:
+      blockstorCSI.kmsAllowedAddresses: ["http://bao.example.org:8200"]
+    asserts:
+      - failedTemplate:
+          errorPattern: is not an https base URL
+
+  - it: lets the CSI controller read what resolves a volume's namespace
+    template: templates/blockstor-csi-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["cdi.kubevirt.io"]
+            resources: ["volumeclonesources"]
+            verbs: ["get"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["datauploads", "datadownloads"]
+            verbs: ["get"]
+      # The patched external-provisioner watches VolumeSnapshots.
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.storage.k8s.io"]
+            resources: ["volumesnapshots"]
+            verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["persistentvolumeclaims"]
+            verbs: ["get"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["storage.k8s.io"]
+            resources: ["storageclasses"]
+            verbs: ["get"]
+      - notContains:
+          path: rules
+          any: true
+          content:
+            resources: ["secrets"]
+
+  # The node plugin only records Events on claims, reading the PV for the
+  # claim; its controller-side watchers are off. No Secrets, ever.
+  - it: lets the CSI node plugin record Events, and read no Secret
+    template: templates/blockstor-csi-node-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["persistentvolumes"]
+              verbs: ["get"]
+            - apiGroups: [""]
+              resources: ["events"]
+              verbs: ["create", "patch"]
+      - notContains:
+          path: rules
+          any: true
+          content:
+            resources: ["secrets"]
+
+  - it: binds the Events grant to the CSI node ServiceAccount
+    template: templates/blockstor-csi-node-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: linstor-csi-node
+            namespace: cozy-linstor
+
+  - it: binds it to the CSI controller ServiceAccount
+    template: templates/blockstor-csi-rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: linstor-csi-controller
+            namespace: cozy-linstor
+
+  - it: renders no CSI resolver RBAC while a blockstorMigration is in progress
+    template: templates/blockstor-csi-rbac.yaml
+    set:
+      blockstorMigration: hold
+    asserts:
+      - hasDocuments:
+          count: 0

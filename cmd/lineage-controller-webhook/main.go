@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"strings"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -38,6 +39,7 @@ import (
 
 	cozystackiov1alpha1 "github.com/cozystack/cozystack/api/v1alpha1"
 	lcw "github.com/cozystack/cozystack/internal/lineagecontrollerwebhook"
+	"github.com/cozystack/cozystack/pkg/encryptionkey/driver"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -59,6 +61,7 @@ func main() {
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
+	var encryptionKeyDrivers string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -70,6 +73,9 @@ func main() {
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	flag.StringVar(&encryptionKeyDrivers, "encryption-key-drivers", "",
+		"Comma-separated storage drivers that encrypt volumes under a tenant's key ("+strings.Join(driver.Known(), ", ")+"). "+
+			"With any, DataVolume clones across keys are made host-assisted copies and snapshot restores across keys are refused.")
 	opts := zap.Options{
 		Development: false,
 	}
@@ -163,6 +169,16 @@ func main() {
 	mgr.GetWebhookServer().Register(lcw.ApplicationDefinitionKindValidatorPath, &admission.Webhook{
 		Handler: lcw.NewApplicationDefinitionKindValidator(mgr.GetClient(), mgr.GetScheme()),
 	})
+	if encryptionKeyDrivers != "" {
+		drivers, err := driver.New(strings.Split(encryptionKeyDrivers, ","), nil)
+		if err != nil {
+			setupLog.Error(err, "unable to set up encryption key drivers")
+			os.Exit(1)
+		}
+		dataVolumes := lcw.NewTenantKeyDataVolumes(mgr.GetAPIReader(), drivers)
+		mgr.GetWebhookServer().Register(lcw.TenantKeyCloneMutatorPath, &admission.Webhook{Handler: dataVolumes.Mutator()})
+		mgr.GetWebhookServer().Register(lcw.TenantKeyRestoreValidatorPath, &admission.Webhook{Handler: dataVolumes.Validator()})
+	}
 
 	// +kubebuilder:scaffold:builder
 

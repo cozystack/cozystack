@@ -1,0 +1,98 @@
+# The volume-encryption ConfigMap is the contract between the tenant chart and
+# the key controller of the cozystack-encryption package. Each case sets the Tenant's
+# encryption values and pins the data rendered from them;
+# pkg/encryptionkey/contract_test.go reads this file and checks that the key
+# controller reads every case's data back as the values it was rendered from,
+# so the two sides cannot drift apart without one of them failing.
+suite: volume-encryption ConfigMap contract
+templates:
+  - templates/volume-encryption.yaml
+
+tests:
+  - it: renders the defaults
+    release:
+      name: tenant-acme
+      namespace: tenant-root
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: tenant-acme
+      - equal:
+          path: data
+          value:
+            mode: platform
+            state: Active
+            keyGeneration: "1"
+
+  - it: renders a locked key
+    release:
+      name: tenant-acme
+      namespace: tenant-root
+    set:
+      encryption:
+        state: Locked
+    asserts:
+      - equal:
+          path: data
+          value:
+            mode: platform
+            state: Locked
+            keyGeneration: "1"
+
+  - it: renders a destroyed key and a later generation
+    release:
+      name: tenant-acme
+      namespace: tenant-root
+    set:
+      encryption:
+        state: Destroyed
+        keyGeneration: 3
+    asserts:
+      - equal:
+          path: data
+          value:
+            mode: platform
+            state: Destroyed
+            keyGeneration: "3"
+
+  - it: renders the external mode
+    release:
+      name: tenant-acme
+      namespace: tenant-root
+    set:
+      encryption:
+        mode: external
+    asserts:
+      - equal:
+          path: data
+          value:
+            mode: external
+            state: Active
+            keyGeneration: "1"
+
+  - it: renders for tenant-root in its own namespace
+    release:
+      name: tenant-root
+      namespace: tenant-root
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: tenant-root
+      - equal:
+          path: data
+          value:
+            mode: platform
+            state: Active
+            keyGeneration: "1"
+
+  - it: renders for a nested tenant in its own namespace
+    release:
+      name: tenant-dev
+      namespace: tenant-acme
+    asserts:
+      - equal:
+          path: metadata.name
+          value: volume-encryption
+      - equal:
+          path: metadata.namespace
+          value: tenant-acme-dev

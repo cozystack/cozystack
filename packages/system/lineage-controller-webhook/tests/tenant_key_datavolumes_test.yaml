@@ -1,0 +1,85 @@
+suite: lineage-controller-webhook tenant-key DataVolumes
+templates:
+  - templates/tenant-key-datavolumes.yaml
+  - templates/workload.yaml
+
+release:
+  name: lineage-controller-webhook
+  namespace: cozy-system
+
+tests:
+  - it: serves neither webhook without a key driver
+    template: templates/tenant-key-datavolumes.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: passes no driver flag without a key driver
+    template: templates/workload.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --encryption-key-drivers=blockstor-csi
+
+  - it: passes the drivers to the webhook
+    template: templates/workload.yaml
+    set:
+      lineageControllerWebhook.encryptionKeyDrivers: [blockstor-csi]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --encryption-key-drivers=blockstor-csi
+
+  - it: turns DataVolume clones across keys into copies in tenant namespaces, tenant-root and cozy-public
+    template: templates/tenant-key-datavolumes.yaml
+    set:
+      lineageControllerWebhook.encryptionKeyDrivers: [blockstor-csi]
+    documentSelector:
+      path: kind
+      value: MutatingWebhookConfiguration
+    asserts:
+      - equal:
+          path: webhooks[0].clientConfig.service.path
+          value: /mutate-tenant-key-clone
+      - equal:
+          path: webhooks[0].rules[0].resources
+          value: ["datavolumes"]
+      - equal:
+          path: webhooks[0].rules[0].operations
+          value: ["CREATE"]
+      - equal:
+          path: webhooks[0].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[0].namespaceSelector.matchExpressions[0].key
+          value: tenant.cozystack.io/tenant-root
+      - equal:
+          path: webhooks[1].namespaceSelector.matchExpressions[0]
+          value:
+            key: kubernetes.io/metadata.name
+            operator: In
+            values: [tenant-root, cozy-public]
+      - lengthEqual:
+          path: webhooks
+          count: 2
+
+  - it: refuses DataVolume restores across keys in the same scopes
+    template: templates/tenant-key-datavolumes.yaml
+    set:
+      lineageControllerWebhook.encryptionKeyDrivers: [blockstor-csi]
+    documentSelector:
+      path: kind
+      value: ValidatingWebhookConfiguration
+    asserts:
+      - equal:
+          path: webhooks[0].clientConfig.service.path
+          value: /validate-tenant-key-restore
+      - equal:
+          path: webhooks[1].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[1].name
+          value: tenant-key-restore-root-and-public.cozystack.io
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from"]
+          value: cozy-system/lineage-controller-webhook

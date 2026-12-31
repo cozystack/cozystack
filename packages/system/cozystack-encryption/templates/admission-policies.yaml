@@ -1,0 +1,171 @@
+{{- if include "cozystack-encryption.enabled" . }}
+{{- $controller := include "cozystack-encryption.username" . }}
+{{- /* The namespace controller deletes every Secret of a namespace being
+       deleted. kube-controller-manager runs it under its own ServiceAccount,
+       or under its own identity without --use-service-account-credentials. */}}
+{{- $namespaceController := "['system:serviceaccount:kube-system:namespace-controller', 'system:kube-controller-manager']" }}
+{{- $names := "['default.encryption-key', 'default.disabled-encryption-key']" }}
+{{- $name := "(request.operation == 'DELETE' ? oldObject : object).metadata.name" }}
+{{- /* The ConfigMap's mode, platform when the chart rendered none, as the
+       key controller reads it. */}}
+{{- $platform := "(has(params.data) && 'mode' in params.data ? params.data.mode == 'platform' : true)" }}
+---
+{{- /* Controller names. RBAC cannot limit the key controller's Secret
+       create by name. This limits every Secret write it makes to the two
+       key names, in tenant namespaces. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-key-controller-names
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: key-controller
+      expression: request.userInfo.username == '{{ $controller }}'
+  validations:
+    - expression: {{ printf "%s in %s" $name $names | quote }}
+      message: the key controller writes only the Secrets default.encryption-key and default.disabled-encryption-key
+      reason: Forbidden
+    - expression: "request.namespace == 'tenant-root' || request.namespace.startsWith('tenant-')"
+      message: the key controller writes key Secrets only in tenant namespaces
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-key-controller-names
+spec:
+  policyName: cozystack-key-controller-names
+  validationActions: [Deny]
+---
+{{- /* Controller scope: the key controller writes key Secrets only where
+       the volume-encryption ConfigMap says platform. A missing ConfigMap
+       is allowed here, not denied: the API server looks the parameter up
+       before it evaluates matchConditions, so a Deny would refuse every
+       Secret write by anyone in every namespace without the ConfigMap. The
+       controller itself does nothing in such a namespace, and the policy
+       above keeps it to the two names in tenant namespaces. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-key-controller-scope
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: key-controller
+      expression: request.userInfo.username == '{{ $controller }}'
+  validations:
+    - expression: {{ $platform | quote }}
+      message: the key controller writes key Secrets only where the volume-encryption ConfigMap says mode platform
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-key-controller-scope
+spec:
+  policyName: cozystack-key-controller-scope
+  validationActions: [Deny]
+  paramRef:
+    name: volume-encryption
+    parameterNotFoundAction: Allow
+---
+{{- /* Platform key guard. Where the ConfigMap says platform, only the key
+       controller writes the two key names: nobody else creates, updates or
+       deletes them, so External Secrets Operator or a stray kubectl cannot
+       put a key there or take one away. A namespace without the ConfigMap is
+       not guarded. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-platform-key-guard
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: not-the-key-controller
+      expression: request.userInfo.username != '{{ $controller }}'
+    - name: not-namespace-deletion
+      expression: {{ printf "!(request.userInfo.username in %s)" $namespaceController | quote }}
+    - name: key-names
+      expression: {{ printf "%s in %s" $name $names | quote }}
+  validations:
+    - expression: {{ printf "!%s" $platform | quote }}
+      message: the volume-encryption ConfigMap says mode platform, so only the key controller writes this Secret
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-platform-key-guard
+spec:
+  policyName: cozystack-platform-key-guard
+  validationActions: [Deny]
+  paramRef:
+    name: volume-encryption
+    parameterNotFoundAction: Allow
+---
+{{- /* Managed Secret guard. A Secret the key controller wrote stays its own
+       whatever the ConfigMap says later: only the controller creates or
+       deletes one, and nobody updates one, the controller included. The
+       object selector matches the label on the old object as well as the
+       new, so it holds after the mode was flipped to external while a
+       platform key exists, and against a kubectl delete that would shred a
+       tenant before its grace period is over. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cozystack-managed-key-guard
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: cozystack-key-controller
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: not-namespace-deletion
+      expression: {{ printf "!(request.userInfo.username in %s)" $namespaceController | quote }}
+  validations:
+    - expression: request.operation != 'UPDATE'
+      message: nobody updates a key Secret the key controller wrote
+      reason: Forbidden
+    - expression: request.userInfo.username == '{{ $controller }}'
+      message: only the key controller creates or deletes a key Secret it wrote
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-managed-key-guard
+spec:
+  policyName: cozystack-managed-key-guard
+  validationActions: [Deny]
+{{- end }}

@@ -1,0 +1,17 @@
+suite: VolumeEncryptionKey CRD
+templates:
+  - templates/crd.yaml
+tests:
+  - it: ships the VolumeEncryptionKey CRD, which goes with the package
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: volumeencryptionkeys.encryption.cozystack.io
+      - notExists:
+          path: metadata.annotations["helm.sh/resource-policy"]
+      - equal:
+          path: spec.versions[0].subresources
+          value:
+            status: {}

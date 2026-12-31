@@ -1,0 +1,15 @@
+{{- if include "cozystack-encryption.enabled" . }}
+{{- /* Aggregated into cozy-tenant-view, so a tenant reads the
+       VolumeEncryptionKey in its own namespace. It holds no key material:
+       IDs, counts, PVC names and conditions. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cozy:encryption:view
+  labels:
+    rbac.cozystack.io/aggregate-to-tenant-view: "true"
+rules:
+- apiGroups: ["encryption.cozystack.io"]
+  resources: ["volumeencryptionkeys"]
+  verbs: ["get", "list", "watch"]
+{{- end }}

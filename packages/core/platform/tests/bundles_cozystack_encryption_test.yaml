@@ -1,0 +1,90 @@
+# The cozystack-encryption package runs the key controller for the storage
+# drivers that encrypt under a tenant key. blockstor-csi is the one, so the
+# Package follows the backend: rendered once blockstor serves the storage
+# API, on both bundles that ship the linstor package, and nowhere else.
+suite: cozystack-encryption follows the storage backend
+templates:
+  - templates/bundles/system.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  - it: leaves it out under linstor
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    asserts:
+      - containsDocument:
+          kind: Package
+          apiVersion: cozystack.io/v1alpha1
+          name: cozystack.cozystack-encryption
+          any: true
+        not: true
+
+  - it: renders it with blockstor-csi where blockstor serves the API
+    set:
+      storage:
+        backend: blockstor
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-encryption
+    asserts:
+      - equal:
+          path: spec.components.cozystack-encryption.values.drivers
+          value: [blockstor-csi]
+
+  - it: renders it on the generic bundle as well
+    set:
+      storage:
+        backend: blockstor
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full-generic
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-encryption
+    asserts:
+      - equal:
+          path: spec.components.cozystack-encryption.values.drivers
+          value: [blockstor-csi]
+
+  - it: leaves it out while a blockstorMigration keeps linstor-csi
+    set:
+      storage:
+        backend: blockstor
+        blockstorMigration: hold
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    asserts:
+      - containsDocument:
+          kind: Package
+          apiVersion: cozystack.io/v1alpha1
+          name: cozystack.cozystack-encryption
+          any: true
+        not: true
+
+  - it: leaves it out where disabledPackages names it
+    set:
+      storage:
+        backend: blockstor
+      bundles:
+        disabledPackages: [cozystack.cozystack-encryption]
+        system:
+          enabled: true
+          variant: isp-full
+    asserts:
+      - containsDocument:
+          kind: Package
+          apiVersion: cozystack.io/v1alpha1
+          name: cozystack.cozystack-encryption
+          any: true
+        not: true

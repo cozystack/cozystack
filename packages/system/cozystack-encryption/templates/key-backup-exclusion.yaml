@@ -1,0 +1,51 @@
+{{- /* Keeps a tenant's volume encryption key out of every Velero backup,
+       whoever writes it: a backup must never hold the key next to the
+       ciphertext it opens. The key controller labels the Secrets it writes
+       itself; this covers a key written in the external mode, by an
+       operator or External Secrets Operator. It matches by name alone and
+       merges the one label into the object, keeping its others; an explicit
+       other value is overwritten. It runs before validation, so it never
+       meets the policy that forbids updating a Secret the key controller
+       wrote: it only shapes a write already in flight. MutatingAdmissionPolicy
+       is stable from Kubernetes 1.36 and beta, off by default, before; where
+       the API server serves neither version nothing is rendered, and the
+       label stays the external writer's job. */}}
+{{- $apiVersion := "" }}
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/MutatingAdmissionPolicy" }}
+{{- $apiVersion = "admissionregistration.k8s.io/v1" }}
+{{- else if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy" }}
+{{- $apiVersion = "admissionregistration.k8s.io/v1beta1" }}
+{{- end }}
+{{- if and $apiVersion (include "cozystack-encryption.enabled" .) }}
+apiVersion: {{ $apiVersion }}
+kind: MutatingAdmissionPolicy
+metadata:
+  name: cozystack-key-backup-exclusion
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [secrets]
+  matchConditions:
+    - name: key-names
+      expression: "object.metadata.name in ['default.encryption-key', 'default.disabled-encryption-key']"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            metadata: Object.metadata{
+              labels: {"velero.io/exclude-from-backup": "true"}
+            }
+          }
+---
+apiVersion: {{ $apiVersion }}
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: cozystack-key-backup-exclusion
+spec:
+  policyName: cozystack-key-backup-exclusion
+{{- end }}

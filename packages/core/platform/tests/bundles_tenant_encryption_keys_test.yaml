@@ -1,0 +1,53 @@
+suite: DataVolume webhooks for tenant-key volumes follow the storage backend
+templates:
+  - templates/bundles/system.yaml
+release:
+  name: cozystack
+  namespace: cozy-system
+tests:
+  # Only blockstor-csi encrypts under a tenant key. Under LINSTOR, and while a
+  # blockstorMigration keeps CSI on LINSTOR, there is nothing to guard.
+  - it: leaves them off under linstor
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - notExists:
+          path: spec.components.lineage-controller-webhook
+
+  - it: turns them on where blockstor serves the API
+    set:
+      storage:
+        backend: blockstor
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - equal:
+          path: spec.components.lineage-controller-webhook.values.lineageControllerWebhook.encryptionKeyDrivers
+          value: [blockstor-csi]
+
+  - it: leaves them off while a blockstorMigration is in progress
+    set:
+      storage:
+        backend: blockstor
+        blockstorMigration: hold
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    documentSelector:
+      path: metadata.name
+      value: cozystack.cozystack-engine
+    asserts:
+      - notExists:
+          path: spec.components.lineage-controller-webhook

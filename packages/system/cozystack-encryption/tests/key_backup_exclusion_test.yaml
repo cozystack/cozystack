@@ -1,0 +1,65 @@
+# The MutatingAdmissionPolicy that keeps key Secrets out of Velero backups is
+# rendered in the newest version the API server serves, and not at all where
+# it serves none. What it does to a Secret is tested in
+# internal/keycontroller/mutation_test.go.
+suite: key Secret backup exclusion
+templates:
+  - templates/key-backup-exclusion.yaml
+release:
+  name: cozystack-encryption
+  namespace: cozy-system
+set:
+  drivers: [blockstor-csi]
+tests:
+  - it: renders the v1 kind where the API server serves it
+    capabilities:
+      apiVersions:
+        - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+        - admissionregistration.k8s.io/v1/MutatingAdmissionPolicy
+        - admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: apiVersion
+          value: admissionregistration.k8s.io/v1
+      - equal:
+          path: spec.mutations[0].patchType
+          value: ApplyConfiguration
+        documentSelector:
+          path: kind
+          value: MutatingAdmissionPolicy
+      - equal:
+          path: spec.policyName
+          value: cozystack-key-backup-exclusion
+        documentSelector:
+          path: kind
+          value: MutatingAdmissionPolicyBinding
+
+  - it: falls back to the v1beta1 kind
+    capabilities:
+      apiVersions:
+        - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+        - admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: apiVersion
+          value: admissionregistration.k8s.io/v1beta1
+
+  - it: renders nothing where neither version is served
+    capabilities:
+      apiVersions:
+        - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing where the key controller does not run
+    capabilities:
+      apiVersions:
+        - admissionregistration.k8s.io/v1/MutatingAdmissionPolicy
+    asserts:
+      - hasDocuments:
+          count: 0

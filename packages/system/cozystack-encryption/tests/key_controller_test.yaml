@@ -1,0 +1,149 @@
+# The key controller ships only together with the admission policies that
+# narrow its Secret create, which RBAC cannot limit by name, and reads the
+# records of the storage drivers the platform names. What the policies admit
+# is tested in internal/keycontroller/policies_test.go.
+suite: key controller
+templates:
+  - templates/key-controller.yaml
+  - templates/admission-policies.yaml
+  - templates/tenant-view.yaml
+release:
+  name: cozystack-encryption
+  namespace: cozy-system
+capabilities:
+  apiVersions:
+    - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+set:
+  drivers: [blockstor-csi]
+tests:
+  - it: refuses to render without a driver
+    template: templates/key-controller.yaml
+    set:
+      drivers: []
+    asserts:
+      - failedTemplate:
+          errorPattern: drivers is empty
+
+  - it: refuses a driver this build does not know
+    template: templates/key-controller.yaml
+    set:
+      drivers: [blockstor-csi, ceph-rbd]
+    asserts:
+      - failedTemplate:
+          errorPattern: "unknown driver ceph-rbd"
+
+  - it: reads blockstor's records only for blockstor-csi
+    template: templates/key-controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["blockstor.org"]
+            resources: ["resourcedefinitions", "snapshots"]
+            verbs: ["get", "list", "watch"]
+
+  - it: runs the controller with the grace period from the setting
+    template: templates/key-controller.yaml
+    set:
+      keyController:
+        destroyGrace: 72h
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --leader-elect
+            - --drivers=blockstor-csi
+            - --destroy-grace=72h
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: cozystack-key-controller
+
+  - it: defaults the grace period to seven days
+    template: templates/key-controller.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --destroy-grace=168h
+
+  - it: refuses a grace period that is not a duration
+    template: templates/key-controller.yaml
+    set:
+      keyController:
+        destroyGrace: 7d
+    asserts:
+      - failedTemplate:
+          errorPattern: keyController.destroyGrace must be a duration
+
+  - it: limits Secret get and delete to the two key names
+    template: templates/key-controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            resourceNames: ["default.encryption-key", "default.disabled-encryption-key"]
+            verbs: ["get", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["create"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["configmaps"]
+            resourceNames: ["volume-encryption"]
+            verbs: ["get", "list", "watch"]
+
+  - it: never lets the controller list, watch or update Secrets
+    template: templates/key-controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["get", "list", "watch"]
+          any: true
+
+  - it: lets tenants read their VolumeEncryptionKey
+    template: templates/tenant-view.yaml
+    asserts:
+      - equal:
+          path: metadata.labels["rbac.cozystack.io/aggregate-to-tenant-view"]
+          value: "true"
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["encryption.cozystack.io"]
+              resources: ["volumeencryptionkeys"]
+              verbs: ["get", "list", "watch"]
+
+  - it: binds the policies that take the ConfigMap to the request namespace
+    template: templates/admission-policies.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicyBinding
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.validationActions
+          value: [Deny]

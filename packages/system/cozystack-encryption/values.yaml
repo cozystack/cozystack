@@ -1,0 +1,23 @@
+# The storage drivers whose tenant-key classes the key controller looks after,
+# of: blockstor-csi. The platform sets them for the storage backend it runs;
+# the package refuses to render without one.
+drivers: []
+# The key controller looks after tenants' volume encryption keys: it creates a
+# tenant's key on its first claim in a tenant-key class and locks, unlocks and
+# destroys it as the tenant's volume-encryption ConfigMap asks, and reports
+# each key in a VolumeKey. It runs where the cluster serves
+# ValidatingAdmissionPolicy (Kubernetes 1.30 and later), whose policies limit
+# its Secret writes to the two key Secrets.
+keyController:
+  image: ghcr.io/cozystack/cozystack/cozystack-key-controller:v1.6.0
+  # Time between a destroy and the deletion of the key, a Go duration. Setting
+  # state Active within it cancels the destroy. Once it is over the key is
+  # deleted as soon as no volume under it is open, and everything under it is
+  # unreadable for good once the etcd backup retention period has passed too.
+  destroyGrace: 168h
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

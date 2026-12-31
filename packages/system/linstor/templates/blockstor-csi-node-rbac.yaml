@@ -1,0 +1,32 @@
+{{- if include "linstor.piraeusExternal" . }}
+{{- /* The node plugin's API access once its token is mounted: it records a
+       TenantKeyVolumeOpened and a TenantKeyVolumeClosed Event on a claim
+       when it opens or closes a tenant-key volume, reading the volume's PV
+       for the claim. The controller-side watchers that would want more are
+       off on the node (cluster.yaml), and the account may read no Secret,
+       tenant keys included: only kubelet reads those. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: blockstor-csi-node-events
+rules:
+- apiGroups: [""]
+  resources: ["persistentvolumes"]
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: blockstor-csi-node-events
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: blockstor-csi-node-events
+subjects:
+- kind: ServiceAccount
+  name: linstor-csi-node
+  namespace: {{ .Release.Namespace }}
+{{- end }}
