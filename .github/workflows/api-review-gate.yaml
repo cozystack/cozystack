@@ -45,6 +45,11 @@ on:
   # dismissed — actually re-run it.
   pull_request_review:
     types: [submitted, dismissed]
+  # The merge queue waits for every required status on the merge group, this
+  # one included. `api-gate-merge-group` answers there, and the jobs above it
+  # stay with the pull request events they were written for.
+  merge_group:
+    types: [checks_requested]
 
 # A run that computes a verdict must never be cancelled by a run that does not.
 # A plain `commented` review skips the evaluation (see the job `if`), so it gets
@@ -55,7 +60,7 @@ on:
 # (41d1153c, 4b1966c5), leaving a cancelled run as that SHA's only verdict.
 concurrency:
   group: >-
-    api-review-gate-${{ github.event.pull_request.number }}-${{
+    api-review-gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref }}-${{
     github.event_name == 'pull_request_review'
     && github.event.review.state == 'commented' && 'noop' || 'eval' }}
   cancel-in-progress: true
@@ -84,8 +89,9 @@ jobs:
     # `api-gate-report` skips in lockstep and posts nothing, which leaves the
     # last real verdict standing.
     if: >-
-      github.event_name != 'pull_request_review' ||
-      github.event.review.state != 'commented'
+      github.event_name != 'merge_group' &&
+      (github.event_name != 'pull_request_review' ||
+      github.event.review.state != 'commented')
     runs-on: ubuntu-22.04
     outputs:
       sizeable: ${{ steps.detect.outputs.sizeable }}
@@ -283,6 +289,7 @@ jobs:
     needs: [api-gate-pending, api-review-gate]
     if: >-
       ${{ !cancelled()
+      && github.event_name != 'merge_group'
       && !github.event.pull_request.head.repo.fork
       && (github.event_name != 'pull_request_review'
       || github.event.review.state != 'commented') }}
@@ -348,3 +355,60 @@ jobs:
               return;
             }
             core.info(`API Review Gate → ${state}: ${description}`);
+
+  # The gate's verdict for a merge group is the one its pull request already
+  # has. A merge group is that pull request merged onto the base branch, and a
+  # pull request is queued only with this status green on its head, so there is
+  # nothing new to evaluate: the API change is the same one and the approval
+  # was given to that head. This job copies the verdict rather than assuming
+  # it, so a group built for a head whose status is anything but `success`
+  # fails here instead of merging on the strength of having been queued.
+  #
+  # The group's branch names the pull request (`…/pr-<number>-<sha>`); a push
+  # to a queued pull request removes it from the queue, so the head read here
+  # is the head the group was built from.
+  api-gate-merge-group:
+    name: Report API review gate status (merge group)
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Copy the pull request's "API Review Gate" status to the merge group
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GROUP_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_REF: ${{ github.event.merge_group.head_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const { GROUP_SHA, GROUP_REF, RUN_URL } = process.env;
+            const { owner, repo } = context.repo;
+            const report = (state, description) => github.rest.repos.createCommitStatus({
+              owner, repo, sha: GROUP_SHA, state,
+              context: 'API Review Gate', description, target_url: RUN_URL,
+            });
+
+            const m = /^refs\/heads\/gh-readonly-queue\/.*\/pr-([0-9]+)-[0-9a-f]+$/.exec(GROUP_REF);
+            if (!m) {
+              await report('failure', 'cannot read a pull request number from the merge group ref');
+              core.setFailed(`unexpected merge group ref '${GROUP_REF}'`);
+              return;
+            }
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number: Number(m[1]) });
+            const head = pr.data.head.sha;
+            // Statuses come newest first, and the newest one per context is
+            // the verdict that stands.
+            const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef,
+              { owner, repo, ref: head, per_page: 100 });
+            const gate = statuses.find(s => s.context === 'API Review Gate');
+            if (gate && gate.state === 'success') {
+              await report('success', `as on #${m[1]}: ${gate.description || 'passed'}`.slice(0, 140));
+              return;
+            }
+            const found = gate ? gate.state : 'missing';
+            await report('failure', `"API Review Gate" on the head of #${m[1]} is ${found}, not success`);
+            core.setFailed(`API Review Gate on ${head} is ${found}`);
+

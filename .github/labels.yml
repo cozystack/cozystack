@@ -307,6 +307,10 @@
   color: '704479'
   description: Debugging in progress
 
+- name: e2e
+  color: 'bfd4f2'
+  description: Run the E2E suite on this PR as well as in the merge queue (the run decides nothing)
+
 - name: sponsored
   color: '00ff00'
   description: Sponsored work

@@ -3,9 +3,13 @@ name: Pre-Commit Checks
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # `pre-commit` is a required check, and the merge queue waits for every
+  # required check on the merge group, so it has to report there too.
+  merge_group:
+    types: [checks_requested]
 
 concurrency:
-  group: pre-commit-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: pre-commit-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_ref }}
   cancel-in-progress: true
 
 # Top-level token defaults to read-only. A job-level block replaces this one
@@ -96,7 +100,10 @@ jobs:
     # backport-batch/<line>-<date>, and only from a branch of this repository,
     # which takes write access to push: a fork can name a branch the same way.
     # Every other PR, fork included, is checked.
-    if: ${{ !(startsWith(github.head_ref, 'backport-batch/') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    #
+    # A merge group is skipped as well. Its commits are the pull request's,
+    # already checked there, plus the merge commit the queue writes.
+    if: ${{ github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'backport-batch/') && github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - name: Checkout head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

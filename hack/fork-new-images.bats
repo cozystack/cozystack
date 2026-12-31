@@ -78,8 +78,13 @@ make_tree() {
   done
 }
 
-@test "plan runs the check for fork PRs only" {
+# …and only where e2e-fork.yaml will push the fork's archives. With the suite
+# deferred to the merge queue nothing publishes them, and the merge group
+# builds and pushes a new image like a same-repo branch, so refusing it there
+# would block a contribution for a limit that no longer applies to it.
+@test "plan runs the check for fork PRs only, and only where their images are published" {
   step="$(yq '.jobs.plan.steps[] | select(.run // "" | test("hack/fork-new-images\.sh"))' "$PR_WF")"
   [ -n "$step" ]
-  [ "$(printf '%s\n' "$step" | yq '.if')" = '${{ github.event.pull_request.head.repo.fork }}' ]
+  [ "$(printf '%s\n' "$step" | yq '.if')" \
+    = '${{ github.event.pull_request.head.repo.fork && steps.mode.outputs.e2e != '"'deferred'"' }}' ]
 }
