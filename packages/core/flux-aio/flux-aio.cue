@@ -27,9 +27,21 @@ bundle: {
 				tolerations: [{
 					operator: "Exists"
 					key:      "node.kubernetes.io/not-ready"
+					effect:   "NoSchedule"
+				}, {
+					operator:          "Exists"
+					key:               "node.kubernetes.io/not-ready"
+					effect:            "NoExecute"
+					tolerationSeconds: 300
+				}, {
+					operator: "Exists"
+					key:      "node.kubernetes.io/unreachable"
+					effect:   "NoSchedule"
 				}, {
 					operator:          "Exists"
 					key:               "node.kubernetes.io/unreachable"
+					effect:            "NoExecute"
+					tolerationSeconds: 300
 				}, {
 					operator:          "Exists"
 					key:               "node.cilium.io/agent-not-ready"
