@@ -198,9 +198,14 @@ const (
 	// last successful write or the last wait for another backup or a
 	// restore. It also caps how long a Backup that exists may stay stalled
 	// (see backupCondCNPGBackupStalled). A Backup queued behind a started or
-	// running backup of the same Cluster, or one that has started, is not
-	// capped.
+	// running backup of the same Cluster, or one that has started, is capped
+	// by the strategy's runTimeout instead.
 	cnpgDefaultBackupDeadline = 30 * time.Minute
+
+	// cnpgRunningCeiling bounds a cnpg.io/Backup CloudNativePG has started when
+	// the strategy sets no runTimeout. Its status does not change while the
+	// base backup streams, so a slow one and a wedged one look the same.
+	cnpgRunningCeiling = 48 * time.Hour
 
 	cnpgClusterHealthyPhase = "Cluster in healthy state"
 
@@ -295,7 +300,7 @@ const (
 	backupCondCNPGBackupStalled = "CNPGBackupStalled"
 
 	// Reason of a True backupCondCNPGBackupStalled persisted before the
-	// driver deletes the Backup it gives up on. Only a Backup missing under
+	// driver deletes the Backup it gives up on, pending or started. Only a Backup missing under
 	// this reason fails the job; one missing under any other was deleted by
 	// someone else.
 	cnpgStallAbandoningReason = "Abandoning"
@@ -415,6 +420,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to template CNPG strategy: %v", err))
 	}
 
+	runTimeout := cnpgRunTimeout(strategy)
 	clusterName := cnpgClusterNameForApp(j.Spec.ApplicationRef.Name)
 	serverName := rendered.ServerName
 	if serverName == "" {
@@ -440,7 +446,7 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		if stalled.Reason == cnpgStallAbandoningReason {
 			// The pass that gave up deleted the Backup and lost the status
 			// write; creating a new Backup would restart a job that failed.
-			return r.markBackupJobFailed(ctx, j, cnpgStallFailedMessage(stalled.Message))
+			return r.markBackupJobFailed(ctx, j, stalled.Message)
 		}
 		// Someone else deleted the stalled Backup. The one created below is
 		// a fresh attempt, and its stall, if any, counts from its own start.
@@ -492,12 +498,21 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if untracked != "" {
+		if untracked != nil {
+			overran, err := r.cnpgForeignBackupOverrun(ctx, untracked, runTimeout)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if overran {
+				return r.markBackupJobFailed(ctx, j, cnpgForeignOverrunMessage(untracked, runTimeout))
+			}
+		}
+		if untracked != nil {
 			apimeta.RemoveStatusCondition(&j.Status.Conditions, backupCondDestinationApplied)
 			apimeta.SetStatusCondition(&j.Status.Conditions, cnpgDestinationWriteHeld("WaitingForUntrackedBackup"))
 			return r.waitCNPGBackupJob(ctx, j, "WaitingForUntrackedBackup", fmt.Sprintf(
 				"waiting for cnpg.io/Backup %s/%s of cnpg.io/Cluster %s/%s, which no running BackupJob tracks, to finish: CloudNativePG is running it against the shared WAL archive destination",
-				j.Namespace, untracked, j.Namespace, clusterName))
+				j.Namespace, untracked.Name, j.Namespace, clusterName))
 		}
 		if apimeta.FindStatusCondition(j.Status.Conditions, backupCondDestinationWriteHeld) != nil {
 			apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
@@ -757,9 +772,14 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 		return r.markBackupJobFailed(ctx, j, failed)
 
 	case cnpgBackupPhasePending:
-		return r.waitOnPendingCNPGBackup(ctx, j, cnpgBackup, clusterName)
+		return r.waitOnPendingCNPGBackup(ctx, j, cnpgBackup, clusterName, runTimeout)
 
 	default:
+		if cnpgBackupRanFor(cnpgBackup) > runTimeout {
+			return r.abandonCNPGBackup(ctx, j, cnpgBackup, fmt.Sprintf(
+				"cnpg.io/Backup %s/%s did not finish within %s, phase %q; deleted it so it does not hold the next backup of the Cluster",
+				cnpgBackup.Namespace, cnpgBackup.Name, runTimeout, phase))
+		}
 		waiting := fmt.Sprintf("waiting for cnpg.io/Backup %s/%s, phase %q",
 			cnpgBackup.Namespace, cnpgBackup.Name, phase)
 		ended := endCNPGStall(j, "BackupProgressing", waiting)
@@ -777,19 +797,28 @@ func (r *BackupJobReconciler) reconcileCNPG(ctx context.Context, j *backupsv1alp
 	}
 }
 
-// waitOnPendingCNPGBackup bounds a pending Backup unless another backup of
-// the Cluster is started or running. CloudNativePG keeps a Backup pending
-// behind one that is (waitIfOtherBackupsRunning), which is healthy. With none,
+// waitOnPendingCNPGBackup bounds a pending Backup. CloudNativePG keeps a Backup
+// pending behind another one of the Cluster that is started or running
+// (waitIfOtherBackupsRunning), which is healthy until that one overruns (see
+// cnpgForeignBackupOverrun). With none,
 // a pending Backup waits on the instance to run on, which can be missing or
 // not ready for as long as the Cluster is fenced. Which pending Backup
 // CloudNativePG lets through first is left to it: the decision reads only
 // whether a backup of the Cluster executes.
-func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *backupsv1alpha1.BackupJob, b *cnpgtypes.Backup, clusterName string) (ctrl.Result, error) {
+func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *backupsv1alpha1.BackupJob, b *cnpgtypes.Backup, clusterName string, runTimeout time.Duration) (ctrl.Result, error) {
 	running, pending, err := r.cnpgClusterBackups(ctx, r.Client, b, clusterName)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if running != nil {
+		overran, err := r.cnpgForeignBackupOverrun(ctx, running, runTimeout)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if overran {
+			return r.abandonCNPGBackup(ctx, j, b, fmt.Sprintf("%s; deleted cnpg.io/Backup %s/%s, queued behind it",
+				cnpgForeignOverrunMessage(running, runTimeout), b.Namespace, b.Name))
+		}
 		waiting := fmt.Sprintf("cnpg.io/Backup %s/%s is queued behind cnpg.io/Backup %s/%s of the same Cluster, phase %q",
 			b.Namespace, b.Name, running.Namespace, running.Name, running.Status.Phase)
 		ended := endCNPGStall(j, "Queued", waiting)
@@ -833,25 +862,7 @@ func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *ba
 			}
 			return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
 		}
-		// Persisted only once the job is about to delete, so a pass that
-		// finds the Backup gone tells this give-up from a delete by someone
-		// else, and a recheck that failed claims nothing.
-		apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
-			Type:    backupCondCNPGBackupStalled,
-			Status:  metav1.ConditionTrue,
-			Reason:  cnpgStallAbandoningReason,
-			Message: stall,
-		})
-		if err := r.Status().Update(ctx, j); err != nil {
-			return ctrl.Result{}, err
-		}
-		// Conditional on the Backup as read: one CloudNativePG started since
-		// fails the delete with Conflict and is waited on instead.
-		uid, rv := b.UID, b.ResourceVersion
-		if err := r.Delete(ctx, b, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-		return r.markBackupJobFailed(ctx, j, cnpgStallFailedMessage(stall))
+		return r.abandonCNPGBackup(ctx, j, b, cnpgStallFailedMessage(stall))
 	}
 	if apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
 		Type:    "Ready",
@@ -864,6 +875,77 @@ func (r *BackupJobReconciler) waitOnPendingCNPGBackup(ctx context.Context, j *ba
 		}
 	}
 	return ctrl.Result{RequeueAfter: cnpgPollInterval}, nil
+}
+
+// abandonCNPGBackup deletes the job's own Backup and fails the job with
+// failure. The condition goes first, so a pass that finds the Backup gone
+// tells this give-up from a delete by someone else, and carries failure for a
+// pass that follows a lost status write.
+func (r *BackupJobReconciler) abandonCNPGBackup(ctx context.Context, j *backupsv1alpha1.BackupJob, b *cnpgtypes.Backup, failure string) (ctrl.Result, error) {
+	apimeta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+		Type:    backupCondCNPGBackupStalled,
+		Status:  metav1.ConditionTrue,
+		Reason:  cnpgStallAbandoningReason,
+		Message: failure,
+	})
+	if err := r.Status().Update(ctx, j); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Conditional on the Backup as read: one CloudNativePG started or finished
+	// since fails the delete with Conflict and is judged afresh.
+	uid, rv := b.UID, b.ResourceVersion
+	if err := r.Delete(ctx, b, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	return r.markBackupJobFailed(ctx, j, failure)
+}
+
+// cnpgRunTimeout is how long a backup of strategy may run once started. The CRD
+// refuses a runTimeout that is not positive.
+func cnpgRunTimeout(strategy *strategyv1alpha1.CNPG) time.Duration {
+	if d := strategy.Spec.RunTimeout; d != nil && d.Duration > 0 {
+		return d.Duration
+	}
+	return cnpgRunningCeiling
+}
+
+// cnpgBackupRanFor is the time since CloudNativePG started b, or since b was
+// created when no start is recorded, which then counts the queue as well: only
+// CloudNativePG before 1.29 records none. Zero when neither is known.
+func cnpgBackupRanFor(b *cnpgtypes.Backup) time.Duration {
+	since := b.Status.ReconciliationStartedAt
+	if since == nil {
+		since = &b.CreationTimestamp
+	}
+	if since.IsZero() {
+		return 0
+	}
+	return time.Since(since.Time)
+}
+
+// cnpgForeignBackupOverrun reports whether a Backup of the Cluster this job
+// waits for has run so long that the job gives up. It allows more than the
+// run timeout, at which another BackupJob deletes a Backup of its own
+// and so releases this one. The cache can still show running a Backup that has
+// finished, so an overrun is confirmed on a live read.
+func (r *BackupJobReconciler) cnpgForeignBackupOverrun(ctx context.Context, b *cnpgtypes.Backup, runTimeout time.Duration) (bool, error) {
+	limit := runTimeout + cnpgDefaultBackupDeadline
+	if cnpgBackupRanFor(b) <= limit {
+		return false, nil
+	}
+	live := &cnpgtypes.Backup{}
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(b), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("re-read cnpg.io/Backup %s/%s: %w", b.Namespace, b.Name, err)
+	}
+	return cnpgBackupExecuting(live.Status.Phase) && cnpgBackupRanFor(live) > limit, nil
+}
+
+func cnpgForeignOverrunMessage(b *cnpgtypes.Backup, runTimeout time.Duration) string {
+	return fmt.Sprintf("cnpg.io/Backup %s/%s holds the backups of the Cluster and did not finish within %s, phase %q; delete it if it is stuck",
+		b.Namespace, b.Name, runTimeout+cnpgDefaultBackupDeadline, b.Status.Phase)
 }
 
 // cnpgClusterBackups returns a started or running backup of the Cluster other
@@ -1575,8 +1657,8 @@ func (r *BackupJobReconciler) otherCNPGBackupInFlight(ctx context.Context, j *ba
 	return holders[0], nil
 }
 
-// untrackedCNPGBackupExecuting returns the name of a cnpg.io/Backup of
-// clusterName that CloudNativePG is running, whoever created it. It is
+// untrackedCNPGBackupExecuting returns a cnpg.io/Backup of clusterName that
+// CloudNativePG is running, whoever created it, or nil. It is
 // asked after otherCNPGBackupInFlight and destinationClaimHolder found no
 // running BackupJob to wait for, so what it finds is a Backup no running
 // job tracks: one created by hand or by a ScheduledBackup, or one whose
@@ -1598,26 +1680,22 @@ func (r *BackupJobReconciler) otherCNPGBackupInFlight(ctx context.Context, j *ba
 // cache can miss a Backup that started moments ago, the same race that
 // already lies between this check and the write that follows it, which a
 // read from the apiserver would not close either.
-func (r *BackupJobReconciler) untrackedCNPGBackupExecuting(ctx context.Context, j *backupsv1alpha1.BackupJob, clusterName string) (string, error) {
+func (r *BackupJobReconciler) untrackedCNPGBackupExecuting(ctx context.Context, j *backupsv1alpha1.BackupJob, clusterName string) (*cnpgtypes.Backup, error) {
 	list := &cnpgtypes.BackupList{}
 	if err := r.List(ctx, list, client.InNamespace(j.Namespace)); err != nil {
-		return "", fmt.Errorf("list cnpg.io/Backups in %s: %w", j.Namespace, err)
+		return nil, fmt.Errorf("list cnpg.io/Backups in %s: %w", j.Namespace, err)
 	}
-	var executing []string
+	var executing *cnpgtypes.Backup
 	for i := range list.Items {
 		b := &list.Items[i]
 		if b.Spec.Cluster.Name != clusterName {
 			continue
 		}
-		if b.Status.Phase == cnpgBackupPhaseStarted || b.Status.Phase == cnpgBackupPhaseRunning {
-			executing = append(executing, b.Name)
+		if cnpgBackupExecuting(b.Status.Phase) && (executing == nil || b.Name < executing.Name) {
+			executing = b
 		}
 	}
-	if len(executing) == 0 {
-		return "", nil
-	}
-	sort.Strings(executing)
-	return executing[0], nil
+	return executing, nil
 }
 
 func cnpgDestinationWriteHeld(reason string) metav1.Condition {

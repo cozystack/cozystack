@@ -251,9 +251,10 @@ func TestReconcile_HoldsABackupJobWhileItsApplicationIsRestored(t *testing.T) {
 // otherwise strand.
 func TestReconcile_DoesNotHoldARunningBackupJob(t *testing.T) {
 	restore := lockRestore("restore-pg", "pg-1", backupsv1alpha1.RestoreJobPhaseRunning, nil, "")
-	// No source Secret: projection fails transiently, which stops the
-	// reconcile before dispatch and shows the gate was passed.
 	c := lockTestClient(t, lockBackupJob(true), lockBackupClass(), lockBackup("pg-1", pgRef("pg")), restore)
+	if err := strategyv1alpha1.AddToScheme(c.Scheme()); err != nil {
+		t.Fatal(err)
+	}
 	r := &BackupJobReconciler{Client: c, CredentialsConfig: defaultCfg()}
 	key := types.NamespacedName{Namespace: lockNS, Name: "nightly-29842560"}
 
@@ -264,8 +265,9 @@ func TestReconcile_DoesNotHoldARunningBackupJob(t *testing.T) {
 	if err := c.Get(context.Background(), key, got); err != nil {
 		t.Fatal(err)
 	}
-	if cond := meta.FindStatusCondition(got.Status.Conditions, "Ready"); cond != nil && cond.Reason == ConditionReasonRestoreInProgress {
-		t.Error("a BackupJob already started was held")
+	// The class names a Strategy that does not exist, which only the driver sees.
+	if cond := meta.FindStatusCondition(got.Status.Conditions, "Ready"); cond == nil || cond.Reason != "StrategyNotReady" {
+		t.Errorf("Ready = %+v, want the condition of the driver: a BackupJob already started was held", cond)
 	}
 }
 

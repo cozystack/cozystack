@@ -37,6 +37,11 @@ backupStrategyController:
       cpu: "1"
       memory: 1Gi
       ephemeral-storage: 4Gi
+  # cnpgBackupRunTimeout bounds one Postgres base backup from its start. The
+  # driver deletes a cnpg.io/Backup that runs longer, because CloudNativePG
+  # starts no other backup of the Cluster while it runs. Raise it for databases
+  # whose base backup needs more than two days to upload.
+  cnpgBackupRunTimeout: 48h
   # kubernetesBackupClientImage is rendered into the Kubernetes strategy Pod,
   # which dumps a tenant cluster's etcd prefix with etcdctl and moves it to S3
   # with curl. Built from images/kubernetes-backup/; `make image` re-digests it.

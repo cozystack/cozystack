@@ -127,27 +127,25 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		// logs on every backoff cycle, mirroring the projection
 		// transient-vs-terminal split below.
 		if apierrors.IsNotFound(err) {
-			meta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
-				Type:    "Ready",
-				Status:  metav1.ConditionFalse,
-				Reason:  "BackupClassNotFound",
-				Message: fmt.Sprintf("BackupClass %q not found; the platform may still be bootstrapping", j.Spec.BackupClassName),
-			})
-			if updateErr := r.Status().Update(ctx, j); updateErr != nil {
-				logger.Error(updateErr, "failed to update BackupJob status to BackupClassNotFound")
-			}
-			return ctrl.Result{RequeueAfter: CredentialsProjectionRequeue}, nil
+			return r.waitBeforeStrategy(ctx, j, reasonBackupClassNotFound,
+				fmt.Sprintf("BackupClass %q not found; the platform may still be bootstrapping", j.Spec.BackupClassName),
+				fmt.Sprintf("BackupClass %q was not found within %s; check backupClassName or the platform backup-storage bootstrap", j.Spec.BackupClassName, StrategyNotReadyDeadline))
 		}
 		logger.Error(err, "failed to resolve BackupClass", "backupClassName", j.Spec.BackupClassName)
+		return ctrl.Result{}, err
+	}
+	if err := r.endWaitBeforeStrategy(ctx, j, reasonBackupClassNotFound); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	strategyRef := resolved.StrategyRef
 
-	// Validate strategyRef
-	if strategyRef.APIGroup == nil {
-		logger.V(1).Info("BackupJob resolved StrategyRef has nil APIGroup, skipping", "backupjob", j.Name)
-		return ctrl.Result{}, nil
+	// Without an apiGroup the reference means the core API group, which no
+	// strategy controller serves, so nobody else will report on the job.
+	if strategyRef.APIGroup == nil || *strategyRef.APIGroup == "" {
+		return r.markBackupJobFailed(ctx, j, fmt.Sprintf(
+			"BackupClass %q binds strategyRef %s/%s without an apiGroup; set strategyRef.apiGroup, %q for the platform strategies",
+			j.Spec.BackupClassName, strategyRef.Kind, strategyRef.Name, strategyv1alpha1.GroupVersion.Group))
 	}
 
 	if *strategyRef.APIGroup != strategyv1alpha1.GroupVersion.Group {
@@ -199,10 +197,21 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// SourceSecretMalformed are operator-visible misconfigurations that
 	// will not self-heal — fail terminally so the tenant gets a clear
 	// message.
+	//
+	// A transient failure does not hold a run that has started: its Secret
+	// was projected before the driver first ran, and only the driver can
+	// finish or bound the work it has created.
 	if strategyUsesBucket(strategyRef.Kind) {
 		if err := ProjectBackupCredentials(ctx, r.Client, r.CredentialsConfig, j.Namespace); err != nil {
-			return r.handleProjectionError(ctx, j, err)
+			if j.Status.StartedAt == nil || !IsTransient(err) {
+				return r.handleProjectionError(ctx, j, err)
+			}
+			credentialsProjectionFailures.WithLabelValues(j.Namespace, classifyReason(err)).Inc()
+			logger.Info("backup credentials projection transient failure, continuing the started run", "message", err.Error())
 		}
+	}
+	if err := r.endWaitBeforeStrategy(ctx, j, reasonCredentialsProjectionPending); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	logger.Info("processing BackupJob", "backupjob", j.Name, "strategyKind", strategyRef.Kind, "backupClassName", j.Spec.BackupClassName)
@@ -329,7 +338,7 @@ func (r *BackupJobReconciler) apiReader() client.Reader {
 // transient (requeue) or terminal (mark Failed). Transient errors record
 // a Ready=False condition without setting Phase=Failed so the BackupJob
 // resumes once the underlying issue (source Secret propagation, apiserver
-// hiccup) clears.
+// hiccup) clears, unless it lasts past StrategyNotReadyDeadline.
 func (r *BackupJobReconciler) handleProjectionError(ctx context.Context, j *backupsv1alpha1.BackupJob, err error) (ctrl.Result, error) {
 	logger := getLogger(ctx)
 	// Tenant-side projection failures must be visible in the same
@@ -340,19 +349,80 @@ func (r *BackupJobReconciler) handleProjectionError(ctx context.Context, j *back
 	// here we attribute against the BackupJob's tenant namespace.
 	credentialsProjectionFailures.WithLabelValues(j.Namespace, classifyReason(err)).Inc()
 	if IsTransient(err) {
-		meta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "CredentialsProjectionPending",
-			Message: err.Error(),
-		})
-		if updateErr := r.Status().Update(ctx, j); updateErr != nil {
-			logger.Error(updateErr, "failed to update BackupJob status to projection-pending")
-		}
-		logger.Info("backup credentials projection transient failure; requeueing", "message", err.Error())
-		return ctrl.Result{RequeueAfter: CredentialsProjectionRequeue}, nil
+		logger.Info("backup credentials projection transient failure", "message", err.Error())
+		return r.waitBeforeStrategy(ctx, j, reasonCredentialsProjectionPending, err.Error(),
+			fmt.Sprintf("failed to project backup credentials within %s: %v", StrategyNotReadyDeadline, err))
 	}
 	return r.markBackupJobFailed(ctx, j, fmt.Sprintf("failed to project backup credentials: %v", err))
+}
+
+// Ready reasons of the waits waitBeforeStrategy bounds.
+const (
+	reasonBackupClassNotFound          = "BackupClassNotFound"
+	reasonCredentialsProjectionPending = "CredentialsProjectionPending"
+)
+
+// waitBeforeStrategy requeues a BackupJob that cannot reach its strategy yet,
+// and fails it with failure once the same wait has lasted
+// StrategyNotReadyDeadline. The wait counts from its own Ready condition:
+// StartedAt is stamped only by the drivers, and the job's age includes any
+// time it was held for a restore.
+func (r *BackupJobReconciler) waitBeforeStrategy(ctx context.Context, j *backupsv1alpha1.BackupJob, reason, message, failure string) (ctrl.Result, error) {
+	if ready := meta.FindStatusCondition(j.Status.Conditions, "Ready"); ready != nil {
+		if ready.Reason != reason {
+			// SetStatusCondition keeps LastTransitionTime across a change of
+			// reason, which would count another wait into this one.
+			meta.RemoveStatusCondition(&j.Status.Conditions, "Ready")
+		} else if time.Since(ready.LastTransitionTime.Time) > StrategyNotReadyDeadline {
+			return r.failWithoutDriver(ctx, j, failure)
+		}
+	}
+	if meta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+		Type:    "Ready",
+		Status:  metav1.ConditionFalse,
+		Reason:  reason,
+		Message: message,
+	}) {
+		if err := r.Status().Update(ctx, j); err != nil {
+			return ctrl.Result{}, fmt.Errorf("record %s on BackupJob %s: %w", reason, j.Name, err)
+		}
+	}
+	return ctrl.Result{RequeueAfter: CredentialsProjectionRequeue}, nil
+}
+
+// failWithoutDriver fails a BackupJob whose driver cannot be reached. A started
+// run may have left an unfinished cnpg.io/Backup, which CloudNativePG runs
+// ahead of every later backup of the Cluster, so that one is deleted. What
+// other drivers create holds nothing back.
+func (r *BackupJobReconciler) failWithoutDriver(ctx context.Context, j *backupsv1alpha1.BackupJob, failure string) (ctrl.Result, error) {
+	if j.Status.StartedAt == nil {
+		return r.markBackupJobFailed(ctx, j, failure)
+	}
+	b, err := r.findCNPGBackupForJob(ctx, j)
+	if err != nil && !meta.IsNoMatchError(err) {
+		return ctrl.Result{}, fmt.Errorf("find the cnpg.io/Backup of BackupJob %s/%s: %w", j.Namespace, j.Name, err)
+	}
+	if b == nil || b.Status.Phase == cnpgBackupPhaseComplete || b.Status.Phase == cnpgBackupPhaseFailed {
+		return r.markBackupJobFailed(ctx, j, failure)
+	}
+	return r.abandonCNPGBackup(ctx, j, b, fmt.Sprintf("%s; deleted cnpg.io/Backup %s/%s so it does not hold the next backup of the Cluster",
+		failure, b.Namespace, b.Name))
+}
+
+// endWaitBeforeStrategy removes the condition waitBeforeStrategy left under
+// reason. Some drivers write Ready only when the run ends, so a condition left
+// in place would lend its start to a later wait of the same kind and fail a
+// running job on the first pass of it.
+func (r *BackupJobReconciler) endWaitBeforeStrategy(ctx context.Context, j *backupsv1alpha1.BackupJob, reason string) error {
+	ready := meta.FindStatusCondition(j.Status.Conditions, "Ready")
+	if ready == nil || ready.Reason != reason {
+		return nil
+	}
+	meta.RemoveStatusCondition(&j.Status.Conditions, "Ready")
+	if err := r.Status().Update(ctx, j); err != nil {
+		return fmt.Errorf("clear %s on BackupJob %s: %w", reason, j.Name, err)
+	}
+	return nil
 }
 
 // markBackupJobFailed records a terminal Failed phase on the BackupJob.

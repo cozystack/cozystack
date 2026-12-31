@@ -67,6 +67,13 @@ type CNPGSpec struct {
 	//                  barmanObjectStore.s3Credentials.secretRef and CA bundles
 	//                  via barmanObjectStore.endpointCA instead.
 	Template CNPGTemplate `json:"template"`
+
+	// RunTimeout bounds one backup, counted from when CloudNativePG starts it.
+	// A backup that runs longer is deleted, since it holds every later backup
+	// of the same Cluster, and its BackupJob fails. Defaults to 48h.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="runTimeout must be positive"
+	RunTimeout *metav1.Duration `json:"runTimeout,omitempty"`
 }
 
 // CNPGTemplate describes the templated CNPG-specific configuration.
