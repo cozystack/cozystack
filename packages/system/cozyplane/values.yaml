@@ -5,3 +5,10 @@ cozyplane:
   # 00- sorts before any co-installed CNI's conflist, so the container
   # runtime picks cozyplane's conflist first.
   cniConfName: "00-cozyplane.conflist"
+  agent:
+    resources:
+      limits:
+        # The kernel charges the agent's eBPF maps to it, and those that hold
+        # flows grow with the traffic: the chart's 512Mi is not enough for full
+        # ones.
+        memory: 1Gi
