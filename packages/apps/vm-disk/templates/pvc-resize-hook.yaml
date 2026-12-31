@@ -7,6 +7,18 @@
     {{- $newSize := (include "cozy-lib.resources.toFloat" .Values.storage) | float64 -}}
     {{- if gt $newSize $oldSize -}}
       {{- $shouldResize = true -}}
+    {{- else if and (lt $newSize $oldSize) (eq (dig "spec" "volumeMode" "" $existingPVC | toString) "Block") -}}
+      {{- /* A PersistentVolumeClaim cannot shrink. Accepting the smaller value would
+             leave the VMDisk reporting a size its disk does not have while the
+             release reports success, so refuse it instead. Only a Block claim is
+             compared: CDI adds its filesystem overhead to the request of a
+             Filesystem one, which is larger than storage from the start. */ -}}
+      {{- $shown := $currentStorage -}}
+      {{- /* CDI writes the claim's request in bytes; show it in Gi when it is whole. */ -}}
+      {{- if and (regexMatch "^[0-9]+$" $currentStorage) (eq (mod (int64 $currentStorage) 1073741824) 0) -}}
+        {{- $shown = printf "%dGi" (div (int64 $currentStorage) 1073741824) -}}
+      {{- end -}}
+      {{- fail (printf "VMDisk storage cannot be reduced: the disk is %s, the requested size is %s. Set storage back to %s or larger." $shown .Values.storage $shown) -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
