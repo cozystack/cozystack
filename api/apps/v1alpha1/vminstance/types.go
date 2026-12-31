@@ -85,6 +85,9 @@ type ConfigSpec struct {
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=63
 	SchedulingClass string `json:"schedulingClass"`
+	// Proxmox substrate settings.
+	// +kubebuilder:default:={}
+	Proxmox ProxmoxInstance `json:"proxmox"`
 }
 
 type Address struct {
@@ -137,12 +140,21 @@ type Interface struct {
 	ExtraAddresses []Address `json:"extraAddresses,omitempty"`
 	// Address to give the interface in its VirtualPrivateCloud, such as 10.0.0.5 or fd00::5, written in canonical form. Empty lets the VPC assign one. The address must lie in the VPC's first range and be free, or the VM does not start. It cannot be changed while the VM has the interface: on primaryInterface it lasts as long as the VM, on an additional interface until the interface is removed from the VM and the VM restarted.
 	Ip string `json:"ip,omitempty"`
-	// Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. Lowercase letters, digits and -: the interface is named after it.
+	// Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. With the proxmox substrate, the name of a network of the platform's Proxmox catalog. Lowercase letters, digits and -: the interface is named after it.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
 	NetworkAttachment string `json:"networkAttachment,omitempty"`
 	// VirtualPrivateCloud the interface attaches to. Requires the cozyplane networking variant, where an additional interface has to name one.
 	Vpc VPC `json:"vpc,omitempty"`
+}
+
+type ProxmoxInstance struct {
+	// Create the machine without a network card when `additionalInterfaces` is empty, instead of falling back to the catalog's default network. For bulk or compute-only machines; the guest agent still reports the OS, but no address.
+	// +kubebuilder:default:=false
+	NoNetwork bool `json:"noNetwork,omitempty"`
+	// Proxmox node the machine runs on. Empty takes the node of its first disk, which is where all its disks have to be.
+	// +kubebuilder:default:=""
+	Node string `json:"node,omitempty"`
 }
 
 type Resources struct {

@@ -133,7 +133,7 @@
           "type": "string"
         },
         "networkAttachment": {
-          "description": "Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. Lowercase letters, digits and -: the interface is named after it.",
+          "description": "Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. With the proxmox substrate, the name of a network of the platform's Proxmox catalog. Lowercase letters, digits and -: the interface is named after it.",
           "type": "string",
           "maxLength": 253,
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
@@ -206,7 +206,7 @@
             "type": "string"
           },
           "networkAttachment": {
-            "description": "Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. Lowercase letters, digits and -: the interface is named after it.",
+            "description": "Name of a NetworkAttachmentDefinition in this namespace that the interface attaches to, such as the one of a VPC subnet, instead of `vpc`. For additionalInterfaces on a cluster without the cozyplane networking variant. With the proxmox substrate, the name of a network of the platform's Proxmox catalog. Lowercase letters, digits and -: the interface is named after it.",
             "type": "string",
             "maxLength": 253,
             "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
@@ -381,6 +381,23 @@
       "type": "string",
       "default": "",
       "maxLength": 63
+    },
+    "proxmox": {
+      "description": "Proxmox substrate settings.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "noNetwork": {
+          "description": "Create the machine without a network card when `additionalInterfaces` is empty, instead of falling back to the catalog's default network. For bulk or compute-only machines; the guest agent still reports the OS, but no address.",
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "description": "Proxmox node the machine runs on. Empty takes the node of its first disk, which is where all its disks have to be.",
+          "type": "string",
+          "default": ""
+        }
+      }
     }
   }
 }
