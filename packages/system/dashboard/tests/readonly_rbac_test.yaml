@@ -1,0 +1,41 @@
+suite: dashboard read-only grants for every signed-in user
+release:
+  name: dashboard
+  namespace: cozy-dashboard
+templates:
+  - templates/rbac.yaml
+tests:
+  # MigrationSourceCreatePage, MigrationSourceEditPage and
+  # MigrationTaskCreatePage fetch these CRDs with the user's own token to
+  # build their forms. Tenant roles are bound by RoleBindings, which cannot
+  # authorize a cluster-scoped get, so without this grant every user who is not
+  # a cluster admin got a 403 and the migration forms never rendered.
+  - it: lets every signed-in user read the VM import CRD schemas, by name only
+    documentSelector:
+      path: metadata.name
+      value: cozystack-dashboard-readonly
+    asserts:
+      - contains:
+          path: rules[?(@.apiGroups[0] == "apiextensions.k8s.io")].resourceNames
+          content: vmimportsources.forklift.cozystack.io
+      - contains:
+          path: rules[?(@.apiGroups[0] == "apiextensions.k8s.io")].resourceNames
+          content: vmimporttasks.forklift.cozystack.io
+      - equal:
+          path: rules[?(@.apiGroups[0] == "apiextensions.k8s.io")].verbs
+          value: ["get"]
+
+  - it: binds the read-only role to every authenticated user
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: cozystack-dashboard-readonly
+      - contains:
+          path: subjects
+          content:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Group
+            name: system:authenticated

@@ -23,6 +23,21 @@ rules:
   - get
   - list
   - watch
+# The volumes an import is filling. A task reports one progress figure per VM;
+# when a transfer stalls, the DataVolume behind it is what says why (waiting
+# for a node, importer pod restarting, storage class that binds late), and
+# without this the tenant who started the import cannot see it at all. These
+# are CDI objects in the tenant's own namespace, not Forklift machinery, and
+# the grant is read-only. PersistentVolumeClaims need nothing here: the tenant
+# admin role already reads a claim by name, which is what a DataVolume's
+# status.claimName points to.
+- apiGroups: ["cdi.kubevirt.io"]
+  resources:
+  - datavolumes
+  verbs:
+  - get
+  - list
+  - watch
 ---
 # == migration admin cluster role ==
 # Aggregated into cozy-tenant-admin (and consequently super-admin)
