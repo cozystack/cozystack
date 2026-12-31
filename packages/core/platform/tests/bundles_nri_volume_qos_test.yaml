@@ -1,0 +1,41 @@
+suite: system bundle → cozystack.nri-volume-qos
+templates:
+  - templates/bundles/system.yaml
+release:
+  name: cozy-platform
+  namespace: cozy-system
+
+# Opt-in: it needs NRI enabled in containerd, which Talos ships disabled.
+tests:
+  - it: emits the package when it is enabled
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+        enabledPackages:
+          - cozystack.nri-volume-qos
+    documentSelector:
+      path: metadata.name
+      value: cozystack.nri-volume-qos
+    asserts:
+      - equal:
+          path: kind
+          value: Package
+      - equal:
+          path: spec.variant
+          value: default
+
+  - it: leaves it out by default
+    set:
+      bundles:
+        system:
+          enabled: true
+          variant: isp-full
+    asserts:
+      - containsDocument:
+          apiVersion: cozystack.io/v1alpha1
+          kind: Package
+          name: cozystack.nri-volume-qos
+          any: true
+        not: true

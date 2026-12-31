@@ -47,6 +47,7 @@ bundles:
     - cozystack.monitoring
     - cozystack.nats-application
     - cozystack.nfs-driver
+    - cozystack.nri-volume-qos
     - cozystack.observability-proxy
     - cozystack.openbao-application
     - cozystack.opencost

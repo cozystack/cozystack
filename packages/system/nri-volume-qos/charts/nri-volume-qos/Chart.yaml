@@ -1,0 +1,23 @@
+apiVersion: v2
+appVersion: v0.1.3
+description: NRI plugin that enforces per-volume IO limits on Kubernetes containers
+  via the cgroup v2 io.max interface
+home: https://github.com/piraeusdatastore/nri-volume-qos
+icon: https://raw.githubusercontent.com/piraeusdatastore/piraeus/master/artwork/sandbox-artwork/icon/color.svg
+keywords:
+- nri
+- qos
+- io
+- cgroup
+- csi
+- storage
+- daemonset
+kubeVersion: '>=1.26.0-0'
+maintainers:
+- name: Piraeus Datastore
+  url: https://piraeus.io
+name: nri-volume-qos
+sources:
+- https://github.com/piraeusdatastore/nri-volume-qos
+type: application
+version: 0.1.3
