@@ -1,0 +1,43 @@
+suite: OIDC bootstrap Job execution deadline
+
+values:
+  - values/common.yaml
+
+tests:
+  - it: bounds the bootstrap Job to 15 minutes
+    release:
+      name: test
+      namespace: tenant-test
+    template: templates/oidc-rbac-job.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: Job
+        documentSelector:
+          path: kind
+          value: Job
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 900
+        documentSelector:
+          path: kind
+          value: Job
+      - equal:
+          path: spec.backoffLimit
+          value: 6
+        documentSelector:
+          path: kind
+          value: Job
+
+  - it: preserves the 10-minute kubeconfig wait inside the bootstrap script
+    release:
+      name: test
+      namespace: tenant-test
+    template: templates/oidc-rbac-job.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'deadline=\$\(\( \$\(date \+%s\) \+ 600 \)\)'
+        documentSelector:
+          path: kind
+          value: Job
