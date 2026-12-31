@@ -1,5 +1,36 @@
 {{- $seal := .Values.seal }}
 {{- $static := eq $seal.type "static" }}
+{{- $bootstrap := .Values.bootstrap.enabled }}
+{{- $sealSecret := printf "%s-seal" .Release.Name }}
+{{- $adminSecret := printf "%s-admin" .Release.Name }}
+{{- $ownKey := and $bootstrap (not $seal.secretName) }}
+{{- if $bootstrap }}
+{{- if not $static }}
+{{- fail "bootstrap.enabled requires seal.type \"static\", self-initialization needs auto-unseal" }}
+{{- end }}
+{{- if ne (int .Values.replicas) 1 }}
+{{- fail "bootstrap.enabled requires replicas: 1" }}
+{{- end }}
+{{- if .Values.external }}
+{{- fail "bootstrap.enabled cannot be combined with external: true, the listener has no TLS and the admin password would cross the network in clear text" }}
+{{- end }}
+{{- /*
+The upstream chart names the pod volume `userconfig-<secret>`, and a volume
+name is a DNS label.
+*/}}
+{{- if gt (len $adminSecret) 52 }}
+{{- fail (printf "bootstrap.enabled needs a release name of at most 46 characters, %q has %d" .Release.Name (len .Release.Name)) }}
+{{- end }}
+{{- if has $adminSecret (list $seal.secretName $seal.previousSecretName) }}
+{{- fail (printf "seal.secretName and seal.previousSecretName cannot be %q, bootstrap.enabled keeps the admin login in that Secret" $adminSecret) }}
+{{- end }}
+{{- end }}
+{{- if $ownKey }}
+{{- if $seal.keyId }}
+{{- fail "seal.keyId without seal.secretName has no effect with bootstrap.enabled, the generated key always has the id \"bootstrap\"" }}
+{{- end }}
+{{- $seal = merge (dict "secretName" $sealSecret "keyId" "bootstrap") $seal }}
+{{- end }}
 {{- if and $static (not $seal.secretName) }}
 {{- fail "seal.secretName is required when seal.type is \"static\"" }}
 {{- end }}
@@ -44,6 +75,61 @@ direction rather than emit a config the migration cannot run against.
 {{- if and (ne $liveSeal $seal.type) (not $seal.allowMigration) }}
 {{- fail (printf "seal.type %q differs from the seal in use (%q). Changing the seal of an existing instance is a seal migration (bao operator unseal -migrate). Set seal.allowMigration: true only while performing it." $seal.type $liveSeal) }}
 {{- end }}
+{{- /*
+OpenBAO runs `initialize` only on an empty storage. On an instance that has
+data it would be ignored, and the admin Secret would hold a login that does not
+exist.
+*/}}
+{{- if and $bootstrap (not (contains "initialize \"" $hcl)) }}
+{{- fail "bootstrap.enabled only works on a new instance, this one was created without it" }}
+{{- end }}
+{{- end }}
+{{- $sealKey := "" }}
+{{- $adminPassword := "" }}
+{{- if $ownKey }}
+{{- $sealKey = dig "data" "key" "" (lookup "v1" "Secret" .Release.Namespace $sealSecret | default dict) }}
+{{- if not $sealKey }}
+{{- if $cm }}
+{{- fail (printf "Secret %q with the seal key is missing. Restore it from a backup, a new key cannot unseal the existing data" $sealSecret) }}
+{{- end }}
+{{- $sealKey = randBytes 32 | b64enc }}
+{{- end }}
+{{- end }}
+{{- if $bootstrap }}
+{{- $adminPassword = dig "data" "password" "" (lookup "v1" "Secret" .Release.Namespace $adminSecret | default dict) }}
+{{- if not $adminPassword }}
+{{- if $cm }}
+{{- fail (printf "Secret %q with the admin login is missing. Restore it, OpenBAO does not change the password of an initialized instance" $adminSecret) }}
+{{- end }}
+{{- $adminPassword = randAlphaNum 32 | b64enc }}
+{{- end }}
+{{- end }}
+{{- if $ownKey }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $sealSecret }}
+  labels:
+    internal.cozystack.io/tenantresource: "false"
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  key: {{ $sealKey | quote }}
+---
+{{- end }}
+{{- if $bootstrap }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $adminSecret }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  username: {{ "admin" | b64enc }}
+  password: {{ $adminPassword | quote }}
+---
 {{- end }}
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -103,6 +189,10 @@ spec:
           {{- with $seal.previousSecretName }}
           - type: secret
             name: {{ . | quote }}
+          {{- end }}
+          {{- if $bootstrap }}
+          - type: secret
+            name: {{ $adminSecret | quote }}
           {{- end }}
         {{- end }}
         {{- if gt (int .Values.replicas) 1 }}
@@ -168,6 +258,42 @@ spec:
               previous_key_id = {{ $seal.previousKeyId | quote }}
               previous_key = {{ printf "file:///openbao/userconfig/%s/key" $seal.previousSecretName | quote }}
               {{- end }}
+            }
+            {{- end }}
+            {{- if $bootstrap }}
+
+            initialize "admin" {
+              request "enable-userpass" {
+                operation = "update"
+                path = "sys/auth/userpass"
+                data = {
+                  type = "userpass"
+                }
+              }
+              request "admin-policy" {
+                operation = "update"
+                path = "sys/policies/acl/admin"
+                data = {
+                  policy = "path \"*\" { capabilities = [\"create\", \"read\", \"update\", \"patch\", \"delete\", \"list\", \"sudo\"] }"
+                }
+              }
+              request "admin-user" {
+                operation = "update"
+                path = "auth/userpass/users/admin"
+                data = {
+                  password = {
+                    eval_type = "string"
+                    eval_source = "file"
+                    path = {{ printf "/openbao/userconfig/%s/password" $adminSecret | quote }}
+                  }
+                  token_policies = ["admin"]
+                }
+              }
+              # OpenBAO before 2.6.0 leaves the root token of this step valid.
+              request "revoke-root-token" {
+                operation = "update"
+                path = "auth/token/revoke-self"
+              }
             }
             {{- end }}
             # Note: service_registration "kubernetes" {} is intentionally omitted

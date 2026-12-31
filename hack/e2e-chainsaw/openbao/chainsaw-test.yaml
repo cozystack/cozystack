@@ -168,3 +168,157 @@ spec:
           apiVersion: v1
           kind: PersistentVolumeClaim
           name: data-openbao-test-0
+---
+# bootstrap.enabled: the instance has to become Ready and accept the generated
+# admin login with no `bao operator init` and no unseal, and do so again after
+# the pod is replaced.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: openbao-selfinit
+spec:
+  catch:
+  - events: {}
+  - describe:
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: openbao-selfinit
+  - podLogs:
+      selector: app.kubernetes.io/instance=openbao-selfinit-system
+      tail: 100
+  steps:
+  - name: create-openbao
+    try:
+    - apply:
+        file: openbao-selfinit.yaml
+    # Both Secrets carry helm.sh/resource-policy: keep, so they outlive the
+    # app. Chainsaw runs a step's cleanup ops after this step's cleaner has
+    # deleted the app, on a failed run as well.
+    cleanup:
+    - delete:
+        ref:
+          apiVersion: v1
+          kind: Secret
+          name: openbao-selfinit-seal
+    - delete:
+        ref:
+          apiVersion: v1
+          kind: Secret
+          name: openbao-selfinit-admin
+
+  - name: wait-ready
+    try:
+    # 11m: same floors as the two releases of openbao-test above.
+    - assert:
+        timeout: 11m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: openbao-selfinit
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    - assert:
+        timeout: 11m
+        resource:
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: openbao-selfinit-system
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    # The readiness probe is `bao status`, which fails on a sealed or
+    # uninitialized server, so Ready is the proof of the self-initialization.
+    - assert:
+        timeout: 3m
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: openbao-selfinit-0
+            labels:
+              app.kubernetes.io/instance: openbao-selfinit-system
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+
+  - name: login-and-write
+    try:
+    - script:
+        timeout: 2m
+        content: |
+          set -eu
+          kubectl -n "$NAMESPACE" get secret openbao-selfinit-admin \
+            -o jsonpath='{.data.password}' | base64 -d |
+          kubectl -n "$NAMESPACE" exec -i openbao-selfinit-0 -- sh -euc '
+            BAO_TOKEN=$(bao login -method=userpass -token-only username=admin password=-)
+            export BAO_TOKEN
+            bao secrets enable -path=e2e kv
+            bao kv put e2e/check value=kept
+            # The only live token is the one of this login.
+            policies=$(bao list auth/token/accessors | tail -n +3 | while read -r accessor; do
+              bao token lookup -accessor "$accessor" | grep "^policies"
+            done)
+            [ "$(echo $policies)" = "policies [admin default]" ] || {
+              echo "unexpected tokens after the initialization: $policies" >&2
+              exit 1
+            }
+          '
+        check:
+          ($error == null): true
+
+  # The login is served to the tenant, the seal key is not.
+  - name: verify-tenant-secrets
+    try:
+    - script:
+        timeout: 1m
+        content: |
+          set -eu
+          kubectl -n "$NAMESPACE" get tenantsecret openbao-selfinit-admin -o name
+          kubectl -n "$NAMESPACE" get secret openbao-selfinit-seal -o name
+          if err=$(kubectl -n "$NAMESPACE" get tenantsecret openbao-selfinit-seal -o name 2>&1); then
+            echo "the seal key is served as a tenant secret" >&2
+            exit 1
+          fi
+          case "$err" in
+            *NotFound*) ;;
+            *) echo "tenantsecret openbao-selfinit-seal did not answer NotFound: $err" >&2; exit 1 ;;
+          esac
+        check:
+          ($error == null): true
+
+  - name: replace-pod
+    try:
+    # Returns once the old pod is gone, so the assert below can only match its
+    # replacement.
+    - delete:
+        ref:
+          apiVersion: v1
+          kind: Pod
+          name: openbao-selfinit-0
+    - assert:
+        timeout: 3m
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: openbao-selfinit-0
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    - script:
+        timeout: 2m
+        content: |
+          set -eu
+          value=$(kubectl -n "$NAMESPACE" get secret openbao-selfinit-admin \
+            -o jsonpath='{.data.password}' | base64 -d |
+          kubectl -n "$NAMESPACE" exec -i openbao-selfinit-0 -- sh -euc '
+            BAO_TOKEN=$(bao login -method=userpass -token-only username=admin password=-)
+            export BAO_TOKEN
+            bao kv get -field=value e2e/check
+          ')
+          [ "$value" = kept ] || { echo "the value written before the restart is gone" >&2; exit 1; }
+        check:
+          ($error == null): true

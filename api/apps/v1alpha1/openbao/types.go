@@ -44,10 +44,19 @@ type ConfigSpec struct {
 	// Seal configuration. The default is Shamir key shares. Set `type: static` for auto-unseal.
 	// +kubebuilder:default:={}
 	Seal Seal `json:"seal"`
+	// Self-initialization of a new instance.
+	// +kubebuilder:default:={}
+	Bootstrap Bootstrap `json:"bootstrap"`
 	// Name of a SchedulingClass CR (cluster-scoped, group cozystack.io) used in place of the tenant's for this application's pods. A pod gets its class when it is created, so running pods keep theirs until they are recreated. Must be the tenant's own class or one listed in the tenant's `allowedSchedulingClasses`. Setting any other value is refused, and the pods of an application whose class is not, or no longer, in that list get the tenant's class. Empty means inherit from the tenant.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=63
 	SchedulingClass string `json:"schedulingClass"`
+}
+
+type Bootstrap struct {
+	// Initialize the instance on its first start and put an admin login into the `openbao-<name>-admin` Secret. Needs `seal.type: static`, `replicas: 1` and `external: false`, and only works on a new instance.
+	// +kubebuilder:default:=false
+	Enabled bool `json:"enabled"`
 }
 
 type Resources struct {
@@ -61,7 +70,7 @@ type Seal struct {
 	// Acknowledge a seal migration. The chart refuses to change `type` on an existing instance unless this is `true`. Set it only while running `bao operator unseal -migrate`, then remove it.
 	// +kubebuilder:default:=false
 	AllowMigration bool `json:"allowMigration,omitempty"`
-	// Permanent identifier of the current key. OpenBAO stores it with the data the key wraps and picks the key by it, so change it whenever the key material changes. Lowercase alphanumerics, `-`, `.` and `_`, starting and ending with an alphanumeric, because the upstream chart evaluates the server config as a template and rewrites upper case placeholders such as `HOSTNAME` in it. Required when `type` is `static`.
+	// Permanent identifier of the current key. OpenBAO stores it with the data the key wraps and picks the key by it, so change it whenever the key material changes. Lowercase alphanumerics, `-`, `.` and `_`, starting and ending with an alphanumeric, because the upstream chart evaluates the server config as a template and rewrites upper case placeholders such as `HOSTNAME` in it. Required when `secretName` is set.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9._]*[a-z0-9])?)?$"
 	KeyId string `json:"keyId"`
@@ -74,7 +83,7 @@ type Seal struct {
 	// +kubebuilder:validation:MaxLength=52
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
 	PreviousSecretName string `json:"previousSecretName,omitempty"`
-	// Existing Secret in the tenant namespace whose key `key` holds the base64 text of 32 random bytes (for example `openssl rand -base64 32`). A cluster administrator creates it, because tenant roles cannot create Secrets. Lowercase alphanumerics and hyphens, at most 52 characters, because the pod volume is named `userconfig-<name>` and a volume name is a DNS label. Required when `type` is `static`.
+	// Existing Secret in the tenant namespace whose key `key` holds the base64 text of 32 random bytes (for example `openssl rand -base64 32`). A cluster administrator creates it, because tenant roles cannot create Secrets. Lowercase alphanumerics and hyphens, at most 52 characters, because the pod volume is named `userconfig-<name>` and a volume name is a DNS label. Required when `type` is `static` and `bootstrap.enabled` is off.
 	// +kubebuilder:default:=""
 	// +kubebuilder:validation:MaxLength=52
 	// +kubebuilder:validation:Pattern="^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
