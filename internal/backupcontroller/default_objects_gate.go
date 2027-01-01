@@ -173,11 +173,11 @@ type DefaultObjectsGate struct {
 	CredentialsHelmRelease types.NamespacedName
 	// CredentialsCOSISecretName is the Secret the COSI sidecar writes for the
 	// platform bucket's BucketAccess, in Config.SourceNamespace, from which
-	// CredentialsHelmRelease renders the credentials Secret. The sidecar
-	// writes it once per BucketAccess, so after a publishing.host change a
-	// re-granted BucketAccess carries the new endpoint while the credentials
-	// Secret keeps the old one; the gate compares the two. Empty disables
-	// the comparison.
+	// CredentialsHelmRelease renders the credentials Secret. The gate waits for
+	// it to exist with a bucket name before forcing CredentialsHelmRelease for
+	// a missing credentials Secret, and compares its endpoint against the
+	// credentials Secret's after a publishing.host change. Empty disables
+	// forcing CredentialsHelmRelease.
 	CredentialsCOSISecretName string
 	// VeleroNamespace is where the cozy-default BackupStorageLocation
 	// lives. Empty skips the BSL check (velero.bslEnabled=false).
@@ -348,19 +348,20 @@ func (g *DefaultObjectsGate) forcedReleasesFor(missing []string) []string {
 // While the source Secret is absent or carries no bucket name, the gate
 // cannot evaluate the routed objects — their templates gate on the same
 // unresolved bucket — so it instead forces the release that renders that
-// Secret (see reconcileCredentials) and checks only the objects in
-// Strategies, which wait for no bucket. The bucket name is read from the
-// projector's source Secret rather than from the BucketClaim, so the gate
-// needs no objectstorage RBAC and works for the external-S3 path too.
+// Secret once its COSI Secret carries a bucket name (see canRenderCredentials)
+// and checks only the objects in Strategies, which wait for no bucket. The
+// bucket name is read from the projector's source Secret rather than from the
+// BucketClaim, so the gate needs no objectstorage RBAC and works for the
+// external-S3 path too.
 func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) {
 	src := &corev1.Secret{}
 	if err := g.Client.Get(ctx, types.NamespacedName{Namespace: g.Config.SourceNamespace, Name: g.Config.SourceSecretName}, src); err != nil {
 		if apierrors.IsNotFound(err) {
-			// The Secret the projector reads does not exist. On a fresh
-			// install that is the bootstrap window; months later it is the
-			// permanent skip this gate exists to repair, and the two are
-			// indistinguishable from here — so treat both the same way and
-			// let the throttle bound the cost.
+			// The Secret the projector reads does not exist: either no COSI
+			// Secret has been written yet (no COSI driver or still
+			// provisioning) or the install-time lookup skipped it after COSI
+			// granted access. checkWithoutBucket tells the two apart via
+			// CredentialsCOSISecretName.
 			return g.checkWithoutBucket(ctx)
 		}
 		defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
@@ -432,6 +433,36 @@ func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) 
 	return needed, forced, errors.Join(errs...)
 }
 
+// cosiBucketInfo is the subset of the COSI BucketInfo JSON document that
+// packages/system/bucket/templates/user-credentials.yaml reads to render the
+// credentials Secret.
+type cosiBucketInfo struct {
+	Spec struct {
+		BucketName string `json:"bucketName"`
+		SecretS3   struct {
+			Endpoint string `json:"endpoint"`
+		} `json:"secretS3"`
+	} `json:"spec"`
+}
+
+// readCOSIBucketInfo parses BucketInfo from CredentialsCOSISecretName,
+// returning ok=false when the Secret is absent.
+func (g *DefaultObjectsGate) readCOSIBucketInfo(ctx context.Context) (cosiBucketInfo, bool, error) {
+	cosi := &corev1.Secret{}
+	key := types.NamespacedName{Namespace: g.Config.SourceNamespace, Name: g.CredentialsCOSISecretName}
+	if err := g.Client.Get(ctx, key, cosi); err != nil {
+		if apierrors.IsNotFound(err) {
+			return cosiBucketInfo{}, false, nil
+		}
+		return cosiBucketInfo{}, false, fmt.Errorf("get COSI Secret %s: %w", key, err)
+	}
+	var info cosiBucketInfo
+	if err := json.Unmarshal(cosi.Data["BucketInfo"], &info); err != nil {
+		return cosiBucketInfo{}, false, fmt.Errorf("parse BucketInfo of COSI Secret %s: %w", key, err)
+	}
+	return info, true, nil
+}
+
 // staleCredentials reports the credentials Secret, formatted for logs, when
 // its endpoint differs from the one in the COSI Secret it is rendered from,
 // comparing against what packages/system/bucket/templates/user-credentials.yaml
@@ -448,23 +479,9 @@ func (g *DefaultObjectsGate) staleCredentials(ctx context.Context, src *corev1.S
 	if _, ok := src.Data["endpoint"]; !ok || g.CredentialsCOSISecretName == g.Config.SourceSecretName {
 		return "", nil
 	}
-	cosi := &corev1.Secret{}
-	key := types.NamespacedName{Namespace: g.Config.SourceNamespace, Name: g.CredentialsCOSISecretName}
-	if err := g.Client.Get(ctx, key, cosi); err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("get COSI Secret %s: %w", key, err)
-	}
-	var info struct {
-		Spec struct {
-			SecretS3 struct {
-				Endpoint string `json:"endpoint"`
-			} `json:"secretS3"`
-		} `json:"spec"`
-	}
-	if err := json.Unmarshal(cosi.Data["BucketInfo"], &info); err != nil {
-		return "", fmt.Errorf("parse BucketInfo of COSI Secret %s: %w", key, err)
+	info, ok, err := g.readCOSIBucketInfo(ctx)
+	if err != nil || !ok {
+		return "", err
 	}
 	want := strings.TrimPrefix(strings.TrimPrefix(info.Spec.SecretS3.Endpoint, "https://"), "http://")
 	have := string(src.Data["endpoint"])
@@ -492,7 +509,20 @@ func renderedEndpointFor(raw []byte) string {
 // and repaired; on external S3 no release renders the Secret, and they would
 // otherwise stay missing for as long as an administrator does not create it.
 func (g *DefaultObjectsGate) checkWithoutBucket(ctx context.Context) ([]string, bool, error) {
-	missing, forced, credsErr := g.reconcileCredentials(ctx)
+	missing := []string{fmt.Sprintf("Secret/%s", g.Config.SourceSecretName)}
+	defaultObjectsMissing.WithLabelValues(g.BackupClassName).Set(float64(len(missing)))
+
+	ready, credsErr := g.canRenderCredentials(ctx)
+	errs := []error{credsErr}
+	if credsErr != nil {
+		defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
+	}
+	var forced bool
+	if ready {
+		var err error
+		_, forced, err = g.force(ctx, g.CredentialsHelmRelease, &g.lastCredentialsForce, missing)
+		errs = append(errs, err)
+	}
 
 	var state defaultObjectsState
 	strategies := make([]backupsv1alpha1.BackupClassStrategy, 0, len(g.Strategies))
@@ -500,22 +530,24 @@ func (g *DefaultObjectsGate) checkWithoutBucket(ctx context.Context) ([]string, 
 		strategies = append(strategies, backupsv1alpha1.BackupClassStrategy{StrategyRef: ref})
 	}
 	if err := g.inspectStrategies(ctx, &state, strategies, ""); err != nil {
-		defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
-		return missing, forced, errors.Join(credsErr, err)
+		if credsErr == nil {
+			defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
+		}
+		return missing, forced, errors.Join(append(errs, err)...)
 	}
 	if len(state.missing) == 0 {
-		return missing, forced, credsErr
+		return missing, forced, errors.Join(errs...)
 	}
 	sort.Strings(state.missing)
 	_, objectsForced, err := g.force(ctx, g.HelmRelease, &g.lastForce, state.missing)
 	missing = append(missing, state.missing...)
 	defaultObjectsMissing.WithLabelValues(g.BackupClassName).Set(float64(len(missing)))
-	return missing, forced || objectsForced, errors.Join(credsErr, err)
+	return missing, forced || objectsForced, errors.Join(append(errs, err)...)
 }
 
-// reconcileCredentials handles the one object the gate cannot check the same
-// way as the others: the bucket user-credentials Secret it reads to resolve
-// the bucket name in the first place.
+// canRenderCredentials reports whether forcing CredentialsHelmRelease can
+// produce the bucket user-credentials Secret named by Config.SourceSecretName
+// with a non-empty bucket name.
 //
 // That Secret is rendered by the platform bucket's <bucket>-system release
 // behind a `lookup` of the COSI Secret, so it is subject to the identical
@@ -536,15 +568,22 @@ func (g *DefaultObjectsGate) checkWithoutBucket(ctx context.Context) ([]string, 
 // and the BucketAccess whose COSI Secret the lookup reads are rendered
 // unconditionally by the PARENT release (packages/apps/bucket/templates/
 // bucketclaim.yaml), not by the one being forced.
-func (g *DefaultObjectsGate) reconcileCredentials(ctx context.Context) ([]string, bool, error) {
-	missing := []string{fmt.Sprintf("Secret/%s", g.Config.SourceSecretName)}
-	defaultObjectsMissing.WithLabelValues(g.BackupClassName).Set(float64(len(missing)))
-	if g.CredentialsHelmRelease.Name == "" || g.CredentialsHelmRelease.Namespace == "" {
-		// External S3: the Secret is admin-managed and no release renders
-		// it. Report it missing, force nothing.
-		return missing, false, nil
+//
+// On a cluster with no COSI driver (SeaweedFS off) or before the BucketAccess
+// is granted, the COSI Secret does not exist yet and every forced render skips
+// the credentials Secret again. Waiting until the COSI Secret exists with a
+// non-empty bucketName prevents looping no-op upgrades every MinForceInterval
+// while keeping the credentials Secret reported as missing.
+func (g *DefaultObjectsGate) canRenderCredentials(ctx context.Context) (bool, error) {
+	if g.CredentialsHelmRelease.Name == "" || g.CredentialsHelmRelease.Namespace == "" ||
+		g.CredentialsCOSISecretName == "" || g.CredentialsCOSISecretName == g.Config.SourceSecretName {
+		return false, nil
 	}
-	return g.force(ctx, g.CredentialsHelmRelease, &g.lastCredentialsForce, missing)
+	info, ok, err := g.readCOSIBucketInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	return ok && info.Spec.BucketName != "", nil
 }
 
 // force issues at most one throttled forced Helm upgrade of target and

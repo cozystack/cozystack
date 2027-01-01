@@ -349,7 +349,7 @@ func TestCheckNoopWhenAllPresent(t *testing.T) {
 // depend on that Secret); the bucket release is the one to force.
 func TestCheckForcesCredentialsReleaseWhenSourceSecretAbsent(t *testing.T) {
 	g, dyn := newGate(t,
-		[]client.Object{cozyDefaultBackupClass()},
+		[]client.Object{cosiSecret("https://s3.example.com"), cozyDefaultBackupClass()},
 		helmReleaseObject(),
 		credentialsHelmReleaseObject(),
 	)
@@ -382,7 +382,7 @@ func TestCheckForcesCredentialsReleaseWhenSourceSecretAbsent(t *testing.T) {
 // re-render of the producing release can complete it.
 func TestCheckForcesCredentialsReleaseWhenBucketNameEmpty(t *testing.T) {
 	g, dyn := newGate(t,
-		[]client.Object{sourceSecret(""), cozyDefaultBackupClass()},
+		[]client.Object{sourceSecret(""), cosiSecret("https://s3.example.com"), cozyDefaultBackupClass()},
 		helmReleaseObject(),
 		credentialsHelmReleaseObject(),
 	)
@@ -405,7 +405,7 @@ func TestCheckForcesCredentialsReleaseWhenBucketNameEmpty(t *testing.T) {
 // reported missing, because that is the state an operator has to alert on.
 func TestCheckReportsCredentialsSecretWithoutBucketRelease(t *testing.T) {
 	g, dyn := newGate(t,
-		[]client.Object{cozyDefaultBackupClass()},
+		[]client.Object{cosiSecret("https://s3.example.com"), cozyDefaultBackupClass()},
 		helmReleaseObject(),
 		credentialsHelmReleaseObject(),
 	)
@@ -434,7 +434,7 @@ func TestCheckReportsCredentialsSecretWithoutBucketRelease(t *testing.T) {
 func TestCheckThrottlesTheTwoReleasesIndependently(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	g, dyn := newGate(t,
-		[]client.Object{cozyDefaultBackupClass()},
+		[]client.Object{cosiSecret("https://s3.example.com"), cozyDefaultBackupClass()},
 		helmReleaseObject(),
 		credentialsHelmReleaseObject(),
 	)
@@ -500,7 +500,7 @@ func TestForceSkipsSuspendedHelmRelease(t *testing.T) {
 // it lives in a tenant namespace and is not part of this chart.
 func TestForceSkipsSuspendedCredentialsHelmRelease(t *testing.T) {
 	g, dyn := newGate(t,
-		[]client.Object{cozyDefaultBackupClass()},
+		[]client.Object{cosiSecret("https://s3.example.com"), cozyDefaultBackupClass()},
 		helmReleaseObject(),
 		suspended(credentialsHelmReleaseObject()),
 	)
@@ -1420,4 +1420,249 @@ func TestCheckWithoutCredentialsForcesNothingOnceListedStrategyExists(t *testing
 	if ann := forceAnnotations(t, dyn); len(ann) != 0 {
 		t.Errorf("HelmRelease annotated: %v", ann)
 	}
+}
+
+// On a cluster without SeaweedFS (or before COSI grants the BucketAccess), the
+// COSI Secret the bucket chart's lookup reads does not exist, so forcing the
+// bucket release only skips the credentials Secret again. The gate must keep
+// reporting the credentials Secret missing without forcing the release, and
+// force it immediately once the COSI Secret appears.
+func TestCheckSkipsCredentialsForceUntilCOSISecretExists(t *testing.T) {
+	defaultObjectsMissing.Reset()
+	defaultObjectsForceReconciles.Reset()
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	g, dyn := newGate(t,
+		[]client.Object{cozyDefaultBackupClass()},
+		helmReleaseObject(),
+		credentialsHelmReleaseObject(),
+	)
+	g.now = func() time.Time { return base }
+
+	missing, forced, err := g.Check(context.Background())
+	if err != nil {
+		t.Fatalf("first Check: %v", err)
+	}
+	if forced {
+		t.Fatal("forced the bucket release while the COSI Secret does not exist")
+	}
+	if len(missing) != 1 || missing[0] != "Secret/bucket-cozy-backups-system-credentials" {
+		t.Fatalf("missing = %v, want the credentials Secret reported", missing)
+	}
+	if ann := credentialsForceAnnotations(t, dyn); len(ann) != 0 {
+		t.Errorf("bucket release annotated without a COSI Secret: %v", ann)
+	}
+	if got := testutil.ToFloat64(defaultObjectsMissing.WithLabelValues("cozy-default")); got != 1 {
+		t.Errorf("cozystack_backup_default_objects_missing = %v, want 1", got)
+	}
+
+	// Past MinForceInterval, still no COSI Secret: must stay quiet rather than
+	// looping upgrades every 5 minutes.
+	g.now = func() time.Time { return base.Add(6 * time.Minute) }
+	if _, forced, err := g.Check(context.Background()); err != nil || forced {
+		t.Fatalf("second Check: forced = %v, err = %v; want no force without a COSI Secret", forced, err)
+	}
+	if got := testutil.ToFloat64(defaultObjectsForceReconciles.WithLabelValues("tenant-root", "bucket-cozy-backups-system")); got != 0 {
+		t.Errorf("force_reconciles_total = %v, want 0", got)
+	}
+
+	// Once the COSI Secret lands, force immediately without waiting out
+	// MinForceInterval from the skipped ticks.
+	g.now = func() time.Time { return base.Add(7 * time.Minute) }
+	if err := g.Client.Create(context.Background(), cosiSecret("https://s3.example.com")); err != nil {
+		t.Fatalf("create COSI Secret: %v", err)
+	}
+	missing, forced, err = g.Check(context.Background())
+	if err != nil {
+		t.Fatalf("third Check: %v", err)
+	}
+	if !forced {
+		t.Fatal("expected the bucket release forced once the COSI Secret exists")
+	}
+	if len(missing) != 1 || missing[0] != "Secret/bucket-cozy-backups-system-credentials" {
+		t.Fatalf("missing = %v, want the credentials Secret", missing)
+	}
+	if ann := credentialsForceAnnotations(t, dyn); ann["reconcile.fluxcd.io/forceAt"] == "" {
+		t.Errorf("bucket release not forced once the COSI Secret appeared: %v", ann)
+	}
+}
+
+// A bucket release render can converge only when the COSI Secret is distinct
+// from the source Secret, configured, and carries a bucketName in BucketInfo.
+func TestCheckSkipsCredentialsForceWhenCOSISecretCannotRender(t *testing.T) {
+	emptyBucketCOSI := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-root", Name: "bucket-cozy-backups-system"},
+		Data: map[string][]byte{
+			"BucketInfo": []byte(`{"spec":{"bucketName":"","secretS3":{"endpoint":"https://s3.example.com","accessKeyID":"AK","accessSecretKey":"SK"}}}`),
+		},
+	}
+	sameNameSrc := sourceSecret("")
+	sameNameSrc.Name = "bucket-cozy-backups-system"
+
+	for _, tc := range []struct {
+		name        string
+		objs        []client.Object
+		apply       func(g *DefaultObjectsGate)
+		wantMissing string
+	}{
+		{
+			name:        "source without bucketName, no COSI Secret",
+			objs:        []client.Object{sourceSecret(""), cozyDefaultBackupClass()},
+			wantMissing: "Secret/bucket-cozy-backups-system-credentials",
+		},
+		{
+			name:        "BucketInfo without bucketName",
+			objs:        []client.Object{emptyBucketCOSI, cozyDefaultBackupClass()},
+			wantMissing: "Secret/bucket-cozy-backups-system-credentials",
+		},
+		{
+			name:        "no COSI Secret name configured",
+			objs:        []client.Object{cosiSecret("https://s3.example.com"), cozyDefaultBackupClass()},
+			apply:       func(g *DefaultObjectsGate) { g.CredentialsCOSISecretName = "" },
+			wantMissing: "Secret/bucket-cozy-backups-system-credentials",
+		},
+		{
+			name: "COSI Secret is the source",
+			objs: []client.Object{sameNameSrc, cozyDefaultBackupClass()},
+			apply: func(g *DefaultObjectsGate) {
+				g.Config.SourceSecretName = g.CredentialsCOSISecretName
+			},
+			wantMissing: "Secret/bucket-cozy-backups-system",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, dyn := newGate(t, tc.objs, helmReleaseObject(), credentialsHelmReleaseObject())
+			if tc.apply != nil {
+				tc.apply(g)
+			}
+			// Reject an empty-name Secret lookup the way a real apiserver does.
+			g.Client = interceptor.NewClient(g.Client.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if key.Name == "" {
+						return errors.New("resource name may not be empty")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			missing, forced, err := g.Check(context.Background())
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			if forced {
+				t.Fatal("forced the bucket release when a render cannot produce the credentials Secret")
+			}
+			if len(missing) != 1 || missing[0] != tc.wantMissing {
+				t.Fatalf("missing = %v, want [%s]", missing, tc.wantMissing)
+			}
+			if ann := credentialsForceAnnotations(t, dyn); len(ann) != 0 {
+				t.Errorf("bucket release annotated: %v", ann)
+			}
+		})
+	}
+}
+
+// A COSI Secret that cannot be read or parsed is counted as a check error and
+// does not force the bucket release (whose template would fail on invalid
+// BucketInfo), while bucketless Strategies are still repaired and double
+// failures still count as one failed check.
+func TestCheckReportsUnreadableCOSISecretWithoutCredentials(t *testing.T) {
+	malformed := cosiSecret("")
+	malformed.Data["BucketInfo"] = []byte("{not json")
+
+	t.Run("malformed BucketInfo without bucketless strategies", func(t *testing.T) {
+		defaultObjectsCheckErrors.Reset()
+		g, dyn := newGate(t,
+			[]client.Object{malformed, cozyDefaultBackupClass()},
+			helmReleaseObject(),
+			credentialsHelmReleaseObject(),
+		)
+
+		missing, forced, err := g.Check(context.Background())
+		if err == nil || forced {
+			t.Fatalf("forced = %v, err = %v; want error and forced=false", forced, err)
+		}
+		if !strings.Contains(err.Error(), "parse BucketInfo") {
+			t.Errorf("err = %v, want BucketInfo parse error included", err)
+		}
+		if len(missing) != 1 || missing[0] != "Secret/bucket-cozy-backups-system-credentials" {
+			t.Errorf("missing = %v, want [Secret/bucket-cozy-backups-system-credentials]", missing)
+		}
+		if ann := forceAnnotations(t, dyn); len(ann) != 0 {
+			t.Errorf("own HelmRelease forced with no bucketless strategies: %v", ann)
+		}
+		if ann := credentialsForceAnnotations(t, dyn); len(ann) != 0 {
+			t.Errorf("bucket release forced with malformed COSI Secret: %v", ann)
+		}
+		if got := testutil.ToFloat64(defaultObjectsCheckErrors.WithLabelValues("cozy-default")); got != 1 {
+			t.Errorf("check errors = %v, want 1", got)
+		}
+	})
+
+	t.Run("malformed BucketInfo still repairs bucketless strategies", func(t *testing.T) {
+		defaultObjectsCheckErrors.Reset()
+		g, dyn := newGate(t,
+			[]client.Object{malformed, cozyDefaultBackupClass()},
+			helmReleaseObject(),
+			credentialsHelmReleaseObject(),
+		)
+		g.Strategies = snapshotDefault()
+
+		missing, forced, err := g.Check(context.Background())
+		if err == nil {
+			t.Fatal("Check succeeded with a malformed COSI Secret, want an error")
+		}
+		if !forced {
+			t.Error("forced = false, want this chart's release forced for the missing Snapshot strategy")
+		}
+		if !slices.Contains(missing, "Snapshot/cozy-default-snapshot") {
+			t.Errorf("missing = %v, want Snapshot/cozy-default-snapshot", missing)
+		}
+		if ann := forceAnnotations(t, dyn); ann["reconcile.fluxcd.io/forceAt"] == "" {
+			t.Errorf("own HelmRelease not forced: %v", ann)
+		}
+		if ann := credentialsForceAnnotations(t, dyn); len(ann) != 0 {
+			t.Errorf("bucket release forced with malformed COSI Secret: %v", ann)
+		}
+		if got := testutil.ToFloat64(defaultObjectsCheckErrors.WithLabelValues("cozy-default")); got != 1 {
+			t.Errorf("check errors = %v, want 1", got)
+		}
+	})
+
+	t.Run("COSI Secret API error and strategy error count as one check error", func(t *testing.T) {
+		defaultObjectsCheckErrors.Reset()
+		g, dyn := newGate(t,
+			[]client.Object{cozyDefaultBackupClass()},
+			helmReleaseObject(),
+			credentialsHelmReleaseObject(),
+		)
+		g.Strategies = snapshotDefault()
+		g.Client = interceptor.NewClient(g.Client.(client.WithWatch), interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key.Name == g.CredentialsCOSISecretName {
+					return apierrors.NewInternalError(errors.New("apiserver unavailable"))
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		dyn.PrependReactor("get", "snapshots", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: strategyAPIGroup, Resource: "snapshots"}, "cozy-default-snapshot", nil)
+		})
+
+		_, forced, err := g.Check(context.Background())
+		if err == nil || forced {
+			t.Fatalf("forced = %v, err = %v; want error and forced=false", forced, err)
+		}
+		if !strings.Contains(err.Error(), "get COSI Secret") {
+			t.Errorf("err = %v, want COSI Secret read error included", err)
+		}
+		if !strings.Contains(err.Error(), "get Snapshot cozy-default-snapshot") {
+			t.Errorf("err = %v, want Snapshot read error included", err)
+		}
+		if ann := credentialsForceAnnotations(t, dyn); len(ann) != 0 {
+			t.Errorf("bucket release forced despite COSI Secret read error: %v", ann)
+		}
+		if got := testutil.ToFloat64(defaultObjectsCheckErrors.WithLabelValues("cozy-default")); got != 1 {
+			t.Errorf("check errors = %v, want 1", got)
+		}
+	})
 }
