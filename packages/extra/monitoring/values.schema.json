@@ -3,7 +3,7 @@
   "type": "object",
   "properties": {
     "host": {
-      "description": "The hostname used to access Grafana externally (defaults to 'grafana' subdomain for the tenant host).",
+      "description": "Parent domain under which Grafana and Alerta are exposed: Grafana is served at `grafana.\u003chost\u003e` and Alerta at `alerta.\u003chost\u003e`. Empty uses the tenant host.",
       "type": "string",
       "default": "",
       "maxLength": 253,
@@ -68,12 +68,11 @@
             "type": "object",
             "properties": {
               "maxAllowed": {
-                "description": "Maximum allowed resources.",
+                "description": "Upper bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default.",
                 "type": "object",
                 "properties": {
                   "cpu": {
-                    "description": "CPU limit.",
-                    "default": 1,
+                    "description": "CPU bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -86,8 +85,7 @@
                     "x-kubernetes-int-or-string": true
                   },
                   "memory": {
-                    "description": "Memory limit.",
-                    "default": "1Gi",
+                    "description": "Memory bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -102,12 +100,11 @@
                 }
               },
               "minAllowed": {
-                "description": "Minimum guaranteed resources.",
+                "description": "Lower bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default.",
                 "type": "object",
                 "properties": {
                   "cpu": {
-                    "description": "CPU request.",
-                    "default": "100m",
+                    "description": "CPU bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -120,8 +117,7 @@
                     "x-kubernetes-int-or-string": true
                   },
                   "memory": {
-                    "description": "Memory request.",
-                    "default": "256Mi",
+                    "description": "Memory bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -142,12 +138,11 @@
             "type": "object",
             "properties": {
               "maxAllowed": {
-                "description": "Maximum allowed resources.",
+                "description": "Upper bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default.",
                 "type": "object",
                 "properties": {
                   "cpu": {
-                    "description": "CPU limit.",
-                    "default": 1,
+                    "description": "CPU bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -160,8 +155,7 @@
                     "x-kubernetes-int-or-string": true
                   },
                   "memory": {
-                    "description": "Memory limit.",
-                    "default": "1Gi",
+                    "description": "Memory bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -176,12 +170,11 @@
                 }
               },
               "minAllowed": {
-                "description": "Minimum guaranteed resources.",
+                "description": "Lower bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default.",
                 "type": "object",
                 "properties": {
                   "cpu": {
-                    "description": "CPU request.",
-                    "default": "100m",
+                    "description": "CPU bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -194,8 +187,7 @@
                     "x-kubernetes-int-or-string": true
                   },
                   "memory": {
-                    "description": "Memory request.",
-                    "default": "256Mi",
+                    "description": "Memory bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -216,12 +208,11 @@
             "type": "object",
             "properties": {
               "maxAllowed": {
-                "description": "Maximum allowed resources.",
+                "description": "Upper bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default.",
                 "type": "object",
                 "properties": {
                   "cpu": {
-                    "description": "CPU limit.",
-                    "default": 1,
+                    "description": "CPU bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -234,8 +225,7 @@
                     "x-kubernetes-int-or-string": true
                   },
                   "memory": {
-                    "description": "Memory limit.",
-                    "default": "1Gi",
+                    "description": "Memory bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -250,12 +240,11 @@
                 }
               },
               "minAllowed": {
-                "description": "Minimum guaranteed resources.",
+                "description": "Lower bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default.",
                 "type": "object",
                 "properties": {
                   "cpu": {
-                    "description": "CPU request.",
-                    "default": "100m",
+                    "description": "CPU bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -268,8 +257,7 @@
                     "x-kubernetes-int-or-string": true
                   },
                   "memory": {
-                    "description": "Memory request.",
-                    "default": "256Mi",
+                    "description": "Memory bound.",
                     "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                     "anyOf": [
                       {
@@ -918,7 +906,7 @@
           "x-kubernetes-map-type": "atomic"
         },
         "mode": {
-          "description": "Identity mode. `None`: no OIDC, only the `grafana-admin-password` Secret works. `System`: trust the platform `cozy` realm via a per-instance confidential client and audience binding; zero-config default. `CustomConfig`: trust a tenant-supplied issuer directly (BYO); `cozy` is not in the path.",
+          "description": "Identity mode. `None` (default): no OIDC, only the `grafana-admin-password` Secret works. `System`: trust the platform `cozy` realm via a per-instance confidential client and audience binding (requires platform-level `authentication.oidc.enabled`). `CustomConfig`: trust a tenant-supplied issuer directly (BYO); `cozy` is not in the path.",
           "type": "string",
           "default": "None",
           "enum": [

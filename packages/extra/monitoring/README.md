@@ -4,42 +4,42 @@
 
 ### Common parameters
 
-| Name   | Description                                                                                           | Type     | Value |
-| ------ | ----------------------------------------------------------------------------------------------------- | -------- | ----- |
-| `host` | The hostname used to access Grafana externally (defaults to 'grafana' subdomain for the tenant host). | `string` | `""`  |
+| Name   | Description                                                                                                                                                | Type     | Value |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----- |
+| `host` | Parent domain under which Grafana and Alerta are exposed: Grafana is served at `grafana.<host>` and Alerta at `alerta.<host>`. Empty uses the tenant host. | `string` | `""`  |
 
 
 ### Metrics storage configuration
 
-| Name                                             | Description                                 | Type       | Value   |
-| ------------------------------------------------ | ------------------------------------------- | ---------- | ------- |
-| `metricsStorages`                                | Configuration of metrics storage instances. | `[]object` | `[...]` |
-| `metricsStorages[i].name`                        | Name of the storage instance.               | `string`   | `""`    |
-| `metricsStorages[i].retentionPeriod`             | Retention period for metrics.               | `string`   | `""`    |
-| `metricsStorages[i].deduplicationInterval`       | Deduplication interval for metrics.         | `string`   | `""`    |
-| `metricsStorages[i].storage`                     | Persistent volume size.                     | `string`   | `10Gi`  |
-| `metricsStorages[i].storageClassName`            | StorageClass used for the data.             | `string`   | `""`    |
-| `metricsStorages[i].vminsert`                    | Configuration for vminsert.                 | `object`   | `{}`    |
-| `metricsStorages[i].vminsert.minAllowed`         | Minimum guaranteed resources.               | `object`   | `{}`    |
-| `metricsStorages[i].vminsert.minAllowed.cpu`     | CPU request.                                | `quantity` | `""`    |
-| `metricsStorages[i].vminsert.minAllowed.memory`  | Memory request.                             | `quantity` | `""`    |
-| `metricsStorages[i].vminsert.maxAllowed`         | Maximum allowed resources.                  | `object`   | `{}`    |
-| `metricsStorages[i].vminsert.maxAllowed.cpu`     | CPU limit.                                  | `quantity` | `""`    |
-| `metricsStorages[i].vminsert.maxAllowed.memory`  | Memory limit.                               | `quantity` | `""`    |
-| `metricsStorages[i].vmselect`                    | Configuration for vmselect.                 | `object`   | `{}`    |
-| `metricsStorages[i].vmselect.minAllowed`         | Minimum guaranteed resources.               | `object`   | `{}`    |
-| `metricsStorages[i].vmselect.minAllowed.cpu`     | CPU request.                                | `quantity` | `""`    |
-| `metricsStorages[i].vmselect.minAllowed.memory`  | Memory request.                             | `quantity` | `""`    |
-| `metricsStorages[i].vmselect.maxAllowed`         | Maximum allowed resources.                  | `object`   | `{}`    |
-| `metricsStorages[i].vmselect.maxAllowed.cpu`     | CPU limit.                                  | `quantity` | `""`    |
-| `metricsStorages[i].vmselect.maxAllowed.memory`  | Memory limit.                               | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage`                   | Configuration for vmstorage.                | `object`   | `{}`    |
-| `metricsStorages[i].vmstorage.minAllowed`        | Minimum guaranteed resources.               | `object`   | `{}`    |
-| `metricsStorages[i].vmstorage.minAllowed.cpu`    | CPU request.                                | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage.minAllowed.memory` | Memory request.                             | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage.maxAllowed`        | Maximum allowed resources.                  | `object`   | `{}`    |
-| `metricsStorages[i].vmstorage.maxAllowed.cpu`    | CPU limit.                                  | `quantity` | `""`    |
-| `metricsStorages[i].vmstorage.maxAllowed.memory` | Memory limit.                               | `quantity` | `""`    |
+| Name                                             | Description                                                                                             | Type       | Value   |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | ---------- | ------- |
+| `metricsStorages`                                | Configuration of metrics storage instances.                                                             | `[]object` | `[...]` |
+| `metricsStorages[i].name`                        | Name of the storage instance.                                                                           | `string`   | `""`    |
+| `metricsStorages[i].retentionPeriod`             | Retention period for metrics.                                                                           | `string`   | `""`    |
+| `metricsStorages[i].deduplicationInterval`       | Deduplication interval for metrics.                                                                     | `string`   | `""`    |
+| `metricsStorages[i].storage`                     | Persistent volume size.                                                                                 | `string`   | `10Gi`  |
+| `metricsStorages[i].storageClassName`            | StorageClass used for the data.                                                                         | `string`   | `""`    |
+| `metricsStorages[i].vminsert`                    | Configuration for vminsert.                                                                             | `object`   | `{}`    |
+| `metricsStorages[i].vminsert.minAllowed`         | Lower bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default. | `object`   | `{}`    |
+| `metricsStorages[i].vminsert.minAllowed.cpu`     | CPU bound.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vminsert.minAllowed.memory`  | Memory bound.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vminsert.maxAllowed`         | Upper bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default. | `object`   | `{}`    |
+| `metricsStorages[i].vminsert.maxAllowed.cpu`     | CPU bound.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vminsert.maxAllowed.memory`  | Memory bound.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vmselect`                    | Configuration for vmselect.                                                                             | `object`   | `{}`    |
+| `metricsStorages[i].vmselect.minAllowed`         | Lower bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default. | `object`   | `{}`    |
+| `metricsStorages[i].vmselect.minAllowed.cpu`     | CPU bound.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vmselect.minAllowed.memory`  | Memory bound.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vmselect.maxAllowed`         | Upper bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default. | `object`   | `{}`    |
+| `metricsStorages[i].vmselect.maxAllowed.cpu`     | CPU bound.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vmselect.maxAllowed.memory`  | Memory bound.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage`                   | Configuration for vmstorage.                                                                            | `object`   | `{}`    |
+| `metricsStorages[i].vmstorage.minAllowed`        | Lower bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default. | `object`   | `{}`    |
+| `metricsStorages[i].vmstorage.minAllowed.cpu`    | CPU bound.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage.minAllowed.memory` | Memory bound.                                                                                           | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage.maxAllowed`        | Upper bound for the VerticalPodAutoscaler recommendation. Unset uses the chart's per-component default. | `object`   | `{}`    |
+| `metricsStorages[i].vmstorage.maxAllowed.cpu`    | CPU bound.                                                                                              | `quantity` | `""`    |
+| `metricsStorages[i].vmstorage.maxAllowed.memory` | Memory bound.                                                                                           | `quantity` | `""`    |
 
 
 ### Logs storage configuration
@@ -152,7 +152,7 @@
 | Name                               | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Type       | Value  |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------ |
 | `oidc`                             | OIDC authentication for the Grafana instance. See https://cozystack.io/docs/v1.6/operations/services/monitoring/oidc-authentication/ for the operator guide.                                                                                                                                                                                                                                                                                                                                                                                                              | `object`   | `{}`   |
-| `oidc.mode`                        | Identity mode. `None`: no OIDC, only the `grafana-admin-password` Secret works. `System`: trust the platform `cozy` realm via a per-instance confidential client and audience binding; zero-config default. `CustomConfig`: trust a tenant-supplied issuer directly (BYO); `cozy` is not in the path.                                                                                                                                                                                                                                                                     | `string`   | `None` |
+| `oidc.mode`                        | Identity mode. `None` (default): no OIDC, only the `grafana-admin-password` Secret works. `System`: trust the platform `cozy` realm via a per-instance confidential client and audience binding (requires platform-level `authentication.oidc.enabled`). `CustomConfig`: trust a tenant-supplied issuer directly (BYO); `cozy` is not in the path.                                                                                                                                                                                                                        | `string`   | `None` |
 | `oidc.customConfig`                | Tenant-supplied `[auth.generic_oauth]` payload; consumed only when `mode: CustomConfig`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `object`   | `{}`   |
 | `oidc.customConfig.config`         | Inline map of `[auth.generic_oauth]` keys. Written verbatim into the Grafana CR `spec.config`. Mutually exclusive with `secretRef.name`.                                                                                                                                                                                                                                                                                                                                                                                                                                  | `object`   | `{}`   |
 | `oidc.customConfig.secretRef`      | Reference to a Secret holding an `auth.ini` fragment; mounted under `/etc/grafana/oidc` and loaded via `GF_PATHS_CUSTOM_INI`. With shared-central tracing only its `auth.ini` key is mounted, so the fragment cannot read another key of the Secret with `$__file{}`.                                                                                                                                                                                                                                                                                                     | `object`   | `{}`   |
