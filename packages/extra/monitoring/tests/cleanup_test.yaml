@@ -166,3 +166,12 @@ tests:
       - equal:
           path: subjects[0].namespace
           value: tenant-root
+
+  - it: reaps the finished cleanup Job after a day
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 86400
