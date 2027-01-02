@@ -209,13 +209,23 @@ func TestReconcileVeleroRestore_MovesLegacyValues(t *testing.T) {
 		} {
 			t.Run(tc.name+"/"+target.name, func(t *testing.T) {
 				ctx := context.Background()
-				objs := []*unstructured.Unstructured{releaseWithValues(t, target.namespace, "vm-instance-a", tc.values)}
+				objs := []*unstructured.Unstructured{asRestored(releaseWithValues(t, target.namespace, "vm-instance-a", tc.values))}
 				if tc.vm != nil {
-					objs = append(objs, restoredVM(target.namespace, "vm-instance-a", tc.vm))
+					objs = append(objs, asRestored(restoredVM(target.namespace, "vm-instance-a", tc.vm)))
 				}
 				f := newResumeFixture(t, vmInstanceKind, "a", nil, time.Minute, objs...)
 				f.r.RESTMapper = vpcRESTMapper(tc.cozyplane)
-				ur, err := marshalUnderlyingResources(vmInstanceResources{PortClaims: tc.claims})
+				recorded := vmInstanceResources{PortClaims: tc.claims}
+				if target.app != "a" {
+					// A rename needs to know the disks.
+					recorded.DataVolumes = []backupsv1alpha1.DataVolumeResource{{DataVolumeName: "vm-disk-sys", ApplicationName: "sys"}}
+					dv := renameObject(dataVolumeGVR, "DataVolume", "vm-disk-sys")
+					dv.SetNamespace(target.namespace)
+					if _, err := f.dyn.Resource(dataVolumeGVR).Namespace(target.namespace).Create(ctx, dv, metav1.CreateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ur, err := marshalUnderlyingResources(recorded)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -237,6 +247,11 @@ func TestReconcileVeleroRestore_MovesLegacyValues(t *testing.T) {
 				}
 
 				rj := f.reconcile()
+				if target.app != "a" {
+					// A rename first waits for the old release, then for its VM.
+					f.reconcile()
+					rj = f.reconcile()
+				}
 				hr, err := f.dyn.Resource(helmReleaseGVR).Namespace(target.namespace).Get(ctx, vmNamePrefix+target.app, metav1.GetOptions{})
 				if err != nil {
 					t.Fatalf("get the restored release: %v (RestoreJob: %+v)", err, rj.Status)

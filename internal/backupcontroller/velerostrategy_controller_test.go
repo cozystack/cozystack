@@ -1063,7 +1063,7 @@ func TestPostRestoreRename_RenamesHelmRelease(t *testing.T) {
 	})
 
 	restoreJob := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "rj-rename", Namespace: "tenant-root"},
+		ObjectMeta: metav1.ObjectMeta{Name: "rj-rename", Namespace: "tenant-root", UID: "rj-rename-uid"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef: corev1.LocalObjectReference{Name: "bk"},
 		},
@@ -1086,13 +1086,11 @@ func TestPostRestoreRename_RenamesHelmRelease(t *testing.T) {
 		IsRenamed: true,
 	}
 
-	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{sourceHR}, restoreJob, backup)
+	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{asRestored(sourceHR)}, restoreJob, backup)
 	ctx := context.Background()
 
-	err := reconciler.postRestoreRename(ctx, restoreJob, backup, target)
-	if err != nil {
-		t.Fatalf("postRestoreRename() error = %v", err)
-	}
+	backup.Status.UnderlyingResources = &runtime.RawExtension{Raw: []byte(`{"dataVolumes":[{"dataVolumeName":"vm-disk-sys","applicationName":"sys"}]}`)}
+	renameToEnd(t, reconciler, restoreJob, backup, target)
 
 	hrClient := reconciler.Resource(helmReleaseGVR).Namespace(ns)
 
@@ -1123,7 +1121,7 @@ func TestPostRestoreRename_RenamesHelmRelease(t *testing.T) {
 
 func TestPostRestoreRename_SkipsWhenSourceNotFound(t *testing.T) {
 	restoreJob := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "rj-rename", Namespace: "tenant-root"},
+		ObjectMeta: metav1.ObjectMeta{Name: "rj-rename", Namespace: "tenant-root", UID: "rj-rename-uid"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef: corev1.LocalObjectReference{Name: "bk"},
 		},
@@ -1150,9 +1148,9 @@ func TestPostRestoreRename_SkipsWhenSourceNotFound(t *testing.T) {
 	reconciler := newTestRestoreJobReconcilerWithDynamic(t, nil, restoreJob, backup)
 	ctx := context.Background()
 
-	err := reconciler.postRestoreRename(ctx, restoreJob, backup, target)
-	if err != nil {
-		t.Fatalf("postRestoreRename() should skip gracefully when source HR not found, got error: %v", err)
+	waiting, err := reconciler.postRestoreRename(ctx, restoreJob, backup, renameVeleroRestore, nil, target)
+	if err != nil || waiting != "" {
+		t.Fatalf("postRestoreRename() should skip gracefully when source HR not found, got waiting %q, error: %v", waiting, err)
 	}
 }
 
@@ -1167,7 +1165,7 @@ func TestPostRestoreRename_IdempotentWhenTargetExists(t *testing.T) {
 	})
 
 	restoreJob := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "rj-rename", Namespace: "tenant-root"},
+		ObjectMeta: metav1.ObjectMeta{Name: "rj-rename", Namespace: "tenant-root", UID: "rj-rename-uid"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef: corev1.LocalObjectReference{Name: "bk"},
 		},
@@ -1190,18 +1188,16 @@ func TestPostRestoreRename_IdempotentWhenTargetExists(t *testing.T) {
 		IsRenamed: true,
 	}
 
-	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{sourceHR, targetHR}, restoreJob, backup)
+	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{asRestored(sourceHR), targetHR}, restoreJob, backup)
 	ctx := context.Background()
 
-	err := reconciler.postRestoreRename(ctx, restoreJob, backup, target)
-	if err != nil {
-		t.Fatalf("postRestoreRename() should be idempotent, got error: %v", err)
-	}
+	backup.Status.UnderlyingResources = &runtime.RawExtension{Raw: []byte(`{"dataVolumes":[{"dataVolumeName":"vm-disk-sys","applicationName":"sys"}]}`)}
+	renameToEnd(t, reconciler, restoreJob, backup, target)
 
 	hrClient := reconciler.Resource(helmReleaseGVR).Namespace(ns)
 
 	// Target should still exist
-	_, err = hrClient.Get(ctx, "vm-instance-test-new", metav1.GetOptions{})
+	_, err := hrClient.Get(ctx, "vm-instance-test-new", metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("target HelmRelease should exist: %v", err)
 	}

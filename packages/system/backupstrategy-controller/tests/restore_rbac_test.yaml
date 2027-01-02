@@ -22,6 +22,17 @@ tests:
             resources: ["datavolumes"]
             verbs: ["get", "list", "delete"]
 
+  # A rename deletes the VM Velero restored under the source name. Without the
+  # verb the renamed release is never resumed.
+  - it: "ClusterRole can delete VirtualMachines"
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachines"]
+            verbs: ["delete"]
+
   # A backup lists the VM's PortClaims; an in-place restore deletes one that
   # holds another identity. Nothing creates or changes a claim.
   - it: "ClusterRole can read, list and delete cozyplane PortClaims"
