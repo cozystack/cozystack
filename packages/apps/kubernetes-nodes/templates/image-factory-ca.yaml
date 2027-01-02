@@ -25,47 +25,83 @@ example in kubevirt/containerized-data-importer manifests/example/cert-configmap
 {{- include "kubernetes-nodes.workerContext" . -}}
 {{- if eq .workerBootstrap "talos" }}
 {{- $state := include "kubernetes-nodes.templateState" . | fromJson -}}
+{{- $rendered := "" -}}
+{{- if not $state.keep }}
+{{-   $resolved := dict -}}
+{{-   include "kubernetes-nodes.resolveOsImage" (dict
+        "osImage" .Values.osImage
+        "talos" .Values.talos
+        "out" $resolved
+        "groupName" (include "kubernetes-nodes.groupName" .)
+        "classPrefix" (include "kubernetes-nodes.classPrefix" .)) -}}
+{{-   if not $resolved.clone }}
+{{-     with (include "kubernetes-nodes.talosImageFactoryCA" $) }}
+{{-       $rendered = include "kubernetes-nodes.talosImageFactoryCAConfigMapName" $ }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $rendered }}
+  labels:
+    {{- include "kubernetes.labels" $ | nindent 4 }}
+data:
+  ca.pem: |
+    {{- . | nindent 4 }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- /* Keep every CA ConfigMap owned by this release that a kept or
+       MachineSet-referenced KubevirtMachineTemplate still names, so outgoing
+       workers do not lose the CA they were created with while a rollout runs. */ -}}
+{{- $templates := list -}}
 {{- if $state.keep }}
-{{- /* A pool that keeps its machine template keeps the CA it imports with:
-       the one in the ConfigMap that template names, whatever the pool or its
-       class says now. */ -}}
-{{- $template := lookup "infrastructure.cluster.x-k8s.io/v1alpha1" "KubevirtMachineTemplate" .Release.Namespace $state.infrastructureTemplate | default dict -}}
-{{- $name := "" -}}
-{{- range (dig "spec" "template" "spec" "virtualMachineTemplate" "spec" "dataVolumeTemplates" list $template) -}}
-{{- with (dig "spec" "source" "http" "certConfigMap" "" .) }}{{ $name = . }}{{ end -}}
-{{- end -}}
-{{- with (and $name (lookup "v1" "ConfigMap" .Release.Namespace $name)) }}
-{{- if eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" .) $.Release.Name }}
+{{-   with lookup "infrastructure.cluster.x-k8s.io/v1alpha1" "KubevirtMachineTemplate" .Release.Namespace $state.infrastructureTemplate }}
+{{-     $templates = append $templates . }}
+{{-   end }}
+{{- end }}
+{{- $mss := dig "items" list (lookup "cluster.x-k8s.io/v1beta1" "MachineSet" .Release.Namespace "" | default dict) -}}
+{{- if $mss }}
+{{-   $activeKMTs := dict -}}
+{{-   range $ms := $mss }}
+{{-     if eq (dig "spec" "template" "spec" "infrastructureRef" "kind" "" $ms) "KubevirtMachineTemplate" }}
+{{-       with dig "spec" "template" "spec" "infrastructureRef" "name" "" $ms }}
+{{-         $_ := set $activeKMTs . true }}
+{{-       end }}
+{{-     end }}
+{{-   end }}
+{{-   if $activeKMTs }}
+{{-     range $kmt := dig "items" list (lookup "infrastructure.cluster.x-k8s.io/v1alpha1" "KubevirtMachineTemplate" .Release.Namespace "" | default dict) }}
+{{-       $kmtName := dig "metadata" "name" "" $kmt }}
+{{-       if and (hasKey $activeKMTs $kmtName) (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $kmt) $.Release.Name) }}
+{{-         $templates = append $templates $kmt }}
+{{-       end }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- $kept := dict -}}
+{{- range $template := $templates }}
+{{-   range (dig "spec" "template" "spec" "virtualMachineTemplate" "spec" "dataVolumeTemplates" list $template) }}
+{{-     $cmName := dig "spec" "source" "http" "certConfigMap" "" . }}
+{{-     if and $cmName (ne $cmName $rendered) (not (hasKey $kept $cmName)) }}
+{{-       with lookup "v1" "ConfigMap" $.Release.Namespace $cmName }}
+{{-         if eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" .) $.Release.Name }}
+{{-           $_ := set $kept $cmName . }}
+{{-         end }}
+{{-       end }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- range $kept }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ .metadata.name }}
   labels:
     {{- include "kubernetes.labels" $ | nindent 4 }}
+{{-   with .data }}
 data:
-  {{- toYaml .data | nindent 2 }}
-{{- end }}
-{{- end }}
-{{- else }}
-{{- $resolved := dict -}}
-{{- include "kubernetes-nodes.resolveOsImage" (dict
-      "osImage" .Values.osImage
-      "talos" .Values.talos
-      "out" $resolved
-      "groupName" (include "kubernetes-nodes.groupName" .)
-      "classPrefix" (include "kubernetes-nodes.classPrefix" .)) -}}
-{{- if not $resolved.clone }}
-{{- with (include "kubernetes-nodes.talosImageFactoryCA" $) }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "kubernetes-nodes.talosImageFactoryCAConfigMapName" $ }}
-  labels:
-    {{- include "kubernetes.labels" $ | nindent 4 }}
-data:
-  ca.pem: |
-    {{- . | nindent 4 }}
-{{- end }}
-{{- end }}
+  {{- toYaml . | nindent 2 }}
+{{-   end }}
 {{- end }}
 {{- end }}

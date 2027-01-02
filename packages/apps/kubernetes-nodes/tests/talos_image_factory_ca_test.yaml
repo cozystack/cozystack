@@ -156,7 +156,7 @@ tests:
           of: ConfigMap
       - equal:
           path: metadata.name
-          value: kubernetes-nodes-myk8s-md0-talos-factory-ca
+          value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524
       # The key name is free — CDI reads every file in the mounted directory —
       # but it must exist and carry the certificate, not an empty string.
       - matchRegex:
@@ -185,7 +185,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.certConfigMap
-          value: kubernetes-nodes-myk8s-md0-talos-factory-ca
+          value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524
         documentSelector: {path: kind, value: KubevirtMachineTemplate}
       # The URL is untouched by the CA plumbing: trusting a factory and choosing
       # one are separate decisions, and a pool may set either alone.
@@ -228,6 +228,37 @@ tests:
           count: 1
       - isKind:
           of: ConfigMap
+
+  - it: preserves the CA hash suffix within 63 characters for a long release name
+    templates:
+      - templates/image-factory-ca.yaml
+      - templates/nodegroup.yaml
+    release:
+      name: kubernetes-nodes-my-very-long-cluster-name-workerpool
+    set:
+      cluster: my-very-long-cluster-name
+      talos.imageFactoryCA: |
+        -----BEGIN CERTIFICATE-----
+        MIIBcTCCARigAwIBAgIUKoDo1csThRcUMpAkBBa73LTGrSEwCgYIKoZIzj0EAwIw
+        HjEcMBoGA1UEAwwTY296eXN0YWNrLXRlc3QtY2EtMjAgFw0yNzAxMDIxMzAzMDFa
+        GA8yMTI2MTIwOTEzMDMwMVowHjEcMBoGA1UEAwwTY296eXN0YWNrLXRlc3QtY2Et
+        MjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABONGHmarBVJ6aytdrxTkMWlJLcU5
+        wPIKirHTQFCce4DFiE+mCje6CUfdxgXRYzljOU7bSYszj95plBp313PfTuKjMjAw
+        MB0GA1UdDgQWBBTbQLODfKeJfqWRIvZS53Fsyjl1mzAPBgNVHRMBAf8EBTADAQH/
+        MAoGCCqGSM49BAMCA0cAMEQCID/758PiZcxtanhfZObVqUC9+0ztEPux0Xe5q3S/
+        /I8/AiBucfD0MAxDLME7NqawsuHtNfIBlKo7354iyZjW+zuRqQ==
+        -----END CERTIFICATE-----
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kubernetes-nodes-my-very-long-cluster-name-workerpool-ta-f59aa0
+        template: templates/image-factory-ca.yaml
+        documentSelector: {path: kind, value: ConfigMap}
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.certConfigMap
+          value: kubernetes-nodes-my-very-long-cluster-name-workerpool-ta-f59aa0
+        template: templates/nodegroup.yaml
+        documentSelector: {path: kind, value: KubevirtMachineTemplate}
 
   ###############################################
   # Clone path: the field has no effect         #

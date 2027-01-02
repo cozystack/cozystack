@@ -1,0 +1,431 @@
+suite: outgoing workers keep their image factory CA during template renewal
+
+templates:
+  - templates/image-factory-ca.yaml
+  - templates/nodegroup.yaml
+
+release:
+  name: kubernetes-nodes-myk8s-md0
+  namespace: tenant-test
+
+set:
+  talos.version: v1.13.0
+  cluster: myk8s
+  _cluster:
+    cluster-domain: cozy.local
+  version: "v1.35"
+  minReplicas: 1
+  maxReplicas: 3
+  instanceType: ""
+  resources: {cpu: "2", memory: 4Gi}
+  diskSize: 20Gi
+  storageClass: replicated
+
+kubernetesProvider:
+  scheme:
+    "cluster.x-k8s.io/v1beta1/MachineDeployment":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinedeployments}
+      namespaced: true
+    "cluster.x-k8s.io/v1beta1/MachineSet":
+      gvr: {group: cluster.x-k8s.io, version: v1beta1, resource: machinesets}
+      namespaced: true
+    "infrastructure.cluster.x-k8s.io/v1alpha1/KubevirtMachineTemplate":
+      gvr: {group: infrastructure.cluster.x-k8s.io, version: v1alpha1, resource: kubevirtmachinetemplates}
+      namespaced: true
+    "cdi.kubevirt.io/v1beta1/DataVolume":
+      gvr: {group: cdi.kubevirt.io, version: v1beta1, resource: datavolumes}
+      namespaced: true
+    "v1/ConfigMap":
+      gvr: {group: "", version: v1, resource: configmaps}
+      namespaced: true
+  objects:
+    - kind: MachineSet
+      apiVersion: cluster.x-k8s.io/v1beta1
+      metadata: {name: ignored-ms, namespace: tenant-test}
+      spec: {template: {spec: {infrastructureRef: {kind: Other, name: ignored}}}}
+    - kind: DataVolume
+      apiVersion: cdi.kubevirt.io/v1beta1
+      metadata:
+        name: talos-worker-ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515-v1.13.0
+        namespace: cozy-public
+      spec:
+        storage:
+          resources:
+            requests:
+              storage: 6Gi
+          storageClassName: replicated
+      status:
+        phase: Succeeded
+
+tests:
+  - it: keeps the outgoing CA ConfigMap alongside the new one when renewing templates with a changed CA
+    set:
+      templateRevision: "2"
+      talos.imageFactoryCA: |
+        -----BEGIN CERTIFICATE-----
+        MIIBcTCCARigAwIBAgIUKoDo1csThRcUMpAkBBa73LTGrSEwCgYIKoZIzj0EAwIw
+        HjEcMBoGA1UEAwwTY296eXN0YWNrLXRlc3QtY2EtMjAgFw0yNzAxMDIxMzAzMDFa
+        GA8yMTI2MTIwOTEzMDMwMVowHjEcMBoGA1UEAwwTY296eXN0YWNrLXRlc3QtY2Et
+        MjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABONGHmarBVJ6aytdrxTkMWlJLcU5
+        wPIKirHTQFCce4DFiE+mCje6CUfdxgXRYzljOU7bSYszj95plBp313PfTuKjMjAw
+        MB0GA1UdDgQWBBTbQLODfKeJfqWRIvZS53Fsyjl1mzAPBgNVHRMBAf8EBTADAQH/
+        MAoGCCqGSM49BAMCA0cAMEQCID/758PiZcxtanhfZObVqUC9+0ztEPux0Xe5q3S/
+        /I8/AiBucfD0MAxDLME7NqawsuHtNfIBlKo7354iyZjW+zuRqQ==
+        -----END CERTIFICATE-----
+    kubernetesProvider:
+      objects:
+        - &recorded-md
+          kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "1"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-0ld0ld}
+                version: v1.35.0
+        - &old-kmt
+          kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata:
+            name: kubernetes-myk8s-md0-0ld0ld
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+            ownerReferences:
+              - kind: Cluster
+                apiVersion: cluster.x-k8s.io/v1beta1
+                name: kubernetes-myk8s
+                uid: "00000000-0000-0000-0000-000000000000"
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    dataVolumeTemplates:
+                      - spec: {source: {http: {url: https://old-factory.example.com/x, certConfigMap: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524}}}
+        - &old-ms
+          kind: MachineSet
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0-draining, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                infrastructureRef:
+                  kind: KubevirtMachineTemplate
+                  name: kubernetes-myk8s-md0-0ld0ld
+        - &old-cm
+          kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+          data: {ca.pem: "old factory CA bundle"}
+    asserts:
+      - hasDocuments: {count: 2}
+        template: templates/image-factory-ca.yaml
+      - equal:
+          path: data["ca.pem"]
+          value: "old factory CA bundle"
+        template: templates/image-factory-ca.yaml
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524}
+      - matchRegex:
+          path: data["ca.pem"]
+          pattern: "MIIBcTCCARigAwIBAgIUKoDo1csThRcUMpAkBBa73LTGrSEwCgYIKoZIzj0EAwIw"
+        template: templates/image-factory-ca.yaml
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca-f59aa0}
+      - isKind: {of: KubevirtMachineTemplate}
+        template: templates/nodegroup.yaml
+        documentSelector:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.certConfigMap
+          value: kubernetes-nodes-myk8s-md0-talos-factory-ca-f59aa0
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.certConfigMap
+          value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524
+        template: templates/nodegroup.yaml
+        documentSelector: {path: metadata.name, value: kubernetes-myk8s-md0-0ld0ld}
+      - notEqual:
+          path: spec.template.spec.infrastructureRef.name
+          value: kubernetes-myk8s-md0-0ld0ld
+        template: templates/nodegroup.yaml
+        documentSelector: {path: kind, value: MachineDeployment}
+
+  - it: keeps the outgoing CA ConfigMap when renewing templates clears imageFactoryCA
+    set:
+      templateRevision: "2"
+      talos.imageFactoryCA: ""
+    kubernetesProvider:
+      objects: [*recorded-md, *old-kmt, *old-ms, *old-cm]
+    asserts:
+      - hasDocuments: {count: 1}
+        template: templates/image-factory-ca.yaml
+      - equal:
+          path: data["ca.pem"]
+          value: "old factory CA bundle"
+        template: templates/image-factory-ca.yaml
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524}
+      - equal:
+          path: spec.template.spec.virtualMachineTemplate.spec.dataVolumeTemplates[0].spec.source.http.certConfigMap
+          value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524
+        template: templates/nodegroup.yaml
+        documentSelector: {path: metadata.name, value: kubernetes-myk8s-md0-0ld0ld}
+      - notEqual:
+          path: spec.template.spec.infrastructureRef.name
+          value: kubernetes-myk8s-md0-0ld0ld
+        template: templates/nodegroup.yaml
+        documentSelector: {path: kind, value: MachineDeployment}
+
+  - it: keeps the outgoing CA ConfigMap when renewing templates moves to osImage.builtin
+    templates:
+      - templates/image-factory-ca.yaml
+    set:
+      templateRevision: "2"
+      osImage: {builtin: {}}
+      talos.imageFactoryCA: |
+        -----BEGIN CERTIFICATE-----
+        MIIBcTCCARigAwIBAgIUKoDo1csThRcUMpAkBBa73LTGrSEwCgYIKoZIzj0EAwIw
+        HjEcMBoGA1UEAwwTY296eXN0YWNrLXRlc3QtY2EtMjAgFw0yNzAxMDIxMzAzMDFa
+        GA8yMTI2MTIwOTEzMDMwMVowHjEcMBoGA1UEAwwTY296eXN0YWNrLXRlc3QtY2Et
+        MjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABONGHmarBVJ6aytdrxTkMWlJLcU5
+        wPIKirHTQFCce4DFiE+mCje6CUfdxgXRYzljOU7bSYszj95plBp313PfTuKjMjAw
+        MB0GA1UdDgQWBBTbQLODfKeJfqWRIvZS53Fsyjl1mzAPBgNVHRMBAf8EBTADAQH/
+        MAoGCCqGSM49BAMCA0cAMEQCID/758PiZcxtanhfZObVqUC9+0ztEPux0Xe5q3S/
+        /I8/AiBucfD0MAxDLME7NqawsuHtNfIBlKo7354iyZjW+zuRqQ==
+        -----END CERTIFICATE-----
+    kubernetesProvider:
+      objects: [*recorded-md, *old-kmt, *old-ms, *old-cm]
+    asserts:
+      - hasDocuments: {count: 1}
+      - equal:
+          path: data["ca.pem"]
+          value: "old factory CA bundle"
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524}
+
+  - it: keeps the outgoing legacy CA ConfigMap on a first render triggered by a version change
+    set:
+      talos.imageFactoryCA: ""
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-aaaaaa}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-legacy}
+                version: v1.34.3
+        - kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata:
+            name: kubernetes-myk8s-md0-legacy
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+            ownerReferences:
+              - kind: Cluster
+                apiVersion: cluster.x-k8s.io/v1beta1
+                name: kubernetes-myk8s
+                uid: "00000000-0000-0000-0000-000000000000"
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    dataVolumeTemplates:
+                      - spec: {source: {http: {url: https://old-factory.example.com/x, certConfigMap: kubernetes-nodes-myk8s-md0-talos-factory-ca}}}
+        - kind: MachineSet
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0-legacy-ms, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                infrastructureRef:
+                  kind: KubevirtMachineTemplate
+                  name: kubernetes-myk8s-md0-legacy
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: kubernetes-nodes-myk8s-md0-talos-factory-ca
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+          data: {ca.pem: "legacy fixed-name CA bundle"}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.version
+          pattern: '^v1\.35\.[0-9]+$'
+        template: templates/nodegroup.yaml
+        documentSelector: {path: kind, value: MachineDeployment}
+      - hasDocuments: {count: 1}
+        template: templates/image-factory-ca.yaml
+      - equal:
+          path: data["ca.pem"]
+          value: "legacy fixed-name CA bundle"
+        template: templates/image-factory-ca.yaml
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca}
+
+  - it: keeps both CA ConfigMaps while a draining MachineSet still references the previous template during a kept render
+    templates:
+      - templates/image-factory-ca.yaml
+    set:
+      templateRevision: "2"
+      talos.imageFactoryCA: ""
+    kubernetesProvider:
+      objects:
+        - kind: MachineDeployment
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata:
+            name: kubernetes-myk8s-md0
+            namespace: tenant-test
+            annotations:
+              workerclasses.cozystack.io/template-revision: "2"
+              workerclasses.cozystack.io/input-digest: 71fa5094ea9ef7df454a736f9bfe2e4375df493a4c02cd8be62707fe03f29efc
+          spec:
+            template:
+              spec:
+                bootstrap: {configRef: {kind: TalosConfigTemplate, name: kubernetes-myk8s-md0-cccccc}}
+                infrastructureRef: {kind: KubevirtMachineTemplate, name: kubernetes-myk8s-md0-newnew}
+                version: v1.35.0
+        - kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata:
+            name: kubernetes-myk8s-md0-newnew
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    dataVolumeTemplates:
+                      - spec: {source: {http: {url: https://new-factory.example.com/x, certConfigMap: kubernetes-nodes-myk8s-md0-talos-factory-ca-f59aa0}}}
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: kubernetes-nodes-myk8s-md0-talos-factory-ca-f59aa0
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+          data: {ca.pem: "current factory CA bundle"}
+        - *old-kmt
+        - *old-ms
+        - *old-cm
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal:
+          path: data["ca.pem"]
+          value: "current factory CA bundle"
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca-f59aa0}
+      - equal:
+          path: data["ca.pem"]
+          value: "old factory CA bundle"
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524}
+
+  - it: does not duplicate the CA ConfigMap when renewing templates keeps the same CA
+    templates:
+      - templates/image-factory-ca.yaml
+    set:
+      templateRevision: "2"
+      talos.imageFactoryCA: |
+        -----BEGIN CERTIFICATE-----
+        MIIBkDCCATWgAwIBAgIUYQvjA+rtcpuJZ414ETcZjPLYYHEwCgYIKoZIzj0EAwIw
+        HDEaMBgGA1UEAwwRY296eXN0YWNrLXRlc3QtY2EwIBcNMjYwODEzMTQzNTM4WhgP
+        MjEyNjA3MjAxNDM1MzhaMBwxGjAYBgNVBAMMEWNvenlzdGFjay10ZXN0LWNhMFkw
+        EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkYVY3hFc1GJaDFRqOkUoZV6IqFW6GsbI
+        qoQgvEq3KYAZcmrb2ZbP2LsCyCojMOEzoF5d1RJc41lQeXv9eS4ERKNTMFEwHQYD
+        VR0OBBYEFKbTnhLk/2Bb2jRjDyZic0F1ZYSPMB8GA1UdIwQYMBaAFKbTnhLk/2Bb
+        2jRjDyZic0F1ZYSPMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIh
+        ANa5qSwy8bEa4lCFsYEgmtNm4EJ3wWlwzqLrotemRkILAiEAjH8pB4pNvmyRTkI0
+        uDdynL2YtgHPfcQVfBb98CKq7yI=
+        -----END CERTIFICATE-----
+    kubernetesProvider:
+      objects: [*recorded-md, *old-kmt, *old-ms, *old-cm]
+    asserts:
+      - hasDocuments: {count: 1}
+      - matchRegex:
+          path: data["ca.pem"]
+          pattern: "^-----BEGIN CERTIFICATE-----"
+        documentSelector: {path: metadata.name, value: kubernetes-nodes-myk8s-md0-talos-factory-ca-8d2524}
+
+  - it: drops the old CA ConfigMap once no MachineSet references its template
+    templates:
+      - templates/image-factory-ca.yaml
+    set:
+      templateRevision: "2"
+      talos.imageFactoryCA: ""
+    kubernetesProvider:
+      objects: [*recorded-md, *old-kmt, *old-cm]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: ignores CA ConfigMaps of sibling releases and unmanaged ConfigMaps
+    templates:
+      - templates/image-factory-ca.yaml
+    set:
+      templateRevision: "2"
+      talos.imageFactoryCA: ""
+    kubernetesProvider:
+      objects:
+        - *recorded-md
+        - kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata:
+            name: kubernetes-myk8s-md1-sibling
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md1}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    dataVolumeTemplates:
+                      - spec: {source: {http: {url: https://sibling.example.com/x, certConfigMap: kubernetes-nodes-myk8s-md1-talos-factory-ca-8d2524}}}
+        - kind: MachineSet
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md1-ms, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                infrastructureRef:
+                  kind: KubevirtMachineTemplate
+                  name: kubernetes-myk8s-md1-sibling
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: kubernetes-nodes-myk8s-md1-talos-factory-ca-8d2524
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md1}
+          data: {ca.pem: "sibling CA"}
+        - kind: KubevirtMachineTemplate
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+          metadata:
+            name: kubernetes-myk8s-md0-unmanaged
+            namespace: tenant-test
+            annotations: {meta.helm.sh/release-name: kubernetes-nodes-myk8s-md0}
+          spec:
+            template:
+              spec:
+                virtualMachineTemplate:
+                  spec:
+                    dataVolumeTemplates:
+                      - spec: {source: {http: {url: https://unmanaged.example.com/x, certConfigMap: user-managed-ca}}}
+        - kind: MachineSet
+          apiVersion: cluster.x-k8s.io/v1beta1
+          metadata: {name: kubernetes-myk8s-md0-unmanaged-ms, namespace: tenant-test}
+          spec:
+            template:
+              spec:
+                infrastructureRef:
+                  kind: KubevirtMachineTemplate
+                  name: kubernetes-myk8s-md0-unmanaged
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: user-managed-ca
+            namespace: tenant-test
+          data: {ca.pem: "unmanaged CA"}
+    asserts:
+      - hasDocuments: {count: 0}
