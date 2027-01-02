@@ -890,13 +890,16 @@ Factory against. Shared by the ConfigMap itself (templates/image-factory-ca.yaml
 and the DataVolume that references it through source.http.certConfigMap
 (templates/nodegroup.yaml), so the two cannot drift.
 
-Deliberately free of a content hash: CDI resolves certConfigMap by name at
-import time, so a stable name lets a CA rotation land by updating the object
-in place. A hashed name would instead require the DataVolume — and therefore
-the whole KubevirtMachineTemplate, which is immutable — to be rebuilt.
+Carries a short hash of the trimmed CA bundle so that renewing templates
+together with a CA change gives the new KubevirtMachineTemplate a distinct
+ConfigMap while templates/image-factory-ca.yaml keeps the previous one for any
+MachineSet whose template still points to it. The prefix stops at 56 characters
+so the -<6hex> suffix stays intact within the 63-character label limit.
 */}}
 {{- define "kubernetes-nodes.talosImageFactoryCAConfigMapName" -}}
-{{- printf "%s-talos-factory-ca" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $ca := include "kubernetes-nodes.talosImageFactoryCA" . -}}
+{{- $prefix := printf "%s-talos-factory-ca" .Release.Name | trunc 56 | trimSuffix "-" -}}
+{{- printf "%s-%s" $prefix ($ca | sha256sum | trunc 6) }}
 {{- end }}
 
 {{/*

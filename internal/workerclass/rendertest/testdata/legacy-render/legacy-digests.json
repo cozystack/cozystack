@@ -32,5 +32,5 @@
   "roundtrip kernelModules empty": "c12e082938cdde3076040c69d0da7b96187a432315d5149b0ac94989e8babff2",
   "roundtrip kernelModules exact": "bdc995ffdaa04852bca22c56d9ee6b8e301dc7c0f827c2c27072f1b5bc7d4847",
   "roundtrip ordinary mirror": "f01f1c09e987e37e193a1f8dae28bd2a734d403c99b45f129a9c9bbce27038dc",
-  "separate mirror import trust installer reachability": "c2e5231b6d73ad33ec7e03b2975ba699cab93be9de67f6eff3a60f15e92a8b7e"
+  "separate mirror import trust installer reachability": "3a8c79478b5fd9c634044aafd20529fcfc70c82bdc17eae078b7b99c2d28ef9d"
 }
