@@ -12,6 +12,9 @@ metadata:
     # post-mortem; the SA/Role/RoleBinding keep hook-succeeded (cozystack #3072).
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
+  # Helm does not own a post-delete hook after the release is gone, so only
+  # this reaps the finished Job and its pod; a failed run keeps its logs a day.
+  ttlSecondsAfterFinished: 86400
   # Backstop: the deletes are best-effort and non-blocking (--wait=false), but
   # cap the Job so it can never stall the HelmRelease teardown.
   activeDeadlineSeconds: 120

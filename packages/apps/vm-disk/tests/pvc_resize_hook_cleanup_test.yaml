@@ -1,0 +1,56 @@
+suite: vm-disk pvc-resize hook cleans up its objects on success
+
+release:
+  name: test-vm-disk
+  namespace: tenant-test
+templates:
+  - templates/pvc-resize-hook.yaml
+set:
+  storage: 2Gi
+kubernetesProvider:
+  scheme:
+    "v1/PersistentVolumeClaim":
+      gvr:
+        group: ""
+        version: "v1"
+        resource: "persistentvolumeclaims"
+      namespaced: true
+  objects:
+    - kind: PersistentVolumeClaim
+      apiVersion: v1
+      metadata:
+        name: test-vm-disk
+        namespace: tenant-test
+      spec:
+        resources:
+          requests:
+            storage: 1Gi
+tests:
+  - it: deletes the Job, ServiceAccount, Role and RoleBinding once the resize hook succeeds
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: hook-succeeded,before-hook-creation
+        documentSelector:
+          path: kind
+          value: Job
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: hook-succeeded,before-hook-creation
+        documentSelector:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: hook-succeeded,before-hook-creation
+        documentSelector:
+          path: kind
+          value: Role
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: hook-succeeded,before-hook-creation
+        documentSelector:
+          path: kind
+          value: RoleBinding
