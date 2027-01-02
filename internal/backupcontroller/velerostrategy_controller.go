@@ -767,6 +767,14 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		logger.Error(err, "failed to get Velero Restore")
 		return ctrl.Result{}, err
 	}
+	// The cache can still lack the Restore an earlier pass created. The checks
+	// below read HelmReleases live, and would take what that Restore brought
+	// back for an application that was there before, and fail the job.
+	if len(veleroRestoreList.Items) == 0 {
+		if err := r.apiReader().List(ctx, veleroRestoreList, opts...); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to list Velero Restores past the cache: %w", err)
+		}
+	}
 
 	if len(veleroRestoreList.Items) == 0 {
 		// For copy restores, enforce failIfTargetExists before touching anything.

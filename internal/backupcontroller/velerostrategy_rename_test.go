@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
@@ -525,5 +526,43 @@ func (f *resumeFixture) forgetDisks(left *vmInstanceResources) {
 			f.t.Fatal(err)
 		}
 		f.backup.Status.UnderlyingResources = ur
+	}
+}
+
+// The cache may not have the Velero Restore yet when the release it restored
+// is already there. That release must not be taken for another application.
+func TestReconcileVeleroRestore_StaleCacheDoesNotRefuseItsOwnRestore(t *testing.T) {
+	for _, app := range []string{"a", "b"} {
+		t.Run("copy restored as "+app, func(t *testing.T) {
+			f := newRenameFixture(t, time.Minute)
+			rj := &backupsv1alpha1.RestoreJob{}
+			if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: resumeTestNS, Name: "rj"}, rj); err != nil {
+				t.Fatal(err)
+			}
+			rj.Spec.TargetApplicationRef.Name = app
+			if err := f.c.Update(context.Background(), rj); err != nil {
+				t.Fatal(err)
+			}
+			f.r.APIReader = f.c
+			f.r.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*velerov1.RestoreList); ok {
+						return nil
+					}
+					return c.List(ctx, list, opts...)
+				},
+			})
+
+			if rj := f.reconcile(); rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+				t.Errorf("phase = %q (%s), want Running", rj.Status.Phase, rj.Status.Message)
+			}
+			restores := &velerov1.RestoreList{}
+			if err := f.c.List(context.Background(), restores); err != nil {
+				t.Fatal(err)
+			}
+			if len(restores.Items) != 1 {
+				t.Errorf("%d Velero Restores, want the one that exists", len(restores.Items))
+			}
+		})
 	}
 }
