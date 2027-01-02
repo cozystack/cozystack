@@ -832,7 +832,14 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 
 		// Velero leaves an existing PVC alone and starts the restored VM on it,
 		// next to the VM that already uses it.
-		if disks := restoreDisks(backup, ur); target.IsRenamed && disks != nil {
+		if target.IsRenamed {
+			disks := restoreDisks(backup, ur)
+			if disks == nil || len(disks.DataVolumes) == 0 {
+				return failBeforeRestore(fmt.Sprintf(
+					"Backup %s records no disks of VMInstance %q, so a copy under another name cannot be kept from running next to a VM that uses them; "+
+						"restore it under its own name or take a new backup",
+					backup.Name, backup.Spec.ApplicationRef.Name))
+			}
 			inUse, leaving, err := r.podsMountingDisks(ctx, target.Namespace, disks.DataVolumes)
 			if err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed to check whether the disks are in use: %w", err)
@@ -1392,14 +1399,18 @@ func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob
 	if suspended, _, _ := unstructured.NestedBool(targetHR.Object, "spec", "suspend"); !suspended {
 		return "", nil
 	}
-	if disks := restoreDisks(backup, ur); disks != nil {
-		inUse, leaving, err := r.podsMountingDisks(ctx, ns, disks.DataVolumes)
-		if err != nil {
-			return "", fmt.Errorf("failed to check whether the disks are in use: %w", err)
-		}
-		if holders := append(inUse, leaving...); len(holders) > 0 {
-			return fmt.Sprintf("%s to release the disks", strings.Join(holders, ", ")), nil
-		}
+	// Checked before the restore, but the record may be on the Velero Backup,
+	// which can fail to be read on this pass.
+	disks := restoreDisks(backup, ur)
+	if disks == nil || len(disks.DataVolumes) == 0 {
+		return "", fmt.Errorf("the disks of Backup %s are not known, so it cannot be checked whether they are free", backup.Name)
+	}
+	inUse, leaving, err := r.podsMountingDisks(ctx, ns, disks.DataVolumes)
+	if err != nil {
+		return "", fmt.Errorf("failed to check whether the disks are in use: %w", err)
+	}
+	if holders := append(inUse, leaving...); len(holders) > 0 {
+		return fmt.Sprintf("%s to release the disks", strings.Join(holders, ", ")), nil
 	}
 
 	// Recorded in the update that resumes the release, so that no later pass

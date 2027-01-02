@@ -1089,6 +1089,7 @@ func TestPostRestoreRename_RenamesHelmRelease(t *testing.T) {
 	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{asRestored(sourceHR)}, restoreJob, backup)
 	ctx := context.Background()
 
+	backup.Status.UnderlyingResources = &runtime.RawExtension{Raw: []byte(`{"dataVolumes":[{"dataVolumeName":"vm-disk-sys","applicationName":"sys"}]}`)}
 	renameToEnd(t, reconciler, restoreJob, backup, target)
 
 	hrClient := reconciler.Resource(helmReleaseGVR).Namespace(ns)
@@ -1190,6 +1191,7 @@ func TestPostRestoreRename_IdempotentWhenTargetExists(t *testing.T) {
 	reconciler := newTestRestoreJobReconcilerWithDynamic(t, []runtime.Object{asRestored(sourceHR), targetHR}, restoreJob, backup)
 	ctx := context.Background()
 
+	backup.Status.UnderlyingResources = &runtime.RawExtension{Raw: []byte(`{"dataVolumes":[{"dataVolumeName":"vm-disk-sys","applicationName":"sys"}]}`)}
 	renameToEnd(t, reconciler, restoreJob, backup, target)
 
 	hrClient := reconciler.Resource(helmReleaseGVR).Namespace(ns)

@@ -215,7 +215,17 @@ func TestReconcileVeleroRestore_MovesLegacyValues(t *testing.T) {
 				}
 				f := newResumeFixture(t, vmInstanceKind, "a", nil, time.Minute, objs...)
 				f.r.RESTMapper = vpcRESTMapper(tc.cozyplane)
-				ur, err := marshalUnderlyingResources(vmInstanceResources{PortClaims: tc.claims})
+				recorded := vmInstanceResources{PortClaims: tc.claims}
+				if target.app != "a" {
+					// A rename needs to know the disks.
+					recorded.DataVolumes = []backupsv1alpha1.DataVolumeResource{{DataVolumeName: "vm-disk-sys", ApplicationName: "sys"}}
+					dv := renameObject(dataVolumeGVR, "DataVolume", "vm-disk-sys")
+					dv.SetNamespace(target.namespace)
+					if _, err := f.dyn.Resource(dataVolumeGVR).Namespace(target.namespace).Create(ctx, dv, metav1.CreateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ur, err := marshalUnderlyingResources(recorded)
 				if err != nil {
 					t.Fatal(err)
 				}

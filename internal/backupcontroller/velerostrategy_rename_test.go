@@ -453,3 +453,77 @@ func TestReconcileVeleroRestore_RenameRefusesATakenNamespace(t *testing.T) {
 		})
 	}
 }
+
+// beforeVeleroRestore takes the fixture back to before its Velero Restore.
+func (f *resumeFixture) beforeVeleroRestore() {
+	f.t.Helper()
+	if err := f.c.DeleteAllOf(context.Background(), &velerov1.Restore{}, client.InNamespace(veleroNamespace)); err != nil {
+		f.t.Fatal(err)
+	}
+	f.remove(helmReleaseGVR, "vm-instance-a")
+	f.remove(virtualMachineGVR, "vm-instance-a")
+	f.remove(vmiGVR, "vm-instance-a")
+	f.deletePod("virt-launcher-vm-instance-a-abcde")
+}
+
+// Without the list of disks nothing can tell whether another VM uses them, so
+// a renamed copy is refused before Velero restores anything.
+func TestReconcileVeleroRestore_RenameNeedsTheDisks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  *vmInstanceResources
+	}{
+		{name: "nothing recorded"},
+		{name: "only an address recorded", res: &vmInstanceResources{IP: "10.0.0.5"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRenameFixture(t, time.Minute)
+			f.beforeVeleroRestore()
+			f.forgetDisks(tc.res)
+
+			rj := f.reconcile()
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed || !strings.Contains(rj.Status.Message, `records no disks of VMInstance "a"`) {
+				t.Errorf("phase = %q, message = %q, want Failed naming the missing disks", rj.Status.Phase, rj.Status.Message)
+			}
+			restores := &velerov1.RestoreList{}
+			if err := f.c.List(context.Background(), restores); err != nil {
+				t.Fatal(err)
+			}
+			if len(restores.Items) != 0 {
+				t.Error("a Velero Restore was created")
+			}
+		})
+	}
+}
+
+// The list can be missing for one pass when it is read from the Velero Backup:
+// that is no reason to take the disks for free.
+func TestReconcileVeleroRestore_RenameWaitsForTheListOfDisks(t *testing.T) {
+	f := newRenameFixture(t, time.Minute)
+	f.reconcile()
+	f.reconcile()
+	f.remove(vmiGVR, "vm-instance-a")
+	recorded := f.backup.Status.UnderlyingResources
+	f.forgetDisks(nil)
+	f.assertHeld("the disks are not known")
+
+	f.backup.Status.UnderlyingResources = recorded
+	f.assertHeld("the old launcher pod mounts the disks")
+	f.deletePod("virt-launcher-vm-instance-a-abcde")
+	f.reconcile()
+	if hrSuspended(t, f.dyn, renameTestNS, "vm-instance-b") {
+		t.Error("vm-instance-b is still suspended once the disks are free")
+	}
+}
+
+func (f *resumeFixture) forgetDisks(left *vmInstanceResources) {
+	f.t.Helper()
+	f.backup.Status.UnderlyingResources = nil
+	if left != nil {
+		ur, err := marshalUnderlyingResources(*left)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		f.backup.Status.UnderlyingResources = ur
+	}
+}
