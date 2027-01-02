@@ -31,6 +31,7 @@ import (
 
 	"github.com/go-logr/logr"
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	"github.com/vmware-tanzu/velero/pkg/label"
 )
 
 func getLogger(ctx context.Context) loggerWithDebug {
@@ -82,6 +83,10 @@ const (
 	// once the previous RestoreJob is deleted, leaving its -orig PVC behind.
 	// The UID tells a rename this RestoreJob started apart from that one.
 	origPVCRestoreJobUIDAnnotation = "backups.cozystack.io/restore-job-uid"
+
+	// Records on the HelmRelease of a renamed copy the UID of the RestoreJob
+	// that has finished the rename.
+	renamedByRestoreAnnotation = "backups.cozystack.io/renamed-by-restore"
 
 	// VM-specific constants
 	vmInstanceKind        = "VMInstance"
@@ -910,7 +915,7 @@ func (r *RestoreJobReconciler) reconcileVeleroRestore(ctx context.Context, resto
 		// Post-restore: rename resources if target app name differs from source.
 		// Velero resource modifiers cannot change metadata.name, so we do it after restore.
 		if target.IsRenamed {
-			waiting, err := r.postRestoreRename(ctx, restoreJob, backup, ur, target)
+			waiting, err := r.postRestoreRename(ctx, restoreJob, backup, veleroRestore, ur, target)
 			if err != nil || waiting != "" {
 				reason, eventType := "waiting for "+waiting, corev1.EventTypeNormal
 				if err != nil {
@@ -1313,9 +1318,15 @@ func shortHash(input string) string {
 // stays so until the old release, its VM and the Pods on the disks are gone.
 // It is created first because it holds the values once the old one is deleted.
 //
+// Only the release and the VM labelled by this Velero Restore are removed.
+// Velero labels what it creates, neither the apps API nor Flux drops the
+// label, and a VM that Flux created instead goes with its release. Anything
+// else under the source name is the user's; if it uses the disks, the Pod
+// check holds the new release back.
+//
 // It returns what it is waiting for, or "" once the new release is resumed.
 // Each pass starts from the cluster state, so it can be interrupted anywhere.
-func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, ur *runtime.RawExtension, target restoreTarget) (waiting string, err error) {
+func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, veleroRestore *velerov1.Restore, ur *runtime.RawExtension, target restoreTarget) (waiting string, err error) {
 	ns := target.Namespace
 	sourceName := vmNamePrefix + backup.Spec.ApplicationRef.Name
 	targetName := vmNamePrefix + target.AppName
@@ -1326,17 +1337,13 @@ func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob
 		return "", fmt.Errorf("failed to get HelmRelease %s: %w", targetName, err)
 	}
 	targetExists := err == nil
-	if targetExists {
-		// Already renamed and resumed by this restore. From here on the source
-		// name is free for the user to take.
-		if forced, ok := targetHR.GetAnnotations()["reconcile.fluxcd.io/forceAt"]; ok && forced == string(restoreJob.UID) {
-			return "", nil
-		}
+	if targetExists && targetHR.GetAnnotations()[renamedByRestoreAnnotation] == string(restoreJob.UID) {
+		return "", nil
 	}
 
 	sourceHR, err := hrClient.Get(ctx, sourceName, metav1.GetOptions{})
 	switch {
-	case err == nil:
+	case err == nil && restoredByVelero(sourceHR, veleroRestore):
 		if targetExists {
 			err = r.suspendHelmRelease(ctx, ns, targetName)
 		} else {
@@ -1345,13 +1352,15 @@ func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob
 		if err != nil {
 			return "", fmt.Errorf("failed to prepare HelmRelease %s: %w", targetName, err)
 		}
-		if err := hrClient.Delete(ctx, sourceName, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
+		if err := hrClient.Delete(ctx, sourceName, deleteExactly(sourceHR)); err != nil && !errors.IsNotFound(err) {
 			return "", fmt.Errorf("failed to delete HelmRelease %s: %w", sourceName, err)
 		}
 		// Until it is gone helm-controller may still be applying the VM.
 		return fmt.Sprintf("HelmRelease %s to be deleted", sourceName), nil
-	case !errors.IsNotFound(err):
+	case err != nil && !errors.IsNotFound(err):
 		return "", fmt.Errorf("failed to get HelmRelease %s: %w", sourceName, err)
+	case err == nil && !targetExists:
+		return "", fmt.Errorf("HelmRelease %s is not the one Velero restored, so there is nothing to create %s from", sourceName, targetName)
 	case !targetExists:
 		getLogger(ctx).Debug("no HelmRelease was restored, skipping rename", "name", sourceName)
 		return "", nil
@@ -1359,19 +1368,24 @@ func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob
 
 	// The uninstall removes the VM only if Flux had installed the restored
 	// release, which it may not have managed to do yet.
-	err = r.Resource(virtualMachineGVR).Namespace(ns).Delete(ctx, sourceName, metav1.DeleteOptions{})
-	if err == nil {
+	sourceVM, err := r.Resource(virtualMachineGVR).Namespace(ns).Get(ctx, sourceName, metav1.GetOptions{})
+	switch {
+	case err == nil && restoredByVelero(sourceVM, veleroRestore):
+		err = r.Resource(virtualMachineGVR).Namespace(ns).Delete(ctx, sourceName, deleteExactly(sourceVM))
+		if err != nil && !errors.IsNotFound(err) {
+			return "", fmt.Errorf("failed to delete VirtualMachine %s: %w", sourceName, err)
+		}
 		return fmt.Sprintf("VirtualMachine %s to shut down", sourceName), nil
-	}
-	if !errors.IsNotFound(err) {
-		return "", fmt.Errorf("failed to delete VirtualMachine %s: %w", sourceName, err)
-	}
-	_, err = r.Resource(vmiGVR).Namespace(ns).Get(ctx, sourceName, metav1.GetOptions{})
-	if err == nil {
-		return fmt.Sprintf("VirtualMachineInstance %s to shut down", sourceName), nil
-	}
-	if !errors.IsNotFound(err) {
-		return "", fmt.Errorf("failed to get VirtualMachineInstance %s: %w", sourceName, err)
+	case errors.IsNotFound(err):
+		_, err = r.Resource(vmiGVR).Namespace(ns).Get(ctx, sourceName, metav1.GetOptions{})
+		if err == nil {
+			return fmt.Sprintf("VirtualMachineInstance %s to shut down", sourceName), nil
+		}
+		if !errors.IsNotFound(err) {
+			return "", fmt.Errorf("failed to get VirtualMachineInstance %s: %w", sourceName, err)
+		}
+	case err != nil:
+		return "", fmt.Errorf("failed to get VirtualMachine %s: %w", sourceName, err)
 	}
 
 	// Once the new release is resumed, the Pod on the disks is its own VM's.
@@ -1387,7 +1401,34 @@ func (r *RestoreJobReconciler) postRestoreRename(ctx context.Context, restoreJob
 			return fmt.Sprintf("%s to release the disks", strings.Join(holders, ", ")), nil
 		}
 	}
-	return "", r.setHelmReleaseSuspended(ctx, ns, targetName, false)
+
+	// Recorded in the update that resumes the release, so that no later pass
+	// takes the source name for this restore's again.
+	if err := unstructured.SetNestedField(targetHR.Object, false, "spec", "suspend"); err != nil {
+		return "", err
+	}
+	annotations := targetHR.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	delete(annotations, suspendedByRestoreAnnotation)
+	annotations[renamedByRestoreAnnotation] = string(restoreJob.UID)
+	targetHR.SetAnnotations(annotations)
+	if _, err := hrClient.Update(ctx, targetHR, metav1.UpdateOptions{}); err != nil {
+		return "", fmt.Errorf("failed to resume HelmRelease %s: %w", targetName, err)
+	}
+	return "", nil
+}
+
+// restoredByVelero reports whether obj carries the label of veleroRestore.
+func restoredByVelero(obj *unstructured.Unstructured, veleroRestore *velerov1.Restore) bool {
+	return obj.GetLabels()[velerov1.RestoreNameLabel] == label.GetValidName(veleroRestore.Name)
+}
+
+// deleteExactly makes a delete fail when the object was replaced by another of
+// the same name after obj was read.
+func deleteExactly(obj *unstructured.Unstructured) metav1.DeleteOptions {
+	return metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(obj.GetUID()))}
 }
 
 // createRenamedRelease creates a suspended copy of a restored VMInstance
@@ -1409,14 +1450,14 @@ func (r *RestoreJobReconciler) createRenamedRelease(ctx context.Context, restore
 	labels[appNameLabel] = appName
 	labels["app.kubernetes.io/instance"] = targetName
 	labels["helm.toolkit.fluxcd.io/name"] = targetName
+	// The copy is not an object Velero restored.
+	delete(labels, velerov1.RestoreNameLabel)
 	newHR.SetLabels(labels)
 
 	annotations := newHR.GetAnnotations()
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	// Ties the object to the Velero restore.
-	delete(annotations, "velero.io/restore-name")
 	annotations[suspendedByRestoreAnnotation] = "true"
 	newHR.SetAnnotations(annotations)
 

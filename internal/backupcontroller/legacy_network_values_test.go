@@ -209,9 +209,9 @@ func TestReconcileVeleroRestore_MovesLegacyValues(t *testing.T) {
 		} {
 			t.Run(tc.name+"/"+target.name, func(t *testing.T) {
 				ctx := context.Background()
-				objs := []*unstructured.Unstructured{releaseWithValues(t, target.namespace, "vm-instance-a", tc.values)}
+				objs := []*unstructured.Unstructured{asRestored(releaseWithValues(t, target.namespace, "vm-instance-a", tc.values))}
 				if tc.vm != nil {
-					objs = append(objs, restoredVM(target.namespace, "vm-instance-a", tc.vm))
+					objs = append(objs, asRestored(restoredVM(target.namespace, "vm-instance-a", tc.vm)))
 				}
 				f := newResumeFixture(t, vmInstanceKind, "a", nil, time.Minute, objs...)
 				f.r.RESTMapper = vpcRESTMapper(tc.cozyplane)

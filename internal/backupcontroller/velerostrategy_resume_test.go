@@ -378,7 +378,7 @@ func TestReconcileVeleroRestore_ReleasesReadyDeadline(t *testing.T) {
 func TestReconcileVeleroRestore_CompletedRenamedVMInstanceForcesTargetRelease(t *testing.T) {
 	f := newResumeFixture(t, vmInstanceKind, "a", []string{"sys"}, time.Minute,
 		suspendedHelmRelease(resumeTestNS, "vm-disk-sys", false),
-		suspendedHelmRelease(resumeTestNS, "vm-instance-a", false))
+		asRestored(suspendedHelmRelease(resumeTestNS, "vm-instance-a", false)))
 	f.createDataVolume("vm-disk-sys")
 	target := restoreTarget{Namespace: resumeTestNS, AppName: "b", AppKind: vmInstanceKind, IsRenamed: true}
 	renameToEnd(t, f.r, &backupsv1alpha1.RestoreJob{ObjectMeta: metav1.ObjectMeta{Name: "rj", Namespace: resumeTestNS, UID: "rj-uid"}}, f.backup, target)
